@@ -6,6 +6,7 @@ using Bifrost.Durable.Allocation;
 using Bifrost.Durable.EntityFrameworkCore;
 using Bifrost.Durable.Workflow.Scheduling;
 using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Postgres;
 using Bifrost.Server;
 using Bifrost.Services;
 using Bifrost.Services.Scheduling;
@@ -24,7 +25,7 @@ public sealed partial class ScheduleJournalTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         var token = timeout.Token;
         await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(token);
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         var journal = new PostgresWorkflowScheduleJournal(source);
         await journal.InitializeAsync(token);
         await using var setup = source.CreateCommand("""
@@ -40,7 +41,7 @@ public sealed partial class ScheduleJournalTests
         await ProducerTests.RecoverDeliveryAsync(db.ConnectionString, source, StageAsync, RestartAsync, async (transaction, delivery) =>
         {
             await using var insert = new NpgsqlCommand("INSERT INTO imports VALUES ($1)", transaction.Connection, transaction);
-            insert.Parameters.AddWithValue(int.Parse(delivery.Payload, CultureInfo.InvariantCulture));
+            PgParamBuilder.For(insert.Parameters).Int(int.Parse(delivery.Payload, CultureInfo.InvariantCulture));
             await insert.ExecuteNonQueryAsync(token);
         }, token);
         await using var imported = source.CreateCommand("SELECT array_agg(id) FROM imports");
@@ -59,11 +60,12 @@ public sealed partial class ScheduleJournalTests
             var observation = await client.ObserveAsync(new() { View = "Occurrence", Service = service, Id = job.Occurrence }, token);
             await Assert.That(observation.WorkId).IsEqualTo(job.Work.ToString("D"));
             await Assert.That((await client.ObserveAsync(new() { View = "Capacity", Pool = fixture.Route.Pool }, token)).Active).IsEqualTo(1);
-            await using var connection = await source.OpenConnectionAsync(token);
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source, token);
+            var connection = connectionScope.Connection;
             await using var tx = await connection.BeginTransactionAsync(token);
             var outcome = await new PostgresAllocator().CompleteAsync(tx, tenant, job.Work, job.Lease, new(AllocationOutcomeKind.Succeeded, "{}"));
             await Assert.That(outcome.Status).IsEqualTo(OutcomeStatus.Applied);
-            await tx.CommitAsync(token);
+            await FencedCommit.CommitOnceAsync(tx, token);
             await Assert.That((await client.ObserveAsync(new() { View = "Capacity", Pool = fixture.Route.Pool }, token)).Active).IsEqualTo(0);
         }
 
@@ -101,11 +103,12 @@ public sealed partial class ScheduleJournalTests
                 var tenant = claim.Occurrence.Scope.Tenant;
                 await Assert.That(claim.Occurrence.RuntimeInput).IsEqualTo(JsonSerializer.Serialize(orders[tenant].ToString(CultureInfo.InvariantCulture)));
                 var receipt = ((await fixture.Bindings.DeliverAsync(journal, claim, now, Lease)) ?? throw new InvalidOperationException("Expected non-null value.")).Receipt ?? throw new InvalidOperationException("Expected non-null value.");
-                await using var connection = await source.OpenConnectionAsync(token);
+                await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source, token);
+                var connection = connectionScope.Connection;
                 await using var tx = await connection.BeginTransactionAsync(token);
                 var lease = await new PostgresAllocator().ClaimAsync(tx, tenant, receipt.WorkId, TimeSpan.FromMinutes(3));
                 jobs.Add(tenant, (claim.Occurrence.Id, receipt.WorkId, (lease ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId));
-                await tx.CommitAsync(token);
+                await FencedCommit.CommitOnceAsync(tx, token);
             }
         }
 

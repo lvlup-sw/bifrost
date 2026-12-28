@@ -11,6 +11,7 @@ using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Hosting;
 using Bifrost.Durable.Workflow;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Microsoft.AspNetCore.Builder;
@@ -28,7 +29,7 @@ public sealed partial class ServerDeploymentRegistryTests
     {
         const string tenant = "tenant-cases";
         await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         await ServerWorkflowRuntime.InitializeStorageAsync(source);
         await using var worker = await NodeProcess.StartWorkerAsync(new { Fetch = true });
         var binding = new FetchHandlerBinding { Address = worker.Url, Tenant = tenant, DeploymentName = "fetch-tests", Jobs = await ReadFetchContractsAsync() };
@@ -65,7 +66,7 @@ public sealed partial class ServerDeploymentRegistryTests
                  + (SELECT count(*) FROM bifrost_allocation.workflow_pending WHERE tenant = $1)
             """))
         {
-            check.Parameters.AddWithValue(tenant);
+            PgParamBuilder.For(check.Parameters).Text(tenant);
             await Assert.That((long)(await check.ExecuteScalarAsync(ct) ?? throw new InvalidOperationException("Missing admission count."))).IsEqualTo(0L);
         }
 
@@ -112,7 +113,7 @@ public sealed partial class ServerDeploymentRegistryTests
     {
         const string tenant = "tenant-cases";
         await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         await ServerWorkflowRuntime.InitializeStorageAsync(source);
         await using var worker = await NodeProcess.StartWorkerAsync(new { Fetch = true });
         var binding = new FetchHandlerBinding { Address = worker.Url, Tenant = tenant, DeploymentName = "fetch-tests", Jobs = await ReadFetchContractsAsync() };
@@ -145,8 +146,9 @@ public sealed partial class ServerDeploymentRegistryTests
         if (missingRegistration)
         {
             await using var remove = source.CreateCommand("DELETE FROM bifrost_server.deployment WHERE tenant=$1 AND deployment_id=$2");
-            remove.Parameters.AddWithValue(tenant);
-            remove.Parameters.AddWithValue(deployment);
+            PgParamBuilder.For(remove.Parameters)
+                .Text(tenant)
+                .Text(deployment);
             await Assert.That(await remove.ExecuteNonQueryAsync()).IsEqualTo(1);
         }
 
@@ -173,7 +175,7 @@ public sealed partial class ServerDeploymentRegistryTests
                     SELECT invocation_id FROM bifrost_allocation.workflow_pending WHERE tenant=$1
                 ) AS admissions
                 """);
-            check.Parameters.AddWithValue(tenant);
+            PgParamBuilder.For(check.Parameters).Text(tenant);
             await Assert.That((long)(await check.ExecuteScalarAsync(ct) ?? throw new InvalidOperationException("Missing admission count."))).IsEqualTo(2L);
         }
 
@@ -214,7 +216,7 @@ public sealed partial class ServerDeploymentRegistryTests
     public async Task PublishedProgramPreservesItsPinnedResultSchemaAcrossFetchDispatches(bool onDemand)
     {
         await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         await ServerWorkflowRuntime.InitializeStorageAsync(source);
         var contract = PortableContract();
         await using var worker = await NodeProcess.StartWorkerAsync(new { Fetch = true, Tenant = PortableTenant, Contract = contract });

@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -162,7 +163,7 @@ internal sealed class SuiteHost(SuiteContext cell, SuiteWork work, string engine
     public CompiledService Service { get; } = Compile(work, cell.Profile);
 
     /// <summary>All connections of the engine and of its clients.</summary>
-    public NpgsqlDataSource Pool { get; } = new NpgsqlDataSourceBuilder(engine).ApplyBifrostDefaults().Build();
+    public NpgsqlDataSource Pool { get; } = BifrostNpgsqlDataSourceDefaults.CreatePooled(engine);
 
     /// <summary>Each client call on <see cref="Pool"/> goes through this gate.</summary>
     public SuiteClients Clients { get; } = new(cell.Profile);
@@ -347,8 +348,8 @@ internal sealed class SuiteHost(SuiteContext cell, SuiteWork work, string engine
 
     private async Task<List<T>> ReadUncountedAsync<T>(string sql, Func<NpgsqlDataReader, T> read)
     {
-        await using var connection = new NpgsqlConnection(harness);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(harness);
+        var connection = connectionScope.Connection;
         await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 0 };
         await using NpgsqlDataReader reader = await command.ExecuteReaderAsync();
         List<T> rows = [];
@@ -362,8 +363,8 @@ internal sealed class SuiteHost(SuiteContext cell, SuiteWork work, string engine
 
     public async Task ExecuteAsync(string sql)
     {
-        await using var connection = new NpgsqlConnection(harness);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(harness);
+        var connection = connectionScope.Connection;
         await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 0 };
         await command.ExecuteNonQueryAsync();
     }
@@ -566,7 +567,8 @@ internal static class SuiteDriver
     /// </summary>
     public static async Task CheckSettingsAsync(SuiteHost host)
     {
-        await using NpgsqlConnection connection = await host.Pool.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(host.Pool);
+        var connection = connectionScope.Connection;
         await using var durable = new NpgsqlCommand("SELECT concat_ws(' ', current_setting('fsync'), current_setting('full_page_writes'), current_setting('synchronous_commit'))", connection);
         SuiteCensus.Same("durability settings", ["on on on"], [(string)(await durable.ExecuteScalarAsync())!]);
     }

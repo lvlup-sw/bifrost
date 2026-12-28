@@ -7,6 +7,7 @@
 using System.Diagnostics;
 using Bifrost.Conventions;
 using Bifrost.Durable.Allocation;
+using Bifrost.Postgres;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -355,16 +356,16 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         int count,
         bool hasLeaseFence)
     {
-        var tenantSeg = new ArraySegment<string>(buffers.Tenants, 0, count);
-        var wfNameSeg = new ArraySegment<string>(buffers.WfNames, 0, count);
-        var wfVerSeg = new ArraySegment<int>(buffers.WfVers, 0, count);
-        var scopeSeg = new ArraySegment<string>(buffers.Scopes, 0, count);
-        var reqWorkSeg = new ArraySegment<Guid?>(buffers.RequiredWorkIds, 0, count);
+        using var tenantSeg = PooledUnnestColumn<string>.WrapBorrowed(buffers.Tenants, count);
+        using var wfNameSeg = PooledUnnestColumn<string>.WrapBorrowed(buffers.WfNames, count);
+        using var wfVerSeg = PooledUnnestColumn<int>.WrapBorrowed(buffers.WfVers, count);
+        using var scopeSeg = PooledUnnestColumn<string>.WrapBorrowed(buffers.Scopes, count);
+        using var reqWorkSeg = PooledUnnestColumn<Guid?>.WrapBorrowed(buffers.RequiredWorkIds, count);
 
         var (connection, rented) = await this.OpenWorkflowBatchConnectionAsync();
         try
         {
-            await using var call = await this.EnterFenceAsync(CancellationToken.None, tenantSeg, scopeSeg);
+            await using var call = await this.EnterFenceAsync(CancellationToken.None, tenantSeg.Segment, scopeSeg.Segment);
             await using var tx = hasLeaseFence
                 ? await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted)
                 : null;
@@ -394,7 +395,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
             if (tx is not null)
             {
-                await tx.CommitAsync();
+                await FencedCommit.CommitOnceAsync(tx);
                 await call.CommittedAsync();
             }
 
@@ -410,21 +411,22 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     private async Task ExecuteContinuationRunLockAsync(
         NpgsqlConnection connection,
         NpgsqlTransaction tx,
-        ArraySegment<string> tenantSeg,
-        ArraySegment<string> wfNameSeg,
-        ArraySegment<int> wfVerSeg,
-        ArraySegment<string> scopeSeg,
-        ArraySegment<Guid?> reqWorkSeg)
+        PooledUnnestColumn<string> tenantSeg,
+        PooledUnnestColumn<string> wfNameSeg,
+        PooledUnnestColumn<int> wfVerSeg,
+        PooledUnnestColumn<string> scopeSeg,
+        PooledUnnestColumn<Guid?> reqWorkSeg)
     {
         string sql = this.LanesSkipHeldRuns
             ? ContinuationRunLockSql
             : ContinuationRunLockSql.Replace(" SKIP LOCKED", string.Empty, StringComparison.Ordinal);
         await using var lockCmd = new PlannerPinnedCommand(sql, connection, tx);
-        lockCmd.Parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenantSeg });
-        lockCmd.Parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = wfNameSeg });
-        lockCmd.Parameters.Add(new NpgsqlParameter<ArraySegment<int>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = wfVerSeg });
-        lockCmd.Parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = scopeSeg });
-        lockCmd.Parameters.Add(new NpgsqlParameter<ArraySegment<Guid?>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = reqWorkSeg });
+        PgParamBuilder.For(lockCmd.Parameters)
+            .Array(NpgsqlDbType.Text, tenantSeg)
+            .Array(NpgsqlDbType.Text, wfNameSeg)
+            .Array(NpgsqlDbType.Integer, wfVerSeg)
+            .Array(NpgsqlDbType.Text, scopeSeg)
+            .Array(NpgsqlDbType.Uuid, reqWorkSeg);
         await lockCmd.ExecuteNonQueryAsync(CancellationToken.None);
     }
 
@@ -434,30 +436,31 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         NpgsqlTransaction? tx,
         ContinuationBatchBuffers buffers,
         int count,
-        ArraySegment<string> tenantSeg,
-        ArraySegment<string> wfNameSeg,
-        ArraySegment<int> wfVerSeg,
-        ArraySegment<string> scopeSeg,
-        ArraySegment<Guid?> reqWorkSeg)
+        PooledUnnestColumn<string> tenantSeg,
+        PooledUnnestColumn<string> wfNameSeg,
+        PooledUnnestColumn<int> wfVerSeg,
+        PooledUnnestColumn<string> scopeSeg,
+        PooledUnnestColumn<Guid?> reqWorkSeg)
     {
         string sql = this.LanesSkipHeldRuns ? BatchUpdateContinuationsUnnestSql : WaitingContinuationsSql;
         await using var cmd = new NpgsqlCommand(sql, connection, tx);
-        cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<int>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = new ArraySegment<int>(buffers.Ords, 0, count) });
-        cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenantSeg });
-        cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = wfNameSeg });
-        cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<int>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = wfVerSeg });
-        cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = scopeSeg });
-        cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<long>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, TypedValue = new ArraySegment<long>(buffers.ExpectedGens, 0, count) });
-        cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<int>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = new ArraySegment<int>(buffers.ExpectedRevs, 0, count) });
-        cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<int>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = new ArraySegment<int>(buffers.NextRevs, 0, count) });
-        cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = new ArraySegment<string>(buffers.StatusTexts, 0, count) });
-        cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = new ArraySegment<string>(buffers.NextNodes, 0, count) });
-        cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = new ArraySegment<string>(buffers.StateJsons, 0, count) });
-        cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = new ArraySegment<string>(buffers.LoopsJsons, 0, count) });
-        cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = new ArraySegment<string>(buffers.NextEffectScopes, 0, count) });
-        cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = new ArraySegment<string>(buffers.StagedJsons, 0, count) });
-        cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<Guid?>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = reqWorkSeg });
-        cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<Guid?>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = new ArraySegment<Guid?>(buffers.RequiredLeaseIds, 0, count) });
+        PgParamBuilder.For(cmd.Parameters)
+            .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(buffers.Ords, count))
+            .Array(NpgsqlDbType.Text, tenantSeg)
+            .Array(NpgsqlDbType.Text, wfNameSeg)
+            .Array(NpgsqlDbType.Integer, wfVerSeg)
+            .Array(NpgsqlDbType.Text, scopeSeg)
+            .Array(NpgsqlDbType.Bigint, PooledUnnestColumn<long>.WrapBorrowed(buffers.ExpectedGens, count))
+            .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(buffers.ExpectedRevs, count))
+            .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(buffers.NextRevs, count))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(buffers.StatusTexts, count))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(buffers.NextNodes, count))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(buffers.StateJsons, count))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(buffers.LoopsJsons, count))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(buffers.NextEffectScopes, count))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(buffers.StagedJsons, count))
+            .Array(NpgsqlDbType.Uuid, reqWorkSeg)
+            .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid?>.WrapBorrowed(buffers.RequiredLeaseIds, count));
 
         await using var fenced = await call.ReadPinnedStatementAsync(cmd, CancellationToken.None);
         var reader = fenced.Reader;

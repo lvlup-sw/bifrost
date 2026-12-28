@@ -1,5 +1,7 @@
+using Bifrost.Concurrency;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Hosting;
+using Bifrost.Postgres;
 using Bifrost.Schema;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -54,9 +56,9 @@ internal sealed class DurableSchemaPreflight(
         await VerifyDirectSessionAsync(dataSource, ListenerReadyTimeout, cancellationToken);
 
         var storeSet = new HashSet<string>(StringComparer.Ordinal);
-        await using (var connection = await dataSource
-            .OpenConnectionAsync(cancellationToken))
+        await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken))
         {
+            var connection = connectionScope.Connection;
             await using var tx = await connection.BeginTransactionAsync(cancellationToken);
             await using var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, tx);
             await readOnly.ExecuteNonQueryAsync(cancellationToken);
@@ -70,7 +72,7 @@ internal sealed class DurableSchemaPreflight(
                 }
             }
 
-            await tx.CommitAsync(cancellationToken);
+            await FencedCommit.CommitOnceAsync(tx, cancellationToken);
         }
 
         var warmTask = DurableStartupWarmer.WarmAsync(services, storeSet, cancellationToken);
@@ -117,127 +119,80 @@ internal sealed class DurableSchemaPreflight(
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(dataSource);
-        string channel = "bifrost_preflight_" + Guid.NewGuid().ToString("N");
-        NpgsqlDataSource? ownedListenerSource = null;
-        NpgsqlDataSource listenerSource;
-        bool listenerIsPooled = false;
-        bool singleConnectionPool = false;
-
-        if (PostgresWakeNotifier.TryGetDedicatedListenerDataSource(dataSource, out var dedicatedListener) && dedicatedListener is not null)
-        {
-            listenerSource = dedicatedListener;
-        }
-        else
-        {
-            var csBuilder = new NpgsqlConnectionStringBuilder(dataSource.ConnectionString);
-            if (csBuilder.Pooling && csBuilder.MaxPoolSize == 1)
-            {
-                if (!string.IsNullOrEmpty(csBuilder.Password))
-                {
-                    csBuilder.Pooling = false;
-                    csBuilder.NoResetOnClose = false;
-                    csBuilder.MaxAutoPrepare = 0;
-                    ownedListenerSource = NpgsqlDataSource.Create(csBuilder.ConnectionString);
-                    listenerSource = ownedListenerSource;
-                }
-                else
-                {
-                    listenerSource = dataSource;
-                    listenerIsPooled = true;
-                    singleConnectionPool = true;
-                }
-            }
-            else
-            {
-                listenerSource = dataSource;
-                listenerIsPooled = csBuilder.Pooling;
-            }
-        }
+        var settings = new NpgsqlConnectionStringBuilder(dataSource.ConnectionString);
+        bool oneSlot = settings.Pooling && settings.MaxPoolSize == 1;
+        PostgresWakeNotifier.TryGetDedicatedListenerDataSource(dataSource, out var dedicated);
+        await using var owned = dedicated is null && oneSlot && !string.IsNullOrEmpty(settings.Password)
+            ? BifrostNpgsqlDataSourceDefaults.CreateDedicated(settings.ConnectionString)
+            : null;
+        var source = dedicated ?? owned ?? dataSource;
+        var probe = new DirectSessionProbe();
 
         try
         {
-            await using var listener = await listenerSource.OpenConnectionAsync(cancellationToken);
-            bool delivered = false;
-            void OnNotification(object? _, NpgsqlNotificationEventArgs args)
-            {
-                if (string.Equals(args.Channel, channel, StringComparison.Ordinal))
-                {
-                    Volatile.Write(ref delivered, true);
-                }
-            }
+            await using var listener = await PostgresNotificationSession.ConnectAsync(
+                source,
+                probe.ListenAsync,
+                probe.OnNotification,
+                probe.UnlistenAsync,
+                cancellationToken: cancellationToken);
+            await using var notifier = oneSlot && ReferenceEquals(source, dataSource)
+                ? WorkflowConnectionScope.Borrow(listener.Connection)
+                : await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+            await probe.NotifyAsync(notifier.Connection, cancellationToken);
+            await probe.WaitAsync(listener, timeout, cancellationToken);
+        }
+        catch (PostgresException ex)
+        {
+            throw CreateTransactionPoolerException(ex);
+        }
+    }
 
-            listener.Notification += OnNotification;
-            try
-            {
-                await using (var listen = new NpgsqlCommand($"LISTEN {channel}", listener))
-                {
-                    await listen.ExecuteNonQueryAsync(cancellationToken);
-                }
+    private sealed class DirectSessionProbe
+    {
+        private readonly QuotedPgIdentifier channel = PgIdentifier.Quote("bifrost_preflight_" + Guid.NewGuid().ToString("N"));
+        private bool delivered;
 
-                if (singleConnectionPool)
-                {
-                    await using var notify = new NpgsqlCommand("SELECT pg_notify($1, 'probe')", listener);
-                    notify.Parameters.AddWithValue(channel);
-                    await notify.ExecuteNonQueryAsync(cancellationToken);
-                }
-                else
-                {
-                    await using var notifier = await dataSource.OpenConnectionAsync(cancellationToken);
-                    await using var notify = new NpgsqlCommand("SELECT pg_notify($1, 'probe')", notifier);
-                    notify.Parameters.AddWithValue(channel);
-                    await notify.ExecuteNonQueryAsync(cancellationToken);
-                }
-
-                using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                waitCts.CancelAfter(timeout);
-                try
-                {
-                    while (!Volatile.Read(ref delivered))
-                    {
-                        await listener.WaitAsync(waitCts.Token);
-                    }
-                }
-                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-                {
-                    throw CreateTransactionPoolerException(null);
-                }
-            }
-            catch (PostgresException ex)
+        internal void OnNotification(NpgsqlNotificationEventArgs args)
+        {
+            if (string.Equals(args.Channel, this.channel.Raw, StringComparison.Ordinal))
             {
-                throw CreateTransactionPoolerException(ex);
-            }
-            finally
-            {
-                listener.Notification -= OnNotification;
-                bool unlistenSucceeded = false;
-                if (listener.State == System.Data.ConnectionState.Open)
-                {
-                    using var cleanupCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                    try
-                    {
-                        await using var unlisten = new NpgsqlCommand($"UNLISTEN {channel}", listener)
-                        {
-                            CommandTimeout = 5,
-                        };
-                        await unlisten.ExecuteNonQueryAsync(cleanupCts.Token);
-                        unlistenSucceeded = true;
-                    }
-                    catch (Exception ex) when (ex is NpgsqlException or OperationCanceledException or IOException or InvalidOperationException)
-                    {
-                    }
-                }
-
-                if (!unlistenSucceeded && listenerIsPooled)
-                {
-                    NpgsqlConnection.ClearPool(listener);
-                }
+                Volatile.Write(ref this.delivered, true);
             }
         }
-        finally
+
+        internal async ValueTask ListenAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
         {
-            if (ownedListenerSource is not null)
+            await using var command = new NpgsqlCommand($"LISTEN {this.channel}", connection);
+            await command.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        internal async ValueTask UnlistenAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+        {
+            await using var command = new NpgsqlCommand($"UNLISTEN {this.channel}", connection) { CommandTimeout = 5 };
+            await command.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        internal async ValueTask NotifyAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+        {
+            await using var command = new NpgsqlCommand("SELECT pg_notify($1, 'probe')", connection);
+            PgParamBuilder.For(command.Parameters).Text(this.channel.Raw);
+            await command.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        internal async Task WaitAsync(PostgresNotificationSession listener, TimeSpan timeout, CancellationToken cancellationToken)
+        {
+            using var deadline = DeadlineScope.Start(cancellationToken, timeout);
+            try
             {
-                await ownedListenerSource.DisposeAsync();
+                while (!Volatile.Read(ref this.delivered))
+                {
+                    await listener.WaitNextAsync(deadline.Token);
+                }
+            }
+            catch (OperationCanceledException ex) when (deadline.Translate(ex) is TimeoutException)
+            {
+                throw CreateTransactionPoolerException(ex);
             }
         }
     }

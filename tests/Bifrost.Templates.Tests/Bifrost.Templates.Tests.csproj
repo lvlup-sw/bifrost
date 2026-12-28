@@ -29,5 +29,5 @@
     <Compile Include="$(PrDeliveryTemplate)PrDelivery.Runner/*.cs" Exclude="$(PrDeliveryTemplate)PrDelivery.Runner/Program.cs" Link="Template/Runner/%(Filename)%(Extension)" />
     <Compile Include="$(PrDeliveryTemplate)PrDelivery.Tests/*.cs" Link="Template/Tests/%(Filename)%(Extension)" />
   </ItemGroup>
-
+  <Import Project="../../src/Shared/Postgres/Consumer.props" />
 </Project>

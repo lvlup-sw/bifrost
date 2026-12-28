@@ -10,6 +10,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using Bifrost.Durable.Hosting;
 using Bifrost.Durable.Workflow;
+using Bifrost.Postgres;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
@@ -27,7 +28,7 @@ public sealed class ServerEndpointSecurityTests
     [Test]
     public async Task EveryMappedServerEndpointCarriesExplicitAuthClassificationAndRestrictsPublicHealth()
     {
-        await using var dataSource = NpgsqlDataSource.Create("Host=127.0.0.1;Port=5432;Database=bifrost_route_probe;Username=postgres;Password=postgres");
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled("Host=127.0.0.1;Port=5432;Database=bifrost_route_probe;Username=postgres;Password=postgres");
         var builder = WebApplication.CreateSlimBuilder();
         builder.Services.AddBifrostServer(dataSource);
         builder.Services.AddBifrostWorkerDrain(TimeSpan.FromSeconds(5));

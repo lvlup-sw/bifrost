@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Inspector;
+using Bifrost.Postgres;
 using Bifrost.Server;
 
 using Microsoft.AspNetCore.Builder;
@@ -49,11 +50,11 @@ public sealed partial class WorkflowCoordinatorTests
         var newer = fixture.NewRun(tenant);
         await fixture.Coordinator.StartAsync(older, Json(1), window, token);
         await fixture.Coordinator.StartAsync(newer, Json(3), window, token);
-        await using (var db = await fixture.Database.OpenConnectionAsync(token))
-        await using (var tx = await db.BeginTransactionAsync(token))
+        await using (var dbScope = await WorkflowConnectionScope.OpenAsync(fixture.Database, token))
+        await using (var tx = await dbScope.Connection.BeginTransactionAsync(token))
         {
             await store.DescribeJobAsync(tx, tenant, first.InvocationId, "consumer-import", ["app:west"], token);
-            await tx.CommitAsync(token);
+            await FencedCommit.CommitOnceAsync(tx, token);
         }
 
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });

@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Npgsql;
 using NpgsqlTypes;
 using Bifrost.Durable.Allocation;
@@ -18,9 +19,12 @@ public sealed partial class PostgresAllocatorTests
     public async Task WakeLockOnASharedFifoPoolDoesNotGrantARowAnotherDispatcherLeasedWhileItWaited()
     {
         await using var dataSource = await this.StartAsync();
-        await using var first = await dataSource.OpenConnectionAsync();
-        await using var second = await dataSource.OpenConnectionAsync();
-        await using var monitor = await dataSource.OpenConnectionAsync();
+        await using var firstScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var first = firstScope.Connection;
+        await using var secondScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var second = secondScope.Connection;
+        await using var monitorScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var monitor = monitorScope.Connection;
         var limits = new AllocationLimits { Pool = 4, PerTenant = 4, FirstInFirstOut = true };
         var request = NewRequest();
         await InTransactionAsync(first, async tx =>
@@ -39,7 +43,7 @@ public sealed partial class PostgresAllocatorTests
         var secondWake = LockWakeFifoAsync(second, null, request.Pool, limits.Pool);
         await WaitUntilBlockedAsync(monitor, second.ProcessID);
         await FinalizeWakeFifoLeaseAsync(first, firstTx, firstGrants[0]);
-        await firstTx.CommitAsync();
+        await FencedCommit.CommitOnceAsync(firstTx);
 
         var secondGrants = await secondWake;
         await Assert.That(secondGrants.Count).IsEqualTo(0);
@@ -76,12 +80,13 @@ public sealed partial class PostgresAllocatorTests
     private static async Task FinalizeWakeFifoLeaseAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, AllocatedWorkGrant grant)
     {
         await using var command = new NpgsqlCommand(PostgresAllocator.FinalizeWakeFifoLeaseSql, connection, transaction);
-        command.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = [grant.Tenant] });
-        command.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = [grant.InvocationId] });
-        command.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = [grant.WorkId] });
-        command.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = [(grant.Lease ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId] });
-        command.Parameters.Add(new NpgsqlParameter<DateTimeOffset[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.TimestampTz, TypedValue = [grant.AdmittedAt] });
-        command.Parameters.Add(new NpgsqlParameter<DateTimeOffset[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.TimestampTz, TypedValue = [grant.Lease.ExpiresAt] });
+        PgParamBuilder.For(command.Parameters)
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed([grant.Tenant]))
+            .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed([grant.InvocationId]))
+            .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed([grant.WorkId]))
+            .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed([(grant.Lease ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId]))
+            .Array(NpgsqlDbType.TimestampTz, PooledUnnestColumn<DateTimeOffset>.WrapBorrowed([grant.AdmittedAt]))
+            .Array(NpgsqlDbType.TimestampTz, PooledUnnestColumn<DateTimeOffset>.WrapBorrowed([grant.Lease.ExpiresAt]));
         command.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = TimeSpan.Zero });
         await Assert.That(await command.ExecuteNonQueryAsync()).IsEqualTo(1);
     }

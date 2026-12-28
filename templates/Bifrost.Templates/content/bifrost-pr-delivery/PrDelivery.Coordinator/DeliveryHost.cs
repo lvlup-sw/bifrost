@@ -1,6 +1,7 @@
 using Bifrost.Durable.Hosting;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Bifrost.WorkerRunner.Docker;
@@ -92,7 +93,7 @@ public static class DeliveryHost
         var activationId = activation.Current.Manifest.Identity;
 
         builder.Services.AddSingleton(options);
-        builder.Services.AddSingleton(NpgsqlDataSource.Create(options.WorkloadConnection));
+        builder.Services.AddSingleton(BifrostNpgsqlDataSourceDefaults.CreatePooled(options.WorkloadConnection));
         builder.Services.AddSingleton<IPullRequestHost>(new LocalGitPullRequestHost(options.RepositoryRoot));
         builder.Services.AddSingleton<PatchPublisher>();
         builder.Services.AddSingleton<DeliveryIntake>();

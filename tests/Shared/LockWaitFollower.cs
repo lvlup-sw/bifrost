@@ -1,4 +1,6 @@
+using Bifrost.Postgres;
 using Npgsql;
+using NpgsqlTypes;
 
 namespace Bifrost.Tests.Shared;
 
@@ -22,6 +24,7 @@ internal sealed class LockWaitFollower(string sql) : IAsyncDisposable
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private readonly CancellationTokenSource stop = new();
+    private WorkflowConnectionScope scope;
     private NpgsqlConnection? connection;
     private NpgsqlTransaction? transaction;
     private Task? reading;
@@ -43,9 +46,8 @@ internal sealed class LockWaitFollower(string sql) : IAsyncDisposable
     /// <returns>The process id of the session.</returns>
     internal async Task<int> StartAsync(string connectionString, CancellationToken cancellationToken, IReadOnlyList<int>? writers = null)
     {
-        NpgsqlConnectionStringBuilder builder = new(connectionString) { Pooling = false };
-        this.connection = new NpgsqlConnection(builder.ConnectionString);
-        await this.connection.OpenAsync(cancellationToken);
+        this.scope = await WorkflowConnectionScope.OpenDedicatedAsync(connectionString, cancellationToken);
+        this.connection = this.scope.Connection;
         this.transaction = await this.connection.BeginTransactionAsync(cancellationToken);
         int processId = this.connection.ProcessID;
         string[] transactions = [];
@@ -54,7 +56,7 @@ internal sealed class LockWaitFollower(string sql) : IAsyncDisposable
             await using NpgsqlCommand capture = new(
                 "SELECT ARRAY(SELECT virtualxid FROM pg_locks WHERE pid = ANY(@writers) AND locktype = 'virtualxid' AND mode = 'ExclusiveLock' AND granted)",
                 this.connection, this.transaction);
-            capture.Parameters.AddWithValue("writers", writers.ToArray());
+            PgParamBuilder.For(capture.Parameters).Array("writers", NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(writers.ToArray()));
             transactions = (string[])(await capture.ExecuteScalarAsync(cancellationToken))!;
             if (transactions.Length != writers.Count)
             {
@@ -70,7 +72,7 @@ internal sealed class LockWaitFollower(string sql) : IAsyncDisposable
     /// <returns>A task that ends when the session is closed.</returns>
     public async ValueTask DisposeAsync()
     {
-        if (this.connection is not { } open)
+        if (this.connection is null)
         {
             this.rows.TrySetCanceled();
             return;
@@ -98,7 +100,7 @@ internal sealed class LockWaitFollower(string sql) : IAsyncDisposable
         {
         }
 
-        await open.DisposeAsync();
+        await this.scope.DisposeAsync();
         this.stop.Dispose();
     }
 
@@ -111,7 +113,7 @@ internal sealed class LockWaitFollower(string sql) : IAsyncDisposable
                 await using NpgsqlCommand pending = new(
                     "SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'virtualxid' AND virtualxid = ANY(@transactions) AND mode = 'ExclusiveLock' AND granted)",
                     this.connection, this.transaction);
-                pending.Parameters.AddWithValue("transactions", transactions);
+                PgParamBuilder.For(pending.Parameters).TextArray("transactions", transactions);
                 while (await pending.ExecuteScalarAsync(this.stop.Token) is true)
                 {
                     await Task.Delay(10, this.stop.Token);
@@ -127,7 +129,7 @@ internal sealed class LockWaitFollower(string sql) : IAsyncDisposable
                     object?[] row = new object?[reader.FieldCount];
                     for (int field = 0; field < row.Length; field++)
                     {
-                        row[field] = await reader.IsDBNullAsync(field, this.stop.Token) ? null : reader.GetValue(field);
+                        row[field] = PgRowReader.Over(reader).IsNull(field) ? null : reader.GetValue(field);
                     }
 
                     read.Add(row);

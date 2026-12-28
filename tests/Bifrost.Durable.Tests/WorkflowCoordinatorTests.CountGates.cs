@@ -13,6 +13,7 @@ using Bifrost.Contracts;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Microsoft.Extensions.DependencyInjection;
@@ -708,7 +709,7 @@ public sealed partial class WorkflowCoordinatorTests
         public async ValueTask<string?> FindAppliedEffectAsync(NpgsqlTransaction transaction, OutcomeNotification proof, CancellationToken cancellationToken)
         {
             await using var command = new NpgsqlCommand("SELECT 'applied-' || $1::text /*evidence*/", transaction.Connection, transaction);
-            command.Parameters.AddWithValue(proof.Address.InvocationId.ToString("N"));
+            PgParamBuilder.For(command.Parameters).Text(proof.Address.InvocationId.ToString("N"));
             return (string?)await command.ExecuteScalarAsync(cancellationToken);
         }
     }
@@ -735,9 +736,9 @@ public sealed partial class WorkflowCoordinatorTests
                 ?? throw new InvalidOperationException("Set BIFROST_DURABLE_WAL_TEST_CONN or BIFROST_ALLOCATION_TEST_CONN. A count gate that does not run is a failure.");
             string name = $"bifrost_cg_{Guid.NewGuid():N}";
             string admin = new NpgsqlConnectionStringBuilder(baseConnection) { Database = "postgres" }.ConnectionString;
-            await using (var connection = new NpgsqlConnection(admin))
+            await using (var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(admin))
             {
-                await connection.OpenAsync();
+                var connection = connectionScope.Connection;
                 await using var create = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(name), connection);
                 await create.ExecuteNonQueryAsync();
             }
@@ -748,9 +749,9 @@ public sealed partial class WorkflowCoordinatorTests
         public async ValueTask DisposeAsync()
         {
             NpgsqlConnection.ClearAllPools();
-            await using var connection = new NpgsqlConnection(this.admin);
-            await connection.OpenAsync();
-            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{this.name}\" WITH (FORCE)", connection);
+            await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.admin);
+            var connection = connectionScope.Connection;
+            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(this.name)} WITH (FORCE)", connection);
             await drop.ExecuteNonQueryAsync();
         }
     }
@@ -859,7 +860,7 @@ public sealed partial class WorkflowCoordinatorTests
             try
             {
                 counted = ExchangeCounter.Open(database.ConnectionString);
-                observer = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(database.ConnectionString) { Options = "-c enable_seqscan=off" }.ConnectionString);
+                observer = BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(database.ConnectionString) { Options = "-c enable_seqscan=off" }.ConnectionString);
                 string prefix = "kcg" + Guid.NewGuid().ToString("N")[..12];
                 string tenant = "tenant-" + prefix;
                 var service = CompileCountGatesService();
@@ -990,8 +991,9 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await using var command = this.Observer.CreateCommand(
                 "UPDATE bifrost_server.workflow_run SET revision = revision + 1 WHERE tenant = $1 AND scope = $2");
-            command.Parameters.AddWithValue(this.Tenant);
-            command.Parameters.AddWithValue(runScope);
+            PgParamBuilder.For(command.Parameters)
+                .Text(this.Tenant)
+                .Text(runScope);
             await command.ExecuteNonQueryAsync();
         }
 
@@ -1037,7 +1039,7 @@ public sealed partial class WorkflowCoordinatorTests
         public async Task<long> WalSinceAsync(string lsn)
         {
             await using var command = this.Observer.CreateCommand("SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint");
-            command.Parameters.AddWithValue(lsn);
+            PgParamBuilder.For(command.Parameters).Text(lsn);
             return (long)(await command.ExecuteScalarAsync(this.Token))!;
         }
 
@@ -1090,7 +1092,7 @@ public sealed partial class WorkflowCoordinatorTests
         public async Task<long> CountAsync(string sql)
         {
             await using var command = this.Observer.CreateCommand(sql);
-            command.Parameters.AddWithValue(this.Tenant);
+            PgParamBuilder.For(command.Parameters).Text(this.Tenant);
             return (long)(await command.ExecuteScalarAsync(this.Token))!;
         }
 

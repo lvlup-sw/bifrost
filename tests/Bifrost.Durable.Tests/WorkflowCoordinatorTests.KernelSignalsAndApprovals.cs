@@ -12,6 +12,7 @@ using Bifrost.Durable.Workflow.Effects;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Bifrost.Services.Routes;
@@ -613,7 +614,7 @@ public sealed partial class WorkflowCoordinatorTests
         string scopeKey = "scope-ksf-1";
         string poolName = "sigpool-" + Guid.NewGuid().ToString("N")[..8];
         string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
-        await using var source = new NpgsqlDataSourceBuilder(baseConn).ApplyBifrostDefaults().Build();
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(baseConn);
 
         var prepareEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releasePrepare = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -698,7 +699,7 @@ public sealed partial class WorkflowCoordinatorTests
         string scopeKey = "scope-kst-1";
         string poolName = "sigwait-" + Guid.NewGuid().ToString("N")[..8];
         string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
-        await using var source = new NpgsqlDataSourceBuilder(baseConn).ApplyBifrostDefaults().Build();
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(baseConn);
 
         using var host = BuildSignalApprovalHost(
             source,
@@ -771,7 +772,7 @@ public sealed partial class WorkflowCoordinatorTests
         string scopeKey = "scope-kap-1";
         string poolName = "apppool-" + Guid.NewGuid().ToString("N")[..8];
         string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
-        await using var source = new NpgsqlDataSourceBuilder(baseConn).ApplyBifrostDefaults().Build();
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(baseConn);
 
         using var host = BuildSignalApprovalHost(
             source,
@@ -902,7 +903,7 @@ public sealed partial class WorkflowCoordinatorTests
         string scopeKey = "scope-ksa-1";
         string poolName = "startapp-" + Guid.NewGuid().ToString("N")[..8];
         string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
-        await using var source = new NpgsqlDataSourceBuilder(baseConn).ApplyBifrostDefaults().Build();
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(baseConn);
 
         using var host = BuildSignalApprovalHost(
             source,
@@ -1090,11 +1091,12 @@ public sealed partial class WorkflowCoordinatorTests
         string tenant,
         CancellationToken ct)
     {
-        await using var conn = await source.OpenConnectionAsync(ct);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+        var conn = connScope.Connection;
         await using var cmd = new NpgsqlCommand(
             "SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = $1",
             conn);
-        cmd.Parameters.AddWithValue(tenant);
+        PgParamBuilder.For(cmd.Parameters).Text(tenant);
         return (long)((await cmd.ExecuteScalarAsync(ct)) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 

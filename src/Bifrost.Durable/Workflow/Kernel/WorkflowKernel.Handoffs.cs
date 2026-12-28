@@ -144,21 +144,22 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             slot.NextPayloads[i] = entry.Continuation.CreatePayload(entry.Run, expectedRev + 1, carrierInvId, nextEffectId, nextEffectScope);
         }
 
-        parameters.Add(new NpgsqlParameter<ArraySegment<int>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = new ArraySegment<int>(slot.Ords, 0, count) });
-        parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = new ArraySegment<string>(slot.Tenants, 0, count) });
-        parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = new ArraySegment<string>(slot.WfNames, 0, count) });
-        parameters.Add(new NpgsqlParameter<ArraySegment<int>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = new ArraySegment<int>(slot.WfVers, 0, count) });
-        parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = new ArraySegment<string>(slot.Scopes, 0, count) });
-        parameters.Add(new NpgsqlParameter<ArraySegment<long>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, TypedValue = new ArraySegment<long>(slot.ExpectedGens, 0, count) });
-        parameters.Add(new NpgsqlParameter<ArraySegment<int>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = new ArraySegment<int>(slot.ExpectedRevs, 0, count) });
-        parameters.Add(new NpgsqlParameter<ArraySegment<Guid>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = new ArraySegment<Guid>(slot.CarrierWorkIds, 0, count) });
-        parameters.Add(new NpgsqlParameter<ArraySegment<Guid>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = new ArraySegment<Guid>(slot.PrevLeaseIds, 0, count) });
-        parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = new ArraySegment<string>(slot.NextNodes, 0, count) });
-        parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = new ArraySegment<string>(slot.StateJsons, 0, count) });
-        parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = new ArraySegment<string>(slot.LoopsJsons, 0, count) });
-        parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = new ArraySegment<string>(slot.NextEffectScopes, 0, count) });
-        parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = new ArraySegment<string>(slot.StagedJsons, 0, count) });
-        parameters.Add(new NpgsqlParameter<ArraySegment<Guid>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = new ArraySegment<Guid>(slot.NextLeaseIds, 0, count) });
+        PgParamBuilder.For(parameters)
+            .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(slot.Ords, count))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(slot.Tenants, count))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(slot.WfNames, count))
+            .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(slot.WfVers, count))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(slot.Scopes, count))
+            .Array(NpgsqlDbType.Bigint, PooledUnnestColumn<long>.WrapBorrowed(slot.ExpectedGens, count))
+            .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(slot.ExpectedRevs, count))
+            .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(slot.CarrierWorkIds, count))
+            .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(slot.PrevLeaseIds, count))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(slot.NextNodes, count))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(slot.StateJsons, count))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(slot.LoopsJsons, count))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(slot.NextEffectScopes, count))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(slot.StagedJsons, count))
+            .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(slot.NextLeaseIds, count));
         parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = this.StepLeaseDuration });
         parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = !this.PrefixGenerationScope });
     }
@@ -781,26 +782,27 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         string[] batchTenants,
         string[] batchScopes)
     {
-        cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = rows is null ? state.Ords : [.. rows] });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = batchTenants });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = rows is null ? state.WfNames : Pick(state.WfNames, rows) });
-        cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = rows is null ? state.WfVers : Pick(state.WfVers, rows) });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = batchScopes });
-        cmd.Parameters.Add(new NpgsqlParameter<long[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, TypedValue = rows is null ? state.ExpectedGens : Pick(state.ExpectedGens, rows) });
-        cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = rows is null ? state.ExpectedRevs : Pick(state.ExpectedRevs, rows) });
-        cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = rows is null ? state.CarrierWorkIds : Pick(state.CarrierWorkIds, rows) });
-        cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = rows is null ? state.PrevLeaseIds : Pick(state.PrevLeaseIds, rows) });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = rows is null ? state.NextNodes : Pick(state.NextNodes, rows) });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = rows is null ? state.StateJsons : Pick(state.StateJsons, rows) });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = rows is null ? state.LoopsJsons : Pick(state.LoopsJsons, rows) });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = rows is null ? state.NextEffectScopes : Pick(state.NextEffectScopes, rows) });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = rows is null ? state.StagedJsons : Pick(state.StagedJsons, rows) });
-        cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = rows is null ? state.NextLeaseIds : Pick(state.NextLeaseIds, rows) });
+        PgParamBuilder.For(cmd.Parameters)
+            .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(rows is null ? state.Ords : [.. rows]))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(batchTenants))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(rows is null ? state.WfNames : Pick(state.WfNames, rows)))
+            .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(rows is null ? state.WfVers : Pick(state.WfVers, rows)))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(batchScopes))
+            .Array(NpgsqlDbType.Bigint, PooledUnnestColumn<long>.WrapBorrowed(rows is null ? state.ExpectedGens : Pick(state.ExpectedGens, rows)))
+            .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(rows is null ? state.ExpectedRevs : Pick(state.ExpectedRevs, rows)))
+            .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(rows is null ? state.CarrierWorkIds : Pick(state.CarrierWorkIds, rows)))
+            .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(rows is null ? state.PrevLeaseIds : Pick(state.PrevLeaseIds, rows)))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(rows is null ? state.NextNodes : Pick(state.NextNodes, rows)))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(rows is null ? state.StateJsons : Pick(state.StateJsons, rows)))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(rows is null ? state.LoopsJsons : Pick(state.LoopsJsons, rows)))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(rows is null ? state.NextEffectScopes : Pick(state.NextEffectScopes, rows)))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(rows is null ? state.StagedJsons : Pick(state.StagedJsons, rows)))
+            .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(rows is null ? state.NextLeaseIds : Pick(state.NextLeaseIds, rows)));
         if (!kernel)
         {
             var deadlines = state.NextDeadlines
                 ?? throw new InvalidOperationException("Carrier step handoff slice requires initialized carrier deadlines.");
-            cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.TimestampTz, Value = rows is null ? deadlines : Pick(deadlines, rows) });
+            PgParamBuilder.For(cmd.Parameters).Array(NpgsqlDbType.TimestampTz, PooledUnnestColumn<DateTimeOffset?>.WrapBorrowed(rows is null ? deadlines : Pick(deadlines, rows)));
         }
 
         cmd.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = this.StepLeaseDuration });
@@ -810,7 +812,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         }
         else
         {
-            cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = rows is null ? state.InvocationIds : Pick(state.InvocationIds, rows) });
+            PgParamBuilder.For(cmd.Parameters).Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(rows is null ? state.InvocationIds : Pick(state.InvocationIds, rows)));
         }
 
         return state.SideRecords is not null && state.SideRecords.TryAddParameters(cmd.Parameters, rows);
@@ -870,7 +872,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
         var stagedRotations = new List<(int Ord, DateTimeOffset RotatedAt)>(rows?.Count ?? state.Count);
         await this.ReadCarrierStepHandoffRowsAsync(call, cmd, stagedRotations);
-        await tx.CommitAsync();
+        await FencedCommit.CommitOnceAsync(tx);
         await call.CommittedAsync();
         for (int r = 0; r < stagedRotations.Count; r++)
         {
@@ -1303,37 +1305,39 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     private NpgsqlCommand CreateCrossPoolHandoffCommand(NpgsqlConnection connection, CrossPoolHandoffFlushState state)
     {
         var cmd = new NpgsqlCommand { Connection = connection };
-        cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = state.Ords });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = state.Tenants });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = state.WfNames });
-        cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = state.WfVers });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = state.Scopes });
-        cmd.Parameters.Add(new NpgsqlParameter<long[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, TypedValue = state.ExpectedGens });
-        cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = state.ExpectedRevs });
-        cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = state.WorkIds });
-        cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = state.PrevLeaseIds });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = state.NextNodes });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = state.StateJsons });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = state.LoopsJsons });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = state.NextEffectScopes });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = state.StagedJsons });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = state.SourcePools });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = state.TargetPools });
-        cmd.Parameters.Add(new NpgsqlParameter<bool[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Boolean, TypedValue = state.Reserved });
-        cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = state.NextWorkIds });
-        cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = state.NextLeaseIds });
-        cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = state.NextInvocationIds });
-        cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = state.WorkflowCapacities });
-        cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = state.TenantCapacities });
-        cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = state.PoolLimits });
-        cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = state.TenantLimits });
+        PgParamBuilder.For(cmd.Parameters)
+            .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(state.Ords))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(state.Tenants))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(state.WfNames))
+            .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(state.WfVers))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(state.Scopes))
+            .Array(NpgsqlDbType.Bigint, PooledUnnestColumn<long>.WrapBorrowed(state.ExpectedGens))
+            .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(state.ExpectedRevs))
+            .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(state.WorkIds))
+            .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(state.PrevLeaseIds))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(state.NextNodes))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(state.StateJsons))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(state.LoopsJsons))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(state.NextEffectScopes))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(state.StagedJsons))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(state.SourcePools))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(state.TargetPools))
+            .Array(NpgsqlDbType.Boolean, PooledUnnestColumn<bool>.WrapBorrowed(state.Reserved))
+            .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(state.NextWorkIds))
+            .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(state.NextLeaseIds))
+            .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(state.NextInvocationIds))
+            .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(state.WorkflowCapacities))
+            .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(state.TenantCapacities))
+            .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(state.PoolLimits))
+            .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(state.TenantLimits));
         cmd.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = this.StepLeaseDuration });
         cmd.Parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = true });
         bool withSideRecords = state.SideRecords is not null && state.SideRecords.TryAddParameters(cmd.Parameters, included: null);
         if (state.AnyCarrier)
         {
-            cmd.Parameters.Add(new NpgsqlParameter<bool[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Boolean, TypedValue = state.SourceCarriers });
-            cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Jsonb, Value = state.Carriers });
+            PgParamBuilder.For(cmd.Parameters)
+                .Array(NpgsqlDbType.Boolean, PooledUnnestColumn<bool>.WrapBorrowed(state.SourceCarriers))
+                .Array(NpgsqlDbType.Jsonb, PooledUnnestColumn<string?>.WrapBorrowed(state.Carriers));
             cmd.CommandText = HandOffCrossPoolCarrierCallSql(withSideRecords);
         }
         else

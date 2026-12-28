@@ -5,6 +5,7 @@ using System.Text.Json;
 
 using Bifrost.Client;
 using Bifrost.Contracts.Generated;
+using Bifrost.Postgres;
 using Bifrost.Server;
 using Npgsql;
 
@@ -23,7 +24,7 @@ public sealed partial class WorkflowCoordinatorTests
         if (Environment.GetEnvironmentVariable(SearchReplica) is { } setting)
         {
             var config = JsonSerializer.Deserialize<SearchHost>(setting) ?? throw new InvalidOperationException("Expected non-null value.");
-            await using var db = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
+            await using var db = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
             var replica = new OperationsStore(db, config.Schema, config.Key);
             await using var server = await OperationsHostAsync(replica, config.Tenant);
             await using var ready = new StreamWriter(Console.OpenStandardOutput());
@@ -78,13 +79,14 @@ public sealed partial class WorkflowCoordinatorTests
             await DeniedAsync(client, resume);
             http.DefaultRequestHeaders.Remove("test-actor");
             await SeedRunsAsync(fixture, source, store, seed, 2);
-            await using var connection = await source.OpenConnectionAsync(token);
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source, token);
+            var connection = connectionScope.Connection;
             await using var tx = await connection.BeginTransactionAsync(token);
             await using var barrier = new NpgsqlCommand("LOCK TABLE bifrost_allocation.operations_run IN ACCESS EXCLUSIVE MODE", connection, tx);
             await barrier.ExecuteNonQueryAsync(token);
             var interrupted = client.SearchRunsAsync(resume, token);
             await using var blocked = source.CreateCommand("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))");
-            blocked.Parameters.AddWithValue(connection.ProcessID);
+            PgParamBuilder.For(blocked.Parameters).Int(connection.ProcessID);
             await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
                 async ct => await blocked.ExecuteScalarAsync(ct) is true,
                 TimeSpan.FromSeconds(30),
@@ -92,7 +94,7 @@ public sealed partial class WorkflowCoordinatorTests
             child.Kill(entireProcessTree: true);
             await child.WaitForExitAsync(token);
             handler.RemoveReplica();
-            await tx.CommitAsync(token);
+            await FencedCommit.CommitOnceAsync(tx, token);
             try
             {
                 await interrupted;

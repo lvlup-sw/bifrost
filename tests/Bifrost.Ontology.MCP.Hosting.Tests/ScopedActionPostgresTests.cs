@@ -1,5 +1,6 @@
 using System.Security.Claims;
 
+using Bifrost.Postgres;
 using global::Npgsql;
 
 using Microsoft.Extensions.DependencyInjection;
@@ -20,14 +21,14 @@ public sealed partial class ProviderBoundDispatchTests
     {
         string connection = Environment.GetEnvironmentVariable(SkipIfNoPostgresAttribute.ConnectionVariable)!;
         string schema = $"mcp_action_{Guid.NewGuid():N}";
-        await using var admin = NpgsqlDataSource.Create(connection);
-        await using var create = admin.CreateCommand($"CREATE SCHEMA \"{schema}\"");
+        await using var admin = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
+        await using var create = admin.CreateCommand($"CREATE SCHEMA {PgIdentifier.Quote(schema)}");
         await create.ExecuteNonQueryAsync();
 
         try
         {
             var options = new NpgsqlConnectionStringBuilder(connection) { SearchPath = schema };
-            await using var source = NpgsqlDataSource.Create(options.ConnectionString);
+            await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(options.ConnectionString);
             await using var seed = source.CreateCommand("""
                 CREATE TABLE grant_state (
                     tenant text, actor text, grant_id text, active boolean,
@@ -78,7 +79,8 @@ public sealed partial class ProviderBoundDispatchTests
                 await Assert.That((await client.ListToolsAsync()).Select(tool => tool.Name)).IsEquivalentTo(new[] { "ontology_action" });
                 domain.AfterStaging = async () =>
                 {
-                    await using var revokeConnection = await source.OpenConnectionAsync();
+                    await using var revokeConnectionScope = await WorkflowConnectionScope.OpenAsync(source);
+                    var revokeConnection = revokeConnectionScope.Connection;
                     await using var revokeTransaction = await revokeConnection.BeginTransactionAsync();
                     await using var revoke = new NpgsqlCommand("""
                         SET LOCAL lock_timeout = '100ms';
@@ -137,7 +139,7 @@ public sealed partial class ProviderBoundDispatchTests
         }
         finally
         {
-            await using var drop = admin.CreateCommand($"DROP SCHEMA \"{schema}\" CASCADE");
+            await using var drop = admin.CreateCommand($"DROP SCHEMA {PgIdentifier.Quote(schema)} CASCADE");
             await drop.ExecuteNonQueryAsync();
         }
     }
@@ -180,7 +182,7 @@ public sealed partial class ProviderBoundDispatchTests
                 FOR SHARE OF g FOR NO KEY UPDATE OF p
                 """, transaction.Connection, transaction);
             BindGrant(authorization, scope, grant);
-            authorization.Parameters.AddWithValue(context.ObjectId);
+            PgParamBuilder.For(authorization.Parameters).Text(context.ObjectId);
             if (await authorization.ExecuteScalarAsync(cancellationToken) is not string)
             {
                 return null;
@@ -193,9 +195,10 @@ public sealed partial class ProviderBoundDispatchTests
 
         private static void BindGrant(NpgsqlCommand command, KnowledgeScope scope, string grant)
         {
-            command.Parameters.AddWithValue(scope.TenantId);
-            command.Parameters.AddWithValue(scope.Actor.PrincipalId);
-            command.Parameters.AddWithValue(grant);
+            PgParamBuilder.For(command.Parameters)
+                .Text(scope.TenantId)
+                .Text(scope.Actor.PrincipalId)
+                .Text(grant);
         }
     }
 
@@ -214,9 +217,10 @@ public sealed partial class ProviderBoundDispatchTests
                 WHERE tenant = $1 AND id = $2 AND owner = $3
                 RETURNING id
                 """, transaction.Connection, transaction);
-            update.Parameters.AddWithValue(tenant);
-            update.Parameters.AddWithValue(context.ObjectId);
-            update.Parameters.AddWithValue(context.Principal.PrincipalId);
+            PgParamBuilder.For(update.Parameters)
+                .Text(tenant)
+                .Text(context.ObjectId)
+                .Text(context.Principal.PrincipalId);
             var id = (string?)await update.ExecuteScalarAsync(ct);
             if (afterStaging is not null)
             {

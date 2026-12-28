@@ -101,7 +101,7 @@ public sealed class RecoveryPartition
             return null;
         }
 
-        await tx.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(tx, cancellationToken);
         return lease;
     }
 
@@ -258,7 +258,7 @@ public sealed class RecoveryPartition
             """);
         PgParamBuilder.For(reset.Parameters).Text(lease.Revision);
         await reset.ExecuteNonQueryAsync(cancellationToken);
-        await tx.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(tx, cancellationToken);
         return true;
     }
 

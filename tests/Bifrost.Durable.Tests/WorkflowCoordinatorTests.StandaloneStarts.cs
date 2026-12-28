@@ -1,6 +1,7 @@
 using System.Text.Json;
 
 using Bifrost.Contracts;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Bifrost.Builders;
 using Bifrost.Durable.Allocation;
@@ -232,13 +233,13 @@ public sealed partial class WorkflowCoordinatorTests
         var superseded = (await fixture.FindOutcomeAsync(tenant, work, 1)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(superseded.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Superseded);
         var allocator = scope.ServiceProvider.GetRequiredService<PostgresAllocator>();
-        await using (var connection = await fixture.Database.OpenConnectionAsync())
-        await using (var transaction = await connection.BeginTransactionAsync())
+        await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(fixture.Database))
+        await using (var transaction = await connectionScope.Connection.BeginTransactionAsync())
         {
             var stale = await allocator.CompleteAsync(transaction, tenant, work, lease.Lease.Value,
                 new(AllocationOutcomeKind.Succeeded) { ResultReference = "result:1" });
             await Assert.That(stale.Status == OutcomeStatus.Applied).IsFalse();
-            await transaction.CommitAsync();
+            await FencedCommit.CommitOnceAsync(transaction);
         }
 
         await Assert.That(((WorkflowStartResult.Accepted)await client.StartWorkflowAsync(handle, 17, "head-a")).Receipt).IsEqualTo(first.Receipt);

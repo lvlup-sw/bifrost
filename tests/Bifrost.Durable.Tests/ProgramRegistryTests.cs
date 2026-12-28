@@ -16,10 +16,12 @@ using Bifrost.Durable.Workflow.Registry;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Execution.Portable;
+using Bifrost.Postgres;
 using Bifrost.Schema;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Npgsql;
+using NpgsqlTypes;
 using static Bifrost.Durable.Workflow.Kernel.WorkflowKernel;
 
 namespace Bifrost.Durable.Tests;
@@ -221,12 +223,14 @@ public sealed class ProgramRegistryTests
         ResolvedProgram? program = null;
         await using (var read = counted.DataSource.CreateCommand(ReadSnapshotsCallSql))
         {
-            read.Parameters.AddWithValue(new[] { "t" });
-            read.Parameters.AddWithValue(new[] { "flow" });
-            read.Parameters.AddWithValue(new[] { 1 });
-            read.Parameters.AddWithValue(new[] { "pinned" });
-            read.Parameters.AddWithValue(resolver.HeldDigests("t"));
-            read.Parameters.AddWithValue(16 * 1024 * 1024);
+            PgParamBuilder.For(read.Parameters)
+                .TextArray(new[] { "t" })
+                .TextArray(new[] { "flow" });
+            PgParamBuilder.For(read.Parameters).Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(new[] { 1 }));
+            PgParamBuilder.For(read.Parameters)
+                .TextArray(new[] { "pinned" })
+                .TextArray(resolver.HeldDigests("t"))
+                .Int(16 * 1024 * 1024);
             await using var reader = await read.ExecuteReaderAsync();
             while (await reader.ReadAsync())
             {
@@ -276,7 +280,7 @@ public sealed class ProgramRegistryTests
         var clock = new FrozenClock();
         var listened = new WorkflowProgramResolver(null, registry, clock);
         var unlistened = new WorkflowProgramResolver(null, registry, clock);
-        await using var source = NpgsqlDataSource.Create(bench.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(bench.ConnectionString);
         using var listener = new WorkflowCatalogChangeListener(listened, source);
         var invalidated = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         listener.Invalidated += tenant => invalidated.TrySetResult(tenant);
@@ -330,7 +334,7 @@ public sealed class ProgramRegistryTests
         string before = await bench.TextAsync(RunState, "orphan");
         var known = Known();
         var resolver = new WorkflowProgramResolver(known.Catalog, null);
-        await using var source = NpgsqlDataSource.Create(bench.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(bench.ConnectionString);
 
         int swept = await WorkflowPendingDeadlineSweeper.SweepOverdueKernelQueueAsync(
             source, string.Empty, DateTimeOffset.UtcNow.AddMinutes(1), known.Catalog, resolver, known.Routes, null, CancellationToken.None);
@@ -551,7 +555,7 @@ public sealed class ProgramRegistryTests
             this.adminConnectionString = adminConnectionString;
             this.ConnectionString = connectionString;
             this.name = name;
-            this.observer = NpgsqlDataSource.Create(connectionString);
+            this.observer = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString);
             this.Kernel = new ProbeKernel(this.observer);
         }
 
@@ -570,9 +574,9 @@ public sealed class ProgramRegistryTests
 
             string name = $"bifrost_reg_{Guid.NewGuid():N}";
             string admin = new NpgsqlConnectionStringBuilder(baseConnection) { Database = "postgres" }.ConnectionString;
-            await using (var connection = new NpgsqlConnection(admin))
+            await using (var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(admin))
             {
-                await connection.OpenAsync();
+                var connection = connectionScope.Connection;
                 await using var create = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(name), connection);
                 await create.ExecuteNonQueryAsync();
             }
@@ -580,19 +584,20 @@ public sealed class ProgramRegistryTests
             var bench = new Bench(admin, new NpgsqlConnectionStringBuilder(baseConnection) { Database = name }.ConnectionString, name);
             try
             {
-                await using (var connection = await bench.observer.OpenConnectionAsync())
+                await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(bench.observer))
                 {
+                    var connection = connectionScope.Connection;
                     await using (var transaction = await connection.BeginTransactionAsync())
                     {
                         await new PostgresAllocator().InitializeAsync(transaction, CancellationToken.None);
-                        await transaction.CommitAsync();
+                        await FencedCommit.CommitOnceAsync(transaction);
                     }
 
                     foreach (string store in (string[])["effects", "workflow"])
                     {
                         await using var transaction = await connection.BeginTransactionAsync();
                         await SchemaMigrator.ApplyAsync(store, SchemaMigrator.CurrentTarget(store), transaction, CancellationToken.None);
-                        await transaction.CommitAsync();
+                        await FencedCommit.CommitOnceAsync(transaction);
                     }
                 }
 
@@ -613,7 +618,7 @@ public sealed class ProgramRegistryTests
             await using var command = this.observer.CreateCommand(sql);
             foreach (object argument in arguments)
             {
-                command.Parameters.AddWithValue(argument);
+                PgParamBuilder.For(command.Parameters).Dynamic(argument);
             }
 
             await command.ExecuteNonQueryAsync();
@@ -624,7 +629,7 @@ public sealed class ProgramRegistryTests
             await using var command = this.observer.CreateCommand(sql);
             foreach (object argument in arguments)
             {
-                command.Parameters.AddWithValue(argument);
+                PgParamBuilder.For(command.Parameters).Dynamic(argument);
             }
 
             return await command.ExecuteScalarAsync() as string ?? string.Empty;
@@ -656,9 +661,9 @@ public sealed class ProgramRegistryTests
         public async ValueTask DisposeAsync()
         {
             await this.observer.DisposeAsync();
-            await using var connection = new NpgsqlConnection(this.adminConnectionString);
-            await connection.OpenAsync();
-            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{this.name}\" WITH (FORCE)", connection);
+            await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.adminConnectionString);
+            var connection = connectionScope.Connection;
+            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(this.name)} WITH (FORCE)", connection);
             await drop.ExecuteNonQueryAsync();
         }
     }

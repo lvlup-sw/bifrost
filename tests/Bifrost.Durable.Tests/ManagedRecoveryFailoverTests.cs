@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 using Bifrost.Durable.Workflow.Recovery;
@@ -21,7 +22,7 @@ public sealed class ManagedRecoveryFailoverTests
         try
         {
             await using var route = new Route(primary);
-            await using var workload = NpgsqlDataSource.Create(route.Through(primary));
+            await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(route.Through(primary));
             var host = Gate(workload, "failover", HighWaterDirectory());
             var follower = Gate(workload, "failover", HighWaterDirectory());
             var session = new RecoveryRuntimeSession(host, new RecoveryEpoch("failover", 1));
@@ -104,7 +105,7 @@ public sealed class ManagedRecoveryFailoverTests
         try
         {
             await using var route = new Route(primary);
-            await using var workload = NpgsqlDataSource.Create(route.Through(primary));
+            await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(route.Through(primary));
             var host = Gate(workload, "in-flight", HighWaterDirectory());
             var epoch = await host.StartAsync();
             await CopyEpochRowAsync(primary, standby);
@@ -133,8 +134,8 @@ public sealed class ManagedRecoveryFailoverTests
             });
             await Task.Delay(TimeSpan.FromMilliseconds(200));
             await Assert.That(renewal.IsCompleted).IsFalse();
-            await using (var open = await workload.OpenConnectionAsync())
-            await using (var transaction = await open.BeginTransactionAsync())
+            await using (var openScope = await WorkflowConnectionScope.OpenAsync(workload))
+            await using (var transaction = await openScope.Connection.BeginTransactionAsync())
             {
                 await Assert.ThrowsAsync<RecoveryGateException>(() =>
                     PostgresRecoveryRuntimeGate.StageWorkloadReceiptAsync(transaction, permit, CancellationToken.None));
@@ -142,7 +143,8 @@ public sealed class ManagedRecoveryFailoverTests
 
             await permit.DisposeAsync();
             await renewal;
-            await using var later = await workload.OpenConnectionAsync();
+            await using var laterScope = await WorkflowConnectionScope.OpenAsync(workload);
+            var later = laterScope.Connection;
             await using var stale = await later.BeginTransactionAsync();
             await Assert.ThrowsAsync<RecoveryGateException>(() =>
                 PostgresRecoveryRuntimeGate.StageWorkloadReceiptAsync(stale, permit, CancellationToken.None));
@@ -157,14 +159,14 @@ public sealed class ManagedRecoveryFailoverTests
 
     private static async Task CopyEpochRowAsync(string from, string to)
     {
-        await using var source = NpgsqlDataSource.Create(from);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(from);
         await using var read = source.CreateCommand("""
             SELECT installation, epoch, server_address, server_port, system_identifier, endpoint_generation,
                    acknowledgment, automatic_failover, recovery_window, require_lossless_failover, moved_at
             FROM bifrost_allocation.managed_epoch
             """);
         await using var reader = await read.ExecuteReaderAsync();
-        await using var target = NpgsqlDataSource.Create(to);
+        await using var target = BifrostNpgsqlDataSourceDefaults.CreatePooled(to);
         while (await reader.ReadAsync())
         {
             await using var write = target.CreateCommand("""

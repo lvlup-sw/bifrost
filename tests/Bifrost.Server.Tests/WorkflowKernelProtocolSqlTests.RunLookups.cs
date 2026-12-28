@@ -6,6 +6,7 @@
 
 using System.Text.RegularExpressions;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Server.Tests;
@@ -222,7 +223,8 @@ public sealed partial class WorkflowKernelProtocolSqlTests
     {
         await using var db = await KernelDatabase.CreateAsync();
         await db.ExecuteAsync("ALTER TABLE bifrost_server.workflow_run SET (autovacuum_enabled = false)");
-        await using var session = await db.Source.OpenConnectionAsync();
+        await using var sessionScope = await WorkflowConnectionScope.OpenAsync(db.Source);
+        var session = sessionScope.Connection;
         var wrong = new List<string>();
         foreach (RunLookup lookup in RunLookups)
         {

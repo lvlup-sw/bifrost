@@ -1,5 +1,6 @@
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution;
+using Bifrost.Postgres;
 
 namespace Bifrost.Durable.Tests;
 
@@ -12,8 +13,10 @@ public sealed partial class PostgresAllocatorTests
     public async Task CapacityReservationsRotateReturningTenantsAcrossCompetingGrantsAndHandoff(CapacityMode mode, int slots)
     {
         await using var database = await this.StartAsync();
-        await using var left = await database.OpenConnectionAsync();
-        await using var right = await database.OpenConnectionAsync();
+        await using var leftScope = await WorkflowConnectionScope.OpenAsync(database);
+        var left = leftScope.Connection;
+        await using var rightScope = await WorkflowConnectionScope.OpenAsync(database);
+        var right = rightScope.Connection;
         var pool = "floor-" + Guid.NewGuid().ToString("N");
         var policy = new TenantCapacityPolicy(1, mode, 1, [new("A", 2, slots), new("B", 2, slots)]);
         var limits = new AllocationLimits { Pool = slots, PerTenant = slots, Capacity = policy };
@@ -41,7 +44,7 @@ public sealed partial class PostgresAllocatorTests
             await using var hold = left.CreateCommand();
             hold.Transaction = held;
             hold.CommandText = "SELECT pool FROM bifrost_allocation.pool WHERE pool = $1 FOR UPDATE";
-            hold.Parameters.AddWithValue(pool);
+            PgParamBuilder.For(hold.Parameters).Text(pool);
             await Assert.That((string?)await hold.ExecuteScalarAsync()).IsEqualTo(pool);
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             await Assert.That(await this.allocator.GrantBatchAsync(right, pool, slots, limits, lease, deadline.Token)).IsEmpty();
@@ -59,7 +62,7 @@ public sealed partial class PostgresAllocatorTests
             var b = await PostgresAllocator.ReadCapacityAsync(tx, pool, "B");
             var c = await PostgresAllocator.ReadCapacityAsync(tx, pool, "C");
             frames.Add([(int)(a ?? throw new InvalidOperationException("Expected non-null value.")).Allocated, (int)(b ?? throw new InvalidOperationException("Expected non-null value.")).Allocated, (int)(c ?? throw new InvalidOperationException("Expected non-null value.")).Allocated]);
-            await tx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx);
         }
 
         var hot = batches.SelectMany(batch => batch).ToArray();
@@ -100,7 +103,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task CapacityClaimsPreferOutstandingOwnersAndRetireARevisionOnlyAfterDrain()
     {
         await using var database = await this.StartAsync();
-        await using var connection = await database.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database);
+        var connection = connectionScope.Connection;
         var pool = "roster-" + Guid.NewGuid().ToString("N");
         var lease = TimeSpan.FromMinutes(1);
         var policy = new TenantCapacityPolicy(1, CapacityMode.Elastic, 2,

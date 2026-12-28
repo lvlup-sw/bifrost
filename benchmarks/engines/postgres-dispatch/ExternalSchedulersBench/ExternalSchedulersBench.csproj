@@ -16,11 +16,7 @@
   </PropertyGroup>
   <Import Project="../Shared/Suite.props" />
   <ItemGroup>
-    <Compile Include="../../../../eng/Bifrost.Analyzers/Markers/ConventionMarkers.cs" Link="Shared/ConventionMarkers.cs" />
     <Compile Include="../../../../src/Shared/Buffers/PooledArrayLease.cs" Link="Shared/PooledArrayLease.cs" />
-    <Compile Include="../../../../src/Shared/Postgres/PooledUnnestColumn.cs" Link="Shared/PooledUnnestColumn.cs" />
-    <Compile Include="../../../../src/Shared/Postgres/PgParamBuilder.cs" Link="Shared/PgParamBuilder.cs" />
-    <Compile Include="../../../../src/Shared/Postgres/PgRowReader.cs" Link="Shared/PgRowReader.cs" />
     <PackageReference Include="TickerQ" Version="10.3.0" />
     <PackageReference Include="TickerQ.EntityFrameworkCore" Version="10.3.0" />
     <PackageReference Include="Hangfire.Core" Version="1.8.25" />
@@ -29,4 +25,5 @@
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.3" />
     <PackageReference Include="Restate.Sdk" Version="0.5.0" />
   </ItemGroup>
+  <Import Project="../../../../src/Shared/Postgres/Consumer.props" />
 </Project>

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 
 using Bifrost.Durable.EntityFrameworkCore;
+using Bifrost.Postgres;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 
@@ -16,8 +17,8 @@ public sealed partial class ProducerTests
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = deadline.Token;
         await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(ct);
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
-        await using var observer = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
+        await using var observer = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         var store = await CreateStoreAsync(source);
         await using var seed = source.CreateCommand("INSERT INTO entries(value) VALUES(100),(100)");
         await seed.ExecuteNonQueryAsync(ct);
@@ -77,7 +78,7 @@ public sealed partial class ProducerTests
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = deadline.Token;
         await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(ct);
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         var store = await CreateStoreAsync(source);
         await using var seed = source.CreateCommand("""
             CREATE TABLE due(id int PRIMARY KEY, at timestamptz NOT NULL, started boolean NOT NULL DEFAULT false);
@@ -97,7 +98,7 @@ public sealed partial class ProducerTests
                 await using var orders = new Orders(s.Connection);
                 await s.EnlistAsync(orders, ct);
                 await using var due = new NpgsqlCommand("SELECT id FROM due WHERE id=$1 AND at<now() AND NOT started", s.Connection);
-                due.Parameters.AddWithValue(limit);
+                PgParamBuilder.For(due.Parameters).Int(limit);
                 if (await due.ExecuteScalarAsync(ct) is null) return;
                 await orders.Database.ExecuteSqlAsync($"UPDATE entries SET value=value-1", ct);
                 await s.PublishAsync(orders, new("jobs", "scan", "charge", "{}"), ct);
@@ -130,7 +131,7 @@ public sealed partial class ProducerTests
                 SELECT (SELECT count(*) FROM due WHERE started)=$1 AND (SELECT value FROM entries)=100 AND
                     (SELECT count(*) FROM bifrost_producer.delivery WHERE origin='charge')=$1
                 """);
-            check.Parameters.AddWithValue((long)limit);
+            PgParamBuilder.For(check.Parameters).BigInt((long)limit);
             await Assert.That((bool)((await check.ExecuteScalarAsync(ct)) ?? throw new InvalidOperationException("Expected non-null value."))).IsTrue();
         }
 

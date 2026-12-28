@@ -12,6 +12,7 @@ using Bifrost.Durable.Workflow.Effects;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Bifrost.Steps;
@@ -38,7 +39,7 @@ internal static class AgentHost
     }
 
     /// <summary>The connections of the engine and of its clients, with the settings that the product documents for a pool of the application.</summary>
-    public static NpgsqlDataSource Pool(SuiteDatabase database) => new NpgsqlDataSourceBuilder(database.Embedded("bifrost-worker")).ApplyBifrostDefaults().Build();
+    public static NpgsqlDataSource Pool(SuiteDatabase database) => BifrostNpgsqlDataSourceDefaults.CreatePooled(database.Embedded("bifrost-worker"));
 
     /// <summary>Builds the host, creates its schema and fills the pool. <paramref name="answer"/> is the body of the durable step.</summary>
     /// <remarks>The contract limits what executes and not what waits, so the number of pending runs has no limit.</remarks>

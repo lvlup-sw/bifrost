@@ -6,6 +6,7 @@
 
 using System.Text.Json;
 using Bifrost.Durable.Workflow.Kernel;
+using Bifrost.Postgres;
 using Bifrost.Schema;
 using Npgsql;
 
@@ -27,22 +28,23 @@ public sealed class AdaptiveLaneAndRecoveryServiceTests
 
         var adminBuilder = new NpgsqlConnectionStringBuilder(baseConn);
         string dbName = $"bifrost_lane_{Guid.NewGuid():N}"[..31];
-        await using (var admin = new NpgsqlConnection(adminBuilder.ConnectionString))
+        await using (var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(adminBuilder.ConnectionString, ct))
         {
-            await admin.OpenAsync(ct);
+            var admin = adminScope.Connection;
             await using var create = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), admin);
             await create.ExecuteNonQueryAsync(ct);
         }
 
         var testBuilder = new NpgsqlConnectionStringBuilder(baseConn) { Database = dbName };
-        var ds = NpgsqlDataSource.Create(testBuilder.ConnectionString);
+        var ds = BifrostNpgsqlDataSourceDefaults.CreatePooled(testBuilder.ConnectionString);
         try
         {
-            await using var conn = await ds.OpenConnectionAsync(ct);
+            await using var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct);
+            var conn = connScope.Connection;
             await using var tx = await conn.BeginTransactionAsync(ct);
             await SchemaMigrator.ApplyAsync("allocator", SchemaMigrator.CurrentTarget("allocator"), tx, ct);
             await SchemaMigrator.ApplyAsync("workflow", SchemaMigrator.CurrentTarget("workflow"), tx, ct);
-            await tx.CommitAsync(ct);
+            await FencedCommit.CommitOnceAsync(tx, ct);
             return (ds, dbName, adminBuilder.ConnectionString);
         }
         catch
@@ -55,14 +57,14 @@ public sealed class AdaptiveLaneAndRecoveryServiceTests
     private static async Task DropDatabaseAsync(NpgsqlDataSource ds, string dbName, string adminConn)
     {
         await ds.DisposeAsync();
-        await using var admin = new NpgsqlConnection(adminConn);
-        await admin.OpenAsync();
+        await using var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(adminConn);
+        var admin = adminScope.Connection;
         await using var terminate = new NpgsqlCommand(
             "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
             admin);
-        terminate.Parameters.AddWithValue(dbName);
+        PgParamBuilder.For(terminate.Parameters).Text(dbName);
         await terminate.ExecuteNonQueryAsync();
-        await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{dbName}\"", admin);
+        await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(dbName)}", admin);
         await drop.ExecuteNonQueryAsync();
     }
 
@@ -175,9 +177,10 @@ public sealed class AdaptiveLaneAndRecoveryServiceTests
             await Assert.That(finalState.LaneVersion).IsEqualTo(2L);
             await Assert.That(finalState.OrdinaryCursor).IsEqualTo("tenant-b");
 
-            await using var conn = await ds.OpenConnectionAsync(ct);
+            await using var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct);
+            var conn = connScope.Connection;
             await using var countCmd = new NpgsqlCommand("SELECT count(*) FROM bifrost_server.workflow_lane_receipt WHERE pool = $1", conn);
-            countCmd.Parameters.AddWithValue(pool);
+            PgParamBuilder.For(countCmd.Parameters).Text(pool);
             long receiptCount = (long)(await countCmd.ExecuteScalarAsync(ct))!;
             await Assert.That(receiptCount).IsEqualTo(3L);
 

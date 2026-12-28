@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Postgres;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -189,9 +190,6 @@ internal abstract partial class WorkflowKernel
             return this.Write(parameters, included, nullWhenEmpty: false);
         }
 
-        private static void AddColumn<T>(NpgsqlParameterCollection parameters, NpgsqlDbType element, T[]? values) =>
-            parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | element, Value = values is null ? DBNull.Value : values });
-
         private bool Write(NpgsqlParameterCollection parameters, IReadOnlyCollection<int>? included, bool nullWhenEmpty)
         {
             int count = 0;
@@ -207,18 +205,19 @@ internal abstract partial class WorkflowKernel
             {
                 if (nullWhenEmpty)
                 {
-                    AddColumn<int>(parameters, NpgsqlDbType.Integer, null);
-                    AddColumn<short>(parameters, NpgsqlDbType.Smallint, null);
-                    AddColumn<Guid?>(parameters, NpgsqlDbType.Uuid, null);
-                    AddColumn<Guid?>(parameters, NpgsqlDbType.Uuid, null);
-                    AddColumn<Guid?>(parameters, NpgsqlDbType.Uuid, null);
-                    AddColumn<int?>(parameters, NpgsqlDbType.Integer, null);
-                    AddColumn<long?>(parameters, NpgsqlDbType.Bigint, null);
-                    AddColumn<string?>(parameters, NpgsqlDbType.Text, null);
-                    AddColumn<string?>(parameters, NpgsqlDbType.Text, null);
-                    AddColumn<string?>(parameters, NpgsqlDbType.Text, null);
-                    AddColumn<string?>(parameters, NpgsqlDbType.Text, null);
-                    AddColumn<string?>(parameters, NpgsqlDbType.Text, null);
+                    PgParamBuilder.For(parameters)
+                        .NullArray(NpgsqlDbType.Integer)
+                        .NullArray(NpgsqlDbType.Smallint)
+                        .NullArray(NpgsqlDbType.Uuid)
+                        .NullArray(NpgsqlDbType.Uuid)
+                        .NullArray(NpgsqlDbType.Uuid)
+                        .NullArray(NpgsqlDbType.Integer)
+                        .NullArray(NpgsqlDbType.Bigint)
+                        .NullArray(NpgsqlDbType.Text)
+                        .NullArray(NpgsqlDbType.Text)
+                        .NullArray(NpgsqlDbType.Text)
+                        .NullArray(NpgsqlDbType.Text)
+                        .NullArray(NpgsqlDbType.Text);
                 }
 
                 return false;
@@ -260,18 +259,19 @@ internal abstract partial class WorkflowKernel
                 k++;
             }
 
-            AddColumn(parameters, NpgsqlDbType.Integer, ords);
-            AddColumn(parameters, NpgsqlDbType.Smallint, kinds);
-            AddColumn(parameters, NpgsqlDbType.Uuid, uuid1);
-            AddColumn(parameters, NpgsqlDbType.Uuid, uuid2);
-            AddColumn(parameters, NpgsqlDbType.Uuid, uuid3);
-            AddColumn(parameters, NpgsqlDbType.Integer, integers);
-            AddColumn(parameters, NpgsqlDbType.Bigint, bigs);
-            AddColumn(parameters, NpgsqlDbType.Text, text1);
-            AddColumn(parameters, NpgsqlDbType.Text, text2);
-            AddColumn(parameters, NpgsqlDbType.Text, text3);
-            AddColumn(parameters, NpgsqlDbType.Text, text4);
-            AddColumn(parameters, NpgsqlDbType.Text, text5);
+            PgParamBuilder.For(parameters)
+                .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(ords))
+                .Array(NpgsqlDbType.Smallint, PooledUnnestColumn<short>.WrapBorrowed(kinds))
+                .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid?>.WrapBorrowed(uuid1))
+                .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid?>.WrapBorrowed(uuid2))
+                .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid?>.WrapBorrowed(uuid3))
+                .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int?>.WrapBorrowed(integers))
+                .Array(NpgsqlDbType.Bigint, PooledUnnestColumn<long?>.WrapBorrowed(bigs))
+                .Array(NpgsqlDbType.Text, PooledUnnestColumn<string?>.WrapBorrowed(text1))
+                .Array(NpgsqlDbType.Text, PooledUnnestColumn<string?>.WrapBorrowed(text2))
+                .Array(NpgsqlDbType.Text, PooledUnnestColumn<string?>.WrapBorrowed(text3))
+                .Array(NpgsqlDbType.Text, PooledUnnestColumn<string?>.WrapBorrowed(text4))
+                .Array(NpgsqlDbType.Text, PooledUnnestColumn<string?>.WrapBorrowed(text5));
             return true;
         }
     }

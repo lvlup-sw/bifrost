@@ -4,6 +4,7 @@ using Bifrost.Contracts;
 using Bifrost.Durable.Workflow.Scheduling;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services.Compilation;
 using Bifrost.Services.Scheduling;
 using Microsoft.Extensions.DependencyInjection;
@@ -143,7 +144,7 @@ public sealed partial class WorkflowCoordinatorTests
         var bindings = new PostgresScheduleBindings(compiled.Dispatcher, compiled.Digest,
             [ScheduleProjection.Create("flow.seed", number, FixtureFairnessJson.Default.Int32, SeedFlow)], []);
         var policy = new ProducerPolicy { Allowed = false };
-        await using var db = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var db = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
         await new PostgresWorkflowScheduleJournal(db).InitializeAsync(ct);
         await using var fixture = await Fixture.StartAsync(service: compiled, customBindings: InvokeScheduledBindings, configureProducer: services =>
         {
@@ -180,7 +181,8 @@ public sealed partial class WorkflowCoordinatorTests
             var grant = new DurableWorkflowStartGrant(JobStartAccess.Allowed, JsonSerializer.SerializeToElement(new { }), sourceName, 1);
             for (var attempt = 0; attempt < 2; attempt++)
             {
-                await using var connection = await fixture.Database.OpenConnectionAsync(ct);
+                await using var connectionScope = await WorkflowConnectionScope.OpenAsync(fixture.Database, ct);
+                var connection = connectionScope.Connection;
                 await using var transaction = await connection.BeginTransactionAsync(ct);
                 var (result, commit) = await fixture.Coordinator.StartProducerInCallerTransactionAsync(transaction, actor,
                     new JobKeyV1(schedule.Service, "flow", 1), run.Workflow, Schema, Json(5), sourceName, grant, ct);
@@ -191,7 +193,7 @@ public sealed partial class WorkflowCoordinatorTests
                     await index.DescribeStartAsync(transaction, tenant, WorkflowRunDocument.Key(run), kind, sourceName, [], ct);
                 }
 
-                await transaction.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(transaction, ct);
                 await commit.AfterCommitAsync();
             }
         }
@@ -280,7 +282,8 @@ public sealed partial class WorkflowCoordinatorTests
         OperationsStore store, WorkflowRunDocument seed, int count)
     {
         var list = new List<WorkflowRunDocument>();
-        await using var connection = await database.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync();
         string serviceSchema = fixture.Documents.Options.DatabaseSchemaName;
         string[] names = ["import", "poll", "heartbeat"];
@@ -299,17 +302,18 @@ public sealed partial class WorkflowCoordinatorTests
                     generation, revision, status, started_at, updated_at, service_schema)
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, $10, $10, $11)
                 """, connection, transaction);
-            insert.Parameters.AddWithValue(run.Tenant);
-            insert.Parameters.AddWithValue(run.Workflow.Name);
-            insert.Parameters.AddWithValue(run.Workflow.Version);
-            insert.Parameters.AddWithValue(run.Scope);
-            insert.Parameters.AddWithValue(doc.Id);
-            insert.Parameters.AddWithValue(run.ActivationId ?? "test");
-            insert.Parameters.AddWithValue(run.GraphDigest);
-            insert.Parameters.AddWithValue(run.Generation);
-            insert.Parameters.AddWithValue(doc.TerminalOutcome is null ? "Running" : "Failed");
-            insert.Parameters.AddWithValue(capturedAt);
-            insert.Parameters.AddWithValue(serviceSchema);
+            PgParamBuilder.For(insert.Parameters)
+                .Text(run.Tenant)
+                .Text(run.Workflow.Name)
+                .Int(run.Workflow.Version)
+                .Text(run.Scope)
+                .Uuid(doc.Id)
+                .Text(run.ActivationId ?? "test")
+                .Text(run.GraphDigest)
+                .BigInt(run.Generation)
+                .Text(doc.TerminalOutcome is null ? "Running" : "Failed")
+                .TimestampTz(capturedAt)
+                .Text(serviceSchema);
             await insert.ExecuteNonQueryAsync();
             list.Add(doc);
         }
@@ -320,7 +324,7 @@ public sealed partial class WorkflowCoordinatorTests
                 [i % 2 == 0 ? "app:region=west" : "app:region=east"]);
         }
 
-        await transaction.CommitAsync();
+        await FencedCommit.CommitOnceAsync(transaction);
         return list;
     }
 }

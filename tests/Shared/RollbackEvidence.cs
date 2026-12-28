@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Tests.Shared;
@@ -65,8 +66,9 @@ internal static class RollbackEvidence
                     WHERE b.run_id = run.run_id)
             FROM run
             """);
-        command.Parameters.AddWithValue(tenant);
-        command.Parameters.AddWithValue(scope);
+        PgParamBuilder.For(command.Parameters)
+            .Text(tenant)
+            .Text(scope);
         return await command.ExecuteScalarAsync() as string;
     }
 }

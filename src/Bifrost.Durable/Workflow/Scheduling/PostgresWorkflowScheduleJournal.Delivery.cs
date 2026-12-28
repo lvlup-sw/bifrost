@@ -90,7 +90,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
         Timestamp(claim, expiresAt);
         BindGraphs(claim, graphDigests);
         var result = await claim.ExecuteScalarAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
         DurableExecutionTelemetry.RecordScheduleSettlement(WorkflowOccurrenceStatus.NeedsReview, expired.Count);
         return result is string body
             ? new(JsonSerializer.Deserialize(body, ScheduleJsonContext.Default.WorkflowOccurrence)

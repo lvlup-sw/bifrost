@@ -9,6 +9,7 @@ using System.Diagnostics;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 
@@ -420,7 +421,7 @@ public sealed class RedisAdvisoryWakeNotifierTests
 
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddSingleton(_ => Npgsql.NpgsqlDataSource.Create("Host=127.0.0.1;Database=bifrost_test;Username=postgres"));
+        services.AddSingleton(_ => BifrostNpgsqlDataSourceDefaults.CreatePooled("Host=127.0.0.1;Database=bifrost_test;Username=postgres"));
         services.AddSingleton(node.Multiplexer);
         services.AddBifrostDurableRedisWake(options =>
         {

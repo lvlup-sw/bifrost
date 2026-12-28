@@ -55,12 +55,11 @@ public sealed partial class ManagedRecoveryRuntimeGate
     private async Task<(ServerState? Stale, bool Restored)> CheckIdentityAsync(RecoveryEpoch epoch, string? generation,
         CancellationToken cancellationToken)
     {
-        await using var command = this.workload.CreateCommand($"""
-            SELECT e.epoch, e.server_address, e.server_port, e.system_identifier, e.endpoint_generation, server.*,
-                   e.restored_at IS NOT NULL
-            FROM ({this.IdentityQuery}) AS server(address, port, system_identifier, in_recovery)
-            LEFT JOIN bifrost_allocation.managed_epoch e ON e.installation = $1
-            """);
+        const string Prefix = "SELECT e.epoch, e.server_address, e.server_port, e.system_identifier, e.endpoint_generation, server.*, e.restored_at IS NOT NULL FROM (";
+        const string Suffix = ") AS server(address, port, system_identifier, in_recovery) LEFT JOIN bifrost_allocation.managed_epoch e ON e.installation = $1";
+        await using var command = this.workload.CreateCommand(this.systemReadable
+            ? Prefix + ReadableIdentityQuery + Suffix
+            : Prefix + LimitedIdentityQuery + Suffix);
         PgParamBuilder.For(command.Parameters).Text(epoch.Installation);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         await reader.ReadAsync(cancellationToken);
@@ -207,8 +206,9 @@ public sealed partial class ManagedRecoveryRuntimeGate
         var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await using (var timeout = new NpgsqlCommand(
-            $"SET LOCAL lock_timeout = {(long)Math.Clamp(this.options.DrainTimeout.TotalMilliseconds, 1000, int.MaxValue)}", connection, transaction))
+            "SELECT pg_catalog.set_config('lock_timeout', $1::bigint::text, true)", connection, transaction))
         {
+            PgParamBuilder.For(timeout.Parameters).BigInt((long)Math.Clamp(this.options.DrainTimeout.TotalMilliseconds, 1000, int.MaxValue));
             await timeout.ExecuteNonQueryAsync(cancellationToken);
         }
 
@@ -295,7 +295,7 @@ public sealed partial class ManagedRecoveryRuntimeGate
             }
         }
 
-        await transaction.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
         var epoch = new RecoveryEpoch(installation, next);
         await this.highWater.WriteAsync(epoch, cancellationToken);
         var previous = this.Adopt(epoch, cancellationToken);
@@ -362,7 +362,7 @@ public sealed partial class ManagedRecoveryRuntimeGate
             return false;
         }
 
-        await transaction.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
         var epoch = new RecoveryEpoch(this.options.Installation, row);
         await this.highWater.WriteAsync(epoch, cancellationToken);
         var previous = this.Adopt(epoch, cancellationToken);

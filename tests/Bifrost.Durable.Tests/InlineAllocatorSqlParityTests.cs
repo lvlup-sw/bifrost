@@ -7,6 +7,7 @@
 using System.Reflection;
 using System.Text.RegularExpressions;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 using Bifrost.Durable.Allocation;
@@ -34,12 +35,12 @@ public sealed partial class InlineAllocatorSqlParityTests
     [Arguments("handoff_freed_slots_batch_fast", "HandOffFreedSlotsBatchSql")]
     public async Task InlineStatementMatchesInstalledFunctionBody(string function, string constant)
     {
-        await using var dataSource = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(DatabaseVariable)!);
-        await using (var connection = await dataSource.OpenConnectionAsync())
-        await using (var transaction = await connection.BeginTransactionAsync())
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(DatabaseVariable)!);
+        await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource))
+        await using (var transaction = await connectionScope.Connection.BeginTransactionAsync())
         {
             await new PostgresAllocator().InitializeAsync(transaction);
-            await transaction.CommitAsync();
+            await FencedCommit.CommitOnceAsync(transaction);
         }
 
         await using var command = dataSource.CreateCommand(

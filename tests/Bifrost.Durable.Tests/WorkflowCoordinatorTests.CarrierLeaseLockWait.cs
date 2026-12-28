@@ -15,6 +15,7 @@ using Bifrost.Durable.Workflow.Effects;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Microsoft.Extensions.DependencyInjection;
@@ -552,7 +553,7 @@ public sealed partial class WorkflowCoordinatorTests
                             await role.DisposeAsync();
                         }
 
-                        await ExecuteOnAsync(admin, $"DROP DATABASE IF EXISTS \"{databaseName}\" WITH (FORCE)");
+                        await ExecuteOnAsync(admin, $"DROP DATABASE IF EXISTS {PgIdentifier.Quote(databaseName)} WITH (FORCE)");
                     }
 
                     throw;
@@ -579,7 +580,7 @@ public sealed partial class WorkflowCoordinatorTests
                 {
                     if (direct)
                     {
-                        await using var source = NpgsqlDataSource.Create(this.role.ConnectionString);
+                        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(this.role.ConnectionString);
                         bool changed = park
                             ? await DirectStepExecutionService.TryParkDirectLeaseForTimedRetryAsync(source, this.Claim, this.retryDelay, cancellationToken)
                             : await DirectStepExecutionService.TryRotateDirectLeaseForRetryAsync(source, this.Claim, this.lease, cancellationToken) is not null;
@@ -630,36 +631,39 @@ public sealed partial class WorkflowCoordinatorTests
             /// </summary>
             public async Task RunSqlFromBeforeTheFixAsync(bool park, StoredRows held, Guid rotatedLease, CancellationToken cancellationToken)
             {
-                await using NpgsqlConnection connection = new(this.role.ConnectionString);
-                await connection.OpenAsync(cancellationToken);
+                await using var connectionLeaseScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.role.ConnectionString, cancellationToken);
+                var connection = connectionLeaseScope.Connection;
                 await using NpgsqlCommand command = new(park ? SqlFromBeforeTheFix.ParkCarrier : SqlFromBeforeTheFix.RotateCarrier, connection);
-                command.Parameters.AddWithValue(this.Tenant);
-                command.Parameters.AddWithValue(this.WorkId);
+                PgParamBuilder.For(command.Parameters)
+                    .Text(this.Tenant)
+                    .Uuid(this.WorkId);
                 if (park)
                 {
-                    command.Parameters.AddWithValue(this.retryDelay);
+                    PgParamBuilder.For(command.Parameters).Interval(this.retryDelay);
                 }
                 else
                 {
-                    command.Parameters.AddWithValue(rotatedLease);
-                    command.Parameters.AddWithValue(this.lease);
+                    PgParamBuilder.For(command.Parameters)
+                        .Uuid(rotatedLease)
+                        .Interval(this.lease);
                 }
 
-                command.Parameters.AddWithValue(held.Generation);
-                command.Parameters.AddWithValue(held.LeaseId!.Value);
+                PgParamBuilder.For(command.Parameters)
+                    .BigInt(held.Generation)
+                    .Uuid(held.LeaseId!.Value);
                 await command.ExecuteNonQueryAsync(cancellationToken);
             }
 
             /// <summary>Describes each allocator row of the tenant, for a failure message.</summary>
             public async Task<string> DescribeAllocatorRowsAsync()
             {
-                await using NpgsqlConnection connection = new(this.role.ConnectionString);
-                await connection.OpenAsync();
+                await using var connectionLeaseScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.role.ConnectionString);
+                var connection = connectionLeaseScope.Connection;
                 await using NpgsqlCommand command = new(
                     "SELECT string_agg(format('work %s lease %s outcome %s retry %s recheck %s fast %s pool %s', work_id, lease_id, outcome_kind, supervisor_retry_at, external_recheck_at, fast_claim, pool), '; ' ORDER BY work_id) " +
                     "FROM bifrost_allocation.intent WHERE tenant = $1",
                     connection);
-                command.Parameters.AddWithValue(this.Tenant);
+                PgParamBuilder.For(command.Parameters).Text(this.Tenant);
                 return "Allocator rows: " + (await command.ExecuteScalarAsync() as string ?? "none") + ".";
             }
 
@@ -669,8 +673,8 @@ public sealed partial class WorkflowCoordinatorTests
             /// <summary>Reads <c>supervisor_waiting</c> of the allocator row of the case: null, true or false.</summary>
             public async Task<bool?> ReadSupervisorWaitingAsync()
             {
-                await using NpgsqlConnection connection = new(this.role.ConnectionString);
-                await connection.OpenAsync();
+                await using var connectionLeaseScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.role.ConnectionString);
+                var connection = connectionLeaseScope.Connection;
                 await using NpgsqlCommand command = new("SELECT supervisor_waiting " + this.RowSql, connection);
                 return await command.ExecuteScalarAsync() as bool?;
             }
@@ -699,8 +703,8 @@ public sealed partial class WorkflowCoordinatorTests
 
             public async Task<StoredRows> ReadRowsAsync()
             {
-                await using NpgsqlConnection connection = new(this.role.ConnectionString);
-                await connection.OpenAsync();
+                await using var connectionLeaseScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.role.ConnectionString);
+                var connection = connectionLeaseScope.Connection;
                 await using NpgsqlCommand command = new(
                     $"""
                     SELECT i.generation, i.lease_id, i.lease_expires_at, i.external_recheck_at, i.supervisor_retry_at, i.fast_claim, i.fast_lease_id,
@@ -720,14 +724,14 @@ public sealed partial class WorkflowCoordinatorTests
 
                 return new StoredRows(
                     reader.GetInt64(0),
-                    await reader.IsDBNullAsync(1) ? null : reader.GetGuid(1),
-                    await reader.IsDBNullAsync(2) ? null : reader.GetFieldValue<DateTimeOffset>(2),
-                    await reader.IsDBNullAsync(3) ? null : reader.GetFieldValue<DateTimeOffset>(3),
-                    await reader.IsDBNullAsync(4) ? null : reader.GetFieldValue<DateTimeOffset>(4),
+                    PgRowReader.Over(reader).GuidOrNull(1),
+                    PgRowReader.Over(reader).DateTimeOffsetOrNull(2),
+                    PgRowReader.Over(reader).DateTimeOffsetOrNull(3),
+                    PgRowReader.Over(reader).DateTimeOffsetOrNull(4),
                     reader.GetBoolean(5),
-                    await reader.IsDBNullAsync(6) ? null : reader.GetGuid(6),
+                    PgRowReader.Over(reader).GuidOrNull(6),
                     reader.GetInt64(7),
-                    await reader.IsDBNullAsync(8) ? null : reader.GetInt64(8),
+                    PgRowReader.Over(reader).Int64OrNull(8),
                     reader.GetInt64(9),
                     reader.GetInt32(10));
             }
@@ -762,12 +766,9 @@ public sealed partial class WorkflowCoordinatorTests
                 {
                     this.host.Dispose();
                     await this.role.DisposeAsync();
-                    using (NpgsqlConnection pooled = new(this.ownerConnectionString))
-                    {
-                        NpgsqlConnection.ClearPool(pooled);
-                    }
+                    WorkflowConnectionScope.ClearPool(this.ownerConnectionString);
 
-                    await ExecuteOnAsync(this.adminConnectionString, $"DROP DATABASE IF EXISTS \"{this.databaseName}\" WITH (FORCE)");
+                    await ExecuteOnAsync(this.adminConnectionString, $"DROP DATABASE IF EXISTS {PgIdentifier.Quote(this.databaseName)} WITH (FORCE)");
                 }
             }
 
@@ -843,8 +844,8 @@ public sealed partial class WorkflowCoordinatorTests
 
             private static async Task<string[]> SchemasAsync(string ownerConnectionString)
             {
-                await using NpgsqlConnection connection = new(ownerConnectionString);
-                await connection.OpenAsync();
+                await using var connectionLeaseScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(ownerConnectionString);
+                var connection = connectionLeaseScope.Connection;
                 await using NpgsqlCommand command = new(
                     "SELECT nspname FROM pg_namespace WHERE nspname !~ '^pg_' AND nspname NOT IN ('information_schema', 'public') ORDER BY nspname",
                     connection);
@@ -860,8 +861,8 @@ public sealed partial class WorkflowCoordinatorTests
 
             private static async Task ExecuteOnAsync(string connectionString, string sql)
             {
-                await using NpgsqlConnection connection = new(connectionString);
-                await connection.OpenAsync();
+                await using var connectionLeaseScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+                var connection = connectionLeaseScope.Connection;
                 await using NpgsqlCommand command = new(sql, connection);
                 await command.ExecuteNonQueryAsync();
             }
@@ -875,12 +876,12 @@ public sealed partial class WorkflowCoordinatorTests
                 var started = (WorkflowStartResult<int>.Accepted)await client.StartAsync(RunHandle(service), 5, "lease-case").AsTask().WaitAsync(deadline);
                 this.run = started.Run;
                 await this.entered.Task.WaitAsync(deadline);
-                await using NpgsqlConnection connection = new(this.role.ConnectionString);
-                await connection.OpenAsync();
+                await using var connectionLeaseScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.role.ConnectionString);
+                var connection = connectionLeaseScope.Connection;
                 await using NpgsqlCommand command = new(
                     "SELECT work_id, scope, generation, invocation_id, lease_id FROM bifrost_allocation.intent WHERE tenant = $1 AND outcome_kind IS NULL AND lease_id IS NOT NULL",
                     connection);
-                command.Parameters.AddWithValue(this.Tenant);
+                PgParamBuilder.For(command.Parameters).Text(this.Tenant);
                 await using NpgsqlDataReader reader = await command.ExecuteReaderAsync();
                 if (!await reader.ReadAsync())
                 {
@@ -912,13 +913,14 @@ public sealed partial class WorkflowCoordinatorTests
                            (SELECT count(*) FROM bifrost_allocation.visit_record AS v WHERE v.service_schema = '{this.Prefix}doc')
                     """,
                     connection);
-                command.Parameters.AddWithValue(this.Tenant);
-                command.Parameters.AddWithValue(this.WorkId);
+                PgParamBuilder.For(command.Parameters)
+                    .Text(this.Tenant)
+                    .Uuid(this.WorkId);
                 await using NpgsqlDataReader route = await command.ExecuteReaderAsync();
-                if (!await route.ReadAsync() || route.GetInt64(0) != 1 || await route.IsDBNullAsync(1) || !route.GetBoolean(1) || route.GetInt64(2) != 0)
+                if (!await route.ReadAsync() || route.GetInt64(0) != 1 || PgRowReader.Over(route).IsNull(1) || !route.GetBoolean(1) || route.GetInt64(2) != 0)
                 {
                     throw new LockWaitHarnessException(
-                        $"The run did not take the carrier route of the kernel: {route.GetInt64(0)} kernel runs, kernel payload {(await route.IsDBNullAsync(1) ? "none" : route.GetBoolean(1))}, {route.GetInt64(2)} visit records.");
+                        $"The run did not take the carrier route of the kernel: {route.GetInt64(0)} kernel runs, kernel payload {(PgRowReader.Over(route).IsNull(1) ? "none" : route.GetBoolean(1))}, {route.GetInt64(2)} visit records.");
                 }
             }
 
@@ -1058,15 +1060,16 @@ public sealed partial class WorkflowCoordinatorTests
 
             async Task<string> Stop(CancellationToken token)
             {
-                await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+                await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
                 var stopped = await EmbeddedWorkflowKernelStore.StopKernelWorkAsync(
                     source, "svc", "t", "flow", 1, "a", U(102), Guid.CreateVersion7(), 0, "amy", "stop", intent, catalog, null, null, () => DateTimeOffset.UtcNow,
                     async (commit, commitToken) =>
                     {
-                        await using var connection = await source.OpenConnectionAsync(commitToken);
+                        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source, commitToken);
+                        var connection = connectionScope.Connection;
                         await using var transaction = await connection.BeginTransactionAsync(commitToken);
                         var committed = await EmbeddedWorkflowKernelStore.CommitKernelWorkStopAsync(transaction, commit, commitToken);
-                        await transaction.CommitAsync(commitToken);
+                        await FencedCommit.CommitOnceAsync(transaction, commitToken);
                         return committed;
                     },
                     token);
@@ -1075,8 +1078,8 @@ public sealed partial class WorkflowCoordinatorTests
 
             async Task<string> OldStop(CancellationToken token)
             {
-                await using var connection = new NpgsqlConnection(db.ConnectionString);
-                await connection.OpenAsync(token);
+                await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString, token);
+                var connection = connectionScope.Connection;
                 await using var transaction = await connection.BeginTransactionAsync(token);
                 await using (var lockRun = new NpgsqlCommand(StopFromBeforeTheFix, connection, transaction))
                 {
@@ -1175,8 +1178,8 @@ public sealed partial class WorkflowCoordinatorTests
             var token = deadline.Token;
             await InstallAsync(db.ConnectionString, token);
             string application = "kstop-" + Guid.NewGuid().ToString("N")[..12];
-            await using var observer = NpgsqlDataSource.Create(db.ConnectionString);
-            await using var source = NpgsqlDataSource.Create(db.ConnectionString + ";Application Name=" + application);
+            await using var observer = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
+            await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString + ";Application Name=" + application);
             var seen = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
             var graph = Compile(cancellationSuccessor: true);
             var plain = new FixtureBindings(graph.Coordinator, Digest("lock-order"), null);
@@ -1184,7 +1187,7 @@ public sealed partial class WorkflowCoordinatorTests
             JsonElement Observed(BindingReference binding, ImmutableArray<JsonElement> args, WorkflowActivationContext context)
             {
                 using var count = observer.CreateCommand(OpenKernelTransactionSql);
-                count.Parameters.AddWithValue(application);
+                PgParamBuilder.For(count.Parameters).Text(application);
                 seen.TryAdd((long)count.ExecuteScalar()! == 0 ? binding.Id : binding.Id + " (open)", 0);
                 return plain.Invoke(binding, args, context);
             }
@@ -1196,10 +1199,11 @@ public sealed partial class WorkflowCoordinatorTests
                 "WITH pinned AS (UPDATE bifrost_server.workflow_run SET deployment_id = $1, graph_digest = $2, run_origin = $3::jsonb WHERE scope = 'a' RETURNING run_id) " +
                 "UPDATE bifrost_server.workflow_checkpoint SET state_envelope = '5'::jsonb WHERE run_id = (SELECT run_id FROM pinned)"))
             {
-                pin.Parameters.AddWithValue(activationId);
-                pin.Parameters.AddWithValue(graphDigest);
-                pin.Parameters.AddWithValue(
-                    "{\"c\":\"2026-12-18T00:00:00+00:00\",\"f\":" + JsonSerializer.Serialize(JsonSerializer.Serialize(DateTimeOffset.UtcNow.AddHours(1))) + "}");
+                PgParamBuilder.For(pin.Parameters)
+                    .Text(activationId)
+                    .Text(graphDigest)
+                    .Text(
+                        "{\"c\":\"2026-12-18T00:00:00+00:00\",\"f\":" + JsonSerializer.Serialize(JsonSerializer.Serialize(DateTimeOffset.UtcNow.AddHours(1))) + "}");
                 await pin.ExecuteNonQueryAsync(token);
             }
 
@@ -1218,7 +1222,8 @@ public sealed partial class WorkflowCoordinatorTests
             string status;
             if (plansUnderTheLock)
             {
-                await using var connection = await source.OpenConnectionAsync(token);
+                await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source, token);
+                var connection = connectionScope.Connection;
                 await using var transaction = await connection.BeginTransactionAsync(token);
                 await using (var lockRun = new NpgsqlCommand("SELECT 1 FROM bifrost_server.workflow_run WHERE scope = 'a' FOR NO KEY UPDATE", connection, transaction))
                 {
@@ -1229,7 +1234,7 @@ public sealed partial class WorkflowCoordinatorTests
                 var plan = (EmbeddedWorkflowKernelStore.KernelWorkStopPlan.Commit)EmbeddedWorkflowKernelStore.PlanKernelWorkStop(
                     snapshot, "svc", "t", U(102), decision, 0, "amy", "stop", intent, catalog, null, null, DateTimeOffset.UtcNow);
                 var committed = await EmbeddedWorkflowKernelStore.CommitKernelWorkStopAsync(transaction, plan, token);
-                await transaction.CommitAsync(token);
+                await FencedCommit.CommitOnceAsync(transaction, token);
                 status = committed.Code.ToString();
             }
             else
@@ -1238,10 +1243,11 @@ public sealed partial class WorkflowCoordinatorTests
                     source, "svc", "t", "flow", 1, "a", U(102), decision, 0, "amy", "stop", intent, catalog, null, null, () => DateTimeOffset.UtcNow,
                     async (commit, commitToken) =>
                     {
-                        await using var connection = await source.OpenConnectionAsync(commitToken);
+                        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source, commitToken);
+                        var connection = connectionScope.Connection;
                         await using var transaction = await connection.BeginTransactionAsync(commitToken);
                         var committed = await EmbeddedWorkflowKernelStore.CommitKernelWorkStopAsync(transaction, commit, commitToken);
-                        await transaction.CommitAsync(commitToken);
+                        await FencedCommit.CommitOnceAsync(transaction, commitToken);
                         return committed;
                     },
                     token);
@@ -1280,19 +1286,19 @@ public sealed partial class WorkflowCoordinatorTests
 
         private static async Task InstallAsync(string connectionString, CancellationToken cancellationToken)
         {
-            await using var connection = new NpgsqlConnection(connectionString);
-            await connection.OpenAsync(cancellationToken);
+            await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString, cancellationToken);
+            var connection = connectionScope.Connection;
             await using (var allocator = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken))
             {
                 await new PostgresAllocator().InitializeAsync(allocator, cancellationToken);
-                await allocator.CommitAsync(cancellationToken);
+                await FencedCommit.CommitOnceAsync(allocator, cancellationToken);
             }
 
             foreach (string store in new[] { "effects", "workflow" })
             {
                 await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
                 await Bifrost.Schema.SchemaMigrator.ApplyAsync(store, Bifrost.Schema.SchemaMigrator.CurrentTarget(store), transaction, cancellationToken);
-                await transaction.CommitAsync(cancellationToken);
+                await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
             }
 
             await using var fixture = new NpgsqlCommand(Fixture, connection);
@@ -1301,8 +1307,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         private static async Task<string> TextAsync(string connectionString, string sql, CancellationToken cancellationToken)
         {
-            await using var connection = new NpgsqlConnection(connectionString);
-            await connection.OpenAsync(cancellationToken);
+            await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString, cancellationToken);
+            var connection = connectionScope.Connection;
             await using var command = new NpgsqlCommand(sql, connection);
             return Convert.ToString(await command.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture) ?? string.Empty;
         }
@@ -2009,9 +2015,9 @@ public sealed partial class WorkflowCoordinatorTests
 
             await Assert.That(route).IsNotEqualTo("1/0/0").And.StartsWith("1/").And.EndsWith("/0")
                 .Because($"the run is a kernel run whose supervised step had a kernel intent, with no document ({route})");
-            await using var source = NpgsqlDataSource.Create(connection);
+            await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
             await using var launches = source.CreateCommand("SELECT payload::text FROM bifrost_allocation.supervisor_launch WHERE tenant = $1");
-            launches.Parameters.AddWithValue(tenant);
+            PgParamBuilder.For(launches.Parameters).Text(tenant);
             var carried = new List<WorkflowSupervisorLaunch>();
             await using (var reader = await launches.ExecuteReaderAsync(ct))
             {
@@ -2384,11 +2390,12 @@ public sealed partial class WorkflowCoordinatorTests
                 var handle = new WorkflowHandle<int>(compiled.Coordinator.Header.ServiceKey, run.Workflow.Name, run.Workflow.Version, Schema);
                 var producer = new DurableWorkflowClient(
                     host.Coordinator, new ProducerPolicy(), new RemoteJobPrincipal { TenantId = tenant, ActorId = "author" }, JsonSerializerOptions.Web);
-                await using var callerConnection = await host.Database.OpenConnectionAsync(ct);
+                await using var callerConnectionScope = await WorkflowConnectionScope.OpenAsync(host.Database, ct);
+                var callerConnection = callerConnectionScope.Connection;
                 await using var transaction = await callerConnection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, ct);
                 var (started, commit) = await producer.StartWorkflowAsync(handle, 5, "caller-" + tenant, transaction, ct);
                 await Assert.That(started is WorkflowStartResult.Accepted).IsTrue().Because(started.ToString());
-                await transaction.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(transaction, ct);
                 await commit.AfterCommitAsync();
                 var accepted = (WorkflowStartResult.Accepted)started;
                 run = run with { Scope = accepted.Receipt.Scope, Generation = accepted.Receipt.Generation };
@@ -2626,8 +2633,9 @@ public sealed partial class WorkflowCoordinatorTests
     private static async Task CarryKernelRunAsync(
         string connection, WorkflowRunIdentity run, string pool, AllocationLimits limits, bool marked, CancellationToken ct)
     {
-        await using var source = NpgsqlDataSource.Create(connection);
-        await using var conn = await source.OpenConnectionAsync(ct);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+        var conn = connScope.Connection;
         await using var tx = await conn.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, ct);
         await using (var carry = new NpgsqlCommand(
             """
@@ -2641,10 +2649,11 @@ public sealed partial class WorkflowCoordinatorTests
             conn,
             tx))
         {
-            carry.Parameters.AddWithValue(run.Tenant);
-            carry.Parameters.AddWithValue(run.Workflow.Name);
-            carry.Parameters.AddWithValue(run.Workflow.Version);
-            carry.Parameters.AddWithValue(run.Scope);
+            PgParamBuilder.For(carry.Parameters)
+                .Text(run.Tenant)
+                .Text(run.Workflow.Name)
+                .Int(run.Workflow.Version)
+                .Text(run.Scope);
             await carry.ExecuteNonQueryAsync(ct);
         }
 
@@ -2655,14 +2664,14 @@ public sealed partial class WorkflowCoordinatorTests
         })
         {
             await using var command = new NpgsqlCommand(reset, conn, tx);
-            command.Parameters.AddWithValue(pool);
+            PgParamBuilder.For(command.Parameters).Text(pool);
             await command.ExecuteNonQueryAsync(ct);
         }
 
         string generationScope;
         await using (var scopeRead = new NpgsqlCommand("SELECT scope FROM bifrost_allocation.generation WHERE tenant = $1", conn, tx))
         {
-            scopeRead.Parameters.AddWithValue(run.Tenant);
+            PgParamBuilder.For(scopeRead.Parameters).Text(run.Tenant);
             generationScope = (string)(await scopeRead.ExecuteScalarAsync(ct))!;
         }
 
@@ -2672,7 +2681,7 @@ public sealed partial class WorkflowCoordinatorTests
             run.Tenant, generationScope, run.Generation, Guid.CreateVersion7(), pool, "carried-first", payload, DateTimeOffset.UtcNow.AddHours(1));
         await Assert.That(await new PostgresAllocator().RecordWorkflowIntentAsync(tx, request, new WorkflowPendingLimits { Pool = 64, PerTenant = 16 }, 0, limits))
             .IsEqualTo(IntentStatus.Recorded);
-        await tx.CommitAsync(ct);
+        await FencedCommit.CommitOnceAsync(tx, ct);
     }
 
     /// <summary>The three-step workflow of the carrier cases, with a retry of two attempts and <paramref name="delay"/> on its first dispatch.</summary>
@@ -2704,11 +2713,11 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static async Task<string> ScalarTextAsync(string connection, string sql, CancellationToken cancellationToken, params object[] parameters)
     {
-        await using var source = NpgsqlDataSource.Create(connection);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
         await using var command = source.CreateCommand(sql);
         foreach (object parameter in parameters)
         {
-            command.Parameters.AddWithValue(parameter);
+            PgParamBuilder.For(command.Parameters).Dynamic(parameter);
         }
 
         return Convert.ToString(await command.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture) ?? string.Empty;

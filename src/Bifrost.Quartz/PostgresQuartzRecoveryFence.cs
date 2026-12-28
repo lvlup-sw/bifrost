@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Npgsql;
 
 using Bifrost.Durable.Workflow.Recovery;
@@ -43,7 +44,8 @@ public static class PostgresQuartzRecoveryFence
         ArgumentException.ThrowIfNullOrWhiteSpace(login);
         var schema = RequireSchema(tablePrefix);
         await recovery.VerifyHostAsync(epoch, cancellationToken);
-        await using var connection = await owner.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(owner, cancellationToken);
+        var connection = connectionScope.Connection;
         await recovery.VerifyControlDatabaseAsync(connection, cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await using (var initialize = new NpgsqlCommand("SELECT pg_advisory_xact_lock(628919204063929531)", connection, transaction))
@@ -72,35 +74,39 @@ public static class PostgresQuartzRecoveryFence
                 SELECT 1 FROM bifrost_recovery_control.quartz_login q JOIN eligible e USING (installation, epoch, login_oid)
                 WHERE q.schema_name = $1::name);
             """, connection, transaction);
-        enroll.Parameters.AddWithValue(schema);
-        enroll.Parameters.AddWithValue(login);
-        enroll.Parameters.AddWithValue(epoch.Installation);
-        enroll.Parameters.AddWithValue(epoch.Value);
+        PgParamBuilder.For(enroll.Parameters)
+            .Text(schema)
+            .Text(login)
+            .Text(epoch.Installation)
+            .BigInt(epoch.Value);
         if (await enroll.ExecuteScalarAsync(cancellationToken) is not true)
         {
             throw new RecoveryGateException("Quartz requires a dedicated fresh login for the current recovery epoch and schema.");
         }
 
         var tables = await InspectTablesAsync(connection, transaction, schema, login, cancellationToken);
-        var role = QuoteIdentifier(login);
+        var role = PgIdentifier.Quote(login);
         foreach (var table in tables)
         {
-            var name = $"{QuoteIdentifier(schema)}.{QuoteIdentifier(table.Name)}";
-            var guard = table.Fenced ? string.Empty : $"""
-                CREATE OR REPLACE TRIGGER bifrost_quartz_epoch BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON {name}
-                    FOR EACH STATEMENT EXECUTE FUNCTION bifrost_recovery_control.guard_quartz_mutation();
-                ALTER TABLE {name} ENABLE ALWAYS TRIGGER bifrost_quartz_epoch;
-                """;
-            await using var initialize = new NpgsqlCommand(guard + $"GRANT SELECT, INSERT, UPDATE, DELETE ON {name} TO {role};", connection, transaction);
+            var name = PgIdentifier.Qualify(schema, table.Name);
+            var sql = table.Fenced
+                ? $"GRANT SELECT, INSERT, UPDATE, DELETE ON {name} TO {role};"
+                : $"""
+                    CREATE OR REPLACE TRIGGER bifrost_quartz_epoch BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON {name}
+                        FOR EACH STATEMENT EXECUTE FUNCTION bifrost_recovery_control.guard_quartz_mutation();
+                    ALTER TABLE {name} ENABLE ALWAYS TRIGGER bifrost_quartz_epoch;
+                    GRANT SELECT, INSERT, UPDATE, DELETE ON {name} TO {role};
+                    """;
+            await using var initialize = new NpgsqlCommand(sql, connection, transaction);
             await initialize.ExecuteNonQueryAsync(cancellationToken);
         }
 
         await using var grant = new NpgsqlCommand($"""
-            GRANT USAGE ON SCHEMA {QuoteIdentifier(schema)}, bifrost_recovery_control TO {role};
+            GRANT USAGE ON SCHEMA {PgIdentifier.Quote(schema)}, bifrost_recovery_control TO {role};
             GRANT EXECUTE ON FUNCTION bifrost_recovery_control.quartz_issued_epoch(name) TO {role};
             """, connection, transaction);
         await grant.ExecuteNonQueryAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
     }
 
     internal static async Task VerifyAsync(
@@ -112,16 +118,19 @@ public static class PostgresQuartzRecoveryFence
         }
 
         var schema = RequireSchema(options.TablePrefix);
-        await using var connection = dataSource?.CreateConnection() ?? new NpgsqlConnection(options.ConnectionString);
-        await connection.OpenAsync(cancellationToken);
+        await using var scope = dataSource is null
+            ? await WorkflowConnectionScope.OpenFromConnectionStringAsync(options.ConnectionString, cancellationToken)
+            : await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        var connection = scope.Connection;
         await postgres.VerifyControlDatabaseAsync(connection, cancellationToken);
         await using var verify = new NpgsqlCommand("""
             SELECT SESSION_USER::text FROM bifrost_recovery_control.quartz_issued_epoch($1::name)
                 WHERE installation = $2 AND epoch = $3
             """, connection);
-        verify.Parameters.AddWithValue(schema);
-        verify.Parameters.AddWithValue(recovery.Epoch.Installation);
-        verify.Parameters.AddWithValue(recovery.Epoch.Value);
+        PgParamBuilder.For(verify.Parameters)
+            .Text(schema)
+            .Text(recovery.Epoch.Installation)
+            .BigInt(recovery.Epoch.Value);
         if (await verify.ExecuteScalarAsync(cancellationToken) is not string login ||
             (await InspectTablesAsync(connection, null, schema, login, cancellationToken)).Any(table => !table.Fenced))
         {
@@ -146,8 +155,9 @@ public static class PostgresQuartzRecoveryFence
         NpgsqlTransaction? transaction, string schema, string login, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(ReadTables, connection, transaction);
-        command.Parameters.AddWithValue(schema);
-        command.Parameters.AddWithValue(login);
+        PgParamBuilder.For(command.Parameters)
+            .Text(schema)
+            .Text(login);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var tables = new List<(string Name, bool Fenced)>();
         while (await reader.ReadAsync(cancellationToken))
@@ -167,6 +177,4 @@ public static class PostgresQuartzRecoveryFence
 
         return tables;
     }
-
-    private static string QuoteIdentifier(string value) => $"\"{value.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
 }

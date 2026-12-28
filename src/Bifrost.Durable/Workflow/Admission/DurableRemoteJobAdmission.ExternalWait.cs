@@ -2,6 +2,7 @@ using Bifrost.Contracts;
 
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
+using Bifrost.Postgres;
 
 namespace Bifrost.Durable.Workflow;
 
@@ -42,7 +43,8 @@ internal sealed partial class DurableRemoteJobAdmission : IDurableExternalWaitHi
             return null;
         }
 
-        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var tx = await VisitAndResultStore.BeginReadOnlySnapshotAsync(connection, cancellationToken);
         await using var session = documents.LightweightSession(tx);
         var visit = await this.ReadLineageVisitAsync(tx, session, principal, job, workId, cancellationToken);

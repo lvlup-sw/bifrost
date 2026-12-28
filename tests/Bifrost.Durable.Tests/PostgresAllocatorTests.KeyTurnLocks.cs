@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Npgsql;
 
 using NpgsqlTypes;
@@ -22,15 +23,18 @@ public sealed partial class PostgresAllocatorTests
     public async Task CrossOrderedPendingRetirementsBothCommit()
     {
         await using var dataSource = await this.StartAsync();
-        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
         string pool = $"turn-cross-{Guid.NewGuid():N}";
         var limits = WarmLimits("KeyedRelaxed");
         await this.SeedWarmPoolAsync(connection, pool, limits, 16, keyed: true);
         var a = await PendingOfKeyAsync(connection, pool, "k0");
         var b = await PendingOfKeyAsync(connection, pool, "k1");
 
-        await using var first = await dataSource.OpenConnectionAsync();
-        await using var second = await dataSource.OpenConnectionAsync();
+        await using var firstScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var first = firstScope.Connection;
+        await using var secondScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var second = secondScope.Connection;
         await using var tx1 = await first.BeginTransactionAsync();
         await using var tx2 = await second.BeginTransactionAsync();
         await DeletePendingAsync(first, tx1, a[0]);
@@ -41,15 +45,15 @@ public sealed partial class PostgresAllocatorTests
         await finished;
         if (finished == firstCrossing)
         {
-            await tx1.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx1);
             await secondCrossing.WaitAsync(TurnLockPatience);
-            await tx2.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx2);
         }
         else
         {
-            await tx2.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx2);
             await firstCrossing.WaitAsync(TurnLockPatience);
-            await tx1.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx1);
         }
 
         await Assert.That(await PendingOfKeyAsync(connection, pool, "k0")).IsEmpty();
@@ -65,22 +69,25 @@ public sealed partial class PostgresAllocatorTests
     public async Task RetirementKeepsTheTurnOfAKeyBeingAdmitted()
     {
         await using var dataSource = await this.StartAsync();
-        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
         string pool = $"turn-seed-{Guid.NewGuid():N}";
         var limits = WarmLimits("KeyedRelaxed");
         await this.SeedWarmPoolAsync(connection, pool, limits, 8, keyed: true);
         var existing = await PendingOfKeyAsync(connection, pool, "k0");
 
-        await using var admitting = await dataSource.OpenConnectionAsync();
+        await using var admittingScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var admitting = admittingScope.Connection;
         await using var admission = await admitting.BeginTransactionAsync();
         await this.RecordKeyedIntentAsync(admission, pool, "k0", limits);
 
-        await using var retiring = await dataSource.OpenConnectionAsync();
+        await using var retiringScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var retiring = retiringScope.Connection;
         await using var retirement = await retiring.BeginTransactionAsync();
         var retire = DeletePendingAsync(retiring, retirement, existing[0]);
-        await admission.CommitAsync();
+        await FencedCommit.CommitOnceAsync(admission);
         await retire.WaitAsync(TurnLockPatience);
-        await retirement.CommitAsync();
+        await FencedCommit.CommitOnceAsync(retirement);
 
         await Assert.That(await PendingOfKeyAsync(connection, pool, "k0")).Count().IsEqualTo(1);
         await Assert.That(await TurnExistsAsync(connection, pool, "k0")).IsTrue();
@@ -94,21 +101,24 @@ public sealed partial class PostgresAllocatorTests
     public async Task ConcurrentRetirementsOfOneKeyKeepItsTurnResidentUntilIdleSweep()
     {
         await using var dataSource = await this.StartAsync();
-        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
         string pool = $"turn-tail-{Guid.NewGuid():N}";
         var limits = WarmLimits("KeyedRelaxed");
         await this.SeedWarmPoolAsync(connection, pool, limits, 16, keyed: true);
         var rows = await PendingOfKeyAsync(connection, pool, "k0");
 
-        await using var first = await dataSource.OpenConnectionAsync();
-        await using var second = await dataSource.OpenConnectionAsync();
+        await using var firstScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var first = firstScope.Connection;
+        await using var secondScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var second = secondScope.Connection;
         await using var tx1 = await first.BeginTransactionAsync();
         await using var tx2 = await second.BeginTransactionAsync();
         await DeletePendingAsync(first, tx1, rows[0]);
         var trailing = DeletePendingAsync(second, tx2, rows[1]);
-        await tx1.CommitAsync();
+        await FencedCommit.CommitOnceAsync(tx1);
         await trailing.WaitAsync(TurnLockPatience);
-        await tx2.CommitAsync();
+        await FencedCommit.CommitOnceAsync(tx2);
 
         await Assert.That(await PendingOfKeyAsync(connection, pool, "k0")).IsEmpty();
         await Assert.That(await TurnExistsAsync(connection, pool, "k0")).IsTrue();
@@ -135,7 +145,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task EmptyPoolSweepKeepsTheTurnOfAKeyBeingAdmitted()
     {
         await using var dataSource = await this.StartAsync();
-        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
         string pool = $"turn-sweep-{Guid.NewGuid():N}";
         var limits = WarmLimits("KeyedRelaxed");
         await this.SeedWarmPoolAsync(connection, pool, limits, 1, keyed: true);
@@ -153,24 +164,26 @@ public sealed partial class PostgresAllocatorTests
             "INSERT INTO bifrost_allocation.workflow_key_turn (pool, tenant, key, last_turn) VALUES ($1, 'tenant-warm', 'k1', 0)",
             connection))
         {
-            stale.Parameters.AddWithValue(pool);
+            PgParamBuilder.For(stale.Parameters).Text(pool);
             await stale.ExecuteNonQueryAsync();
         }
 
-        await using var admitting = await dataSource.OpenConnectionAsync();
+        await using var admittingScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var admitting = admittingScope.Connection;
         await using var admission = await admitting.BeginTransactionAsync();
         await this.RecordKeyedIntentAsync(admission, pool, "k1", limits);
 
-        await using var sweeping = await dataSource.OpenConnectionAsync();
+        await using var sweepingScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var sweeping = sweepingScope.Connection;
         await using (var sweep = await sweeping.BeginTransactionAsync())
         {
             var granted = await GrantRelaxedAsync(sweeping, sweep, pool, wanted: 8, limits.FairnessKey!.Concurrency)
                 .WaitAsync(TurnLockPatience);
             await Assert.That(granted).IsEmpty();
-            await sweep.CommitAsync();
+            await FencedCommit.CommitOnceAsync(sweep);
         }
 
-        await admission.CommitAsync();
+        await FencedCommit.CommitOnceAsync(admission);
 
         await Assert.That(await PendingOfKeyAsync(connection, pool, "k1")).Count().IsEqualTo(1);
         await Assert.That(await TurnExistsAsync(connection, pool, "k1")).IsTrue();
@@ -199,8 +212,9 @@ public sealed partial class PostgresAllocatorTests
         await using var read = new NpgsqlCommand(
             "SELECT invocation_id FROM bifrost_allocation.workflow_pending WHERE pool = $1 AND dispatch_key = $2 ORDER BY position",
             connection);
-        read.Parameters.AddWithValue(pool);
-        read.Parameters.AddWithValue(key);
+        PgParamBuilder.For(read.Parameters)
+            .Text(pool)
+            .Text(key);
         var rows = new List<Guid>();
         await using var reader = await read.ExecuteReaderAsync();
         while (await reader.ReadAsync())
@@ -226,8 +240,9 @@ public sealed partial class PostgresAllocatorTests
         await using var read = new NpgsqlCommand(
             "SELECT EXISTS (SELECT 1 FROM bifrost_allocation.workflow_key_turn WHERE pool = $1 AND tenant = 'tenant-warm' AND key = $2)",
             connection);
-        read.Parameters.AddWithValue(pool);
-        read.Parameters.AddWithValue(key);
+        PgParamBuilder.For(read.Parameters)
+            .Text(pool)
+            .Text(key);
         return (bool)((await read.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 }

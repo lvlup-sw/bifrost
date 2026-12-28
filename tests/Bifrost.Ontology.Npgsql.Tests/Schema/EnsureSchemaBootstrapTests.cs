@@ -1,4 +1,5 @@
 using System.Linq.Expressions;
+using Bifrost.Postgres;
 using global::Npgsql;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -296,7 +297,7 @@ public class EnsureSchemaBootstrapTests
 
         public static async Task<BootstrapHarness> CreateAsync(string connectionString, OntologyGraph graph)
         {
-            var dataSource = NpgsqlDataSource.Create(connectionString);
+            var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString);
             var harness = new BootstrapHarness(dataSource, graph);
             try
             {
@@ -319,7 +320,7 @@ public class EnsureSchemaBootstrapTests
         public async Task<bool> TableExistsAsync(string table)
         {
             await using var cmd = _dataSource.CreateCommand("SELECT to_regclass(@qualified) IS NOT NULL;");
-            cmd.Parameters.AddWithValue("qualified", $"\"{_schema}\".\"{table}\"");
+            PgParamBuilder.For(cmd.Parameters).Text("qualified", Bifrost.Postgres.PgIdentifier.Qualify(_schema, table).Sql);
             var scalar = await cmd.ExecuteScalarAsync();
             return scalar is true;
         }

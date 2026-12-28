@@ -5,7 +5,6 @@
 // =============================================================================
 
 using System.Data;
-using System.Data.Common;
 using System.Text.Json;
 
 using Bifrost.Buffers;
@@ -72,9 +71,9 @@ public static class PostgresDurableAgentSessionStoreRegistration
         ArgumentNullException.ThrowIfNull(services);
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
         var options = ValidateOptions(configure);
-        string normalized = ApplyDefaultDataSourceSettings(connectionString);
+        string normalized = BifrostNpgsqlDataSourceDefaults.Normalize(connectionString);
         services.RemoveAll<PostgresDurableAgentSessionStore>();
-        services.AddSingleton(_ => new PostgresDurableAgentSessionStore(NpgsqlDataSource.Create(normalized), options, ownsDataSource: true));
+        services.AddSingleton(_ => new PostgresDurableAgentSessionStore(BifrostNpgsqlDataSourceDefaults.CreatePooled(normalized), options, ownsDataSource: true));
         services.RemoveAll<IDurableAgentSessionStore>();
         services.AddSingleton<IDurableAgentSessionStore>(provider => provider.GetRequiredService<PostgresDurableAgentSessionStore>());
         return services;
@@ -117,28 +116,6 @@ public static class PostgresDurableAgentSessionStoreRegistration
             PostgresDurableAgentSessionStore.MinimumLeaseDuration,
             nameof(configure));
         return options;
-    }
-
-    private static string ApplyDefaultDataSourceSettings(string connectionString)
-    {
-        var builder = new NpgsqlConnectionStringBuilder(connectionString);
-        var raw = new DbConnectionStringBuilder { ConnectionString = builder.ConnectionString };
-        if (!raw.ContainsKey("No Reset On Close") && !raw.ContainsKey("NoResetOnClose"))
-        {
-            builder.NoResetOnClose = true;
-        }
-
-        if (!raw.ContainsKey("Max Auto Prepare") && !raw.ContainsKey("MaxAutoPrepare"))
-        {
-            builder.MaxAutoPrepare = 64;
-        }
-
-        if (!raw.ContainsKey("Auto Prepare Min Usages") && !raw.ContainsKey("AutoPrepareMinUsages") && builder.MaxAutoPrepare > 0)
-        {
-            builder.AutoPrepareMinUsages = 2;
-        }
-
-        return builder.ConnectionString;
     }
 }
 
@@ -291,7 +268,7 @@ public sealed class PostgresDurableAgentSessionStore : IRenewableAgentSessionSto
         await using var scope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
         await using var transaction = await scope.Connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         await this.InitializeAsync(transaction, cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
     }
 
     /// <summary>Applies the current <c>effects</c> store migrations inside the caller's read-committed migration transaction.</summary>

@@ -4,6 +4,7 @@ using System.Text.Json;
 
 using Bifrost.Execution;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -41,9 +42,9 @@ internal static class AgentStream
         var clients = new SuiteClients(context.Profile);
         await using var scopes = new ClientScopes(host.Services);
         context.Load.Finished = async warmUp => (await ReadAsync(database.Harness, warmUp ? WarmUp : Measured)).Where(run => run.Status is "Succeeded" or "Failed" or "Cancelled").Select(run => run.Run);
-        await using (var harness = new NpgsqlConnection(database.Harness))
+        await using (var harnessScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(database.Harness))
         {
-            await harness.OpenAsync();
+            var harness = harnessScope.Connection;
             await context.Load.WarmUpAsync(
                 run => StartAsync(clients, scopes, WarmUp, run, deadline),
                 async () =>
@@ -114,8 +115,8 @@ internal static class AgentStream
     /// <summary>Reads the open work outside the counters of the cell.</summary>
     private static async Task<List<(string Kind, long Count)>> OpenWorkAsync(string harness)
     {
-        await using var connection = new NpgsqlConnection(harness);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(harness);
+        var connection = connectionScope.Connection;
         await using var command = new NpgsqlCommand(SuiteBifrost.OpenWork(), connection);
         await using NpgsqlDataReader reader = await command.ExecuteReaderAsync();
         List<(string Kind, long Count)> open = [];
@@ -168,8 +169,8 @@ internal static class AgentStream
         SuiteCensus.Same("handler entries", runs.Select(run => (run, "agent")), context.Log.Entries.Select(entry => (entry.Run, entry.Step)));
         SuiteCensus.Same("streamed tokens and completions", runs.Select(agent.Expected), agent.Streamed);
         SuiteCensus.Delayed(runs.Length, context.Cell.Int("chunks") * context.Cell.Number("chunk_delay_ms"), context.Log.Bodies);
-        await using var connection = new NpgsqlConnection(harness);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(harness);
+        var connection = connectionScope.Connection;
         await using var retries = new NpgsqlCommand($"""
             SELECT (SELECT count(*) FROM bifrost_server.workflow_attempt_event a JOIN bifrost_server.workflow_run r USING (run_id) WHERE a.attempt > 1 AND r.scope LIKE '{Measured}-%')
                        + (SELECT count(*) FROM bifrost_allocation.supervisor_launch WHERE scope LIKE '{Measured}-%')
@@ -181,8 +182,8 @@ internal static class AgentStream
     /// <summary>Reads each run with the state and the time of its last checkpoint.</summary>
     private static async Task<List<StoredRun>> ReadAsync(string harness, string scope)
     {
-        await using var connection = new NpgsqlConnection(harness);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(harness);
+        var connection = connectionScope.Connection;
         await using var command = new NpgsqlCommand($"""
             SELECT r.scope, r.status, c.state_envelope::text,
                    (extract(epoch FROM r.started_at) * 1000000)::bigint * 1000, (extract(epoch FROM c.recorded_at) * 1000000)::bigint * 1000

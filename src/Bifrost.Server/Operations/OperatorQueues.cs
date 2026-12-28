@@ -3,6 +3,7 @@ using System.Text.Json;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Server;
@@ -45,7 +46,8 @@ public sealed partial class OperationsStore
         ArgumentNullException.ThrowIfNull(queue);
         if (queue.Environment == Guid.Empty || !ValidText(queue.Tenant, 256) || !ValidText(queue.Pool, 256) ||
             !ValidText(queue.Label, 128)) throw new ArgumentException("Invalid queue.", nameof(queue));
-        await using var db = await this.source.OpenConnectionAsync(cancellationToken);
+        await using var dbScope = await WorkflowConnectionScope.OpenAsync(this.source, cancellationToken);
+        var db = dbScope.Connection;
         await using var tx = await db.BeginTransactionAsync(cancellationToken);
         await using var ddl = QueueSql(tx, $"""
             CREATE TABLE IF NOT EXISTS {this.schema}.operator_batch (
@@ -72,17 +74,17 @@ public sealed partial class OperationsStore
             VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT(pool) DO UPDATE SET pool=excluded.pool
             WHERE (q.tenant,q.deployment,q.environment,q.development) =
                 (excluded.tenant,excluded.deployment,excluded.environment,excluded.development)
-            """, queue.Pool, queue.Tenant, this.schema, queue.Environment, queue.Label, queue.Development);
+            """, queue.Pool, queue.Tenant, this.schema.Sql, queue.Environment, queue.Label, queue.Development);
         if (await register.ExecuteNonQueryAsync(cancellationToken) != 1)
             throw new InvalidOperationException("Queue ownership mismatch.");
-        await tx.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(tx, cancellationToken);
         this.queues[queue.Environment] = queue;
     }
 
     private static NpgsqlCommand QueueSql(NpgsqlTransaction tx, string sql, params object[] args)
     {
         var command = new NpgsqlCommand(sql, tx.Connection, tx);
-        foreach (var value in args) command.Parameters.AddWithValue(value);
+        foreach (var value in args) PgParamBuilder.For(command.Parameters).Dynamic(value);
         return command;
     }
 
@@ -102,12 +104,11 @@ public sealed partial class OperationsStore
             (query.Action == "Rename" ? !ValidText(query.Label, 128) : query.Label != null))
             throw new ArgumentException("Unsupported queue command.", nameof(query));
 
-        await using var db = await this.source.OpenConnectionAsync(token);
+        await using var dbScope = await WorkflowConnectionScope.OpenAsync(this.source, token);
+        var db = dbScope.Connection;
         await using var tx = await db.BeginTransactionAsync(token);
-        await using var gate = QueueSql(tx, $"""
-            SELECT revision FROM bifrost_allocation.operator_queue WHERE environment=$1 AND tenant=$2 AND deployment=$3 AND pool=$4
-            FOR {(control ? "UPDATE" : "SHARE")}
-            """, env, tenant, this.schema, queue.Pool);
+        const string Revision = "SELECT revision FROM bifrost_allocation.operator_queue WHERE environment=$1 AND tenant=$2 AND deployment=$3 AND pool=$4";
+        await using var gate = QueueSql(tx, control ? Revision + " FOR UPDATE" : Revision + " FOR SHARE", env, tenant, this.schema.Sql, queue.Pool);
         if (await gate.ExecuteScalarAsync(token) is not int revision) return null;
         if (read) return await this.QueueResultAsync(tx, queue, query, null, token);
         if (!ValidText(actor, 256) || !ValidText(query.Reason, 512) ||
@@ -189,7 +190,7 @@ public sealed partial class OperationsStore
         }
 
         var result = await this.QueueResultAsync(tx, queue, query, batch, token);
-        await tx.CommitAsync(token);
+        await FencedCommit.CommitOnceAsync(tx, token);
         return result;
     }
 }

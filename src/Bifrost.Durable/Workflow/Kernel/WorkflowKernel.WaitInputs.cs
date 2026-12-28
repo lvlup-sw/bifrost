@@ -851,8 +851,16 @@ internal abstract partial class WorkflowKernel
     private static void AddScalar(NpgsqlCommand cmd, NpgsqlDbType type, object? value) =>
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = type, Value = value ?? DBNull.Value });
 
-    private static void AddArray<T>(NpgsqlCommand cmd, NpgsqlDbType element, T[]? values) =>
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | element, Value = values is null ? DBNull.Value : values });
+    private static void AddArray<T>(NpgsqlCommand cmd, NpgsqlDbType element, T[]? values)
+    {
+        if (values is null)
+        {
+            PgParamBuilder.For(cmd.Parameters).NullArray(element);
+            return;
+        }
+
+        PgParamBuilder.For(cmd.Parameters).Array(element, PooledUnnestColumn<T>.WrapBorrowed(values));
+    }
 
     private static Guid RequireId(Guid value, string name) =>
         value == Guid.Empty ? throw new ArgumentException("An identity is not the empty id.", name) : value;
@@ -1007,18 +1015,28 @@ internal abstract partial class WorkflowKernel
 
         foreach (int index in chunk)
         {
-            try
-            {
-                await this.CallApplyAsync(inputs, [index], options, results, cancellationToken);
-            }
-            catch (PostgresException exception) when (exception.SqlState == CarrierRefusedSqlState)
-            {
-                results[index] = CarrierRefusedInput();
-            }
-            catch (PostgresException exception) when (IsItemFault(exception))
-            {
-                results[index] = InvalidInput($"The database refused the item with SQLSTATE {exception.SqlState}.");
-            }
+            await this.ApplyIsolatedInputAsync(inputs, index, options, results, cancellationToken);
+        }
+    }
+
+    private async Task ApplyIsolatedInputAsync(
+        IReadOnlyList<WaitInput> inputs,
+        int index,
+        WaitInputBatchOptions options,
+        WaitInputResult?[] results,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await this.CallApplyAsync(inputs, [index], options, results, cancellationToken);
+        }
+        catch (PostgresException exception) when (exception.SqlState == CarrierRefusedSqlState)
+        {
+            results[index] = CarrierRefusedInput();
+        }
+        catch (PostgresException exception) when (IsItemFault(exception))
+        {
+            results[index] = InvalidInput($"The database refused the item with SQLSTATE {exception.SqlState}.");
         }
     }
 
@@ -1284,11 +1302,7 @@ internal abstract partial class WorkflowKernel
             return;
         }
 
-        cmd.Parameters.Add(new NpgsqlParameter
-        {
-            NpgsqlDbType = NpgsqlDbType.Array | elementDbType,
-            Value = DBNull.Value,
-        });
+        PgParamBuilder.For(cmd.Parameters).NullArray(elementDbType);
     }
 
     private static async ValueTask<StoredWaitInputResult?[]> ReadApplyChunkResultsAsync(

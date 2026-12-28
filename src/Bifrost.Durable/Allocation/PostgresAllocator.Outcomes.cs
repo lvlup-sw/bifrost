@@ -316,7 +316,7 @@ public sealed partial class PostgresAllocator
             outcome, timing, cancellationToken);
         if (result.Status == OutcomeStatus.Applied)
         {
-            await transaction.CommitAsync(cancellationToken);
+            await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
             if (timing.Elapsed is { } elapsed) diagnostics.PublishDuration(elapsed);
         }
 

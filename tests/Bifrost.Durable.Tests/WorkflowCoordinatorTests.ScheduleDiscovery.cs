@@ -1,6 +1,7 @@
 using Bifrost.AspNetCore;
 using Bifrost.Client;
 using Bifrost.Contracts;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Bifrost.Durable.Workflow.Scheduling;
@@ -29,7 +30,7 @@ public sealed partial class WorkflowCoordinatorTests
         WorkflowSchedule Calendar(string key, CadenceDefinition cadence) => new(new(service, tenant, key),
             new(key, 1, new("export", 1), cadence, "UTC", MissedOccurrencePolicy.Replay, 10,
                 new("project", [PlatformSchemas.Occurrence], "job-input")), new string('a', 64), now, TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(5));
-        await using var db = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        await using var db = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable)!);
         var registrations = new ServiceCollection();
         var callback = new DiscoveryCadence();
         registrations.AddBifrostScheduleCadence(_ => callback);

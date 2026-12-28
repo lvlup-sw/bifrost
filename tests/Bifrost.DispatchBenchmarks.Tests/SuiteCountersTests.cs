@@ -4,6 +4,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 using PostgresDispatchBench;
@@ -45,13 +46,13 @@ public sealed class SuiteCountersTests
     {
         BenchProfile profile = TestProfile.Load();
         await using SuiteDatabase database = await SuiteDatabase.CreateAsync(profile, _npgsql!, "suite_test");
-        await using NpgsqlDataSource pool = NpgsqlDataSource.Create(database.Worker("worker") + ";No Reset On Close=true");
+        await using NpgsqlDataSource pool = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.Worker("worker") + ";No Reset On Close=true");
         await using SuiteDatabase second = await SuiteDatabase.CreateAsync(profile, _npgsql!, "suite_test_second");
         await using var counters = new SuiteCounters(profile, [database, second], BenchCpu.ProcessCpuNs);
         await InsertAsync(pool, 125, create: true);
-        await using (var other = new NpgsqlConnection(second.Harness))
+        await using (var otherScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(second.Harness))
         {
-            await other.OpenAsync();
+            var other = otherScope.Connection;
             await using var table = new NpgsqlCommand("CREATE TABLE work AS SELECT generate_series(1, 7)", other);
             await table.ExecuteNonQueryAsync();
         }
@@ -101,10 +102,10 @@ public sealed class SuiteCountersTests
     {
         BenchProfile profile = TestProfile.Load();
         await using SuiteDatabase database = await SuiteDatabase.CreateAsync(profile, _npgsql!, "suite_test");
-        await using NpgsqlDataSource pool = NpgsqlDataSource.Create($"{database.Worker("worker")};Minimum Pool Size=0;Maximum Pool Size={Connections}");
+        await using NpgsqlDataSource pool = BifrostNpgsqlDataSourceDefaults.CreatePooled($"{database.Worker("worker")};Minimum Pool Size=0;Maximum Pool Size={Connections}");
         await using var counters = new SuiteCounters(profile, [database], BenchCpu.ProcessCpuNs);
         await InsertAsync(pool, 100, create: true);
-        await using (await pool.OpenConnectionAsync())
+        await using (var kept = await WorkflowConnectionScope.OpenAsync(pool))
         {
             await counters.BeforeAsync(pool);
         }
@@ -119,8 +120,8 @@ public sealed class SuiteCountersTests
     {
         BenchProfile profile = TestProfile.Load();
         await using SuiteDatabase database = await SuiteDatabase.CreateAsync(profile, _npgsql!, "suite_test");
-        await using NpgsqlDataSource pool = NpgsqlDataSource.Create(database.Worker("worker"));
-        await using NpgsqlDataSource other = NpgsqlDataSource.Create(database.Worker("other"));
+        await using NpgsqlDataSource pool = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.Worker("worker"));
+        await using NpgsqlDataSource other = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.Worker("other"));
         await using var counters = new SuiteCounters(profile, [database], BenchCpu.ProcessCpuNs);
         await InsertAsync(pool, 1, create: true);
         await InsertAsync(other, 1, create: false);
@@ -134,10 +135,11 @@ public sealed class SuiteCountersTests
     {
         BenchProfile profile = TestProfile.Load();
         await using SuiteDatabase database = await SuiteDatabase.CreateAsync(profile, _npgsql!, "suite_test");
-        await using NpgsqlDataSource pool = NpgsqlDataSource.Create(database.Worker("forgotten"));
+        await using NpgsqlDataSource pool = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.Worker("forgotten"));
         await using var counters = new SuiteCounters(profile, [database], BenchCpu.ProcessCpuNs);
         await counters.BeforeAsync(pool);
-        await using NpgsqlConnection held = await pool.OpenConnectionAsync();
+        await using var heldScope = await WorkflowConnectionScope.OpenAsync(pool);
+        var held = heldScope.Connection;
         await Assert.That(() => counters.AfterAsync(1, () => Task.CompletedTask)).Throws<TimeoutException>().WithMessageMatching("*forgotten*");
     }
 
@@ -146,7 +148,7 @@ public sealed class SuiteCountersTests
     {
         BenchProfile profile = TestProfile.Load();
         await using SuiteDatabase database = await SuiteDatabase.CreateAsync(profile, _npgsql!, "suite_test");
-        await using NpgsqlDataSource pool = NpgsqlDataSource.Create(database.Worker("worker"));
+        await using NpgsqlDataSource pool = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.Worker("worker"));
         await using var counters = new SuiteCounters(profile, [database], BenchCpu.ProcessCpuNs);
         await counters.BeforeAsync(pool);
         for (int columns = 1; columns <= 300; columns++)
@@ -168,7 +170,7 @@ public sealed class SuiteCountersTests
         BenchProfile profile = TestProfile.Load();
         await using SuiteDatabase database = await SuiteDatabase.CreateAsync(profile, _npgsql!, "suite_test");
         await Assert.That(() => SuiteCounters.CheckCommitsAsync(database)).Throws<InvalidOperationException>().WithMessageMatching("*they prove nothing*");
-        await using NpgsqlDataSource pool = NpgsqlDataSource.Create(database.Embedded("worker"));
+        await using NpgsqlDataSource pool = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.Embedded("worker"));
         await using (NpgsqlCommand command = pool.CreateCommand($"BEGIN; {sql}; COMMIT"))
         {
             await command.ExecuteNonQueryAsync();
@@ -192,7 +194,7 @@ public sealed class SuiteCountersTests
     {
         BenchProfile profile = TestProfile.Load();
         await using SuiteDatabase database = await SuiteDatabase.CreateAsync(profile, _npgsql!, "suite_test");
-        await using NpgsqlDataSource pool = NpgsqlDataSource.Create(database.Embedded("worker"));
+        await using NpgsqlDataSource pool = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.Embedded("worker"));
         await using (NpgsqlCommand create = pool.CreateCommand("CREATE SCHEMA bifrost_allocation; CREATE TABLE bifrost_allocation.pool (pool text PRIMARY KEY)"))
         {
             await create.ExecuteNonQueryAsync();
@@ -200,7 +202,7 @@ public sealed class SuiteCountersTests
 
         await using (NpgsqlCommand start = pool.CreateCommand(sql))
         {
-            start.Parameters.AddWithValue("bench");
+            PgParamBuilder.For(start.Parameters).Text("bench");
             await start.ExecuteNonQueryAsync();
         }
 
@@ -234,8 +236,8 @@ public sealed class SuiteCountersTests
     {
         BenchProfile profile = TestProfile.Load();
         await using SuiteDatabase database = await SuiteDatabase.CreateAsync(profile, _npgsql!, "suite_test");
-        await using NpgsqlDataSource pool = NpgsqlDataSource.Create(database.Embedded("worker"));
-        await using NpgsqlConnection? kept = engineKeepsOne ? await pool.OpenConnectionAsync() : null;
+        await using NpgsqlDataSource pool = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.Embedded("worker"));
+        await using var kept = engineKeepsOne ? await WorkflowConnectionScope.OpenAsync(pool) : default;
         await Assert.That((await BackendsAsync(database)).Count).IsEqualTo(engineKeepsOne ? 1 : 0);
         await Assert.That(await SuitePool.FillAsync(pool)).IsEqualTo(12);
         HashSet<int> filled = await BackendsAsync(database);
@@ -250,8 +252,8 @@ public sealed class SuiteCountersTests
 
     private static async Task<HashSet<int>> BackendsAsync(SuiteDatabase database)
     {
-        await using var connection = new NpgsqlConnection(database.Monitor);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(database.Monitor);
+        var connection = connectionScope.Connection;
         await using var command = new NpgsqlCommand("SELECT pid FROM pg_stat_activity WHERE datname = $1 AND application_name = 'worker'", connection) { Parameters = { new() { Value = database.Name } } };
         await using NpgsqlDataReader reader = await command.ExecuteReaderAsync();
         HashSet<int> pids = [];
@@ -299,7 +301,7 @@ public sealed class SuiteCountersTests
     private static async Task<SuiteRow> RunSmallEngineAsync(SuiteContext cell, bool wrongResult)
     {
         await using SuiteDatabase database = await SuiteDatabase.CreateAsync(cell.Profile, cell.Store.Text("postgres.npgsql"), "small");
-        await using NpgsqlDataSource pool = NpgsqlDataSource.Create(database.Worker("worker") + ";No Reset On Close=true");
+        await using NpgsqlDataSource pool = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.Worker("worker") + ";No Reset On Close=true");
         await using var counters = new SuiteCounters(cell.Profile, [database], BenchCpu.ProcessCpuNs);
         await ExecuteAsync("CREATE TABLE run (scope text, id int, started timestamptz DEFAULT clock_timestamp(), ended timestamptz, result int, PRIMARY KEY (scope, id))");
 
@@ -338,11 +340,11 @@ public sealed class SuiteCountersTests
 
         async Task<List<(RunTimes Times, int Result)>> ReadAsync(string scope)
         {
-            await using var connection = new NpgsqlConnection(database.Harness);
-            await connection.OpenAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(database.Harness);
+            var connection = connectionScope.Connection;
             await using var command = new NpgsqlCommand(
                 "SELECT id, (extract(epoch FROM started) * 1000000000)::bigint, (extract(epoch FROM ended) * 1000000000)::bigint, result FROM run WHERE scope = $1 AND ended IS NOT NULL", connection);
-            command.Parameters.AddWithValue(scope);
+            PgParamBuilder.For(command.Parameters).Text(scope);
             List<(RunTimes Times, int Result)> runs = [];
             await using NpgsqlDataReader reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync())
@@ -357,22 +359,21 @@ public sealed class SuiteCountersTests
     /// <summary>Commits <paramref name="each"/> inserts on each of <see cref="Connections"/> connections and leaves the connections in the pool.</summary>
     private static async Task InsertAsync(NpgsqlDataSource pool, int each, bool create)
     {
-        NpgsqlConnection[] connections = await Task.WhenAll(Enumerable.Range(0, Connections).Select(_ => pool.OpenConnectionAsync().AsTask()));
+        await using var connections = await WorkflowConnectionScope.OpenBatchAsync(pool, Connections);
         if (create)
         {
             await using var table = new NpgsqlCommand("CREATE TABLE work (id bigint GENERATED ALWAYS AS IDENTITY, note text NOT NULL)", connections[0]);
             await table.ExecuteNonQueryAsync();
         }
 
-        await Task.WhenAll(connections.Select(async connection =>
+        await Task.WhenAll(Enumerable.Range(0, connections.Count).Select(async index =>
         {
+            var connection = connections[index];
             await using var insert = new NpgsqlCommand("INSERT INTO work (note) VALUES ('x')", connection);
             for (int i = 0; i < each; i++)
             {
                 await insert.ExecuteNonQueryAsync();
             }
-
-            await connection.DisposeAsync();
         }));
     }
 }

@@ -8,12 +8,9 @@
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../../eng/Bifrost.Analyzers/Markers/ConventionMarkers.cs" Link="Shared/ConventionMarkers.cs" />
     <Compile Include="../../../src/Shared/Buffers/PooledArrayLease.cs" Link="Shared/PooledArrayLease.cs" />
-    <Compile Include="../../../src/Shared/Postgres/PooledUnnestColumn.cs" Link="Shared/PooledUnnestColumn.cs" />
-    <Compile Include="../../../src/Shared/Postgres/PgParamBuilder.cs" Link="Shared/PgParamBuilder.cs" />
-    <Compile Include="../../../src/Shared/Postgres/PgRowReader.cs" Link="Shared/PgRowReader.cs" />
     <Compile Include="../../../benchmarks/engines/postgres-dispatch/Shared/BenchCpu.cs" Link="Shared/BenchCpu.cs" />
     <PackageReference Include="Npgsql" />
   </ItemGroup>
+  <Import Project="../../../src/Shared/Postgres/Consumer.props" />
 </Project>

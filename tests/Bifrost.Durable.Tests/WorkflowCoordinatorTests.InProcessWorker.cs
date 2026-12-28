@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -110,9 +111,10 @@ public sealed partial class WorkflowCoordinatorTests
                      WHERE i.tenant = $1 AND i.work_id = $2
                      GROUP BY i.lease_id, i.lease_expires_at
                     """);
-                query.Parameters.AddWithValue(owner.Address.Tenant);
-                query.Parameters.AddWithValue(owner.WorkId);
-                query.Parameters.AddWithValue(presented.LeaseId);
+                PgParamBuilder.For(query.Parameters)
+                    .Text(owner.Address.Tenant)
+                    .Uuid(owner.WorkId)
+                    .Uuid(presented.LeaseId);
                 await using var row = await query.ExecuteReaderAsync(ct);
                 await Assert.That(await row.ReadAsync(ct)).IsTrue();
                 frames.Add([row.GetBoolean(0) ? 1 : 0, row.GetBoolean(1) ? 1 : 0,

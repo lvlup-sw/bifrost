@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -152,7 +153,8 @@ internal class OrderWork : SuiteWork
 
     private static Task<bool> StartAsync(SuiteHost host, string scope, int run, bool commit) => host.Clients.CallAsync(async () =>
     {
-        await using NpgsqlConnection connection = await host.Pool.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(host.Pool);
+        var connection = connectionScope.Connection;
         await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync();
         await using (var insert = new NpgsqlCommand(SuiteOutbox.InsertOrder, connection, transaction)
         {
@@ -174,7 +176,7 @@ internal class OrderWork : SuiteWork
 
             if (commit)
             {
-                await transaction.CommitAsync();
+                await FencedCommit.CommitOnceAsync(transaction);
                 await started.AfterCommitAsync();
             }
             else

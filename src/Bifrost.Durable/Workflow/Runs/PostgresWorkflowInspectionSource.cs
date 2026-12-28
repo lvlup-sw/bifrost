@@ -5,6 +5,7 @@
 // =============================================================================
 
 using Bifrost.Execution;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
@@ -202,15 +203,16 @@ internal sealed class PostgresWorkflowInspectionSource(
         var configs = new Dictionary<string, WorkflowInspectedPoolConfig>(StringComparer.Ordinal);
         var slices = new List<WorkflowInspectedPoolSlice>();
 
-        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        var connection = connectionScope.Connection;
         await using (var configCommand = new NpgsqlCommand(PoolConfigSql, connection))
         await using (var reader = await configCommand.ExecuteReaderAsync(cancellationToken))
         {
             while (await reader.ReadAsync(cancellationToken))
             {
                 string poolName = reader.GetString(0);
-                int? cap = await reader.IsDBNullAsync(1, cancellationToken) ? null : reader.GetInt32(1);
-                int? tenantCap = await reader.IsDBNullAsync(2, cancellationToken) ? null : reader.GetInt32(2);
+                int? cap = PgRowReader.Over(reader).Int32OrNull(1);
+                int? tenantCap = PgRowReader.Over(reader).Int32OrNull(2);
                 int stripes = reader.GetInt32(3);
                 configs[poolName] = new WorkflowInspectedPoolConfig(cap, tenantCap, stripes);
             }

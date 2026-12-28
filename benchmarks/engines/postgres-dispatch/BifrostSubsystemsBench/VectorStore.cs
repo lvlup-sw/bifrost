@@ -6,6 +6,7 @@ using Bifrost.Ontology.Embeddings;
 using Bifrost.Ontology.Npgsql;
 using Bifrost.Ontology.ObjectSets;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -104,8 +105,8 @@ internal sealed class VectorStore : IAsyncDisposable
         var store = new VectorStore(database, new SearchSettings(context.Cell), filtered);
         try
         {
-            await using var connection = new NpgsqlConnection(database.Harness);
-            await connection.OpenAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(database.Harness);
+            var connection = connectionScope.Connection;
             await ExecuteAsync(connection, "CREATE EXTENSION vector");
             await store.Provider.EnsureAllSchemasAsync();
             await using var definition = new NpgsqlCommand($"SELECT indexdef FROM pg_indexes WHERE indexname = '{Index}'", connection);
@@ -186,7 +187,8 @@ internal static class SearchClients
         string sql = string.Join("; ", store.Settings.Statements(store.Filtered));
         return async (query, category) =>
         {
-            await using NpgsqlConnection connection = await source.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source);
+            var connection = connectionScope.Connection;
             await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync();
             await using var command = new NpgsqlCommand(sql, connection, transaction);
             var p = Bifrost.Postgres.PgParamBuilder.For(command.Parameters);
@@ -208,7 +210,7 @@ internal static class SearchClients
                 }
             }
 
-            await transaction.CommitAsync();
+            await FencedCommit.CommitOnceAsync(transaction);
             return new SearchResult(documents, similarities);
         };
     }

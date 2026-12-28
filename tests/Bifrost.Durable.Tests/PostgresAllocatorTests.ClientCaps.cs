@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 
 using Bifrost.Durable.Allocation;
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.Tests;
@@ -30,23 +31,16 @@ public sealed partial class PostgresAllocatorTests
         async Task<CapTrial> MeasureAsync(int? cap)
         {
             await using var db = await template.CloneAsync();
-            await using var source = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(db.ConnectionString)
+            await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(db.ConnectionString)
             {
                 Pooling = true, MaxPoolSize = 8,
             }.ConnectionString);
             var limits = new AllocationLimits { FirstInFirstOut = true, Pool = cap ?? 1, PerTenant = cap ?? 1 };
-            await using var setup = await source.OpenConnectionAsync(ct);
-            var clients = new List<NpgsqlConnection>();
-            try
-            {
-                for (int i = 0; i < 4; i++) clients.Add(await source.OpenConnectionAsync(ct));
-                await RunAsync("warm", 96);
-                return await RunAsync("measured", jobs);
-            }
-            finally
-            {
-                foreach (var connection in clients) await connection.DisposeAsync();
-            }
+            await using var setupScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+            var setup = setupScope.Connection;
+            await using var clients = await WorkflowConnectionScope.OpenBatchAsync(source, 4, ct);
+            await RunAsync("warm", 96);
+            return await RunAsync("measured", jobs);
 
             async Task<CapTrial> RunAsync(string name, int count)
             {
@@ -126,12 +120,12 @@ public sealed partial class PostgresAllocatorTests
         var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(ct);
         try
         {
-            await using var connection = new NpgsqlConnection(db.ConnectionString);
-            await connection.OpenAsync(ct);
+            await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString, ct);
+            var connection = connectionScope.Connection;
             await using var tx = await connection.BeginTransactionAsync(ct);
             await new PostgresAllocator().InitializeAsync(tx, ct);
             await ExecuteAsync(connection, tx, "CREATE EXTENSION IF NOT EXISTS pg_stat_statements");
-            await tx.CommitAsync(ct);
+            await FencedCommit.CommitOnceAsync(tx, ct);
             return db;
         }
         catch

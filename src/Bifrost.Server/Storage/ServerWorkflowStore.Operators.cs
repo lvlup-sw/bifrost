@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Postgres;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -37,11 +38,12 @@ internal sealed partial class ServerWorkflowStore
             tx.Connection,
             tx))
         {
-            updateRun.Parameters.AddWithValue(tenant);
-            updateRun.Parameters.AddWithValue(workflowName);
-            updateRun.Parameters.AddWithValue(workflowVersion);
-            updateRun.Parameters.AddWithValue(scope);
-            updateRun.Parameters.AddWithValue(newGeneration);
+            PgParamBuilder.For(updateRun.Parameters)
+                .Text(tenant)
+                .Text(workflowName)
+                .Int(workflowVersion)
+                .Text(scope)
+                .BigInt(newGeneration);
             await updateRun.ExecuteNonQueryAsync(cancellationToken);
         }
 
@@ -65,13 +67,14 @@ internal sealed partial class ServerWorkflowStore
             """,
             tx.Connection,
             tx);
-        pauseWait.Parameters.AddWithValue(tenant);
-        pauseWait.Parameters.AddWithValue(workflowName);
-        pauseWait.Parameters.AddWithValue(workflowVersion);
-        pauseWait.Parameters.AddWithValue(scope);
-        pauseWait.Parameters.AddWithValue(newGeneration);
-        pauseWait.Parameters.AddWithValue(priorGeneration);
-        pauseWait.Parameters.AddWithValue(revision);
+        PgParamBuilder.For(pauseWait.Parameters)
+            .Text(tenant)
+            .Text(workflowName)
+            .Int(workflowVersion)
+            .Text(scope)
+            .BigInt(newGeneration)
+            .BigInt(priorGeneration)
+            .Int(revision);
         await pauseWait.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -117,17 +120,18 @@ internal sealed partial class ServerWorkflowStore
             """,
             tx.Connection,
             tx);
-        updateCmd.Parameters.AddWithValue(tenant);
-        updateCmd.Parameters.AddWithValue(workflowName);
-        updateCmd.Parameters.AddWithValue(workflowVersion);
-        updateCmd.Parameters.AddWithValue(scope);
-        updateCmd.Parameters.AddWithValue(currentGeneration);
-        updateCmd.Parameters.AddWithValue(currentRevision);
-        updateCmd.Parameters.AddWithValue(newGeneration);
-        updateCmd.Parameters.AddWithValue(newRevision);
-        updateCmd.Parameters.AddWithValue(targetDeploymentId);
-        updateCmd.Parameters.AddWithValue(targetGraphDigest);
-        updateCmd.Parameters.AddWithValue(nextStatus.ToString());
+        PgParamBuilder.For(updateCmd.Parameters)
+            .Text(tenant)
+            .Text(workflowName)
+            .Int(workflowVersion)
+            .Text(scope)
+            .BigInt(currentGeneration)
+            .Int(currentRevision)
+            .BigInt(newGeneration)
+            .Int(newRevision)
+            .Text(targetDeploymentId)
+            .Text(targetGraphDigest)
+            .Text(nextStatus.ToString());
         updateCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)nextNode ?? DBNull.Value });
         updateCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = string.IsNullOrWhiteSpace(nextNode) ? DBNull.Value : effectScope });
         updateCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Jsonb, Value = (object?)stagedJson ?? DBNull.Value });
@@ -141,8 +145,9 @@ internal sealed partial class ServerWorkflowStore
             "SELECT EXISTS (SELECT 1 FROM bifrost_server.workflow_arm_outcome WHERE barrier_id = $1 AND run_id = $2)",
             tx.Connection,
             tx);
-        command.Parameters.AddWithValue(barrierId);
-        command.Parameters.AddWithValue(armRunId);
+        PgParamBuilder.For(command.Parameters)
+            .Uuid(barrierId)
+            .Uuid(armRunId);
         return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 
@@ -185,18 +190,19 @@ internal sealed partial class ServerWorkflowStore
             """,
             tx.Connection,
             tx);
-        updateCmd.Parameters.AddWithValue(tenant);
-        updateCmd.Parameters.AddWithValue(workflowName);
-        updateCmd.Parameters.AddWithValue(workflowVersion);
-        updateCmd.Parameters.AddWithValue(scope);
-        updateCmd.Parameters.AddWithValue(priorGeneration);
-        updateCmd.Parameters.AddWithValue(newGeneration);
-        updateCmd.Parameters.AddWithValue(newRevision);
-        updateCmd.Parameters.AddWithValue(targetDeploymentId);
-        updateCmd.Parameters.AddWithValue(targetGraphDigest);
-        updateCmd.Parameters.AddWithValue(nextStatus.ToString());
-        updateCmd.Parameters.AddWithValue(restoredNode);
-        updateCmd.Parameters.AddWithValue(effectScope);
+        PgParamBuilder.For(updateCmd.Parameters)
+            .Text(tenant)
+            .Text(workflowName)
+            .Int(workflowVersion)
+            .Text(scope)
+            .BigInt(priorGeneration)
+            .BigInt(newGeneration)
+            .Int(newRevision)
+            .Text(targetDeploymentId)
+            .Text(targetGraphDigest)
+            .Text(nextStatus.ToString())
+            .Text(restoredNode)
+            .Text(effectScope);
         updateCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Jsonb, Value = (object?)restoredStagedJson ?? DBNull.Value });
         return await updateCmd.ExecuteNonQueryAsync(cancellationToken);
     }
@@ -210,7 +216,8 @@ internal sealed partial class ServerWorkflowStore
         Guid leaseId,
         CancellationToken cancellationToken)
     {
-        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        var conn = connScope.Connection;
         await using var checkCmd = new NpgsqlCommand(
             """
             SELECT EXISTS (
@@ -242,11 +249,12 @@ internal sealed partial class ServerWorkflowStore
             )
             """,
             conn);
-        checkCmd.Parameters.AddWithValue(tenant);
-        checkCmd.Parameters.AddWithValue(invocationId);
-        checkCmd.Parameters.AddWithValue(generation);
-        checkCmd.Parameters.AddWithValue(workId);
-        checkCmd.Parameters.AddWithValue(leaseId);
+        PgParamBuilder.For(checkCmd.Parameters)
+            .Text(tenant)
+            .Uuid(invocationId)
+            .BigInt(generation)
+            .Uuid(workId)
+            .Uuid(leaseId);
         return await checkCmd.ExecuteScalarAsync(cancellationToken) is true;
     }
 
@@ -270,8 +278,9 @@ internal sealed partial class ServerWorkflowStore
             WHERE g.tenant = $1 AND g.scope = $2
             FOR NO KEY UPDATE
             """);
-        generation.Parameters.AddWithValue(tenant);
-        generation.Parameters.AddWithValue(allocatorScope);
+        PgParamBuilder.For(generation.Parameters)
+            .Text(tenant)
+            .Text(allocatorScope);
         batch.BatchCommands.Add(generation);
         var cmd = new NpgsqlBatchCommand(
             """
@@ -280,10 +289,11 @@ internal sealed partial class ServerWorkflowStore
             WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
             FOR NO KEY UPDATE
             """);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(workflowName);
-        cmd.Parameters.AddWithValue(workflowVersion);
-        cmd.Parameters.AddWithValue(scope);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(tenant)
+            .Text(workflowName)
+            .Int(workflowVersion)
+            .Text(scope);
         batch.BatchCommands.Add(cmd);
 
         await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
@@ -300,7 +310,7 @@ internal sealed partial class ServerWorkflowStore
             Generation: reader.GetInt64(3),
             Revision: reader.GetInt32(4),
             Status: Enum.Parse<ServerWorkflowRunStatus>(reader.GetString(5), ignoreCase: true),
-            CurrentNode: await reader.IsDBNullAsync(6, cancellationToken) ? null : reader.GetString(6));
+            CurrentNode: PgRowReader.Over(reader).StringOrNull(6));
     }
 
     internal static async Task RecordOperatorEventAsync(
@@ -329,16 +339,18 @@ internal sealed partial class ServerWorkflowStore
             """,
             tx.Connection,
             tx);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(workflowName);
-        cmd.Parameters.AddWithValue(workflowVersion);
-        cmd.Parameters.AddWithValue(scope);
-        cmd.Parameters.AddWithValue(action);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(tenant)
+            .Text(workflowName)
+            .Int(workflowVersion)
+            .Text(scope)
+            .Text(action);
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)actor ?? DBNull.Value });
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)reason ?? DBNull.Value });
-        cmd.Parameters.AddWithValue(priorGeneration);
-        cmd.Parameters.AddWithValue(newGeneration);
-        cmd.Parameters.AddWithValue(revision);
+        PgParamBuilder.For(cmd.Parameters)
+            .BigInt(priorGeneration)
+            .BigInt(newGeneration)
+            .Int(revision);
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)targetNode ?? DBNull.Value });
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)targetDeploymentId ?? DBNull.Value });
         await cmd.ExecuteNonQueryAsync(cancellationToken);

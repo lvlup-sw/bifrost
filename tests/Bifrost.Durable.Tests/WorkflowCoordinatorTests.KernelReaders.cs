@@ -16,6 +16,7 @@ using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Microsoft.Extensions.DependencyInjection;
@@ -268,7 +269,8 @@ public sealed partial class WorkflowCoordinatorTests
             var settled = await WaitForSettledRunAsync(host, run, useWorkflowKernel: true, ct);
             await Assert.That(settled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
             var pin = settled.Run.ActivationId!;
-            await using var conn = await host.Database.OpenConnectionAsync(ct);
+            await using var connScope = await WorkflowConnectionScope.OpenAsync(host.Database, ct);
+            var conn = connScope.Connection;
             await using var tx = await conn.BeginTransactionAsync(ct);
             async Task<DateTimeOffset?> JoinAsync(string serviceSchema, string workflow, string? activation) =>
                 await EmbeddedWorkflowKernelStore.TryAdvanceGenerationAsync(
@@ -530,13 +532,13 @@ public sealed partial class WorkflowCoordinatorTests
                 ct);
             await Assert.That(localRerunRes.Status).IsEqualTo(WorkflowWorkRerunStatus.Ineligible);
 
-            await using (var conn = new NpgsqlConnection(baseConn))
+            await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConn, ct))
             {
-                await conn.OpenAsync(ct);
+                var conn = connScope.Connection;
                 await using var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
                 var candidates = await PostgresAllocator.ReadSupervisionCandidatesAsync(tx, [host.PhysicalPool], Guid.Empty, 16, ct);
                 await Assert.That(candidates).IsEmpty();
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             var effectReview = scope.ServiceProvider.GetRequiredService<IRemoteEffectReview>();
@@ -587,12 +589,13 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(overdueUpdated).IsEqualTo(1);
 
             var sweeper = host.Services.GetServices<IHostedService>().OfType<WorkflowPendingDeadlineSweeper>().Single();
-            await using var dataSource = NpgsqlDataSource.Create(baseConn);
+            await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(baseConn);
             int swept = await sweeper.SweepOverdueAsync(dataSource, host.Documents, ct);
             await Assert.That(swept).IsEqualTo(0);
 
-            await using (var snapConn = await dataSource.OpenConnectionAsync(ct))
+            await using (var snapConnScope = await WorkflowConnectionScope.OpenAsync(dataSource, ct))
             {
+                var snapConn = snapConnScope.Connection;
                 string sysId;
                 string clusterName;
                 string lsn;

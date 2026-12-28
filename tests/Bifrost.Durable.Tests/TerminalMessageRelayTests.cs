@@ -12,6 +12,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
+using Bifrost.Postgres;
 using Bifrost.Schema;
 using Bifrost.Services;
 using Microsoft.Extensions.DependencyInjection;
@@ -105,13 +106,14 @@ public sealed class TerminalMessageRelayTests
             await Assert.That(other.RecoveryArmed).IsTrue();
         }
 
-        await using var connection = await database.DataSource.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database.DataSource);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync();
         var stale = await SqlDeliveryAndEmissionStore.SettleEmissionRelaysAsync(
             transaction, schema, [receipt.Id], Guid.NewGuid(), CancellationToken.None);
         var applied = await SqlDeliveryAndEmissionStore.SettleEmissionRelaysAsync(
             transaction, schema, [receipt.Id], holder, CancellationToken.None);
-        await transaction.CommitAsync();
+        await FencedCommit.CommitOnceAsync(transaction);
         await Assert.That(stale).IsEquivalentTo(new short[] { 6 });
         await Assert.That(applied).IsEquivalentTo(new short[] { 1 });
         await Assert.That(await RelayStateAsync(database.DataSource, schema, receipt.Id)).IsEqualTo(((short)1, 1));
@@ -180,10 +182,11 @@ public sealed class TerminalMessageRelayTests
         var completion = new CompletionReceipt(id, Guid.NewGuid(), "tenant", "scope-" + text, 1, new("relay-flow", 1),
             Digest("graph"), "activation", "done", 2, null, null, null, null, null);
         var receipt = new WorkflowEmissionReceipt(id, completion, MessageSchema, 1, Digest(MessageSchema), Digest(payload), payload);
-        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync();
         await SqlDeliveryAndEmissionStore.InsertEmissionAsync(connection, transaction, schema, receipt, CancellationToken.None);
-        await transaction.CommitAsync();
+        await FencedCommit.CommitOnceAsync(transaction);
         return receipt;
     }
 
@@ -191,8 +194,9 @@ public sealed class TerminalMessageRelayTests
     {
         await using var command = dataSource.CreateCommand(
             "SELECT relay_state, relay_attempts FROM bifrost_server.workflow_emission_receipt WHERE service_schema = $1 AND emission_id = $2");
-        command.Parameters.AddWithValue(schema);
-        command.Parameters.AddWithValue(id);
+        PgParamBuilder.For(command.Parameters)
+            .Text(schema)
+            .Uuid(id);
         await using var reader = await command.ExecuteReaderAsync();
         await Assert.That(await reader.ReadAsync()).IsTrue();
         return (reader.GetInt16(0), reader.GetInt32(1));
@@ -244,7 +248,7 @@ public sealed class TerminalMessageRelayTests
             this.adminConnection = adminConnection;
             this.name = name;
             this.ConnectionString = connectionString;
-            this.DataSource = NpgsqlDataSource.Create(connectionString);
+            this.DataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString);
         }
 
         internal string ConnectionString { get; }
@@ -258,9 +262,9 @@ public sealed class TerminalMessageRelayTests
                 : throw new InvalidOperationException($"Set {ConnectionVariable}: a database case that does not run is a failure.");
             string name = $"bifrost_relay_{Guid.NewGuid():N}";
             var admin = new NpgsqlConnectionStringBuilder(baseConnection) { Database = "postgres" };
-            await using (var connection = new NpgsqlConnection(admin.ConnectionString))
+            await using (var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(admin.ConnectionString))
             {
-                await connection.OpenAsync();
+                var connection = connectionScope.Connection;
                 await using var create = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(name), connection);
                 await create.ExecuteNonQueryAsync();
             }
@@ -269,18 +273,19 @@ public sealed class TerminalMessageRelayTests
                 new NpgsqlConnectionStringBuilder(baseConnection) { Database = name }.ConnectionString);
             try
             {
-                await using var migrate = await database.DataSource.OpenConnectionAsync();
+                await using var migrateScope = await WorkflowConnectionScope.OpenAsync(database.DataSource);
+                var migrate = migrateScope.Connection;
                 await using (var transaction = await migrate.BeginTransactionAsync(IsolationLevel.ReadCommitted))
                 {
                     await new PostgresAllocator().InitializeAsync(transaction, CancellationToken.None);
-                    await transaction.CommitAsync();
+                    await FencedCommit.CommitOnceAsync(transaction);
                 }
 
                 foreach (string store in new[] { "effects", "workflow" })
                 {
                     await using var transaction = await migrate.BeginTransactionAsync(IsolationLevel.ReadCommitted);
                     await SchemaMigrator.ApplyAsync(store, SchemaMigrator.CurrentTarget(store), transaction, CancellationToken.None);
-                    await transaction.CommitAsync();
+                    await FencedCommit.CommitOnceAsync(transaction);
                 }
 
                 return database;
@@ -295,9 +300,9 @@ public sealed class TerminalMessageRelayTests
         public async ValueTask DisposeAsync()
         {
             await this.DataSource.DisposeAsync();
-            await using var connection = new NpgsqlConnection(this.adminConnection);
-            await connection.OpenAsync();
-            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{this.name}\" WITH (FORCE)", connection);
+            await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.adminConnection);
+            var connection = connectionScope.Connection;
+            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(this.name)} WITH (FORCE)", connection);
             await drop.ExecuteNonQueryAsync();
         }
     }

@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -19,8 +20,8 @@ public sealed partial class WorkflowCoordinatorTests
     [RecoveryRuntimeTests.IndependentRecoveryRequired]
     public async Task PausedAdmissionUsesTheRecoveredScopeAndOriginalDeadline()
     {
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new EffectRevocationAuthority());
         var original = await gate.InitializeAsync($"paused-admission-{Guid.NewGuid():N}");
         await using var fixture = await Fixture.StartAsync(recovery: new(gate, original), dispatcherOnly: true);
@@ -82,9 +83,10 @@ public sealed partial class WorkflowCoordinatorTests
             FROM bifrost_recovery_control.permit
             WHERE installation = $1 AND epoch = $2 AND mutation = $3 AND workload_receipt AND disposition = 1
             """);
-        permit.Parameters.AddWithValue(current.Installation);
-        permit.Parameters.AddWithValue(current.Value);
-        permit.Parameters.AddWithValue((short)RecoveryMutation.Claim);
+        PgParamBuilder.For(permit.Parameters)
+            .Text(current.Installation)
+            .BigInt(current.Value)
+            .SmallInt((short)RecoveryMutation.Claim);
         await using var rows = await permit.ExecuteReaderAsync();
         var claimed = new HashSet<(string Tenant, string Scope, Guid Invocation)>();
         while (await rows.ReadAsync())

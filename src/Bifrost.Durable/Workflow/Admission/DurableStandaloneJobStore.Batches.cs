@@ -8,6 +8,7 @@ using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 
 using Npgsql;
@@ -60,7 +61,7 @@ internal sealed partial record WorkflowBatchGroup(Guid Id, string Budget, string
         await using var sql = new NpgsqlCommand(wait
             ? "SELECT pg_advisory_xact_lock(hashtextextended($1, 77219))"
             : "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 77219))", context.Transaction.Connection, context.Transaction);
-        sql.Parameters.AddWithValue(key);
+        PgParamBuilder.For(sql.Parameters).Text(key);
         return await sql.ExecuteScalarAsync(token) is true || wait;
     }
 

@@ -13,4 +13,5 @@
     <ProjectReference Include="..\..\src\Bifrost.Quartz\Bifrost.Quartz.csproj" />
     <ProjectReference Include="..\..\src\Bifrost.Testing\Bifrost.Testing.csproj" />
   </ItemGroup>
+  <Import Project="../../src/Shared/Postgres/Consumer.props" />
 </Project>

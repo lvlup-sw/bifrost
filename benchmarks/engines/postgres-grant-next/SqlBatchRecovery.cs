@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Npgsql;
 using Bifrost.Durable.Allocation;
 using static Bifrost.Durable.Tests.GrantDepthExperiment;
@@ -14,8 +15,10 @@ public sealed partial class PostgresAllocatorTests
     {
         var ct = CancellationToken.None;
         await using var db = await this.StartAsync();
-        await using var scheduling = await db.OpenConnectionAsync();
-        await using var competing = await db.OpenConnectionAsync();
+        await using var schedulingScope = await WorkflowConnectionScope.OpenAsync(db);
+        var scheduling = schedulingScope.Connection;
+        await using var competingScope = await WorkflowConnectionScope.OpenAsync(db);
+        var competing = competingScope.Connection;
         var template = NewRequest();
         var limits = new AllocationLimits(4, 2) { FairnessKey = new(32, 1), RelaxedPriority = new(4, 4) };
         var requests = new List<AllocationRequest>();
@@ -125,7 +128,8 @@ public sealed partial class PostgresAllocatorTests
     {
         var ct = CancellationToken.None;
         await using var database = await this.StartAsync();
-        await using var setup = await database.OpenConnectionAsync();
+        await using var setupScope = await WorkflowConnectionScope.OpenAsync(database);
+        var setup = setupScope.Connection;
         var template = NewRequest();
         var limits = new AllocationLimits(4, 2) { FairnessKey = new(16, 1), RelaxedPriority = new(4, 4) };
         var requests = new Dictionary<Guid, AllocationRequest>();
@@ -144,7 +148,8 @@ public sealed partial class PostgresAllocatorTests
         await InstallBatchAsync(setup, ct);
         var clients = await Task.WhenAll(Enumerable.Range(0, 4).Select(async _ =>
         {
-            await using var connection = await database.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database);
+            var connection = connectionScope.Connection;
             return await GrantBatchAsync(connection, null, 4, ct, template.Pool, 4, 2, indexedFront);
         }));
         var granted = clients.SelectMany(g => g).ToArray();
@@ -173,7 +178,8 @@ public sealed partial class PostgresAllocatorTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
         var ct = timeout.Token;
         await using var database = await this.StartAsync();
-        await using var setup = await database.OpenConnectionAsync(ct);
+        await using var setupScope = await WorkflowConnectionScope.OpenAsync(database, ct);
+        var setup = setupScope.Connection;
         var template = NewRequest();
         var limits = new AllocationLimits(4, 4) { FairnessKey = new(12, 1), RelaxedPriority = new(4, 4) };
         await InTransactionAsync(setup, async tx =>
@@ -194,7 +200,8 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(first.Count).IsEqualTo(4);
         var results = await Task.WhenAll(Enumerable.Range(0, first.Count).Select(async i =>
         {
-            await using var client = await database.OpenConnectionAsync(ct);
+            await using var clientScope = await WorkflowConnectionScope.OpenAsync(database, ct);
+            var client = clientScope.Connection;
             var pair = new List<Slot> { first[i], first[(i + 1) % first.Count] };
             return await HandoffAsync(client, null, pair, template.Tenant, template.Pool, ct, indexedFront);
         }));
@@ -227,7 +234,8 @@ public sealed partial class PostgresAllocatorTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         var ct = timeout.Token;
         await using var database = await this.StartAsync();
-        await using var before = await database.OpenConnectionAsync(ct);
+        await using var beforeScope = await WorkflowConnectionScope.OpenAsync(database, ct);
+        var before = beforeScope.Connection;
         var template = NewRequest();
         var limits = new AllocationLimits(4, 4) { FairnessKey = new(12, 1), RelaxedPriority = new(4, 4) };
         await InTransactionAsync(before, async tx =>
@@ -254,8 +262,8 @@ public sealed partial class PostgresAllocatorTests
         await File.WriteAllTextAsync(Path.Combine(signals, "ready"), "uncommitted outcome and replacement batches", ct);
         while (!File.Exists(Path.Combine(signals, "restarted"))) await Task.Delay(50, ct);
 
-        await using var after = new NpgsqlConnection(Environment.GetEnvironmentVariable(DatabaseVariable));
-        await after.OpenAsync(ct);
+        await using var afterScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(Environment.GetEnvironmentVariable(DatabaseVariable), ct);
+        var after = afterScope.Connection;
         await Assert.That((await GrantBatchAsync(after, null, 4, ct, template.Pool, indexedFront: indexedFront)).Count).IsEqualTo(0);
         var replay = await HandoffAsync(after, null, first, template.Tenant, template.Pool, ct, indexedFront);
         await Assert.That(replay.Released.Count + replay.Successors.Count).IsEqualTo(0);

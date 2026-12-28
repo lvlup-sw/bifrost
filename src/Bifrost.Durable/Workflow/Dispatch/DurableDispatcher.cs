@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using NpgsqlTypes;
@@ -427,7 +428,8 @@ public sealed class DurableDispatcher(
     {
         try
         {
-            await using var connection = await transactions.DataSource.OpenConnectionAsync(cancellationToken);
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(transactions.DataSource, cancellationToken);
+            var connection = connectionScope.Connection;
             await using (var check = new NpgsqlCommand(HasPendingWorkflowWorkSql, connection))
             {
                 check.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
@@ -495,7 +497,7 @@ public sealed class DurableDispatcher(
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            await transaction.CommitAsync(CancellationToken.None);
+            await FencedCommit.CommitOnceAsync(transaction, CancellationToken.None);
             return claims;
         }
         catch (BatchGrantRejectedException)

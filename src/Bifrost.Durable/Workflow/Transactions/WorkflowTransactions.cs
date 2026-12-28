@@ -11,6 +11,7 @@ using Bifrost.Durable.Workflow.Effects;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
@@ -284,10 +285,11 @@ public sealed partial class WorkflowTransactions
         HashSet<string>? stagedQueuedCarrierWakes;
         List<(string Pool, ClaimedStepVisit Claim)>? stagedDirectStepClaims;
         List<IOutboxFlushHandle>? stagedFlushHandles;
-        await using (var connection = await this.dataSource.OpenConnectionAsync(cancellationToken))
-        await using (var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
+        await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken))
+        await using (var transaction = await connectionScope.Connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
         await using (var session = this.documents.LightweightSession(transaction))
         {
+            var connection = connectionScope.Connection;
             outbox = await outboxFactory.EnlistAsync(transaction, cancellationToken);
             await using var context = new WorkflowTransactionContext(
                 transaction, session, outbox, step, invocationId, this.observer, this.recovery, this.recordHistory)
@@ -313,7 +315,7 @@ public sealed partial class WorkflowTransactions
 
             try
             {
-                await transaction.CommitAsync(CancellationToken.None);
+                await FencedCommit.CommitOnceAsync(transaction, CancellationToken.None);
             }
             catch (NpgsqlException exception) when (exception is not PostgresException server
                 || server.SqlState is PostgresErrorCodes.StatementCompletionUnknown or PostgresErrorCodes.TransactionResolutionUnknown)
@@ -537,10 +539,11 @@ internal sealed class ScopedCompensationEvidenceProvider(IServiceProvider rootSe
         OutcomeNotification proof,
         CancellationToken cancellationToken)
     {
-        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        var conn = connScope.Connection;
         await using var tx = await conn.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
         string? effect = await evidence.FindAppliedEffectAsync(tx, proof, cancellationToken);
-        await tx.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(tx, cancellationToken);
         return effect;
     }
 }

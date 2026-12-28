@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 
 using Npgsql;
@@ -34,7 +35,7 @@ public sealed partial class WorkflowCoordinatorTests
         var bindings = new PostgresScheduleBindings(compiled.Dispatcher, compiled.Digest,
             [ScheduleProjection.Create("daily.input", new Schema<int>(Schema), FixtureFairnessJson.Default.Int32, ProjectInvoice)]);
         var schedule = new ScheduleScope(serviceKey, "routes-" + Guid.NewGuid().ToString("N"), "invoice");
-        await using (var db = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!))
+        await using (var db = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable)!))
         {
             await new PostgresWorkflowScheduleJournal(db).InitializeAsync(ct);
         }

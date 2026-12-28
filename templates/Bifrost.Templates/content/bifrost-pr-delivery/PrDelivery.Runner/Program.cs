@@ -6,6 +6,7 @@ using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Durable.Workflow.Supervisor.Runner;
+using Bifrost.Postgres;
 using Bifrost.WorkerRunner.Docker;
 using Bifrost.WorkerRunner.Hosting;
 using Microsoft.AspNetCore.Authentication;
@@ -33,8 +34,8 @@ string Connection(string aspireName, string direct) =>
         : Required(direct);
 
 var workloadConnection = Connection("BIFROST_WORKLOAD_CONNECTION", "DELIVERY_WORKLOAD_CONNECTION");
-var workload = NpgsqlDataSource.Create(workloadConnection);
-var ledger = NpgsqlDataSource.Create(Connection("BIFROST_RUNNER_CONNECTION", "DELIVERY_RUNNER_LEDGER_CONNECTION"));
+var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(workloadConnection);
+var ledger = BifrostNpgsqlDataSourceDefaults.CreatePooled(Connection("BIFROST_RUNNER_CONNECTION", "DELIVERY_RUNNER_LEDGER_CONNECTION"));
 var dataRoot = Required("DELIVERY_RUNNER_DATA");
 var deployments = await PinnedWorkerIsolationDeployments.LoadAsync(
     Path.GetFullPath(Required("DELIVERY_DEPLOYMENTS")), Required("DELIVERY_DEPLOYMENTS_SHA256"));

@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -37,20 +38,20 @@ public sealed class DmlOnlySchemaHostTests
             await owner.Services.MigrateBifrostWorkflowStorageAsync(ct.Token);
         }
 
-        await using (var setup = new NpgsqlConnection(source))
+        await using (var setupScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(source, ct.Token))
         {
-            await setup.OpenAsync(ct.Token);
+            var setup = setupScope.Connection;
             foreach (var schema in new[] { "schema_test_docs", "schema_test_messages", "schema_test_queues", "bifrost_allocation" })
             {
                 await using var grant = new NpgsqlCommand($"""
-                    GRANT USAGE ON SCHEMA {schema} TO {role};
-                    GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {schema} TO {role};
-                    GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA {schema} TO {role};
+                    GRANT USAGE ON SCHEMA {PgIdentifier.Quote(schema)} TO {PgIdentifier.Quote(role)};
+                    GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {PgIdentifier.Quote(schema)} TO {PgIdentifier.Quote(role)};
+                    GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA {PgIdentifier.Quote(schema)} TO {PgIdentifier.Quote(role)};
                     """, setup);
                 await grant.ExecuteNonQueryAsync(ct.Token);
             }
 
-            await using var historyProtection = new NpgsqlCommand($"REVOKE INSERT, UPDATE, DELETE ON bifrost_allocation.migration FROM {role}", setup);
+            await using var historyProtection = new NpgsqlCommand($"REVOKE INSERT, UPDATE, DELETE ON bifrost_allocation.migration FROM {PgIdentifier.Quote(role)}", setup);
             await historyProtection.ExecuteNonQueryAsync(ct.Token);
         }
 
@@ -60,8 +61,8 @@ public sealed class DmlOnlySchemaHostTests
         {
             await using var scope = runtime.Services.CreateAsyncScope();
             var allocator = scope.ServiceProvider.GetRequiredService<PostgresAllocator>();
-            await using var conn = new NpgsqlConnection(restricted);
-            await conn.OpenAsync(ct.Token);
+            await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(restricted, ct.Token);
+            var conn = connScope.Connection;
             await using var deny = new NpgsqlCommand("CREATE TABLE bifrost_allocation.must_reject(i integer)", conn);
             var rejected = await Assert.ThrowsAsync<PostgresException>(() => deny.ExecuteNonQueryAsync(ct.Token));
             await Assert.That(rejected!.SqlState).IsEqualTo(PostgresErrorCodes.InsufficientPrivilege);
@@ -73,13 +74,13 @@ public sealed class DmlOnlySchemaHostTests
                 await allocator.RecordIntentAsync(first, request, ct.Token);
                 var accepted = await allocator.AdmitAsync(first, request, new() { Pool = 2, PerTenant = 1 }, ct.Token);
                 await Assert.That(accepted.Status).IsEqualTo(AdmissionStatus.Accepted);
-                await first.CommitAsync(ct.Token);
+                await FencedCommit.CommitOnceAsync(first, ct.Token);
             }
 
             await using var retry = await conn.BeginTransactionAsync(ct.Token);
             var duplicate = await allocator.AdmitAsync(retry, request, new() { Pool = 2, PerTenant = 1 }, ct.Token);
             await Assert.That(duplicate.Status).IsEqualTo(AdmissionStatus.Duplicate);
-            await retry.CommitAsync(ct.Token);
+            await FencedCommit.CommitOnceAsync(retry, ct.Token);
         }
         finally
         {

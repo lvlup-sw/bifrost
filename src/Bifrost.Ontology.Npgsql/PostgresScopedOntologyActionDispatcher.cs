@@ -63,7 +63,7 @@ public sealed class PostgresScopedOntologyActionDispatcher(
         if (result.IsSuccess)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            await transaction.CommitAsync(CancellationToken.None);
+            await FencedCommit.CommitOnceAsync(transaction, CancellationToken.None);
         }
 
         return result;

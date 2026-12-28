@@ -6,6 +6,7 @@ using System.Text.Json;
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
@@ -123,7 +124,8 @@ public sealed partial class DurableCoordinator(
                     return firstIntent;
                 }
 
-                await using var conn = await transactions.DataSource.OpenConnectionAsync(cancellationToken);
+                await using var connScope = await WorkflowConnectionScope.OpenAsync(transactions.DataSource, cancellationToken);
+                var conn = connScope.Connection;
                 await using var tx = await conn.BeginTransactionAsync(cancellationToken);
                 var (existingFound, existingIntent) = await this.TryResolveExistingKernelCoordinatorStartAsync(
                     conn,

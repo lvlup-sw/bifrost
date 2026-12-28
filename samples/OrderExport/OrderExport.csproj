@@ -12,4 +12,5 @@
     <CompilerVisibleProperty Include="BifrostServiceRole" />
     <None Update="order-export.service.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+  <Import Project="../../src/Shared/Postgres/Consumer.props" />
 </Project>

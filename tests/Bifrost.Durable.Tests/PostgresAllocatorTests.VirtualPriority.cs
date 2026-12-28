@@ -1,5 +1,6 @@
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution;
+using Bifrost.Postgres;
 using TUnit.Core;
 
 namespace Bifrost.Durable.Tests;
@@ -13,7 +14,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task VirtualClockOffsetsPreserveTheSelectedTenantPolicyAndPoolIdentity(bool poolWide, bool fifo)
     {
         await using var database = await this.StartAsync();
-        await using var connection = await database.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database);
+        var connection = connectionScope.Connection;
         var policy = new DurableVirtualPriority(TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1), poolWide);
         var limits = new AllocationLimits { Pool = 10, PerTenant = 10, VirtualPriority = fifo ? null : policy, FirstInFirstOut = fifo };
         var batch = NewRequest() with { Tenant = "a", Scope = Guid.NewGuid().ToString(), WorkClass = PoolWorkClass.Batch };

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 
+using Bifrost.Schema.Postgres;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
@@ -240,13 +241,13 @@ public static class SchemaMigrator
 
     private static async Task<string[]?> ReadHistoryAsync(NpgsqlTransaction tx, StoreDefinition store, CancellationToken cancellationToken)
     {
-        var table = store.HistorySchema + ".history";
+        var table = PgIdentifier.Qualify(store.HistorySchema, "history");
         await using var exists = new NpgsqlCommand("SELECT pg_catalog.to_regclass($1) IS NOT NULL", tx.Connection, tx);
-        exists.Parameters.AddWithValue(table);
+        PgParamBuilder.For(exists.Parameters).Text(table.Sql);
         if (await exists.ExecuteScalarAsync(cancellationToken) is not true)
         {
             await using var schema = new NpgsqlCommand("SELECT to_regnamespace($1) IS NOT NULL", tx.Connection, tx);
-            schema.Parameters.AddWithValue(store.HistorySchema);
+            PgParamBuilder.For(schema.Parameters).Text(store.HistorySchema);
             if (await schema.ExecuteScalarAsync(cancellationToken) is true)
             {
                 throw new InvalidOperationException($"The {store.Name} EF history schema is missing its history table.");
@@ -280,10 +281,10 @@ public static class SchemaMigrator
         var path = (string)(await getPath.ExecuteScalarAsync(cancellationToken))!;
         await ExecuteSqlAsync(tx, "SET LOCAL search_path = pg_catalog", cancellationToken);
         await using var fingerprint = new NpgsqlCommand(digests is null ? ShapeQuery : LegacyShapeQuery, tx.Connection, tx);
-        fingerprint.Parameters.AddWithValue(schema);
+        PgParamBuilder.For(fingerprint.Parameters).Text(schema);
         var digest = (string?)await fingerprint.ExecuteScalarAsync(cancellationToken);
         await using var restore = new NpgsqlCommand("SELECT pg_catalog.set_config('search_path',$1,true)", tx.Connection, tx);
-        restore.Parameters.AddWithValue(path);
+        PgParamBuilder.For(restore.Parameters).Text(path);
         await restore.ExecuteNonQueryAsync(cancellationToken);
         int count = (digests is null ? Array.FindIndex(store.History, step => step.Digest == digest) : Array.IndexOf(digests, digest)) + 1;
         if (count == 0)
@@ -298,7 +299,7 @@ public static class SchemaMigrator
 
         if (store.HasLegacyLedger)
         {
-            await using var read = new NpgsqlCommand($"SELECT array_agg(version ORDER BY version) FROM {schema}.migration", tx.Connection, tx);
+            await using var read = new NpgsqlCommand($"SELECT array_agg(version ORDER BY version) FROM {PgIdentifier.Quote(schema)}.migration", tx.Connection, tx);
             int[] expected = store.History.Take(count).Select(step => int.Parse(step.Id.AsSpan(10, 4), CultureInfo.InvariantCulture)).ToArray();
             if (await read.ExecuteScalarAsync(cancellationToken) is not int[] actual || !expected.SequenceEqual(actual))
             {
@@ -318,7 +319,7 @@ public static class SchemaMigrator
                 WHERE n.nspname = $1 AND p.prokind IN ('f', 'p')
                     AND (p.prosrc LIKE '%strategos\_%' OR COALESCE(pg_catalog.array_to_string(p.proconfig, ','), '') LIKE '%strategos\_%'))
             """, tx.Connection, tx);
-        scan.Parameters.AddWithValue(schema);
+        PgParamBuilder.For(scan.Parameters).Text(schema);
         return await scan.ExecuteScalarAsync(cancellationToken) is true;
     }
 
@@ -353,7 +354,7 @@ public static class SchemaMigrator
     private static async Task<bool> SchemaExistsAsync(NpgsqlTransaction tx, string schema, CancellationToken cancellationToken)
     {
         await using var exists = new NpgsqlCommand("SELECT to_regnamespace($1) IS NOT NULL", tx.Connection, tx);
-        exists.Parameters.AddWithValue(schema);
+        PgParamBuilder.For(exists.Parameters).Text(schema);
         return await exists.ExecuteScalarAsync(cancellationToken) is true;
     }
 

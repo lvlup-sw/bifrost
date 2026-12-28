@@ -8,6 +8,7 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
 using Bifrost.Durable.Allocation;
+using Bifrost.Postgres;
 using Bifrost.Server.Sdk;
 using Bifrost.Tests.Shared;
 using Microsoft.Extensions.DependencyInjection;
@@ -90,7 +91,7 @@ public sealed partial class ServerDeploymentRegistryTests
         await runtime.StartWorkflowAsync(PortableTenant, PortableStart("mixed-flow", "evidence", count: 5));
         _ = await AttachAsync(runtime, "mixed-flow", "evidence");
 
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         await Assert.That(await RollbackEvidence.ReadAsync(source, PortableTenant, "evidence")).IsEqualTo(RollbackEvidence.OfThreeAppliedSteps);
     }
 
@@ -643,8 +644,8 @@ public sealed partial class ServerDeploymentRegistryTests
             Dispatch("s0", "late", "finish", Result(), Undo("s0")),
             Dispatch("late", "finish", "finish", Result()).Replace(FarDeadline, authored, StringComparison.Ordinal)));
         var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
-        await using var holder = new NpgsqlConnection(db.ConnectionString);
-        await holder.OpenAsync();
+        await using var holderScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString);
+        var holder = holderScope.Connection;
         await using var hold = await holder.BeginTransactionAsync();
         var held = new DeterministicLatch();
         runtime.BeforeStepCommitProbe = async ct =>
@@ -884,7 +885,7 @@ public sealed partial class ServerDeploymentRegistryTests
     /// <summary>Moves the instants that a parked rollback step stores one hour back, as if one hour passed.</summary>
     private static async Task LetOneHourPassAsync(string connectionString)
     {
-        await using var source = NpgsqlDataSource.Create(connectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString);
         await using var command = source.CreateCommand(
             """
             WITH moved AS (
@@ -900,7 +901,7 @@ public sealed partial class ServerDeploymentRegistryTests
             FROM moved
             WHERE q.tenant = $1 AND q.not_before IS NOT NULL
             """);
-        command.Parameters.AddWithValue(PortableTenant);
+        PgParamBuilder.For(command.Parameters).Text(PortableTenant);
         await Assert.That(await command.ExecuteNonQueryAsync()).IsEqualTo(1);
     }
 

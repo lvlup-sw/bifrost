@@ -6,6 +6,7 @@ using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Server;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -103,7 +104,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(output).Contains("Unsafe");
         await Assert.That(output).Contains("2 jobs");
         await using var successor = fixture.Database.CreateCommand("SELECT work_id FROM bifrost_allocation.intent WHERE pool=$1 AND operation_key LIKE 'operator-%'");
-        successor.Parameters.AddWithValue(queue.Pool);
+        PgParamBuilder.For(successor.Parameters).Text(queue.Pool);
         await Assert.That(output).Contains(((Guid)((await successor.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."))).ToString());
         await Assert.That(await CountJobsAsync(fixture, queue, "revision=0")).IsEqualTo(1L);
     }

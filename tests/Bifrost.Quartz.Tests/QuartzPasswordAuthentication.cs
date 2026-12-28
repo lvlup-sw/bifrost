@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Quartz.Tests;
@@ -22,8 +23,8 @@ internal static class QuartzPasswordAuthentication
     {
         var bootstrap = Environment.GetEnvironmentVariable(Variable) ?? throw new InvalidOperationException($"Set {Variable}.");
         var name = $"bifrost_quartz_pw_{Guid.NewGuid():N}";
-        await using var connection = new NpgsqlConnection(bootstrap);
-        await connection.OpenAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(bootstrap, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var command = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(name), connection);
         await command.ExecuteNonQueryAsync(cancellationToken);
         return new OwnedDatabase(bootstrap, name);
@@ -33,10 +34,9 @@ internal static class QuartzPasswordAuthentication
     internal static async Task<bool> RefusesWithoutPasswordAsync(string connectionString, CancellationToken cancellationToken)
     {
         var passwordless = new NpgsqlConnectionStringBuilder(connectionString) { Password = null, Pooling = false };
-        await using var connection = new NpgsqlConnection(passwordless.ConnectionString);
         try
         {
-            await connection.OpenAsync(cancellationToken);
+            await using var connection = await WorkflowConnectionScope.OpenDedicatedAsync(passwordless.ConnectionString, cancellationToken);
             return false;
         }
         catch (PostgresException error) when (error.SqlState is PostgresErrorCodes.InvalidPassword or PostgresErrorCodes.InvalidAuthorizationSpecification)
@@ -57,9 +57,9 @@ internal static class QuartzPasswordAuthentication
 
         public async ValueTask DisposeAsync()
         {
-            await using var connection = new NpgsqlConnection(bootstrap);
-            await connection.OpenAsync();
-            await using var command = new NpgsqlCommand($"DROP DATABASE {name} WITH (FORCE)", connection);
+            await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(bootstrap);
+            var connection = connectionScope.Connection;
+            await using var command = new NpgsqlCommand($"DROP DATABASE {PgIdentifier.Quote(name)} WITH (FORCE)", connection);
             await command.ExecuteNonQueryAsync();
         }
     }

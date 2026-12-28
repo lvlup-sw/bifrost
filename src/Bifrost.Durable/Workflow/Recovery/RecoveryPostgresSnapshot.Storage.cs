@@ -144,8 +144,10 @@ internal static partial class RecoveryPostgresSnapshot
         foreach (string schema in installed)
         {
             var migrationTable = PgIdentifier.Qualify(schema, "migration");
-            details.BatchCommands.Add(new NpgsqlBatchCommand(
-                $"SELECT jsonb_build_array('migration', '{schema}', version)::text FROM {migrationTable.Sql} ORDER BY version"));
+            var migrations = new NpgsqlBatchCommand(
+                $"SELECT jsonb_build_array('migration', $1::text, version)::text FROM {migrationTable} ORDER BY version");
+            PgParamBuilder.For(migrations.Parameters).Text(schema);
+            details.BatchCommands.Add(migrations);
         }
 
         foreach (string store in efStores)
@@ -192,8 +194,11 @@ internal static partial class RecoveryPostgresSnapshot
         await using var historyBatch = new NpgsqlBatch(snapshot.Connection, snapshot);
         foreach (string store in presentHistoryStores)
         {
-            historyBatch.BatchCommands.Add(new NpgsqlBatchCommand(
-                $"SELECT jsonb_build_array('ef-migration', '{store}', \"MigrationId\", \"ProductVersion\")::text FROM bifrost_{store}_history.history ORDER BY \"MigrationId\" COLLATE \"C\""));
+            var tracking = PgIdentifier.Qualify($"bifrost_{store}_history", "history");
+            var records = new NpgsqlBatchCommand(
+                $"""SELECT jsonb_build_array('ef-migration', $1::text, "MigrationId", "ProductVersion")::text FROM {tracking} ORDER BY "MigrationId" COLLATE "C" """);
+            PgParamBuilder.For(records.Parameters).Text(store);
+            historyBatch.BatchCommands.Add(records);
         }
 
         await using var items = await historyBatch.ExecuteReaderAsync(cancellationToken);

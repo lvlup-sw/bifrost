@@ -3,6 +3,7 @@ using System.Text.Json;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Execution;
 using Bifrost.Durable.Allocation;
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.Tests;
@@ -34,7 +35,8 @@ internal static class RuntimeObservations
     internal static async Task CaptureBarrierAsync(
         NpgsqlDataSource source, string tenant, TaskCompletionSource<bool>[] releases, CancellationToken token)
     {
-        await using var connection = await source.OpenConnectionAsync(token);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source, token);
+        var connection = connectionScope.Connection;
         await using var layout = new NpgsqlCommand(
             "SELECT to_regclass('bifrost_server.workflow_arm_outcome') IS NOT NULL", connection);
         bool separateOutcomes = (bool)(await layout.ExecuteScalarAsync(token))!;
@@ -52,7 +54,7 @@ internal static class RuntimeObservations
                          WHERE arm->>'t' IS NOT NULL ORDER BY 1)
             FROM bifrost_server.workflow_join_barrier WHERE tenant = $1
             """, connection);
-        read.Parameters.AddWithValue(tenant);
+        PgParamBuilder.For(read.Parameters).Text(tenant);
         var frames = new List<int[]>();
         int[] order = [2, 0, 3, 1];
         while (true)
@@ -102,9 +104,10 @@ public sealed partial class PostgresAllocatorTests
                    (SELECT count(*)::int FROM bifrost_allocation.outcome WHERE tenant = $1 AND work_id = $2)
             FROM bifrost_allocation.intent WHERE tenant = $1 AND work_id = $2
             """, connection);
-        read.Parameters.AddWithValue(request.Tenant);
-        read.Parameters.AddWithValue(work);
-        read.Parameters.AddWithValue(original);
+        PgParamBuilder.For(read.Parameters)
+            .Text(request.Tenant)
+            .Uuid(work)
+            .Uuid(original);
         int[] frame;
         await using (var reader = await read.ExecuteReaderAsync())
         {

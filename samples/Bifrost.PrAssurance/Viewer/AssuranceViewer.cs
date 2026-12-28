@@ -3,6 +3,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Bifrost.Postgres;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -28,7 +29,7 @@ internal sealed class AssuranceViewer(string tenant, long installation, string r
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(server => server.Listen(IPAddress.Loopback, port));
         await using var app = builder.Build();
-        await using var dataSource = NpgsqlDataSource.Create(database);
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(database);
         var store = new VisitAndResultStore(dataSource, AssuranceHostDefinition.DocumentSchema);
         var reader = new WorkflowHistoryReader(store);
 

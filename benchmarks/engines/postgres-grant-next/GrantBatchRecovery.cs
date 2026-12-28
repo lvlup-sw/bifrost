@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Npgsql;
 using Bifrost.Durable.Allocation;
 
@@ -10,7 +11,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task IndexedTurnSkipsExpiredKeyAndStripeHeads()
     {
         await using var database = await this.StartAsync();
-        await using var connection = await database.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database);
+        var connection = connectionScope.Connection;
         var limits = new AllocationLimits(4, 4) { FairnessKey = new(4, 1), RelaxedPriority = new(4, 1) };
         var template = NewRequest();
         var stale = template with { FairnessKey = "a", Deadline = DateTimeOffset.UtcNow.AddMinutes(-1) };
@@ -36,8 +38,10 @@ public sealed partial class PostgresAllocatorTests
     public async Task ColdKeyJoinsAfterAnOpenGrantBatch()
     {
         await using var database = await this.StartAsync();
-        await using var scheduling = await database.OpenConnectionAsync();
-        await using var submission = await database.OpenConnectionAsync();
+        await using var schedulingScope = await WorkflowConnectionScope.OpenAsync(database);
+        var scheduling = schedulingScope.Connection;
+        await using var submissionScope = await WorkflowConnectionScope.OpenAsync(database);
+        var submission = submissionScope.Connection;
         var limits = new AllocationLimits(4, 4) { FairnessKey = new(16, 4), RelaxedPriority = new(4, 4) };
         var template = NewRequest();
         var cold = template with { Scope = "cold", InvocationId = Guid.NewGuid(), OperationKey = "cold", FairnessKey = "cold" };
@@ -59,7 +63,7 @@ public sealed partial class PostgresAllocatorTests
         occupied.Enqueue(await GrantAsync(batch));
         var enqueue = InTransactionAsync(submission, tx => this.allocator.RecordWorkflowIntentAsync(tx, cold, new(16, 16), 0, limits, default));
         for (int i = 1; i < 4; i++) occupied.Enqueue(await GrantAsync(batch));
-        await batch.CommitAsync();
+        await FencedCommit.CommitOnceAsync(batch);
         await Assert.That(await enqueue).IsEqualTo(IntentStatus.Recorded);
         for (int turn = 0; turn < 2; turn++)
         {
@@ -103,7 +107,8 @@ public sealed partial class PostgresAllocatorTests
         var ct = timeout.Token;
         PostgresAllocator.IndexedTurns = true;
         await using var database = await this.StartAsync();
-        await using var before = await database.OpenConnectionAsync(ct);
+        await using var beforeScope = await WorkflowConnectionScope.OpenAsync(database, ct);
+        var before = beforeScope.Connection;
         var limits = new AllocationLimits(4, 4) { FairnessKey = new(12, 1), RelaxedPriority = new(4, 4) };
         var template = NewRequest();
         await InTransactionAsync(before, async tx =>
@@ -131,8 +136,8 @@ public sealed partial class PostgresAllocatorTests
         await File.WriteAllTextAsync(Path.Combine(signals, "ready"), "staged four completions and four grants", ct);
         while (!File.Exists(Path.Combine(signals, "restarted"))) await Task.Delay(50, ct);
 
-        await using var after = new NpgsqlConnection(Environment.GetEnvironmentVariable(DatabaseVariable));
-        await after.OpenAsync(ct);
+        await using var afterScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(Environment.GetEnvironmentVariable(DatabaseVariable), ct);
+        var after = afterScope.Connection;
         await InTransactionAsync(after, async tx =>
         {
             foreach (var done in first)

@@ -1394,7 +1394,7 @@ internal sealed class BucketEpochDirectoryCache
             await using var connScope = await WorkflowConnectionScope.OpenAsync(controlSource, ct);
             await using var tx = await connScope.Connection.BeginTransactionAsync(ct);
             all = await WorkflowKernel.ReadAllBucketDirectoryEntriesAsync(tx, ct);
-            await tx.CommitAsync(ct);
+            await FencedCommit.CommitOnceAsync(tx, ct);
         }
         catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.UndefinedTable or PostgresErrorCodes.InvalidSchemaName)
         {

@@ -1,5 +1,6 @@
 using System.Data;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 using Bifrost.Services.Scheduling;
@@ -40,7 +41,8 @@ public sealed class PortableScheduleHandoverSnapshotReader(NpgsqlDataSource sour
         PortableScheduleSourceIdentity.Validate(identity);
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, 200);
-        await using var connection = await this.source.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.source, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
         await using (var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, transaction))
         {
@@ -48,7 +50,7 @@ public sealed class PortableScheduleHandoverSnapshotReader(NpgsqlDataSource sour
         }
 
         var snapshot = await this.CaptureAsync(identity, settings, target, limit, transaction, cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
         return snapshot;
     }
 
@@ -83,13 +85,14 @@ public sealed class PortableScheduleHandoverSnapshotReader(NpgsqlDataSource sour
     {
         string schema = identity.RuntimeNamespace;
         await using var command = new NpgsqlCommand($"""
-            SELECT generation, version, pool, created_at FROM "{schema}".schedule_revision
+            SELECT generation, version, pool, created_at FROM {PgIdentifier.Quote(schema)}.schedule_revision
             WHERE tenant COLLATE pg_catalog."C" = $1 AND schedule_id COLLATE pg_catalog."C" = $2
             ORDER BY created_at, generation, version LIMIT $3
             """, transaction.Connection, transaction);
-        command.Parameters.AddWithValue(identity.Tenant);
-        command.Parameters.AddWithValue(identity.ScheduleId);
-        command.Parameters.AddWithValue(take);
+        PgParamBuilder.For(command.Parameters)
+            .Text(identity.Tenant)
+            .Text(identity.ScheduleId)
+            .Int(take);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var revisions = new List<PortableScheduleRevision>(take);
         while (await reader.ReadAsync(cancellationToken))

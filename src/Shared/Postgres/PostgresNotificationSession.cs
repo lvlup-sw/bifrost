@@ -22,8 +22,8 @@ namespace Bifrost.Postgres;
 #endif
 
 /// <summary>
-/// Canonical dedicated-connection PostgreSQL <c>LISTEN</c> / <c>WaitAsync</c> session primitive (BFI011, BFI020, BFI026).
-/// Enforces unpooled connection isolation, post-<c>LISTEN</c> catch-up ordering, and bounded 5-second shutdown
+/// Canonical PostgreSQL <c>LISTEN</c> / <c>WaitAsync</c> session primitive (BFI011, BFI020, BFI026).
+/// Protects dedicated sessions and credential-provider pools with post-<c>LISTEN</c> catch-up ordering, and bounded 5-second shutdown
 /// teardown so <c>UNLISTEN</c> never hangs indefinitely on <see cref="CancellationToken.None"/>.
 /// </summary>
 [MustScopeResource]
@@ -33,7 +33,8 @@ internal sealed class PostgresNotificationSession : IAsyncDisposable
     private static readonly TimeSpan DefaultUnlistenTimeout = TimeSpan.FromSeconds(5);
 
     private readonly WorkflowConnectionScope scope;
-    private readonly NotificationEventHandler handler;
+    private readonly NpgsqlDataSource? listenerPool;
+    private readonly Action<NpgsqlNotificationEventArgs> onNotification;
     private readonly Func<NpgsqlConnection, CancellationToken, ValueTask>? executeUnlistenAsync;
     private readonly TimeSpan unlistenTimeout;
     private readonly TimeProvider timeProvider;
@@ -41,19 +42,21 @@ internal sealed class PostgresNotificationSession : IAsyncDisposable
 
     private PostgresNotificationSession(
         WorkflowConnectionScope scope,
-        NotificationEventHandler handler,
+        NpgsqlDataSource? listenerPool,
+        Action<NpgsqlNotificationEventArgs> onNotification,
         Func<NpgsqlConnection, CancellationToken, ValueTask>? executeUnlistenAsync,
         TimeSpan unlistenTimeout,
         TimeProvider timeProvider)
     {
         this.scope = scope;
-        this.handler = handler;
+        this.listenerPool = listenerPool;
+        this.onNotification = onNotification;
         this.executeUnlistenAsync = executeUnlistenAsync;
         this.unlistenTimeout = unlistenTimeout;
         this.timeProvider = timeProvider;
     }
 
-    /// <summary>Gets the underlying dedicated unpooled connection.</summary>
+    /// <summary>Gets the connection held for the lifetime of the subscription.</summary>
     public NpgsqlConnection Connection => this.scope.Connection;
 
     /// <summary>
@@ -77,6 +80,7 @@ internal sealed class PostgresNotificationSession : IAsyncDisposable
         var dedicatedScope = await WorkflowConnectionScope.OpenDedicatedAsync(connectionString, cancellationToken);
         return await InitializeSessionAsync(
             dedicatedScope,
+            null,
             executeListenAsync,
             onNotification,
             executeUnlistenAsync,
@@ -87,7 +91,7 @@ internal sealed class PostgresNotificationSession : IAsyncDisposable
     }
 
     /// <summary>
-    /// Opens a connection from a dedicated unpooled <paramref name="dedicatedDataSource"/>, attaches <paramref name="onNotification"/>,
+    /// Preserves the credentials and callbacks of <paramref name="dedicatedDataSource"/>, attaches <paramref name="onNotification"/>,
     /// executes <paramref name="executeListenAsync"/>, and runs optional <paramref name="postSubscribeCatchUpAsync"/>.
     /// </summary>
     public static async ValueTask<PostgresNotificationSession> ConnectAsync(
@@ -104,9 +108,13 @@ internal sealed class PostgresNotificationSession : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(executeListenAsync);
         ArgumentNullException.ThrowIfNull(onNotification);
 
-        var dedicatedScope = await WorkflowConnectionScope.OpenDedicatedAsync(dedicatedDataSource, cancellationToken);
+        bool pooled = new NpgsqlConnectionStringBuilder(dedicatedDataSource.ConnectionString).Pooling;
+        var scope = pooled
+            ? await WorkflowConnectionScope.OpenAsync(dedicatedDataSource, cancellationToken)
+            : await WorkflowConnectionScope.OpenDedicatedAsync(dedicatedDataSource, cancellationToken);
         return await InitializeSessionAsync(
-            dedicatedScope,
+            scope,
+            pooled ? dedicatedDataSource : null,
             executeListenAsync,
             onNotification,
             executeUnlistenAsync,
@@ -137,18 +145,20 @@ internal sealed class PostgresNotificationSession : IAsyncDisposable
             return;
         }
 
-        var conn = this.scope.Connection;
-        conn.Notification -= this.handler;
-        if (this.executeUnlistenAsync is not null && conn.FullState == System.Data.ConnectionState.Open)
+        await using var owner = this.scope;
+        var connection = owner.Connection;
+        connection.Notification -= this.Dispatch;
+        if (!await this.TryBoundedUnlistenAsync(connection))
         {
-            await this.TryBoundedUnlistenAsync(conn);
+            this.listenerPool?.Clear();
         }
-
-        await this.scope.DisposeAsync();
     }
+
+    private void Dispatch(object sender, NpgsqlNotificationEventArgs args) => this.onNotification(args);
 
     private static async ValueTask<PostgresNotificationSession> InitializeSessionAsync(
         WorkflowConnectionScope dedicatedScope,
+        NpgsqlDataSource? listenerPool,
         Func<NpgsqlConnection, CancellationToken, ValueTask> executeListenAsync,
         Action<NpgsqlNotificationEventArgs> onNotification,
         Func<NpgsqlConnection, CancellationToken, ValueTask>? executeUnlistenAsync,
@@ -157,50 +167,52 @@ internal sealed class PostgresNotificationSession : IAsyncDisposable
         TimeProvider? timeProvider,
         CancellationToken cancellationToken)
     {
-        NotificationEventHandler eventHandler = (_, args) => onNotification(args);
-        dedicatedScope.Connection.Notification += eventHandler;
+        var session = new PostgresNotificationSession(
+            dedicatedScope,
+            listenerPool,
+            onNotification,
+            executeUnlistenAsync,
+            unlistenTimeout ?? DefaultUnlistenTimeout,
+            timeProvider ?? TimeProvider.System);
         try
         {
-            await executeListenAsync(dedicatedScope.Connection, cancellationToken);
+            session.Connection.Notification += session.Dispatch;
+            await executeListenAsync(session.Connection, cancellationToken);
             if (postSubscribeCatchUpAsync is not null)
             {
                 await postSubscribeCatchUpAsync(cancellationToken);
             }
 
-            return new PostgresNotificationSession(
-                dedicatedScope,
-                eventHandler,
-                executeUnlistenAsync,
-                unlistenTimeout ?? DefaultUnlistenTimeout,
-                timeProvider ?? TimeProvider.System);
+            return session;
         }
         catch
         {
-            dedicatedScope.Connection.Notification -= eventHandler;
-            await dedicatedScope.DisposeAsync();
+            await session.DisposeAsync();
             throw;
         }
     }
 
-    [ExpectedTransientException(Reason = "Best-effort bounded UNLISTEN before closing dedicated unpooled connection.")]
-    private async ValueTask TryBoundedUnlistenAsync(NpgsqlConnection conn)
+    [ExpectedTransientException(Reason = "A failed bounded UNLISTEN retires the listener pool before the connection is returned.")]
+    private async ValueTask<bool> TryBoundedUnlistenAsync(NpgsqlConnection connection)
     {
-        if (this.executeUnlistenAsync is null)
+        if (this.executeUnlistenAsync is null || connection.FullState != System.Data.ConnectionState.Open)
         {
-            return;
+            return false;
         }
 
         using var deadline = DeadlineScope.Start(CancellationToken.None, this.unlistenTimeout, this.timeProvider);
         try
         {
-            await this.executeUnlistenAsync(conn, deadline.Token);
+            await this.executeUnlistenAsync(connection, deadline.Token);
+            return true;
         }
-        catch (OperationCanceledException ex)
+        catch (OperationCanceledException ex) when (deadline.Translate(ex) is TimeoutException)
         {
-            _ = deadline.Translate(ex);
+            return false;
         }
-        catch (Exception)
+        catch (Exception ex) when (ex is NpgsqlException or System.IO.IOException or InvalidOperationException or TimeoutException)
         {
+            return false;
         }
     }
 }

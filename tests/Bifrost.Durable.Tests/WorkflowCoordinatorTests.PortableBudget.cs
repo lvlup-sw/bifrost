@@ -14,6 +14,7 @@ using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Microsoft.Extensions.DependencyInjection;
@@ -100,19 +101,21 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static async Task<string?> KernelRunStatusAsync(string tenant, string scope)
     {
-        await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable)!);
         await using var command = source.CreateCommand("SELECT status FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2");
-        command.Parameters.AddWithValue(tenant);
-        command.Parameters.AddWithValue(scope);
+        PgParamBuilder.For(command.Parameters)
+            .Text(tenant)
+            .Text(scope);
         return (string?)await command.ExecuteScalarAsync();
     }
 
     private static async Task<object?> KernelRunLeaseAsync(string tenant, string scope)
     {
-        await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable)!);
         await using var command = source.CreateCommand("SELECT lease_id FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2");
-        command.Parameters.AddWithValue(tenant);
-        command.Parameters.AddWithValue(scope);
+        PgParamBuilder.For(command.Parameters)
+            .Text(tenant)
+            .Text(scope);
         return await command.ExecuteScalarAsync() is Guid lease ? lease : null;
     }
 

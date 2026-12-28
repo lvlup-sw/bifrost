@@ -5,6 +5,7 @@ using System.Text.Json;
 
 using Bifrost.Contracts;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -258,24 +259,28 @@ public sealed partial class WorkflowCoordinatorTests
 
         public async Task MakeExternalRecheckDueAsync(SupervisedClaim claim)
         {
-            await using var connection = await inspector.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(inspector);
+            var connection = connectionScope.Connection;
             await using var command = new NpgsqlCommand(
                 "UPDATE bifrost_allocation.intent SET external_recheck_at = clock_timestamp() " +
                 "WHERE tenant = $1 AND work_id = $2 AND external_recheck_at IS NOT NULL", connection);
-            command.Parameters.AddWithValue(claim.Address.Tenant);
-            command.Parameters.AddWithValue(claim.WorkId);
+            PgParamBuilder.For(command.Parameters)
+                .Text(claim.Address.Tenant)
+                .Uuid(claim.WorkId);
             await Assert.That(await command.ExecuteNonQueryAsync()).IsEqualTo(1);
         }
 
         public async Task ExpireLeaseAsync(SupervisedClaim claim)
         {
-            await using var connection = await inspector.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(inspector);
+            var connection = connectionScope.Connection;
             await using var command = new NpgsqlCommand(
                 "UPDATE bifrost_allocation.intent SET lease_expires_at = clock_timestamp() - interval '1 second' " +
                 "WHERE tenant = $1 AND work_id = $2 AND lease_id = $3", connection);
-            command.Parameters.AddWithValue(claim.Address.Tenant);
-            command.Parameters.AddWithValue(claim.WorkId);
-            command.Parameters.AddWithValue(claim.LeaseId);
+            PgParamBuilder.For(command.Parameters)
+                .Text(claim.Address.Tenant)
+                .Uuid(claim.WorkId)
+                .Uuid(claim.LeaseId);
             await command.ExecuteNonQueryAsync();
         }
 
@@ -349,7 +354,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         public async Task<string?> ReadExactEffectAsync(OutcomeNotification proof)
         {
-            await using var connection = await inspector.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(inspector);
+            var connection = connectionScope.Connection;
             await using var tx = await connection.BeginTransactionAsync();
             return await scope.ServiceProvider.GetRequiredService<IDurableCompensationEvidence>()
                 .FindAppliedEffectAsync(tx, proof, CancellationToken.None);
@@ -357,12 +363,14 @@ public sealed partial class WorkflowCoordinatorTests
 
         public async Task<JsonElement> ReadSupervisorLaunchAsync(Guid launchId)
         {
-            await using var connection = await inspector.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(inspector);
+            var connection = connectionScope.Connection;
             await using var query = new NpgsqlCommand(
                 "SELECT payload::text FROM bifrost_allocation.supervisor_launch WHERE service_schema = $1 AND launch_id = $2",
                 connection);
-            query.Parameters.AddWithValue(documentSchema);
-            query.Parameters.AddWithValue(launchId);
+            PgParamBuilder.For(query.Parameters)
+                .Text(documentSchema)
+                .Uuid(launchId);
             using var document = JsonDocument.Parse((string)((await query.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value.")));
             return document.RootElement.Clone();
         }
@@ -419,10 +427,12 @@ public sealed partial class WorkflowCoordinatorTests
 
         public async Task<bool> HasAttemptAsync(string tenant, Guid workId)
         {
-            await using var connection = await inspector.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(inspector);
+            var connection = connectionScope.Connection;
             await using var query = new NpgsqlCommand("SELECT EXISTS (SELECT 1 FROM bifrost_allocation.attempt_event WHERE tenant = $1 AND work_id = $2)", connection);
-            query.Parameters.AddWithValue(tenant);
-            query.Parameters.AddWithValue(workId);
+            PgParamBuilder.For(query.Parameters)
+                .Text(tenant)
+                .Uuid(workId);
             return await query.ExecuteScalarAsync() is true;
         }
 
@@ -431,7 +441,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         public async Task<AllocationLease?> RollBackClaimAsync(string tenant, Guid work)
         {
-            await using var connection = await inspector.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(inspector);
+            var connection = connectionScope.Connection;
             await using var transaction = await connection.BeginTransactionAsync();
             var lease = await new PostgresAllocator().ClaimAsync(transaction, tenant, work, TimeSpan.FromMinutes(1));
             await transaction.RollbackAsync();
@@ -443,11 +454,13 @@ public sealed partial class WorkflowCoordinatorTests
 
         public async Task<long> CountIntentsAsync(WorkflowRunIdentity run)
         {
-            await using var connection = await inspector.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(inspector);
+            var connection = connectionScope.Connection;
             await using var command = new NpgsqlCommand(
                 "SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = $1 AND scope = $2", connection);
-            command.Parameters.AddWithValue(run.Tenant);
-            command.Parameters.AddWithValue(run.Scope);
+            PgParamBuilder.For(command.Parameters)
+                .Text(run.Tenant)
+                .Text(run.Scope);
             return (long)((await command.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
         }
 
@@ -748,7 +761,7 @@ public sealed partial class WorkflowCoordinatorTests
                 }
 
                 await host.StartAsync();
-                return new Fixture(host, host.Services.CreateAsyncScope(), NpgsqlDataSource.Create(connection), compiled.Digest, pool, fault, schema + "doc")
+                return new Fixture(host, host.Services.CreateAsyncScope(), BifrostNpgsqlDataSourceDefaults.CreatePooled(connection), compiled.Digest, pool, fault, schema + "doc")
                 {
                     OwnedSchema = providerSchema is null ? schema : null,
                 };
@@ -767,11 +780,12 @@ public sealed partial class WorkflowCoordinatorTests
 
         public async Task<object?> ExecuteEffectFixtureSqlAsync(string sql, params object[] parameters)
         {
-            await using var connection = await inspector.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(inspector);
+            var connection = connectionScope.Connection;
             await using var command = new NpgsqlCommand(sql, connection);
             foreach (var parameter in parameters)
             {
-                command.Parameters.AddWithValue(parameter);
+                PgParamBuilder.For(command.Parameters).Dynamic(parameter);
             }
 
             return await command.ExecuteScalarAsync();
@@ -792,7 +806,7 @@ public sealed partial class WorkflowCoordinatorTests
             if (this.OwnedSchema is { } owned)
             {
                 await using var drop = inspector.CreateCommand(
-                    $"DROP SCHEMA IF EXISTS \"{owned}doc\", \"{owned}msg\", \"{owned}queue\" CASCADE");
+                    $"DROP SCHEMA IF EXISTS {PgIdentifier.Quote(owned + "doc")}, {PgIdentifier.Quote(owned + "msg")}, {PgIdentifier.Quote(owned + "queue")} CASCADE");
                 await drop.ExecuteNonQueryAsync();
             }
 
@@ -801,10 +815,11 @@ public sealed partial class WorkflowCoordinatorTests
 
         private async Task<T> ReadAllocationAsync<T>(Func<PostgresAllocator, NpgsqlTransaction, Task<T>> action)
         {
-            await using var connection = await inspector.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(inspector);
+            var connection = connectionScope.Connection;
             await using var tx = await connection.BeginTransactionAsync();
             var data = await action(new PostgresAllocator(), tx);
-            await tx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx);
             return data;
         }
     }
@@ -954,10 +969,11 @@ public sealed partial class WorkflowCoordinatorTests
                 " FROM public.bifrost_fixture_review_grant WHERE tenant=$1 AND actor=$2 AND work_id=$3 AND case_id=$4" +
                 (audit ? string.Empty : " FOR SHARE");
             await using var grant = new NpgsqlCommand(sql, tx.Connection, tx);
-            grant.Parameters.AddWithValue(principal.TenantId);
-            grant.Parameters.AddWithValue(principal.ActorId);
-            grant.Parameters.AddWithValue(effect.WorkId ?? throw new InvalidOperationException("Expected non-null value."));
-            grant.Parameters.AddWithValue(effect.Id);
+            PgParamBuilder.For(grant.Parameters)
+                .Text(principal.TenantId)
+                .Text(principal.ActorId)
+                .Uuid(effect.WorkId ?? throw new InvalidOperationException("Expected non-null value."))
+                .Uuid(effect.Id);
             return await grant.ExecuteScalarAsync(ct) is true;
         }
     }

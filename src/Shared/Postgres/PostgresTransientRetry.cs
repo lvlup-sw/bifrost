@@ -45,70 +45,62 @@ internal enum PgCommitOutcome
 internal readonly struct ScopedPgTransaction : IAsyncDisposable
 {
     private readonly TransactionStateBox? box;
+    private readonly long generation;
 
     internal ScopedPgTransaction(NpgsqlTransaction transaction)
     {
         ArgumentNullException.ThrowIfNull(transaction);
         this.box = TransactionStateBox.Rent(transaction);
+        this.generation = this.box.Generation;
     }
 
     /// <summary>Gets the underlying <see cref="NpgsqlTransaction"/> for command/batch enlistment.</summary>
     public NpgsqlTransaction Transaction =>
-        this.box?.Transaction ?? throw new InvalidOperationException("ScopedPgTransaction is not initialized.");
+        this.ActiveState.Transaction ?? throw new ObjectDisposedException(nameof(ScopedPgTransaction));
 
     /// <summary>Gets a value indicating whether <c>COMMIT</c> was attempted on this transaction.</summary>
-    public bool CommitAttempted => this.box is { CommitAttempted: true };
+    public bool CommitAttempted => this.CurrentState is { CommitAttempted: true };
 
     /// <summary>Gets a value indicating whether a <c>COMMIT</c> attempt failed with ambiguous server-side state.</summary>
-    public bool IsCommitUncertain => this.box is { CommitUncertain: true };
+    public bool IsCommitUncertain => this.CurrentState is { CommitUncertain: true };
+
+    internal bool RetrySafe => this.CurrentState is { CommitAttempted: false } or { RolledBack: true };
+
+    private TransactionStateBox? CurrentState => this.box?.Generation == this.generation ? this.box : null;
+
+    private TransactionStateBox ActiveState => this.CurrentState ?? throw new ObjectDisposedException(nameof(ScopedPgTransaction));
 
     /// <summary>Rolls back the transaction before a commit attempt.</summary>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>A task representing the rollback operation.</returns>
     public ValueTask RollbackAsync(CancellationToken cancellationToken = default)
     {
-        var active = this.box?.Transaction ?? throw new InvalidOperationException("ScopedPgTransaction is not initialized.");
-        return new ValueTask(active.RollbackAsync(cancellationToken));
+        return new ValueTask(this.Transaction.RollbackAsync(cancellationToken));
     }
 
     /// <summary>Disposes the underlying transaction and recycles the state box.</summary>
     /// <returns>A task representing asynchronous disposal.</returns>
-    public async ValueTask DisposeAsync()
-    {
-        if (this.box is { } activeBox)
-        {
-            await activeBox.DisposeAndReturnAsync();
-        }
-    }
+    public ValueTask DisposeAsync() => this.CurrentState?.DisposeAndReturnAsync() ?? default;
 
     internal void MarkCommitStarting()
     {
-        var state = this.box ?? throw new InvalidOperationException("ScopedPgTransaction is not initialized.");
+        var state = this.ActiveState;
+        if (state.CommitAttempted || state.Transaction is null)
+        {
+            throw new InvalidOperationException("Cannot commit a disposed transaction or make a second commit attempt.");
+        }
+
         state.CommitAttempted = true;
+        state.CommitUncertain = true;
     }
 
-    internal void MarkCommitSucceeded()
-    {
-        if (this.box is { } state)
-        {
-            state.CommitUncertain = false;
-        }
-    }
+    internal void MarkCommitSucceeded() => this.ActiveState.CommitUncertain = false;
 
     internal void MarkDefiniteServerRollback()
     {
-        if (this.box is { } state)
-        {
-            state.CommitUncertain = false;
-        }
-    }
-
-    internal void MarkCommitUncertain()
-    {
-        if (this.box is { } state)
-        {
-            state.CommitUncertain = true;
-        }
+        var state = this.ActiveState;
+        state.RolledBack = true;
+        state.CommitUncertain = false;
     }
 
     private sealed class TransactionStateBox
@@ -119,6 +111,8 @@ internal readonly struct ScopedPgTransaction : IAsyncDisposable
         public NpgsqlTransaction? Transaction;
         public bool CommitAttempted;
         public bool CommitUncertain;
+        public bool RolledBack;
+        public long Generation;
         private int disposed;
 
         public static TransactionStateBox Rent(NpgsqlTransaction transaction)
@@ -133,7 +127,9 @@ internal readonly struct ScopedPgTransaction : IAsyncDisposable
                 instance = new TransactionStateBox();
             }
 
+            instance.Generation++;
             instance.Transaction = transaction;
+            instance.RolledBack = false;
             instance.CommitAttempted = false;
             instance.CommitUncertain = false;
             Volatile.Write(ref instance.disposed, 0);
@@ -167,6 +163,16 @@ internal readonly struct ScopedPgTransaction : IAsyncDisposable
 [ResourcePrimitive]
 internal static class FencedCommit
 {
+    /// <summary>Performs the synchronous commit required by a single-phase transaction participant.</summary>
+    internal static void CommitOnce(NpgsqlTransaction transaction) => transaction.Commit();
+
+    /// <summary>
+    /// Sends one commit on a caller-owned transaction. Any failure propagates to the caller unchanged.
+    /// Repeatable attempts use <see cref="CommitAsync(ScopedPgTransaction, CancellationToken)"/> instead.
+    /// </summary>
+    internal static Task CommitOnceAsync(NpgsqlTransaction transaction, CancellationToken cancellationToken = default) =>
+        transaction.CommitAsync(cancellationToken);
+
     /// <summary>
     /// Commits <paramref name="transaction"/>, marking definite server rollbacks (<c>40001</c>/<c>40P01</c>) as
     /// retry-safe while marking transport/unknown commit drops as commit-uncertain before rethrowing.
@@ -187,11 +193,6 @@ internal static class FencedCommit
         catch (PostgresException pgEx) when (PostgresTransientRetry.IsDefiniteServerRollbackSqlState(pgEx.SqlState))
         {
             transaction.MarkDefiniteServerRollback();
-            throw;
-        }
-        catch
-        {
-            transaction.MarkCommitUncertain();
             throw;
         }
     }
@@ -221,7 +222,6 @@ internal static class FencedCommit
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            transaction.MarkCommitUncertain();
             return (PgCommitOutcome.Uncertain, ex);
         }
     }
@@ -330,7 +330,7 @@ internal struct PostgresTransientRetry
             return false;
         }
 
-        if (transaction is { IsCommitUncertain: true })
+        if (transaction is { RetrySafe: false })
         {
             return false;
         }
@@ -341,7 +341,7 @@ internal struct PostgresTransientRetry
     /// <summary>Advances the attempt counter and awaits jittered exponential backoff on the configured <see cref="TimeProvider"/>.</summary>
     /// <param name="cancellationToken">The caller cancellation token.</param>
     /// <returns>A task that completes after the retry backoff window.</returns>
-    public async ValueTask DelayNextAsync(CancellationToken cancellationToken = default)
+    public ValueTask DelayNextAsync(CancellationToken cancellationToken = default)
     {
         int retryNumber = this.attempt;
         this.attempt = retryNumber + 1;
@@ -351,7 +351,7 @@ internal struct PostgresTransientRetry
             : TimeSpan.FromTicks(this.initialBackoff.Ticks << shifts);
         long jitterTicks = Random.Shared.NextInt64(Math.Max(1L, window.Ticks));
         TimeSpan delay = TimeSpan.FromTicks(jitterTicks);
-        await Task.Delay(delay, this.timeProvider, cancellationToken);
+        return new ValueTask(Task.Delay(delay, this.timeProvider, cancellationToken));
     }
 
     /// <summary>

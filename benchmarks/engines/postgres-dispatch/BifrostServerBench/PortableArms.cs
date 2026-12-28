@@ -16,6 +16,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Hosting;
+using Bifrost.Postgres;
 using Bifrost.Server;
 using Bifrost.Server.Sdk;
 using Bifrost.Services.Compilation;
@@ -91,7 +92,7 @@ internal static partial class Program
 
             if (Environment.GetEnvironmentVariable("BIFROST_BENCH_WARM_MODE") is "resident" or "on-demand")
             {
-                await using var source = NpgsqlDataSource.Create(harnessConn);
+                await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(harnessConn);
                 await ServerWorkflowRuntime.InitializeStorageAsync(source);
             }
 
@@ -260,8 +261,8 @@ internal static partial class Program
     {
         var grants = new HashSet<string>(StringComparer.Ordinal) { PortableApproveGrant };
         int decided = 0;
-        await using var connection = new NpgsqlConnection(harnessConn);
-        await connection.OpenAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(harnessConn, cancellationToken);
+        var connection = connectionScope.Connection;
         while (decided < count && !settled.IsCompleted)
         {
             List<Guid> pending = await ReadPendingPortableApprovalsAsync(connection, prefix, cancellationToken);
@@ -303,8 +304,8 @@ internal static partial class Program
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "CommentPrefix is a compile-time constant.")]
     private static async Task<long> CountPortableRunsAsync(string harnessConn, string? status)
     {
-        await using var conn = new NpgsqlConnection(harnessConn);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(harnessConn);
+        var conn = connScope.Connection;
         await using var cmd = new NpgsqlCommand(
             CommentPrefix + "SELECT count(*) FROM bifrost_server.workflow_run WHERE $1::text IS NULL OR status = $1", conn);
         Bifrost.Postgres.PgParamBuilder.For(cmd.Parameters).Text(status);

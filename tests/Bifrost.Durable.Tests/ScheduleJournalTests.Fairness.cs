@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 using Bifrost.Builders;
@@ -23,7 +24,7 @@ public sealed partial class ScheduleJournalTests
     public async Task ProtectedKeyedSchedulesShareCapacityAndRecoverTheOriginalReceipt()
     {
         await using var source = DataSource();
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
         var gate = new PostgresRecoveryRuntimeGate(control, source, new ScheduleRevocationAuthority());
         var epoch = await gate.InitializeAsync($"keyed-schedule-{Guid.NewGuid():N}");
         var protectedSession = new RecoveryRuntimeSession(gate, epoch);
@@ -77,7 +78,7 @@ public sealed partial class ScheduleJournalTests
     public async Task ExpiryAndGenerationReplacementReleaseOnlyTheOriginalKeyedScheduleReservations(bool protectedDelivery)
     {
         await using var source = DataSource();
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
         var gate = new PostgresRecoveryRuntimeGate(control, source, new ScheduleRevocationAuthority());
         var epoch = await gate.InitializeAsync($"keyed-schedule-expiry-{Guid.NewGuid():N}");
         var allocator = new PostgresAllocator();
@@ -168,13 +169,14 @@ public sealed partial class ScheduleJournalTests
         {
             var request = new AllocationRequest(this.Tenant, "workflow-scope", 1, Guid.NewGuid(), this.Route.Pool,
                 "workflow-op", "{}", this.Now.AddMinutes(5)) { FairnessKey = ReadKey("retry") };
-            await using var connection = await source.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source);
+            var connection = connectionScope.Connection;
             await using var tx = await connection.BeginTransactionAsync();
             await allocator.SetGenerationAsync(tx, request.Tenant, request.Scope, request.Generation);
             await Assert.That(await allocator.RecordIntentAsync(tx, request)).IsEqualTo(IntentStatus.Recorded);
             var admitted = await allocator.AdmitAsync(tx, request, this.Route.Limits);
             await Assert.That(admitted.Status).IsEqualTo(AdmissionStatus.Accepted);
-            await tx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx);
             return admitted.Receipt ?? throw new InvalidOperationException("Expected non-null value.");
         }
 
@@ -187,7 +189,8 @@ public sealed partial class ScheduleJournalTests
             string payload = JsonSerializer.Serialize(Project(occurrence.Projection), ScheduleFairnessJson.Default.String);
             var request = new AllocationRequest(scope.Tenant, scope.Scope, occurrence.Generation, invocation, this.Route.Pool,
                 occurrence.Id, payload, occurrence.AdmissionDeadline) { FairnessKey = ReadKey(Project(occurrence.Projection)) };
-            await using var connection = await source.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source);
+            var connection = connectionScope.Connection;
             await using var tx = await connection.BeginTransactionAsync();
             var settled = await allocator.DecideAsync(tx, this.Tenant, blocker.WorkId,
                 new(Guid.NewGuid(), 0, "operator", "free capacity", new(AllocationOutcomeKind.Cancelled, Reason: "free capacity")));
@@ -195,7 +198,7 @@ public sealed partial class ScheduleJournalTests
             await Assert.That(await allocator.RecordIntentAsync(tx, request)).IsEqualTo(IntentStatus.Duplicate);
             var receipt = await allocator.AdmitAsync(tx, request, this.Route.Limits);
             await Assert.That(receipt.Status).IsEqualTo(AdmissionStatus.Accepted);
-            await tx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx);
             return receipt.Receipt ?? throw new InvalidOperationException("Expected non-null value.");
         }
 

@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 
 using Npgsql;
@@ -34,7 +35,7 @@ public sealed partial class QuartzWakeTests
         settings.Password = null;
         var passwordReads = 0;
         var configured = 0;
-        await using var source = NpgsqlDataSource.Create(database.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         var journal = new PostgresWorkflowScheduleJournal(source);
         await journal.InitializeAsync();
         var options = new QuartzWakeOptions
@@ -78,7 +79,7 @@ public sealed partial class QuartzWakeTests
             Service = "both",
             ConnectionString = "Host=127.0.0.1;Database=unused",
             ConfigureDataSource = (_, _) => { },
-            DataSourceFactory = _ => NpgsqlDataSource.Create("Host=127.0.0.1;Database=unused"),
+            DataSourceFactory = _ => BifrostNpgsqlDataSourceDefaults.CreatePooled("Host=127.0.0.1;Database=unused"),
         };
 
         await Assert.That(() => new ServiceCollection().AddBifrostQuartzWake(options)).Throws<ArgumentException>();

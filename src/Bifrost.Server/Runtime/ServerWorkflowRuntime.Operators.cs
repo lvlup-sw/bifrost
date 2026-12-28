@@ -11,6 +11,7 @@ using Bifrost.Client;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Durable.Workflow.Registry;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Contracts.Generated;
 using Npgsql;
@@ -46,8 +47,8 @@ public sealed partial class ServerWorkflowRuntime
 
         long priorGeneration;
         string allocatorScope = FormatWorkflowAllocatorScope(workflowName, workflowVersion, scope);
-        await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
-        await using (var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
+        await using (var connScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken))
+        await using (var tx = await connScope.Connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
         {
             var locked = await LockWorkflowRunAsync(tx, tenant, workflowName, workflowVersion, scope, cancellationToken)
                 ?? throw new KeyNotFoundException($"Workflow run '{workflowName}@{workflowVersion}/{scope}' does not exist.");
@@ -104,7 +105,7 @@ public sealed partial class ServerWorkflowRuntime
                 locked.DeploymentId,
                 cancellationToken);
 
-            await tx.CommitAsync(cancellationToken);
+            await FencedCommit.CommitOnceAsync(tx, cancellationToken);
         }
 
         _ = this.stepExecutor.CancelActiveStreams(tenant, allocatorScope, priorGeneration);
@@ -238,8 +239,8 @@ public sealed partial class ServerWorkflowRuntime
             : null;
         DateTimeOffset? resumedWaitTimeoutAt = null;
         string allocatorScope = FormatWorkflowAllocatorScope(workflowName, workflowVersion, scope);
-        await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
-        await using (var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
+        await using (var connScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken))
+        await using (var tx = await connScope.Connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
         {
             var locked = await LockWorkflowRunAsync(tx, tenant, workflowName, workflowVersion, scope, cancellationToken);
             if (locked is null || locked.Generation != current.Generation || locked.Revision != current.Revision || locked.Status != ServerWorkflowRunStatus.Paused)
@@ -329,7 +330,7 @@ public sealed partial class ServerWorkflowRuntime
                 targetDeploymentId,
                 cancellationToken);
 
-            await tx.CommitAsync(cancellationToken);
+            await FencedCommit.CommitOnceAsync(tx, cancellationToken);
         }
 
         if (nextDispatch is not null && !string.IsNullOrWhiteSpace(nextNode))
@@ -506,8 +507,8 @@ public sealed partial class ServerWorkflowRuntime
 
         string allocatorScope = FormatWorkflowAllocatorScope(workflowName, workflowVersion, scope);
         DateTimeOffset? restartedWaitDue = null;
-        await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
-        await using (var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
+        await using (var connScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken))
+        await using (var tx = await connScope.Connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
         {
             var locked = await LockWorkflowRunAsync(tx, tenant, workflowName, workflowVersion, scope, cancellationToken)
                 ?? throw new KeyNotFoundException($"Workflow run '{workflowName}@{workflowVersion}/{scope}' does not exist.");
@@ -603,7 +604,7 @@ public sealed partial class ServerWorkflowRuntime
                 targetDeploymentId,
                 cancellationToken);
 
-            await tx.CommitAsync(cancellationToken);
+            await FencedCommit.CommitOnceAsync(tx, cancellationToken);
         }
 
         _ = this.stepExecutor.CancelActiveStreams(tenant, allocatorScope, priorGeneration);

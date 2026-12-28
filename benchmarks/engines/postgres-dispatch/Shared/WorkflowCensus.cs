@@ -8,8 +8,8 @@ internal static class WorkflowCensus
 {
     public static async Task VerifyAsync(string connectionString, int runs, int steps)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         const string serverRuns = """
             SELECT count(*), count(*) FILTER (WHERE status = 'Succeeded' AND revision = $1 + 1
                 AND lease_id IS NULL), (SELECT count(*) FROM bifrost_server.workflow_slot)

@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -45,7 +46,7 @@ public static class WorkflowEffectRegistration
         await using var transaction = await connectionScope.Connection.BeginTransactionAsync(cancellationToken);
         await allocator.InitializeAsync(transaction, cancellationToken);
         await WorkflowEffectJournal.InitializeAsync(transaction, cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
     }
 }
 

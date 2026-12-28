@@ -1,4 +1,5 @@
 using Bifrost.Durable.EntityFrameworkCore;
+using Bifrost.Postgres;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 
@@ -102,11 +103,12 @@ public sealed partial class PostgresAllocatorTests
 
     private static async Task RunReplicaAsync(string label, CancellationToken ct)
     {
-        await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(DatabaseVariable) ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(DatabaseVariable) ?? throw new InvalidOperationException("Expected non-null value."));
         var store = new ProducerStore("red", source, typeof(ReplicaContext));
         using var admission = new ProducerAdmission(source, 1, 0);
         await store.InstallAsync(ct);
-        await using var reserve = await source.OpenConnectionAsync(ct);
+        await using var reserveScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+        var reserve = reserveScope.Connection;
         await using var read = new NpgsqlCommand("SELECT current_setting('max_connections')::int", reserve);
         int max = (int)((await read.ExecuteScalarAsync(ct)) ?? throw new InvalidOperationException("Expected non-null value."));
         admission.ValidateDeployment(3, 4, max);
@@ -124,7 +126,7 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(await store.ExecuteBoundedAsync(admission, "red", Guid.NewGuid(), _ => Task.CompletedTask, ct))
             .IsEqualTo(ProducerAdmissionResult.Overloaded);
         await using var poll = new NpgsqlCommand("SELECT EXISTS(SELECT FROM release_replica WHERE name=$1)", reserve);
-        poll.Parameters.AddWithValue(label);
+        PgParamBuilder.For(poll.Parameters).Text(label);
         while (await poll.ExecuteScalarAsync(ct) is not true) await Task.Delay(100, ct);
         release.SetResult();
         await Assert.That((await Task.WhenAll(writes)).All(r => r == ProducerAdmissionResult.Committed)).IsTrue();

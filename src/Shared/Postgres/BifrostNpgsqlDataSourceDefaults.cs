@@ -7,6 +7,7 @@
 #nullable enable
 
 using System;
+using System.Data.Common;
 using Npgsql;
 #if BIFROST_SCHEMA_LOCAL
 using Bifrost.Schema.Conventions;
@@ -45,24 +46,51 @@ internal static class BifrostNpgsqlDataSourceDefaults
         bool enableNoResetOnClose = true)
     {
         ArgumentNullException.ThrowIfNull(builder);
-        var csb = builder.ConnectionStringBuilder;
-        if (csb.MaxAutoPrepare == 0 && maxAutoPrepare > 0)
-        {
-            csb.MaxAutoPrepare = maxAutoPrepare;
-        }
-
-        if (csb.AutoPrepareMinUsages == 5 && autoPrepareMinUsages > 0)
-        {
-            csb.AutoPrepareMinUsages = autoPrepareMinUsages;
-        }
-
-        if (enableNoResetOnClose && csb.Pooling)
-        {
-            csb.NoResetOnClose = true;
-        }
-
+        ApplyDefaults(builder.ConnectionStringBuilder, maxAutoPrepare, autoPrepareMinUsages, enableNoResetOnClose);
         return builder;
     }
+
+    /// <summary>Applies workload defaults without overwriting an explicit setting, including a zero or false value.</summary>
+    internal static void ApplyDefaults(
+        NpgsqlConnectionStringBuilder settings,
+        int maxAutoPrepare = DefaultMaxAutoPrepare,
+        int autoPrepareMinUsages = DefaultAutoPrepareMinUsages,
+        bool enableNoResetOnClose = true)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        var explicitSettings = new DbConnectionStringBuilder { ConnectionString = settings.ConnectionString };
+        if (maxAutoPrepare > 0 && !explicitSettings.ContainsKey("Max Auto Prepare") && !explicitSettings.ContainsKey("MaxAutoPrepare"))
+        {
+            settings.MaxAutoPrepare = maxAutoPrepare;
+        }
+
+        if (settings.MaxAutoPrepare > 0 && autoPrepareMinUsages > 0
+            && !explicitSettings.ContainsKey("Auto Prepare Min Usages") && !explicitSettings.ContainsKey("AutoPrepareMinUsages"))
+        {
+            settings.AutoPrepareMinUsages = autoPrepareMinUsages;
+        }
+
+        if (enableNoResetOnClose && settings.Pooling && !explicitSettings.ContainsKey("No Reset On Close")
+            && !explicitSettings.ContainsKey("NoResetOnClose"))
+        {
+            settings.NoResetOnClose = true;
+        }
+    }
+
+    /// <summary>Returns a workload connection string before pool sizing or application-specific configuration.</summary>
+    internal static string Normalize(string connectionString)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
+        var settings = new NpgsqlConnectionStringBuilder(connectionString);
+        ApplyDefaults(settings);
+        return settings.ConnectionString;
+    }
+
+    /// <summary>Starts caller configuration of a data source, preserving all supplied settings.</summary>
+    internal static NpgsqlDataSourceBuilder CreateBuilder(string connectionString) => new(connectionString);
+
+    /// <summary>Builds a data source after its owner has supplied all settings and credential providers.</summary>
+    internal static NpgsqlDataSource BuildConfigured(NpgsqlDataSourceBuilder builder) => builder.Build();
 
     /// <summary>Configures <paramref name="builder"/> for dedicated unpooled sessions (<c>LISTEN</c>, session advisory locks).</summary>
     /// <param name="builder">The data source builder to configure.</param>
@@ -73,8 +101,13 @@ internal static class BifrostNpgsqlDataSourceDefaults
         var csb = builder.ConnectionStringBuilder;
         csb.Pooling = false;
         csb.NoResetOnClose = false;
+        csb.MaxAutoPrepare = 0;
         return builder;
     }
+
+    /// <summary>Builds a pooled data source without changing the caller's settings object.</summary>
+    internal static NpgsqlDataSource CreatePooled(NpgsqlConnectionStringBuilder settings) =>
+        CreatePooled(settings.ConnectionString);
 
     /// <summary>Builds a canonical pooled-workload <see cref="NpgsqlDataSource"/>.</summary>
     /// <param name="connectionString">The PostgreSQL connection string.</param>
@@ -107,8 +140,8 @@ internal static class BifrostNpgsqlDataSourceDefaults
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
         var builder = new NpgsqlDataSourceBuilder(connectionString);
-        ConfigureDedicatedSession(builder);
         configure?.Invoke(builder);
+        ConfigureDedicatedSession(builder);
         return builder.Build();
     }
 }

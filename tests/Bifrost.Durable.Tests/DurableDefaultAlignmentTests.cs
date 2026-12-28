@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Postgres;
 using JasperFx.CodeGeneration;
 
 using Microsoft.Extensions.DependencyInjection;
@@ -159,7 +160,7 @@ public sealed class DurableDefaultAlignmentTests
 
         var services = new ServiceCollection();
         services.AddLogging();
-        await using var dataSource = NpgsqlDataSource.Create(SampleConnectionString);
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(SampleConnectionString);
         services.AddSingleton(dataSource);
         services.AddBifrostPostgresWorkDispatcher(
             "orders",

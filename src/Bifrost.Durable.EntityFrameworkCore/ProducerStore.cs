@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Transactions;
 
+using Bifrost.Postgres;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 
@@ -37,7 +38,8 @@ public sealed partial class ProducerStore
     /// <summary>Installs the producer schema before enabling writers.</summary>
     public async Task InstallAsync(CancellationToken cancellationToken = default)
     {
-        await using var connection = await this.source.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.source, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await using var command = new NpgsqlCommand("""
             SELECT pg_advisory_xact_lock(581001);
@@ -63,7 +65,7 @@ public sealed partial class ProducerStore
                 WHERE state <> 'delivered';
             """, connection, transaction);
         await command.ExecuteNonQueryAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
     }
 
     /// <summary>Executes once per tenant and command ID. Returns false for an already recorded command.</summary>
@@ -88,11 +90,12 @@ public sealed partial class ProducerStore
             return await this.EnlistAmbientAsync(ambient, commandId, write, cancellationToken);
         }
 
-        await using var connection = await this.source.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.source, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
         var session = new ProducerSession(this.tenant, commandId, this.owner, connection, transaction);
         var inserted = await session.StageAsync(write, cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
         await session.ConfirmAsync();
         return inserted;
     }
@@ -115,7 +118,8 @@ public sealed partial class ProducerStore
         }
 
         ambient.TransactionCompleted += (_, _) => AmbientScopes.TryRemove(identity, out _);
-        await using var connection = await this.source.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.source, cancellationToken);
+        var connection = connectionScope.Connection;
         connection.EnlistTransaction(ambient);
         var session = new ProducerSession(this.tenant, commandId, this.owner, connection, null);
         var inserted = await session.StageAsync(write, cancellationToken);

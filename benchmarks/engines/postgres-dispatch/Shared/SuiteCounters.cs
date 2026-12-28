@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace PostgresDispatchBench;
@@ -96,8 +97,8 @@ internal sealed class SuiteDatabase : IAsyncDisposable
 
     private async Task MaintainAsync(string sql)
     {
-        await using var connection = new NpgsqlConnection(Monitor);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(Monitor);
+        var connection = connectionScope.Connection;
         await using var command = new NpgsqlCommand(sql, connection);
         await command.ExecuteNonQueryAsync();
     }
@@ -192,8 +193,8 @@ internal sealed class SuiteCounters(
 
     private static async Task CheckStatementsAsync(SuiteDatabase database, string what, string pattern)
     {
-        await using var connection = new NpgsqlConnection(database.Monitor);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(database.Monitor);
+        var connection = connectionScope.Connection;
         await using var statements = new NpgsqlCommand("""
             SELECT count(*), count(*) FILTER (WHERE s.query ~* $2)
             FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid WHERE d.datname = $1
@@ -286,7 +287,7 @@ internal sealed class SuiteCounters(
         {
             while (held.Count < size)
             {
-                NpgsqlConnection connection = await pool.OpenConnectionAsync(full.Token);
+                NpgsqlConnection connection = await WorkflowConnectionScope.OpenRetainedAsync(pool, full.Token);
                 held.Add(connection);
                 await ScalarAsync(connection, Flush);
             }
@@ -346,9 +347,7 @@ internal sealed class SuiteCounters(
 
     private static async Task<NpgsqlConnection> OpenAsync(string connectionString)
     {
-        var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
-        return connection;
+        return await WorkflowConnectionScope.OpenRetainedAsync(connectionString);
     }
 
     private static async Task<object?> ScalarAsync(NpgsqlConnection connection, string sql)
@@ -368,7 +367,7 @@ internal sealed class SuiteCounters(
         List<NpgsqlConnection> held = [];
         try
         {
-            held.Add(await pool.OpenConnectionAsync(full.Token));
+            held.Add(await WorkflowConnectionScope.OpenRetainedAsync(pool, full.Token));
             HashSet<int> left = [.. (await SuitePool.BackendsAsync(held[0])).Where(stale.ContainsKey)];
             while (true)
             {
@@ -380,7 +379,7 @@ internal sealed class SuiteCounters(
                     break;
                 }
 
-                held.Add(await pool.OpenConnectionAsync(full.Token));
+                held.Add(await WorkflowConnectionScope.OpenRetainedAsync(pool, full.Token));
             }
         }
         catch (OperationCanceledException) when (full.IsCancellationRequested)

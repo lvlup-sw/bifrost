@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 
 using Bifrost.Contracts.Generated;
+using Bifrost.Postgres;
 
 namespace Bifrost.Server;
 
@@ -11,7 +12,7 @@ public sealed partial class OperationsStore
     {
         if (!Guid.TryParseExact(query.LaunchId, "D", out var launch) || query.Cursor?.Length > 4096)
             throw new ArgumentException("Invalid task log query.", nameof(query));
-        var binding = JsonSerializer.SerializeToUtf8Bytes(new[] { "logs", this.schema, tenant, actor, query.LaunchId });
+        var binding = JsonSerializer.SerializeToUtf8Bytes(new[] { "logs", this.schema.Sql, tenant, actor, query.LaunchId });
         var cursor = query.Cursor is null ? null : this.OpenCursor(query.Cursor, binding);
         var snapshot = cursor?.Snapshot.Split('/');
         var offset = snapshot is null ? 0 : int.Parse(snapshot[0], CultureInfo.InvariantCulture);
@@ -24,11 +25,12 @@ public sealed partial class OperationsStore
               AND s.sequence >= $4 AND ($5::int IS NULL OR s.sequence < $5)
             WHERE t.deployment=$1 AND t.tenant=$2 AND t.launch_id=$3 ORDER BY s.sequence LIMIT 16
             """);
-        command.Parameters.AddWithValue(this.schema.Trim('"'));
-        command.Parameters.AddWithValue(tenant);
-        command.Parameters.AddWithValue(launch);
-        command.Parameters.AddWithValue(offset);
-        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Integer, (object?)end ?? DBNull.Value);
+        PgParamBuilder.For(command.Parameters)
+            .Text(this.schema.Raw)
+            .Text(tenant)
+            .Uuid(launch)
+            .Int(offset)
+            .Int(end);
         await using var row = await command.ExecuteReaderAsync(token);
         if (!await row.ReadAsync(token)) return null;
         var now = await row.GetFieldValueAsync<DateTimeOffset>(12, token);
@@ -51,7 +53,7 @@ public sealed partial class OperationsStore
         };
         do
         {
-            if (offset >= expected || await row.IsDBNullAsync(9, token)) break;
+            if (offset >= expected || PgRowReader.Over(row).IsNull(9)) break;
             if (row.GetInt32(9) != offset) complete = false;
             offset = row.GetInt32(9);
             segments.Add(new()

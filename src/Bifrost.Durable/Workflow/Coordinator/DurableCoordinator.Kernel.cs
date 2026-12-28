@@ -15,6 +15,7 @@ using Bifrost.Durable.Workflow.Registry;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Execution.Portable;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Npgsql;
@@ -86,12 +87,13 @@ public sealed partial class DurableCoordinator
                     return null;
                 }
 
-                await existingTransaction.CommitAsync(cancellationToken);
+                await FencedCommit.CommitOnceAsync(existingTransaction, cancellationToken);
                 await committedExisting.Commit.AfterCommitAsync();
                 return committedExisting.Result;
             }
 
-            await using var conn = await transactions.DataSource.OpenConnectionAsync(cancellationToken);
+            await using var connScope = await WorkflowConnectionScope.OpenAsync(transactions.DataSource, cancellationToken);
+            var conn = connScope.Connection;
             await using var tx = await conn.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
             var staged = await this.TryStartProducerOnKernelInCallerTransactionAsync(
                 kernelService,
@@ -113,7 +115,7 @@ public sealed partial class DurableCoordinator
                 return null;
             }
 
-            await tx.CommitAsync(cancellationToken);
+            await FencedCommit.CommitOnceAsync(tx, cancellationToken);
             await committed.Commit.AfterCommitAsync();
             return committed.Result;
         }
@@ -583,7 +585,8 @@ public sealed partial class DurableCoordinator
         }
         catch (WorkflowKernel.QueueFullException)
         {
-            await using var conn = await transactions.DataSource.OpenConnectionAsync(cancellationToken);
+            await using var connScope = await WorkflowConnectionScope.OpenAsync(transactions.DataSource, cancellationToken);
+            var conn = connScope.Connection;
             await using var tx = await conn.BeginTransactionAsync(cancellationToken);
             var (found, previous) = await this.TryResolveExistingKernelCoordinatorStartAsync(
                 conn, tx, requested, initialState, inputs, cancellationToken);

@@ -1,6 +1,7 @@
 using System.Data;
 
 using Bifrost.Contracts;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Npgsql;
@@ -40,7 +41,8 @@ internal sealed class DurableDependencyHistory(NpgsqlDataSource database, VisitA
         long after, int limit, CancellationToken cancellationToken = default)
     {
         if (!JobOutcomeHistoryPaging.IsValid(after, limit)) throw new ArgumentOutOfRangeException(nameof(limit));
-        await using var conn = await database.OpenConnectionAsync(cancellationToken);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(database, cancellationToken);
+        var conn = connScope.Connection;
         await using var tx = await conn.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
         await using var session = documents.LightweightSession(tx);
         var resolved = await ResolveAsync(principal, job, workId, session, tx, cancellationToken);
@@ -93,7 +95,8 @@ internal sealed class DurableDependencyHistory(NpgsqlDataSource database, VisitA
         long after, int limit, CancellationToken cancellationToken = default)
     {
         if (!JobOutcomeHistoryPaging.IsValid(after, limit)) throw new ArgumentOutOfRangeException(nameof(limit));
-        await using var conn = await database.OpenConnectionAsync(cancellationToken);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(database, cancellationToken);
+        var conn = connScope.Connection;
         await using var tx = await conn.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
         await using var session = documents.LightweightSession(tx);
         var resolved = await ResolveAsync(principal, job, workId, session, tx, cancellationToken);
@@ -111,10 +114,11 @@ internal sealed class DurableDependencyHistory(NpgsqlDataSource database, VisitA
             LEFT JOIN LATERAL (SELECT * FROM history WHERE revision > $3 ORDER BY revision LIMIT $4) e ON true
             ORDER BY e.revision
             """, conn, tx);
-        command.Parameters.AddWithValue(principal.TenantId);
-        command.Parameters.AddWithValue(workId);
-        command.Parameters.AddWithValue(after);
-        command.Parameters.AddWithValue(limit + 1);
+        PgParamBuilder.For(command.Parameters)
+            .Text(principal.TenantId)
+            .Uuid(workId)
+            .BigInt(after)
+            .Int(limit + 1);
 #if NET11_0_OR_GREATER
         List<JobWorkHistoryEntryV1> entries = [with(capacity: Math.Min(limit + 1, 256))];
 #else
@@ -126,7 +130,7 @@ internal sealed class DurableDependencyHistory(NpgsqlDataSource database, VisitA
             while (await reader.ReadAsync(cancellationToken))
             {
                 fromAdmission = reader.GetBoolean(0);
-                if (await reader.IsDBNullAsync(1, cancellationToken)) break;
+                if (PgRowReader.Over(reader).IsNull(1)) break;
                 entries.Add(ReadEntry(reader));
             }
         }
@@ -151,10 +155,10 @@ internal sealed class DurableDependencyHistory(NpgsqlDataSource database, VisitA
 
     private static JobWorkHistoryEntryV1 ReadEntry(NpgsqlDataReader reader) =>
         new(reader.GetInt64(1), reader.GetString(2), reader.GetFieldValue<DateTimeOffset>(3),
-                    reader.IsDBNull(4) ? null : reader.GetString(4), reader.IsDBNull(5) ? null : reader.GetInt64(5),
-                    reader.IsDBNull(6) ? null : reader.GetInt64(6), reader.IsDBNull(7) ? null : reader.GetInt64(7),
-                    reader.IsDBNull(8) ? null : reader.GetString(8), reader.IsDBNull(9) ? null : reader.GetFieldValue<DateTimeOffset>(9),
-                    reader.IsDBNull(10) ? null : reader.GetFieldValue<DateTimeOffset>(10), reader.IsDBNull(11) ? null : reader.GetBoolean(11),
-                    reader.IsDBNull(12) ? null : reader.GetGuid(12).ToString("D"), reader.IsDBNull(13) ? null : reader.GetString(13),
-                    reader.IsDBNull(14) ? null : reader.GetString(14), reader.IsDBNull(15) ? null : reader.GetString(15));
+                    PgRowReader.Over(reader).StringOrNull(4), PgRowReader.Over(reader).Int64OrNull(5),
+                    PgRowReader.Over(reader).Int64OrNull(6), PgRowReader.Over(reader).Int64OrNull(7),
+                    PgRowReader.Over(reader).StringOrNull(8), PgRowReader.Over(reader).DateTimeOffsetOrNull(9),
+                    PgRowReader.Over(reader).DateTimeOffsetOrNull(10), PgRowReader.Over(reader).BooleanOrNull(11),
+                    PgRowReader.Over(reader).IsNull(12) ? null : reader.GetGuid(12).ToString("D"), PgRowReader.Over(reader).StringOrNull(13),
+                    PgRowReader.Over(reader).StringOrNull(14), PgRowReader.Over(reader).StringOrNull(15));
 }

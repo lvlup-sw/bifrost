@@ -9,6 +9,7 @@ using System.Text.Json;
 
 using Bifrost.Contracts.Generated;
 
+using Bifrost.Postgres;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.Http;
@@ -156,8 +157,8 @@ public sealed partial class BifrostServerTests
             }
         }
 
-        await using var conn = new NpgsqlConnection(db.ConnectionString);
-        await conn.OpenAsync(token);
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString, token);
+        var conn = connScope.Connection;
         await using var verify = new NpgsqlCommand(
             """
             SELECT (SELECT count(*) FROM bifrost_server.workflow_checkpoint WHERE node_key IS NOT NULL),

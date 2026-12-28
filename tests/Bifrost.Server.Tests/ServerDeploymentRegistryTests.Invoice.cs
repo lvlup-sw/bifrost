@@ -12,6 +12,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Bifrost.Client;
 using Bifrost.Contracts.Generated;
+using Bifrost.Postgres;
 using Bifrost.Server.Sdk;
 using Bifrost.Server.Tests.Invoices;
 using Bifrost.Services;
@@ -563,29 +564,30 @@ namespace Bifrost.Server.Tests
         /// <summary>Reads whether the approval has a timeout and was approved before it, both in database time.</summary>
         private static async Task<bool> ApprovalBeatItsTimeoutAsync(string connectionString, Guid approval)
         {
-            await using var connection = new NpgsqlConnection(connectionString);
-            await connection.OpenAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+            var connection = connectionScope.Connection;
             await using var read = new NpgsqlCommand(
                 "SELECT status = 'Approved' AND timeout_at IS NOT NULL AND decided_at < timeout_at FROM bifrost_server.workflow_approval WHERE approval_id = $1", connection);
-            read.Parameters.AddWithValue(approval);
+            PgParamBuilder.For(read.Parameters).Uuid(approval);
             return await read.ExecuteScalarAsync() is true;
         }
 
         private static async Task<long> QueueRowsAsync(string connectionString, string scope)
         {
-            await using var connection = new NpgsqlConnection(connectionString);
-            await connection.OpenAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+            var connection = connectionScope.Connection;
             await using var read = new NpgsqlCommand("SELECT count(*) FROM bifrost_server.workflow_queue WHERE tenant = $1 AND scope = $2", connection);
-            read.Parameters.AddWithValue(InvoiceTenant);
-            read.Parameters.AddWithValue(scope);
+            PgParamBuilder.For(read.Parameters)
+                .Text(InvoiceTenant)
+                .Text(scope);
             return (long)(await read.ExecuteScalarAsync())!;
         }
 
         /// <summary>Describes the history, the decision failures and the lease of one invoice, for the message of a failed clause.</summary>
         private static async Task<string> InvoiceHistoryAsync(string connectionString, string scope)
         {
-            await using var connection = new NpgsqlConnection(connectionString);
-            await connection.OpenAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+            var connection = connectionScope.Connection;
             await using var read = new NpgsqlCommand(
                 """
                 SELECT concat_ws(' | ',
@@ -601,8 +603,9 @@ namespace Bifrost.Server.Tests
                     (SELECT 'run ' || coalesce(current_node, '-') || ' rev ' || revision || ' work ' || coalesce(active_work_id::text, '-') || ' staged ' || coalesce(staged_dispatch::text, '-') FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2))
                 """,
                 connection);
-            read.Parameters.AddWithValue(InvoiceTenant);
-            read.Parameters.AddWithValue(scope);
+            PgParamBuilder.For(read.Parameters)
+                .Text(InvoiceTenant)
+                .Text(scope);
             return await read.ExecuteScalarAsync() as string ?? "no history";
         }
 

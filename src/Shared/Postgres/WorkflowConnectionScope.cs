@@ -28,11 +28,11 @@ namespace Bifrost.Postgres;
 /// </summary>
 [MustScopeResource]
 [ResourcePrimitive]
-internal struct WorkflowConnectionScope : IAsyncDisposable
+internal readonly struct WorkflowConnectionScope : IAsyncDisposable
 {
     private readonly NpgsqlConnection? connection;
     private readonly bool ownsConnection;
-    private PoolReentrancyDetector.PoolHoldScope reentrancyHold;
+    private readonly PoolReentrancyDetector.PoolHoldScope reentrancyHold;
 
     private WorkflowConnectionScope(
         NpgsqlConnection connection,
@@ -45,22 +45,130 @@ internal struct WorkflowConnectionScope : IAsyncDisposable
     }
 
     /// <summary>Gets the open connection held by this scope.</summary>
-    public readonly NpgsqlConnection Connection =>
+    public NpgsqlConnection Connection =>
         this.connection ?? throw new InvalidOperationException("WorkflowConnectionScope was not initialized.");
 
     /// <summary>Gets a value indicating whether this scope holds an initialized connection.</summary>
-    public readonly bool IsInitialized => this.connection is not null;
+    public bool IsInitialized => this.connection is not null;
 
     /// <summary>Opens a new pooled connection from <paramref name="dataSource"/> under <see cref="PoolReentrancyDetector"/> tracking.</summary>
     /// <param name="dataSource">The data source to open from.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>An owning <see cref="WorkflowConnectionScope"/>.</returns>
-    public static async ValueTask<WorkflowConnectionScope> OpenAsync(
+    public static ValueTask<WorkflowConnectionScope> OpenAsync(
         NpgsqlDataSource dataSource,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(dataSource);
-        var hold = PoolReentrancyDetector.Enter(dataSource.ConnectionString);
+        var hold = PoolReentrancyDetector.Enabled ? PoolReentrancyDetector.Enter(dataSource.ConnectionString) : default;
+        return OpenPooledAsync(dataSource, hold, cancellationToken);
+    }
+
+    /// <summary>Creates a connection for a provider that owns the open, close and dispose calls.</summary>
+    internal static NpgsqlConnection CreateForProvider(NpgsqlDataSource dataSource) => dataSource.CreateConnection();
+
+    /// <summary>Creates an unopened connection for a provider that needs metadata only.</summary>
+    internal static NpgsqlConnection CreateForProvider() => new();
+
+    /// <summary>
+    /// Checks a checkout before ownership passes to a long-lived lane, transaction participant
+    /// or connection cache. The receiving owner disposes the connection on eviction or failure.
+    /// No hold may survive in the initiating request after that hand-off.
+    /// </summary>
+    internal static async ValueTask<NpgsqlConnection> OpenRetainedAsync(
+        NpgsqlDataSource dataSource,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(dataSource);
+        using var pending = PoolReentrancyDetector.Enabled ? PoolReentrancyDetector.Enter(dataSource.ConnectionString) : default;
+        return await dataSource.OpenConnectionAsync(cancellationToken);
+    }
+
+    /// <summary>Opens an observation session that a benchmark retains across measurement phases.</summary>
+    internal static async ValueTask<NpgsqlConnection> OpenRetainedAsync(
+        string connectionString,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
+        using var pending = PoolReentrancyDetector.Enter(connectionString);
+        return await OpenConnectionCoreAsync(connectionString, cancellationToken);
+    }
+
+    /// <summary>Opens independently owned pool slots concurrently and rolls back every successful open on failure.</summary>
+    internal static async ValueTask<Batch> OpenBatchAsync(
+        NpgsqlDataSource dataSource,
+        int count,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(dataSource);
+        ArgumentOutOfRangeException.ThrowIfNegative(count);
+        var scopes = new WorkflowConnectionScope[count];
+        var tasks = new Task[count];
+        var batch = new Batch(scopes);
+        try
+        {
+            for (int index = 0; index < count; index++)
+            {
+                tasks[index] = OpenSlotAsync(scopes, index, dataSource, cancellationToken);
+            }
+
+            await Task.WhenAll(tasks);
+            return batch;
+        }
+        catch
+        {
+            await batch.DisposeAsync();
+            throw;
+        }
+    }
+
+    private static async Task OpenSlotAsync(
+        WorkflowConnectionScope[] scopes,
+        int index,
+        NpgsqlDataSource dataSource,
+        CancellationToken cancellationToken)
+    {
+        scopes[index] = await OpenAsync(dataSource, cancellationToken);
+    }
+
+    /// <summary>Owns all the slots of a bounded pool warm-up, including partially opened batches.</summary>
+    [MustScopeResource]
+    [ResourcePrimitive]
+    internal readonly struct Batch(WorkflowConnectionScope[] scopes) : IAsyncDisposable
+    {
+        internal int Count => scopes.Length;
+
+        internal NpgsqlConnection this[int index] => scopes[index].Connection;
+
+        /// <inheritdoc/>
+        public ValueTask DisposeAsync()
+        {
+            var tasks = new Task[scopes.Length];
+            for (int index = 0; index < scopes.Length; index++)
+            {
+                tasks[index] = scopes[index].DisposeAsync().AsTask();
+            }
+
+            return new ValueTask(Task.WhenAll(tasks));
+        }
+    }
+
+    /// <summary>Clears a pool after its test database or user is retired.</summary>
+    internal static void ClearPool(string connectionString)
+    {
+        using var connection = new NpgsqlConnection(connectionString);
+        NpgsqlConnection.ClearPool(connection);
+    }
+
+    /// <summary>
+    /// OpenAsync enters the detector synchronously in the caller's execution context.
+    /// An async method would restore the old AsyncLocal before the caller could observe the hold.
+    /// </summary>
+    private static async ValueTask<WorkflowConnectionScope> OpenPooledAsync(
+        NpgsqlDataSource dataSource,
+        PoolReentrancyDetector.PoolHoldScope hold,
+        CancellationToken cancellationToken)
+    {
         try
         {
             NpgsqlConnection conn = await dataSource.OpenConnectionAsync(cancellationToken);
@@ -91,17 +199,8 @@ internal struct WorkflowConnectionScope : IAsyncDisposable
             NoResetOnClose = false,
         };
 
-        var conn = new NpgsqlConnection(builder.ConnectionString);
-        try
-        {
-            await conn.OpenAsync(cancellationToken);
-            return new WorkflowConnectionScope(conn, ownsConnection: true, default);
-        }
-        catch
-        {
-            await conn.DisposeAsync();
-            throw;
-        }
+        var connection = await OpenConnectionCoreAsync(builder.ConnectionString, cancellationToken);
+        return new WorkflowConnectionScope(connection, ownsConnection: true, default);
     }
 
     /// <summary>Opens a connection from an unpooled dedicated <paramref name="dedicatedDataSource"/> without entering pooled reentrancy tracking.</summary>
@@ -117,26 +216,48 @@ internal struct WorkflowConnectionScope : IAsyncDisposable
         return new WorkflowConnectionScope(conn, ownsConnection: true, default);
     }
 
-    /// <summary>Creates an unopened pooled connection from <paramref name="dataSource"/> and opens it under <see cref="PoolReentrancyDetector"/> tracking.</summary>
+    /// <summary>Opens a connection string under <see cref="PoolReentrancyDetector"/> tracking.</summary>
     /// <param name="connectionString">The connection string for cold tooling or schema administration.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>An owning <see cref="WorkflowConnectionScope"/>.</returns>
-    public static async ValueTask<WorkflowConnectionScope> OpenFromConnectionStringAsync(
-        string connectionString,
+    public static ValueTask<WorkflowConnectionScope> OpenFromConnectionStringAsync(
+        string? connectionString,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
-        var hold = PoolReentrancyDetector.Enter(connectionString);
-        var conn = new NpgsqlConnection(connectionString);
+        return OpenPooledAsync(connectionString, PoolReentrancyDetector.Enter(connectionString), cancellationToken);
+    }
+
+    private static async ValueTask<WorkflowConnectionScope> OpenPooledAsync(
+        string connectionString,
+        PoolReentrancyDetector.PoolHoldScope hold,
+        CancellationToken cancellationToken)
+    {
         try
         {
-            await conn.OpenAsync(cancellationToken);
-            return new WorkflowConnectionScope(conn, ownsConnection: true, hold);
+            var connection = await OpenConnectionCoreAsync(connectionString, cancellationToken);
+            return new WorkflowConnectionScope(connection, ownsConnection: true, hold);
         }
         catch
         {
-            await conn.DisposeAsync();
             hold.Dispose();
+            throw;
+        }
+    }
+
+    private static async ValueTask<NpgsqlConnection> OpenConnectionCoreAsync(
+        string connectionString,
+        CancellationToken cancellationToken)
+    {
+        var connection = new NpgsqlConnection(connectionString);
+        try
+        {
+            await connection.OpenAsync(cancellationToken);
+            return connection;
+        }
+        catch
+        {
+            await connection.DisposeAsync();
             throw;
         }
     }
@@ -157,7 +278,7 @@ internal struct WorkflowConnectionScope : IAsyncDisposable
     /// <param name="isolationLevel">The transaction isolation level.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>A scoped <see cref="ScopedPgTransaction"/>.</returns>
-    public readonly async ValueTask<ScopedPgTransaction> BeginRepeatableAttemptAsync(
+    public async ValueTask<ScopedPgTransaction> BeginRepeatableAttemptAsync(
         IsolationLevel isolationLevel = IsolationLevel.ReadCommitted,
         CancellationToken cancellationToken = default)
     {

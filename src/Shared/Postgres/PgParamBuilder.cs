@@ -23,7 +23,7 @@ namespace Bifrost.Postgres;
 /// <summary>
 /// Zero-overhead typed parameter builder over <see cref="NpgsqlParameterCollection"/> pinning explicit
 /// <see cref="NpgsqlDbType"/> OIDs via <see cref="NpgsqlParameter{T}"/> and enforcing <see cref="PooledUnnestColumn{T}"/>
-/// for <c>UNNEST</c> array parameters (BFI020). Replaces all <c>Parameters.AddWithValue</c> calls.
+/// for <c>UNNEST</c> array parameters (BFI020).
 /// </summary>
 [ResourcePrimitive]
 internal readonly ref struct PgParamBuilder
@@ -211,7 +211,7 @@ internal readonly ref struct PgParamBuilder
     /// <param name="column">The pooled <c>UNNEST</c> column.</param>
     /// <returns>This builder.</returns>
     public PgParamBuilder Array<T>(NpgsqlDbType elementDbType, PooledUnnestColumn<T> column) =>
-        this.AddStruct(null, NpgsqlDbType.Array | elementDbType, column.Segment);
+        this.AddStruct(null, ArrayType(elementDbType), column.Segment);
 
     /// <summary>Appends a named <c>UNNEST</c> array parameter backed by a <see cref="PooledUnnestColumn{T}"/>.</summary>
     /// <typeparam name="T">The column element type.</typeparam>
@@ -220,15 +220,37 @@ internal readonly ref struct PgParamBuilder
     /// <param name="column">The pooled <c>UNNEST</c> column.</param>
     /// <returns>This builder.</returns>
     public PgParamBuilder Array<T>(string name, NpgsqlDbType elementDbType, PooledUnnestColumn<T> column) =>
-        this.AddStruct(name, NpgsqlDbType.Array | elementDbType, column.Segment);
+        this.AddStruct(name, ArrayType(elementDbType), column.Segment);
+
+    /// <summary>Binds a column when present, preserving SQL null separately from an empty array.</summary>
+    public PgParamBuilder OptionalArray<T>(NpgsqlDbType elementDbType, PooledUnnestColumn<T> column, bool present) =>
+        present ? this.Array(elementDbType, column) : this.NullArray(elementDbType);
+
+    /// <summary>Returns the array OID for a prepared statement signature or a column binding.</summary>
+    public static NpgsqlDbType ArrayType(NpgsqlDbType elementDbType) => NpgsqlDbType.Array | elementDbType;
+
+    /// <summary>Appends an absent optional column. A SQL null is distinct from a present empty column.</summary>
+    public PgParamBuilder NullArray(NpgsqlDbType elementDbType) => this.AddTypedDbNull(null, ArrayType(elementDbType));
+
+    /// <summary>Appends a reusable array parameter for a prepared command that owns its buffers.</summary>
+    public NpgsqlParameter<ArraySegment<T>> AddReusableColumn<T>(NpgsqlDbType elementDbType)
+    {
+        var parameter = new NpgsqlParameter<ArraySegment<T>>
+        {
+            NpgsqlDbType = ArrayType(elementDbType),
+            TypedValue = ArraySegment<T>.Empty,
+        };
+        this.parameters.Add(parameter);
+        return parameter;
+    }
 
     /// <summary>Appends a positional <c>text[]</c> scalar array parameter (for array-typed table columns or predicates).</summary>
     public PgParamBuilder TextArray(string[]? values) =>
-        this.AddNullableRef(null, NpgsqlDbType.Array | NpgsqlDbType.Text, values);
+        this.AddNullableRef(null, ArrayType(NpgsqlDbType.Text), values);
 
     /// <summary>Appends a named <c>text[]</c> scalar array parameter (for array-typed table columns or predicates).</summary>
     public PgParamBuilder TextArray(string name, string[]? values) =>
-        this.AddNullableRef(name, NpgsqlDbType.Array | NpgsqlDbType.Text, values);
+        this.AddNullableRef(name, ArrayType(NpgsqlDbType.Text), values);
 
     /// <summary>Appends a positional strongly-typed extension parameter (such as <c>Pgvector.Vector</c>).</summary>
     public PgParamBuilder Custom<T>(T? value)
@@ -249,6 +271,33 @@ internal readonly ref struct PgParamBuilder
             : new NpgsqlParameter<T> { ParameterName = cleanName, TypedValue = value };
         this.parameters.Add(param);
         return this;
+    }
+
+    /// <summary>
+    /// Appends a positional dynamic value by mapping known CLR scalars to their pinned
+    /// <see cref="NpgsqlDbType"/> and falling back to <see cref="NpgsqlParameter"/> for extension types.
+    /// </summary>
+    public PgParamBuilder Dynamic(object? value)
+    {
+        return value switch
+        {
+            null or DBNull => this.AddPositionalDbNull(),
+            string s => this.Text(s),
+            int i => this.Int(i),
+            long l => this.BigInt(l),
+            short sh => this.SmallInt(sh),
+            bool b => this.Bool(b),
+            Guid g => this.Uuid(g),
+            DateTimeOffset dto => this.TimestampTz(dto),
+            DateTime dt => this.TimestampTz(dt),
+            TimeSpan ts => this.Interval(ts),
+            double d => this.Double(d),
+            float f => this.Real(f),
+            decimal m => this.Numeric(m),
+            byte[] bytes => this.Bytea(bytes),
+            string[] arr => this.TextArray(arr),
+            _ => this.AddPositionalUntypedObject(value),
+        };
     }
 
     /// <summary>
@@ -353,6 +402,18 @@ internal readonly ref struct PgParamBuilder
             ParameterName = NormalizeName(name),
             Value = DBNull.Value,
         });
+        return this;
+    }
+
+    private PgParamBuilder AddPositionalDbNull()
+    {
+        this.parameters.Add(new NpgsqlParameter { Value = DBNull.Value });
+        return this;
+    }
+
+    private PgParamBuilder AddPositionalUntypedObject(object value)
+    {
+        this.parameters.Add(new NpgsqlParameter { Value = value });
         return this;
     }
 

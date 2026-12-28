@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Text.Json;
 using System.Threading.Tasks;
+using Bifrost.Postgres;
 using global::Npgsql;
 using Bifrost.Ontology;
 using Bifrost.Ontology.Descriptors;
@@ -79,7 +80,7 @@ internal sealed class NpgsqlRationaleHarness : IAsyncDisposable
     public static async Task<NpgsqlRationaleHarness> CreateAsync(
         string connectionString, OntologyGraph graph)
     {
-        var dataSource = NpgsqlDataSource.Create(connectionString);
+        var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString);
         var harness = new NpgsqlRationaleHarness(dataSource, graph);
         try
         {
@@ -287,7 +288,7 @@ internal sealed class NpgsqlRationaleHarness : IAsyncDisposable
         using var cmd = _dataSource.CreateCommand(sql);
         if (selfAssociation)
         {
-            cmd.Parameters.AddWithValue("srcId", sourceId);
+            PgParamBuilder.For(cmd.Parameters).Text("srcId", sourceId);
         }
 
         return cmd.ExecuteScalar() as string
@@ -342,7 +343,7 @@ internal sealed class NpgsqlRationaleHarness : IAsyncDisposable
         await using var cmd = _dataSource.CreateCommand(sql);
         foreach (var (name, value) in parameters)
         {
-            cmd.Parameters.AddWithValue(name, value);
+            PgParamBuilder.For(cmd.Parameters).Dynamic(name, value);
         }
 
         await cmd.ExecuteNonQueryAsync();

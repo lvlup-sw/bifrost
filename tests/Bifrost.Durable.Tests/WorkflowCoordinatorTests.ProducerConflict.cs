@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 
 using Bifrost.Contracts;
@@ -44,7 +45,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         await using (var initial = fixture.Database.CreateCommand("INSERT INTO application_stream VALUES ($1, 1, -1)"))
         {
-            initial.Parameters.AddWithValue(stream);
+            PgParamBuilder.For(initial.Parameters).Uuid(stream);
             await initial.ExecuteNonQueryAsync();
         }
 
@@ -77,7 +78,7 @@ public sealed partial class WorkflowCoordinatorTests
                     {
                         await using var read = new NpgsqlCommand(
                             "SELECT coalesce(max(version), 0) FROM application_stream WHERE stream = $1", transaction.Connection, transaction);
-                        read.Parameters.AddWithValue(stream);
+                        PgParamBuilder.For(read.Parameters).Uuid(stream);
                         return (long)((await read.ExecuteScalarAsync(token)) ?? throw new InvalidOperationException("Expected non-null value."));
                     }
 
@@ -85,8 +86,9 @@ public sealed partial class WorkflowCoordinatorTests
                     {
                         await using var write = new NpgsqlCommand(
                             "INSERT INTO application_stream VALUES ($1, 2, $2)", transaction.Connection, transaction);
-                        write.Parameters.AddWithValue(stream);
-                        write.Parameters.AddWithValue(index);
+                        PgParamBuilder.For(write.Parameters)
+                            .Uuid(stream)
+                            .Int(index);
                         await write.ExecuteNonQueryAsync(token);
                     }
 
@@ -120,7 +122,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(single.FirstInvocation).IsEqualTo(receipt.FirstInvocation);
         await using var verify = fixture.Database.CreateCommand(
             "SELECT array_agg(revision ORDER BY version) FROM application_stream WHERE stream = $1");
-        verify.Parameters.AddWithValue(stream);
+        PgParamBuilder.For(verify.Parameters).Uuid(stream);
         var history = (int[])((await verify.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
         await Assert.That(history.Length).IsEqualTo(2);
         await Assert.That(history[1]).IsEqualTo(winner);

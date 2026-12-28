@@ -12,6 +12,7 @@ using System.Text;
 using System.Text.Json;
 
 using Bifrost.Durable.Workflow.Kernel;
+using Bifrost.Postgres;
 using Bifrost.Schema;
 using Bifrost.Server;
 using Npgsql;
@@ -188,8 +189,8 @@ internal sealed class SuiteMultiCell(SuiteContext context, SuiteProbe? probe)
                 () => ReadSingleInt64Async(cell.Database.Harness, SuiteStore.Finished(SuiteStore.WarmUp)));
         }
 
-        await using NpgsqlDataSource storeA = NpgsqlDataSource.Create(_a.Database.Worker("bifrost-operator"));
-        await using NpgsqlDataSource storeB = NpgsqlDataSource.Create(_b.Database.Worker("bifrost-operator"));
+        await using NpgsqlDataSource storeA = BifrostNpgsqlDataSourceDefaults.CreatePooled(_a.Database.Worker("bifrost-operator"));
+        await using NpgsqlDataSource storeB = BifrostNpgsqlDataSourceDefaults.CreatePooled(_b.Database.Worker("bifrost-operator"));
         await AssignBucketsAsync(storeA, storeB, [.. moving, .. staying]);
         await BeginAsync(storeA, storeB);
         ConcurrentBag<int> moved = [];
@@ -447,8 +448,8 @@ internal sealed class SuiteMultiCell(SuiteContext context, SuiteProbe? probe)
     /// <summary>Gives cell B all units of a pool. No route of the server creates a pool.</summary>
     private async Task SeedUnitsAsync(string pool, int units)
     {
-        await using NpgsqlDataSource storeA = NpgsqlDataSource.Create(_a.Database.Harness);
-        await using NpgsqlDataSource storeB = NpgsqlDataSource.Create(_b.Database.Harness);
+        await using NpgsqlDataSource storeA = BifrostNpgsqlDataSourceDefaults.CreatePooled(_a.Database.Harness);
+        await using NpgsqlDataSource storeB = BifrostNpgsqlDataSourceDefaults.CreatePooled(_b.Database.Harness);
         await CrossDomainRelayAndEpochRouting.SeedEscrowPoolAsync(storeA, pool, units, null, 0, []);
         await CrossDomainRelayAndEpochRouting.SeedEscrowPoolAsync(storeB, pool, units, null, 0, UnitsOf(units));
     }
@@ -549,10 +550,11 @@ internal sealed class SuiteMultiCell(SuiteContext context, SuiteProbe? probe)
     {
         foreach (NpgsqlDataSource store in (NpgsqlDataSource[])[storeA, storeB])
         {
-            await using NpgsqlConnection connection = await store.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(store);
+            var connection = connectionScope.Connection;
             await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync();
             await SchemaMigrator.ApplyAsync("control", SchemaMigrator.CurrentTarget("control"), transaction);
-            await transaction.CommitAsync();
+            await FencedCommit.CommitOnceAsync(transaction);
         }
 
         foreach (string tenant in tenants)

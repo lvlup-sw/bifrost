@@ -3,6 +3,7 @@ using System.Text.Json;
 using Bifrost.Client;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Postgres;
 using Bifrost.Server;
 using Npgsql;
 
@@ -12,7 +13,8 @@ public sealed partial class WorkflowCoordinatorTests
 {
     private static async Task<Guid> EnqueueAsync(Fixture fixture, OperatorQueuePolicy queue, string name = "import")
     {
-        await using var db = await fixture.Database.OpenConnectionAsync();
+        await using var dbScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
+        var db = dbScope.Connection;
         await using var tx = await db.BeginTransactionAsync();
         var allocator = new PostgresAllocator();
         var request = new AllocationRequest(queue.Tenant, name, 1, Guid.NewGuid(), queue.Pool, Guid.NewGuid().ToString(),
@@ -20,7 +22,7 @@ public sealed partial class WorkflowCoordinatorTests
         await allocator.SetGenerationAsync(tx, request.Tenant, name, 1);
         await allocator.RecordIntentAsync(tx, request);
         var result = await allocator.AdmitAsync(tx, request, queue.Standalone ?? throw new InvalidOperationException("Expected non-null value."));
-        await tx.CommitAsync();
+        await FencedCommit.CommitOnceAsync(tx);
         return (result.Receipt ?? throw new InvalidOperationException("Expected non-null value.")).WorkId;
     }
 
@@ -61,7 +63,7 @@ public sealed partial class WorkflowCoordinatorTests
         var held = await EnqueueAsync(fixture, queue);
         await fixture.ClaimAsync(queue.Tenant, active);
         await using var hold = fixture.Database.CreateCommand("UPDATE bifrost_allocation.intent SET external_recheck_at=now()+interval '1 hour' WHERE work_id=$1");
-        hold.Parameters.AddWithValue(held);
+        PgParamBuilder.For(hold.Parameters).Uuid(held);
         await hold.ExecuteNonQueryAsync();
         await using var host = await QueueHostAsync(fixture, queue);
         using var http = QueueHttp(host);
@@ -138,7 +140,8 @@ public sealed partial class WorkflowCoordinatorTests
         await Task.WhenAll(ConfirmAsync(client, pause), ConfirmAsync(peer, pause));
         await Assert.That((await peer.ManageQueueAsync(CommandFor(queue))).Revision).IsEqualTo(2);
         await host.StopAsync();
-        await using var db = await fixture.Database.OpenConnectionAsync();
+        await using var dbScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
+        var db = dbScope.Connection;
         var allocator = new PostgresAllocator();
         await using (var tx = await db.BeginTransactionAsync())
         {
@@ -146,7 +149,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(await allocator.ClaimAsync(tx, queue.Tenant, await enqueue, TimeSpan.FromMinutes(1))).IsNull();
             var done = await allocator.CompleteAsync(tx, queue.Tenant, active, first.LeaseId, new(AllocationOutcomeKind.Succeeded, "stored"));
             await Assert.That(done.Status).IsEqualTo(OutcomeStatus.Applied);
-            await tx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx);
         }
 
         var batch = Dedicated() with { Tenant = "batch-team" };
@@ -159,7 +162,7 @@ public sealed partial class WorkflowCoordinatorTests
             var intent = new AllocationRequest(batch.Tenant, "fork", 1, Guid.NewGuid(), batch.Pool, "a", "{}", DateTimeOffset.UtcNow.AddHours(1));
             await allocator.SetGenerationAsync(tx, batch.Tenant, "fork", 1);
             await allocator.RecordWorkflowIntentAsync(tx, intent, new() { Pool = 10, PerTenant = 10 }, 0, limits);
-            await tx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx);
         }
 
         await ConfirmAsync(batchClient, CommandFor(batch, "Pause"));
@@ -184,7 +187,7 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static async Task RunReplicaAsync(Replica replica, CancellationToken token)
     {
-        await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
         var folder = replica.Folder;
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
         await using var dispatcher = new PostgresWorkDispatcher(source, replica.Pool, ReplicaLimits, async (grant, _) =>
@@ -229,7 +232,8 @@ public sealed partial class WorkflowCoordinatorTests
         await using var host = await QueueHostAsync(fixture, queue);
         using var http = QueueHttp(host);
         var client = new BifrostClient(http);
-        await using var db = await fixture.Database.OpenConnectionAsync(token);
+        await using var dbScope = await WorkflowConnectionScope.OpenAsync(fixture.Database, token);
+        var db = dbScope.Connection;
         var allocator = new PostgresAllocator();
         await using (var tx = await db.BeginTransactionAsync(token))
         {
@@ -241,7 +245,7 @@ public sealed partial class WorkflowCoordinatorTests
                 await allocator.RecordWorkflowIntentAsync(tx, request, new() { Pool = 32, PerTenant = 32 }, 0, ReplicaLimits, token);
             }
 
-            await tx.CommitAsync(token);
+            await FencedCommit.CommitOnceAsync(tx, token);
         }
 
         var folder = Directory.CreateTempSubdirectory("bifrost-replicas-");
@@ -286,7 +290,7 @@ public sealed partial class WorkflowCoordinatorTests
                 SELECT work_id FROM bifrost_allocation.intent WHERE pool=$1 AND lease_id IS NOT NULL AND outcome_kind IS NULL
                 """))
             {
-                read.Parameters.AddWithValue(queue.Pool);
+                PgParamBuilder.For(read.Parameters).Text(queue.Pool);
                 await using var rows = await read.ExecuteReaderAsync(token);
                 while (await rows.ReadAsync(token)) expired.Add(rows.GetGuid(0));
             }

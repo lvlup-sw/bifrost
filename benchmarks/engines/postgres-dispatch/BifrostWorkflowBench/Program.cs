@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -110,7 +111,7 @@ internal static class Program
     {
         string dbName = string.Create(CultureInfo.InvariantCulture, $"bwf_probe_{Environment.TickCount64}");
         string monitorConn = $"{hostConn};Database=postgres;Application Name={HarnessTag};Options=-c pg_stat_statements.track=none";
-        await ExecAsync(monitorConn, $"CREATE DATABASE {dbName}");
+        await ExecAsync(monitorConn, $"CREATE DATABASE {PgIdentifier.Quote(dbName)}");
         try
         {
             string connection = $"{hostConn};Database={dbName};Application Name=bifrost-worker";
@@ -174,7 +175,7 @@ internal static class Program
         finally
         {
             NpgsqlConnection.ClearAllPools();
-            await ExecAsync(monitorConn, $"DROP DATABASE IF EXISTS {dbName} WITH (FORCE)");
+            await ExecAsync(monitorConn, $"DROP DATABASE IF EXISTS {PgIdentifier.Quote(dbName)} WITH (FORCE)");
         }
     }
 
@@ -245,7 +246,7 @@ internal static class Program
     {
         string dbName = string.Create(CultureInfo.InvariantCulture, $"bwf_{runs}_{Environment.TickCount64}");
         string monitorConn = $"{hostConn};Database=postgres;Application Name={HarnessTag};Options=-c pg_stat_statements.track=none";
-        await ExecAsync(monitorConn, $"CREATE DATABASE {dbName}");
+        await ExecAsync(monitorConn, $"CREATE DATABASE {PgIdentifier.Quote(dbName)}");
         try
         {
             string connection = $"{hostConn};Database={dbName};Application Name=bifrost-worker";
@@ -314,7 +315,7 @@ internal static class Program
 
             if (Environment.GetEnvironmentVariable("BIFROST_BENCH_KEEP_DB") != "1")
             {
-                await ExecAsync(monitorConn, $"DROP DATABASE IF EXISTS {dbName} WITH (FORCE)");
+                await ExecAsync(monitorConn, $"DROP DATABASE IF EXISTS {PgIdentifier.Quote(dbName)} WITH (FORCE)");
             }
             else
             {
@@ -347,8 +348,8 @@ internal static class Program
     /// <summary>Waits for durable success of all runs in this fresh database, including warm-up.</summary>
     private static async Task<long> WaitForSuccessAsync(string connection, int expected, TimeSpan timeout)
     {
-        await using var conn = new NpgsqlConnection(connection.Replace("bifrost-worker", HarnessTag, StringComparison.Ordinal));
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connection.Replace("bifrost-worker", HarnessTag, StringComparison.Ordinal));
+        var conn = connScope.Connection;
         await using var steps = new NpgsqlCommand(
             $"/* {HarnessTag} */ SELECT count(*) FROM bifrost_server.workflow_run WHERE status <> 'Running'",
             conn);
@@ -404,8 +405,8 @@ internal static class Program
             return;
         }
 
-        await using var conn = new NpgsqlConnection(monitorConn);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(monitorConn);
+        var conn = connScope.Connection;
         string sql = $"""
             SELECT s.calls, round(s.total_exec_time::numeric, 2), round(s.mean_exec_time::numeric, 3), s.wal_bytes, left(regexp_replace(s.query, '\s+', ' ', 'g'), 120)
             FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid
@@ -426,8 +427,8 @@ internal static class Program
 
     private static async Task ExecAsync(string conn, string sql)
     {
-        await using var c = new NpgsqlConnection(conn);
-        await c.OpenAsync();
+        await using var cScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(conn);
+        var c = cScope.Connection;
         await using var cmd = new NpgsqlCommand(sql, c);
         await cmd.ExecuteNonQueryAsync();
     }
@@ -445,16 +446,16 @@ internal static class Program
 
     private static async Task<long> ScalarAsync(string conn, string sql)
     {
-        await using var c = new NpgsqlConnection(conn);
-        await c.OpenAsync();
+        await using var cScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(conn);
+        var c = cScope.Connection;
         await using var cmd = new NpgsqlCommand(sql, c);
         return (long)(await cmd.ExecuteScalarAsync())!;
     }
 
     private static async Task<(long Statements, long WalBytes, double DbMs, long Commits, long WalSyncs)> ReadCountersAsync(string monitorConn, string dbName)
     {
-        await using var conn = new NpgsqlConnection(monitorConn);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(monitorConn);
+        var conn = connScope.Connection;
         await using (var flush = new NpgsqlCommand("SELECT pg_stat_force_next_flush()", conn))
         {
             await flush.ExecuteNonQueryAsync();

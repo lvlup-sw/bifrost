@@ -1,6 +1,7 @@
 using System;
 using System.Text.Json;
 using System.Threading.Tasks;
+using Bifrost.Postgres;
 using global::Npgsql;
 using Bifrost.Ontology.Descriptors;
 using Bifrost.Ontology.Npgsql.Internal;
@@ -113,7 +114,7 @@ internal sealed class TemporalExcludeHarness : IAsyncDisposable
 
     public static async Task<TemporalExcludeHarness> CreateAsync(string connectionString)
     {
-        var dataSource = NpgsqlDataSource.Create(connectionString);
+        var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString);
         var harness = new TemporalExcludeHarness(dataSource);
         try
         {
@@ -196,7 +197,7 @@ internal sealed class TemporalExcludeHarness : IAsyncDisposable
     {
         var sql = SqlGenerator.BuildAsOfTransactionTimeSql(_schema, AssocTable);
         await using var cmd = _dataSource.CreateCommand($"SELECT count(*) FROM ({sql}) sub;");
-        cmd.Parameters.AddWithValue("asOfTx", asOfTx);
+        PgParamBuilder.For(cmd.Parameters).TimestampTz("asOfTx", asOfTx);
         var scalar = await cmd.ExecuteScalarAsync();
         return Convert.ToInt64(scalar);
     }
@@ -259,7 +260,7 @@ internal sealed class TemporalExcludeHarness : IAsyncDisposable
         await using var cmd = _dataSource.CreateCommand(sql);
         foreach (var (name, value) in parameters)
         {
-            cmd.Parameters.AddWithValue(name, value);
+            PgParamBuilder.For(cmd.Parameters).Dynamic(name, value);
         }
 
         await cmd.ExecuteNonQueryAsync();

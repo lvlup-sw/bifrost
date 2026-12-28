@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.RabbitMQ;
@@ -59,7 +60,8 @@ public sealed class DeliveryReceiver
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(delivery.PartitionSequence.Value);
         }
 
-        await using var connection = await this.source.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.source, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         if (delivery.PartitionSequence is { } sequence &&
             !await StagePositionAsync(transaction, delivery, sequence, cancellationToken))
@@ -72,8 +74,9 @@ public sealed class DeliveryReceiver
             await using var insert = new NpgsqlCommand("""
                 INSERT INTO bifrost_producer.inbox(tenant, delivery_id) VALUES ($1, $2) ON CONFLICT DO NOTHING
                 """, connection, transaction);
-            insert.Parameters.AddWithValue(this.tenant);
-            insert.Parameters.AddWithValue(delivery.DeliveryId);
+            PgParamBuilder.For(insert.Parameters)
+                .Text(this.tenant)
+                .Uuid(delivery.DeliveryId);
             if (await insert.ExecuteNonQueryAsync(cancellationToken) == 0)
             {
                 if (delivery.PartitionSequence.HasValue) throw new InvalidOperationException("Delivery already applied without a position.");
@@ -82,7 +85,7 @@ public sealed class DeliveryReceiver
         }
 
         await apply(transaction);
-        await transaction.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
         return true;
     }
 
@@ -93,15 +96,17 @@ public sealed class DeliveryReceiver
             INSERT INTO bifrost_producer.receiver_checkpoint(tenant, ordering_key)
             VALUES ($1,$2) ON CONFLICT DO NOTHING
             """, tx.Connection, tx);
-        create.Parameters.AddWithValue(delivery.Tenant);
-        create.Parameters.AddWithValue(delivery.OrderingKey);
+        PgParamBuilder.For(create.Parameters)
+            .Text(delivery.Tenant)
+            .Text(delivery.OrderingKey);
         await create.ExecuteNonQueryAsync(token);
         await using var read = new NpgsqlCommand("""
             SELECT position FROM bifrost_producer.receiver_checkpoint
             WHERE tenant=$1 AND ordering_key=$2 FOR UPDATE
             """, tx.Connection, tx);
-        read.Parameters.AddWithValue(delivery.Tenant);
-        read.Parameters.AddWithValue(delivery.OrderingKey);
+        PgParamBuilder.For(read.Parameters)
+            .Text(delivery.Tenant)
+            .Text(delivery.OrderingKey);
         var last = (long)(await read.ExecuteScalarAsync(token))!;
         var digest = System.Security.Cryptography.SHA256.HashData(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(delivery));
         if (sequence <= last)
@@ -110,11 +115,12 @@ public sealed class DeliveryReceiver
                 SELECT digest=$5 FROM bifrost_producer.ordered_receipt
                 WHERE tenant=$1 AND delivery_id=$2 AND ordering_key=$3 AND position=$4
                 """, tx.Connection, tx);
-            check.Parameters.AddWithValue(delivery.Tenant);
-            check.Parameters.AddWithValue(delivery.DeliveryId);
-            check.Parameters.AddWithValue(delivery.OrderingKey);
-            check.Parameters.AddWithValue(sequence);
-            check.Parameters.AddWithValue(digest);
+            PgParamBuilder.For(check.Parameters)
+                .Text(delivery.Tenant)
+                .Uuid(delivery.DeliveryId)
+                .Text(delivery.OrderingKey)
+                .BigInt(sequence)
+                .Bytea(digest);
             if (await check.ExecuteScalarAsync(token) is true) return false;
             throw new InvalidOperationException("Ordered position already has a different receipt.");
         }
@@ -128,11 +134,12 @@ public sealed class DeliveryReceiver
             INSERT INTO bifrost_producer.ordered_receipt(tenant, delivery_id, ordering_key, position, digest)
             SELECT $1, $2, $3, position, $5 FROM moved
             """, tx.Connection, tx);
-        stage.Parameters.AddWithValue(delivery.Tenant);
-        stage.Parameters.AddWithValue(delivery.DeliveryId);
-        stage.Parameters.AddWithValue(delivery.OrderingKey);
-        stage.Parameters.AddWithValue(sequence);
-        stage.Parameters.AddWithValue(digest);
+        PgParamBuilder.For(stage.Parameters)
+            .Text(delivery.Tenant)
+            .Uuid(delivery.DeliveryId)
+            .Text(delivery.OrderingKey)
+            .BigInt(sequence)
+            .Bytea(digest);
         await stage.ExecuteNonQueryAsync(token);
         return true;
     }

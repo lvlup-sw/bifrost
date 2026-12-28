@@ -1,6 +1,7 @@
 using System.Data;
 using System.Globalization;
 using System.Text;
+using Bifrost.Schema.Postgres;
 using Npgsql;
 
 namespace Bifrost.Schema.Tool;
@@ -21,34 +22,41 @@ internal static class LegacyDependencyDrain
             throw new ArgumentException("Supply the original inbox or portable runtime schema, named dependency and positive limits.");
         }
 
-        using var names = new NpgsqlCommandBuilder();
-        var owner = names.QuoteIdentifier(schema);
-        var marker = portable
-            ? $"EXISTS (SELECT FROM {owner}.runtime_namespace WHERE singleton AND namespace_name=$5 AND provider='postgresql' AND schema_version=4)"
-            : $"EXISTS (SELECT FROM {owner}.migration WHERE name='007_DependencyLimits.sql')";
-        var permits = portable ? $"AND NOT EXISTS (SELECT FROM {owner}.retained_dependency_permit WHERE dependency_key=$1)" : "";
-        var generation = portable ? $"(SELECT generation::text FROM {owner}.runtime_namespace WHERE singleton)" : "NULL::text";
-        var external = portable ? "OR w.external_may_be_running" : "";
+        var owner = PgIdentifier.Quote(schema);
         await using var tx = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
         await using var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, tx);
         await readOnly.ExecuteNonQueryAsync(cancellationToken);
-        await using var check = new NpgsqlCommand($"""
+        var sql = portable ? $"""
             SELECT current_database(), statement_timestamp(),
                 (SELECT count(*) FROM {owner}.work WHERE dependency_key=d.key),
-                {generation}
+                (SELECT generation::text FROM {owner}.runtime_namespace WHERE singleton)
             FROM {owner}.dependency AS d
             WHERE d.key=$1 AND d.max_live=$2 AND d.burst=$3 AND d.starts_per_second=$4
-              AND {marker} {permits}
+              AND EXISTS (SELECT FROM {owner}.runtime_namespace WHERE singleton AND namespace_name=$5 AND provider='postgresql' AND schema_version=4)
+              AND NOT EXISTS (SELECT FROM {owner}.retained_dependency_permit WHERE dependency_key=$1)
               AND d.refilled_at <= statement_timestamp() AND d.tokens BETWEEN 0 AND d.burst
               AND least(d.burst, d.tokens+d.starts_per_second*extract(epoch FROM statement_timestamp()-d.refilled_at))=d.burst
               AND NOT EXISTS (SELECT FROM {owner}.work w WHERE w.dependency_key=d.key AND
-                    (w.state NOT IN (3,4,6) OR w.claim_token IS NOT NULL OR w.claim_expires_at IS NOT NULL {external}))
-            """, connection, tx);
-        check.Parameters.AddWithValue(key);
-        check.Parameters.AddWithValue(maxLive);
-        check.Parameters.AddWithValue(capacity);
-        check.Parameters.AddWithValue(refill);
-        if (portable) check.Parameters.AddWithValue(schema);
+                    (w.state NOT IN (3,4,6) OR w.claim_token IS NOT NULL OR w.claim_expires_at IS NOT NULL OR w.external_may_be_running))
+            """ : $"""
+            SELECT current_database(), statement_timestamp(),
+                (SELECT count(*) FROM {owner}.work WHERE dependency_key=d.key),
+                NULL::text
+            FROM {owner}.dependency AS d
+            WHERE d.key=$1 AND d.max_live=$2 AND d.burst=$3 AND d.starts_per_second=$4
+              AND EXISTS (SELECT FROM {owner}.migration WHERE name='007_DependencyLimits.sql')
+              AND d.refilled_at <= statement_timestamp() AND d.tokens BETWEEN 0 AND d.burst
+              AND least(d.burst, d.tokens+d.starts_per_second*extract(epoch FROM statement_timestamp()-d.refilled_at))=d.burst
+              AND NOT EXISTS (SELECT FROM {owner}.work w WHERE w.dependency_key=d.key AND
+                    (w.state NOT IN (3,4,6) OR w.claim_token IS NOT NULL OR w.claim_expires_at IS NOT NULL))
+            """;
+        await using var check = new NpgsqlCommand(sql, connection, tx);
+        PgParamBuilder.For(check.Parameters)
+            .Text(key)
+            .Int(maxLive)
+            .Int(capacity)
+            .Numeric(refill);
+        if (portable) PgParamBuilder.For(check.Parameters).Text(schema);
         await using var rows = await check.ExecuteReaderAsync(cancellationToken);
         if (!await rows.ReadAsync(cancellationToken))
         {
@@ -60,10 +68,10 @@ internal static class LegacyDependencyDrain
             Database = rows.GetString(0), SourceSchema = schema, Dependency = key, MaximumConcurrent = maxLive,
             Burst = capacity, StartsPerSecond = refill, AvailableTokens = capacity,
             VerifiedAt = rows.GetDateTime(1), SettledWork = rows.GetInt64(2),
-            RuntimeGeneration = await rows.IsDBNullAsync(3, cancellationToken) ? null : rows.GetString(3),
+            RuntimeGeneration = PgRowReader.Over(rows).StringOrNull(3),
         };
         await rows.CloseAsync();
-        await tx.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(tx, cancellationToken);
         return receipt;
     }
 }

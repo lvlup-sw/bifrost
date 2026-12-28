@@ -1,5 +1,6 @@
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Scheduling;
+using Bifrost.Postgres;
 using Bifrost.Services.Scheduling;
 using Npgsql;
 
@@ -15,7 +16,7 @@ public sealed partial class ScheduleJournalTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
         var token = timeout.Token;
         await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(token);
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         await using var receiver = await EffectReceiver.StartAsync(token);
         var now = ScheduleOccurrenceCalculator.CanonicalUtc(DateTimeOffset.UtcNow);
         var fixture = KeyedScheduleFixture.Create(now, "renewal");
@@ -32,9 +33,10 @@ public sealed partial class ScheduleJournalTests
             UPDATE bifrost_allocation.intent SET lease_expires_at=clock_timestamp()-interval '1 second'
             WHERE tenant=$1 AND work_id=$2 AND lease_id=$3
             """);
-        lost.Parameters.AddWithValue(fixture.Tenant);
-        lost.Parameters.AddWithValue(job.WorkId);
-        lost.Parameters.AddWithValue(first);
+        PgParamBuilder.For(lost.Parameters)
+            .Text(fixture.Tenant)
+            .Uuid(job.WorkId)
+            .Uuid(first);
         await Assert.That(await lost.ExecuteNonQueryAsync(token)).IsEqualTo(1);
 
         var restart = new PostgresWorkflowScheduleJournal(source);
@@ -52,20 +54,22 @@ public sealed partial class ScheduleJournalTests
 
         async Task<Guid> ClaimAsync()
         {
-            await using var conn = await source.OpenConnectionAsync(token);
+            await using var connScope = await WorkflowConnectionScope.OpenAsync(source, token);
+            var conn = connScope.Connection;
             await using var tx = await conn.BeginTransactionAsync(token);
             var lease = await allocator.ClaimAsync(tx, fixture.Tenant, job.WorkId, TimeSpan.FromMinutes(1), token);
-            await tx.CommitAsync(token);
+            await FencedCommit.CommitOnceAsync(tx, token);
             return lease!.LeaseId;
         }
 
         async Task<OutcomeStatus> CompleteAsync(Guid lease, string result)
         {
-            await using var conn = await source.OpenConnectionAsync(token);
+            await using var connScope = await WorkflowConnectionScope.OpenAsync(source, token);
+            var conn = connScope.Connection;
             await using var tx = await conn.BeginTransactionAsync(token);
             var outcome = await allocator.CompleteAsync(tx, fixture.Tenant, job.WorkId, lease,
                 new(AllocationOutcomeKind.Succeeded, result));
-            await tx.CommitAsync(token);
+            await FencedCommit.CommitOnceAsync(tx, token);
             return outcome.Status;
         }
     }

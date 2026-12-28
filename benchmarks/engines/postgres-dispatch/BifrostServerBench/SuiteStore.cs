@@ -8,6 +8,7 @@ using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 
+using Bifrost.Postgres;
 using Npgsql;
 using PostgresDispatchBench;
 
@@ -76,8 +77,8 @@ internal static class SuiteStore
 
     public static async Task<List<T>> ReadAsync<T>(string connectionString, string sql, Func<NpgsqlDataReader, T> read)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await using var command = new NpgsqlCommand(sql, connection);
         List<T> rows = [];
         await using NpgsqlDataReader reader = await command.ExecuteReaderAsync();
@@ -246,18 +247,19 @@ internal sealed class SuiteBarrier(string connectionString)
     public async Task SettingsAsync(NpgsqlDataSource pool)
     {
         var database = new NpgsqlConnectionStringBuilder(connectionString);
-        await using NpgsqlConnection session = await pool.OpenConnectionAsync();
+        await using var sessionScope = await WorkflowConnectionScope.OpenAsync(pool);
+        var session = sessionScope.Connection;
         await CheckAsync(session, Settings, null, "on on on", "a session of the server read fsync, full_page_writes and synchronous_commit");
         await CheckAsync(session, Functions, null, "none", "the functions that name synchronous_commit were read");
-        await using var monitor = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(connectionString) { Database = "postgres" }.ConnectionString);
-        await monitor.OpenAsync();
+        await using var monitorScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(new NpgsqlConnectionStringBuilder(connectionString) { Database = "postgres" }.ConnectionString);
+        var monitor = monitorScope.Connection;
         await CheckAsync(monitor, Changes, database.Database, "none", "the statements that can change synchronous_commit were read");
     }
 
     private Task CheckAsync(string sql, string key, string want, string moment) => _connections.CallAsync(async () =>
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await CheckAsync(connection, sql, key, want, moment);
         return true;
     });

@@ -3,6 +3,7 @@ using System.Data;
 using Bifrost.Abstractions;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Selection;
+using Bifrost.Postgres;
 using Bifrost.Schema;
 using Bifrost.Selection;
 
@@ -151,7 +152,8 @@ public sealed class PostgresBeliefStoreTests
     public async Task TheTableBelongsToTheVersionedEffectsStore()
     {
         await using var node = await StartNodeAsync();
-        await using var connection = await node.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(node);
+        var connection = connectionScope.Connection;
         await using (var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
         {
             var plan = await SchemaMigrator.PlanAsync("effects", transaction);
@@ -166,7 +168,7 @@ public sealed class PostgresBeliefStoreTests
     [Test]
     public async Task RegistrationReplacesAnEarlierBeliefStore()
     {
-        await using var node = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(DatabaseVariable)!);
+        await using var node = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(DatabaseVariable)!);
         var services = new ServiceCollection();
         services.AddSingleton<IBeliefStore>(_ => throw new InvalidOperationException("The earlier store must be replaced."));
         services.AddPostgresBeliefStore(node);
@@ -181,12 +183,13 @@ public sealed class PostgresBeliefStoreTests
 
     private static async Task<NpgsqlDataSource> StartNodeAsync()
     {
-        var dataSource = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(DatabaseVariable)!);
-        await using var connection = await dataSource.OpenConnectionAsync();
+        var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(DatabaseVariable)!);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
         await new PostgresAllocator().InitializeAsync(transaction);
         await new PostgresBeliefStore(dataSource).InitializeAsync(transaction);
-        await transaction.CommitAsync();
+        await FencedCommit.CommitOnceAsync(transaction);
         return dataSource;
     }
 

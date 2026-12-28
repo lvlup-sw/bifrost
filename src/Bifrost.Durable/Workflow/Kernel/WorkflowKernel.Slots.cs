@@ -1151,23 +1151,25 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         string[] stateJsons,
         string[] loopsJsons)
     {
-        parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = ords });
-        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenants });
-        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = wfNames });
-        parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = wfVers });
-        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = scopes });
-        parameters.Add(new NpgsqlParameter<long[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, TypedValue = expectedGens });
-        parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = expectedRevs });
-        parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = workIds });
-        parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = prevLeaseIds });
+        PgParamBuilder.For(parameters)
+            .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(ords))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(tenants))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(wfNames))
+            .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(wfVers))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(scopes))
+            .Array(NpgsqlDbType.Bigint, PooledUnnestColumn<long>.WrapBorrowed(expectedGens))
+            .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(expectedRevs))
+            .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(workIds))
+            .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(prevLeaseIds));
         if (prevResults is not null)
         {
-            parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = prevResults });
+            PgParamBuilder.For(parameters).Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(prevResults));
         }
 
-        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = statusTexts });
-        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = stateJsons });
-        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = loopsJsons });
+        PgParamBuilder.For(parameters)
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(statusTexts))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(stateJsons))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(loopsJsons));
     }
 
     private void PopulateStartBatchParameters(
@@ -1194,25 +1196,26 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         int maxDirectLeaseCount,
         string[]? originJsons)
     {
-        parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = ords });
-        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenants });
-        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = wfNames });
-        parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = wfVers });
-        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = scopes });
-        parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = runIds });
-        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = depIds });
-        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = digests });
-        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = statusTexts });
-        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = nextNodes });
-        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = stateJsons });
-        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = loopsJsons });
-        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = opKeys });
-        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = effectScopes });
-        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = stagedJsons });
-        parameters.Add(new NpgsqlParameter<bool[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Boolean, TypedValue = canDirect });
-        parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = step1InvIds });
-        parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = step1WorkIds });
-        parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = step1LeaseIds });
+        PgParamBuilder.For(parameters)
+            .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(ords))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(tenants))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(wfNames))
+            .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(wfVers))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(scopes))
+            .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(runIds))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(depIds))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(digests))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(statusTexts))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(nextNodes))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(stateJsons))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(loopsJsons))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(opKeys))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(effectScopes))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(stagedJsons))
+            .Array(NpgsqlDbType.Boolean, PooledUnnestColumn<bool>.WrapBorrowed(canDirect))
+            .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(step1InvIds))
+            .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(step1WorkIds))
+            .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(step1LeaseIds));
         parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = this.DefaultPool });
         parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = this.PendingLimits.Pool });
         parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = this.PendingLimits.PerTenant });
@@ -1222,7 +1225,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = maxDirectLeaseCount });
         parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = this.QueueDeniedStarts });
         parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = this.ServiceSchema });
-        parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = (object?)originJsons ?? DBNull.Value });
+        PgParamBuilder.For(parameters).TextArray(originJsons);
         parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = this.VirtualPolicy });
         parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = this.PrefixGenerationScope });
     }
@@ -1428,7 +1431,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             Pick(statusTexts, indexes),
             Pick(stateJsons, indexes),
             Pick(loopsJsons, indexes));
-        cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = invocationIds });
+        PgParamBuilder.For(cmd.Parameters).Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(invocationIds));
         cmd.CommandText = sideRecords is not null && sideRecords.TryAddParameters(cmd.Parameters, indexes)
             ? FinishCarriersWithSideRecordsCallSql
             : FinishCarriersCallSql;
@@ -1453,7 +1456,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         var stagedApplied = new List<int>(indexes.Count);
         await ReadStagedAppliedOrdsAsync(call, cmd, stagedApplied);
         await ApplySettledKernelAttemptsAsync(connection, tx, terminalBatch, stagedApplied);
-        await tx.CommitAsync();
+        await FencedCommit.CommitOnceAsync(tx);
         await call.CommittedAsync();
         for (int i = 0; i < stagedApplied.Count; i++)
         {
@@ -2128,7 +2131,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             await VerifyAdmissionDeadlineBeforeCommitAsync(connection, advanceTx, admissionDeadline, startBatch[0].CancellationToken);
         }
 
-        await advanceTx.CommitAsync(CancellationToken.None);
+        await FencedCommit.CommitOnceAsync(advanceTx, CancellationToken.None);
         await call.CommittedAsync();
         if (deadline.HasValue &&
             this.QueueDeniedStarts &&

@@ -6,6 +6,7 @@
 
 using System.Text.Json;
 using Bifrost.Durable.Workflow.Kernel;
+using Bifrost.Postgres;
 using Bifrost.Schema;
 using Npgsql;
 
@@ -36,14 +37,15 @@ public sealed class CapacityEscrowTests
             await CreateDatabaseAsync(baseConn, dbB, ct);
             createdB = true;
 
-            dsA = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbA }.ConnectionString);
-            dsB = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbB }.ConnectionString);
+            dsA = BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbA }.ConnectionString);
+            dsB = BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbB }.ConnectionString);
             foreach (NpgsqlDataSource ds in new[] { dsA, dsB })
             {
-                await using var conn = await ds.OpenConnectionAsync(ct);
+                await using var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct);
+                var conn = connScope.Connection;
                 await using var tx = await conn.BeginTransactionAsync(ct);
                 await SchemaMigrator.ApplyAsync("allocator", SchemaMigrator.CurrentTarget("allocator"), tx, ct);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             const string pool = "escrow-pool";
@@ -55,18 +57,18 @@ public sealed class CapacityEscrowTests
             };
 
             var activeUnits = new HashSet<string>(StringComparer.Ordinal) { "u1", "u2", "u3", "u4", "u5", "u6" };
-            await using (var conn = await dsA.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(dsA, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
                 await WorkflowKernel.EscrowSeedPoolAsync(tx, pool, totalBudget: 6, protectedTenant, protectedFloor: 2, ["u1", "u2", "u3", "u4"], ct);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
-            await using (var conn = await dsB.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(dsB, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
                 await WorkflowKernel.EscrowSeedPoolAsync(tx, pool, totalBudget: 6, protectedTenant, protectedFloor: 2, ["u5", "u6"], ct);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             byte[] key = new byte[32];
@@ -94,14 +96,14 @@ public sealed class CapacityEscrowTests
 
             Guid holder1 = Guid.CreateVersion7();
             Guid holder2 = Guid.CreateVersion7();
-            await using (var conn = await dsA.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(dsA, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
                 IReadOnlyList<string> granted = await WorkflowKernel.EscrowGrantLocalAsync(tx, pool, "bronze-tenant", holder1, 2, ct);
                 await Assert.That(granted.Count).IsEqualTo(2);
                 IReadOnlyList<string> denied = await WorkflowKernel.EscrowGrantLocalAsync(tx, pool, "bronze-tenant", holder2, 1, ct);
                 await Assert.That(denied.Count).IsEqualTo(0);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             await RecordAndAssertConservationAsync(expectedTotal: 6, expectedInTransit: 0);
@@ -123,11 +125,11 @@ public sealed class CapacityEscrowTests
             EscrowCreditStatus tampered = await coordinator.CreditAsync(dsB, cert1 with { AuthMac = badMac }, ct);
             await Assert.That(tampered).IsEqualTo(EscrowCreditStatus.Conflict);
 
-            await using (var conn = await dsB.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(dsB, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
                 await WorkflowKernel.EscrowSetFreezeAsync(tx, pool, frozen: true, ct);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             EscrowCreditStatus credit1 = await coordinator.CreditAsync(dsB, cert1, ct);
@@ -138,11 +140,11 @@ public sealed class CapacityEscrowTests
             int drained = await coordinator.DrainOutboxAsync(dsA, cells, pool, ct);
             await Assert.That(drained).IsEqualTo(1);
 
-            await using (var conn = await dsB.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(dsB, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
                 await WorkflowKernel.EscrowSetFreezeAsync(tx, pool, frozen: false, ct);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             await RecordAndAssertConservationAsync(expectedTotal: 6, expectedInTransit: 0);
@@ -205,12 +207,12 @@ public sealed class CapacityEscrowTests
 
             await RecordAndAssertConservationAsync(expectedTotal: 5, expectedInTransit: 0);
 
-            await using (var conn = await dsA.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(dsA, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
                 int released = await WorkflowKernel.EscrowReleaseLocalAsync(tx, pool, holder1, ct);
                 await Assert.That(released).IsEqualTo(2);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             await RecordAndAssertConservationAsync(expectedTotal: 5, expectedInTransit: 0);
@@ -270,26 +272,26 @@ public sealed class CapacityEscrowTests
             await CreateDatabaseAsync(baseConn, dbBorrower, ct);
             createdBorrower = true;
 
-            dsLender = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbLender }.ConnectionString);
-            dsBorrower = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbBorrower }.ConnectionString);
+            dsLender = BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbLender }.ConnectionString);
+            dsBorrower = BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbBorrower }.ConnectionString);
             const string pool = "auto-escrow-pool";
             byte[] key = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
             var coordinator = new CapacityEscrowCoordinator(key);
 
-            await using (var conn = await dsLender.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(dsLender, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
                 await SchemaMigrator.ApplyAsync("allocator", SchemaMigrator.CurrentTarget("allocator"), tx, ct);
                 await WorkflowKernel.EscrowSeedPoolAsync(tx, pool, totalBudget: 2, "vip", protectedFloor: 1, ["u1", "u2"], ct);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
-            await using (var conn = await dsBorrower.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(dsBorrower, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
                 await SchemaMigrator.ApplyAsync("allocator", SchemaMigrator.CurrentTarget("allocator"), tx, ct);
                 await WorkflowKernel.EscrowSeedPoolAsync(tx, pool, totalBudget: 2, "vip", protectedFloor: 1, [], ct);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             Guid transfer1 = Guid.CreateVersion7();
@@ -359,8 +361,8 @@ public sealed class CapacityEscrowTests
             await CreateDatabaseAsync(baseConn, dbB, ct);
             createdB = true;
 
-            dsA = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbA }.ConnectionString);
-            dsB = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbB }.ConnectionString);
+            dsA = BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbA }.ConnectionString);
+            dsB = BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbB }.ConnectionString);
             var cells = new Dictionary<string, NpgsqlDataSource>(StringComparer.Ordinal)
             {
                 ["cell-a"] = dsA,
@@ -370,20 +372,20 @@ public sealed class CapacityEscrowTests
             const string pool = "resize-guard-pool";
             var coordinator = new CapacityEscrowCoordinator(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
 
-            await using (var conn = await dsA.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(dsA, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
                 await SchemaMigrator.ApplyAsync("allocator", SchemaMigrator.CurrentTarget("allocator"), tx, ct);
                 await WorkflowKernel.EscrowSeedPoolAsync(tx, pool, totalBudget: 2, "vip", protectedFloor: 1, ["u1"], ct);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
-            await using (var conn = await dsB.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(dsB, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
                 await SchemaMigrator.ApplyAsync("allocator", SchemaMigrator.CurrentTarget("allocator"), tx, ct);
                 await WorkflowKernel.EscrowSeedPoolAsync(tx, pool, totalBudget: 2, "vip", protectedFloor: 1, ["u2"], ct);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             EscrowResizeOutcome dupAcrossCells = await coordinator.CoordinatedOnlineResizeAsync(
@@ -409,8 +411,8 @@ public sealed class CapacityEscrowTests
             HashSet<string> activeBefore = await ReadActiveUnitSetAsync(cells, pool, ct);
             await Assert.That(activeBefore.Count).IsEqualTo(2);
 
-            await using (var connB = await dsB.OpenConnectionAsync(ct))
-            await using (var txB = await connB.BeginTransactionAsync(ct))
+            await using (var connBScope = await WorkflowConnectionScope.OpenAsync(dsB, ct))
+            await using (var txB = await connBScope.Connection.BeginTransactionAsync(ct))
             {
                 _ = await WorkflowKernel.EscrowTryAcquireFreezeAsync(txB, pool, ct);
                 await WorkflowKernel.EscrowUpsertResizeDecisionAsync(
@@ -418,11 +420,11 @@ public sealed class CapacityEscrowTests
                     pool,
                     new WorkflowKernel.EscrowResizeDecisionRow(2, 3, 1, [], ["u3"]),
                     ct);
-                await txB.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(txB, ct);
             }
 
-            await using (var connA = await dsA.OpenConnectionAsync(ct))
-            await using (var txA = await connA.BeginTransactionAsync(ct))
+            await using (var connAScope = await WorkflowConnectionScope.OpenAsync(dsA, ct))
+            await using (var txA = await connAScope.Connection.BeginTransactionAsync(ct))
             {
                 _ = await WorkflowKernel.EscrowTryAcquireFreezeAsync(txA, pool, ct);
                 await WorkflowKernel.EscrowUpsertResizeDecisionAsync(
@@ -431,15 +433,15 @@ public sealed class CapacityEscrowTests
                     new WorkflowKernel.EscrowResizeDecisionRow(2, 3, 1, [], []),
                     ct);
                 await WorkflowKernel.EscrowApplyDecidedResizeCellAsync(txA, pool, "cell-a", 2, ct);
-                await txA.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(txA, ct);
             }
 
-            await using (var connB = await dsB.OpenConnectionAsync(ct))
-            await using (var txB = await connB.BeginTransactionAsync(ct))
+            await using (var connBScope = await WorkflowConnectionScope.OpenAsync(dsB, ct))
+            await using (var txB = await connBScope.Connection.BeginTransactionAsync(ct))
             {
                 IReadOnlyList<string> frozenGrantOnB = await WorkflowKernel.EscrowGrantLocalAsync(txB, pool, "vip", Guid.CreateVersion7(), 1, ct);
                 await Assert.That(frozenGrantOnB.Count).IsEqualTo(0);
-                await txB.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(txB, ct);
             }
 
             EscrowResizeOutcome retried = await coordinator.CoordinatedOnlineResizeAsync(
@@ -457,12 +459,12 @@ public sealed class CapacityEscrowTests
             await Assert.That(snap.ConservationViolations).IsEqualTo(0);
             await Assert.That(snap.OwnedFree).IsEqualTo(3);
 
-            await using (var connB = await dsB.OpenConnectionAsync(ct))
-            await using (var txB = await connB.BeginTransactionAsync(ct))
+            await using (var connBScope = await WorkflowConnectionScope.OpenAsync(dsB, ct))
+            await using (var txB = await connBScope.Connection.BeginTransactionAsync(ct))
             {
                 IReadOnlyList<string> unfrozenGrantOnB = await WorkflowKernel.EscrowGrantLocalAsync(txB, pool, "vip", Guid.CreateVersion7(), 2, ct);
                 await Assert.That(unfrozenGrantOnB.Count).IsEqualTo(2);
-                await txB.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(txB, ct);
             }
         }
         finally
@@ -497,9 +499,10 @@ public sealed class CapacityEscrowTests
         var set = new HashSet<string>(StringComparer.Ordinal);
         foreach (NpgsqlDataSource ds in cells.Values)
         {
-            await using var conn = await ds.OpenConnectionAsync(ct);
+            await using var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct);
+            var conn = connScope.Connection;
             await using var cmd = new NpgsqlCommand("SELECT unit_id FROM bifrost_allocation.capacity_unit WHERE pool = $1 AND state IN (0, 1)", conn);
-            cmd.Parameters.AddWithValue(pool);
+            PgParamBuilder.For(cmd.Parameters).Text(pool);
             await using var r = await cmd.ExecuteReaderAsync(ct);
             while (await r.ReadAsync(ct))
             {
@@ -512,22 +515,22 @@ public sealed class CapacityEscrowTests
 
     private static async Task CreateDatabaseAsync(string baseConn, string dbName, CancellationToken ct)
     {
-        await using var admin = new NpgsqlConnection(baseConn);
-        await admin.OpenAsync(ct);
+        await using var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConn, ct);
+        var admin = adminScope.Connection;
         await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), admin);
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
     private static async Task DropDatabaseAsync(string baseConn, string dbName)
     {
-        await using var admin = new NpgsqlConnection(baseConn);
-        await admin.OpenAsync();
+        await using var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConn);
+        var admin = adminScope.Connection;
         await using var term = new NpgsqlCommand(
             "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
             admin);
-        term.Parameters.AddWithValue(dbName);
+        PgParamBuilder.For(term.Parameters).Text(dbName);
         await term.ExecuteNonQueryAsync();
-        await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{dbName}\"", admin);
+        await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(dbName)}", admin);
         await drop.ExecuteNonQueryAsync();
     }
 }

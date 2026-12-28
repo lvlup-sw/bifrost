@@ -8,6 +8,7 @@ using Bifrost.Contracts;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -97,8 +98,9 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(replay.Run.Id).IsEqualTo(admitted.Run.Id);
 
             WorkflowRunId committedTxRunId;
-            await using (var conn = await DurableWorkflowRegistration.DataSource(host.Services).OpenConnectionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(DurableWorkflowRegistration.DataSource(host.Services), ct))
             {
+                var conn = connScope.Connection;
                 await using (var rollbackTx = await conn.BeginTransactionAsync(ct))
                 {
                     var stagedRb = (StagedWorkflowStart<int>.Accepted)await second.ServiceProvider
@@ -114,7 +116,7 @@ public sealed partial class WorkflowCoordinatorTests
                         .GetRequiredService<DurableWorkflowClient>()
                         .StageStartAsync(handle, 12, "pure-sql-tx-ok", commitTx, ct);
                     committedTxRunId = stagedOk.Id;
-                    await commitTx.CommitAsync(ct);
+                    await FencedCommit.CommitOnceAsync(commitTx, ct);
                     await stagedOk.AfterCommitAsync();
                 }
             }

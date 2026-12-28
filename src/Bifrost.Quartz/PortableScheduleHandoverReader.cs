@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text.Json;
 
+using Bifrost.Postgres;
 using Cronos;
 
 using Npgsql;
@@ -313,7 +314,7 @@ public sealed class PortableScheduleHandoverReader(NpgsqlDataSource source)
             return null;
         }
 
-        var range = reader.IsDBNull(7) ? null : JsonSerializer.Deserialize<PortableScheduleLateRange>(reader.GetString(7));
+        var range = PgRowReader.Over(reader).IsNull(7) ? null : JsonSerializer.Deserialize<PortableScheduleLateRange>(reader.GetString(7));
         if (range is not { Latest: { Ordinal: > 0 } latest, Count: > 0 } ||
             !Canonical(range.Cutoff) || !Canonical(latest.NominalAt) || !Canonical(latest.DueAt) || latest.DueAt > range.Cutoff)
         {
@@ -332,10 +333,10 @@ public sealed class PortableScheduleHandoverReader(NpgsqlDataSource source)
                 CASE WHEN octet_length(s.late_range::text) <= 8192 THEN s.late_range::text END, r.pool,
                 CASE WHEN octet_length(r.definition::text) <= {MaxDefinitionBytes} THEN r.definition::text END,
                 statement_timestamp(), s.late_range IS NOT NULL
-            FROM "{schema}".runtime_namespace AS runtime
-            JOIN "{schema}".schedule_namespace AS scheduler ON scheduler.singleton AND scheduler.runtime_generation = runtime.generation
-            JOIN "{schema}".schedule AS s ON s.tenant COLLATE pg_catalog."C" = $3 AND s.schedule_id COLLATE pg_catalog."C" = $4
-            LEFT JOIN "{schema}".schedule_revision AS r ON r.tenant COLLATE pg_catalog."C" = s.tenant
+            FROM {PgIdentifier.Quote(schema)}.runtime_namespace AS runtime
+            JOIN {PgIdentifier.Quote(schema)}.schedule_namespace AS scheduler ON scheduler.singleton AND scheduler.runtime_generation = runtime.generation
+            JOIN {PgIdentifier.Quote(schema)}.schedule AS s ON s.tenant COLLATE pg_catalog."C" = $3 AND s.schedule_id COLLATE pg_catalog."C" = $4
+            LEFT JOIN {PgIdentifier.Quote(schema)}.schedule_revision AS r ON r.tenant COLLATE pg_catalog."C" = s.tenant
                 AND r.schedule_id COLLATE pg_catalog."C" = s.schedule_id
                 AND r.generation = s.generation AND r.version = s.definition_version
             WHERE runtime.singleton AND runtime.schema_version = 4 AND runtime.namespace_name COLLATE pg_catalog."C" = $1
@@ -345,12 +346,13 @@ public sealed class PortableScheduleHandoverReader(NpgsqlDataSource source)
             LIMIT 2
             """;
         await using var command = transaction is null ? this.source.CreateCommand(sql) : new NpgsqlCommand(sql, transaction.Connection, transaction);
-        command.Parameters.AddWithValue(identity.RuntimeNamespace);
-        command.Parameters.AddWithValue(identity.RuntimeGeneration);
-        command.Parameters.AddWithValue(identity.Tenant);
-        command.Parameters.AddWithValue(identity.ScheduleId);
-        command.Parameters.AddWithValue(identity.Generation);
-        command.Parameters.AddWithValue(identity.Version);
+        PgParamBuilder.For(command.Parameters)
+            .Text(identity.RuntimeNamespace)
+            .Uuid(identity.RuntimeGeneration)
+            .Text(identity.Tenant)
+            .Text(identity.ScheduleId)
+            .Uuid(identity.Generation)
+            .BigInt(identity.Version);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
         {
@@ -363,11 +365,11 @@ public sealed class PortableScheduleHandoverReader(NpgsqlDataSource source)
 
     private static PortableScheduleObservation ReadObservation(PortableScheduleSource identity, NpgsqlDataReader reader)
     {
-        PortableScheduleCursor? cursor = reader.IsDBNull(4)
+        PortableScheduleCursor? cursor = PgRowReader.Over(reader).IsNull(4)
             ? null : new(reader.GetFieldValue<DateTimeOffset>(4), reader.GetFieldValue<DateTimeOffset>(5), reader.GetInt64(6));
         var lateRange = ReadLateRange(reader);
         return new PortableScheduleObservation(identity, (PortableScheduleLifecycle)reader.GetInt16(0), reader.GetFieldValue<DateTimeOffset>(1),
-            reader.GetGuid(2), reader.GetGuid(3), cursor, lateRange, reader.IsDBNull(8) ? null : reader.GetString(8),
-            reader.IsDBNull(9) ? null : JsonSerializer.Deserialize<JsonElement>(reader.GetString(9)), reader.GetFieldValue<DateTimeOffset>(10));
+            reader.GetGuid(2), reader.GetGuid(3), cursor, lateRange, PgRowReader.Over(reader).StringOrNull(8),
+            PgRowReader.Over(reader).IsNull(9) ? null : JsonSerializer.Deserialize<JsonElement>(reader.GetString(9)), reader.GetFieldValue<DateTimeOffset>(10));
     }
 }

@@ -27,7 +27,9 @@ cleanup() {
 trap cleanup EXIT
 
 if [[ -n $pilot_commit ]]; then
-  git -C "$repository" archive "$pilot_commit" samples/OrderExport samples/Bifrost.PrAssurance | tar -x -C "$probe"
+  git -C "$repository" archive "$pilot_commit" samples/OrderExport samples/Bifrost.PrAssurance \
+    src/Shared/Postgres src/Bifrost.Durable/Concurrency/PoolReentrancyDetector.cs \
+    eng/Bifrost.Analyzers/Markers/ConventionMarkers.cs | tar -x -C "$probe"
 fi
 
 dotnet build "$repository/eng/Bifrost.PackageConsumers" -c Release

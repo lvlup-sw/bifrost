@@ -7,6 +7,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 
+using Bifrost.Postgres;
 using Bifrost.Server;
 using Npgsql;
 using PostgresDispatchBench;
@@ -236,18 +237,22 @@ internal sealed class SuiteRun(SuiteContext context, SuiteProbe? probe) : ISuite
     /// <summary>Opens all connections of the clients before the clock starts.</summary>
     private async Task<NpgsqlDataSource> OpenClientsAsync(string connectionString)
     {
-        var clients = NpgsqlDataSource.Create(connectionString);
-        foreach (NpgsqlConnection connection in await Task.WhenAll(Enumerable.Range(0, _load.Producers).Select(_ => clients.OpenConnectionAsync().AsTask())))
+        var clients = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString);
+        try
         {
-            await connection.DisposeAsync();
+            await using var warm = await WorkflowConnectionScope.OpenBatchAsync(clients, _load.Producers);
+            return clients;
         }
-
-        return clients;
+        catch
+        {
+            await clients.DisposeAsync();
+            throw;
+        }
     }
 
     private static async Task<NpgsqlDataSource> OpenWorkerOutboxAsync(string connectionString)
     {
-        var pool = NpgsqlDataSource.Create(connectionString);
+        var pool = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString);
         await SuitePool.FillAsync(pool);
         return pool;
     }
@@ -409,7 +414,8 @@ internal sealed class SuiteRun(SuiteContext context, SuiteProbe? probe) : ISuite
         Clients.CallAsync(async () =>
         {
             var ordersPool = _orders ?? throw new InvalidOperationException("Client orders pool is not initialized.");
-            await using NpgsqlConnection connection = await ordersPool.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(ordersPool);
+            var connection = connectionScope.Connection;
             await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync();
             await using var insert = new NpgsqlCommand(SuiteOutbox.InsertOrder, connection, transaction);
             Bifrost.Postgres.PgParamBuilder.For(insert.Parameters)
@@ -417,7 +423,7 @@ internal sealed class SuiteRun(SuiteContext context, SuiteProbe? probe) : ISuite
                 .Int((int)state.Value);
             await insert.ExecuteNonQueryAsync();
             await _admission.AdmitWorkflowStartAsync(transaction, SuiteClient.Tenant, SuiteClient.StartRequest(Workload.Program, scope, state));
-            await (commits ? transaction.CommitAsync() : transaction.RollbackAsync());
+            await (commits ? FencedCommit.CommitOnceAsync(transaction) : transaction.RollbackAsync());
             return commits;
         });
 

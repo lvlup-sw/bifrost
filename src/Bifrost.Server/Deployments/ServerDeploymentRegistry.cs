@@ -19,6 +19,7 @@ using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Registry;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Microsoft.Extensions.Logging;
@@ -349,7 +350,8 @@ public sealed class ServerDeploymentRegistry : IDisposable
     public async Task HydrateFromDatabaseAsync(CancellationToken cancellationToken = default)
     {
         await this.EnsureListenerReadyAsync();
-        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+        var conn = connScope.Connection;
         await using var cmd = new NpgsqlCommand(
             """
             SELECT tenant, deployment_id, deployment_name, base_uri, graph_digest, manifest::text, state_schema_versions::text, draining, registered_at
@@ -445,15 +447,16 @@ public sealed class ServerDeploymentRegistry : IDisposable
         DateTimeOffset registeredAt;
         bool draining = false;
 
-        await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
-        await using (var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
+        await using (var connScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken))
+        await using (var tx = await connScope.Connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
         {
+            var conn = connScope.Connection;
             await using (var lockCmd = new NpgsqlCommand(
                 "SELECT pg_advisory_xact_lock(hashtext('bifrost_server.deployment'), hashtext($1))",
                 conn,
                 tx))
             {
-                lockCmd.Parameters.AddWithValue(tenant);
+                PgParamBuilder.For(lockCmd.Parameters).Text(tenant);
                 await lockCmd.ExecuteNonQueryAsync(cancellationToken);
             }
 
@@ -471,10 +474,11 @@ public sealed class ServerDeploymentRegistry : IDisposable
                 """,
                 conn,
                 tx);
-            existingCmd.Parameters.AddWithValue(tenant);
-            existingCmd.Parameters.AddWithValue(deploymentId);
-            existingCmd.Parameters.AddWithValue(manifestJson);
-            existingCmd.Parameters.AddWithValue(schemasJson);
+            PgParamBuilder.For(existingCmd.Parameters)
+                .Text(tenant)
+                .Text(deploymentId)
+                .Text(manifestJson)
+                .Text(schemasJson);
 
             bool exists = false;
             string? existingUri = null;
@@ -548,20 +552,21 @@ public sealed class ServerDeploymentRegistry : IDisposable
                     """,
                     conn,
                     tx);
-                insertCmd.Parameters.AddWithValue(tenant);
-                insertCmd.Parameters.AddWithValue(deploymentId);
-                insertCmd.Parameters.AddWithValue(manifest.DeploymentName);
-                insertCmd.Parameters.AddWithValue(normalizedBaseUri);
-                insertCmd.Parameters.AddWithValue(manifest.ProtocolVersion);
-                insertCmd.Parameters.AddWithValue(combinedDigest);
-                insertCmd.Parameters.AddWithValue(manifestJson);
-                insertCmd.Parameters.AddWithValue(schemasJson);
+                PgParamBuilder.For(insertCmd.Parameters)
+                    .Text(tenant)
+                    .Text(deploymentId)
+                    .Text(manifest.DeploymentName)
+                    .Text(normalizedBaseUri)
+                    .Text(manifest.ProtocolVersion)
+                    .Text(combinedDigest)
+                    .Text(manifestJson)
+                    .Text(schemasJson);
                 await using var insertedReader = await insertCmd.ExecuteReaderAsync(cancellationToken);
                 _ = await insertedReader.ReadAsync(cancellationToken);
                 registeredAt = await insertedReader.GetFieldValueAsync<DateTimeOffset>(0, cancellationToken);
             }
 
-            await tx.CommitAsync(cancellationToken);
+            await FencedCommit.CommitOnceAsync(tx, cancellationToken);
         }
 
         this.ActivateInMemory(
@@ -601,8 +606,9 @@ public sealed class ServerDeploymentRegistry : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
         ArgumentException.ThrowIfNullOrWhiteSpace(deploymentId);
 
-        await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
+        await using (var connScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken))
         {
+            var conn = connScope.Connection;
             await using var cmd = new NpgsqlCommand(
                 """
                 WITH updated AS (
@@ -618,8 +624,9 @@ public sealed class ServerDeploymentRegistry : IDisposable
                 FROM updated
                 """,
                 conn);
-            cmd.Parameters.AddWithValue(tenant);
-            cmd.Parameters.AddWithValue(deploymentId);
+            PgParamBuilder.For(cmd.Parameters)
+                .Text(tenant)
+                .Text(deploymentId);
             await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
             int updated = await reader.ReadAsync(cancellationToken) ? reader.GetInt32(0) : 0;
             if (updated == 0)
@@ -662,7 +669,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(deploymentId);
 
         var list = new List<ServerDeploymentStatus>(1);
-        await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
+        await using (var connScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken))
         await using (var cmd = new NpgsqlCommand(
             """
             SELECT d.deployment_id,
@@ -690,10 +697,11 @@ public sealed class ServerDeploymentRegistry : IDisposable
             FROM bifrost_server.deployment AS d
             WHERE d.tenant = $1 AND d.deployment_id = $2
             """,
-            conn))
+            connScope.Connection))
         {
-            cmd.Parameters.AddWithValue(tenant);
-            cmd.Parameters.AddWithValue(deploymentId);
+            PgParamBuilder.For(cmd.Parameters)
+                .Text(tenant)
+                .Text(deploymentId);
 
             await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
             if (!await reader.ReadAsync(cancellationToken))
@@ -719,7 +727,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
         var list = new List<ServerDeploymentStatus>();
 
-        await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
+        await using (var connScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken))
         await using (var cmd = new NpgsqlCommand(
             """
             SELECT d.deployment_id,
@@ -748,9 +756,9 @@ public sealed class ServerDeploymentRegistry : IDisposable
             WHERE d.tenant = $1
             ORDER BY d.registered_at DESC
             """,
-            conn))
+            connScope.Connection))
         {
-            cmd.Parameters.AddWithValue(tenant);
+            PgParamBuilder.For(cmd.Parameters).Text(tenant);
 
             await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
@@ -1308,7 +1316,8 @@ public sealed class ServerDeploymentRegistry : IDisposable
         bool stateChanged = false;
         long rowCount = 0;
         long xorHash = 0;
-        await using var conn = await this.dataSource.OpenConnectionAsync(CancellationToken.None);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, CancellationToken.None);
+        var conn = connScope.Connection;
         await using (var headCmd = new NpgsqlCommand(
             """
             SELECT deployment_id, draining, hashtextextended(deployment_id, CASE WHEN draining THEN 1 ELSE 0 END)
@@ -1371,7 +1380,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
                 """,
                 conn);
             loadCmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = tenant });
-            loadCmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, TypedValue = missingIds.ToArray() });
+            PgParamBuilder.For(loadCmd.Parameters).TextArray(missingIds.ToArray());
             await using var reader = await loadCmd.ExecuteReaderAsync(CancellationToken.None);
             while (await reader.ReadAsync(CancellationToken.None))
             {
@@ -1640,7 +1649,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
         string graphDigest = reader.GetString(3);
         bool draining = reader.GetBoolean(4);
         DateTimeOffset registeredAt = await reader.GetFieldValueAsync<DateTimeOffset>(5, cancellationToken);
-        DateTimeOffset? drainedAt = await reader.IsDBNullAsync(6, cancellationToken)
+        DateTimeOffset? drainedAt = PgRowReader.Over(reader).IsNull(6)
             ? null
             : await reader.GetFieldValueAsync<DateTimeOffset>(6, cancellationToken);
         string schemasJson = reader.GetString(7);
@@ -1684,17 +1693,18 @@ public sealed class ServerDeploymentRegistry : IDisposable
 
         await this.SyncTenantFromDatabaseAsync(tenant, cancellationToken);
         var positions = new List<RunPosition>();
-        await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
+        await using (var connScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken))
         await using (var cmd = new NpgsqlCommand(
             """
             SELECT DISTINCT deployment_id, graph_digest, workflow_name, workflow_version, current_node
             FROM bifrost_server.workflow_run
             WHERE tenant = $1 AND status = ANY($2)
             """,
-            conn))
+            connScope.Connection))
         {
-            cmd.Parameters.AddWithValue(tenant);
-            cmd.Parameters.AddWithValue(UnfinishedRunStatuses);
+            PgParamBuilder.For(cmd.Parameters)
+                .Text(tenant)
+                .TextArray(UnfinishedRunStatuses);
             await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
@@ -1706,7 +1716,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
                     wfName,
                     wfVersion,
                     FormatVersionedKey(wfName, wfVersion),
-                    await reader.IsDBNullAsync(4, cancellationToken) ? null : reader.GetString(4)));
+                    PgRowReader.Over(reader).StringOrNull(4)));
             }
         }
 
@@ -2041,8 +2051,9 @@ public sealed class ServerDeploymentRegistry : IDisposable
             """,
             tx.Connection,
             tx);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(deploymentId);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(tenant)
+            .Text(deploymentId);
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
@@ -2340,7 +2351,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
             conn,
             tx))
         {
-            depCmd.Parameters.AddWithValue(tenant);
+            PgParamBuilder.For(depCmd.Parameters).Text(tenant);
             await using var reader = await depCmd.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
@@ -2372,11 +2383,11 @@ public sealed class ServerDeploymentRegistry : IDisposable
             conn,
             tx))
         {
-            runCmd.Parameters.AddWithValue(tenant);
+            PgParamBuilder.For(runCmd.Parameters).Text(tenant);
             await using var reader = await runCmd.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
-                if (!await reader.IsDBNullAsync(0, cancellationToken) && !await reader.IsDBNullAsync(1, cancellationToken))
+                if (!PgRowReader.Over(reader).IsNull(0) && !PgRowReader.Over(reader).IsNull(1))
                 {
                     priorVersions.Add((reader.GetString(0), reader.GetInt32(1)));
                 }
@@ -2598,7 +2609,8 @@ public sealed class ServerDeploymentRegistry : IDisposable
 
             try
             {
-                await using var ephemeralConn = await this.dataSource.OpenConnectionAsync(CancellationToken.None);
+                await using var ephemeralConnScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, CancellationToken.None);
+                var ephemeralConn = ephemeralConnScope.Connection;
                 await using var ephemeralCmd = new NpgsqlCommand(TenantFingerprintSql, ephemeralConn);
                 ephemeralCmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = tenant });
                 object? ephemeralScalar = await ephemeralCmd.ExecuteScalarAsync(CancellationToken.None);
@@ -2634,7 +2646,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
                     this.retainedSyncConn = null;
                 }
 
-                var conn = await this.dataSource.OpenConnectionAsync(CancellationToken.None);
+                var conn = await WorkflowConnectionScope.OpenRetainedAsync(this.dataSource, CancellationToken.None);
                 var cmd = new NpgsqlCommand(TenantFingerprintSql, conn);
                 try
                 {

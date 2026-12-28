@@ -333,7 +333,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             BindSimilarityParameters(scopedCmd, queryVector, expression.TopK, filterParams);
 
             await ReadSimilarityRowsAsync(scopedCmd, expression, items, scores, cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
+            await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
 
             return new ScoredObjectSetResult<T>(items, items.Count, ObjectSetInclusion.Properties, scores);
         }
@@ -1489,7 +1489,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        await transaction.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
     }
 
     internal static IReadOnlyList<string> BuildGraphSchemaDdl(

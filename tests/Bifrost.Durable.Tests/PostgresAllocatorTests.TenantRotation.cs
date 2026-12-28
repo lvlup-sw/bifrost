@@ -1,5 +1,6 @@
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution;
+using Bifrost.Postgres;
 using TUnit.Core;
 
 namespace Bifrost.Durable.Tests;
@@ -11,7 +12,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task SixOriginalAdmissionsPreserveTenantRotationClassCreditAndTies()
     {
         await using var database = await this.StartAsync();
-        await using var connection = await database.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database);
+        var connection = connectionScope.Connection;
         var pool = Guid.NewGuid().ToString("N");
         var limits = new AllocationLimits { Pool = 1, PerTenant = 1, VirtualPriority = new(TimeSpan.FromSeconds(10), TimeSpan.Zero) };
         (string Tenant, string Key, int Seconds, PoolWorkClass Class)[] vector =

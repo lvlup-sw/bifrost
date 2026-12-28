@@ -1,5 +1,6 @@
 using System.Transactions;
 using Bifrost.Durable.Workflow;
+using Bifrost.Postgres;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using Npgsql;
@@ -42,8 +43,9 @@ public sealed partial class ProducerStore
                     FROM unnest($2::text[]) AS names(name) ORDER BY k
                 ) ordered
                 """;
-            command.Parameters.AddWithValue(this.tenant);
-            command.Parameters.AddWithValue(names);
+            PgParamBuilder.For(command.Parameters)
+                .Text(this.tenant)
+                .TextArray(names);
             await command.ExecuteNonQueryAsync(cancellationToken);
             await write(session);
         }, cancellationToken);
@@ -74,7 +76,7 @@ public sealed partial class ProducerStore
         ProducerSession session;
         using (var suppressed = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled))
         {
-            var connection = await this.source.OpenConnectionAsync(cancellationToken);
+            var connection = await WorkflowConnectionScope.OpenRetainedAsync(this.source, cancellationToken);
             try
             {
                 var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
@@ -143,7 +145,7 @@ public sealed partial class ProducerStore
         {
             try
             {
-                transaction.Commit();
+                FencedCommit.CommitOnce(transaction);
             }
             catch (Exception error)
             {

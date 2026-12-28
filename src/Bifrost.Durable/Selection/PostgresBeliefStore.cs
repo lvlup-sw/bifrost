@@ -125,7 +125,7 @@ public sealed class PostgresBeliefStore : IBeliefStore
         await using var scope = await WorkflowConnectionScope.OpenAsync(_dataSource, cancellationToken);
         await using var transaction = await scope.Connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         await InitializeAsync(transaction, cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
     }
 
     /// <summary>Applies the current <c>effects</c> store migrations inside the caller's read-committed migration transaction.</summary>
