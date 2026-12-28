@@ -5,6 +5,7 @@ using System.Text.Json;
 using Bifrost.Client;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
+using Bifrost.Postgres;
 using Bifrost.Server;
 using Npgsql;
 using TUnit.Core;
@@ -100,12 +101,13 @@ public sealed class OperationsPerformanceTests
             using var http = new HttpClient { BaseAddress = new Uri(host.Urls.Single()) };
             var client = new BifrostClient(http);
             var allocator = new PostgresAllocator();
-            await using var connection = await source.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source);
+            var connection = connectionScope.Connection;
             await using (var setup = await connection.BeginTransactionAsync())
             {
                 await allocator.InitializeAsync(setup);
                 await allocator.SetGenerationAsync(setup, Tenant, "load", 1);
-                await setup.CommitAsync();
+                await FencedCommit.CommitOnceAsync(setup);
             }
 
             var query = new RunSearchV1 { Limit = 50, Status = "Failure", Descending = true };
@@ -179,25 +181,25 @@ public sealed class OperationsPerformanceTests
                 var lease = (await allocator.ClaimAsync(tx, Tenant, (admitted.Receipt ?? throw new InvalidOperationException("Expected non-null value.")).WorkId, TimeSpan.FromMinutes(1))) ?? throw new InvalidOperationException("Expected non-null value.");
                 var outcome = await allocator.CompleteAsync(tx, Tenant, lease.WorkId, lease.LeaseId, new(AllocationOutcomeKind.Succeeded, "{}"));
                 if (outcome.Status != OutcomeStatus.Applied) throw new InvalidOperationException("Unexpected allocation disposition.");
-                await tx.CommitAsync();
+                await FencedCommit.CommitOnceAsync(tx);
             }
         }
     }
 
     private static NpgsqlDataSource DataSource(string connection) =>
-        NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(connection) { Pooling = true, MaxAutoPrepare = 100 }.ConnectionString);
+        BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(connection) { Pooling = true, MaxAutoPrepare = 100 }.ConnectionString);
 
     internal static async Task<OperationsStore> PopulateAsync(NpgsqlDataSource database)
     {
         if (Scale is not (70 or 700)) throw new InvalidOperationException("Unrecognized benchmark scale.");
         await using var setup = database.CreateCommand("CREATE EXTENSION IF NOT EXISTS pg_stat_statements");
         await setup.ExecuteNonQueryAsync();
-        await using (var connection = await database.OpenConnectionAsync())
-        await using (var migration = await connection.BeginTransactionAsync())
+        await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(database))
+        await using (var migration = await connectionScope.Connection.BeginTransactionAsync())
         {
             await Bifrost.Schema.SchemaMigrator.ApplyAsync("allocator", Bifrost.Schema.SchemaMigrator.CurrentTarget("allocator"), migration);
             await Bifrost.Schema.SchemaMigrator.ApplyAsync("workflow", Bifrost.Schema.SchemaMigrator.CurrentTarget("workflow"), migration);
-            await migration.CommitAsync();
+            await FencedCommit.CommitOnceAsync(migration);
         }
 
         var store = new OperationsStore(database, "public", RandomNumberGenerator.GetBytes(32));

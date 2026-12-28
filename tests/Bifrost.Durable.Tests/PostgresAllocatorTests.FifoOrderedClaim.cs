@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Npgsql;
 
 using NpgsqlTypes;
@@ -23,8 +24,9 @@ public sealed partial class PostgresAllocatorTests
         await using var setup = await this.StartAsync();
         string history = $"fifo-history-{Guid.NewGuid():N}";
         string pool = $"fifo-window-{Guid.NewGuid():N}";
-        await using (var connection = await setup.OpenConnectionAsync())
+        await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(setup))
         {
+            var connection = connectionScope.Connection;
             await this.SeedFifoRowsAsync(connection, history, 2048, delayed: _ => false);
             await ExecuteAsync(connection, null, """
                 WITH finished AS (
@@ -58,8 +60,8 @@ public sealed partial class PostgresAllocatorTests
         {
             foreach (string randomPageCost in new[] { "1.1", "4", "10" })
             {
-                await using var fresh = new NpgsqlConnection(builder.ConnectionString);
-                await fresh.OpenAsync();
+                await using var freshScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(builder.ConnectionString);
+                var fresh = freshScope.Connection;
                 await ExecuteAsync(fresh, null, $"SET random_page_cost = {randomPageCost}");
 
                 var plan = await ExplainGenericFunctionPlanAsync(fresh, function);
@@ -84,7 +86,8 @@ public sealed partial class PostgresAllocatorTests
     internal async Task AssertEligibleFifoAsync()
     {
         await using var dataSource = await this.StartAsync();
-        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
         string pool = $"fifo-head-{Guid.NewGuid():N}";
         var rows = await this.SeedFifoRowsAsync(connection, pool, 210, delayed: index => index < 200);
 
@@ -101,7 +104,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task FifoClaimKeepsPositionOrderAcrossDelayedRows()
     {
         await using var dataSource = await this.StartAsync();
-        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
         string pool = $"fifo-boundary-{Guid.NewGuid():N}";
         var rows = await this.SeedFifoRowsAsync(connection, pool, 50, delayed: index => index is >= 3 and <= 45);
 
@@ -115,16 +119,18 @@ public sealed partial class PostgresAllocatorTests
     public async Task FifoClaimSkipsRowsThatAnotherTransactionHolds()
     {
         await using var dataSource = await this.StartAsync();
-        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
         string pool = $"fifo-locked-{Guid.NewGuid():N}";
         var rows = await this.SeedFifoRowsAsync(connection, pool, 20, delayed: _ => false);
 
-        await using var holder = await dataSource.OpenConnectionAsync();
+        await using var holderScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var holder = holderScope.Connection;
         await using var held = await holder.BeginTransactionAsync();
         await using (var hold = new NpgsqlCommand(
             "SELECT 1 FROM bifrost_allocation.workflow_pending WHERE invocation_id = ANY($1) FOR UPDATE", holder, held))
         {
-            hold.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = rows.Take(5).ToArray() });
+            PgParamBuilder.For(hold.Parameters).Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(rows.Take(5).ToArray()));
             await hold.ExecuteNonQueryAsync();
         }
 
@@ -142,7 +148,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task FifoHandoffDrainsInPositionOrderPastAHeadOfRowsThatAreNotYetDue()
     {
         await using var dataSource = await this.StartAsync();
-        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
         string pool = $"fifo-handoff-{Guid.NewGuid():N}";
         var limits = new AllocationLimits { Pool = 1, PerTenant = 1, FirstInFirstOut = true };
         var rows = await this.SeedFifoRowsAsync(connection, pool, 110, delayed: index => index < 100, limits);
@@ -175,7 +182,7 @@ public sealed partial class PostgresAllocatorTests
 
         await Assert.That(order.SequenceEqual(rows.Skip(100))).IsTrue();
         await using var remaining = new NpgsqlCommand("SELECT count(*) FROM bifrost_allocation.workflow_pending WHERE pool = $1", connection);
-        remaining.Parameters.AddWithValue(pool);
+        PgParamBuilder.For(remaining.Parameters).Text(pool);
         await Assert.That((long)(await remaining.ExecuteScalarAsync())!).IsEqualTo(100L);
     }
 

@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Postgres;
 
 namespace Bifrost.Durable.Tests;
 
@@ -77,17 +78,18 @@ public sealed class RecoveryInventoryTests
         var token = deadline.Token;
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(token);
         await using var source = Npgsql.NpgsqlDataSource.Create(database.ConnectionString);
-        await using (var connection = await source.OpenConnectionAsync(token))
+        await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(source, token))
         {
+            var connection = connectionScope.Connection;
             await using (var allocator = await connection.BeginTransactionAsync(token))
             {
                 await new Bifrost.Durable.Allocation.PostgresAllocator().InitializeAsync(allocator, token);
-                await allocator.CommitAsync(token);
+                await FencedCommit.CommitOnceAsync(allocator, token);
             }
 
             await using var workflow = await connection.BeginTransactionAsync(token);
             await Bifrost.Schema.SchemaMigrator.ApplyAsync("workflow", Bifrost.Schema.SchemaMigrator.CurrentTarget("workflow"), workflow, token);
-            await workflow.CommitAsync(token);
+            await FencedCommit.CommitOnceAsync(workflow, token);
         }
 
         byte[] selected = "program selected by the pointer"u8.ToArray();
@@ -102,7 +104,7 @@ public sealed class RecoveryInventoryTests
                 INSERT INTO bifrost_server.portable_program (tenant, graph_digest, program, format, semantics_version, publisher)
                 VALUES ('t', encode(sha256($1), 'hex'), $1, 4, 1, 'amy')
                 """);
-            publish.Parameters.AddWithValue(bytes);
+            PgParamBuilder.For(publish.Parameters).Bytea(bytes);
             await publish.ExecuteNonQueryAsync(token);
         }
 
@@ -113,9 +115,10 @@ public sealed class RecoveryInventoryTests
                    ('t', 'elsewhere', 'foreign-only', encode(sha256($3), 'hex'), 'a3', 'amy')
             """))
         {
-            pointer.Parameters.AddWithValue(selectedKey);
-            pointer.Parameters.AddWithValue(other);
-            pointer.Parameters.AddWithValue(foreignOnly);
+            PgParamBuilder.For(pointer.Parameters)
+                .Text(selectedKey)
+                .Bytea(other)
+                .Bytea(foreignOnly);
             await pointer.ExecuteNonQueryAsync(token);
         }
 
@@ -128,9 +131,10 @@ public sealed class RecoveryInventoryTests
                    (gen_random_uuid(), 'elsewhere', 't', 'foreign-flow', 1, 'foreign-pinned', 1, 'a3', encode(sha256($3), 'hex'), 'Running', 1, 4)
             """))
         {
-            run.Parameters.AddWithValue(pinnedKey);
-            run.Parameters.AddWithValue(other);
-            run.Parameters.AddWithValue(foreignOnly);
+            PgParamBuilder.For(run.Parameters)
+                .Text(pinnedKey)
+                .Bytea(other)
+                .Bytea(foreignOnly);
             await run.ExecuteNonQueryAsync(token);
         }
 
@@ -165,7 +169,7 @@ public sealed class RecoveryInventoryTests
         await using (var damage = source.CreateCommand(
             "UPDATE bifrost_server.portable_program SET program = set_byte(program, 7, get_byte(program, 7) # 1) WHERE graph_digest = $1"))
         {
-            damage.Parameters.AddWithValue(pinnedKey);
+            PgParamBuilder.For(damage.Parameters).Text(pinnedKey);
             await damage.ExecuteNonQueryAsync(token);
         }
 
@@ -177,7 +181,8 @@ public sealed class RecoveryInventoryTests
     private static async Task<System.Collections.Immutable.ImmutableArray<RecoveryComponentRequirement>> ReadProgramsAsync(
         Npgsql.NpgsqlDataSource source, CancellationToken cancellationToken)
     {
-        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var snapshot = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
         return await RecoveryPostgresSnapshot.ReadPublishedProgramsAsync(snapshot, "svc", cancellationToken);
     }

@@ -2,6 +2,7 @@ using Bifrost.Builders;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
@@ -20,7 +21,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task ChangePoolOrdering_VirtualPool_AdmitsTheReplacementAndRefusesTheOldOffsets()
     {
         await using var database = await this.StartAsync();
-        await using var connection = await database.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database);
+        var connection = connectionScope.Connection;
         var first = NewRequest() with { WorkClass = PoolWorkClass.Batch };
         await Assert.That(await this.RecordPendingAsync(connection, first, Ordered(OldOrdering))).IsEqualTo(IntentStatus.Recorded);
         long before = await VirtualTimeAsync(connection, first);
@@ -47,7 +49,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task ChangePoolOrdering_IneligiblePool_RefusesAndKeepsTheStoredPolicy(string kind)
     {
         await using var database = await this.StartAsync();
-        await using var connection = await database.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database);
+        var connection = connectionScope.Connection;
         var request = NewRequest();
         var limits = kind switch
         {
@@ -78,7 +81,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task ChangeBifrostPoolOrdering_HostWithoutTheReplacement_ThrowsBeforeWriting()
     {
         await using var database = await this.StartAsync();
-        await using var connection = await database.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database);
+        var connection = connectionScope.Connection;
         var service = CompileOrderedService();
         var job = service.Dispatcher.Jobs.Single().Key;
         var request = NewRequest();

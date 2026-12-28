@@ -1,4 +1,5 @@
 using Bifrost.Durable.EntityFrameworkCore;
+using Bifrost.Postgres;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 
@@ -11,7 +12,7 @@ public sealed partial class ProducerTests
     public async Task OrderedTransfersAvoidDeadlock()
     {
         await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         var store = await CreateStoreAsync(source);
         await using var seed = source.CreateCommand("INSERT INTO entries(value) VALUES (100), (100)");
         await seed.ExecuteNonQueryAsync();
@@ -42,7 +43,7 @@ public sealed partial class ProducerTests
     public async Task ContendedWritesReconcile()
     {
         await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         var store = await CreateStoreAsync(source);
         await using var seed = source.CreateCommand("INSERT INTO entries(value) VALUES (100), (100)");
         await seed.ExecuteNonQueryAsync();

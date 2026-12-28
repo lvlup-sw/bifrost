@@ -1,5 +1,6 @@
 using Bifrost.Durable.Workflow;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.Tests;
@@ -16,7 +17,7 @@ public sealed class DurableDirectSessionPreflightTests
             Skip.Test("Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL database");
         }
 
-        await using var dataSource = NpgsqlDataSource.Create(connectionString);
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString);
         await DurableSchemaPreflight.VerifyDirectSessionAsync(dataSource, TimeSpan.FromSeconds(5), CancellationToken.None);
     }
 
@@ -34,7 +35,7 @@ public sealed class DurableDirectSessionPreflightTests
             Pooling = true,
             MaxPoolSize = 1,
         };
-        await using var dataSource = NpgsqlDataSource.Create(builder.ConnectionString);
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(builder.ConnectionString);
         await DurableSchemaPreflight.VerifyDirectSessionAsync(dataSource, TimeSpan.FromSeconds(5), CancellationToken.None);
     }
 

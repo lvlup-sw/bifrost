@@ -4,6 +4,7 @@ using System.Threading.Channels;
 
 using Bifrost.Durable.RabbitMQ;
 
+using Bifrost.Postgres;
 using Npgsql;
 using RabbitMQ.Client;
 
@@ -152,7 +153,7 @@ public sealed partial class ProducerTests
         const string database = "BIFROST_RECEIVER_DB";
         if (Environment.GetEnvironmentVariable(variable) is { } childQueue)
         {
-            await using var db = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(database) ?? throw new InvalidOperationException("Expected non-null value."));
+            await using var db = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(database) ?? throw new InvalidOperationException("Expected non-null value."));
             var child = new DeliverySubscription(BrokerAddress, childQueue, new(db, "red", true), StallWindow)
             {
                 BeforeAck = _ => Task.Delay(TimeSpan.FromMinutes(1)),
@@ -218,7 +219,7 @@ public sealed partial class ProducerTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         var token = timeout.Token;
         await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(token);
-        await using var source = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(db.ConnectionString)
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(db.ConnectionString)
         {
             PersistSecurityInfo = true,
         }.ConnectionString);
@@ -249,7 +250,7 @@ public sealed partial class ProducerTests
     private static async Task WriteEffectAsync(ProducerDelivery item, NpgsqlTransaction tx, CancellationToken token)
     {
         await using var write = new NpgsqlCommand("INSERT INTO effects VALUES ($1)", tx.Connection, tx);
-        write.Parameters.AddWithValue(item.DeliveryId);
+        PgParamBuilder.For(write.Parameters).Uuid(item.DeliveryId);
         await write.ExecuteNonQueryAsync(token);
     }
 

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 
 using Bifrost.Durable.RabbitMQ;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Wolverine.Runtime;
@@ -21,7 +22,7 @@ public sealed partial class ProducerTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(15));
         var token = timeout.Token;
         await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(token);
-        await using var source = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(db.ConnectionString) { Pooling = true, MaxPoolSize = 4 }.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(db.ConnectionString) { Pooling = true, MaxPoolSize = 4 }.ConnectionString);
         await CreateStoreAsync(source);
         using var host = await StartSenderAsync();
         await using var sender = new ConfirmedPublisher(host.Services.GetRequiredService<IWolverineRuntime>(), []);
@@ -50,8 +51,9 @@ public sealed partial class ProducerTests
                 FROM bifrost_producer.command,generate_series(1,$1) AS s(i)
                 """);
             insert.CommandTimeout = 120;
-            insert.Parameters.AddWithValue(rows);
-            insert.Parameters.AddWithValue(due);
+            PgParamBuilder.For(insert.Parameters)
+                .Int(rows)
+                .Int(due);
             await insert.ExecuteNonQueryAsync(token);
             await using var analyze = source.CreateCommand("ANALYZE bifrost_producer.delivery");
             await analyze.ExecuteNonQueryAsync(token);
@@ -80,8 +82,9 @@ public sealed partial class ProducerTests
                 SELECT count(*)=$1 AND count(*) FILTER (WHERE state='pending')=$1/2 AND min(sequence)=$2+1
                 FROM bifrost_producer.delivery
                 """);
-            remaining.Parameters.AddWithValue(rows - due);
-            remaining.Parameters.AddWithValue(due);
+            PgParamBuilder.For(remaining.Parameters)
+                .Int(rows - due)
+                .Int(due);
             await Assert.That((bool)((await remaining.ExecuteScalarAsync(token)) ?? throw new InvalidOperationException("Expected non-null value."))).IsTrue();
             return new
             {

@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Npgsql;
 
 using NpgsqlTypes;
@@ -29,7 +30,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task RelaxedShardFunctionsNeverPlanSequentialScansOfKeyedTables(string policy)
     {
         await using var dataSource = await this.StartAsync();
-        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
         string pool = $"plan-{policy.ToLowerInvariant()}-{Guid.NewGuid():N}";
         var limits = WarmLimits(policy);
         await this.SeedWarmPoolAsync(connection, pool, limits, 32, keyed: policy.StartsWith("Keyed", StringComparison.Ordinal));
@@ -45,8 +47,8 @@ public sealed partial class PostgresAllocatorTests
         }
 
         var builder = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(DatabaseVariable)) { Pooling = false };
-        await using var fresh = new NpgsqlConnection(builder.ConnectionString);
-        await fresh.OpenAsync();
+        await using var freshScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(builder.ConnectionString);
+        var fresh = freshScope.Connection;
         await using var tx = await fresh.BeginTransactionAsync();
         await ExecuteInTransactionAsync(fresh, tx, "SET LOCAL random_page_cost = 1000000");
         var before = await ReadSequentialScansAsync(fresh, tx);
@@ -105,7 +107,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task RelaxedHandoffLooksUpTheStripeFrontByInvocation()
     {
         await using var dataSource = await this.StartAsync();
-        await using var seed = await dataSource.OpenConnectionAsync();
+        await using var seedScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var seed = seedScope.Connection;
         string pool = $"plan-front-{Guid.NewGuid():N}";
         var limits = WarmLimits("Relaxed");
         await this.SeedWarmPoolAsync(seed, pool, limits, 512, keyed: false);
@@ -115,18 +118,19 @@ public sealed partial class PostgresAllocatorTests
         await dispatcher.WarmAsync();
 
         var builder = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(DatabaseVariable)) { Pooling = false };
-        await using var connection = new NpgsqlConnection(builder.ConnectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(builder.ConnectionString);
+        var connection = connectionScope.Connection;
         await using var tx = await connection.BeginTransactionAsync();
         await ExecuteInTransactionAsync(connection, tx, "SET LOCAL plan_cache_mode = force_generic_plan");
         var granted = await GrantRelaxedAsync(connection, tx, pool, wanted: 16, keyCap: 0);
         await Assert.That(granted.Count).IsEqualTo(16);
         await using var handoff = new NpgsqlCommand(PostgresAllocator.HandoffRelaxedShardSql, connection, tx);
         AddCompletions(handoff, granted);
-        handoff.Parameters.AddWithValue(pool);
-        handoff.Parameters.AddWithValue(0);
-        handoff.Parameters.AddWithValue(16);
-        handoff.Parameters.AddWithValue(false);
+        PgParamBuilder.For(handoff.Parameters)
+            .Text(pool)
+            .Int(0)
+            .Int(16)
+            .Bool(false);
         AddRelaxedPolicy(handoff, keyCap: 0);
         int replacements = 0;
         await using (var reader = await handoff.ExecuteReaderAsync())
@@ -180,12 +184,13 @@ public sealed partial class PostgresAllocatorTests
 
     private static void AddCompletions(NpgsqlCommand command, List<(string Tenant, Guid WorkId, Guid LeaseId)> completions)
     {
-        command.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = completions.Select(c => c.Tenant).ToArray() });
-        command.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = completions.Select(c => c.WorkId).ToArray() });
-        command.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = completions.Select(c => c.LeaseId).ToArray() });
-        command.Parameters.Add(new NpgsqlParameter<short[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Smallint, TypedValue = completions.Select(_ => (short)1).ToArray() });
-        command.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = completions.Select(_ => "immutable/result").ToArray() });
-        command.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = completions.Select(_ => string.Empty).ToArray() });
+        PgParamBuilder.For(command.Parameters)
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(completions.Select(c => c.Tenant).ToArray()))
+            .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(completions.Select(c => c.WorkId).ToArray()))
+            .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(completions.Select(c => c.LeaseId).ToArray()))
+            .Array(NpgsqlDbType.Smallint, PooledUnnestColumn<short>.WrapBorrowed(completions.Select(_ => (short)1).ToArray()))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(completions.Select(_ => "immutable/result").ToArray()))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(completions.Select(_ => string.Empty).ToArray()));
     }
 
     /// <remarks>pg_stat_xact_user_tables counts this backend's scans in the open transaction, foreign-key checks included.</remarks>

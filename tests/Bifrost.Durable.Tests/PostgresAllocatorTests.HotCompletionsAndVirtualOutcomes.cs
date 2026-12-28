@@ -1,8 +1,10 @@
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Schema;
 using Npgsql;
+using NpgsqlTypes;
 using TUnit.Core;
 
 namespace Bifrost.Durable.Tests;
@@ -14,8 +16,9 @@ public sealed partial class PostgresAllocatorTests
     public async Task CompletionUpdatesOnIntentExecuteAsHotUpdatesAbovePointNineRatio()
     {
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
-        await using var dataSource = NpgsqlDataSource.Create(database.ConnectionString);
-        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
 
         string pool = $"d5-hot-{Guid.NewGuid():N}";
         string scopeName = $"scope-{pool}";
@@ -38,7 +41,8 @@ public sealed partial class PostgresAllocatorTests
             return true;
         });
 
-        await using var observer = await dataSource.OpenConnectionAsync();
+        await using var observerScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var observer = observerScope.Connection;
         await using var snapshot = await observer.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead);
         const string pending = "SELECT count(*) FROM bifrost_allocation.intent WHERE pool = $1 AND work_id IS NULL";
         await Assert.That(await ExecuteAsync(observer, snapshot, pending, pool)).IsEqualTo((long)totalJobs);
@@ -71,7 +75,7 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(applied.Count).IsEqualTo(totalJobs);
         await Assert.That(completionUpdates).IsEqualTo(totalJobs);
         await Assert.That(await ExecuteAsync(observer, snapshot, pending, pool)).IsEqualTo((long)totalJobs);
-        await snapshot.CommitAsync();
+        await FencedCommit.CommitOnceAsync(snapshot);
         double hotRatio = (double)completionHotUpdates / completionUpdates;
         await Assert.That(hotRatio).IsGreaterThanOrEqualTo(0.90);
 
@@ -80,7 +84,7 @@ public sealed partial class PostgresAllocatorTests
                 (SELECT count(*) FROM bifrost_allocation.outcome WHERE tenant = 'tenant'),
                 (SELECT count(*) FROM bifrost_allocation.open_work WHERE pool = $1)
             """, connection);
-        checkPhysical.Parameters.AddWithValue(pool);
+        PgParamBuilder.For(checkPhysical.Parameters).Text(pool);
         await using var reader = await checkPhysical.ExecuteReaderAsync();
         await reader.ReadAsync();
         await Assert.That(reader.GetInt64(0)).IsEqualTo(0L);
@@ -97,8 +101,9 @@ public sealed partial class PostgresAllocatorTests
     public async Task SupervisionFindsOlderExpiredFastCarriersPastNewerCompletedAndLeasedWork(int batchSize)
     {
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
-        await using var dataSource = NpgsqlDataSource.Create(database.ConnectionString);
-        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
         string pool = $"supervise-{Guid.NewGuid():N}";
         var limits = new AllocationLimits { Pool = batchSize, PerTenant = batchSize, FirstInFirstOut = true };
         var pending = new WorkflowPendingLimits { Pool = batchSize, PerTenant = batchSize };
@@ -126,8 +131,8 @@ public sealed partial class PostgresAllocatorTests
         await using (var expire = new NpgsqlCommand(
             "UPDATE bifrost_allocation.intent SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE pool = $1 AND work_id = ANY($2)", connection))
         {
-            expire.Parameters.AddWithValue(pool);
-            expire.Parameters.AddWithValue(new[] { grants[0].WorkId, grants[1].WorkId });
+            PgParamBuilder.For(expire.Parameters).Text(pool);
+            PgParamBuilder.For(expire.Parameters).Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(new[] { grants[0].WorkId, grants[1].WorkId }));
             await Assert.That(await expire.ExecuteNonQueryAsync()).IsEqualTo(2);
         }
 
@@ -167,8 +172,9 @@ public sealed partial class PostgresAllocatorTests
     public async Task OpenWorkReadersPerformZeroSequentialScansOfIntentAmongManyRetainedRows()
     {
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
-        await using var dataSource = NpgsqlDataSource.Create(database.ConnectionString);
-        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
 
         string pool = $"d5-open-{Guid.NewGuid():N}";
         string scopeName = $"scope-{pool}";
@@ -230,8 +236,9 @@ public sealed partial class PostgresAllocatorTests
             "UPDATE bifrost_allocation.intent SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE tenant = $1 AND work_id = $2",
             connection))
         {
-            expire.Parameters.AddWithValue(longOpen[0].Tenant);
-            expire.Parameters.AddWithValue(longOpen[0].WorkId);
+            PgParamBuilder.For(expire.Parameters)
+                .Text(longOpen[0].Tenant)
+                .Uuid(longOpen[0].WorkId);
             await Assert.That(await expire.ExecuteNonQueryAsync()).IsEqualTo(1);
         }
 
@@ -253,7 +260,7 @@ public sealed partial class PostgresAllocatorTests
 
                 await using (var sweep = new NpgsqlCommand("SELECT bifrost_allocation.sweep_idle_key_turns($1, 64)", connection, tx))
                 {
-                    sweep.Parameters.AddWithValue(pool);
+                    PgParamBuilder.For(sweep.Parameters).Text(pool);
                     await sweep.ExecuteScalarAsync();
                 }
 
@@ -266,8 +273,9 @@ public sealed partial class PostgresAllocatorTests
     public async Task VirtualFirstOutcomePreservesReceiptReplayObservationDecisionAndForeignKeyMaterializationParity()
     {
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
-        await using var dataSource = NpgsqlDataSource.Create(database.ConnectionString);
-        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
 
         await InTransactionAsync(connection, async tx =>
         {
@@ -379,8 +387,9 @@ public sealed partial class PostgresAllocatorTests
                     ('tenant', $1, 1, 1, 1, clock_timestamp(), sha256(uuid_send($2)), NULL),
                     ('tenant', $1, 2, 1, 3, clock_timestamp(), NULL, 1)
                 """, connection, tx);
-            insertAttempt.Parameters.AddWithValue(gFk.WorkId);
-            insertAttempt.Parameters.AddWithValue((gFk.Lease ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId);
+            PgParamBuilder.For(insertAttempt.Parameters)
+                .Uuid(gFk.WorkId)
+                .Uuid((gFk.Lease ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId);
             await insertAttempt.ExecuteNonQueryAsync();
             return true;
         });
@@ -391,8 +400,9 @@ public sealed partial class PostgresAllocatorTests
     public async Task UnkeyedFifoTwoPhaseGrantsCompletionsHandoffsAndSupervisionPerformZeroOpenWorkWritesWithExactPoolCounters()
     {
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
-        await using var dataSource = NpgsqlDataSource.Create(database.ConnectionString);
-        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
 
         string pool = $"d2-fifo-zero-open-{Guid.NewGuid():N}";
         string scopeName = $"scope-{pool}";
@@ -580,15 +590,15 @@ public sealed partial class PostgresAllocatorTests
         string target = SchemaMigrator.CurrentTarget("allocator");
 
         await using (var freshDb = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None))
-        await using (var freshConn = new NpgsqlConnection(freshDb.ConnectionString))
+        await using (var freshConnScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(freshDb.ConnectionString))
         {
-            await freshConn.OpenAsync();
+            var freshConn = freshConnScope.Connection;
             await using var tx = await freshConn.BeginTransactionAsync();
             var applied = await SchemaMigrator.ApplyAsync("allocator", target, tx, CancellationToken.None);
             await Assert.That(applied.Target).IsEqualTo(target);
             var currentPlan = await SchemaMigrator.PlanAsync("allocator", tx, CancellationToken.None);
             await Assert.That(currentPlan.State).IsEqualTo("current");
-            await tx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx);
         }
 
         string v4FixturePath = Path.Combine(
@@ -602,9 +612,9 @@ public sealed partial class PostgresAllocatorTests
         string v4Sql = await File.ReadAllTextAsync(Path.GetFullPath(v4FixturePath));
 
         await using (var v40Db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None))
-        await using (var v40Conn = new NpgsqlConnection(v40Db.ConnectionString))
+        await using (var v40ConnScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(v40Db.ConnectionString))
         {
-            await v40Conn.OpenAsync();
+            var v40Conn = v40ConnScope.Connection;
             await ExecutePgDumpScriptAsync(v40Conn, v4Sql);
 
             await using var tx = await v40Conn.BeginTransactionAsync();
@@ -613,13 +623,13 @@ public sealed partial class PostgresAllocatorTests
             await SchemaMigrator.ApplyAsync("allocator", target, tx, CancellationToken.None);
             var postPlan = await SchemaMigrator.PlanAsync("allocator", tx, CancellationToken.None);
             await Assert.That(postPlan.State).IsEqualTo("current");
-            await tx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx);
         }
 
         await using (var v41Db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None))
-        await using (var v41Conn = new NpgsqlConnection(v41Db.ConnectionString))
+        await using (var v41ConnScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(v41Db.ConnectionString))
         {
-            await v41Conn.OpenAsync();
+            var v41Conn = v41ConnScope.Connection;
             await using (var tx31 = await v41Conn.BeginTransactionAsync())
             {
                 await SchemaMigrator.ApplyAsync("allocator", "20261204000031_ResidentKeyTurns", tx31, CancellationToken.None);
@@ -641,14 +651,15 @@ public sealed partial class PostgresAllocatorTests
                         ('tenant-upg', $4, 'scope-upg', 1, 'pool-upg', 'op-keyed-1', decode(repeat('22', 32), 'hex'), '{}', now() + interval '1 hour',
                          $5, now(), $6, now() + interval '5 minutes', true, $6, 'fk-1')
                     """, v41Conn, tx31);
-                seedActive.Parameters.AddWithValue(Guid.CreateVersion7());
-                seedActive.Parameters.AddWithValue(Guid.CreateVersion7());
-                seedActive.Parameters.AddWithValue(Guid.CreateVersion7());
-                seedActive.Parameters.AddWithValue(Guid.CreateVersion7());
-                seedActive.Parameters.AddWithValue(Guid.CreateVersion7());
-                seedActive.Parameters.AddWithValue(Guid.CreateVersion7());
+                PgParamBuilder.For(seedActive.Parameters)
+                    .Uuid(Guid.CreateVersion7())
+                    .Uuid(Guid.CreateVersion7())
+                    .Uuid(Guid.CreateVersion7())
+                    .Uuid(Guid.CreateVersion7())
+                    .Uuid(Guid.CreateVersion7())
+                    .Uuid(Guid.CreateVersion7());
                 await seedActive.ExecuteNonQueryAsync();
-                await tx31.CommitAsync();
+                await FencedCommit.CommitOnceAsync(tx31);
             }
 
             await using (var tx40 = await v41Conn.BeginTransactionAsync())
@@ -656,7 +667,7 @@ public sealed partial class PostgresAllocatorTests
                 await SchemaMigrator.ApplyAsync("allocator", target, tx40, CancellationToken.None);
                 var plan40 = await SchemaMigrator.PlanAsync("allocator", tx40, CancellationToken.None);
                 await Assert.That(plan40.State).IsEqualTo("current");
-                await tx40.CommitAsync();
+                await FencedCommit.CommitOnceAsync(tx40);
             }
 
             await Assert.That(await ReadPoolActiveCountAsync(v41Conn, "pool-upg")).IsEqualTo(1);
@@ -686,7 +697,7 @@ public sealed partial class PostgresAllocatorTests
         await using var cmd = new NpgsqlCommand(
             "SELECT count(*) FROM bifrost_allocation.open_work WHERE pool = $1",
             connection);
-        cmd.Parameters.AddWithValue(pool);
+        PgParamBuilder.For(cmd.Parameters).Text(pool);
         return (long)((await cmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 
@@ -695,7 +706,7 @@ public sealed partial class PostgresAllocatorTests
         await using var cmd = new NpgsqlCommand(
             "SELECT coalesce((SELECT active_count FROM bifrost_allocation.pool WHERE pool = $1), 0)",
             connection);
-        cmd.Parameters.AddWithValue(pool);
+        PgParamBuilder.For(cmd.Parameters).Text(pool);
         return (int)((await cmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 
@@ -704,8 +715,9 @@ public sealed partial class PostgresAllocatorTests
         await using var cmd = new NpgsqlCommand(
             "SELECT coalesce((SELECT active_count FROM bifrost_allocation.pool_tenant_active WHERE pool = $1 AND tenant = $2), 0)",
             connection);
-        cmd.Parameters.AddWithValue(pool);
-        cmd.Parameters.AddWithValue(tenant);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(pool)
+            .Text(tenant);
         return (int)((await cmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 
@@ -776,7 +788,7 @@ public sealed partial class PostgresAllocatorTests
         await using var cmd = new NpgsqlCommand(
             "SELECT count(*) FROM bifrost_allocation.outcome WHERE tenant = 'tenant' AND work_id = $1",
             connection);
-        cmd.Parameters.AddWithValue(workId);
+        PgParamBuilder.For(cmd.Parameters).Uuid(workId);
         return (long)((await cmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 }

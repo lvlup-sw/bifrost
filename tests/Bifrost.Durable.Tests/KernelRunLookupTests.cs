@@ -8,6 +8,7 @@ using System.Data;
 
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
+using Bifrost.Postgres;
 using Bifrost.Schema;
 
 using Npgsql;
@@ -62,7 +63,8 @@ public sealed class KernelRunLookupTests
         [Matrix(true, false)] bool analyzed)
     {
         await using var db = await LookupDatabase.CreateAsync();
-        await using var session = await db.Source.OpenConnectionAsync();
+        await using var sessionScope = await WorkflowConnectionScope.OpenAsync(db.Source);
+        var session = sessionScope.Connection;
         await ExecuteAsync(session, $"ALTER TABLE bifrost_server.workflow_run SET (autovacuum_enabled = false); SET plan_cache_mode = {planMode}");
         await using var read = Command(session, byDelivery);
         await read.PrepareAsync();
@@ -95,7 +97,8 @@ public sealed class KernelRunLookupTests
     {
         var delivery = Guid.Parse("00000000-0000-0000-0000-0000000000d1");
         await using var db = await LookupDatabase.CreateAsync();
-        await using var session = await db.Source.OpenConnectionAsync();
+        await using var sessionScope = await WorkflowConnectionScope.OpenAsync(db.Source);
+        var session = sessionScope.Connection;
         await ExecuteAsync(session, """
             INSERT INTO bifrost_server.workflow_run
                 (tenant, workflow_name, workflow_version, scope, run_id, deployment_id, graph_digest, generation, revision, status, service_schema, run_origin)
@@ -129,20 +132,21 @@ public sealed class KernelRunLookupTests
             byDelivery ? EmbeddedWorkflowKernelStore.ReadKernelRunByDeliveryIdSql : EmbeddedWorkflowKernelStore.ReadKernelRunByKeySql, session);
         if (byDelivery)
         {
-            command.Parameters.AddWithValue(Service);
+            PgParamBuilder.For(command.Parameters).Text(Service);
         }
 
-        command.Parameters.AddWithValue(Tenant);
-        command.Parameters.AddWithValue(Workflow);
-        command.Parameters.AddWithValue(1);
-        command.Parameters.AddWithValue(byDelivery ? "00000000-0000-0000-0000-000000004000" : "run-4000");
+        PgParamBuilder.For(command.Parameters)
+            .Text(Tenant)
+            .Text(Workflow)
+            .Int(1)
+            .Text(byDelivery ? "00000000-0000-0000-0000-000000004000" : "run-4000");
         return command;
     }
 
     private static async Task<long[]> ReadCountsAsync(NpgsqlConnection session, string index)
     {
         await using var command = new NpgsqlCommand(Reads, session);
-        command.Parameters.AddWithValue(index);
+        PgParamBuilder.For(command.Parameters).Text(index);
         await using var reader = await command.ExecuteReaderAsync();
         await reader.ReadAsync();
         return [reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2)];
@@ -164,7 +168,7 @@ public sealed class KernelRunLookupTests
         {
             this.adminConnectionString = adminConnectionString;
             this.name = name;
-            this.Source = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(adminConnectionString) { Database = name }.ConnectionString);
+            this.Source = BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(adminConnectionString) { Database = name }.ConnectionString);
         }
 
         public NpgsqlDataSource Source { get; }
@@ -175,27 +179,28 @@ public sealed class KernelRunLookupTests
                 ? value
                 : throw new InvalidOperationException("Set BIFROST_ALLOCATION_TEST_CONN: a database case that does not run is a failure.");
             string name = $"bifrost_rl_{Guid.NewGuid():N}";
-            await using (var admin = new NpgsqlConnection(adminConnectionString))
+            await using (var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(adminConnectionString))
             {
-                await admin.OpenAsync();
+                var admin = adminScope.Connection;
                 await ExecuteAsync(admin, Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(name));
             }
 
             var database = new LookupDatabase(adminConnectionString, name);
             try
             {
-                await using var connection = await database.Source.OpenConnectionAsync();
+                await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database.Source);
+                var connection = connectionScope.Connection;
                 await using (var allocator = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
                 {
                     await new PostgresAllocator().InitializeAsync(allocator, CancellationToken.None);
-                    await allocator.CommitAsync();
+                    await FencedCommit.CommitOnceAsync(allocator);
                 }
 
                 foreach (string store in (string[])["effects", "workflow"])
                 {
                     await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
                     await SchemaMigrator.ApplyAsync(store, SchemaMigrator.CurrentTarget(store), transaction, CancellationToken.None);
-                    await transaction.CommitAsync();
+                    await FencedCommit.CommitOnceAsync(transaction);
                 }
 
                 return database;
@@ -210,8 +215,8 @@ public sealed class KernelRunLookupTests
         public async ValueTask DisposeAsync()
         {
             await this.Source.DisposeAsync();
-            await using var admin = new NpgsqlConnection(this.adminConnectionString);
-            await admin.OpenAsync();
+            await using var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.adminConnectionString);
+            var admin = adminScope.Connection;
             await ExecuteAsync(admin, $"DROP DATABASE IF EXISTS \"{this.name}\" WITH (FORCE)");
         }
     }

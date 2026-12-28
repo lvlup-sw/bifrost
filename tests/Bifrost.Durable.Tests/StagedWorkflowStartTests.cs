@@ -11,6 +11,7 @@ using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
@@ -35,7 +36,8 @@ public sealed partial class WorkflowCoordinatorTests
         var runs = RunClient(scope.ServiceProvider, tenant);
         var table = fixture.OwnedSchema + "doc.invoice_payment";
         await fixture.ExecuteEffectFixtureSqlAsync($"CREATE TABLE {table}(invoice text PRIMARY KEY)");
-        await using var connection = await fixture.Database.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
+        var connection = connectionScope.Connection;
         await using (var rollback = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
         {
             var first = await StagePaymentAsync(rollback);
@@ -51,7 +53,7 @@ public sealed partial class WorkflowCoordinatorTests
         var accepted = await StagePaymentAsync(commit);
         await Assert.That(await runs.GetRunAsync(handle, accepted.Id)).IsNull();
         await Assert.That(await PaymentCountAsync()).IsEqualTo(0L);
-        await commit.CommitAsync();
+        await FencedCommit.CommitOnceAsync(commit);
         await Assert.That(await PaymentCountAsync()).IsEqualTo(1L);
         await Assert.That(await runs.GetRunAsync(handle, accepted.Id)).IsNotNull();
         await accepted.AfterCommitAsync();
@@ -70,7 +72,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(repeated.Id).IsEqualTo(accepted.Id);
         var conflict = (StagedWorkflowStart<int>.Rejected)await client.StageStartAsync(handle, 43, "invoice", retry);
         await Assert.That(conflict.Reason).IsEqualTo(JobStartFailure.Conflict);
-        await retry.CommitAsync();
+        await FencedCommit.CommitOnceAsync(retry);
         await repeated.AfterCommitAsync();
         await AssertDeliveredOnceAsync(fixture, accepted.Receipt);
 
@@ -79,7 +81,7 @@ public sealed partial class WorkflowCoordinatorTests
             var staged = (StagedWorkflowStart<int>.Accepted)await client.StageStartAsync(handle, 42, "invoice", transaction);
             await Assert.That(staged.Replayed).IsFalse();
             await using var insert = new NpgsqlCommand($"INSERT INTO {table} VALUES ($1)", connection, transaction);
-            insert.Parameters.AddWithValue(staged.Id.Value);
+            PgParamBuilder.For(insert.Parameters).Text(staged.Id.Value);
             await insert.ExecuteNonQueryAsync();
             return staged;
         }
@@ -105,7 +107,7 @@ public sealed partial class WorkflowCoordinatorTests
         database.Host = IPAddress.Loopback.ToString();
         database.Port = ((IPEndPoint)listener.LocalEndpoint).Port;
         database.Pooling = false;
-        await using var proxied = NpgsqlDataSource.Create(database.ConnectionString);
+        await using var proxied = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         var transactions = new WorkflowTransactions(proxied, fixture.Documents, services,
             NullLogger<WorkflowTransactions>.Instance);
         var coordinator = new DurableCoordinator(transactions, services.GetRequiredService<PostgresAllocator>(),
@@ -114,14 +116,15 @@ public sealed partial class WorkflowCoordinatorTests
         var caller = NewProducer(coordinator, tenant, policy);
         var table = fixture.OwnedSchema + "doc.invoice_payment";
         await fixture.ExecuteEffectFixtureSqlAsync($"CREATE TABLE {table}(invoice text PRIMARY KEY, locator text)");
-        await using var connection = await proxied.OpenConnectionAsync(timeout.Token);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(proxied, timeout.Token);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(timeout.Token);
         var staged = (StagedWorkflowStart<int>.Accepted)await caller.StageStartAsync(handle, 42, "invoice", transaction, timeout.Token);
         await using var payment = new NpgsqlCommand($"INSERT INTO {table} VALUES ('invoice', $1)", connection, transaction);
-        payment.Parameters.AddWithValue(staged.Id.Value);
+        PgParamBuilder.For(payment.Parameters).Text(staged.Id.Value);
         await payment.ExecuteNonQueryAsync(timeout.Token);
         await cut.ReachAsync(new TransactionCheckpoint(ExecutionTransaction.Resume, TransactionMoment.BeforeCommit, marker.ToString("N")));
-        await Assert.ThrowsAsync<NpgsqlException>(() => transaction.CommitAsync(timeout.Token));
+        await Assert.ThrowsAsync<NpgsqlException>(() => FencedCommit.CommitOnceAsync(transaction, timeout.Token));
         await relay;
 
         var locator = await fixture.ExecuteEffectFixtureSqlAsync($"SELECT locator FROM {table} WHERE invoice = 'invoice'");
@@ -148,10 +151,11 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await using var producer = await StagedHostAsync(childSchema, Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
             var caller = NewProducer(producer.Coordinator, childSchema, new ProducerPolicy());
-            await using var connection = await producer.Database.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(producer.Database);
+            var connection = connectionScope.Connection;
             await using var transaction = await connection.BeginTransactionAsync();
             var staged = (StagedWorkflowStart<int>.Accepted)await caller.StageStartAsync(RunHandle(Compile()), 42, "invoice", transaction);
-            await transaction.CommitAsync();
+            await FencedCommit.CommitOnceAsync(transaction);
             using var diagnostics = Console.OpenStandardError();
             diagnostics.Write(Encoding.UTF8.GetBytes($"COMMITTED {childSchema} {staged.Id.Value}\n"));
             diagnostics.Flush();
@@ -227,7 +231,8 @@ public sealed partial class WorkflowCoordinatorTests
         await using var database = await CountDatabase.CreateAsync();
         await using var fixture = await Fixture.StartAsync(connectionString: database.ConnectionString);
         var handle = RunHandle(Compile());
-        await using var connection = await fixture.Database.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
+        var connection = connectionScope.Connection;
         await using (var settings = new NpgsqlCommand("ALTER TABLE bifrost_server.workflow_run SET (autovacuum_enabled = false)", connection))
         {
             await settings.ExecuteNonQueryAsync();
@@ -261,7 +266,7 @@ public sealed partial class WorkflowCoordinatorTests
             var staged = (StagedWorkflowStart<int>.Accepted)await client.StageStartAsync(handle, 42, "invoice", transaction);
             await Assert.That(staged.Replayed).IsFalse();
             (long scansAfter, long blocksAfter) = await ReadCountsAsync(transaction);
-            await transaction.CommitAsync();
+            await FencedCommit.CommitOnceAsync(transaction);
             return (scansAfter - scansBefore, blocksAfter - blocksBefore);
         }
 

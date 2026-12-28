@@ -1,6 +1,7 @@
 using System.Transactions;
 
 using Bifrost.Durable.EntityFrameworkCore;
+using Bifrost.Postgres;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 
@@ -14,7 +15,7 @@ public sealed partial class ProducerTests
     public async Task AmbientScopeEnlists()
     {
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
-        await using var source = NpgsqlDataSource.Create(database.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         var store = await CreateStoreAsync(source);
         var id = Guid.NewGuid();
         foreach (var commit in new[] { false, true })
@@ -40,7 +41,7 @@ public sealed partial class ProducerTests
             await Assert.That(await CountsAsync(source)).IsEqualTo(commit ? "1/1/1" : "0/0/0");
         }
 
-        await using var second = NpgsqlDataSource.Create(database.ConnectionString);
+        await using var second = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         var other = Store(second);
         using (var scope = Scope())
         {
@@ -56,7 +57,7 @@ public sealed partial class ProducerTests
     public async Task ScopedProducerRejectsIndependentWrites()
     {
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
-        await using var source = NpgsqlDataSource.Create(database.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         var store = await CreateStoreAsync(source);
         using (var scope = Scope())
         {
@@ -76,7 +77,7 @@ public sealed partial class ProducerTests
     public async Task DomainEventsFollowSave()
     {
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
-        await using var source = NpgsqlDataSource.Create(database.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         var store = await CreateStoreAsync(source);
         var id = Guid.NewGuid();
         var pending = true;
@@ -106,11 +107,12 @@ public sealed partial class ProducerTests
     public async Task SharedConnectionIsRequired()
     {
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
-        await using var source = NpgsqlDataSource.Create(database.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         var store = await CreateStoreAsync(source);
         await Assert.ThrowsAsync<InvalidOperationException>(() => store.ExecuteAsync("red", Guid.NewGuid(), async session =>
         {
-            await using var foreign = await source.OpenConnectionAsync();
+            await using var foreignScope = await WorkflowConnectionScope.OpenAsync(source);
+            var foreign = foreignScope.Connection;
             await using var module = new Module(foreign);
             await session.EnlistAsync(module);
         }));

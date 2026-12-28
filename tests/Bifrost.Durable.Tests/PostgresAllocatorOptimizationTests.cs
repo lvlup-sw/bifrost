@@ -12,6 +12,7 @@ using System.Text.Json;
 
 using Bifrost.Contracts;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 using Bifrost.Durable.Allocation;
@@ -20,6 +21,7 @@ using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
+using NpgsqlTypes;
 
 namespace Bifrost.Durable.Tests;
 
@@ -214,7 +216,8 @@ public sealed class PostgresAllocatorOptimizationTests
 
         using var server = new MiniPgResponder(sample, fp);
         await using var dataSource = server.CreateDataSource();
-        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
         var allocator = new PostgresAllocator();
         var limits = new AllocationLimits
         {
@@ -394,7 +397,8 @@ public sealed class PostgresAllocatorOptimizationTests
             GenerationValue = 2L,
         };
         await using var dataSource = server.CreateDataSource();
-        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
         var allocator = new PostgresAllocator();
 
         var batchLimits = new AllocationLimits { Pool = 2, PerTenant = 2 };
@@ -591,7 +595,8 @@ public sealed class PostgresAllocatorOptimizationTests
         byte[] fp = SHA256.HashData(Encoding.UTF8.GetBytes(sample.Payload));
         using var server = new MiniPgResponder(sample, fp);
         await using var dataSource = server.CreateDataSource();
-        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
 
         var relaxedLimits = new AllocationLimits
         {
@@ -792,7 +797,8 @@ public sealed class PostgresAllocatorOptimizationTests
         byte[] fp = SHA256.HashData(Encoding.UTF8.GetBytes(sample.Payload));
         using var server = new MiniPgResponder(sample, fp);
         await using var dataSource = server.CreateDataSource();
-        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
         var allocator = new PostgresAllocator();
         var limits = new AllocationLimits { Pool = 8, PerTenant = 4 };
         var relaxedLimits = new AllocationLimits { Pool = 8, PerTenant = 4, RelaxedPriority = new DurableRelaxedPriority(4, 16) };
@@ -883,14 +889,14 @@ public sealed class PostgresAllocatorOptimizationTests
         }.ConnectionString;
 
         var allocator = new PostgresAllocator();
-        await using var dataSource = NpgsqlDataSource.Create(workerConnString);
-        await using var harnessConn = new NpgsqlConnection(harnessConnString);
-        await harnessConn.OpenAsync();
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(workerConnString);
+        await using var harnessConnScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(harnessConnString);
+        var harnessConn = harnessConnScope.Connection;
 
         await using (var initTx = await harnessConn.BeginTransactionAsync())
         {
             await allocator.InitializeAsync(initTx);
-            await initTx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(initTx);
         }
 
         bool hasPgStatStatements = await TryEnablePgStatStatementsAsync(harnessConn);
@@ -938,22 +944,23 @@ public sealed class PostgresAllocatorOptimizationTests
                 await Assert.That(recorded).IsEqualTo(IntentStatus.Recorded);
             }
 
-            await seedTx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(seedTx);
         }
 
         await using (var ensureCmd = new NpgsqlCommand(PostgresAllocator.EnsurePoolShardsSql, harnessConn))
         {
-            ensureCmd.Parameters.AddWithValue(sqlPool);
-            ensureCmd.Parameters.AddWithValue(2);
-            ensureCmd.Parameters.AddWithValue(limits.Pool);
-            ensureCmd.Parameters.AddWithValue(limits.PerTenant);
-            ensureCmd.Parameters.AddWithValue(limits.FairnessKey!.Concurrency);
-            ensureCmd.Parameters.AddWithValue(limits.FairnessKey.Pending);
-            ensureCmd.Parameters.AddWithValue(limits.OrderingIdentity);
-            ensureCmd.Parameters.AddWithValue(RelaxedDispatchTopology.AlgorithmVersion);
-            ensureCmd.Parameters.AddWithValue(4);
-            ensureCmd.Parameters.AddWithValue(true);
-            ensureCmd.Parameters.AddWithValue(16);
+            PgParamBuilder.For(ensureCmd.Parameters)
+                .Text(sqlPool)
+                .Int(2)
+                .Int(limits.Pool)
+                .Int(limits.PerTenant)
+                .Int(limits.FairnessKey!.Concurrency)
+                .Int(limits.FairnessKey.Pending)
+                .Text(limits.OrderingIdentity)
+                .Int(RelaxedDispatchTopology.AlgorithmVersion)
+                .Int(4)
+                .Bool(true)
+                .Int(16);
             int actualShards = (int)((await ensureCmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
             await Assert.That(actualShards).IsEqualTo(2);
         }
@@ -966,7 +973,7 @@ public sealed class PostgresAllocatorOptimizationTests
             shard0Leases.AddRange(await GrantKeyedShardBatchInTxAsync(harnessConn, txGrant, sqlPool, shard: 0, wanted: 32, keyCap: 16));
             shard1Leases.AddRange(await GrantKeyedShardBatchInTxAsync(harnessConn, txGrant, sqlPool, shard: 1, wanted: 32, keyCap: 16));
             await Assert.That(await ReadXactOpenWorkAndHistoryWritesAsync(harnessConn, txGrant)).IsEqualTo(0L);
-            await txGrant.CommitAsync();
+            await FencedCommit.CommitOnceAsync(txGrant);
         }
 
         await Assert.That(shard0Leases.Count + shard1Leases.Count).IsEqualTo(64);
@@ -989,10 +996,10 @@ public sealed class PostgresAllocatorOptimizationTests
                 """,
                 harnessConn,
                 txHandoff);
-            handoffCmd.Parameters.AddWithValue(handoffSlice.Select(static x => x.Tenant).ToArray());
-            handoffCmd.Parameters.AddWithValue(handoffSlice.Select(static x => x.WorkId).ToArray());
-            handoffCmd.Parameters.AddWithValue(handoffSlice.Select(static x => x.LeaseId).ToArray());
-            handoffCmd.Parameters.AddWithValue(sqlPool);
+            PgParamBuilder.For(handoffCmd.Parameters).TextArray(handoffSlice.Select(static x => x.Tenant).ToArray());
+            PgParamBuilder.For(handoffCmd.Parameters).Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(handoffSlice.Select(static x => x.WorkId).ToArray()));
+            PgParamBuilder.For(handoffCmd.Parameters).Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(handoffSlice.Select(static x => x.LeaseId).ToArray()));
+            PgParamBuilder.For(handoffCmd.Parameters).Text(sqlPool);
 
             int finishedCount = 0;
             await using (var reader = await handoffCmd.ExecuteReaderAsync())
@@ -1013,7 +1020,7 @@ public sealed class PostgresAllocatorOptimizationTests
             await Assert.That(finishedCount).IsEqualTo(16);
             await Assert.That(replacementLeases.Count).IsEqualTo(16);
             await Assert.That(await ReadXactOpenWorkAndHistoryWritesAsync(harnessConn, txHandoff)).IsEqualTo(0L);
-            await txHandoff.CommitAsync();
+            await FencedCommit.CommitOnceAsync(txHandoff);
         }
 
         shard0Leases.AddRange(replacementLeases);
@@ -1033,10 +1040,10 @@ public sealed class PostgresAllocatorOptimizationTests
                 harnessConn,
                 txComplete))
             {
-                shardCompleteCmd.Parameters.AddWithValue(shard0Leases.Select(static x => x.Tenant).ToArray());
-                shardCompleteCmd.Parameters.AddWithValue(shard0Leases.Select(static x => x.WorkId).ToArray());
-                shardCompleteCmd.Parameters.AddWithValue(shard0Leases.Select(static x => x.LeaseId).ToArray());
-                shardCompleteCmd.Parameters.AddWithValue(sqlPool);
+                PgParamBuilder.For(shardCompleteCmd.Parameters).TextArray(shard0Leases.Select(static x => x.Tenant).ToArray());
+                PgParamBuilder.For(shardCompleteCmd.Parameters).Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(shard0Leases.Select(static x => x.WorkId).ToArray()));
+                PgParamBuilder.For(shardCompleteCmd.Parameters).Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(shard0Leases.Select(static x => x.LeaseId).ToArray()));
+                PgParamBuilder.For(shardCompleteCmd.Parameters).Text(sqlPool);
                 int completedShard0 = (int)((await shardCompleteCmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
                 await Assert.That(completedShard0).IsEqualTo(shard0Leases.Count);
             }
@@ -1047,7 +1054,7 @@ public sealed class PostgresAllocatorOptimizationTests
             var appliedShard1 = await allocator.CompleteBatchAsync(txComplete, shard1Items);
             await Assert.That(appliedShard1.Count).IsEqualTo(shard1Leases.Count);
             await Assert.That(await ReadXactOpenWorkAndHistoryWritesAsync(harnessConn, txComplete)).IsEqualTo(0L);
-            await txComplete.CommitAsync();
+            await FencedCommit.CommitOnceAsync(txComplete);
         }
 
         await using (var sqlPoolDrainDispatcher = new PostgresWorkDispatcher(
@@ -1159,7 +1166,7 @@ public sealed class PostgresAllocatorOptimizationTests
         await using (var wakeTx = await harnessConn.BeginTransactionAsync())
         {
             await PostgresWakeNotifier.NotifyInTransactionAsync(wakeTx, hostedPool);
-            await wakeTx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(wakeTx);
         }
 
         isHarness.Value = false;
@@ -1176,7 +1183,7 @@ public sealed class PostgresAllocatorOptimizationTests
         long walBytes;
         await using (var diffCmd = new NpgsqlCommand("SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint", harnessConn))
         {
-            diffCmd.Parameters.AddWithValue(startLsn);
+            PgParamBuilder.For(diffCmd.Parameters).Text(startLsn);
             walBytes = (long)((await diffCmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
         }
 
@@ -1185,7 +1192,7 @@ public sealed class PostgresAllocatorOptimizationTests
             HarnessSqlPrefix + "SELECT count(*)::bigint FROM pg_stat_activity WHERE datname = $1 AND application_name = 't05-opt-worker'",
             harnessConn))
         {
-            waitBackendsCmd.Parameters.AddWithValue(db.DatabaseName);
+            PgParamBuilder.For(waitBackendsCmd.Parameters).Text(db.DatabaseName);
             using var waitCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             while ((long)((await waitBackendsCmd.ExecuteScalarAsync(waitCts.Token)) ?? throw new InvalidOperationException("Expected non-null value.")) > 0)
             {
@@ -1304,12 +1311,13 @@ public sealed class PostgresAllocatorOptimizationTests
                 """,
                 connection,
                 tx);
-            bulkCmd.Parameters.AddWithValue(startOrdinal);
-            bulkCmd.Parameters.AddWithValue(count - 1);
-            bulkCmd.Parameters.AddWithValue(scope);
-            bulkCmd.Parameters.AddWithValue(pool);
-            bulkCmd.Parameters.AddWithValue(payloadFingerprint);
-            bulkCmd.Parameters.AddWithValue(deadline.ToUniversalTime());
+            PgParamBuilder.For(bulkCmd.Parameters)
+                .Int(startOrdinal)
+                .Int(count - 1)
+                .Text(scope)
+                .Text(pool)
+                .Bytea(payloadFingerprint)
+                .TimestampTz(deadline.ToUniversalTime());
             await bulkCmd.ExecuteNonQueryAsync();
         }
 
@@ -1323,7 +1331,7 @@ public sealed class PostgresAllocatorOptimizationTests
             await PostgresWakeNotifier.NotifyInTransactionAsync(tx, pool);
         }
 
-        await tx.CommitAsync();
+        await FencedCommit.CommitOnceAsync(tx);
     }
 
     private static async Task<List<(string Tenant, Guid WorkId, Guid LeaseId)>> GrantKeyedShardBatchInTxAsync(
@@ -1342,10 +1350,11 @@ public sealed class PostgresAllocatorOptimizationTests
             """,
             connection,
             transaction);
-        cmd.Parameters.AddWithValue(pool);
-        cmd.Parameters.AddWithValue(shard);
-        cmd.Parameters.AddWithValue(wanted);
-        cmd.Parameters.AddWithValue(keyCap);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(pool)
+            .Int(shard)
+            .Int(wanted)
+            .Int(keyCap);
         var leases = new List<(string, Guid, Guid)>();
         await using var reader = await cmd.ExecuteReaderAsync();
         while (await reader.ReadAsync())
@@ -1435,7 +1444,7 @@ public sealed class PostgresAllocatorOptimizationTests
               AND s.query NOT LIKE '%pg_notify%'
             """,
             connection);
-        cmd.Parameters.AddWithValue(databaseName);
+        PgParamBuilder.For(cmd.Parameters).Text(databaseName);
         return (long)((await cmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 
@@ -1452,7 +1461,7 @@ public sealed class PostgresAllocatorOptimizationTests
               AND (s.query LIKE '%bifrost_allocation.open_work%' OR s.query LIKE '%bifrost_allocation.work_history%')
             """,
             connection);
-        cmd.Parameters.AddWithValue(databaseName);
+        PgParamBuilder.For(cmd.Parameters).Text(databaseName);
         return (long)((await cmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 
@@ -1491,9 +1500,9 @@ public sealed class PostgresAllocatorOptimizationTests
         public static async Task<PrivateAllocatorDatabase> CreateAsync(string baseConnectionString)
         {
             string dbName = $"bifrost_opt_{Guid.NewGuid():N}";
-            await using (var adminConn = new NpgsqlConnection(baseConnectionString))
+            await using (var adminConnScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConnectionString))
             {
-                await adminConn.OpenAsync();
+                var adminConn = adminConnScope.Connection;
                 await using var createCmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), adminConn);
                 await createCmd.ExecuteNonQueryAsync();
             }
@@ -1507,13 +1516,10 @@ public sealed class PostgresAllocatorOptimizationTests
 
         public async ValueTask DisposeAsync()
         {
-            using (var pooled = new NpgsqlConnection(this.ConnectionString))
-            {
-                NpgsqlConnection.ClearPool(pooled);
-            }
+            WorkflowConnectionScope.ClearPool(this.ConnectionString);
 
-            await using var adminConn = new NpgsqlConnection(this.adminConnectionString);
-            await adminConn.OpenAsync();
+            await using var adminConnScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.adminConnectionString);
+            var adminConn = adminConnScope.Connection;
             await using var dropCmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{this.DatabaseName}\" WITH (FORCE)", adminConn);
             await dropCmd.ExecuteNonQueryAsync();
         }
@@ -1766,7 +1772,7 @@ public sealed class PostgresAllocatorOptimizationTests
                 ServerCompatibilityMode = ServerCompatibilityMode.NoTypeLoading,
                 NoResetOnClose = true,
             };
-            return NpgsqlDataSource.Create(csb.ConnectionString);
+            return BifrostNpgsqlDataSourceDefaults.CreatePooled(csb.ConnectionString);
         }
 
         public void Dispose()

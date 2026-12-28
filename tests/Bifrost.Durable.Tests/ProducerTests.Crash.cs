@@ -7,6 +7,7 @@ using System.Text.Json;
 
 using Bifrost.Durable.EntityFrameworkCore;
 using Bifrost.Durable.RabbitMQ;
+using Bifrost.Postgres;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
@@ -36,13 +37,13 @@ public sealed partial class ProducerTests
         }
 
         await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(token);
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         await CreateStoreAsync(source);
         await RecoverDeliveryAsync(db.ConnectionString, source, null, null, async (transaction, delivery) =>
         {
             await using var effect = new NpgsqlCommand("INSERT INTO entries(value) SELECT id FROM entries WHERE id = $1",
                 transaction.Connection, transaction);
-            effect.Parameters.AddWithValue(int.Parse(delivery.Payload, CultureInfo.InvariantCulture));
+            PgParamBuilder.For(effect.Parameters).Int(int.Parse(delivery.Payload, CultureInfo.InvariantCulture));
             await Assert.That(await effect.ExecuteNonQueryAsync(token)).IsEqualTo(1);
         }, token);
         await Assert.That(await CountsAsync(source)).IsEqualTo("2/1/1");
@@ -199,7 +200,7 @@ public sealed partial class ProducerTests
 
     private static async Task RunChildAsync(ProducerChild child, CancellationToken token)
     {
-        await using var source = NpgsqlDataSource.Create(child.Connection);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(child.Connection);
         if (child.Role == "writer")
         {
             var builder = WebApplication.CreateBuilder();

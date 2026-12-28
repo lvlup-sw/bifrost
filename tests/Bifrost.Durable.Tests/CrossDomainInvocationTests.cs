@@ -6,6 +6,7 @@
 
 using System.Text.Json;
 using Bifrost.Durable.Workflow.Kernel;
+using Bifrost.Postgres;
 using Bifrost.Schema;
 using Npgsql;
 
@@ -36,15 +37,16 @@ public sealed class CrossDomainInvocationTests
             await CreateDatabaseAsync(baseConn, targetDb, ct);
             targetCreated = true;
 
-            dsSource = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = sourceDb }.ConnectionString);
-            dsTarget = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = targetDb }.ConnectionString);
+            dsSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(baseConn) { Database = sourceDb }.ConnectionString);
+            dsTarget = BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(baseConn) { Database = targetDb }.ConnectionString);
 
             foreach (NpgsqlDataSource ds in new[] { dsSource, dsTarget })
             {
-                await using var conn = await ds.OpenConnectionAsync(ct);
+                await using var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct);
+                var conn = connScope.Connection;
                 await using var tx = await conn.BeginTransactionAsync(ct);
                 await SchemaMigrator.ApplyAsync("workflow", SchemaMigrator.CurrentTarget("workflow"), tx, ct);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             Guid sourceRunId = Guid.CreateVersion7();
@@ -58,8 +60,8 @@ public sealed class CrossDomainInvocationTests
             int sourceAdvances = 0;
 
             CrossDomainInvocationEnvelope env1;
-            await using (var conn = await dsSource.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(dsSource, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
                 env1 = await WorkflowKernel.BeginCrossDomainInvocationAsync(
                     tx,
@@ -71,11 +73,11 @@ public sealed class CrossDomainInvocationTests
                     contractDigest,
                     requestJson,
                     ct);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
-            await using (var conn = await dsSource.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(dsSource, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
                 CrossDomainInvocationEnvelope replayBegin = await WorkflowKernel.BeginCrossDomainInvocationAsync(
                     tx,
@@ -88,24 +90,24 @@ public sealed class CrossDomainInvocationTests
                     """{ "amount": 125, "orderId": "ord-42" }""",
                     ct);
                 await Assert.That(replayBegin.InvocationId).IsEqualTo(env1.InvocationId);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             frames.Add([targetStarts, sourceAdvances, 0, 1]);
 
             CrossDomainAcceptResult accept1;
-            await using (var conn = await dsTarget.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(dsTarget, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
                 accept1 = await WorkflowKernel.AcceptCrossDomainInvocationAsync(tx, env1, ct);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             await Assert.That(accept1.Status).IsEqualTo(CrossDomainAcceptStatus.Started);
             targetStarts++;
 
-            await using (var conn = await dsTarget.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(dsTarget, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
                 CrossDomainAcceptResult dup = await WorkflowKernel.AcceptCrossDomainInvocationAsync(
                     tx,
@@ -131,7 +133,7 @@ public sealed class CrossDomainInvocationTests
                     env1 with { ContractDigest = "sha256:orders.reserve.v2:different" },
                     ct);
                 await Assert.That(badDigest.Status).IsEqualTo(CrossDomainAcceptStatus.Conflict);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             int inboxCountAfterDup = await ReadTargetInboxCountAsync(dsTarget, env1.InvocationId, ct);
@@ -139,25 +141,25 @@ public sealed class CrossDomainInvocationTests
             frames.Add([targetStarts, sourceAdvances, inboxCountAfterDup, 1]);
 
             CrossDomainReplyEnvelope reply1;
-            await using (var conn = await dsTarget.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(dsTarget, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
                 reply1 = await WorkflowKernel.CompleteCrossDomainInvocationAsync(tx, env1.InvocationId, replyJson, ct);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
-            await using (var conn = await dsTarget.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(dsTarget, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
                 CrossDomainAcceptResult replayAfterComplete = await WorkflowKernel.AcceptCrossDomainInvocationAsync(tx, env1, ct);
                 await Assert.That(replayAfterComplete.Status).IsEqualTo(CrossDomainAcceptStatus.IdempotentReplay);
                 await Assert.That(replayAfterComplete.Completed).IsTrue();
                 await Assert.That(replayAfterComplete.StoredReplyPayloadJson).IsNotNull();
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
-            await using (var conn = await dsSource.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(dsSource, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
                 CrossDomainReplyStatus r1 = await WorkflowKernel.ApplyCrossDomainReplyAsync(tx, reply1, ct);
                 await Assert.That(r1).IsEqualTo(CrossDomainReplyStatus.Applied);
@@ -171,14 +173,14 @@ public sealed class CrossDomainInvocationTests
                     reply1 with { ReplyFingerprint = WorkflowKernel.ComputeCrossDomainFingerprint("""{"reserved":false}""") },
                     ct);
                 await Assert.That(rConflict).IsEqualTo(CrossDomainReplyStatus.Conflict);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
-            await using (var conn = await dsTarget.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(dsTarget, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
                 await WorkflowKernel.MarkCrossDomainReplyDeliveredAsync(tx, env1.InvocationId, ct);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             (int outboxRows, int appliedRows) = await ReadSourceCountsAsync(dsSource, sourceRunId, ct);
@@ -191,19 +193,19 @@ public sealed class CrossDomainInvocationTests
             Guid newVisitId = Guid.CreateVersion7();
             CrossDomainInvocationEnvelope oldEnv;
             CrossDomainInvocationEnvelope newEnv;
-            await using (var conn = await dsSource.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(dsSource, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
                 oldEnv = await WorkflowKernel.BeginCrossDomainInvocationAsync(
                     tx, "orders", "inventory", oldRunId, oldVisitId, 1, contractDigest, requestJson, ct);
                 await WorkflowKernel.SupersedeCrossDomainInvocationAsync(tx, oldRunId, oldVisitId, ct);
                 newEnv = await WorkflowKernel.BeginCrossDomainInvocationAsync(
                     tx, "orders", "inventory", oldRunId, newVisitId, 2, contractDigest, requestJson, ct);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
-            await using (var conn = await dsSource.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(dsSource, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
                 var delayedOldReply = new CrossDomainReplyEnvelope(
                     oldEnv.InvocationId,
@@ -225,7 +227,7 @@ public sealed class CrossDomainInvocationTests
 
                 (_, int appliedForOldRun) = await WorkflowKernel.ReadCrossDomainSourceCountsAsync(tx, oldRunId, ct);
                 await Assert.That(appliedForOldRun).IsEqualTo(0);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             frames.Add([targetStarts, sourceAdvances, inboxCountAfterDup, 0]);
@@ -264,38 +266,40 @@ public sealed class CrossDomainInvocationTests
 
     private static async Task<int> ReadTargetInboxCountAsync(NpgsqlDataSource ds, Guid invocationId, CancellationToken ct)
     {
-        await using var conn = await ds.OpenConnectionAsync(ct);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct);
+        var conn = connScope.Connection;
         await using var tx = await conn.BeginTransactionAsync(ct);
         int count = await WorkflowKernel.ReadCrossDomainTargetCountAsync(tx, invocationId, ct);
-        await tx.CommitAsync(ct);
+        await FencedCommit.CommitOnceAsync(tx, ct);
         return count;
     }
 
     private static async Task<(int Outbox, int Applied)> ReadSourceCountsAsync(NpgsqlDataSource ds, Guid runId, CancellationToken ct)
     {
-        await using var conn = await ds.OpenConnectionAsync(ct);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct);
+        var conn = connScope.Connection;
         await using var tx = await conn.BeginTransactionAsync(ct);
         var res = await WorkflowKernel.ReadCrossDomainSourceCountsAsync(tx, runId, ct);
-        await tx.CommitAsync(ct);
+        await FencedCommit.CommitOnceAsync(tx, ct);
         return res;
     }
 
     private static async Task CreateDatabaseAsync(string baseConn, string dbName, CancellationToken ct)
     {
-        await using var admin = new NpgsqlConnection(baseConn);
-        await admin.OpenAsync(ct);
+        await using var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConn, ct);
+        var admin = adminScope.Connection;
         await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), admin);
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
     private static async Task DropDatabaseAsync(string baseConn, string dbName)
     {
-        await using var admin = new NpgsqlConnection(baseConn);
-        await admin.OpenAsync();
+        await using var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConn);
+        var admin = adminScope.Connection;
         await using var term = new NpgsqlCommand(
             "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
             admin);
-        term.Parameters.AddWithValue(dbName);
+        PgParamBuilder.For(term.Parameters).Text(dbName);
         await term.ExecuteNonQueryAsync();
         await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{dbName}\"", admin);
         await drop.ExecuteNonQueryAsync();

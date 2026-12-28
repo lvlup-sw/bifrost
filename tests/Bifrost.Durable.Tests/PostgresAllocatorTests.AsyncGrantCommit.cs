@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 using Bifrost.Durable.Allocation;
@@ -20,7 +21,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task AsynchronousGrantCommitDrainsEveryJobOnceAndLeavesNoOpenState(string policy)
     {
         await using var dataSource = await this.StartAsync();
-        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
 
         string pool = $"async-grant-{policy.ToLowerInvariant()}-{Guid.NewGuid():N}";
         var limits = WarmLimits(policy);
@@ -50,7 +52,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task AsynchronousCommitWrapperTurnsOffSynchronousCommitForItsTransactionOnly()
     {
         await using var dataSource = await this.StartAsync();
-        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
 
         await using (var tx = await connection.BeginTransactionAsync())
         {

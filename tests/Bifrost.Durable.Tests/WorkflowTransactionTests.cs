@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Npgsql;
@@ -63,8 +64,8 @@ public sealed class WorkflowTransactionTests
             var request = new AllocationRequest("tenant", "test-scope", 1, Guid.NewGuid(), "pool", "operation", "{}",
                 DateTimeOffset.UtcNow.AddMinutes(5));
             var noticeType = new Envelope(new WorkflowTransactionNotice(request.InvocationId, Guid.Empty)).MessageType ?? throw new InvalidOperationException("Expected non-null value.");
-            await using var observerConnection = new NpgsqlConnection(database.ConnectionString);
-            await observerConnection.OpenAsync(shutdown);
+            await using var observerConnectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(database.ConnectionString, shutdown);
+            var observerConnection = observerConnectionScope.Connection;
 
             WorkflowVisitDocument MakeVisit(Guid? workId) => new(
                 request.InvocationId,
@@ -199,7 +200,7 @@ public sealed class WorkflowTransactionTests
                 await using var command = new NpgsqlCommand(sql, observerConnection);
                 foreach (var arg in args)
                 {
-                    command.Parameters.AddWithValue(arg);
+                    PgParamBuilder.For(command.Parameters).Dynamic(arg);
                 }
 
                 var result = await command.ExecuteScalarAsync(shutdown);
@@ -244,8 +245,8 @@ public sealed class WorkflowTransactionTests
         private static async Task<OwnedDatabase> CreateAsync(string bootstrap, string? template, CancellationToken cancellationToken)
         {
             var name = $"bifrost_tx_{Guid.NewGuid():N}";
-            await using var connection = new NpgsqlConnection(bootstrap);
-            await connection.OpenAsync(cancellationToken);
+            await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(bootstrap, cancellationToken);
+            var connection = connectionScope.Connection;
             await using var command = new NpgsqlCommand(template is null ? Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(name) : Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(name, template), connection);
             await command.ExecuteNonQueryAsync(cancellationToken);
             return new(bootstrap, name);
@@ -253,8 +254,8 @@ public sealed class WorkflowTransactionTests
 
         public async ValueTask DisposeAsync()
         {
-            await using var connection = new NpgsqlConnection(bootstrap);
-            await connection.OpenAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(bootstrap);
+            var connection = connectionScope.Connection;
             await using var command = new NpgsqlCommand($"DROP DATABASE {name} WITH (FORCE)", connection);
             await command.ExecuteNonQueryAsync();
         }

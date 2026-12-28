@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using Bifrost.Postgres;
 using Bifrost.Server;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -35,7 +36,7 @@ public sealed class ServerStartupTests
         using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
         using var check = await http.GetAsync(new Uri("/bifrost/v1/health/ready", UriKind.Relative), token);
         await Assert.That(check.StatusCode).IsEqualTo(HttpStatusCode.ServiceUnavailable);
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         await using var query = source.CreateCommand("SELECT count(*) FROM pg_namespace WHERE nspname LIKE 'bifrost_%'");
         await Assert.That((long)((await query.ExecuteScalarAsync(token)) ?? throw new InvalidOperationException("Expected non-null value."))).IsEqualTo(0L);
         await app.StopAsync(token);
@@ -48,8 +49,8 @@ public sealed class ServerStartupTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
         var token = timeout.Token;
         await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(token);
-        await using var admin = new NpgsqlConnection(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN"));
-        await admin.OpenAsync(token);
+        await using var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN"), token);
+        var admin = adminScope.Connection;
         await using var identity = new NpgsqlCommand("SELECT system_identifier::text FROM pg_control_system()", admin);
         var expected = (string)((await identity.ExecuteScalarAsync(token)) ?? throw new InvalidOperationException("Expected non-null value."));
         var settings = new NpgsqlConnectionStringBuilder(db.ConnectionString) { Pooling = true, MaxPoolSize = 12 };

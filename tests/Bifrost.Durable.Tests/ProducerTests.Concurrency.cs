@@ -1,4 +1,5 @@
 using Bifrost.Durable.EntityFrameworkCore;
+using Bifrost.Postgres;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 
@@ -11,7 +12,7 @@ public sealed partial class ProducerTests
     public async Task StaleVersionRollsBack()
     {
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
-        await using var source = NpgsqlDataSource.Create(database.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         var store = await CreateStoreAsync(source);
         await using var seed = source.CreateCommand("INSERT INTO entries(value) VALUES (1)");
         await seed.ExecuteNonQueryAsync();
@@ -45,7 +46,7 @@ public sealed partial class ProducerTests
     public async Task GeneratedKeyReachesHandler()
     {
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
-        await using var source = NpgsqlDataSource.Create(database.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         var store = await CreateStoreAsync(source);
         await Assert.ThrowsAsync<DbUpdateException>(() => store.ExecuteAsync("red", Guid.NewGuid(), async session =>
         {
@@ -63,7 +64,8 @@ public sealed partial class ProducerTests
         });
         await using var read = source.CreateCommand("SELECT payload FROM bifrost_producer.delivery");
         var key = int.Parse((string)((await read.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value.")), System.Globalization.CultureInfo.InvariantCulture);
-        await using var connection = await source.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source);
+        var connection = connectionScope.Connection;
         await using var handler = new Orders(connection);
         var entry = await handler.Set<Entry>().SingleAsync(item => item.Id == key);
         await Assert.That(entry.Id).IsGreaterThan(0);
@@ -75,7 +77,7 @@ public sealed partial class ProducerTests
     public async Task OutboxOwnerIsExplicit()
     {
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
-        await using var source = NpgsqlDataSource.Create(database.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         var store = await CreateStoreAsync(source);
         await ValidateOwnersAsync(source);
         await Assert.ThrowsAsync<InvalidOperationException>(() => store.ExecuteAsync("red", Guid.NewGuid(), async session =>

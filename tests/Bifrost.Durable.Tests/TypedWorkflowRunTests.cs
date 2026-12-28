@@ -6,6 +6,7 @@ using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
@@ -227,13 +228,13 @@ public sealed partial class WorkflowCoordinatorTests
                 await Assert.That(sameScopeConflict.Reason).IsEqualTo(JobStartFailure.Conflict);
                 overrideScope = null;
 
-                await using (var checkConn = new NpgsqlConnection(connectionString))
+                await using (var checkConnScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString, ct))
                 {
-                    await checkConn.OpenAsync(ct);
+                    var checkConn = checkConnScope.Connection;
                     await using var orphanCmd = new NpgsqlCommand(
                         "SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = 'different-scope-for-run-1'",
                         checkConn);
-                    orphanCmd.Parameters.AddWithValue(tenant);
+                    PgParamBuilder.For(orphanCmd.Parameters).Text(tenant);
                     await Assert.That((long)((await orphanCmd.ExecuteScalarAsync(ct)) ?? throw new InvalidOperationException("Expected non-null value."))).IsEqualTo(0L);
                 }
 

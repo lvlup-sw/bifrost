@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Npgsql;
 using Bifrost.Durable.Allocation;
 
@@ -15,7 +16,8 @@ public sealed partial class PostgresAllocatorTests
         var ct = timeout.Token;
         string signals = Environment.GetEnvironmentVariable("BIFROST_GRANT_CRASH_SIGNALS")!;
         await using var database = await this.StartAsync();
-        await using var before = await database.OpenConnectionAsync(ct);
+        await using var beforeScope = await WorkflowConnectionScope.OpenAsync(database, ct);
+        var before = beforeScope.Connection;
         var limits = new AllocationLimits { Pool = 2, PerTenant = 2, FairnessKey = new() { Pending = 4, Concurrency = 2 }, RelaxedPriority = new(4, 4) };
         bool grantNext = Environment.GetEnvironmentVariable("BIFROST_PG_GRANT_MODE") == "next";
         var template = NewRequest();
@@ -43,8 +45,8 @@ public sealed partial class PostgresAllocatorTests
             await Task.Delay(50, ct);
         }
 
-        await using var after = new NpgsqlConnection(Environment.GetEnvironmentVariable(DatabaseVariable));
-        await after.OpenAsync(ct);
+        await using var afterScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(Environment.GetEnvironmentVariable(DatabaseVariable), ct);
+        var after = afterScope.Connection;
         await InTransactionAsync(after, async tx =>
         {
             var replay = await this.allocator.AdmitWorkflowAsync(tx, committed.Request, limits, ct);

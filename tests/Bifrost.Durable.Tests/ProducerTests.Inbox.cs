@@ -1,6 +1,7 @@
 using System.Text.Json;
 
 using Bifrost.Durable.RabbitMQ;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using RabbitMQ.Client;
@@ -16,7 +17,7 @@ public sealed partial class ProducerTests
     public async Task OutboxWorksWithoutInbox()
     {
         await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         var store = await CreateStoreAsync(source);
         var queue = "inbox-" + Guid.NewGuid().ToString("N");
         await using var connection = await BrokerAsync();

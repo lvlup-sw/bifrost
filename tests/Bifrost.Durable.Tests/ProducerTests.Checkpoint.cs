@@ -1,4 +1,5 @@
 using Bifrost.Durable.RabbitMQ;
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.Tests;
@@ -12,7 +13,7 @@ public sealed partial class ProducerTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var token = timeout.Token;
         await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(token);
-        await using var source = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(db.ConnectionString)
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(db.ConnectionString)
         {
             Pooling = true, MaxPoolSize = 2,
         }.ConnectionString);
@@ -39,11 +40,11 @@ public sealed partial class ProducerTests
             receiver.ApplyAsync(delivery, async tx =>
             {
                 await using var insert = new NpgsqlCommand("INSERT INTO applied VALUES ($1)", tx.Connection, tx);
-                insert.Parameters.AddWithValue(TestValue.Required(delivery.PartitionSequence));
+                PgParamBuilder.For(insert.Parameters).BigInt(TestValue.Required(delivery.PartitionSequence));
                 await insert.ExecuteNonQueryAsync(token);
                 if (!interrupt) return;
                 await using var kill = source.CreateCommand("SELECT pg_terminate_backend($1, 5000)");
-                kill.Parameters.AddWithValue(tx.Connection!.ProcessID);
+                PgParamBuilder.For(kill.Parameters).Int(tx.Connection!.ProcessID);
                 await Assert.That(await kill.ExecuteScalarAsync(token) is true).IsTrue();
             }, token);
     }

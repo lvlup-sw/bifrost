@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 using Bifrost.Durable.Workflow.Effects;
@@ -14,7 +15,7 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task ManagedRestore_RewoundEffect_ObservedAtTheDestinationBeforeAnySend()
     {
         var observer = new RecordingDestination();
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable)!);
         var installation = $"managed-restore-{Guid.NewGuid():N}";
         var gate = ManagedRecoveryFixture.Gate(workload, installation, ManagedRecoveryFixture.HighWaterDirectory(), observer: observer);
         var session = new RecoveryRuntimeSession(gate, new RecoveryEpoch(installation, 1));
@@ -61,7 +62,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task ManagedRestore_NoDestinationObserver_EffectGoesToReviewAndIsNotSent()
     {
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable)!);
         var installation = $"managed-review-{Guid.NewGuid():N}";
         var gate = ManagedRecoveryFixture.Gate(workload, installation, ManagedRecoveryFixture.HighWaterDirectory());
         var session = new RecoveryRuntimeSession(gate, new RecoveryEpoch(installation, 1));
@@ -82,7 +83,7 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task ManagedRestore_ObserverFailsOrProvesAnOlderSend_EffectGoesToReview()
     {
         var observer = new UnprovenDestination();
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable)!);
         var installation = $"managed-unproven-{Guid.NewGuid():N}";
         var gate = ManagedRecoveryFixture.Gate(workload, installation, ManagedRecoveryFixture.HighWaterDirectory(), observer: observer);
         var session = new RecoveryRuntimeSession(gate, new RecoveryEpoch(installation, 1));
@@ -104,8 +105,9 @@ public sealed partial class WorkflowCoordinatorTests
     private static async Task MoveEpochAsync(NpgsqlDataSource workload, string installation, long epoch)
     {
         await using var command = workload.CreateCommand("UPDATE bifrost_allocation.managed_epoch SET epoch = $2 WHERE installation = $1");
-        command.Parameters.AddWithValue(installation);
-        command.Parameters.AddWithValue(epoch);
+        PgParamBuilder.For(command.Parameters)
+            .Text(installation)
+            .BigInt(epoch);
         await command.ExecuteNonQueryAsync();
     }
 

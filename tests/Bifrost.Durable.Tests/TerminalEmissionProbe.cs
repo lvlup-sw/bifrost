@@ -5,6 +5,7 @@ using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Wolverine;
 using Bifrost.Services;
 
@@ -151,8 +152,9 @@ internal static class TerminalProbeStore
             $"""SELECT payload::text FROM "{schema}".terminal_probe_record WHERE kind = $1 AND id = $2""",
             conn,
             tx);
-        cmd.Parameters.AddWithValue(typeof(T).Name);
-        cmd.Parameters.AddWithValue(id);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(typeof(T).Name)
+            .Uuid(id);
         return await cmd.ExecuteScalarAsync(ct) is string json
             ? JsonSerializer.Deserialize<T>(json, JsonSerializerOptions.Web)
             : null;
@@ -162,7 +164,7 @@ internal static class TerminalProbeStore
     {
         await using var cmd = source.CreateCommand(
             $"""SELECT payload::text FROM "{schema}".terminal_probe_record WHERE kind = $1 ORDER BY id""");
-        cmd.Parameters.AddWithValue(typeof(T).Name);
+        PgParamBuilder.For(cmd.Parameters).Text(typeof(T).Name);
         var list = new List<T>();
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
@@ -183,9 +185,10 @@ internal static class TerminalProbeStore
             ? $"""INSERT INTO "{schema}".terminal_probe_record (kind, id, payload) VALUES ($1, $2, $3::jsonb)"""
             : $"""INSERT INTO "{schema}".terminal_probe_record (kind, id, payload) VALUES ($1, $2, $3::jsonb) ON CONFLICT (kind, id) DO UPDATE SET payload = EXCLUDED.payload""";
         await using var cmd = new Npgsql.NpgsqlCommand(sql, context.Transaction.Connection!, context.Transaction);
-        cmd.Parameters.AddWithValue(typeof(T).Name);
-        cmd.Parameters.AddWithValue(id);
-        cmd.Parameters.AddWithValue(JsonSerializer.Serialize(value, JsonSerializerOptions.Web));
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(typeof(T).Name)
+            .Uuid(id)
+            .Text(JsonSerializer.Serialize(value, JsonSerializerOptions.Web));
         await cmd.ExecuteNonQueryAsync(ct);
     }
 }

@@ -4,6 +4,7 @@ using System.Globalization;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Hosting;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
@@ -64,9 +65,9 @@ public sealed partial class PostgresAllocatorTests
 
         await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(ct);
         await using var receiver = scenario == "outage" ? await EffectReceiver.StartAsync(ct) : null;
-        await using (var seed = new NpgsqlConnection(db.ConnectionString))
+        await using (var seedScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString, ct))
         {
-            await seed.OpenAsync(ct);
+            var seed = seedScope.Connection;
             await using var tx = await seed.BeginTransactionAsync(ct);
             await this.allocator.InitializeAsync(tx, ct);
             await this.allocator.SetGenerationAsync(tx, "tenant", DrainPool, 1, ct);
@@ -81,7 +82,7 @@ public sealed partial class PostgresAllocatorTests
                     await this.allocator.RecordWorkflowIntentAsync(tx, item, DrainPending, 0, DrainLimits, ct);
             }
 
-            await tx.CommitAsync(ct);
+            await FencedCommit.CommitOnceAsync(tx, ct);
         }
 
         var folder = Directory.CreateTempSubdirectory("bifrost-drain-");
@@ -132,12 +133,12 @@ public sealed partial class PostgresAllocatorTests
 
             await Assert.That(File.Exists(Path.Combine(folder.FullName, "extra"))).IsFalse();
             var active = Guid.Parse(await File.ReadAllTextAsync(Path.Combine(folder.FullName, "active"), ct));
-            await using var peer = new NpgsqlConnection(db.ConnectionString);
-            await peer.OpenAsync(ct);
+            await using var peerScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString, ct);
+            var peer = peerScope.Connection;
             var grants = new Dictionary<Guid, Guid>();
             await using (var command = new NpgsqlCommand("SELECT invocation_id, work_id FROM bifrost_allocation.intent WHERE pool=$1 AND operation_key <> 'warm'", peer))
             {
-                command.Parameters.AddWithValue(DrainPool);
+                PgParamBuilder.For(command.Parameters).Text(DrainPool);
                 await using var rows = await command.ExecuteReaderAsync(ct);
                 while (await rows.ReadAsync(ct)) grants.Add(rows.GetGuid(0), rows.GetGuid(1));
             }
@@ -199,7 +200,7 @@ public sealed partial class PostgresAllocatorTests
     {
         var builder = Host.CreateApplicationBuilder();
         builder.Logging.ClearProviders();
-        builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(DrainStore) ?? throw new InvalidOperationException("Expected non-null value.")));
+        builder.Services.AddSingleton(_ => BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(DrainStore) ?? throw new InvalidOperationException("Expected non-null value.")));
         builder.Services.AddHealthChecks().AddBifrostDurableHealth();
         builder.Services.AddBifrostWorkerDrain(TimeSpan.FromMilliseconds(scenario == "short" ? 300 : 8000));
         var gate = scenario == "direct" ? new DirectAdmissionGate() : null;
@@ -280,14 +281,14 @@ public sealed partial class PostgresAllocatorTests
     private static async Task SetDrainAccessAsync(string connectionString, bool allow, CancellationToken token)
     {
         var db = new NpgsqlConnectionStringBuilder(connectionString).Database ?? throw new InvalidOperationException("Expected non-null value.");
-        await using var admin = new NpgsqlConnection(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN"));
-        await admin.OpenAsync(token);
+        await using var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN"), token);
+        var admin = adminScope.Connection;
         await using var alter = new NpgsqlCommand($"ALTER DATABASE {new NpgsqlCommandBuilder().QuoteIdentifier(db)} ALLOW_CONNECTIONS {(allow ? "true" : "false")}", admin);
         await alter.ExecuteNonQueryAsync(token);
         if (!allow)
         {
             await using var cut = new NpgsqlCommand("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=$1", admin);
-            cut.Parameters.AddWithValue(db);
+            PgParamBuilder.For(cut.Parameters).Text(db);
             await cut.ExecuteNonQueryAsync(token);
         }
     }

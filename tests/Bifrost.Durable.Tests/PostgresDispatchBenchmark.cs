@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 using Bifrost.Durable.Allocation;
@@ -51,13 +52,14 @@ public sealed class PostgresDispatchBenchmark
         {
             ApplicationName = "bifrost-dispatch-client",
         };
-        await using var source = NpgsqlDataSource.Create(settings.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings.ConnectionString);
         var allocator = new PostgresAllocator();
-        await using var connection = await source.OpenConnectionAsync(ct);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+        var connection = connectionScope.Connection;
         await using (var setup = await connection.BeginTransactionAsync(ct))
         {
             await allocator.InitializeAsync(setup, ct);
-            await setup.CommitAsync(ct);
+            await FencedCommit.CommitOnceAsync(setup, ct);
         }
 
         await using var output = new StreamWriter(Environment.GetEnvironmentVariable("BIFROST_PG_DISPATCH_CSV") ?? throw new InvalidOperationException("Expected non-null value."));
@@ -76,7 +78,7 @@ public sealed class PostgresDispatchBenchmark
             string beforeWal = (string)((await start.ExecuteScalarAsync(ct)) ?? throw new InvalidOperationException("Expected non-null value."));
             var result = await MeasurePostgresAsync(source, allocator, keys, policy, ct, clients, round, mode == "next");
             await using var end = new NpgsqlCommand("SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint", connection);
-            end.Parameters.AddWithValue(beforeWal);
+            PgParamBuilder.For(end.Parameters).Text(beforeWal);
             long wal = (long)((await end.ExecuteScalarAsync(ct)) ?? throw new InvalidOperationException("Expected non-null value."));
             Array.Sort(result.Latency);
             var latency = result.Latency;
@@ -101,8 +103,8 @@ public sealed class PostgresDispatchBenchmark
             VirtualPriority = policy == Policy.Fifo ? null : new(policy == Policy.Keyed ? TimeSpan.Zero : TimeSpan.FromMinutes(1), TimeSpan.Zero, PoolWide: policy == Policy.Exact),
         };
         var requests = new AllocationRequest[Jobs];
-        await using (var connection = await source.OpenConnectionAsync(ct))
-        await using (var tx = await connection.BeginTransactionAsync(ct))
+        await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(source, ct))
+        await using (var tx = await connectionScope.Connection.BeginTransactionAsync(ct))
         {
             await allocator.SetGenerationAsync(tx, "tenant", pool, 1, ct);
             var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
@@ -118,7 +120,7 @@ public sealed class PostgresDispatchBenchmark
                     throw new InvalidOperationException("The benchmark backlog was refused.");
             }
 
-            await tx.CommitAsync(ct);
+            await FencedCommit.CommitOnceAsync(tx, ct);
         }
 
         var indices = requests.Select((request, index) => (request.InvocationId, index)).ToDictionary();
@@ -155,7 +157,8 @@ public sealed class PostgresDispatchBenchmark
 
         async Task<ClientTime> RunClientAsync(int client, CancellationToken clientCt)
         {
-            await using var connection = await source.OpenConnectionAsync(clientCt);
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source, clientCt);
+            var connection = connectionScope.Connection;
             var pending = new Queue<int>(Enumerable.Range(0, Jobs).Where(i => i % clientCount == client));
             if (Interlocked.Increment(ref connected) == clientCount) ready.SetResult();
             await gate.Task.WaitAsync(clientCt);
@@ -172,7 +175,7 @@ public sealed class PostgresDispatchBenchmark
                     : await allocator.AdmitWorkflowAsync(admission, requests[index], limits, clientCt);
                 double admissionMs = Stopwatch.GetElapsedTime(phase).TotalMilliseconds;
                 phase = Stopwatch.GetTimestamp();
-                await admission.CommitAsync(clientCt);
+                await FencedCommit.CommitOnceAsync(admission, clientCt);
                 time.AdmissionCommitMs += Stopwatch.GetElapsedTime(phase).TotalMilliseconds;
                 time.Attempts++;
                 if (result.Status == AdmissionStatus.Full)
@@ -198,7 +201,7 @@ public sealed class PostgresDispatchBenchmark
                 if (outcome.Status != OutcomeStatus.Applied) throw new InvalidOperationException(outcome.Status.ToString());
                 time.CompleteMs += Stopwatch.GetElapsedTime(phase).TotalMilliseconds;
                 phase = Stopwatch.GetTimestamp();
-                await finish.CommitAsync(clientCt);
+                await FencedCommit.CommitOnceAsync(finish, clientCt);
                 time.FinishCommitMs += Stopwatch.GetElapsedTime(phase).TotalMilliseconds;
                 Interlocked.Increment(ref settled[index]);
                 completed[index] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;

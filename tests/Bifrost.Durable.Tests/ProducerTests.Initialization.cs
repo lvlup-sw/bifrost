@@ -7,6 +7,7 @@ using System.Xml.Linq;
 using Bifrost.Durable.Hosting;
 using Bifrost.Durable.RabbitMQ;
 
+using Bifrost.Postgres;
 using Npgsql;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Exceptions;
@@ -26,7 +27,7 @@ public sealed partial class ProducerTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         var token = timeout.Token;
         await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(token);
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         var store = await CreateStoreAsync(source);
         var queue = "initialize-" + Guid.NewGuid().ToString("N");
         var pending = await EnqueueAsync(store, "red", queue, "key", "payload");

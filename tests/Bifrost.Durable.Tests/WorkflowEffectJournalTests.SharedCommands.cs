@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 
 using Bifrost.Durable.Workflow.Effects;
 using Bifrost.Execution;
+using Bifrost.Postgres;
 
 namespace Bifrost.Durable.Tests;
 
@@ -117,7 +118,7 @@ public sealed partial class WorkflowCoordinatorTests
             await using var expire = fixture.Database.CreateCommand("""
                 UPDATE bifrost_effects.shared_command SET lease_until=clock_timestamp() WHERE command_id=$1
                 """);
-            expire.Parameters.AddWithValue(uncertain);
+            PgParamBuilder.For(expire.Parameters).Uuid(uncertain);
             await expire.ExecuteNonQueryAsync();
             await Assert.ThrowsAsync<InvalidOperationException>(() => journal.CompleteSharedAsync(actor, key.Queue, cut, lost));
         }

@@ -6,8 +6,10 @@
 
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Kernel;
+using Bifrost.Postgres;
 using Bifrost.Schema;
 using Npgsql;
+using NpgsqlTypes;
 
 namespace Bifrost.Durable.Tests;
 
@@ -24,23 +26,23 @@ public sealed class PostgresAllocatorRecoveryFloorTests
 
         var adminBuilder = new NpgsqlConnectionStringBuilder(baseConn);
         string dbName = $"bifrost_rfloor_{Guid.NewGuid():N}"[..31];
-        await using (var admin = new NpgsqlConnection(adminBuilder.ConnectionString))
+        await using (var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(adminBuilder.ConnectionString, ct))
         {
-            await admin.OpenAsync(ct);
+            var admin = adminScope.Connection;
             await using var create = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), admin);
             await create.ExecuteNonQueryAsync(ct);
         }
 
         var testBuilder = new NpgsqlConnectionStringBuilder(baseConn) { Database = dbName };
-        var ds = NpgsqlDataSource.Create(testBuilder.ConnectionString);
+        var ds = BifrostNpgsqlDataSourceDefaults.CreatePooled(testBuilder.ConnectionString);
         try
         {
-            await using (var conn = await ds.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
                 await SchemaMigrator.ApplyAsync("allocator", SchemaMigrator.CurrentTarget("allocator"), tx, ct);
                 await SchemaMigrator.ApplyAsync("workflow", SchemaMigrator.CurrentTarget("workflow"), tx, ct);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             const string pool = "mixed-floor-pool";
@@ -50,12 +52,13 @@ public sealed class PostgresAllocatorRecoveryFloorTests
 
             var expectedRecoveryOrder = new List<Guid>(7);
             var seededOrdinaryOrder = new List<Guid>(40);
-            await using (var conn = await ds.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
+                var conn = connScope.Connection;
                 await using (var seedPool = new NpgsqlCommand("INSERT INTO bifrost_allocation.pool (pool, active_count) VALUES ($1, 7) ON CONFLICT (pool) DO NOTHING", conn, tx))
                 {
-                    seedPool.Parameters.AddWithValue(pool);
+                    PgParamBuilder.For(seedPool.Parameters).Text(pool);
                     await seedPool.ExecuteNonQueryAsync(ct);
                 }
 
@@ -70,8 +73,9 @@ public sealed class PostgresAllocatorRecoveryFloorTests
                         conn,
                         tx))
                     {
-                        gen.Parameters.AddWithValue($"rec-t-{k}");
-                        gen.Parameters.AddWithValue($"rec-scope-{k}");
+                        PgParamBuilder.For(gen.Parameters)
+                            .Text($"rec-t-{k}")
+                            .Text($"rec-scope-{k}");
                         await gen.ExecuteNonQueryAsync(ct);
                     }
 
@@ -89,15 +93,16 @@ public sealed class PostgresAllocatorRecoveryFloorTests
                         """,
                         conn,
                         tx);
-                    ins.Parameters.AddWithValue($"rec-t-{k}");
-                    ins.Parameters.AddWithValue(invId);
-                    ins.Parameters.AddWithValue($"rec-scope-{k}");
-                    ins.Parameters.AddWithValue(pool);
-                    ins.Parameters.AddWithValue($"rec-op-{k}");
-                    ins.Parameters.AddWithValue(new byte[32]);
-                    ins.Parameters.AddWithValue(workId);
-                    ins.Parameters.AddWithValue(k);
-                    ins.Parameters.AddWithValue(leaseId);
+                    PgParamBuilder.For(ins.Parameters)
+                        .Text($"rec-t-{k}")
+                        .Uuid(invId)
+                        .Text($"rec-scope-{k}")
+                        .Text(pool)
+                        .Text($"rec-op-{k}")
+                        .Bytea(new byte[32])
+                        .Uuid(workId)
+                        .Int(k)
+                        .Uuid(leaseId);
                     await ins.ExecuteNonQueryAsync(ct);
                 }
 
@@ -112,8 +117,9 @@ public sealed class PostgresAllocatorRecoveryFloorTests
                         conn,
                         tx))
                     {
-                        gen.Parameters.AddWithValue(tenant);
-                        gen.Parameters.AddWithValue(scope);
+                        PgParamBuilder.For(gen.Parameters)
+                            .Text(tenant)
+                            .Text(scope);
                         await gen.ExecuteNonQueryAsync(ct);
                     }
 
@@ -126,12 +132,13 @@ public sealed class PostgresAllocatorRecoveryFloorTests
                         conn,
                         tx))
                     {
-                        ins.Parameters.AddWithValue(tenant);
-                        ins.Parameters.AddWithValue(invId);
-                        ins.Parameters.AddWithValue(scope);
-                        ins.Parameters.AddWithValue(pool);
-                        ins.Parameters.AddWithValue($"ord-op-{j}");
-                        ins.Parameters.AddWithValue(new byte[32]);
+                        PgParamBuilder.For(ins.Parameters)
+                            .Text(tenant)
+                            .Uuid(invId)
+                            .Text(scope)
+                            .Text(pool)
+                            .Text($"ord-op-{j}")
+                            .Bytea(new byte[32]);
                         await ins.ExecuteNonQueryAsync(ct);
                     }
 
@@ -143,13 +150,14 @@ public sealed class PostgresAllocatorRecoveryFloorTests
                         """,
                         conn,
                         tx);
-                    pend.Parameters.AddWithValue(tenant);
-                    pend.Parameters.AddWithValue(invId);
-                    pend.Parameters.AddWithValue(pool);
+                    PgParamBuilder.For(pend.Parameters)
+                        .Text(tenant)
+                        .Uuid(invId)
+                        .Text(pool);
                     await pend.ExecuteNonQueryAsync(ct);
                 }
 
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             var reclaimedOrder = new List<Guid>();
@@ -163,10 +171,11 @@ public sealed class PostgresAllocatorRecoveryFloorTests
 
             for (int drain = 1; drain <= 3; drain++)
             {
-                await using var conn = await ds.OpenConnectionAsync(ct);
+                await using var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct);
+                var conn = connScope.Connection;
                 await using var tx = await conn.BeginTransactionAsync(ct);
                 var batch = await allocator.ClaimMixedFloorBatchAsync(tx, pool, batchCap, recoveryFloor, TimeSpan.FromMinutes(5), ct);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
 
                 var rec = batch.Where(c => c.WorkClass == LaneWorkClass.Recovery).ToList();
                 var ord = batch.Where(c => c.WorkClass == LaneWorkClass.Ordinary).ToList();
@@ -191,8 +200,9 @@ public sealed class PostgresAllocatorRecoveryFloorTests
             await Assert.That(reclaimedOrder).IsEquivalentTo(expectedRecoveryOrder, TUnit.Assertions.Enums.CollectionOrdering.Matching);
             await Assert.That(totalOrdinary).IsEqualTo(17);
             await Assert.That(claimedOrdinaryOrder).IsEquivalentTo(seededOrdinaryOrder.Take(17), TUnit.Assertions.Enums.CollectionOrdering.Matching);
-            await using (var verifyConn = await ds.OpenConnectionAsync(ct))
+            await using (var verifyConnScope = await WorkflowConnectionScope.OpenAsync(ds, ct))
             {
+                var verifyConn = verifyConnScope.Connection;
                 foreach (var (recTenant, recWorkId, recLeaseId) in reclaimedLeases)
                 {
                     await using var journalCmd = new NpgsqlCommand(
@@ -202,9 +212,10 @@ public sealed class PostgresAllocatorRecoveryFloorTests
                         WHERE tenant = $1 AND work_id = $2
                         """,
                         verifyConn);
-                    journalCmd.Parameters.AddWithValue(recTenant);
-                    journalCmd.Parameters.AddWithValue(recWorkId);
-                    journalCmd.Parameters.AddWithValue(recLeaseId);
+                    PgParamBuilder.For(journalCmd.Parameters)
+                        .Text(recTenant)
+                        .Uuid(recWorkId)
+                        .Uuid(recLeaseId);
                     string? journal = (string?)await journalCmd.ExecuteScalarAsync(ct);
                     await Assert.That(journal).IsEqualTo("1:1:1:false,2:1:2:,3:2:1:true");
                 }
@@ -217,14 +228,15 @@ public sealed class PostgresAllocatorRecoveryFloorTests
             }
 
             string? cursorBefore;
-            await using (var conn = await ds.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
+                var conn = connScope.Connection;
                 cursorBefore = await allocator.ReadOrdinaryCursorAsync(tx, pool, ct);
                 await Assert.That(cursorBefore).IsNotNull();
                 await using (var clearPending = new NpgsqlCommand("DELETE FROM bifrost_allocation.workflow_pending WHERE pool = $1", conn, tx))
                 {
-                    clearPending.Parameters.AddWithValue(pool);
+                    PgParamBuilder.For(clearPending.Parameters).Text(pool);
                     await clearPending.ExecuteNonQueryAsync(ct);
                 }
 
@@ -233,20 +245,20 @@ public sealed class PostgresAllocatorRecoveryFloorTests
                     conn,
                     tx))
                 {
-                    expire.Parameters.AddWithValue(pool);
-                    expire.Parameters.AddWithValue(expectedRecoveryOrder.Take(4).ToArray());
+                    PgParamBuilder.For(expire.Parameters).Text(pool);
+                    PgParamBuilder.For(expire.Parameters).Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(expectedRecoveryOrder.Take(4).ToArray()));
                     await expire.ExecuteNonQueryAsync(ct);
                 }
 
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
-            await using (var conn = await ds.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
                 var recoveryOnly = await allocator.ClaimMixedFloorBatchAsync(tx, pool, batchCap, recoveryFloor, TimeSpan.FromMinutes(5), ct);
                 string? cursorAfter = await allocator.ReadOrdinaryCursorAsync(tx, pool, ct);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
 
                 await Assert.That(recoveryOnly.Count).IsEqualTo(4);
                 await Assert.That(recoveryOnly.All(c => c.WorkClass == LaneWorkClass.Recovery)).IsTrue();
@@ -269,12 +281,12 @@ public sealed class PostgresAllocatorRecoveryFloorTests
         finally
         {
             await ds.DisposeAsync();
-            await using var admin = new NpgsqlConnection(adminBuilder.ConnectionString);
-            await admin.OpenAsync();
+            await using var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(adminBuilder.ConnectionString);
+            var admin = adminScope.Connection;
             await using var terminate = new NpgsqlCommand(
                 "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
                 admin);
-            terminate.Parameters.AddWithValue(dbName);
+            PgParamBuilder.For(terminate.Parameters).Text(dbName);
             await terminate.ExecuteNonQueryAsync();
             await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{dbName}\"", admin);
             await drop.ExecuteNonQueryAsync();
@@ -294,34 +306,35 @@ public sealed class PostgresAllocatorRecoveryFloorTests
 
         var adminBuilder = new NpgsqlConnectionStringBuilder(baseConn);
         string dbName = $"bifrost_disp_rf_{Guid.NewGuid():N}"[..31];
-        await using (var admin = new NpgsqlConnection(adminBuilder.ConnectionString))
+        await using (var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(adminBuilder.ConnectionString, ct))
         {
-            await admin.OpenAsync(ct);
+            var admin = adminScope.Connection;
             await using var create = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), admin);
             await create.ExecuteNonQueryAsync(ct);
         }
 
         var testBuilder = new NpgsqlConnectionStringBuilder(baseConn) { Database = dbName };
-        var ds = NpgsqlDataSource.Create(testBuilder.ConnectionString);
+        var ds = BifrostNpgsqlDataSourceDefaults.CreatePooled(testBuilder.ConnectionString);
         try
         {
-            await using (var conn = await ds.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
                 await SchemaMigrator.ApplyAsync("allocator", SchemaMigrator.CurrentTarget("allocator"), tx, ct);
                 await SchemaMigrator.ApplyAsync("workflow", SchemaMigrator.CurrentTarget("workflow"), tx, ct);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             const string pool = "dispatcher-recovery-floor-pool";
             var expiredWorkIds = new HashSet<Guid>();
             var ordinaryInvIds = new HashSet<Guid>();
-            await using (var conn = await ds.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
+                var conn = connScope.Connection;
                 await using (var seedPool = new NpgsqlCommand("INSERT INTO bifrost_allocation.pool (pool, active_count, virtual_policy) VALUES ($1, 5, 'fifo:1') ON CONFLICT (pool) DO NOTHING", conn, tx))
                 {
-                    seedPool.Parameters.AddWithValue(pool);
+                    PgParamBuilder.For(seedPool.Parameters).Text(pool);
                     await seedPool.ExecuteNonQueryAsync(ct);
                 }
 
@@ -341,8 +354,9 @@ public sealed class PostgresAllocatorRecoveryFloorTests
                         conn,
                         tx))
                     {
-                        gen.Parameters.AddWithValue($"disp-rec-t-{k}");
-                        gen.Parameters.AddWithValue(scope);
+                        PgParamBuilder.For(gen.Parameters)
+                            .Text($"disp-rec-t-{k}")
+                            .Text(scope);
                         await gen.ExecuteNonQueryAsync(ct);
                     }
 
@@ -360,15 +374,16 @@ public sealed class PostgresAllocatorRecoveryFloorTests
                         """,
                         conn,
                         tx);
-                    ins.Parameters.AddWithValue($"disp-rec-t-{k}");
-                    ins.Parameters.AddWithValue(invId);
-                    ins.Parameters.AddWithValue(scope);
-                    ins.Parameters.AddWithValue(pool);
-                    ins.Parameters.AddWithValue($"disp-rec-op-{k}");
-                    ins.Parameters.AddWithValue(new byte[32]);
-                    ins.Parameters.AddWithValue(workId);
-                    ins.Parameters.AddWithValue(k);
-                    ins.Parameters.AddWithValue(leaseId);
+                    PgParamBuilder.For(ins.Parameters)
+                        .Text($"disp-rec-t-{k}")
+                        .Uuid(invId)
+                        .Text(scope)
+                        .Text(pool)
+                        .Text($"disp-rec-op-{k}")
+                        .Bytea(new byte[32])
+                        .Uuid(workId)
+                        .Int(k)
+                        .Uuid(leaseId);
                     await ins.ExecuteNonQueryAsync(ct);
                 }
 
@@ -383,8 +398,9 @@ public sealed class PostgresAllocatorRecoveryFloorTests
                         conn,
                         tx))
                     {
-                        gen.Parameters.AddWithValue(tenant);
-                        gen.Parameters.AddWithValue(scope);
+                        PgParamBuilder.For(gen.Parameters)
+                            .Text(tenant)
+                            .Text(scope);
                         await gen.ExecuteNonQueryAsync(ct);
                     }
 
@@ -397,12 +413,13 @@ public sealed class PostgresAllocatorRecoveryFloorTests
                         conn,
                         tx))
                     {
-                        ins.Parameters.AddWithValue(tenant);
-                        ins.Parameters.AddWithValue(invId);
-                        ins.Parameters.AddWithValue(scope);
-                        ins.Parameters.AddWithValue(pool);
-                        ins.Parameters.AddWithValue($"disp-ord-op-{j}");
-                        ins.Parameters.AddWithValue(new byte[32]);
+                        PgParamBuilder.For(ins.Parameters)
+                            .Text(tenant)
+                            .Uuid(invId)
+                            .Text(scope)
+                            .Text(pool)
+                            .Text($"disp-ord-op-{j}")
+                            .Bytea(new byte[32]);
                         await ins.ExecuteNonQueryAsync(ct);
                     }
 
@@ -414,14 +431,15 @@ public sealed class PostgresAllocatorRecoveryFloorTests
                         """,
                         conn,
                         tx);
-                    pend.Parameters.AddWithValue(tenant);
-                    pend.Parameters.AddWithValue(invId);
-                    pend.Parameters.AddWithValue(pool);
-                    pend.Parameters.AddWithValue(scope);
+                    PgParamBuilder.For(pend.Parameters)
+                        .Text(tenant)
+                        .Uuid(invId)
+                        .Text(pool)
+                        .Text(scope);
                     await pend.ExecuteNonQueryAsync(ct);
                 }
 
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             var executionOrder = new System.Collections.Concurrent.ConcurrentQueue<(bool IsRecovery, Guid Id)>();
@@ -469,12 +487,12 @@ public sealed class PostgresAllocatorRecoveryFloorTests
         finally
         {
             await ds.DisposeAsync();
-            await using var admin = new NpgsqlConnection(adminBuilder.ConnectionString);
-            await admin.OpenAsync();
+            await using var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(adminBuilder.ConnectionString);
+            var admin = adminScope.Connection;
             await using var terminate = new NpgsqlCommand(
                 "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
                 admin);
-            terminate.Parameters.AddWithValue(dbName);
+            PgParamBuilder.For(terminate.Parameters).Text(dbName);
             await terminate.ExecuteNonQueryAsync();
             await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{dbName}\"", admin);
             await drop.ExecuteNonQueryAsync();
@@ -496,28 +514,29 @@ public sealed class PostgresAllocatorRecoveryFloorTests
         NpgsqlDataSource? ds = null;
         try
         {
-            await using (var admin = new NpgsqlConnection(adminBuilder.ConnectionString))
+            await using (var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(adminBuilder.ConnectionString, ct))
             {
-                await admin.OpenAsync(ct);
+                var admin = adminScope.Connection;
                 await using var create = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), admin);
                 await create.ExecuteNonQueryAsync(ct);
                 created = true;
             }
 
             var testBuilder = new NpgsqlConnectionStringBuilder(baseConn) { Database = dbName };
-            ds = NpgsqlDataSource.Create(testBuilder.ConnectionString);
-            await using (var conn = await ds.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            ds = BifrostNpgsqlDataSourceDefaults.CreatePooled(testBuilder.ConnectionString);
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
                 await SchemaMigrator.ApplyAsync("allocator", SchemaMigrator.CurrentTarget("allocator"), tx, ct);
                 await SchemaMigrator.ApplyAsync("workflow", SchemaMigrator.CurrentTarget("workflow"), tx, ct);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             const string pool = "cap-floor-pool";
-            await using (var conn = await ds.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
+                var conn = connScope.Connection;
                 await using (var seedPool = new NpgsqlCommand(
                     """
                     INSERT INTO bifrost_allocation.pool
@@ -528,7 +547,7 @@ public sealed class PostgresAllocatorRecoveryFloorTests
                     conn,
                     tx))
                 {
-                    seedPool.Parameters.AddWithValue(pool);
+                    PgParamBuilder.For(seedPool.Parameters).Text(pool);
                     await seedPool.ExecuteNonQueryAsync(ct);
                 }
 
@@ -555,11 +574,12 @@ public sealed class PostgresAllocatorRecoveryFloorTests
                     conn,
                     tx))
                 {
-                    insOpen.Parameters.AddWithValue(openInv);
-                    insOpen.Parameters.AddWithValue(pool);
-                    insOpen.Parameters.AddWithValue(new byte[32]);
-                    insOpen.Parameters.AddWithValue(openWork);
-                    insOpen.Parameters.AddWithValue(openLease);
+                    PgParamBuilder.For(insOpen.Parameters)
+                        .Uuid(openInv)
+                        .Text(pool)
+                        .Bytea(new byte[32])
+                        .Uuid(openWork)
+                        .Uuid(openLease);
                     await insOpen.ExecuteNonQueryAsync(ct);
                 }
 
@@ -568,9 +588,10 @@ public sealed class PostgresAllocatorRecoveryFloorTests
                     conn,
                     tx))
                 {
-                    insOw.Parameters.AddWithValue(pool);
-                    insOw.Parameters.AddWithValue(openWork);
-                    insOw.Parameters.AddWithValue(openInv);
+                    PgParamBuilder.For(insOw.Parameters)
+                        .Text(pool)
+                        .Uuid(openWork)
+                        .Uuid(openInv);
                     await insOw.ExecuteNonQueryAsync(ct);
                 }
 
@@ -586,12 +607,13 @@ public sealed class PostgresAllocatorRecoveryFloorTests
                         conn,
                         tx))
                     {
-                        ins.Parameters.AddWithValue(tenant);
-                        ins.Parameters.AddWithValue(inv);
-                        ins.Parameters.AddWithValue(scope);
-                        ins.Parameters.AddWithValue(pool);
-                        ins.Parameters.AddWithValue(op);
-                        ins.Parameters.AddWithValue(new byte[32]);
+                        PgParamBuilder.For(ins.Parameters)
+                            .Text(tenant)
+                            .Uuid(inv)
+                            .Text(scope)
+                            .Text(pool)
+                            .Text(op)
+                            .Bytea(new byte[32]);
                         await ins.ExecuteNonQueryAsync(ct);
                     }
 
@@ -603,24 +625,26 @@ public sealed class PostgresAllocatorRecoveryFloorTests
                         """,
                         conn,
                         tx);
-                    pend.Parameters.AddWithValue(tenant);
-                    pend.Parameters.AddWithValue(inv);
-                    pend.Parameters.AddWithValue(pool);
-                    pend.Parameters.AddWithValue(scope);
+                    PgParamBuilder.For(pend.Parameters)
+                        .Text(tenant)
+                        .Uuid(inv)
+                        .Text(pool)
+                        .Text(scope);
                     await pend.ExecuteNonQueryAsync(ct);
                 }
 
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
-            await using (var conn = await ds.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
+                var conn = connScope.Connection;
                 await using var claimAtPoolCap = new NpgsqlCommand(
                     "SELECT count(*) FROM bifrost_allocation.claim_mixed_floor_batch($1, 4, 1, interval '5 minutes', 1, 2)",
                     conn,
                     tx);
-                claimAtPoolCap.Parameters.AddWithValue(pool);
+                PgParamBuilder.For(claimAtPoolCap.Parameters).Text(pool);
                 long poolCappedCount = (long)((await claimAtPoolCap.ExecuteScalarAsync(ct)) ?? throw new InvalidOperationException("Expected non-null value."));
                 await Assert.That(poolCappedCount).IsEqualTo(0L);
 
@@ -628,16 +652,17 @@ public sealed class PostgresAllocatorRecoveryFloorTests
                     "SELECT array_agg(o_tenant) FROM bifrost_allocation.claim_mixed_floor_batch($1, 4, 1, interval '5 minutes', 2, 1)",
                     conn,
                     tx);
-                claimAtTenantCap.Parameters.AddWithValue(pool);
+                PgParamBuilder.For(claimAtTenantCap.Parameters).Text(pool);
                 string[]? claimedTenants = (string[]?)await claimAtTenantCap.ExecuteScalarAsync(ct);
                 await Assert.That(claimedTenants).IsNotNull();
                 await Assert.That(claimedTenants!).IsEquivalentTo(["t-other"]);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
-            await using (var conn = await ds.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
+                var conn = connScope.Connection;
                 Guid runId = Guid.CreateVersion7();
                 Guid qInv = Guid.CreateVersion7();
                 Guid reservedWork = Guid.CreateVersion7();
@@ -659,7 +684,7 @@ public sealed class PostgresAllocatorRecoveryFloorTests
                     conn,
                     tx))
                 {
-                    insRun.Parameters.AddWithValue(runId);
+                    PgParamBuilder.For(insRun.Parameters).Uuid(runId);
                     await insRun.ExecuteNonQueryAsync(ct);
                 }
 
@@ -672,9 +697,10 @@ public sealed class PostgresAllocatorRecoveryFloorTests
                     conn,
                     tx))
                 {
-                    insQueue.Parameters.AddWithValue(pool);
-                    insQueue.Parameters.AddWithValue(qInv);
-                    insQueue.Parameters.AddWithValue(reservedWork);
+                    PgParamBuilder.For(insQueue.Parameters)
+                        .Text(pool)
+                        .Uuid(qInv)
+                        .Uuid(reservedWork);
                     await insQueue.ExecuteNonQueryAsync(ct);
                 }
 
@@ -685,12 +711,13 @@ public sealed class PostgresAllocatorRecoveryFloorTests
                     "SELECT bifrost_server.admit_queued_carrier_v1('', $1, 't-car', 'w', 1, 's1', 1, 1, $2, $3::jsonb)",
                     conn,
                     tx);
-                admitCmd.Parameters.AddWithValue(pool);
-                admitCmd.Parameters.AddWithValue(qInv);
-                admitCmd.Parameters.AddWithValue(carrierJson);
+                PgParamBuilder.For(admitCmd.Parameters)
+                    .Text(pool)
+                    .Uuid(qInv)
+                    .Text(carrierJson);
                 short code = (short)((await admitCmd.ExecuteScalarAsync(ct)) ?? throw new InvalidOperationException("Expected non-null value."));
                 await Assert.That(code).IsEqualTo((short)1);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
         }
         finally
@@ -702,12 +729,12 @@ public sealed class PostgresAllocatorRecoveryFloorTests
 
             if (created)
             {
-                await using var admin = new NpgsqlConnection(adminBuilder.ConnectionString);
-                await admin.OpenAsync();
+                await using var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(adminBuilder.ConnectionString);
+                var admin = adminScope.Connection;
                 await using var terminate = new NpgsqlCommand(
                     "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
                     admin);
-                terminate.Parameters.AddWithValue(dbName);
+                PgParamBuilder.For(terminate.Parameters).Text(dbName);
                 await terminate.ExecuteNonQueryAsync();
                 await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{dbName}\"", admin);
                 await drop.ExecuteNonQueryAsync();
