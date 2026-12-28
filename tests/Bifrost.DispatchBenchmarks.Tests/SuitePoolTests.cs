@@ -30,13 +30,23 @@ public sealed partial class SuitePoolTests
     {
         var gate = new SuiteGate(SuitePool.CheckConnections);
         (int running, int peak) = (0, 0);
-        await Task.WhenAll(Enumerable.Range(0, 64).Select(_ => gate.CallAsync(async () =>
+        var full = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<int>[] calls = [.. Enumerable.Range(0, 64).Select(_ => gate.CallAsync(async () =>
         {
             int now = Interlocked.Increment(ref running);
             InterlockedMax(ref peak, now);
-            await Task.Delay(5);
+            if (now == SuitePool.CheckConnections)
+            {
+                full.TrySetResult();
+            }
+
+            await release.Task.WaitAsync(TimeSpan.FromSeconds(30));
             return Interlocked.Decrement(ref running);
-        })));
+        }))];
+        await full.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        release.TrySetResult();
+        await Task.WhenAll(calls);
         await Assert.That(peak).IsEqualTo(SuitePool.CheckConnections);
     }
 

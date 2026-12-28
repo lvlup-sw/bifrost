@@ -2,6 +2,7 @@
 // Licensed under the Business Source License 1.1. See LICENSE in the repository root.
 
 using System.Diagnostics;
+using System.Text.Json;
 
 using Npgsql;
 
@@ -272,7 +273,7 @@ public sealed class SuiteCountersTests
         {
             string FileOf(string name) => Path.Combine(directory.FullName, name);
             await File.WriteAllTextAsync(FileOf("profile"), TestProfile.Json());
-            await File.WriteAllTextAsync(FileOf("store"), $$"""{ "postgres": { "npgsql": "{{_npgsql}}" } }""");
+            await File.WriteAllTextAsync(FileOf("store"), JsonSerializer.Serialize(new { postgres = new { npgsql = _npgsql } }));
             await File.WriteAllTextAsync(FileOf("cells"), """[{ "arm": "small", "entry": "fork4", "code": "A1", "load": "closed", "depth": 8, "variant": "", "params": { "warmup_runs": 3, "ramp_s": 0.2, "window_s": 1 } }]""");
             Environment.SetEnvironmentVariable("BENCH_PROFILE", FileOf("profile"));
             int code = await SuiteCommand.RunAsync(

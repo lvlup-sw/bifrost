@@ -37,10 +37,10 @@ sudo usermod -aG docker "$(id -un)"
 [[ $(sudo docker info --format '{{.DockerRootDir}}') == "$mount/docker" ]] || die "Docker does not use $mount"
 
 archive=$(mktemp)
+trap 'rm -f "$archive"' EXIT
 curl -fsSL "https://nodejs.org/dist/$node/node-$node-linux-x64.tar.xz" -o "$archive"
 echo "$node_sha  $archive" | sha256sum -c --quiet
 sudo tar -C /usr/local --strip-components=1 -xJf "$archive"
-rm "$archive"
 
 mkdir -p ~/bench/arms ~/bench/results ~/bench/harness
 dotnet --version

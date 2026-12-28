@@ -251,21 +251,27 @@ public sealed class SuiteLoadTests
     {
         var load = new SuiteLoad(TestProfile.Load(), 2);
         int open = 0;
+        int refilled = 0;
         int[] peak = [0, 0];
+        var refill = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await load.BacklogAsync(
             20,
             10,
             async run =>
             {
                 int now = Interlocked.Increment(ref open);
-                peak[run < 20 ? 0 : 1] = Math.Max(peak[run < 20 ? 0 : 1], now);
+                InterlockedMax(ref peak[run < 20 ? 0 : 1], now);
                 await Task.Delay(10);
                 Interlocked.Decrement(ref open);
+                if (run >= 20 && Interlocked.Increment(ref refilled) == 20)
+                {
+                    refill.TrySetResult();
+                }
             },
             async () =>
             {
                 load.RunsReturned(20);
-                await Task.Delay(100);
+                await refill.Task.WaitAsync(TimeSpan.FromSeconds(30));
             });
         await Assert.That((peak[0], peak[1])).IsEqualTo((4, 2));
     }
