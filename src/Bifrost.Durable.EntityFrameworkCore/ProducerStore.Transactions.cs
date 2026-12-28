@@ -84,16 +84,7 @@ public sealed partial class ProducerStore
                 inserted = await session.StageAsync(write, cancellationToken);
             }
 
-            ambient.TransactionCompleted += (_, args) =>
-            {
-                if (args.Transaction?.TransactionInformation.Status == TransactionStatus.Committed)
-                {
-                    Volatile.Write(ref committed, 1);
-                    using var cleanup = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
-                    session.ConfirmEvents();
-                    cleanup.Complete();
-                }
-            };
+            ambient.TransactionCompleted += ConfirmIfCommitted;
             suppressed.Complete();
         }
 
@@ -115,6 +106,19 @@ public sealed partial class ProducerStore
             : CallerTransactionCommit.None;
         vote.Complete();
         return (inserted, postCommit);
+
+        void ConfirmIfCommitted(object? sender, TransactionEventArgs args)
+        {
+            if (args.Transaction?.TransactionInformation.Status != TransactionStatus.Committed)
+            {
+                return;
+            }
+
+            Volatile.Write(ref committed, 1);
+            using var cleanup = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
+            session.ConfirmEvents();
+            cleanup.Complete();
+        }
     }
 
     private async Task<ProducerSession> EnlistParticipantAsync(Transaction ambient, Guid commandId, CancellationToken cancellationToken)

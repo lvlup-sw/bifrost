@@ -284,11 +284,13 @@ public sealed class ProducerSession
             throw new InvalidOperationException("The context did not enlist the producer transaction.");
         }
 
-        if (!ReferenceEquals(context.Database.CurrentTransaction, adapter))
+        if (ReferenceEquals(context.Database.CurrentTransaction, adapter))
         {
-            await adapter.DisposeAsync();
-            throw new InvalidOperationException("The context replaced the producer transaction during enlistment.");
+            return;
         }
+
+        await adapter.DisposeAsync();
+        throw new InvalidOperationException("The context replaced the producer transaction during enlistment.");
     }
 
     internal bool HasCommits => this.commits.Count > 0;
