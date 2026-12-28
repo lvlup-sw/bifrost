@@ -143,6 +143,28 @@ public sealed partial class BifrostServerTests
     }
 
     [Test]
+    public async Task PeerCancellationDuringDrainPreservesTheCompletedStep()
+    {
+        const string Reply = SessionCompletion + "\n";
+        var probe = new SessionProbe(Reply, pauseAt: Reply.Length);
+        probe.Release.TrySetCanceled();
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled("Host=localhost;Database=unused");
+        using var client = new HttpClient(new ScriptedTransport(probe));
+        using var executor = SessionExecutor(client, source);
+        var attempt = new HttpStepExecutor.AttemptArtifacts();
+
+        var result = await OpenSessionAsync(executor, SessionRequest(), hold: true, attempt: attempt);
+
+        await Assert.That(probe.Paused.Task.IsCompletedSuccessfully).IsTrue();
+        await Assert.That(result.Outcome.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Succeeded);
+        await Assert.That(result.Outcome.Result).IsNotNull();
+        await Assert.That(result.Session).IsNull();
+        await Assert.That(attempt.ResultLost).IsFalse();
+        await Assert.That(attempt.Retryable).IsFalse();
+        await Assert.That(probe.Disposals).IsEqualTo(1);
+    }
+
+    [Test]
     public async Task RejectedOversizedUploadDoesNotWaitForThePeerToConsumeTheRequest()
     {
         await using var database = await PrivateDatabase.CreateAsync(ConnectionOrSkip());

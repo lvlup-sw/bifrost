@@ -1910,8 +1910,11 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             }
         }
 
-        /// <summary>A peer may have already reset the stream by the time the last command completes.</summary>
-        [ExpectedTransientException(Reason = "The command outcome is final. A reset or expired drain only prevents transport reuse.")]
+        /// <summary>
+        /// The command has finished and its caller registration is gone. Only the drain's own deadline
+        /// or the peer can cancel this read. Neither changes the result already received.
+        /// </summary>
+        [ExpectedTransientException(Reason = "The command outcome is final. Peer cancellation, a reset or an expired drain only prevents transport reuse.")]
         private async ValueTask DrainResponseAsync()
         {
             using var deadline = DeadlineScope.Start(CancellationToken.None, TimeSpan.FromSeconds(2));
@@ -1920,14 +1923,10 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                 using var interrupt = deadline.Token.UnsafeRegister(AbortResponse, this.frames);
                 await this.frames.DrainAsync(deadline.Token);
             }
-            catch (OperationCanceledException error)
+            catch (OperationCanceledException error) when (deadline.Translate(error) is TimeoutException)
             {
-                if (deadline.Translate(error) is not TimeoutException)
-                {
-                    throw;
-                }
             }
-            catch (Exception error) when (error is IOException or ObjectDisposedException or HttpRequestException)
+            catch (Exception error) when (error is OperationCanceledException or IOException or ObjectDisposedException or HttpRequestException)
             {
             }
         }
