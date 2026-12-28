@@ -6,6 +6,7 @@
 
 using System;
 using System.Threading.Tasks;
+using Bifrost.Concurrency;
 using Bifrost.Conventions.Shared;
 using Bifrost.Durable.Workflow;
 using TUnit.Core;
@@ -64,6 +65,29 @@ public sealed class SlotReservationAndConservationTests
         Assert.Throws<InvalidOperationException>(() => stale.Transfer());
         next.Dispose();
         await Assert.That(slots.AvailableSlots).IsEqualTo(4);
+    }
+
+    [Test]
+    public async Task HandoffWakeFollowsTheReaderGenerationAndRetainsSlotReturns()
+    {
+        var slots = new DirectPoolSlotTracker(1);
+        using var first = new AsyncMonotonicWakeSignal();
+        using var initial = new DirectPoolSlotTracker.HandoffSubscription(slots, first);
+        initial.Dispose();
+
+        using var current = new AsyncMonotonicWakeSignal();
+        using var active = new DirectPoolSlotTracker.HandoffSubscription(slots, current);
+        initial.Dispose();
+        long observed = current.Observe();
+        using var reserved = slots.Reserve(1);
+        reserved.Dispose();
+
+        await Assert.That(await current.WaitForNextBoundedAsync(observed, TimeSpan.FromSeconds(1))).IsTrue();
+        await Assert.That(first.Observe()).IsZero();
+        active.Dispose();
+        long after = current.Observe();
+        slots.NotifyHandoff();
+        await Assert.That(current.Observe()).IsEqualTo(after);
     }
 
     [Test]

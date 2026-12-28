@@ -6,12 +6,15 @@
 
 using System.Collections.Concurrent;
 using System.Threading.Channels;
+using Bifrost.Concurrency;
+using Bifrost.Conventions;
 
 namespace Bifrost.Durable.Workflow;
 
 internal sealed class DirectPoolSlotTracker : ISlotReservationOwner
 {
     private readonly Lock signalGate = new();
+    private AsyncMonotonicWakeSignal? handoff;
     private int maxInFlight;
     private int inFlight;
     private TaskCompletionSource<bool>? completedSignal;
@@ -80,6 +83,33 @@ internal sealed class DirectPoolSlotTracker : ISlotReservationOwner
         }
 
         waiter?.TrySetResult(true);
+        this.NotifyHandoff();
+    }
+
+    internal void NotifyHandoff() => Volatile.Read(ref this.handoff)?.Notify();
+
+    /// <summary>
+    /// An admission reader must observe both a committed claim and a slot return, without leaving
+    /// the losing wait alive. The subscription belongs to one reader generation for the pool.
+    /// </summary>
+    [MustScopeResource]
+    [ResourcePrimitive]
+    internal readonly struct HandoffSubscription : IDisposable
+    {
+        private readonly DirectPoolSlotTracker owner;
+        private readonly AsyncMonotonicWakeSignal changes;
+
+        internal HandoffSubscription(DirectPoolSlotTracker owner, AsyncMonotonicWakeSignal changes)
+        {
+            this.owner = owner;
+            this.changes = changes;
+            if (Interlocked.CompareExchange(ref owner.handoff, changes, null) is not null)
+            {
+                throw new InvalidOperationException("A direct pool already has an active handoff reader.");
+            }
+        }
+
+        public void Dispose() => Interlocked.CompareExchange(ref this.owner.handoff, null, this.changes);
     }
 
     public async Task WaitForReleaseAsync(TimeSpan timeout, CancellationToken cancellationToken)
@@ -199,9 +229,11 @@ internal sealed class DirectStepExecutionHub
 
     public void EnqueueCommitted(string pool, ClaimedStepVisit claim)
     {
-        if (this.pools.TryGetValue(pool, out var registration))
+        if (this.pools.TryGetValue(pool, out var registration) &&
+            registration.Channel.Writer.TryWrite(claim) &&
+            this.slotTrackers.TryGetValue(pool, out var tracker))
         {
-            registration.Channel.Writer.TryWrite(claim);
+            tracker.NotifyHandoff();
         }
     }
 
