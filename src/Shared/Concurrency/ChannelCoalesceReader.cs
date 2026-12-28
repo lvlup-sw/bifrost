@@ -75,7 +75,7 @@ internal static class ChannelCoalesceReader
         TimeProvider? timeProvider = null)
     {
         ArgumentNullException.ThrowIfNull(reader);
-        using var deadline = DeadlineScope.Start(cancellationToken, timeout, timeProvider);
+        using var deadline = DeadlineScope.Start(cancellationToken, timeout, timeProvider, reuseSource: true);
         try
         {
             return await reader.WaitToReadAsync(deadline.Token);
@@ -127,7 +127,7 @@ internal static class ChannelCoalesceReader
         CancellationToken cancellationToken,
         TimeProvider? timeProvider)
     {
-        using var deadline = DeadlineScope.Start(cancellationToken, coalesceWindow, timeProvider);
+        using var deadline = DeadlineScope.Start(cancellationToken, coalesceWindow, timeProvider, reuseSource: true);
         try
         {
             while (destination.Count < maxBatchSize)

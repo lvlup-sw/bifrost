@@ -773,13 +773,13 @@ public sealed class ZeroArrowPrimitivesTests
     {
         var clock = new ManualClock();
         DeadlineScope stale;
-        using (var original = DeadlineScope.Start(default, TimeSpan.FromMinutes(1), clock))
+        using (var original = DeadlineScope.Start(default, TimeSpan.FromMinutes(1), clock, reuseSource: true))
         {
             stale = original;
         }
 
         using var caller = new CancellationTokenSource();
-        using var next = DeadlineScope.Start(caller.Token, TimeSpan.FromMinutes(2));
+        using var next = DeadlineScope.Start(caller.Token, TimeSpan.FromMinutes(2), TimeProvider.System, reuseSource: true);
         var token = next.Token;
         stale.Dispose();
         clock.FireAll();

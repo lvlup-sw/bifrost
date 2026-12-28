@@ -1,3 +1,4 @@
+using Bifrost.Concurrency;
 using Bifrost.Execution;
 using Bifrost.Services;
 
@@ -106,6 +107,59 @@ public sealed partial class LocalFairnessTests
 
         await Assert.That(dispatcher.ReadTenantPending("documents", "tenant")).IsEqualTo(0);
         await Assert.That(dispatcher.ReadPoolConcurrency("documents").Active).IsEqualTo(0);
+    }
+
+    // The first two admissions share a caller registration. End the parent, then start
+    // another on the same thread while the child pool still holds the previous tickets.
+    [Test]
+    [Arguments(false, false)]
+    [Arguments(false, true)]
+    [Arguments(true, false)]
+    [Arguments(true, true)]
+    public async Task ANewParentCancelsOnlyItsOwnTicketsWhileThePoolStaysBusy(bool relaxed, bool timed)
+    {
+        var ordering = relaxed ? PoolOrdering.TenantRotationRelaxedPriority : PoolOrdering.TenantRotation;
+        var (compiled, job, fairness) = Compile(ordering);
+        var worker = new WorkerBindings(compiled.Worker, compiled.Digest)
+            .Bind(job, "keyed.worker", static (_, turn, _) => ValueTask.FromResult(turn.Number)).Build();
+        await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest,
+            Limits(relaxed ? 16 : null), null, null, null, [fairness]);
+        using var first = new CancellationTokenSource();
+        using var second = new CancellationTokenSource();
+        using var stopping = new CancellationTokenSource();
+        dispatcher.SetPoolConcurrencyTarget("documents", 0);
+        Task<int> one;
+        Task<int> two;
+        Task<int> three;
+        try
+        {
+            using (var parent = OpenParent(first.Token))
+            {
+                one = Admit(1, parent.Token);
+                two = Admit(2, parent.Token);
+            }
+
+            using var current = OpenParent(second.Token);
+            three = Admit(3, current.Token);
+            second.Cancel();
+        }
+        finally
+        {
+            dispatcher.SetPoolConcurrencyTarget("documents", 2);
+        }
+
+        await Assert.That(await one.WaitAsync(Timeout)).IsEqualTo(1);
+        await Assert.That(await two.WaitAsync(Timeout)).IsEqualTo(2);
+        await Assert.That(async () => await three.WaitAsync(Timeout)).Throws<OperationCanceledException>();
+
+        DeadlineScope OpenParent(CancellationToken token) => timed
+            ? DeadlineScope.Start(token, TimeSpan.FromMinutes(2))
+            : DeadlineScope.Link(token, stopping.Token);
+
+        Task<int> Admit(int number, CancellationToken token) =>
+            dispatcher.TryDispatch(job, new("tenant", Guid.NewGuid(), new($"job-{number}"),
+                DateTimeOffset.UtcNow.AddMinutes(1), new Turn("A", number, false)), token).Ticket?.Completion
+            ?? throw new InvalidOperationException("Expected a local admission ticket.");
     }
 
     [Test]

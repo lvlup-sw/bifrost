@@ -81,7 +81,7 @@ internal class AsyncPermitGate(int capacity) : IDisposable
         Lease acquired = default;
         try
         {
-            using var deadline = DeadlineScope.Start(cancellationToken, timeout, timeProvider);
+            using var deadline = DeadlineScope.Start(cancellationToken, timeout, timeProvider, reuseSource: true);
             acquired = await this.EnterBeforeDeadlineAsync(deadline);
             return acquired;
         }

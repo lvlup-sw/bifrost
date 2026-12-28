@@ -96,7 +96,7 @@ internal sealed class LocalOperations(InMemoryAttemptStepMemoizer memoizer)
                 throw new InvalidOperationException("A quota wait requires local dispatch.");
             }
 
-            using var linked = Bifrost.Concurrency.DeadlineScope.Link(token, wait.Signal);
+            using var linked = Bifrost.Concurrency.DeadlineScope.Link(token, wait.Signal, reuseSource: true);
             await pool.ParkOperationAsync(context.Tenant, fairnessKey, wait.Resource, linked.Token);
             reserved = wait;
             context = context with { AttemptId = Guid.NewGuid() };

@@ -127,7 +127,7 @@ internal sealed class AsyncMonotonicWakeSignal : IDisposable
             return true;
         }
 
-        using var deadline = DeadlineScope.Start(cancellationToken, timeout, timeProvider);
+        using var deadline = DeadlineScope.Start(cancellationToken, timeout, timeProvider, reuseSource: true);
         try
         {
             long next = await this.WaitForNextAsync(observedSequence, deadline.Token);

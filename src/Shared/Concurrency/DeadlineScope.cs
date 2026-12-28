@@ -37,6 +37,7 @@ internal readonly struct DeadlineScope : IDisposable
     private readonly ITimer? clockTimer;
     private readonly TimeoutFlag? timeoutFlag;
     private readonly DeadlineKind kind;
+    private readonly bool reuseSource;
     private readonly PooledLeaseToken lease;
 
     private DeadlineScope(
@@ -47,7 +48,8 @@ internal readonly struct DeadlineScope : IDisposable
         CancellationTokenRegistration secondRegistration,
         ITimer? clockTimer,
         TimeoutFlag? timeoutFlag,
-        DeadlineKind kind)
+        DeadlineKind kind,
+        bool reuseSource = false)
     {
         this.callerToken = callerToken;
         this.effectiveToken = effectiveToken;
@@ -57,6 +59,7 @@ internal readonly struct DeadlineScope : IDisposable
         this.clockTimer = clockTimer;
         this.timeoutFlag = timeoutFlag;
         this.kind = kind;
+        this.reuseSource = reuseSource;
         this.lease = cts is null ? default : PooledLeaseToken.Acquire();
     }
 
@@ -121,7 +124,16 @@ internal readonly struct DeadlineScope : IDisposable
     public static DeadlineScope Start(
         CancellationToken callerToken,
         TimeSpan timeout,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null) => Start(callerToken, timeout, timeProvider, reuseSource: false);
+
+    // TryReset clears registrations but preserves token equality. A handler can pass its token
+    // to a dispatcher which caches a shared registration as long as other work is running.
+    // Only private waits whose listeners have all detached can safely reuse a source.
+    internal static DeadlineScope Start(
+        CancellationToken callerToken,
+        TimeSpan timeout,
+        TimeProvider? timeProvider,
+        bool reuseSource)
     {
         if (timeout != Timeout.InfiniteTimeSpan && timeout < TimeSpan.Zero)
         {
@@ -140,7 +152,7 @@ internal readonly struct DeadlineScope : IDisposable
 
         TimeSpan clamped = timeout > MaxTimerDuration ? MaxTimerDuration : timeout;
         TimeProvider clock = timeProvider ?? TimeProvider.System;
-        var rented = RentCts();
+        var rented = reuseSource ? RentCts() : new CancellationTokenSource();
         CancellationTokenRegistration registration = default;
         try
         {
@@ -148,12 +160,12 @@ internal readonly struct DeadlineScope : IDisposable
             if (ReferenceEquals(clock, TimeProvider.System))
             {
                 rented.CancelAfter(clamped);
-                return new DeadlineScope(callerToken, rented.Token, rented, registration, default, null, null, DeadlineKind.Timed);
+                return new DeadlineScope(callerToken, rented.Token, rented, registration, default, null, null, DeadlineKind.Timed, reuseSource);
             }
 
             var flag = new TimeoutFlag(rented);
             var timer = clock.CreateTimer(TimeoutFlag.OnTimerElapsed, flag, clamped, Timeout.InfiniteTimeSpan);
-            return new DeadlineScope(callerToken, rented.Token, rented, registration, default, timer, flag, DeadlineKind.Timed);
+            return new DeadlineScope(callerToken, rented.Token, rented, registration, default, timer, flag, DeadlineKind.Timed, reuseSource);
         }
         catch
         {
@@ -164,13 +176,17 @@ internal readonly struct DeadlineScope : IDisposable
     }
 
     /// <summary>
-    /// Links two <see cref="CancellationToken"/> instances using a pooled <see cref="CancellationTokenSource"/>
+    /// Links two <see cref="CancellationToken"/> instances using a dedicated <see cref="CancellationTokenSource"/>
     /// without allocating when either token cannot be canceled or is already canceled.
     /// </summary>
     /// <param name="primaryToken">The primary caller cancellation token.</param>
     /// <param name="secondaryToken">The secondary cancellation token (e.g. host shutdown).</param>
     /// <returns>A scoped <see cref="DeadlineScope"/>.</returns>
-    public static DeadlineScope Link(CancellationToken primaryToken, CancellationToken secondaryToken)
+    public static DeadlineScope Link(CancellationToken primaryToken, CancellationToken secondaryToken) =>
+        Link(primaryToken, secondaryToken, reuseSource: false);
+
+    // Pass true only for waits that cannot publish the token to a handler or another dispatcher.
+    internal static DeadlineScope Link(CancellationToken primaryToken, CancellationToken secondaryToken, bool reuseSource)
     {
         if (!secondaryToken.CanBeCanceled || primaryToken == secondaryToken || primaryToken.IsCancellationRequested)
         {
@@ -182,13 +198,13 @@ internal readonly struct DeadlineScope : IDisposable
             return new DeadlineScope(primaryToken, secondaryToken, null, default, default, null, null, DeadlineKind.None);
         }
 
-        var rented = RentCts();
+        var rented = reuseSource ? RentCts() : new CancellationTokenSource();
         CancellationTokenRegistration first = default;
         try
         {
             first = RegisterCallerCancel(primaryToken, rented);
             var second = RegisterCallerCancel(secondaryToken, rented);
-            return new DeadlineScope(primaryToken, rented.Token, rented, first, second, null, null, DeadlineKind.None);
+            return new DeadlineScope(primaryToken, rented.Token, rented, first, second, null, null, DeadlineKind.None, reuseSource);
         }
         catch
         {
@@ -374,7 +390,7 @@ internal readonly struct DeadlineScope : IDisposable
         public void Dispose() => this.source.Dispose();
     }
 
-    /// <summary>Disposes registrations and timers and returns the <see cref="CancellationTokenSource"/> to the thread-local pool when resettable.</summary>
+    /// <summary>Disposes registrations and timers. Only isolated waits can return a resettable source to the thread-local pool.</summary>
     public void Dispose()
     {
         if (this.cts is not { } source || !this.lease.TryRelease())
@@ -395,7 +411,7 @@ internal readonly struct DeadlineScope : IDisposable
             throw;
         }
 
-        if (canReuse && cachedCts is null && source.TryReset())
+        if (this.reuseSource && canReuse && cachedCts is null && source.TryReset())
         {
             cachedCts = source;
             return;
