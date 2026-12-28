@@ -74,12 +74,14 @@ internal sealed class SuiteProcess : IDisposable
     /// <summary>Sends SIGKILL and waits for the end of the process.</summary>
     public void Kill()
     {
-        if (!_process.HasExited)
+        if (_process.HasExited)
         {
-            (_cpuNs, _peakMemoryMb) = (CpuNs(), PeakMemoryMb());
-            _process.Kill();
-            _process.WaitForExit();
+            return;
         }
+
+        (_cpuNs, _peakMemoryMb) = (CpuNs(), PeakMemoryMb());
+        _process.Kill();
+        _process.WaitForExit();
     }
 
     /// <summary>The kill of a crash cell. The signals go out one directly after the other, and they must be what ended the processes.</summary>
@@ -177,11 +179,13 @@ internal sealed class SuiteEntryTable(NpgsqlDataSource table, int worker, Func<i
     private async Task WriteAsync(SuiteStep step, int turns, double elapsedMs)
     {
         await using NpgsqlCommand insert = table.CreateCommand("INSERT INTO bench_entries (run, step, worker, attempt, turns, elapsed_ms) VALUES ($1, $2, $3, $4, $5, $6)");
-        foreach (object value in (object[])[step.State.Index, step.Name, worker, step.Context.Attempt, turns, elapsedMs])
-        {
-            insert.Parameters.AddWithValue(value);
-        }
-
+        Bifrost.Postgres.PgParamBuilder.For(insert.Parameters)
+            .Int(step.State.Index)
+            .Text(step.Name)
+            .Int(worker)
+            .Int(step.Context.Attempt)
+            .Int(turns)
+            .Double(elapsedMs);
         await insert.ExecuteNonQueryAsync();
     }
 }

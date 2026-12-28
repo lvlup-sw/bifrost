@@ -52,7 +52,7 @@ internal static class Program
             Console.WriteLine($"Source {sha}; mutation reports {run}");
 
             Task<(int Code, string Text)> BuildAsync() => CommandAsync(source, "dotnet", ["build", TestProject, "-m:1", "-c", "Release", "-p:MinVerSkip=true"]);
-            async Task VerifyAsync(Mutation mutation, bool changed)
+            static async Task VerifyAsync(string source, string run, Mutation mutation, bool changed)
             {
                 var label = mutation.Id + (changed ? "-changed" : "-baseline");
                 var test = await CommandAsync(source, "dotnet", [TestProject + "/bin/Release/net10.0/Bifrost.Concurrency.Tests.dll",
@@ -71,7 +71,7 @@ internal static class Program
             await BuildAsync();
             foreach (var mutation in Cases)
             {
-                await VerifyAsync(mutation, changed: false);
+                await VerifyAsync(source, run, mutation, changed: false);
             }
 
             foreach (var mutation in Cases)
@@ -86,7 +86,7 @@ internal static class Program
 
                 File.WriteAllText(file, original.Replace(mutation.Before, mutation.After, StringComparison.Ordinal));
                 await BuildAsync();
-                await VerifyAsync(mutation, changed: true);
+                await VerifyAsync(source, run, mutation, changed: true);
                 File.WriteAllText(file, original);
                 Console.WriteLine($"{mutation.Id}: {mutation.Test} passed on the original source and failed on the injected change.");
             }

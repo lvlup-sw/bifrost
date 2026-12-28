@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -110,7 +111,7 @@ internal static class Program
     {
         string dbName = string.Create(CultureInfo.InvariantCulture, $"bwf_probe_{Environment.TickCount64}");
         string monitorConn = $"{hostConn};Database=postgres;Application Name={HarnessTag};Options=-c pg_stat_statements.track=none";
-        await ExecAsync(monitorConn, $"CREATE DATABASE {dbName}");
+        await ExecAsync(monitorConn, $"CREATE DATABASE {PgIdentifier.Quote(dbName)}");
         try
         {
             string connection = $"{hostConn};Database={dbName};Application Name=bifrost-worker";
@@ -126,45 +127,23 @@ internal static class Program
                 Capabilities = [],
             };
             long step1DurableCount = -1;
-            using var app = Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).ConfigureServices(services =>
-            {
-                services.AddScoped<IDurableWorkflowStartPolicy, AllowAll>();
-                services.AddScoped(_ => new RemoteJobPrincipal { TenantId = "bench-tenant", ActorId = "bench-producer" });
-                services.AddSingleton<IDurableResultReader>(new NumberReader(digest));
-                services.AddSingleton<IWorkerEffectReconciler>(new NoEffects());
-                var limits = new SupervisorLimits
+            using var app = BuildBenchHost(
+                graph,
+                digest,
+                deployment,
+                connection,
+                pendingCapacity: 128,
+                async (_, input, _, _) =>
                 {
-                    Budget = BenchFlow.PoolKey,
-                    CpuSlots = Slots,
-                    ProviderPermits = Slots,
-                    SpendLimit = 1_000_000,
-                    LaunchSpend = 1,
-                    WaitSlots = 1,
-                    ExternalWait = TimeSpan.FromMinutes(1),
-                    HeartbeatLease = TimeSpan.FromSeconds(30),
-                    ExecutionTimeout = TimeSpan.FromMinutes(5),
-                };
-                var routes = new DurableDispatchRoutes([graph.Dispatcher], graph.Dispatcher.Jobs.Select(job =>
-                    new DurableJobRoute(graph.Digest, job.Key, BenchFlow.PoolKey, new() { Pool = Slots, PerTenant = Slots })
+                    if (input != 1)
                     {
-                        Pending = new() { Pool = 128, PerTenant = 128 },
-                    }));
-                var schemas = new DurableWorkflowSchemas { Documents = "bench_docs", Messages = "bench_messages", Queues = "bench_queues" };
-                var polling = new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(PollMs), MaxOwned = Slots, ScanBatch = Slots };
-                services.AddBifrost(graph, BenchJson.Default.Options)
-                    .UsePostgres(connection, schemas)
-                    .AddAllRoles<AllowAll>(deployment, routes, limits, polling)
-                    .Bind(BenchFlow.Jobs.StepV1, async (_, input, _, _) =>
-                    {
-                        if (input == 1)
-                        {
-                            const string sql = "SELECT count(*) FROM bifrost_server.workflow_run WHERE revision >= 2";
-                            Volatile.Write(ref step1DurableCount, await ScalarAsync(probeConn, sql));
-                        }
-
                         return input + 1;
-                    });
-            }).Build();
+                    }
+
+                    const string sql = "SELECT count(*) FROM bifrost_server.workflow_run WHERE revision >= 2";
+                    Volatile.Write(ref step1DurableCount, await ScalarAsync(probeConn, sql));
+                    return input + 1;
+                });
             await app.Services.MigrateBifrostWorkflowStorageAsync(CancellationToken.None);
             await app.StartAsync();
             try
@@ -196,18 +175,70 @@ internal static class Program
         finally
         {
             NpgsqlConnection.ClearAllPools();
-            await ExecAsync(monitorConn, $"DROP DATABASE IF EXISTS {dbName} WITH (FORCE)");
+            await ExecAsync(monitorConn, $"DROP DATABASE IF EXISTS {PgIdentifier.Quote(dbName)} WITH (FORCE)");
         }
+    }
+
+    private static IHost BuildBenchHost(
+        CompiledService graph,
+        string digest,
+        WorkflowDeployment deployment,
+        string connection,
+        int pendingCapacity,
+        Func<IServiceProvider, int, JobAttemptContext, CancellationToken, ValueTask<int>> handler) =>
+        Host.CreateDefaultBuilder()
+            .ConfigureLogging(static logging => logging.ClearProviders())
+            .ConfigureServices(services => ConfigureBenchServices(services, graph, digest, deployment, connection, pendingCapacity, handler))
+            .Build();
+
+    private static void ConfigureBenchServices(
+        IServiceCollection services,
+        CompiledService graph,
+        string digest,
+        WorkflowDeployment deployment,
+        string connection,
+        int pendingCapacity,
+        Func<IServiceProvider, int, JobAttemptContext, CancellationToken, ValueTask<int>> handler)
+    {
+        services.AddScoped<IDurableWorkflowStartPolicy, AllowAll>();
+        services.AddScoped(static _ => new RemoteJobPrincipal { TenantId = "bench-tenant", ActorId = "bench-producer" });
+        services.AddSingleton<IDurableResultReader>(new NumberReader(digest));
+        services.AddSingleton<IWorkerEffectReconciler>(new NoEffects());
+        var limits = new SupervisorLimits
+        {
+            Budget = BenchFlow.PoolKey,
+            CpuSlots = Slots,
+            ProviderPermits = Slots,
+            SpendLimit = 1_000_000,
+            LaunchSpend = 1,
+            WaitSlots = 1,
+            ExternalWait = TimeSpan.FromMinutes(1),
+            HeartbeatLease = TimeSpan.FromSeconds(30),
+            ExecutionTimeout = TimeSpan.FromMinutes(5),
+        };
+        var routes = new DurableDispatchRoutes([graph.Dispatcher], graph.Dispatcher.Jobs.Select(job =>
+            new DurableJobRoute(graph.Digest, job.Key, BenchFlow.PoolKey, new() { Pool = Slots, PerTenant = Slots })
+            {
+                Pending = new() { Pool = pendingCapacity, PerTenant = pendingCapacity },
+            }));
+        var schemas = new DurableWorkflowSchemas { Documents = "bench_docs", Messages = "bench_messages", Queues = "bench_queues" };
+        var polling = new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(PollMs), MaxOwned = Slots, ScanBatch = Slots };
+        services.AddBifrost(graph, BenchJson.Default.Options)
+            .UsePostgres(connection, schemas)
+            .AddAllRoles<AllowAll>(deployment, routes, limits, polling)
+            .Bind(BenchFlow.Jobs.StepV1, handler);
     }
 
     private static async Task EmitAsync(StreamWriter? output, string line)
     {
         Console.WriteLine(line);
-        if (output is not null)
+        if (output is null)
         {
-            await output.WriteLineAsync(line);
-            await output.FlushAsync();
+            return;
         }
+
+        await output.WriteLineAsync(line);
+        await output.FlushAsync();
     }
 
     /// <remarks>Set BIFROST_BENCH_KEEP_DB to 1 to inspect the database after the cell finishes.</remarks>
@@ -215,7 +246,7 @@ internal static class Program
     {
         string dbName = string.Create(CultureInfo.InvariantCulture, $"bwf_{runs}_{Environment.TickCount64}");
         string monitorConn = $"{hostConn};Database=postgres;Application Name={HarnessTag};Options=-c pg_stat_statements.track=none";
-        await ExecAsync(monitorConn, $"CREATE DATABASE {dbName}");
+        await ExecAsync(monitorConn, $"CREATE DATABASE {PgIdentifier.Quote(dbName)}");
         try
         {
             string connection = $"{hostConn};Database={dbName};Application Name=bifrost-worker";
@@ -232,36 +263,13 @@ internal static class Program
             };
             int capacity = WarmupRuns + runs + 1024;
 
-            using var app = Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).ConfigureServices(services =>
-            {
-                services.AddScoped<IDurableWorkflowStartPolicy, AllowAll>();
-                services.AddScoped(_ => new RemoteJobPrincipal { TenantId = "bench-tenant", ActorId = "bench-producer" });
-                services.AddSingleton<IDurableResultReader>(new NumberReader(digest));
-                services.AddSingleton<IWorkerEffectReconciler>(new NoEffects());
-                var limits = new SupervisorLimits
-                {
-                    Budget = BenchFlow.PoolKey,
-                    CpuSlots = Slots,
-                    ProviderPermits = Slots,
-                    SpendLimit = 1_000_000,
-                    LaunchSpend = 1,
-                    WaitSlots = 1,
-                    ExternalWait = TimeSpan.FromMinutes(1),
-                    HeartbeatLease = TimeSpan.FromSeconds(30),
-                    ExecutionTimeout = TimeSpan.FromMinutes(5),
-                };
-                var routes = new DurableDispatchRoutes([graph.Dispatcher], graph.Dispatcher.Jobs.Select(job =>
-                    new DurableJobRoute(graph.Digest, job.Key, BenchFlow.PoolKey, new() { Pool = Slots, PerTenant = Slots })
-                    {
-                        Pending = new() { Pool = capacity, PerTenant = capacity },
-                    }));
-                var schemas = new DurableWorkflowSchemas { Documents = "bench_docs", Messages = "bench_messages", Queues = "bench_queues" };
-                var polling = new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(PollMs), MaxOwned = Slots, ScanBatch = Slots };
-                services.AddBifrost(graph, BenchJson.Default.Options)
-                    .UsePostgres(connection, schemas)
-                    .AddAllRoles<AllowAll>(deployment, routes, limits, polling)
-                    .Bind(BenchFlow.Jobs.StepV1, (_, input, _, _) => ValueTask.FromResult(input + 1));
-            }).Build();
+            using var app = BuildBenchHost(
+                graph,
+                digest,
+                deployment,
+                connection,
+                capacity,
+                static (_, input, _, _) => ValueTask.FromResult(input + 1));
             await app.Services.MigrateBifrostWorkflowStorageAsync(CancellationToken.None);
             await app.StartAsync();
             try
@@ -307,7 +315,7 @@ internal static class Program
 
             if (Environment.GetEnvironmentVariable("BIFROST_BENCH_KEEP_DB") != "1")
             {
-                await ExecAsync(monitorConn, $"DROP DATABASE IF EXISTS {dbName} WITH (FORCE)");
+                await ExecAsync(monitorConn, $"DROP DATABASE IF EXISTS {PgIdentifier.Quote(dbName)} WITH (FORCE)");
             }
             else
             {
@@ -340,8 +348,8 @@ internal static class Program
     /// <summary>Waits for durable success of all runs in this fresh database, including warm-up.</summary>
     private static async Task<long> WaitForSuccessAsync(string connection, int expected, TimeSpan timeout)
     {
-        await using var conn = new NpgsqlConnection(connection.Replace("bifrost-worker", HarnessTag, StringComparison.Ordinal));
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connection.Replace("bifrost-worker", HarnessTag, StringComparison.Ordinal));
+        var conn = connScope.Connection;
         await using var steps = new NpgsqlCommand(
             $"/* {HarnessTag} */ SELECT count(*) FROM bifrost_server.workflow_run WHERE status <> 'Running'",
             conn);
@@ -353,7 +361,7 @@ internal static class Program
             WHERE status <> 'Running'
             """,
             conn);
-        outcomes.Parameters.AddWithValue("revision", Steps + 1);
+        Bifrost.Postgres.PgParamBuilder.For(outcomes.Parameters).Int("revision", Steps + 1);
         long start = Stopwatch.GetTimestamp();
         long done = 0;
         long succeeded = 0;
@@ -397,8 +405,8 @@ internal static class Program
             return;
         }
 
-        await using var conn = new NpgsqlConnection(monitorConn);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(monitorConn);
+        var conn = connScope.Connection;
         string sql = $"""
             SELECT s.calls, round(s.total_exec_time::numeric, 2), round(s.mean_exec_time::numeric, 3), s.wal_bytes, left(regexp_replace(s.query, '\s+', ' ', 'g'), 120)
             FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid
@@ -406,7 +414,7 @@ internal static class Program
             ORDER BY s.total_exec_time DESC LIMIT 15
             """;
         await using var cmd = new NpgsqlCommand(sql, conn);
-        cmd.Parameters.AddWithValue("db", dbName);
+        Bifrost.Postgres.PgParamBuilder.For(cmd.Parameters).Text("db", dbName);
         await using var r = await cmd.ExecuteReaderAsync();
         await Console.Error.WriteLineAsync(string.Create(CultureInfo.InvariantCulture, $"--- trace {label}"));
         while (await r.ReadAsync())
@@ -419,8 +427,8 @@ internal static class Program
 
     private static async Task ExecAsync(string conn, string sql)
     {
-        await using var c = new NpgsqlConnection(conn);
-        await c.OpenAsync();
+        await using var cScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(conn);
+        var c = cScope.Connection;
         await using var cmd = new NpgsqlCommand(sql, c);
         await cmd.ExecuteNonQueryAsync();
     }
@@ -438,25 +446,22 @@ internal static class Program
 
     private static async Task<long> ScalarAsync(string conn, string sql)
     {
-        await using var c = new NpgsqlConnection(conn);
-        await c.OpenAsync();
+        await using var cScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(conn);
+        var c = cScope.Connection;
         await using var cmd = new NpgsqlCommand(sql, c);
         return (long)(await cmd.ExecuteScalarAsync())!;
     }
 
     private static async Task<(long Statements, long WalBytes, double DbMs, long Commits, long WalSyncs)> ReadCountersAsync(string monitorConn, string dbName)
     {
-        await using var conn = new NpgsqlConnection(monitorConn);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(monitorConn);
+        var conn = connScope.Connection;
         await using (var flush = new NpgsqlCommand("SELECT pg_stat_force_next_flush()", conn))
         {
             await flush.ExecuteNonQueryAsync();
         }
 
-        string walSyncExpr = conn.PostgreSqlVersion.Major >= 18
-            ? "(SELECT coalesce(sum(fsyncs), 0)::bigint FROM pg_stat_io WHERE object = 'wal' AND context = 'normal')"
-            : "(SELECT wal_sync::bigint FROM pg_stat_wal)";
-        await using var cmd = new NpgsqlCommand($"""
+        const string CountersSql = $"""
             SELECT
                 (SELECT coalesce(sum(calls), 0)::bigint FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid
                  WHERE d.datname = @db AND s.query NOT LIKE '%{HarnessTag}%'),
@@ -465,9 +470,12 @@ internal static class Program
                 (SELECT coalesce(sum(total_exec_time + total_plan_time), 0)::float8 FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid
                  WHERE d.datname = @db AND s.query NOT LIKE '%{HarnessTag}%'),
                 (SELECT xact_commit::bigint FROM pg_stat_database WHERE datname = @db),
-                {walSyncExpr}
-            """, conn);
-        cmd.Parameters.AddWithValue("db", dbName);
+            """;
+        string sql = conn.PostgreSqlVersion.Major >= 18
+            ? CountersSql + " (SELECT coalesce(sum(fsyncs), 0)::bigint FROM pg_stat_io WHERE object = 'wal' AND context = 'normal')"
+            : CountersSql + " (SELECT wal_sync::bigint FROM pg_stat_wal)";
+        await using var cmd = new NpgsqlCommand(sql, conn);
+        Bifrost.Postgres.PgParamBuilder.For(cmd.Parameters).Text("db", dbName);
         await using var r = await cmd.ExecuteReaderAsync();
         await r.ReadAsync();
         return (r.GetInt64(0), r.GetInt64(1), r.GetDouble(2), r.GetInt64(3), r.GetInt64(4));

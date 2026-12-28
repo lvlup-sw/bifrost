@@ -155,14 +155,16 @@ function requireQualified(session: Session): void {
     throw new Error('suites.json has more verdicts than its session states');
   }
 
+  const saturated = (name: string, row: Result) => session.summaries.some((cell) =>
+    cell.arm === name && cell.depth === row.depth && cell.variant === row.variant && (cell.saturated_runs ?? 0) > 0);
+
   for (const row of session.comparisons) {
     const compared = row.against === undefined ? [row.arm] : [row.arm, row.against];
     if (compared.some((name) => armOf(row, name)?.role !== 'ranked')) {
       throw new Error(`suites.json compares ${compared.join(' with ')}, which are not both ranked in ${row.topology_bucket}`);
     }
 
-    const isLate = compared.some((name) => session.summaries.some((cell) => cell.arm === name && cell.depth === row.depth
-      && cell.variant === row.variant && (cell.saturated_runs ?? 0) > 0));
+    const isLate = compared.some((name) => saturated(name, row));
     if (isLate && row.against !== undefined && row.ratio !== undefined) {
       throw new Error(`suites.json has a ratio of ${compared.join(' and ')}, and one of them did not sustain the load`);
     }

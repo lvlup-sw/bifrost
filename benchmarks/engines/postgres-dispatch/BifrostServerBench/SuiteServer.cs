@@ -184,10 +184,12 @@ internal sealed class SuiteServer : IDisposable
             List<(string, int)> answers = [];
             foreach ((string signature, byte[]? key) in ((string, byte[]?)[])[("none", null), ("another key", keys?.Lease), ("the key of the cell", keys?.Transport)])
             {
-                if (keys is not null || (key is null && answers.Count == 0))
+                if (keys is null && (key is not null || answers.Count > 0))
                 {
-                    answers.Add((signature, await StatusAsync(target, mine, peer, key)));
+                    continue;
                 }
+
+                answers.Add((signature, await StatusAsync(target, mine, peer, key)));
             }
 
             SuiteCensus.Same($"answers to a {what} by its signature", want, answers);
@@ -197,10 +199,14 @@ internal sealed class SuiteServer : IDisposable
             }
         }
 
-        return keys is null
-            ? "Nothing is signed: the worker and the server read a request without a signature."
-            : "The worker refused a dispatch, and the server a callback, without a signature and with the signature of another key (401), and read the same request with the right one."
-                + (keys.Tls is null ? string.Empty : " A connection without the certificate of the other side was refused.");
+        if (keys is null)
+        {
+            return "Nothing is signed: the worker and the server read a request without a signature.";
+        }
+
+        string tlsClause = keys.Tls is null ? string.Empty : " A connection without the certificate of the other side was refused.";
+        return "The worker refused a dispatch, and the server a callback, without a signature and with the signature of another key (401), and read the same request with the right one."
+            + tlsClause;
     }
 
     /// <summary>Ends the server and writes its peak memory to the log of the cell.</summary>

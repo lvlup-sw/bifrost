@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace PostgresDispatchBench;
@@ -7,8 +8,8 @@ internal static class WorkflowCensus
 {
     public static async Task VerifyAsync(string connectionString, int runs, int steps)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         const string serverRuns = """
             SELECT count(*), count(*) FILTER (WHERE status = 'Succeeded' AND revision = $1 + 1
                 AND lease_id IS NULL), (SELECT count(*) FROM bifrost_server.workflow_slot)
@@ -23,7 +24,7 @@ internal static class WorkflowCensus
             FROM bifrost_allocation.intent
             """;
         await using var command = new NpgsqlCommand(serverRuns, connection);
-        command.Parameters.AddWithValue(steps);
+        PgParamBuilder.For(command.Parameters).Int(steps);
         await using (var reader = await command.ExecuteReaderAsync())
         {
             await reader.ReadAsync();

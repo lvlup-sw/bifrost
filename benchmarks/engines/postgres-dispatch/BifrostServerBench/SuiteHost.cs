@@ -92,14 +92,16 @@ internal sealed class SuiteHost
                 Protect(options, settings.Worker, keys);
             }
 
-            if (settings.Peer is { } peer)
+            if (settings.Peer is not { } peer)
             {
-                options.R14RelayPollInterval = TimeSpan.FromMilliseconds(settings.RelayPollMs);
-                options.PeerCellEndpoints[peer.Name] = peer.Server;
-                if (peer.Domain != settings.Domain)
-                {
-                    options.PeerDomainEndpoints[peer.Domain] = peer.Server;
-                }
+                return;
+            }
+
+            options.R14RelayPollInterval = TimeSpan.FromMilliseconds(settings.RelayPollMs);
+            options.PeerCellEndpoints[peer.Name] = peer.Server;
+            if (peer.Domain != settings.Domain)
+            {
+                options.PeerDomainEndpoints[peer.Domain] = peer.Server;
             }
         });
         if (settings.PerTenant is { } perTenant)
@@ -300,12 +302,12 @@ internal sealed class SuiteClient(Uri server, BenchProfile profile, SuiteClients
             request.Headers.Authorization = AuthHeader(tenant, actor);
             using HttpResponseMessage response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
             int status = (int)response.StatusCode;
-            if (status is < 200 or > 299)
+            if (status is >= 200 and <= 299)
             {
-                string answer = await response.Content.ReadAsStringAsync();
-                throw new InvalidOperationException($"{route} was refused with {status}: {answer}");
+                return true;
             }
 
-            return true;
+            string answer = await response.Content.ReadAsStringAsync();
+            throw new InvalidOperationException($"{route} was refused with {status}: {answer}");
         });
 }

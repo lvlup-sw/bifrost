@@ -109,6 +109,37 @@ internal static class Program
         var index = 0;
         foreach (var observations in query.GetProperty("lists").EnumerateArray())
         {
+            ProcessObservations(writer, scores, weights, ref index, observations);
+        }
+
+        writer.WriteEndArray();
+        writer.WritePropertyName("weights");
+        weights.WriteTo(writer);
+        var limit = query.GetProperty("top_k").GetInt32();
+        writer.WriteNumber("top_k", limit);
+        writer.WriteStartArray("expected_fused");
+        var rank = 0;
+        foreach (var (id, score) in scores.OrderByDescending(pair => pair.Value).ThenBy(pair => pair.Key, StringComparer.Ordinal).Take(limit))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("document_id", id);
+            writer.WritePropertyName("fused_score");
+            var number = score.ToString("R", CultureInfo.InvariantCulture).Replace('E', 'e');
+            writer.WriteRawValue(number.Contains('.') || number.Contains('e') ? number : number + ".0");
+            writer.WriteNumber("rank", ++rank);
+            writer.WriteEndObject();
+        }
+
+        writer.WriteEndArray();
+        writer.WriteEndObject();
+
+        static void ProcessObservations(
+            Utf8JsonWriter writer,
+            Dictionary<string, double> scores,
+            JsonElement weights,
+            ref int index,
+            JsonElement observations)
+        {
             var weight = weights.ValueKind == JsonValueKind.Null ? 1.0 : weights[index].GetDouble();
             index++;
             var raw = observations.EnumerateArray().Select(p => p.GetProperty("score").GetDouble()).ToArray();
@@ -154,26 +185,5 @@ internal static class Program
 
             writer.WriteEndArray();
         }
-
-        writer.WriteEndArray();
-        writer.WritePropertyName("weights");
-        weights.WriteTo(writer);
-        var limit = query.GetProperty("top_k").GetInt32();
-        writer.WriteNumber("top_k", limit);
-        writer.WriteStartArray("expected_fused");
-        var rank = 0;
-        foreach (var (id, score) in scores.OrderByDescending(pair => pair.Value).ThenBy(pair => pair.Key, StringComparer.Ordinal).Take(limit))
-        {
-            writer.WriteStartObject();
-            writer.WriteString("document_id", id);
-            writer.WritePropertyName("fused_score");
-            var number = score.ToString("R", CultureInfo.InvariantCulture).Replace('E', 'e');
-            writer.WriteRawValue(number.Contains('.') || number.Contains('e') ? number : number + ".0");
-            writer.WriteNumber("rank", ++rank);
-            writer.WriteEndObject();
-        }
-
-        writer.WriteEndArray();
-        writer.WriteEndObject();
     }
 }

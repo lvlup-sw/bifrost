@@ -133,57 +133,63 @@ function number(value: string) {
   return Number(value);
 }
 
+function roundValue(row: Record<string, string>, field: string, size: number) {
+  if (['drain_per_s', 'completed_workflows_per_s', 'steps_per_s'].includes(field)) {
+    if (!(+row.drain_s > 0)) throw Error('Invalid elapsed time');
+    return (size * (field === 'steps_per_s' ? 3 : 1)) / +row.drain_s;
+  }
+  return number(row[field]);
+}
+
+function reportCell(spec: (typeof specs)[number], arm: string, size: number) {
+  const paced = spec.id === 'latency';
+  const sizeField = paced ? 'offered_per_s' : 'jobs';
+  const matches = (row: Record<string, string>) => row.arm === arm && +row[sizeField] === size;
+  const summary = (paced ? arrivalSummary : drainSummary).filter(matches);
+  const rows = (paced ? arrivalRows : drainRows).filter(matches).sort((a, b) => +a.run - +b.run);
+  if (
+    summary.length !== 1 ||
+    summary[0].runs !== '5' ||
+    rows.length !== 5 ||
+    rows.some(
+      (row, i) => +row.run !== i + 1 || (spec.id === 'workflows' && +row.completed_workflows !== size),
+    )
+  ) {
+    throw Error('Incomplete rounds for ' + arm + ' at ' + size);
+  }
+  if (!names[arm] || (paced && rows.some((row) => !['True', 'False'].includes(row.saturated)))) {
+    throw Error('Invalid benchmark arm or saturation flag: ' + arm);
+  }
+  const saturated = rows.map((row) => row.saturated === 'True');
+  if (paced && saturated.filter(Boolean).length !== +summary[0].saturated_runs)
+    throw Error('Invalid saturation count');
+  const measurements = spec.metrics.map(({ field, digits }) => {
+    const median = number(summary[0][field + '_median']);
+    const rounds = rows.map((row) => roundValue(row, field, size));
+    if (
+      (median === null && !(field === 'commits_per_job' && arm.startsWith('restate-'))) ||
+      rounds.some((value) => (value === null) !== (median === null))
+    )
+      throw Error('Missing value for ' + field);
+    const middle = rounds.slice().sort((a, b) => Number(a) - Number(b))[2];
+    if (median !== null && Math.abs(Number(middle) - median) > 0.50001 * Math.pow(10, -digits))
+      throw Error('Median differs from rounds for ' + arm + ' ' + field);
+    return { median, rounds };
+  });
+  return { saturated, measurements };
+}
+
 /** Follow compare.py and calculate round rates from elapsed time before rounding. */
-export const reports = specs.map((spec) => {
+function reportFor(spec: (typeof specs)[number]) {
   const paced = spec.id === 'latency';
   const sizes = paced ? [100, 1000, 4000] : [64, 2048, 20000];
-  const sizeField = paced ? 'offered_per_s' : 'jobs';
+  const engine = (arm: string) => ({
+    name: names[arm],
+    cells: sizes.map((size) => reportCell(spec, arm, size)),
+  });
   const groups = spec.groups.map((group) => ({
     label: group.label,
-    engines: group.arms.map((arm) => ({
-      name: names[arm],
-      cells: sizes.map((size) => {
-        const matches = (row: Record<string, string>) => row.arm === arm && +row[sizeField] === size;
-        const summary = (paced ? arrivalSummary : drainSummary).filter(matches);
-        const rows = (paced ? arrivalRows : drainRows).filter(matches).sort((a, b) => +a.run - +b.run);
-        if (
-          summary.length !== 1 ||
-          summary[0].runs !== '5' ||
-          rows.length !== 5 ||
-          rows.some(
-            (row, i) => +row.run !== i + 1 || (spec.id === 'workflows' && +row.completed_workflows !== size),
-          )
-        ) {
-          throw Error('Incomplete rounds for ' + arm + ' at ' + size);
-        }
-        if (!names[arm] || (paced && rows.some((row) => !['True', 'False'].includes(row.saturated)))) {
-          throw Error('Invalid benchmark arm or saturation flag: ' + arm);
-        }
-        const saturated = rows.map((row) => row.saturated === 'True');
-        if (paced && saturated.filter(Boolean).length !== +summary[0].saturated_runs)
-          throw Error('Invalid saturation count');
-        const measurements = spec.metrics.map(({ field, digits }) => {
-          const median = number(summary[0][field + '_median']);
-          const rounds = rows.map((row) => {
-            if (['drain_per_s', 'completed_workflows_per_s', 'steps_per_s'].includes(field)) {
-              if (!(+row.drain_s > 0)) throw Error('Invalid elapsed time');
-              return (size * (field === 'steps_per_s' ? 3 : 1)) / +row.drain_s;
-            }
-            return number(row[field]);
-          });
-          if (
-            (median === null && !(field === 'commits_per_job' && arm.startsWith('restate-'))) ||
-            rounds.some((value) => (value === null) !== (median === null))
-          )
-            throw Error('Missing value for ' + field);
-          const middle = rounds.slice().sort((a, b) => Number(a) - Number(b))[2];
-          if (median !== null && Math.abs(Number(middle) - median) > 0.50001 * Math.pow(10, -digits))
-            throw Error('Median differs from rounds for ' + arm + ' ' + field);
-          return { median, rounds };
-        });
-        return { saturated, measurements };
-      }),
-    })),
+    engines: group.arms.map(engine),
   }));
   return {
     id: spec.id,
@@ -194,6 +200,8 @@ export const reports = specs.map((spec) => {
     sizes,
     paced,
   };
-});
+}
+
+export const reports = specs.map(reportFor);
 
 export type Report = (typeof reports)[number];

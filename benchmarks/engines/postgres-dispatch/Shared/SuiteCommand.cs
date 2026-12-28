@@ -117,17 +117,7 @@ internal static class SuiteCommand
 
             if (args[0] == "suite-run")
             {
-                await using var rows = new StreamWriter(options["--out"]) { AutoFlush = true, NewLine = "\n" };
-                await rows.WriteLineAsync(string.Join(',', SuiteRow.Columns));
-                foreach (SuiteCell cell in cells)
-                {
-                    await Console.Error.WriteLineAsync($"suite-run {cell}");
-                    SuiteRow row = await InTimeAsync(new SuiteContext(profile, store, cell), arms[cell.Arm].Run);
-                    cell.CheckParamsUsed(profile);
-                    await rows.WriteLineAsync(row.ToCsv());
-                }
-
-                return 0;
+                return await RunSuiteCellsAsync(options["--out"], profile, store, cells, arms);
             }
 
             SuitePayload.VerifyVectors();
@@ -150,6 +140,26 @@ internal static class SuiteCommand
             await Console.Error.WriteLineAsync($"{args[0]} failed: {fault}");
             return 1;
         }
+    }
+
+    private static async Task<int> RunSuiteCellsAsync(
+        string outputPath,
+        BenchProfile profile,
+        SuiteSettings store,
+        SuiteCell[] cells,
+        IReadOnlyDictionary<string, SuiteArm> arms)
+    {
+        await using var rows = new StreamWriter(outputPath) { AutoFlush = true, NewLine = "\n" };
+        await rows.WriteLineAsync(string.Join(',', SuiteRow.Columns));
+        foreach (SuiteCell cell in cells)
+        {
+            await Console.Error.WriteLineAsync($"suite-run {cell}");
+            SuiteRow row = await InTimeAsync(new SuiteContext(profile, store, cell), arms[cell.Arm].Run);
+            cell.CheckParamsUsed(profile);
+            await rows.WriteLineAsync(row.ToCsv());
+        }
+
+        return 0;
     }
 
     /// <summary>

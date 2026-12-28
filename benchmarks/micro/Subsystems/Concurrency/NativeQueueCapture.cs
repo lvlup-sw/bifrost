@@ -4,6 +4,8 @@
 using System.Diagnostics;
 using System.Globalization;
 
+using Bifrost.Conventions;
+
 namespace Bifrost.Benchmarks.Subsystems.Concurrency;
 
 internal static class NativeQueueCapture
@@ -21,73 +23,104 @@ internal static class NativeQueueCapture
         string[] cases = latency ? ["current:batch-value", "final:batch-value", "current:batch-reference", "final:batch-reference"] : choices;
         foreach (var item in cases)
         {
-            var parts = item.Split(':');
-            if (parts.Length != 2 || parts.Any(p => p.Length == 0 || !p.All(c => char.IsAsciiLetterOrDigit(c) || c == '-')))
+            await CollectCaseAsync(root, tools, latency, item, progress);
+        }
+    }
+
+    private static async Task CollectCaseAsync(string root, string tools, bool latency, string item, TextWriter progress)
+    {
+        var (version, scenario) = ParseCase(item);
+        var key = version + "-" + scenario;
+        var batch = scenario.StartsWith("batch", StringComparison.Ordinal);
+        var profilePath = Path.Combine(root, latency ? "profile-" + version : version, "Profile.dll");
+        var start = Command(["dotnet", profilePath, scenario, batch ? "16" : "5"]);
+        if (batch)
+        {
+            start.Environment["DOTNET_TieredCompilation"] = "0";
+        }
+
+        using var log = File.Create(Path.Combine(root, $"profile-process-{key}.txt"));
+        using var profile = Process.Start(start) ?? throw new IOException("Could not start profile process.");
+        var copy = profile.StandardOutput.BaseStream.CopyToAsync(log);
+        await using var guard = new ProfileProcessScope(profile, copy);
+
+        var pid = profile.Id.ToString(CultureInfo.InvariantCulture);
+        await Task.Delay(WarmupDelay(batch, scenario));
+        profile.Refresh();
+        if (profile.HasExited)
+        {
+            throw new InvalidDataException($"Profile {key} ended before capture.");
+        }
+
+        await ExecuteAsync(Command(["sample", pid, "8", "1", "-file", Path.Combine(root, $"native-{key}.txt")]), Stream.Null);
+        var trace = Path.Combine(root, $"native-map-{key}.nettrace");
+        await CaptureMethodMapAsync(profile, key, pid, tools, root, trace);
+
+        await profile.WaitForExitAsync();
+        await copy;
+        if (profile.ExitCode != 0)
+        {
+            throw new InvalidDataException($"Profile {key} exited {profile.ExitCode}.");
+        }
+
+        using var map = File.Create(Path.Combine(root, $"native-map-{key}.json"));
+        var reader = Command(["dotnet", Path.Combine(tools, "reader/bin/Release/net10.0/Reader.dll"), trace], mergeError: false);
+        await ExecuteAsync(reader, map);
+        progress.WriteLine(latency ? key : key + " exit 0");
+    }
+
+    private static async Task CaptureMethodMapAsync(Process profile, string key, string pid, string tools, string root, string trace)
+    {
+        using var traceLog = File.Create(Path.Combine(root, $"native-map-{key}.txt"));
+        profile.Refresh();
+        if (profile.HasExited)
+        {
+            throw new InvalidDataException($"Profile {key} ended before method-map capture.");
+        }
+
+        await ExecuteAsync(
+            Command([Path.Combine(tools, "tools", "dotnet-trace"), "collect", "--profile", "dotnet-common", "--process-id", pid, "--duration", "00:00:02", "--output", trace]),
+            traceLog);
+    }
+
+    private static (string Version, string Scenario) ParseCase(string item)
+    {
+        var parts = item.Split(':');
+        if (parts.Length != 2 || !IsValidToken(parts[0]) || !IsValidToken(parts[1]))
+        {
+            throw new InvalidDataException($"Invalid version:scenario pair {item}.");
+        }
+
+        return (parts[0], parts[1]);
+    }
+
+    private static bool IsValidToken(string part)
+    {
+        if (part.Length == 0)
+        {
+            return false;
+        }
+
+        foreach (char c in part)
+        {
+            if (!char.IsAsciiLetterOrDigit(c) && c != '-')
             {
-                throw new InvalidDataException($"Invalid version:scenario pair {item}.");
-            }
-
-            var version = parts[0];
-            var scenario = parts[1];
-            var key = version + "-" + scenario;
-            var batch = scenario.StartsWith("batch", StringComparison.Ordinal);
-            var profilePath = Path.Combine(root, latency ? "profile-" + version : version, "Profile.dll");
-            var start = Command(["dotnet", profilePath, scenario, batch ? "16" : "5"]);
-            if (batch)
-            {
-                start.Environment["DOTNET_TieredCompilation"] = "0";
-            }
-
-            using var log = File.Create(Path.Combine(root, $"profile-process-{key}.txt"));
-            using var profile = Process.Start(start) ?? throw new IOException("Could not start profile process.");
-            var copy = profile.StandardOutput.BaseStream.CopyToAsync(log);
-            try
-            {
-                var pid = profile.Id.ToString(CultureInfo.InvariantCulture);
-                await Task.Delay(TimeSpan.FromSeconds(batch ? 1 : scenario.EndsWith("sparse", StringComparison.Ordinal) ? 10 : 26));
-                profile.Refresh();
-                if (profile.HasExited)
-                {
-                    throw new InvalidDataException($"Profile {key} ended before capture.");
-                }
-
-                await ExecuteAsync(Command(["sample", pid, "8", "1", "-file", Path.Combine(root, $"native-{key}.txt")]), Stream.Null);
-                var trace = Path.Combine(root, $"native-map-{key}.nettrace");
-                using (var traceLog = File.Create(Path.Combine(root, $"native-map-{key}.txt")))
-                {
-                    profile.Refresh();
-                    if (profile.HasExited)
-                    {
-                        throw new InvalidDataException($"Profile {key} ended before method-map capture.");
-                    }
-
-                    await ExecuteAsync(Command([Path.Combine(tools, "tools", "dotnet-trace"), "collect", "--profile", "dotnet-common",
-                        "--process-id", pid, "--duration", "00:00:02", "--output", trace]), traceLog);
-                }
-
-                await profile.WaitForExitAsync();
-                await copy;
-                if (profile.ExitCode != 0)
-                {
-                    throw new InvalidDataException($"Profile {key} exited {profile.ExitCode}.");
-                }
-
-                using var map = File.Create(Path.Combine(root, $"native-map-{key}.json"));
-                var reader = Command(["dotnet", Path.Combine(tools, "reader/bin/Release/net10.0/Reader.dll"), trace], mergeError: false);
-                await ExecuteAsync(reader, map);
-                progress.WriteLine(latency ? key : key + " exit 0");
-            }
-            finally
-            {
-                if (!profile.HasExited)
-                {
-                    profile.Kill(entireProcessTree: true);
-                }
-
-                await profile.WaitForExitAsync();
-                await copy;
+                return false;
             }
         }
+
+        return true;
+    }
+
+    private static TimeSpan WarmupDelay(bool batch, string scenario)
+    {
+        if (batch)
+        {
+            return TimeSpan.FromSeconds(1);
+        }
+
+        int seconds = scenario.EndsWith("sparse", StringComparison.Ordinal) ? 10 : 26;
+        return TimeSpan.FromSeconds(seconds);
     }
 
     private static ProcessStartInfo Command(string[] args, bool mergeError = true)
@@ -109,6 +142,22 @@ internal static class NativeQueueCapture
         if (process.ExitCode != 0)
         {
             throw new InvalidDataException($"{start.ArgumentList[3]} exited {process.ExitCode}.");
+        }
+    }
+
+    [MustScopeResource]
+    [ResourcePrimitive]
+    private readonly struct ProfileProcessScope(Process profile, Task copy) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync()
+        {
+            if (!profile.HasExited)
+            {
+                profile.Kill(entireProcessTree: true);
+            }
+
+            Task[] drain = [profile.WaitForExitAsync(), copy];
+            await Task.WhenAll(drain);
         }
     }
 }
