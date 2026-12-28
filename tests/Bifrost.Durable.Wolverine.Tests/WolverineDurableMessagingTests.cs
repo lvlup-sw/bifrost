@@ -380,7 +380,8 @@ public sealed class WolverineDurableMessagingTests
             await Assert.That(received.FinalValue).IsEqualTo(42);
             await Assert.That(received.End).IsEqualTo("done");
             await Assert.That(collector.FirstEnvelope).IsNotNull();
-            await Assert.That(collector.FirstEnvelope!.DeduplicationId).IsEqualTo(received.EmissionId.ToString("N"));
+            var original = collector.FirstEnvelope ?? throw new InvalidOperationException("The first delivery did not record its envelope.");
+            await Assert.That(original.DeduplicationId).IsEqualTo(received.EmissionId.ToString("N"));
             await using (var relayState = BifrostNpgsqlDataSourceDefaults.CreatePooled(connStr))
             {
                 await using var stateCommand = relayState.CreateCommand(
@@ -398,12 +399,12 @@ public sealed class WolverineDurableMessagingTests
 
             await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connStr))
             {
-                await VerifyInboxAndOutboxAsync(schemas, collector, host, received, inbox, connScope);
+                await VerifyInboxAndOutboxAsync(schemas, original, host, received, inbox, connScope);
             }
 
             await using (var dupScope = host.Services.CreateAsyncScope())
             {
-                await AssertDuplicateDeliveryRejectedAsync(collector, received, dupScope);
+                await AssertDuplicateDeliveryRejectedAsync(original, collector, received, dupScope);
             }
 
             await Assert.That(collector.Received.Count).IsEqualTo(1);
@@ -436,7 +437,7 @@ public sealed class WolverineDurableMessagingTests
 
         static async ValueTask VerifyInboxAndOutboxAsync(
             DurableWorkflowSchemas schemas,
-            ExtractedTerminalInboxCollector collector,
+            Envelope original,
             IHost host,
             ExtractedTerminalEvent received,
             IDurableInboxTransaction inbox,
@@ -444,7 +445,6 @@ public sealed class WolverineDurableMessagingTests
         {
             var conn = connScope.Connection;
             await using var tx = await conn.BeginTransactionAsync();
-            var original = collector.FirstEnvelope!;
             await using var duplicate = new NpgsqlCommand(
                 $"""
                 UPDATE {PgIdentifier.Quote(schemas.Messages)}.wolverine_incoming_envelopes
@@ -479,6 +479,7 @@ public sealed class WolverineDurableMessagingTests
         }
 
         static async ValueTask AssertDuplicateDeliveryRejectedAsync(
+            Envelope original,
             ExtractedTerminalInboxCollector collector,
             ExtractedTerminalEvent received,
             AsyncServiceScope dupScope)
@@ -487,7 +488,7 @@ public sealed class WolverineDurableMessagingTests
             await Assert.ThrowsAsync<DuplicateDurableMessageException>(() =>
                 ExtractedTerminalEventHandler.Handle(
                     received,
-                    collector.FirstEnvelope!,
+                    original,
                     dupTransactions,
                     collector,
                     CancellationToken.None));
