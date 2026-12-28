@@ -60,8 +60,8 @@ namespace Bifrost.Analyzers.Rules;
 /// <item><description>A lambda, an anonymous method (static or not) or a non-static local function declared at
 /// depth 1 or more. At depth 0 it adds nothing and its body is at depth 0.</description></item>
 /// <item><description>A call of a method of a type in <c>System.Linq</c> (<c>Enumerable</c>, <c>Queryable</c>,
-/// <c>ParallelEnumerable</c>, <c>ImmutableArrayExtensions</c>, <c>AsyncEnumerable</c>) that takes a lambda or an
-/// anonymous method, at any depth. Its arguments are one level deeper, the lambda that it takes is not counted a
+/// <c>ParallelEnumerable</c>, <c>ImmutableArrayExtensions</c>, <c>AsyncEnumerable</c>) or a state-passing overload
+/// on <c>Bifrost.Collections.CollectionSearch</c> that takes a lambda or an anonymous method, at any depth. Its arguments are one level deeper, the lambda that it takes is not counted a
 /// second time, and its receiver stays at the depth of the call, so a chain of calls is as deep as one call. A
 /// call that takes a method group or a delegate value adds nothing. A call that does not bind at all (only in a
 /// compilation with missing references, such as the measuring tool) counts by its name.</description></item>

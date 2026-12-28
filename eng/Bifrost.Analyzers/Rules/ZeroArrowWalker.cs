@@ -38,7 +38,7 @@ internal readonly struct ZeroArrowWalker
 
     /// <summary>
     /// The names of the <c>System.Linq</c> methods that take a delegate, with their <c>Async</c> forms. The set
-    /// only decides which calls the semantic model is asked about; the containing namespace decides the count.
+    /// only decides which calls the semantic model is asked about; the bound method owner decides the count.
     /// </summary>
     private static readonly HashSet<string> LinqNames = LinqNameSet();
 
@@ -226,18 +226,19 @@ internal readonly struct ZeroArrowWalker
             _ => default,
         };
 
-    private static bool IsInSystemLinq(ISymbol? symbol) =>
-        symbol?.ContainingType?.ContainingNamespace is
+    private static bool IsSequenceOperator(ISymbol? symbol) =>
+        symbol?.ContainingType is { } owner &&
+        (owner.ContainingNamespace is
         {
             Name: "Linq",
             ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true },
-        };
+        } || (owner.Name == "CollectionSearch" && TypeNames.FullName(owner) == "Bifrost.Collections.CollectionSearch"));
 
-    private static bool AnyInSystemLinq(SymbolInfo info)
+    private static bool AnySequenceOperator(SymbolInfo info)
     {
         foreach (var candidate in info.CandidateSymbols)
         {
-            if (IsInSystemLinq(candidate))
+            if (IsSequenceOperator(candidate))
             {
                 return true;
             }
@@ -912,10 +913,10 @@ internal readonly struct ZeroArrowWalker
         var info = this.context.SemanticModel.GetSymbolInfo(invocation, this.context.CancellationToken);
         if (info.Symbol is not null)
         {
-            return IsInSystemLinq(info.Symbol);
+            return IsSequenceOperator(info.Symbol);
         }
 
-        return info.CandidateSymbols.IsEmpty || AnyInSystemLinq(info);
+        return info.CandidateSymbols.IsEmpty || AnySequenceOperator(info);
     }
 
     private int Conditional(ConditionalExpressionSyntax conditional, int depth, Within within)
