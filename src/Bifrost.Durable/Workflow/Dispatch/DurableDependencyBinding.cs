@@ -1,4 +1,3 @@
-using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using Bifrost.Contracts;
 using System.Collections.Frozen;
@@ -11,12 +10,11 @@ namespace Bifrost.Durable.Workflow;
 /// <summary>Maps typed dispatcher input to a deployment-enrolled physical resource.</summary>
 public sealed class DurableDependencyBinding
 {
-    private delegate string? Projection(ReadOnlySpan<byte> input);
-    private readonly Projection projection;
+    private readonly DurableInputProjection<string?> projection;
     private readonly string inputSchema;
     private readonly string service;
 
-    private DurableDependencyBinding(string graphDigest, JobKeyV1 job, string input, string result, Projection projection, FrozenDictionary<string, DurableDependencyQuota> resources, bool allowUnkeyed)
+    private DurableDependencyBinding(string graphDigest, JobKeyV1 job, string input, string result, DurableInputProjection<string?> projection, FrozenDictionary<string, DurableDependencyQuota> resources, bool allowUnkeyed)
     {
         GraphDigest = graphDigest;
         Job = new(job.Job, checked((int)job.Version));
@@ -59,7 +57,8 @@ public sealed class DurableDependencyBinding
             quota.Validate();
         }
 
-        return new(graphDigest, job.Key, job.InputSchema, job.ResultSchema, input => select(JsonSerializer.Deserialize(input, codec)!),
+        return new(graphDigest, job.Key, job.InputSchema, job.ResultSchema,
+            DurableInputProjection<string?>.Create(codec, select),
             resources.ToFrozenDictionary(StringComparer.Ordinal), allowUnkeyed);
     }
 
@@ -67,14 +66,14 @@ public sealed class DurableDependencyBinding
 
     internal OperationResource SelectOperation(ReadOnlySpan<byte> input)
     {
-        if (projection(input) is not { } key || !Resources.TryGetValue(key, out var quota))
+        if (projection.Read(input) is not { } key || !Resources.TryGetValue(key, out var quota))
             throw new UnregisteredDependencyException();
         return new(key, quota);
     }
 
     internal DurableJobRoute Select(DurableJobRoute route, ReadOnlySpan<byte> input)
     {
-        var key = projection(input);
+        var key = projection.Read(input);
         if (key is null && allowUnkeyed)
             return route with { LogicalDependency = route.Dependency, Dependency = null, DependencyQuota = null, ReleaseDependencyWhileParked = false };
         if (key is null || !Resources.TryGetValue(key, out var quota))

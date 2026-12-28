@@ -8,12 +8,13 @@ using System.Data;
 using System.Text;
 using System.Text.Json;
 using Bifrost.Durable.Allocation;
+using Bifrost.Postgres;
 using Bifrost.Services;
+using Bifrost.Transport;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Npgsql;
-using NpgsqlTypes;
 
 namespace Bifrost.Durable.Workflow;
 
@@ -54,6 +55,7 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
 {
     private const string AdmissionQueueName = DurableWorkflowRegistration.AdmissionQueue;
     private static readonly TimeSpan ListeningEmptyQueueIdleDelay = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan PollRetryDelay = TimeSpan.FromMilliseconds(250);
 
     private readonly NpgsqlDataSource dataSource;
     private readonly string serviceSchema;
@@ -64,9 +66,8 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
     private volatile bool handledMessageTablePresent;
     private readonly Func<IServiceProvider, string, string, DurableMessageEnvelope, CancellationToken, Task>? customDispatcher;
     private readonly string[] subscribedQueues;
-    private readonly SemaphoreSlim wakeSignal = new(0, int.MaxValue);
-    private CancellationTokenSource? workerCts;
-    private Task? workerLoop;
+    private readonly Lock lifecycle = new();
+    private volatile MessageWorker? worker;
     private long lastHandledPurgeTicks;
     private long observedNextDueUtcTicks;
     private int disposed;
@@ -96,9 +97,11 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
 
     internal Hosting.DurableWorkerDrain? Drain { private get; init; }
 
+    internal TimeProvider RetryClock { private get; init; } = TimeProvider.System;
+
     internal string[] WakeQueues => [.. this.subscribedQueues];
 
-    internal bool IsRunning => this.workerLoop is { IsCompleted: false };
+    internal bool IsRunning => this.worker?.ExecuteTask is { IsCompleted: false };
 
     /// <inheritdoc />
     public TimeSpan KeepAfterHandling { get; }
@@ -136,9 +139,10 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
             """,
             connection,
             transaction);
-        cmd.Parameters.AddWithValue(this.serviceSchema);
-        cmd.Parameters.AddWithValue(incoming.Id);
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = keepUntil.ToUniversalTime() });
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(this.serviceSchema)
+            .Uuid(incoming.Id)
+            .TimestampTz(keepUntil.ToUniversalTime());
         object? inserted = await cmd.ExecuteScalarAsync(cancellationToken);
         if (inserted is null)
         {
@@ -160,20 +164,7 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
             return;
         }
 
-        PostgresWakeNotifier.SharedFor(this.dataSource).PulseLocal(this.wakeKey);
-        if (this.wakeSignal.CurrentCount == 0)
-        {
-            try
-            {
-                this.wakeSignal.Release();
-            }
-            catch (ObjectDisposedException)
-            {
-            }
-            catch (SemaphoreFullException)
-            {
-            }
-        }
+        PostgresWakeNotifier.Shared(this.dataSource).Notifier.PulseLocal(this.wakeKey);
     }
 
     /// <summary>Drains up to <paramref name="batchSize"/> due messages across subscribed queues once.</summary>
@@ -189,79 +180,7 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
 
         await this.MaybePurgeExpiredHandledMessagesAsync(cancellationToken);
 
-        List<ClaimedInternalMessage>? claimed = null;
-        long nextDueTicks = 0;
-        await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
-        {
-            if (!this.internalMessageTablePresent)
-            {
-                await using var checkCmd = new NpgsqlCommand(
-                    "SELECT to_regclass('bifrost_allocation.internal_message') IS NOT NULL",
-                    conn);
-                if (await checkCmd.ExecuteScalarAsync(cancellationToken) is not true)
-                {
-                    Volatile.Write(ref this.observedNextDueUtcTicks, 0);
-                    return 0;
-                }
-
-                this.internalMessageTablePresent = true;
-            }
-
-            await using var cmd = new NpgsqlCommand(
-                """
-                WITH due AS (
-                    SELECT message_id
-                    FROM bifrost_allocation.internal_message
-                    WHERE service_schema = $1
-                      AND queue_name = ANY($2::text[])
-                      AND not_before <= clock_timestamp()
-                      AND (lease_until IS NULL OR lease_until <= clock_timestamp())
-                    ORDER BY not_before ASC, created_at ASC
-                    LIMIT $3
-                    FOR UPDATE SKIP LOCKED
-                ),
-                claimed AS (
-                    UPDATE bifrost_allocation.internal_message AS m
-                    SET attempts = m.attempts + 1,
-                        lease_until = clock_timestamp() + interval '30 seconds'
-                    FROM due
-                    WHERE m.service_schema = $1 AND m.message_id = due.message_id
-                    RETURNING m.message_id, m.queue_name, m.message_kind, m.payload::text AS payload_text, m.attempts, m.headers::text AS headers_text
-                )
-                SELECT true AS is_row, message_id, queue_name, message_kind, payload_text, attempts, headers_text, NULL::timestamptz AS next_due
-                FROM claimed
-                UNION ALL
-                SELECT false AS is_row, NULL::uuid, NULL::text, NULL::text, NULL::text, 0, NULL::text,
-                       (SELECT MIN(COALESCE(lease_until, not_before))
-                        FROM bifrost_allocation.internal_message
-                        WHERE service_schema = $1 AND queue_name = ANY($2::text[]))
-                WHERE NOT EXISTS (SELECT 1 FROM claimed)
-                """,
-                conn);
-            cmd.Parameters.AddWithValue(this.serviceSchema);
-            cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = this.subscribedQueues });
-            cmd.Parameters.AddWithValue(batchSize);
-
-            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                if (reader.GetBoolean(0))
-                {
-                    (claimed ??= []).Add(new ClaimedInternalMessage(
-                        reader.GetGuid(1),
-                        reader.GetString(2),
-                        reader.GetString(3),
-                        reader.GetString(4),
-                        reader.GetInt32(5),
-                        await reader.IsDBNullAsync(6, cancellationToken) ? null : reader.GetString(6)));
-                }
-                else if (!await reader.IsDBNullAsync(7, cancellationToken))
-                {
-                    DateTimeOffset nextDue = await reader.GetFieldValueAsync<DateTimeOffset>(7, cancellationToken);
-                    nextDueTicks = nextDue.UtcTicks;
-                }
-            }
-        }
+        var (claimed, nextDueTicks) = await this.ClaimBatchAsync(batchSize, cancellationToken);
 
         if (claimed is null || claimed.Count == 0)
         {
@@ -322,6 +241,84 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
         return processed;
     }
 
+    private async ValueTask<(List<ClaimedInternalMessage>? Claimed, long NextDueTicks)> ClaimBatchAsync(
+        int batchSize, CancellationToken cancellationToken)
+    {
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+        var conn = connScope.Connection;
+        if (!this.internalMessageTablePresent)
+        {
+            await using var checkCmd = new NpgsqlCommand(
+                "SELECT to_regclass('bifrost_allocation.internal_message') IS NOT NULL",
+                conn);
+            if (await checkCmd.ExecuteScalarAsync(cancellationToken) is not true)
+            {
+                return (null, 0);
+            }
+
+            this.internalMessageTablePresent = true;
+        }
+
+        await using var cmd = new NpgsqlCommand(
+            """
+            WITH due AS (
+                SELECT message_id
+                FROM bifrost_allocation.internal_message
+                WHERE service_schema = $1
+                  AND queue_name = ANY($2::text[])
+                  AND not_before <= clock_timestamp()
+                  AND (lease_until IS NULL OR lease_until <= clock_timestamp())
+                ORDER BY not_before ASC, created_at ASC
+                LIMIT $3
+                FOR UPDATE SKIP LOCKED
+            ),
+            claimed AS (
+                UPDATE bifrost_allocation.internal_message AS m
+                SET attempts = m.attempts + 1,
+                    lease_until = clock_timestamp() + interval '30 seconds'
+                FROM due
+                WHERE m.service_schema = $1 AND m.message_id = due.message_id
+                RETURNING m.message_id, m.queue_name, m.message_kind, m.payload::text AS payload_text, m.attempts, m.headers::text AS headers_text
+            )
+            SELECT true AS is_row, message_id, queue_name, message_kind, payload_text, attempts, headers_text, NULL::timestamptz AS next_due
+            FROM claimed
+            UNION ALL
+            SELECT false AS is_row, NULL::uuid, NULL::text, NULL::text, NULL::text, 0, NULL::text,
+                   (SELECT MIN(COALESCE(lease_until, not_before))
+                    FROM bifrost_allocation.internal_message
+                    WHERE service_schema = $1 AND queue_name = ANY($2::text[]))
+            WHERE NOT EXISTS (SELECT 1 FROM claimed)
+            """,
+            conn);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(this.serviceSchema)
+            .TextArray(this.subscribedQueues)
+            .Int(batchSize);
+
+        List<ClaimedInternalMessage>? claimed = null;
+        long nextDueTicks = 0;
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var row = PgRowReader.Over(reader);
+            if (!row.Boolean(0))
+            {
+                nextDueTicks = row.DateTimeOffsetOrNull(7)?.UtcTicks ?? 0;
+                continue;
+            }
+
+            (claimed ??= []).Add(new ClaimedInternalMessage(
+                row.Guid(1),
+                row.String(2),
+                row.String(3),
+                row.String(4),
+                row.Int32(5),
+                row.StringOrNull(6)));
+        }
+
+        return (claimed, nextDueTicks);
+    }
+
     /// <inheritdoc />
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -330,90 +327,120 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
             return Task.CompletedTask;
         }
 
-        this.workerCts = new CancellationTokenSource();
-        var token = this.workerCts.Token;
-        this.workerLoop = Task.Run(() => this.RunLoopAsync(token), CancellationToken.None);
-        return Task.CompletedTask;
+        lock (this.lifecycle)
+        {
+            ObjectDisposedException.ThrowIf(this.disposed != 0, this);
+            if (this.IsRunning)
+            {
+                return Task.CompletedTask;
+            }
+
+            this.worker?.Dispose();
+            this.worker = new MessageWorker(this);
+            return this.worker.StartAsync(CancellationToken.None);
+        }
     }
 
     /// <inheritdoc />
     public async Task StopAsync(CancellationToken cancellationToken)
     {
-        if (this.workerCts is { } cts)
+        MessageWorker? active;
+        lock (this.lifecycle)
         {
-            await cts.CancelAsync();
+            active = this.worker;
         }
 
-        if (this.workerLoop is { } loop)
+        if (active is null)
         {
-            try
+            return;
+        }
+
+        await active.StopAsync(cancellationToken);
+        try
+        {
+            if (active.ExecuteTask is { } running)
             {
-                await loop.WaitAsync(cancellationToken);
+                await running.WaitAsync(cancellationToken);
             }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-            {
-            }
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
         }
     }
 
     /// <inheritdoc />
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref this.disposed, 1) != 0)
+        MessageWorker? active;
+        lock (this.lifecycle)
         {
-            return;
+            if (Interlocked.Exchange(ref this.disposed, 1) != 0)
+            {
+                return;
+            }
+
+            active = this.worker;
         }
 
-        this.workerCts?.Cancel();
-        this.workerCts?.Dispose();
-        this.wakeSignal.Dispose();
+        active?.Dispose();
+    }
+
+    private sealed class MessageWorker(PostgresDurableMessageTransport owner) : BackgroundService
+    {
+        protected override Task ExecuteAsync(CancellationToken stoppingToken) => owner.RunLoopAsync(stoppingToken);
     }
 
     private async Task RunLoopAsync(CancellationToken cancellationToken)
     {
-        var wakeNotifier = PostgresWakeNotifier.SharedFor(this.dataSource);
+        var wakeNotifier = PostgresWakeNotifier.Shared(this.dataSource).Notifier;
         await using var wakeScope = wakeNotifier.AcquireScope();
+        var retry = BackoffRetry.Start(this.RetryClock, PollRetryDelay);
         while (!cancellationToken.IsCancellationRequested)
         {
             try
             {
-                long observedEpoch = wakeNotifier.ReadEpoch(this.wakeKey);
-                int drained;
-                do
-                {
-                    drained = await this.DrainOnceAsync(32, cancellationToken);
-                }
-                while (drained >= 32 && !cancellationToken.IsCancellationRequested);
-
-                long dueTicks = Volatile.Read(ref this.observedNextDueUtcTicks);
-                TimeSpan idleDelay;
-                if (dueTicks > 0)
-                {
-                    TimeSpan remaining = TimeSpan.FromTicks(Math.Max(0, dueTicks - DateTimeOffset.UtcNow.UtcTicks));
-                    idleDelay = remaining < TimeSpan.FromMilliseconds(5)
-                        ? TimeSpan.FromMilliseconds(5)
-                        : (remaining < DurableWorkflowRegistration.DefaultQueuePollingInterval
-                            ? remaining
-                            : DurableWorkflowRegistration.DefaultQueuePollingInterval);
-                }
-                else
-                {
-                    idleDelay = wakeNotifier.IsListening
-                        ? ListeningEmptyQueueIdleDelay
-                        : DurableWorkflowRegistration.DefaultQueuePollingInterval;
-                }
-
-                _ = await wakeNotifier.WaitForWakeAsync(this.wakeKey, observedEpoch, idleDelay, cancellationToken);
+                await DrainAndWaitAsync(cancellationToken, wakeNotifier);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 break;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (retry.ShouldRetry(ex))
             {
                 LogWorkerPollFailure(this.logger, ex);
-                await Task.Delay(TimeSpan.FromMilliseconds(250), cancellationToken);
+                await retry.DelayNextAsync(cancellationToken);
             }
+        }
+
+        async ValueTask DrainAndWaitAsync(CancellationToken cancellationToken, PostgresWakeNotifier wakeNotifier)
+        {
+            long observedEpoch = wakeNotifier.ReadEpoch(this.wakeKey);
+            int drained;
+            do
+            {
+                drained = await this.DrainOnceAsync(32, cancellationToken);
+            }
+            while (drained >= 32 && !cancellationToken.IsCancellationRequested);
+
+            long dueTicks = Volatile.Read(ref this.observedNextDueUtcTicks);
+            TimeSpan idleDelay;
+            if (dueTicks > 0)
+            {
+                TimeSpan remaining = TimeSpan.FromTicks(Math.Max(0, dueTicks - DateTimeOffset.UtcNow.UtcTicks));
+                idleDelay = remaining < TimeSpan.FromMilliseconds(5)
+                    ? TimeSpan.FromMilliseconds(5)
+                    : (remaining < DurableWorkflowRegistration.DefaultQueuePollingInterval
+                        ? remaining
+                        : DurableWorkflowRegistration.DefaultQueuePollingInterval);
+            }
+            else
+            {
+                idleDelay = wakeNotifier.IsListening
+                    ? ListeningEmptyQueueIdleDelay
+                    : DurableWorkflowRegistration.DefaultQueuePollingInterval;
+            }
+
+            _ = await wakeNotifier.WaitForWakeAsync(this.wakeKey, observedEpoch, idleDelay, cancellationToken);
         }
     }
 
@@ -441,7 +468,8 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
 
     private async Task<bool> TryRefreshClaimedLeaseAsync(Guid messageId, int attempts, CancellationToken cancellationToken)
     {
-        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+        var conn = connScope.Connection;
         await using var cmd = new NpgsqlCommand(
             """
             UPDATE bifrost_allocation.internal_message
@@ -453,9 +481,10 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
             RETURNING 1
             """,
             conn);
-        cmd.Parameters.AddWithValue(this.serviceSchema);
-        cmd.Parameters.AddWithValue(messageId);
-        cmd.Parameters.AddWithValue(attempts);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(this.serviceSchema)
+            .Uuid(messageId)
+            .Int(attempts);
         return await cmd.ExecuteScalarAsync(cancellationToken) is not null;
     }
 
@@ -473,7 +502,8 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
             return;
         }
 
-        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+        var conn = connScope.Connection;
         if (!this.handledMessageTablePresent)
         {
             await using var checkCmd = new NpgsqlCommand(
@@ -495,7 +525,7 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
                               WHERE m.service_schema = h.service_schema AND m.message_id = h.message_id)
             """,
             conn);
-        delCmd.Parameters.AddWithValue(this.serviceSchema);
+        PgParamBuilder.For(delCmd.Parameters).Text(this.serviceSchema);
         await delCmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -516,20 +546,23 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
 
     private async Task DeleteQueueMessageAsync(Guid messageId, int attempts, CancellationToken cancellationToken)
     {
-        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+        var conn = connScope.Connection;
         await using var cmd = new NpgsqlCommand(
             "DELETE FROM bifrost_allocation.internal_message WHERE service_schema = $1 AND message_id = $2 AND attempts = $3",
             conn);
-        cmd.Parameters.AddWithValue(this.serviceSchema);
-        cmd.Parameters.AddWithValue(messageId);
-        cmd.Parameters.AddWithValue(attempts);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(this.serviceSchema)
+            .Uuid(messageId)
+            .Int(attempts);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
     private async Task BackoffFailedMessageAsync(Guid messageId, int attempts, CancellationToken cancellationToken)
     {
         int backoffMs = Math.Min(5000, 100 * (1 << Math.Min(attempts, 6)));
-        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+        var conn = connScope.Connection;
         await using var cmd = new NpgsqlCommand(
             """
             UPDATE bifrost_allocation.internal_message
@@ -540,10 +573,11 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
               AND attempts = $4
             """,
             conn);
-        cmd.Parameters.AddWithValue(this.serviceSchema);
-        cmd.Parameters.AddWithValue(messageId);
-        cmd.Parameters.AddWithValue(backoffMs);
-        cmd.Parameters.AddWithValue(attempts);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(this.serviceSchema)
+            .Uuid(messageId)
+            .Int(backoffMs)
+            .Int(attempts);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -609,21 +643,14 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
                 """,
                 transaction.Connection!,
                 transaction);
-            cmd.Parameters.AddWithValue(owner.serviceSchema);
-            cmd.Parameters.AddWithValue(messageId);
-            cmd.Parameters.AddWithValue(queue);
-            cmd.Parameters.AddWithValue(kind);
-            cmd.Parameters.AddWithValue(json);
-            cmd.Parameters.Add(new NpgsqlParameter
-            {
-                NpgsqlDbType = NpgsqlDbType.TimestampTz,
-                Value = scheduledTime is { } due ? due.ToUniversalTime() : DBNull.Value,
-            });
-            cmd.Parameters.Add(new NpgsqlParameter
-            {
-                NpgsqlDbType = NpgsqlDbType.Jsonb,
-                Value = (object?)headersJson ?? DBNull.Value,
-            });
+            PgParamBuilder.For(cmd.Parameters)
+                .Text(owner.serviceSchema)
+                .Uuid(messageId)
+                .Text(queue)
+                .Text(kind)
+                .Text(json)
+                .TimestampTz(scheduledTime?.ToUniversalTime())
+                .Jsonb(headersJson);
             await cmd.ExecuteNonQueryAsync(cancellationToken);
             this.stagedCount++;
         }
@@ -634,7 +661,7 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
             if (this.stagedCount > 0)
             {
                 owner.Pulse();
-                PostgresWakeNotifier.SharedFor(owner.dataSource).ScheduleNotify(owner.wakeKey);
+                PostgresWakeNotifier.Shared(owner.dataSource).Notifier.ScheduleNotify(owner.wakeKey);
             }
 
             return Task.CompletedTask;

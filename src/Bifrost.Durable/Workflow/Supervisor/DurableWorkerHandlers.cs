@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 
+using Bifrost.Collections;
 using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -23,9 +24,9 @@ public static class DurableWorkerRegistration
         ActivationManifest activation, IEnumerable<ActivatedJobExecutable> deployed, JsonSerializerOptions serializers)
     {
         var builder = new DurableWorkerHandlerBuilder(services, role, activation, deployed, serializers);
-        services.AddSingleton(provider => builder.Build(
+        services.AddSingleton(ServiceFactory.Bind(builder, static (provider, binding) => binding.Build(
             provider.GetRequiredService<IServiceScopeFactory>(),
-            provider.GetService<IAttemptStepMemoizer>()));
+            provider.GetService<IAttemptStepMemoizer>())));
         services.AddHostedService<WorkerStartup>();
         return builder;
     }
@@ -104,7 +105,7 @@ public sealed partial class DurableWorkerHandlerBuilder
             throw new ArgumentException("The retained activation does not belong to the retained worker role's graph.", nameof(activation));
         }
 
-        if (this.activations.Any(served => served.Activation.Identity == activation.Identity))
+        if (this.activations.Any(activation, static (activation, served) => served.Activation.Identity == activation.Identity))
         {
             throw new ArgumentException("The worker already serves this activation.", nameof(activation));
         }
@@ -149,8 +150,7 @@ public sealed partial class DurableWorkerHandlerBuilder
     {
         ArgumentNullException.ThrowIfNull(handle);
         ArgumentNullException.ThrowIfNull(handler);
-        var contract = this.activations.Select(served => Declared(served.Role, handle.Key.Job, handle.Key.Version, handle.InputSchema, handle.ResultSchema))
-            .FirstOrDefault(found => found is not null);
+        var contract = this.FindDeclared(handle);
         if (handle.Key.Service != this.activations[0].Role.Header.ServiceKey || contract is null)
         {
             throw new ArgumentException("The typed job handle does not match this worker manifest.", nameof(handle));
@@ -172,12 +172,14 @@ public sealed partial class DurableWorkerHandlerBuilder
             var bound = new List<(IHandlerBinding Binding, WorkerJobContract Contract)>();
             foreach (var contract in served.Role.Jobs)
             {
-                if (this.registrations.TryGetValue((contract.Key, contract.InputSchema, contract.ResultSchema), out var registration) &&
-                    registration.Serves(contract))
+                if (!this.registrations.TryGetValue((contract.Key, contract.InputSchema, contract.ResultSchema), out var registration) ||
+                    !registration.Serves(contract))
                 {
-                    registration.Register(worker, contract, scopes);
-                    bound.Add((registration, contract));
+                    continue;
                 }
+
+                registration.Register(worker, contract, scopes);
+                bound.Add((registration, contract));
             }
 
             BoundWorker built;
@@ -190,20 +192,36 @@ public sealed partial class DurableWorkerHandlerBuilder
                 throw new InvalidOperationException($"{missing.Message} Retained activation {served.Activation.Identity} needs a handler for each of its jobs.", missing);
             }
 
-            invokers.AddRange(bound.Select(entry =>
-                (served.Activation.Identity, entry.Binding.CreateInvoker(built, entry.Contract, served.Activation.GetExecutable(entry.Contract.Key))
-                    with { Graph = served.Activation.GraphDigest })));
+            foreach (var (binding, contract) in bound)
+            {
+                var executable = served.Activation.GetExecutable(contract.Key);
+                var invoker = binding.CreateInvoker(built, contract, executable) with { Graph = served.Activation.GraphDigest };
+                invokers.Add((served.Activation.Identity, invoker));
+            }
         }
 
         return new(invokers, stepMemoizer);
     }
 
+    private WorkerJobContract? FindDeclared<TRequest, TResult>(JobHandle<TRequest, TResult> handle)
+    {
+        foreach (var served in this.activations)
+        {
+            if (Declared(served.Role, handle.Key.Job, handle.Key.Version, handle.InputSchema, handle.ResultSchema) is { } contract)
+            {
+                return contract;
+            }
+        }
+
+        return null;
+    }
+
     private static WorkerJobContract? Declared(WorkerManifest role, string job, long version, string inputSchema, string resultSchema) =>
-        role.Jobs.SingleOrDefault(contract => contract.Key.Name == job && contract.Key.Version == version &&
-            contract.InputSchema == inputSchema && contract.ResultSchema == resultSchema);
+        role.Jobs.SingleOrDefault((job, version, inputSchema, resultSchema), static (state, contract) => contract.Key.Name == state.job && contract.Key.Version == state.version &&
+            contract.InputSchema == state.inputSchema && contract.ResultSchema == state.resultSchema);
 
     internal string GraphFor(string activationId) =>
-        this.activations.Single(item => item.Activation.Identity == activationId).Role.Header.GraphDigest;
+        this.activations.Single(activationId, static (activationId, item) => item.Activation.Identity == activationId).Role.Header.GraphDigest;
 
     private sealed record ServedActivation(WorkerManifest Role, ActivationManifest Activation, ActivatedJobExecutable[] Deployed);
 
@@ -225,17 +243,29 @@ public sealed partial class DurableWorkerHandlerBuilder
 
         public void Register(WorkerBindings worker, WorkerJobContract contract, IServiceScopeFactory scopes)
         {
+            var scoped = new ScopedHandler(this, scopes);
             if (contract.OperationDependencies.IsDefaultOrEmpty)
-                worker.Bind(this.Job, contract.Handler.Id, InvokeAsync);
-            else if (Policy is not null && Resume is not null)
-                worker.BindResumable(this.Job, contract.Handler.Id, InvokeAsync);
-            else
-                throw new InvalidOperationException("Metered jobs require an explicit re-entry policy and resume binding.");
+            {
+                worker.Bind(this.Job, contract.Handler.Id, scoped.InvokeAsync);
+                return;
+            }
 
-            async ValueTask<TResult> InvokeAsync(JobAttemptContext context, TRequest request, CancellationToken ct)
+            if (Policy is null || Resume is null)
+            {
+                throw new InvalidOperationException("Metered jobs require an explicit re-entry policy and resume binding.");
+            }
+
+            worker.BindResumable(this.Job, contract.Handler.Id, scoped.InvokeAsync);
+        }
+
+        private sealed class ScopedHandler(HandlerBinding<TRequest, TResult> binding, IServiceScopeFactory scopes)
+        {
+            internal async ValueTask<TResult> InvokeAsync(JobAttemptContext context, TRequest request, CancellationToken ct)
             {
                 await using var scope = scopes.CreateAsyncScope();
-                var execute = context.PreviousYield is null ? Handler : Resume ?? throw new InvalidOperationException("No resume binding.");
+                var execute = context.PreviousYield is null
+                    ? binding.Handler
+                    : binding.Resume ?? throw new InvalidOperationException("No resume binding.");
                 return await execute(scope.ServiceProvider, request, context, ct);
             }
         }
@@ -341,34 +371,50 @@ public sealed class DurableWorkerHandlers
         };
         if (request.IsBatch != (handler.Job.Batch is not null))
             throw new InvalidOperationException("A batch requires a supervisor-issued envelope.");
-        if (request.IsBatch) return InvokeBatchAsync();
+        if (request.IsBatch)
+        {
+            return InvokeBatchAsync(scopes, claim, request, handler, context, cancellationToken);
+        }
+
         if (handler.Job.OperationDependencies.IsDefaultOrEmpty)
             return handler.Invoke(context, request.Input, cancellationToken);
         if (scopes is null || claim is null || handler.Policy is null || this.stepMemoizer is not PostgresAttemptStepMemoizer)
             throw new InvalidOperationException("Metered operations require a supervised launch with durable replay.");
 
-        return InvokeMeteredAsync(new OperationAuthority(scopes, claim, request, context, cancellationToken));
+        return InvokeMeteredAsync(scopes, claim, request, handler, context, request.Input, cancellationToken);
+    }
 
-        async ValueTask<JsonElement> InvokeBatchAsync()
+    private static async ValueTask<JsonElement> InvokeBatchAsync(
+        IServiceScopeFactory? scopes, SupervisedClaim? claim, IsolatedWorkerRequest request,
+        DurableJobInvoker handler, JobAttemptContext context, CancellationToken cancellationToken)
+    {
+        if (scopes is null || claim is null)
         {
-            if (scopes is null || claim is null) throw new InvalidOperationException("A batch requires a live supervisor claim.");
-            await using var scope = scopes.CreateAsyncScope();
-            var store = scope.ServiceProvider.GetRequiredService<AttemptSupervisor>().Operations;
-            var batch = await store.BeginBatchAsync(claim, request, cancellationToken);
-            if (batch.Members.IsEmpty)
-                return JsonSerializer.SerializeToElement([], DurableDefaultJsonContext.Default.BatchOutputs);
-            var payload = JsonSerializer.SerializeToElement(batch, DurableDefaultJsonContext.Default.BatchInput);
-            return handler.Job.OperationDependencies.IsDefaultOrEmpty ? await handler.Invoke(context, payload, cancellationToken) :
-                await InvokeMeteredAsync(new OperationAuthority(scopes, claim, request, context, cancellationToken), payload);
+            throw new InvalidOperationException("A batch requires a live supervisor claim.");
         }
 
-        async ValueTask<JsonElement> InvokeMeteredAsync(OperationAuthority operations, JsonElement? input = null)
+        await using var scope = scopes.CreateAsyncScope();
+        var store = scope.ServiceProvider.GetRequiredService<AttemptSupervisor>().Operations;
+        var batch = await store.BeginBatchAsync(claim, request, cancellationToken);
+        if (batch.Members.IsEmpty)
         {
-            await using var authority = operations;
-            var result = await handler.Invoke(context with { Operations = operations }, input ?? request.Input, cancellationToken);
-            await operations.DrainAsync();
-            operations.ThrowIfDeferred();
-            return result;
+            return JsonSerializer.SerializeToElement([], DurableDefaultJsonContext.Default.BatchOutputs);
         }
+
+        var payload = JsonSerializer.SerializeToElement(batch, DurableDefaultJsonContext.Default.BatchInput);
+        return handler.Job.OperationDependencies.IsDefaultOrEmpty
+            ? await handler.Invoke(context, payload, cancellationToken)
+            : await InvokeMeteredAsync(scopes, claim, request, handler, context, payload, cancellationToken);
+    }
+
+    private static async ValueTask<JsonElement> InvokeMeteredAsync(
+        IServiceScopeFactory scopes, SupervisedClaim claim, IsolatedWorkerRequest request, DurableJobInvoker handler,
+        JobAttemptContext context, JsonElement input, CancellationToken cancellationToken)
+    {
+        await using var operations = new OperationAuthority(scopes, claim, request, context, cancellationToken);
+        var result = await handler.Invoke(context with { Operations = operations }, input, cancellationToken);
+        await operations.DrainAsync();
+        operations.ThrowIfDeferred();
+        return result;
     }
 }

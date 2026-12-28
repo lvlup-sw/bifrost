@@ -1,12 +1,11 @@
-using System.Buffers;
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
+using Bifrost.Buffers;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Effects;
 using Bifrost.Durable.Workflow.Kernel;
@@ -73,7 +72,7 @@ public sealed partial class DurableOutcomeWriter(
         DispatchAddress address, Guid workId, Guid leaseId, AllocationOutcome outcome, DurableTypedResult? result,
         RecoveryEpoch? recoveryFence, CancellationToken cancellationToken) =>
         this.WriteAsync(address, workId, outcome, result,
-            this.LeaseWrite(address, workId, leaseId),
+            new OutcomeWrite(leaseId),
             cancellationToken, batchLeaseCompletion: true, recoveryFence: recoveryFence, fastLeaseId: leaseId);
 
     internal Task<OutcomeResult> CompleteClaimedVisitAsync(
@@ -83,7 +82,7 @@ public sealed partial class DurableOutcomeWriter(
         var claim = claimed.Claim;
         ArgumentOutOfRangeException.ThrowIfEqual(claim.LeaseId, Guid.Empty);
         return this.WriteAsync(claim.Address, claim.WorkId, outcome, result,
-            this.LeaseWrite(claim.Address, claim.WorkId, claim.LeaseId),
+            new OutcomeWrite(claim.LeaseId),
             cancellationToken, batchLeaseCompletion: true, fastLeaseId: claim.LeaseId, preloadedVisit: claimed.Document);
     }
 
@@ -128,22 +127,34 @@ public sealed partial class DurableOutcomeWriter(
         ArgumentOutOfRangeException.ThrowIfEqual(workId, Guid.Empty);
         var (completed, commit) = await transactions.ExecuteInCallerTransactionAsync(
             ExecutionTransaction.Outcome, address.InvocationId, transaction,
-            (context, token) => this.WriteInTransactionAsync(context, address, workId, outcome, result,
-                this.LeaseWrite(address, workId, leaseId), token, refill: false),
+            (owner: this, address, workId, leaseId, outcome, result),
+            static (state, context, token) => state.owner.WriteInTransactionAsync(context, state.address, state.workId, state.outcome, state.result,
+                new OutcomeWrite(state.leaseId), token, refill: false),
             cancellationToken);
-        return new(completed, commit.Then(() => _ = DurableExecutionTelemetry.ObserveOutcomeAsync(() => Task.FromResult(completed))));
+        return new(completed, commit.Then(completed, DurableExecutionTelemetry.RecordOutcome));
     }
 
-    private Func<WorkflowTransactionContext, long, AllocationOutcome, CancellationToken, Task<OutcomeResult>> LeaseWrite(
-        DispatchAddress address, Guid workId, Guid leaseId) =>
-        (context, activeGeneration, staged, cancellationToken) => allocator.CompleteLockedScopeAsync(
-            context.Transaction, address, activeGeneration, workId, leaseId, staged, cancellationToken);
+    private readonly record struct OutcomeWrite(Guid LeaseId, AllocationDecision? Decision = null, SupervisedCommit? Supervised = null);
+
+    private Task<OutcomeResult> WriteLockedAsync(
+        WorkflowTransactionContext context, DispatchAddress address, Guid workId, OutcomeWrite write,
+        long generation, AllocationOutcome staged, CancellationToken cancellationToken)
+    {
+        if (write.Supervised is { } supervised)
+        {
+            return supervised.CommitAsync(context, generation, staged, cancellationToken);
+        }
+
+        return write.Decision is { } decision
+            ? allocator.DecideLockedScopeAsync(context.Transaction, address, generation, workId, decision with { Outcome = staged }, cancellationToken)
+            : allocator.CompleteLockedScopeAsync(context.Transaction, address, generation, workId, write.LeaseId, staged, cancellationToken);
+    }
 
     internal Task<OutcomeResult> CompleteWithEffectAsync(
         DispatchAddress address, Guid workId, Guid leaseId, DurableTypedResult result, WorkflowEffectIntent effect,
         CancellationToken cancellationToken, RecoveryEpoch? recoveryFence = null) =>
         this.WriteAsync(address, workId, new AllocationOutcome(AllocationOutcomeKind.Succeeded), result,
-            this.LeaseWrite(address, workId, leaseId),
+            new OutcomeWrite(leaseId),
             cancellationToken, effect, recoveryFence: recoveryFence);
 
     internal Task<OutcomeResult> CompleteInferenceAsync(
@@ -153,8 +164,7 @@ public sealed partial class DurableOutcomeWriter(
         var admission = inference.Admission;
         return this.WriteAsync(admission.Address, admission.WorkId, new(AllocationOutcomeKind.Succeeded),
             new(admission.ResultSchema, inference.Candidate.Output),
-            (context, activeGeneration, staged, cancellationToken) => allocator.CompleteLockedScopeAsync(
-                context.Transaction, admission.Address, activeGeneration, admission.WorkId, admission.LeaseId, staged, cancellationToken),
+            new OutcomeWrite(admission.LeaseId),
             cancellationToken, effect, inference, recoveryFence: recoveryFence);
     }
 
@@ -207,23 +217,40 @@ public sealed partial class DurableOutcomeWriter(
             DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
         var plan = EmbeddedWorkflowKernelStore.PlanContinuation(
             pool.PoolName, step.ExpectedRevision, origin, transition, activations, routes, transactions, now);
-        EmbeddedWorkflowKernelStore.KernelAppliedTransitionOutcome? committed = null;
+        var commit = new SupervisedCommit(allocator, transactions, claim, kernel, step, pool, plan);
         var outcome = await transactions.ExecuteScopedAsync(
             ExecutionTransaction.Outcome, claim.Address.InvocationId, null, new RecoveryScope(claim.Address.Tenant, claim.Address.Scope),
-            (context, ct) => this.WriteInTransactionAsync(context, claim.Address, claim.WorkId, success, result,
-                CommitAsync, ct, effect, inference, recoveryFence, refill: false, preloadedVisit: step.View),
+            (owner: this, claim, result, inference, effect, recoveryFence, step, success, commit),
+            static (state, context, ct) => state.owner.WriteInTransactionAsync(
+                context, state.claim.Address, state.claim.WorkId, state.success, state.result, new OutcomeWrite(default, Supervised: state.commit),
+                ct, state.effect, state.inference, state.recoveryFence, refill: false, preloadedVisit: state.step.View),
             cancellationToken);
 
-        if (outcome.Status == OutcomeStatus.Applied && committed is { Applied: true })
+        if (outcome.Status == OutcomeStatus.Applied && commit.Committed is { Applied: true } committed)
         {
-            await EmbeddedWorkflowKernelStore.FlushRelayWakesAsync(plan.Wakes,
-                error => transactions.ReportOutboxFlushFailure(ExecutionTransaction.Outcome, claim.Address.InvocationId, error));
+            await EmbeddedWorkflowKernelStore.FlushRelayWakesAsync(plan.Wakes, commit.ReportFailure);
             EmbeddedWorkflowKernelStore.NotifyKernelAfterTransitionCommit(transactions, committed);
         }
 
         return outcome.Status;
+    }
 
-        async Task<OutcomeResult> CommitAsync(
+    /// <summary>Tracks the applied kernel transition until the enclosing transaction has committed.</summary>
+    private sealed class SupervisedCommit(
+        PostgresAllocator allocator,
+        WorkflowTransactions transactions,
+        SupervisedClaim claim,
+        EmbeddedWorkflowKernelService kernel,
+        KernelSupervisedStep step,
+        EmbeddedWorkflowKernelService.EmbeddedPoolKernel pool,
+        EmbeddedWorkflowKernelStore.PlannedContinuation plan)
+    {
+        internal EmbeddedWorkflowKernelStore.KernelAppliedTransitionOutcome? Committed { get; private set; }
+
+        internal void ReportFailure(Exception error) =>
+            transactions.ReportOutboxFlushFailure(ExecutionTransaction.Outcome, claim.Address.InvocationId, error);
+
+        internal async Task<OutcomeResult> CommitAsync(
             WorkflowTransactionContext context, long generation, AllocationOutcome staged, CancellationToken ct)
         {
             if (staged.Kind != AllocationOutcomeKind.Succeeded)
@@ -236,11 +263,11 @@ public sealed partial class DurableOutcomeWriter(
                 return new(OutcomeStatus.Stale);
             }
 
-            committed = await EmbeddedWorkflowKernelStore.CommitKernelTransitionAsync(
+            this.Committed = await EmbeddedWorkflowKernelStore.CommitKernelTransitionAsync(
                 pool, pool.PoolName, claim.Address.Tenant, step.Run, step.ExpectedRevision, null,
                 plan.Transition, plan.Sides, context.Transaction, ct, plannedComposition: plan.Composition,
                 carrierClaim: step.ClaimFor(claim).Claim, carriers: kernel);
-            if (!committed.Applied)
+            if (!this.Committed.Applied)
             {
                 return new(OutcomeStatus.Stale);
             }
@@ -267,8 +294,7 @@ public sealed partial class DurableOutcomeWriter(
     {
         ArgumentNullException.ThrowIfNull(decision);
         return this.WriteAsync(address, workId, decision.Outcome, result,
-            (context, activeGeneration, staged, cancellationToken) => allocator.DecideLockedScopeAsync(
-                context.Transaction, address, activeGeneration, workId, decision with { Outcome = staged }, cancellationToken),
+            new OutcomeWrite(default, decision),
             cancellationToken);
     }
 
@@ -276,34 +302,13 @@ public sealed partial class DurableOutcomeWriter(
         WorkflowTransactionContext context, DispatchAddress address, Guid workId, AllocationDecision decision,
         DurableTypedResult? result, CancellationToken cancellationToken) =>
         this.WriteInTransactionAsync(context, address, workId, decision.Outcome, result,
-            (current, activeGeneration, staged, cancellationToken) => allocator.DecideLockedScopeAsync(
-                current.Transaction, address, activeGeneration, workId, decision with { Outcome = staged }, cancellationToken),
+            new OutcomeWrite(default, decision),
             cancellationToken);
 
     internal static string Digest(string value)
     {
         ArgumentNullException.ThrowIfNull(value);
-        int maxBytes = Encoding.UTF8.GetMaxByteCount(value.Length);
-        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
-        if (maxBytes <= 1024)
-        {
-            Span<byte> utf8 = stackalloc byte[maxBytes];
-            int written = Encoding.UTF8.GetBytes(value, utf8);
-            SHA256.HashData(utf8[..written], hash);
-            return Convert.ToHexStringLower(hash);
-        }
-
-        byte[] rented = ArrayPool<byte>.Shared.Rent(maxBytes);
-        try
-        {
-            int written = Encoding.UTF8.GetBytes(value, rented);
-            SHA256.HashData(rented.AsSpan(0, written), hash);
-            return Convert.ToHexStringLower(hash);
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(rented);
-        }
+        return Utf8Sha256.HexLower(value);
     }
 
     internal static void EnsureUniqueJsonProperties(ReadOnlySpan<byte> utf8, ReadOnlyMemory<byte> rentedMemory = default)
@@ -325,6 +330,27 @@ public sealed partial class DurableOutcomeWriter(
 
         while (reader.Read())
         {
+            if (HandleFallbackParseCheck(utf8, rentedMemory, scopeStarts, props, ref depth, ref propCount, reader, out anyToken))
+            {
+                return;
+            }
+        }
+
+        if (!anyToken)
+        {
+            FallbackParseCheck(utf8, rentedMemory);
+        }
+
+        static bool HandleFallbackParseCheck(
+            ReadOnlySpan<byte> utf8,
+            ReadOnlyMemory<byte> rentedMemory,
+            Span<int> scopeStarts,
+            Span<(int Offset, int Length)> props,
+            ref int depth,
+            ref int propCount,
+            Utf8JsonReader reader,
+            out bool anyToken)
+        {
             anyToken = true;
             switch (reader.TokenType)
             {
@@ -332,7 +358,7 @@ public sealed partial class DurableOutcomeWriter(
                     if (depth >= scopeStarts.Length)
                     {
                         FallbackParseCheck(utf8, rentedMemory);
-                        return;
+                        return true;
                     }
 
                     scopeStarts[depth++] = propCount;
@@ -346,7 +372,7 @@ public sealed partial class DurableOutcomeWriter(
                     if (reader.ValueIsEscaped || propCount >= props.Length)
                     {
                         FallbackParseCheck(utf8, rentedMemory);
-                        return;
+                        return true;
                     }
 
                     int offset = (int)reader.TokenStartIndex + 1;
@@ -365,11 +391,8 @@ public sealed partial class DurableOutcomeWriter(
                     props[propCount++] = (offset, len);
                     break;
             }
-        }
 
-        if (!anyToken)
-        {
-            FallbackParseCheck(utf8, rentedMemory);
+            return false;
         }
     }
 
@@ -382,9 +405,26 @@ public sealed partial class DurableOutcomeWriter(
         context.Documents.Store(document with { Visit = document.Visit with { Phase = phase, LastOutcomeRevision = receipt.Revision } });
     }
 
+    private readonly record struct PendingOutcome(
+        DurableOutcomeWriter Owner,
+        DispatchAddress Address,
+        Guid WorkId,
+        AllocationOutcome Outcome,
+        DurableTypedResult? Result,
+        OutcomeWrite Write,
+        WorkflowEffectIntent? Effect,
+        InferenceCompletion? Inference,
+        RecoveryEpoch? RecoveryFence,
+        WorkflowVisitDocument? Visit)
+    {
+        internal Task<OutcomeResult> StageAsync(WorkflowTransactionContext context, CancellationToken token) =>
+            this.Owner.WriteInTransactionAsync(context, this.Address, this.WorkId, this.Outcome, this.Result, this.Write, token,
+                this.Effect, this.Inference, this.RecoveryFence, preloadedVisit: this.Visit);
+    }
+
     private Task<OutcomeResult> WriteAsync(
         DispatchAddress address, Guid workId, AllocationOutcome outcome, DurableTypedResult? result,
-        Func<WorkflowTransactionContext, long, AllocationOutcome, CancellationToken, Task<OutcomeResult>> write,
+        OutcomeWrite write,
         CancellationToken cancellationToken, WorkflowEffectIntent? effect = null, InferenceCompletion? inference = null,
         bool batchLeaseCompletion = false, RecoveryEpoch? recoveryFence = null, Guid? fastLeaseId = null,
         WorkflowVisitDocument? preloadedVisit = null)
@@ -393,38 +433,25 @@ public sealed partial class DurableOutcomeWriter(
         ArgumentNullException.ThrowIfNull(outcome);
         ArgumentOutOfRangeException.ThrowIfEqual(workId, Guid.Empty);
 
-        Task<OutcomeResult> Stage(WorkflowTransactionContext context, CancellationToken cancellationToken) =>
-            this.WriteInTransactionAsync(
-                context,
-                address,
-                workId,
-                outcome,
-                result,
-                write,
-                cancellationToken,
-                effect,
-                inference,
-                recoveryFence,
-                preloadedVisit: preloadedVisit);
-
+        var pending = new PendingOutcome(this, address, workId, outcome, result, write, effect, inference, recoveryFence, preloadedVisit);
         if (batchLeaseCompletion && transactions.CompletionBatch is { } batch)
         {
+            Func<WorkflowTransactionContext, CancellationToken, Task<OutcomeResult>> stage = pending.StageAsync;
             FastBatchLeaseCompletion? fastCompletion = fastLeaseId is { } validLease && effect is null && inference is null && recoveryFence is null
-                ? new FastBatchLeaseCompletion(this, address, workId, validLease, outcome, result, Stage, preloadedVisit)
+                ? new FastBatchLeaseCompletion(this, address, workId, validLease, outcome, result, stage, preloadedVisit)
                 : null;
             return DurableExecutionTelemetry.ObserveOutcomeAsync(
-                () => batch.SubmitAsync(transactions, address, Stage, cancellationToken, fastCompletion));
+                batch.SubmitAsync(transactions, address, stage, cancellationToken, fastCompletion));
         }
 
-        return DurableExecutionTelemetry.ObserveOutcomeAsync(() => transactions.ExecuteScopedAsync(
+        return DurableExecutionTelemetry.ObserveOutcomeAsync(transactions.ExecuteScopedAsync(
             ExecutionTransaction.Outcome, address.InvocationId, null, new RecoveryScope(address.Tenant, address.Scope),
-            Stage,
-            cancellationToken));
+            pending, static (state, context, ct) => state.StageAsync(context, ct), cancellationToken));
     }
 
     private async Task<OutcomeResult> WriteInTransactionAsync(
         WorkflowTransactionContext context, DispatchAddress address, Guid workId, AllocationOutcome outcome,
-        DurableTypedResult? result, Func<WorkflowTransactionContext, long, AllocationOutcome, CancellationToken, Task<OutcomeResult>> write,
+        DurableTypedResult? result, OutcomeWrite write,
         CancellationToken cancellationToken, WorkflowEffectIntent? effect = null, InferenceCompletion? inference = null,
         RecoveryEpoch? recoveryFence = null, bool refill = true, WorkflowVisitDocument? preloadedVisit = null)
     {
@@ -486,8 +513,8 @@ public sealed partial class DurableOutcomeWriter(
         var staged = outcome with { ResultReference = resultDigest };
         long activeGeneration = observed.ActiveGeneration;
         var committed = effect is null
-            ? await write(context, activeGeneration, staged, cancellationToken)
-            : await CompleteEffectOutcomeAsync(context, address, activeGeneration, workId, staged, effect, write, cancellationToken);
+            ? await this.WriteLockedAsync(context, address, workId, write, activeGeneration, staged, cancellationToken)
+            : await this.CompleteEffectOutcomeAsync(context, address, activeGeneration, workId, staged, effect, write, cancellationToken);
 
         if (committed.Receipt?.Outcome.Kind != AllocationOutcomeKind.Succeeded)
         {
@@ -577,14 +604,14 @@ public sealed partial class DurableOutcomeWriter(
             || InferenceCompletion.RequiresEvidence(active.Manifest, intent.Job);
     }
 
-    private static async Task<OutcomeResult> CompleteEffectOutcomeAsync(
+    private async Task<OutcomeResult> CompleteEffectOutcomeAsync(
         WorkflowTransactionContext context, DispatchAddress address, long activeGeneration, Guid workId, AllocationOutcome outcome,
-        WorkflowEffectIntent effect, Func<WorkflowTransactionContext, long, AllocationOutcome, CancellationToken, Task<OutcomeResult>> write,
+        WorkflowEffectIntent effect, OutcomeWrite write,
         CancellationToken cancellationToken)
     {
         const string savepoint = "outcome_effect_evidence";
         await context.Transaction.SaveAsync(savepoint, cancellationToken);
-        var staged = await write(context, activeGeneration, outcome, cancellationToken);
+        var staged = await this.WriteLockedAsync(context, address, workId, write, activeGeneration, outcome, cancellationToken);
         if (staged.Receipt is not { } receipt || staged.Status is not (OutcomeStatus.Applied or OutcomeStatus.Duplicate))
         {
             return staged;
@@ -599,7 +626,7 @@ public sealed partial class DurableOutcomeWriter(
         await context.Transaction.RollbackAsync(savepoint, cancellationToken);
         return staged.Status == OutcomeStatus.Duplicate
             ? new OutcomeResult(OutcomeStatus.Conflict)
-            : await write(context, activeGeneration, new(AllocationOutcomeKind.ReviewRequired,
+            : await this.WriteLockedAsync(context, address, workId, write, activeGeneration, new(AllocationOutcomeKind.ReviewRequired,
                 Reason: "The activation's selected effect does not have an exact applied journal event."), cancellationToken);
     }
 
@@ -682,10 +709,12 @@ public sealed partial class DurableOutcomeWriter(
                 EnsureNoTrailingComma(JsonMarshal.GetRawUtf8Value(element));
                 foreach (var item in element.EnumerateArray())
                 {
-                    if (item.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
+                    if (item.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array))
                     {
-                        EnsureUniqueElementProperties(item, depth + 1);
+                        continue;
                     }
+
+                    EnsureUniqueElementProperties(item, depth + 1);
                 }
 
                 break;

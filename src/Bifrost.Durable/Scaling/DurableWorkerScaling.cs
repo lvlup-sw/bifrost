@@ -5,13 +5,14 @@
 // =============================================================================
 
 using System.Diagnostics.Metrics;
+using Bifrost.Concurrency;
 
 namespace Bifrost.Durable;
 
 /// <summary>Scales a worker pool in steps as durable runnable demand changes.</summary>
 public sealed class DurableWorkerScaling : IWorkerTarget
 {
-    private static readonly Meter Meter = new("Bifrost.Durable");
+    private static readonly Meter Meter = ProcessLifetime.Own(new Meter("Bifrost.Durable")).Value;
     private static readonly Gauge<long> ActiveClaims = Meter.CreateGauge<long>("bifrost.durable.claims.active");
     private static readonly Gauge<long> RunnableWork = Meter.CreateGauge<long>("bifrost.durable.work.runnable");
     private static readonly Gauge<long> BlockedWork = Meter.CreateGauge<long>("bifrost.durable.work.blocked");

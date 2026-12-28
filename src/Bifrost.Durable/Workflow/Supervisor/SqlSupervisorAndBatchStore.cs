@@ -8,6 +8,7 @@ using System.Text.Json;
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -24,16 +25,18 @@ internal static class SqlSupervisorAndBatchStore
     internal static string SchemaOf(VisitAndResultSession session) =>
         session.DocumentStore.Options.DatabaseSchemaName;
 
+    private static NpgsqlConnection RequireConnection(WorkflowTransactionContext context) =>
+        context.Transaction.Connection ?? throw new InvalidOperationException("Transaction has no active connection.");
+
     internal static Task<WorkflowSupervisorBudget?> LoadBudgetAsync(
         WorkflowTransactionContext context, string budgetId, CancellationToken cancellationToken) =>
-        LoadBudgetAsync(context.Transaction.Connection!, context.Transaction, SchemaOf(context), budgetId, cancellationToken);
+        LoadBudgetAsync(RequireConnection(context), context.Transaction, SchemaOf(context), budgetId, cancellationToken);
 
     internal static async Task<WorkflowSupervisorBudget?> LoadBudgetAsync(
         VisitAndResultStore documents, string budgetId, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.DataSource.CreateConnection();
-        await conn.OpenAsync(cancellationToken);
-        return await LoadBudgetAsync(conn, null, SchemaOf(documents), budgetId, cancellationToken);
+        await using var scope = await WorkflowConnectionScope.OpenAsync(documents.DataSource, cancellationToken);
+        return await LoadBudgetAsync(scope.Connection, null, SchemaOf(documents), budgetId, cancellationToken);
     }
 
     internal static async Task<WorkflowSupervisorBudget?> LoadBudgetAsync(
@@ -48,23 +51,25 @@ internal static class SqlSupervisorAndBatchStore
             """,
             connection,
             transaction);
-        cmd.Parameters.AddWithValue(serviceSchema);
-        cmd.Parameters.AddWithValue(budgetId);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(serviceSchema)
+            .Text(budgetId);
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
         {
             return null;
         }
 
-        var limits = JsonSerializer.Deserialize(reader.GetString(0), DurableDefaultJsonContext.Default.SupervisorLimits)
+        var row = PgRowReader.Over(reader);
+        var limits = JsonSerializer.Deserialize(row.String(0), DurableDefaultJsonContext.Default.SupervisorLimits)
             ?? throw new InvalidOperationException("Corrupt supervisor budget limits payload.");
         return new WorkflowSupervisorBudget(
             budgetId,
             limits,
-            reader.GetInt32(1),
-            reader.GetInt32(2),
-            reader.GetInt32(3),
-            reader.GetInt64(4));
+            row.Int32(1),
+            row.Int32(2),
+            row.Int32(3),
+            row.Int64(4));
     }
 
     internal static async Task EnsureBudgetCreatedAsync(
@@ -72,16 +77,19 @@ internal static class SqlSupervisorAndBatchStore
         CancellationToken cancellationToken)
     {
         string limitsJson = JsonSerializer.Serialize(limits, DurableDefaultJsonContext.Default.SupervisorLimits);
-        await using var cmd = dataSource.CreateCommand(
+        await using var scope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        await using var cmd = new NpgsqlCommand(
             """
             INSERT INTO bifrost_allocation.supervisor_budget
                 (service_schema, budget_id, limits_json, cpu, providers, waits, spend)
             VALUES ($1, $2, $3::jsonb, 0, 0, 0, 0)
             ON CONFLICT (service_schema, budget_id) DO NOTHING
-            """);
-        cmd.Parameters.AddWithValue(serviceSchema);
-        cmd.Parameters.AddWithValue(budgetId);
-        cmd.Parameters.AddWithValue(NpgsqlDbType.Jsonb, limitsJson);
+            """,
+            scope.Connection);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(serviceSchema)
+            .Text(budgetId)
+            .Jsonb(limitsJson);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -105,28 +113,28 @@ internal static class SqlSupervisorAndBatchStore
             """,
             context.Transaction.Connection,
             context.Transaction);
-        cmd.Parameters.AddWithValue(SchemaOf(context));
-        cmd.Parameters.AddWithValue(budgetId);
-        cmd.Parameters.AddWithValue(cpuDelta);
-        cmd.Parameters.AddWithValue(providersDelta);
-        cmd.Parameters.AddWithValue(waitsDelta);
-        cmd.Parameters.AddWithValue(spendDelta);
-        cmd.Parameters.AddWithValue(limits.CpuSlots);
-        cmd.Parameters.AddWithValue(limits.ProviderPermits);
-        cmd.Parameters.AddWithValue(limits.WaitSlots);
-        cmd.Parameters.AddWithValue(limits.SpendLimit);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(SchemaOf(context))
+            .Text(budgetId)
+            .Int(cpuDelta)
+            .Int(providersDelta)
+            .Int(waitsDelta)
+            .BigInt(spendDelta)
+            .Int(limits.CpuSlots)
+            .Int(limits.ProviderPermits)
+            .Int(limits.WaitSlots)
+            .BigInt(limits.SpendLimit);
         return await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
     internal static async Task<int> CountBudgetsAsync(
         VisitAndResultStore documents, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.DataSource.CreateConnection();
-        await conn.OpenAsync(cancellationToken);
+        await using var scope = await WorkflowConnectionScope.OpenAsync(documents.DataSource, cancellationToken);
         await using var cmd = new NpgsqlCommand(
             "SELECT count(*)::int FROM bifrost_allocation.supervisor_budget WHERE service_schema = $1",
-            conn);
-        cmd.Parameters.AddWithValue(SchemaOf(documents));
+            scope.Connection);
+        PgParamBuilder.For(cmd.Parameters).Text(SchemaOf(documents));
         return (await cmd.ExecuteScalarAsync(cancellationToken)) is int count
             ? count
             : throw new InvalidOperationException("Expected integer scalar result.");
@@ -134,18 +142,17 @@ internal static class SqlSupervisorAndBatchStore
 
     internal static Task InsertLaunchAsync(
         WorkflowTransactionContext context, WorkflowSupervisorLaunch launch, CancellationToken cancellationToken) =>
-        WriteLaunchAsync(context.Transaction.Connection!, context.Transaction, SchemaOf(context), launch, upsert: false, cancellationToken);
+        WriteLaunchAsync(RequireConnection(context), context.Transaction, SchemaOf(context), launch, upsert: false, cancellationToken);
 
     internal static Task StoreLaunchAsync(
         WorkflowTransactionContext context, WorkflowSupervisorLaunch launch, CancellationToken cancellationToken) =>
-        WriteLaunchAsync(context.Transaction.Connection!, context.Transaction, SchemaOf(context), launch, upsert: true, cancellationToken);
+        WriteLaunchAsync(RequireConnection(context), context.Transaction, SchemaOf(context), launch, upsert: true, cancellationToken);
 
     internal static async Task StoreLaunchAsync(
         VisitAndResultStore documents, WorkflowSupervisorLaunch launch, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.DataSource.CreateConnection();
-        await conn.OpenAsync(cancellationToken);
-        await WriteLaunchAsync(conn, null, SchemaOf(documents), launch, upsert: true, cancellationToken);
+        await using var scope = await WorkflowConnectionScope.OpenAsync(documents.DataSource, cancellationToken);
+        await WriteLaunchAsync(scope.Connection, null, SchemaOf(documents), launch, upsert: true, cancellationToken);
     }
 
     internal static async Task WriteLaunchAsync(
@@ -154,6 +161,7 @@ internal static class SqlSupervisorAndBatchStore
     {
         string payloadJson = JsonSerializer.Serialize(launch, DurableDefaultJsonContext.Default.WorkflowSupervisorLaunch);
         var address = launch.Request.Address;
+        int? outcomeKind = launch.Outcome.HasValue ? (int)launch.Outcome.Value : null;
         string sql = upsert
             ? """
               INSERT INTO bifrost_allocation.supervisor_launch (
@@ -190,44 +198,44 @@ internal static class SqlSupervisorAndBatchStore
               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::jsonb, clock_timestamp())
               """;
         await using var cmd = new NpgsqlCommand(sql, connection, transaction);
-        cmd.Parameters.AddWithValue(serviceSchema);
-        cmd.Parameters.AddWithValue(launch.Id);
-        cmd.Parameters.AddWithValue(launch.WorkId);
-        cmd.Parameters.AddWithValue(address.Tenant);
-        cmd.Parameters.AddWithValue(address.Scope);
-        cmd.Parameters.AddWithValue(address.Generation);
-        cmd.Parameters.AddWithValue(address.InvocationId);
-        cmd.Parameters.AddWithValue(launch.Budget);
-        cmd.Parameters.AddWithValue(launch.Number);
-        cmd.Parameters.AddWithValue((int)launch.Phase);
-        cmd.Parameters.AddWithValue(launch.Metered);
-        cmd.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)launch.DependencyKey ?? DBNull.Value);
-        cmd.Parameters.AddWithValue(launch.DependencyHeld);
-        cmd.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, (object?)launch.DependencyWakeUntil ?? DBNull.Value);
-        cmd.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, (object?)launch.WaitUntil ?? DBNull.Value);
-        cmd.Parameters.AddWithValue(NpgsqlDbType.Integer, launch.Outcome.HasValue ? (int)launch.Outcome.Value : DBNull.Value);
-        cmd.Parameters.AddWithValue(launch.WaitCount);
-        cmd.Parameters.AddWithValue(NpgsqlDbType.Jsonb, payloadJson);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(serviceSchema)
+            .Uuid(launch.Id)
+            .Uuid(launch.WorkId)
+            .Text(address.Tenant)
+            .Text(address.Scope)
+            .BigInt(address.Generation)
+            .Uuid(address.InvocationId)
+            .Text(launch.Budget)
+            .Int(launch.Number)
+            .Int((int)launch.Phase)
+            .Bool(launch.Metered)
+            .Text(launch.DependencyKey)
+            .Bool(launch.DependencyHeld)
+            .TimestampTz(launch.DependencyWakeUntil)
+            .TimestampTz(launch.WaitUntil)
+            .Int(outcomeKind)
+            .BigInt(launch.WaitCount)
+            .Jsonb(payloadJson);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
     internal static Task<WorkflowSupervisorLaunch?> LoadLaunchAsync(
         WorkflowTransactionContext context, Guid launchId, CancellationToken cancellationToken, bool forUpdate = false) =>
-        LoadLaunchAsync(context.Transaction.Connection!, context.Transaction, SchemaOf(context), launchId, forUpdate, cancellationToken);
+        LoadLaunchAsync(RequireConnection(context), context.Transaction, SchemaOf(context), launchId, forUpdate, cancellationToken);
 
     internal static async Task<WorkflowSupervisorLaunch?> LoadLaunchAsync(
         VisitAndResultStore documents, Guid launchId, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.DataSource.CreateConnection();
-        await conn.OpenAsync(cancellationToken);
-        return await LoadLaunchAsync(conn, null, SchemaOf(documents), launchId, forUpdate: false, cancellationToken);
+        await using var scope = await WorkflowConnectionScope.OpenAsync(documents.DataSource, cancellationToken);
+        return await LoadLaunchAsync(scope.Connection, null, SchemaOf(documents), launchId, forUpdate: false, cancellationToken);
     }
 
     internal static async Task<WorkflowSupervisorLaunch?> LoadLaunchAsync(
         NpgsqlDataSource dataSource, string serviceSchema, Guid launchId, CancellationToken cancellationToken)
     {
-        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
-        return await LoadLaunchAsync(conn, null, serviceSchema, launchId, forUpdate: false, cancellationToken);
+        await using var scope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        return await LoadLaunchAsync(scope.Connection, null, serviceSchema, launchId, forUpdate: false, cancellationToken);
     }
 
     internal static async Task<WorkflowSupervisorLaunch?> LoadLaunchAsync(
@@ -238,8 +246,9 @@ internal static class SqlSupervisorAndBatchStore
             ? "SELECT payload::text FROM bifrost_allocation.supervisor_launch WHERE service_schema = $1 AND launch_id = $2 FOR UPDATE"
             : "SELECT payload::text FROM bifrost_allocation.supervisor_launch WHERE service_schema = $1 AND launch_id = $2";
         await using var cmd = new NpgsqlCommand(sql, connection, transaction);
-        cmd.Parameters.AddWithValue(serviceSchema);
-        cmd.Parameters.AddWithValue(launchId);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(serviceSchema)
+            .Uuid(launchId);
         return await cmd.ExecuteScalarAsync(cancellationToken) is string json
             ? DeserializeLaunch(json)
             : null;
@@ -247,7 +256,7 @@ internal static class SqlSupervisorAndBatchStore
 
     internal static Task<WorkflowSupervisorLaunch?> FindLatestLaunchByWorkAsync(
         WorkflowTransactionContext context, Guid workId, CancellationToken cancellationToken) =>
-        FindLatestLaunchByWorkAsync(context.Transaction.Connection!, context.Transaction, SchemaOf(context), workId, cancellationToken);
+        FindLatestLaunchByWorkAsync(RequireConnection(context), context.Transaction, SchemaOf(context), workId, cancellationToken);
 
     internal static async Task<WorkflowSupervisorLaunch?> FindLatestLaunchByWorkAsync(
         NpgsqlConnection connection, NpgsqlTransaction? transaction, string serviceSchema, Guid workId,
@@ -263,8 +272,9 @@ internal static class SqlSupervisorAndBatchStore
             """,
             connection,
             transaction);
-        cmd.Parameters.AddWithValue(serviceSchema);
-        cmd.Parameters.AddWithValue(workId);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(serviceSchema)
+            .Uuid(workId);
         return await cmd.ExecuteScalarAsync(cancellationToken) is string json
             ? DeserializeLaunch(json)
             : null;
@@ -283,9 +293,10 @@ internal static class SqlSupervisorAndBatchStore
             """,
             context.Transaction.Connection,
             context.Transaction);
-        cmd.Parameters.AddWithValue(SchemaOf(context));
-        cmd.Parameters.AddWithValue(workId);
-        cmd.Parameters.AddWithValue(beforeLaunchNumber);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(SchemaOf(context))
+            .Uuid(workId)
+            .Int(beforeLaunchNumber);
         return await cmd.ExecuteScalarAsync(cancellationToken) is string json
             ? DeserializeLaunch(json)
             : null;
@@ -293,48 +304,21 @@ internal static class SqlSupervisorAndBatchStore
 
     internal static Task<IReadOnlyList<WorkflowSupervisorLaunch>> ListLaunchesByWorkAsync(
         WorkflowTransactionContext context, Guid workId, CancellationToken cancellationToken) =>
-        ListLaunchesByWorkAsync(context.Transaction.Connection!, context.Transaction, SchemaOf(context), workId, 0, null, requireWaitUntil: false, cancellationToken);
+        ListLaunchesByWorkAsync(RequireConnection(context), context.Transaction, SchemaOf(context), workId, 0, null, requireWaitUntil: false, cancellationToken);
 
     internal static async Task<IReadOnlyList<WorkflowSupervisorLaunch>> ListLaunchesByWorkAsync(
         NpgsqlConnection connection, NpgsqlTransaction? transaction, string serviceSchema, Guid workId,
         int afterLaunchNumber, int? limit, bool requireWaitUntil, CancellationToken cancellationToken)
     {
-        string sql = requireWaitUntil
-            ? limit.HasValue
-                ? """
-                  SELECT payload::text
-                  FROM bifrost_allocation.supervisor_launch
-                  WHERE service_schema = $1 AND work_id = $2 AND launch_number > $3 AND wait_until IS NOT NULL
-                  ORDER BY launch_number ASC
-                  LIMIT $4
-                  """
-                : """
-                  SELECT payload::text
-                  FROM bifrost_allocation.supervisor_launch
-                  WHERE service_schema = $1 AND work_id = $2 AND launch_number > $3 AND wait_until IS NOT NULL
-                  ORDER BY launch_number ASC
-                  """
-            : limit.HasValue
-                ? """
-                  SELECT payload::text
-                  FROM bifrost_allocation.supervisor_launch
-                  WHERE service_schema = $1 AND work_id = $2 AND launch_number > $3
-                  ORDER BY launch_number ASC
-                  LIMIT $4
-                  """
-                : """
-                  SELECT payload::text
-                  FROM bifrost_allocation.supervisor_launch
-                  WHERE service_schema = $1 AND work_id = $2 AND launch_number > $3
-                  ORDER BY launch_number ASC
-                  """;
+        string sql = SelectListLaunchesByWorkSql(requireWaitUntil, limit.HasValue);
         await using var cmd = new NpgsqlCommand(sql, connection, transaction);
-        cmd.Parameters.AddWithValue(serviceSchema);
-        cmd.Parameters.AddWithValue(workId);
-        cmd.Parameters.AddWithValue(afterLaunchNumber);
-        if (limit.HasValue)
+        var parameters = PgParamBuilder.For(cmd.Parameters)
+            .Text(serviceSchema)
+            .Uuid(workId)
+            .Int(afterLaunchNumber);
+        if (limit is { } limitValue)
         {
-            cmd.Parameters.AddWithValue(limit.Value);
+            parameters.Int(limitValue);
         }
 
         var results = new List<WorkflowSupervisorLaunch>();
@@ -347,6 +331,37 @@ internal static class SqlSupervisorAndBatchStore
         return results;
     }
 
+    private static string SelectListLaunchesByWorkSql(bool requireWaitUntil, bool hasLimit) =>
+        (requireWaitUntil, hasLimit) switch
+        {
+            (true, true) => """
+                SELECT payload::text
+                FROM bifrost_allocation.supervisor_launch
+                WHERE service_schema = $1 AND work_id = $2 AND launch_number > $3 AND wait_until IS NOT NULL
+                ORDER BY launch_number ASC
+                LIMIT $4
+                """,
+            (true, false) => """
+                SELECT payload::text
+                FROM bifrost_allocation.supervisor_launch
+                WHERE service_schema = $1 AND work_id = $2 AND launch_number > $3 AND wait_until IS NOT NULL
+                ORDER BY launch_number ASC
+                """,
+            (false, true) => """
+                SELECT payload::text
+                FROM bifrost_allocation.supervisor_launch
+                WHERE service_schema = $1 AND work_id = $2 AND launch_number > $3
+                ORDER BY launch_number ASC
+                LIMIT $4
+                """,
+            (false, false) => """
+                SELECT payload::text
+                FROM bifrost_allocation.supervisor_launch
+                WHERE service_schema = $1 AND work_id = $2 AND launch_number > $3
+                ORDER BY launch_number ASC
+                """,
+        };
+
     internal static async Task<bool> HasAnyLaunchForWorkAsync(
         WorkflowTransactionContext context, Guid workId, CancellationToken cancellationToken)
     {
@@ -354,8 +369,9 @@ internal static class SqlSupervisorAndBatchStore
             "SELECT EXISTS(SELECT 1 FROM bifrost_allocation.supervisor_launch WHERE service_schema = $1 AND work_id = $2)",
             context.Transaction.Connection,
             context.Transaction);
-        cmd.Parameters.AddWithValue(SchemaOf(context));
-        cmd.Parameters.AddWithValue(workId);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(SchemaOf(context))
+            .Uuid(workId);
         return (await cmd.ExecuteScalarAsync(cancellationToken)) is bool flag
             ? flag
             : throw new InvalidOperationException("Expected boolean scalar result.");
@@ -364,13 +380,13 @@ internal static class SqlSupervisorAndBatchStore
     internal static async Task<int> CountLaunchesForWorkAsync(
         VisitAndResultStore documents, Guid workId, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.DataSource.CreateConnection();
-        await conn.OpenAsync(cancellationToken);
+        await using var scope = await WorkflowConnectionScope.OpenAsync(documents.DataSource, cancellationToken);
         await using var cmd = new NpgsqlCommand(
             "SELECT count(*)::int FROM bifrost_allocation.supervisor_launch WHERE service_schema = $1 AND work_id = $2",
-            conn);
-        cmd.Parameters.AddWithValue(SchemaOf(documents));
-        cmd.Parameters.AddWithValue(workId);
+            scope.Connection);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(SchemaOf(documents))
+            .Uuid(workId);
         return (await cmd.ExecuteScalarAsync(cancellationToken)) is int count
             ? count
             : throw new InvalidOperationException("Expected integer scalar result.");
@@ -379,12 +395,11 @@ internal static class SqlSupervisorAndBatchStore
     internal static async Task<int> CountAllLaunchesAsync(
         VisitAndResultStore documents, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.DataSource.CreateConnection();
-        await conn.OpenAsync(cancellationToken);
+        await using var scope = await WorkflowConnectionScope.OpenAsync(documents.DataSource, cancellationToken);
         await using var cmd = new NpgsqlCommand(
             "SELECT count(*)::int FROM bifrost_allocation.supervisor_launch WHERE service_schema = $1",
-            conn);
-        cmd.Parameters.AddWithValue(SchemaOf(documents));
+            scope.Connection);
+        PgParamBuilder.For(cmd.Parameters).Text(SchemaOf(documents));
         return (await cmd.ExecuteScalarAsync(cancellationToken)) is int count
             ? count
             : throw new InvalidOperationException("Expected integer scalar result.");
@@ -401,9 +416,10 @@ internal static class SqlSupervisorAndBatchStore
             """,
             context.Transaction.Connection,
             context.Transaction);
-        cmd.Parameters.AddWithValue(SchemaOf(context));
-        cmd.Parameters.AddWithValue(budgetId);
-        cmd.Parameters.AddWithValue(tenant);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(SchemaOf(context))
+            .Text(budgetId)
+            .Text(tenant);
         return (await cmd.ExecuteScalarAsync(cancellationToken)) is int count
             ? count
             : throw new InvalidOperationException("Expected integer scalar result.");
@@ -425,10 +441,11 @@ internal static class SqlSupervisorAndBatchStore
             """,
             context.Transaction.Connection,
             context.Transaction);
-        cmd.Parameters.AddWithValue(SchemaOf(context));
-        cmd.Parameters.AddWithValue(excludedLaunchId);
-        cmd.Parameters.AddWithValue(dependencyKey);
-        cmd.Parameters.AddWithValue(now);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(SchemaOf(context))
+            .Uuid(excludedLaunchId)
+            .Text(dependencyKey)
+            .TimestampTz(now);
         return (await cmd.ExecuteScalarAsync(cancellationToken)) is int count
             ? count
             : throw new InvalidOperationException("Expected integer scalar result.");
@@ -438,7 +455,8 @@ internal static class SqlSupervisorAndBatchStore
         NpgsqlDataSource dataSource, string serviceSchema, string budgetId, string tenant,
         CancellationToken cancellationToken)
     {
-        await using var cmd = dataSource.CreateCommand(
+        await using var scope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        await using var cmd = new NpgsqlCommand(
             """
             SELECT count(*)::int,
                    count(*) FILTER (WHERE tenant = $3)::int,
@@ -446,24 +464,28 @@ internal static class SqlSupervisorAndBatchStore
                    count(*) FILTER (WHERE tenant = $3 AND phase = 1)::int
             FROM bifrost_allocation.supervisor_launch
             WHERE service_schema = $1 AND budget_id = $2 AND phase <> 2
-            """);
-        cmd.Parameters.AddWithValue(serviceSchema);
-        cmd.Parameters.AddWithValue(budgetId);
-        cmd.Parameters.AddWithValue(tenant);
+            """,
+            scope.Connection);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(serviceSchema)
+            .Text(budgetId)
+            .Text(tenant);
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         _ = await reader.ReadAsync(cancellationToken);
+        var row = PgRowReader.Over(reader);
         return new SupervisorProviderOccupancy(
-            reader.GetInt32(0),
-            reader.GetInt32(1),
-            reader.GetInt32(2),
-            reader.GetInt32(3));
+            row.Int32(0),
+            row.Int32(1),
+            row.Int32(2),
+            row.Int32(3));
     }
 
     internal static async Task<IReadOnlyList<WorkflowSupervisorLaunch>> ReadRetiredAsync(
         NpgsqlDataSource dataSource, string serviceSchema, string budgetId, int limit,
         CancellationToken cancellationToken)
     {
-        await using var cmd = dataSource.CreateCommand(
+        await using var scope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        await using var cmd = new NpgsqlCommand(
             """
             SELECT l.payload::text
             FROM bifrost_allocation.supervisor_launch AS l
@@ -486,10 +508,12 @@ internal static class SqlSupervisorAndBatchStore
               AND i.generation = l.generation
               AND (g.generation > i.generation OR o.outcome_kind IS NOT NULL)
             LIMIT $3
-            """);
-        cmd.Parameters.AddWithValue(serviceSchema);
-        cmd.Parameters.AddWithValue(budgetId);
-        cmd.Parameters.AddWithValue(limit);
+            """,
+            scope.Connection);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(serviceSchema)
+            .Text(budgetId)
+            .Int(limit);
         var launches = new List<WorkflowSupervisorLaunch>();
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -517,22 +541,22 @@ internal static class SqlSupervisorAndBatchStore
                 expires_at = EXCLUDED.expires_at
             """,
             connection);
-        cmd.Parameters.AddWithValue(serviceSchema);
-        cmd.Parameters.AddWithValue(document.Id);
-        cmd.Parameters.AddWithValue(document.EffectId);
-        cmd.Parameters.AddWithValue(document.ActivationId);
-        cmd.Parameters.AddWithValue(document.ExecutableDigest);
-        cmd.Parameters.AddWithValue(document.ResultJson);
-        cmd.Parameters.AddWithValue(document.ExpiresAt);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(serviceSchema)
+            .Uuid(document.Id)
+            .Uuid(document.EffectId)
+            .Text(document.ActivationId)
+            .Text(document.ExecutableDigest)
+            .Text(document.ResultJson)
+            .TimestampTz(document.ExpiresAt);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
     internal static async Task<InProcessLaunchOutputDocument?> LoadLaunchOutputAsync(
         VisitAndResultStore documents, Guid launchId, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.DataSource.CreateConnection();
-        await conn.OpenAsync(cancellationToken);
-        return await LoadLaunchOutputAsync(conn, SchemaOf(documents), launchId, cancellationToken);
+        await using var scope = await WorkflowConnectionScope.OpenAsync(documents.DataSource, cancellationToken);
+        return await LoadLaunchOutputAsync(scope.Connection, SchemaOf(documents), launchId, cancellationToken);
     }
 
     internal static async Task<InProcessLaunchOutputDocument?> LoadLaunchOutputAsync(
@@ -545,21 +569,23 @@ internal static class SqlSupervisorAndBatchStore
             WHERE service_schema = $1 AND launch_id = $2
             """,
             connection);
-        cmd.Parameters.AddWithValue(serviceSchema);
-        cmd.Parameters.AddWithValue(launchId);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(serviceSchema)
+            .Uuid(launchId);
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
         {
             return null;
         }
 
+        var row = PgRowReader.Over(reader);
         return new InProcessLaunchOutputDocument(
             launchId,
-            reader.GetGuid(0),
-            reader.GetString(1),
-            reader.GetString(2),
-            reader.GetString(3),
-            await reader.GetFieldValueAsync<DateTimeOffset>(4, cancellationToken));
+            row.Guid(0),
+            row.String(1),
+            row.String(2),
+            row.String(3),
+            row.DateTimeOffset(4));
     }
 
     internal static async Task DeleteExpiredLaunchOutputsAsync(
@@ -568,20 +594,20 @@ internal static class SqlSupervisorAndBatchStore
         await using var cmd = new NpgsqlCommand(
             "DELETE FROM bifrost_allocation.launch_output WHERE service_schema = $1 AND expires_at < $2",
             connection);
-        cmd.Parameters.AddWithValue(serviceSchema);
-        cmd.Parameters.AddWithValue(now);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(serviceSchema)
+            .TimestampTz(now);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
     internal static async Task<int> CountLaunchOutputsAsync(
         VisitAndResultStore documents, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.DataSource.CreateConnection();
-        await conn.OpenAsync(cancellationToken);
+        await using var scope = await WorkflowConnectionScope.OpenAsync(documents.DataSource, cancellationToken);
         await using var cmd = new NpgsqlCommand(
             "SELECT count(*)::int FROM bifrost_allocation.launch_output WHERE service_schema = $1",
-            conn);
-        cmd.Parameters.AddWithValue(SchemaOf(documents));
+            scope.Connection);
+        PgParamBuilder.For(cmd.Parameters).Text(SchemaOf(documents));
         return (await cmd.ExecuteScalarAsync(cancellationToken)) is int count
             ? count
             : throw new InvalidOperationException("Expected integer scalar result.");
@@ -589,14 +615,13 @@ internal static class SqlSupervisorAndBatchStore
 
     internal static Task<WorkflowDependencyBucket?> LoadDependencyBucketAsync(
         WorkflowTransactionContext context, string dependencyKey, CancellationToken cancellationToken) =>
-        LoadDependencyBucketAsync(context.Transaction.Connection!, context.Transaction, SchemaOf(context), dependencyKey, cancellationToken);
+        LoadDependencyBucketAsync(RequireConnection(context), context.Transaction, SchemaOf(context), dependencyKey, cancellationToken);
 
     internal static async Task<WorkflowDependencyBucket?> LoadDependencyBucketAsync(
         VisitAndResultStore documents, string dependencyKey, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.DataSource.CreateConnection();
-        await conn.OpenAsync(cancellationToken);
-        return await LoadDependencyBucketAsync(conn, null, SchemaOf(documents), dependencyKey, cancellationToken);
+        await using var scope = await WorkflowConnectionScope.OpenAsync(documents.DataSource, cancellationToken);
+        return await LoadDependencyBucketAsync(scope.Connection, null, SchemaOf(documents), dependencyKey, cancellationToken);
     }
 
     internal static async Task<WorkflowDependencyBucket?> LoadDependencyBucketAsync(
@@ -611,44 +636,42 @@ internal static class SqlSupervisorAndBatchStore
             """,
             connection,
             transaction);
-        cmd.Parameters.AddWithValue(serviceSchema);
-        cmd.Parameters.AddWithValue(dependencyKey);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(serviceSchema)
+            .Text(dependencyKey);
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
         {
             return null;
         }
 
-        var quota = JsonSerializer.Deserialize(reader.GetString(0), DurableDefaultJsonContext.Default.DurableDependencyQuota)
+        var row = PgRowReader.Over(reader);
+        var quota = JsonSerializer.Deserialize(row.String(0), DurableDefaultJsonContext.Default.DurableDependencyQuota)
             ?? throw new InvalidOperationException("Corrupt dependency bucket quota payload.");
-        DurableDependencyQuota? previous = await reader.IsDBNullAsync(4, cancellationToken)
-            ? null
-            : JsonSerializer.Deserialize(reader.GetString(4), DurableDefaultJsonContext.Default.DurableDependencyQuota);
-        DateTimeOffset? adjustedAt = await reader.IsDBNullAsync(5, cancellationToken)
-            ? null
-            : await reader.GetFieldValueAsync<DateTimeOffset>(5, cancellationToken);
+        DurableDependencyQuota? previous = row.StringOrNull(4) is { } previousJson
+            ? JsonSerializer.Deserialize(previousJson, DurableDefaultJsonContext.Default.DurableDependencyQuota)
+            : null;
         return new WorkflowDependencyBucket(
             dependencyKey,
             quota,
-            reader.GetDecimal(1),
-            await reader.GetFieldValueAsync<DateTimeOffset>(2, cancellationToken))
+            row.Decimal(1),
+            row.DateTimeOffset(2))
         {
-            OperatorAdjusted = reader.GetBoolean(3),
+            OperatorAdjusted = row.Boolean(3),
             PreviousQuota = previous,
-            AdjustedAt = adjustedAt,
+            AdjustedAt = row.DateTimeOffsetOrNull(5),
         };
     }
 
     internal static Task StoreDependencyBucketAsync(
         WorkflowTransactionContext context, WorkflowDependencyBucket bucket, CancellationToken cancellationToken) =>
-        StoreDependencyBucketAsync(context.Transaction.Connection!, context.Transaction, SchemaOf(context), bucket, cancellationToken);
+        StoreDependencyBucketAsync(RequireConnection(context), context.Transaction, SchemaOf(context), bucket, cancellationToken);
 
     internal static async Task StoreDependencyBucketAsync(
         VisitAndResultStore documents, WorkflowDependencyBucket bucket, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.DataSource.CreateConnection();
-        await conn.OpenAsync(cancellationToken);
-        await StoreDependencyBucketAsync(conn, null, SchemaOf(documents), bucket, cancellationToken);
+        await using var scope = await WorkflowConnectionScope.OpenAsync(documents.DataSource, cancellationToken);
+        await StoreDependencyBucketAsync(scope.Connection, null, SchemaOf(documents), bucket, cancellationToken);
     }
 
     internal static async Task StoreDependencyBucketAsync(
@@ -676,14 +699,15 @@ internal static class SqlSupervisorAndBatchStore
             """,
             connection,
             transaction);
-        cmd.Parameters.AddWithValue(serviceSchema);
-        cmd.Parameters.AddWithValue(bucket.Id);
-        cmd.Parameters.AddWithValue(NpgsqlDbType.Jsonb, quotaJson);
-        cmd.Parameters.AddWithValue(bucket.Tokens);
-        cmd.Parameters.AddWithValue(bucket.RefilledAt);
-        cmd.Parameters.AddWithValue(bucket.OperatorAdjusted);
-        cmd.Parameters.AddWithValue(NpgsqlDbType.Jsonb, (object?)previousJson ?? DBNull.Value);
-        cmd.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, (object?)bucket.AdjustedAt ?? DBNull.Value);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(serviceSchema)
+            .Text(bucket.Id)
+            .Jsonb(quotaJson)
+            .Numeric(bucket.Tokens)
+            .TimestampTz(bucket.RefilledAt)
+            .Bool(bucket.OperatorAdjusted)
+            .Jsonb(previousJson)
+            .TimestampTz(bucket.AdjustedAt);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -694,8 +718,9 @@ internal static class SqlSupervisorAndBatchStore
             "SELECT payload::text FROM bifrost_allocation.inline_operation WHERE service_schema = $1 AND operation_id = $2",
             context.Transaction.Connection,
             context.Transaction);
-        cmd.Parameters.AddWithValue(SchemaOf(context));
-        cmd.Parameters.AddWithValue(operationId);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(SchemaOf(context))
+            .Text(operationId);
         return await cmd.ExecuteScalarAsync(cancellationToken) is string json
             ? DeserializeOperation(json)
             : null;
@@ -725,17 +750,18 @@ internal static class SqlSupervisorAndBatchStore
             """,
             context.Transaction.Connection,
             context.Transaction);
-        cmd.Parameters.AddWithValue(SchemaOf(context));
-        cmd.Parameters.AddWithValue(operation.Id);
-        cmd.Parameters.AddWithValue(operation.Tenant);
-        cmd.Parameters.AddWithValue(operation.WorkId);
-        cmd.Parameters.AddWithValue(operation.LaunchId);
-        cmd.Parameters.AddWithValue(operation.Resource);
-        cmd.Parameters.AddWithValue((int)operation.Phase);
-        cmd.Parameters.AddWithValue(operation.Holding);
-        cmd.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)operation.Reason ?? DBNull.Value);
-        cmd.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, (object?)operation.RetryAt ?? DBNull.Value);
-        cmd.Parameters.AddWithValue(NpgsqlDbType.Jsonb, payloadJson);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(SchemaOf(context))
+            .Text(operation.Id)
+            .Text(operation.Tenant)
+            .Uuid(operation.WorkId)
+            .Uuid(operation.LaunchId)
+            .Text(operation.Resource)
+            .Int((int)operation.Phase)
+            .Bool(operation.Holding)
+            .Text(operation.Reason)
+            .TimestampTz(operation.RetryAt)
+            .Jsonb(payloadJson);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -750,8 +776,9 @@ internal static class SqlSupervisorAndBatchStore
             """,
             context.Transaction.Connection,
             context.Transaction);
-        cmd.Parameters.AddWithValue(SchemaOf(context));
-        cmd.Parameters.AddWithValue(launchId);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(SchemaOf(context))
+            .Uuid(launchId);
         return await ReadOperationsAsync(cmd, cancellationToken);
     }
 
@@ -768,8 +795,9 @@ internal static class SqlSupervisorAndBatchStore
             """,
             context.Transaction.Connection,
             context.Transaction);
-        cmd.Parameters.AddWithValue(SchemaOf(context));
-        cmd.Parameters.AddWithValue(workId);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(SchemaOf(context))
+            .Uuid(workId);
         return (await cmd.ExecuteScalarAsync(cancellationToken)) is bool flag
             ? flag
             : throw new InvalidOperationException("Expected boolean scalar result.");
@@ -786,8 +814,9 @@ internal static class SqlSupervisorAndBatchStore
             """,
             context.Transaction.Connection,
             context.Transaction);
-        cmd.Parameters.AddWithValue(SchemaOf(context));
-        cmd.Parameters.AddWithValue(resourceKey);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(SchemaOf(context))
+            .Text(resourceKey);
         return (await cmd.ExecuteScalarAsync(cancellationToken)) is int count
             ? count
             : throw new InvalidOperationException("Expected integer scalar result.");
@@ -810,26 +839,26 @@ internal static class SqlSupervisorAndBatchStore
             """,
             context.Transaction.Connection,
             context.Transaction);
-        cmd.Parameters.AddWithValue(SchemaOf(context));
-        cmd.Parameters.AddWithValue(resourceKey);
-        cmd.Parameters.AddWithValue(now);
-        cmd.Parameters.AddWithValue(limit);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(SchemaOf(context))
+            .Text(resourceKey)
+            .TimestampTz(now)
+            .Int(limit);
         return await ReadOperationsAsync(cmd, cancellationToken);
     }
 
     internal static async Task<IReadOnlyList<WorkflowOperation>> ListOperationsAsync(
         VisitAndResultStore documents, Guid? workId = null, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.DataSource.CreateConnection();
-        await conn.OpenAsync(cancellationToken);
+        await using var scope = await WorkflowConnectionScope.OpenAsync(documents.DataSource, cancellationToken);
         string sql = workId.HasValue
             ? "SELECT payload::text FROM bifrost_allocation.inline_operation WHERE service_schema = $1 AND work_id = $2"
             : "SELECT payload::text FROM bifrost_allocation.inline_operation WHERE service_schema = $1";
-        await using var cmd = new NpgsqlCommand(sql, conn);
-        cmd.Parameters.AddWithValue(SchemaOf(documents));
-        if (workId.HasValue)
+        await using var cmd = new NpgsqlCommand(sql, scope.Connection);
+        var parameters = PgParamBuilder.For(cmd.Parameters).Text(SchemaOf(documents));
+        if (workId is { } targetWorkId)
         {
-            cmd.Parameters.AddWithValue(workId.Value);
+            parameters.Uuid(targetWorkId);
         }
 
         return await ReadOperationsAsync(cmd, cancellationToken);
@@ -848,15 +877,16 @@ internal static class SqlSupervisorAndBatchStore
             """,
             context.Transaction.Connection,
             context.Transaction);
-        cmd.Parameters.AddWithValue(SchemaOf(context));
-        cmd.Parameters.AddWithValue(transition.WorkId);
-        cmd.Parameters.AddWithValue(transition.Revision);
-        cmd.Parameters.AddWithValue(transition.Launch);
-        cmd.Parameters.AddWithValue(transition.RecordedAt);
-        cmd.Parameters.AddWithValue((int)transition.Phase);
-        cmd.Parameters.AddWithValue(transition.Retired);
-        cmd.Parameters.AddWithValue(transition.PermitHeld);
-        cmd.Parameters.AddWithValue(transition.WaitCount);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(SchemaOf(context))
+            .Uuid(transition.WorkId)
+            .BigInt(transition.Revision)
+            .Int(transition.Launch)
+            .TimestampTz(transition.RecordedAt)
+            .Int((int)transition.Phase)
+            .Bool(transition.Retired)
+            .Bool(transition.PermitHeld)
+            .BigInt(transition.WaitCount);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -874,25 +904,27 @@ internal static class SqlSupervisorAndBatchStore
             """,
             connection,
             transaction);
-        cmd.Parameters.AddWithValue(serviceSchema);
-        cmd.Parameters.AddWithValue(workId);
-        cmd.Parameters.AddWithValue(afterRevision);
-        cmd.Parameters.AddWithValue(limit);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(serviceSchema)
+            .Uuid(workId)
+            .BigInt(afterRevision)
+            .Int(limit);
         var list = new List<WorkflowDependencyTransition>();
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            long rev = reader.GetInt64(0);
+            var row = PgRowReader.Over(reader);
+            long rev = row.Int64(0);
             list.Add(new WorkflowDependencyTransition(
                 $"{workId:N}/{rev}",
                 workId,
                 rev,
-                reader.GetInt32(1),
-                await reader.GetFieldValueAsync<DateTimeOffset>(2, cancellationToken),
-                (SupervisorLaunchPhase)reader.GetInt32(3),
-                reader.GetBoolean(4),
-                reader.GetBoolean(5),
-                reader.GetInt64(6)));
+                row.Int32(1),
+                row.DateTimeOffset(2),
+                (SupervisorLaunchPhase)row.Int32(3),
+                row.Boolean(4),
+                row.Boolean(5),
+                row.Int64(6)));
         }
 
         return list;
@@ -901,12 +933,11 @@ internal static class SqlSupervisorAndBatchStore
     internal static async Task<int> CountDependencyTransitionsAsync(
         VisitAndResultStore documents, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.DataSource.CreateConnection();
-        await conn.OpenAsync(cancellationToken);
+        await using var scope = await WorkflowConnectionScope.OpenAsync(documents.DataSource, cancellationToken);
         await using var cmd = new NpgsqlCommand(
             "SELECT count(*)::int FROM bifrost_allocation.dependency_transition WHERE service_schema = $1",
-            conn);
-        cmd.Parameters.AddWithValue(SchemaOf(documents));
+            scope.Connection);
+        PgParamBuilder.For(cmd.Parameters).Text(SchemaOf(documents));
         return (await cmd.ExecuteScalarAsync(cancellationToken)) is int count
             ? count
             : throw new InvalidOperationException("Expected integer scalar result.");
@@ -919,8 +950,9 @@ internal static class SqlSupervisorAndBatchStore
             "SELECT count(*)::int FROM bifrost_allocation.batch_item WHERE service_schema = $1 AND budget = $2 AND pending",
             context.Transaction.Connection,
             context.Transaction);
-        cmd.Parameters.AddWithValue(SchemaOf(context));
-        cmd.Parameters.AddWithValue(budget);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(SchemaOf(context))
+            .Text(budget);
         return (await cmd.ExecuteScalarAsync(cancellationToken)) is int count
             ? count
             : throw new InvalidOperationException("Expected integer scalar result.");
@@ -933,8 +965,9 @@ internal static class SqlSupervisorAndBatchStore
             "SELECT count(*)::int FROM bifrost_allocation.batch_item WHERE service_schema = $1 AND partition_key = $2 AND pending",
             context.Transaction.Connection,
             context.Transaction);
-        cmd.Parameters.AddWithValue(SchemaOf(context));
-        cmd.Parameters.AddWithValue(partitionKey);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(SchemaOf(context))
+            .Text(partitionKey);
         return (await cmd.ExecuteScalarAsync(cancellationToken)) is int count
             ? count
             : throw new InvalidOperationException("Expected integer scalar result.");
@@ -951,8 +984,9 @@ internal static class SqlSupervisorAndBatchStore
             """,
             context.Transaction.Connection,
             context.Transaction);
-        cmd.Parameters.AddWithValue(SchemaOf(context));
-        cmd.Parameters.AddWithValue(partitionKey);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(SchemaOf(context))
+            .Text(partitionKey);
         var groups = await ReadBatchGroupsAsync(cmd, cancellationToken);
         return groups.Count switch
         {
@@ -969,22 +1003,22 @@ internal static class SqlSupervisorAndBatchStore
             "SELECT partition_key FROM bifrost_allocation.batch_group WHERE service_schema = $1 AND group_id = $2",
             context.Transaction.Connection,
             context.Transaction);
-        cmd.Parameters.AddWithValue(SchemaOf(context));
-        cmd.Parameters.AddWithValue(groupId);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(SchemaOf(context))
+            .Uuid(groupId);
         return await cmd.ExecuteScalarAsync(cancellationToken) as string
             ?? throw new InvalidOperationException("Missing group for this batch.");
     }
 
     internal static Task<WorkflowBatchGroup?> LoadBatchGroupAsync(
         WorkflowTransactionContext context, Guid groupId, CancellationToken cancellationToken) =>
-        LoadBatchGroupAsync(context.Transaction.Connection!, context.Transaction, SchemaOf(context), groupId, cancellationToken);
+        LoadBatchGroupAsync(RequireConnection(context), context.Transaction, SchemaOf(context), groupId, cancellationToken);
 
     internal static async Task<WorkflowBatchGroup?> LoadBatchGroupAsync(
         VisitAndResultStore documents, Guid groupId, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.DataSource.CreateConnection();
-        await conn.OpenAsync(cancellationToken);
-        return await LoadBatchGroupAsync(conn, null, SchemaOf(documents), groupId, cancellationToken);
+        await using var scope = await WorkflowConnectionScope.OpenAsync(documents.DataSource, cancellationToken);
+        return await LoadBatchGroupAsync(scope.Connection, null, SchemaOf(documents), groupId, cancellationToken);
     }
 
     internal static async Task<WorkflowBatchGroup?> LoadBatchGroupAsync(
@@ -995,8 +1029,9 @@ internal static class SqlSupervisorAndBatchStore
             "SELECT payload::text FROM bifrost_allocation.batch_group WHERE service_schema = $1 AND group_id = $2",
             connection,
             transaction);
-        cmd.Parameters.AddWithValue(serviceSchema);
-        cmd.Parameters.AddWithValue(groupId);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(serviceSchema)
+            .Uuid(groupId);
         return await cmd.ExecuteScalarAsync(cancellationToken) is string json
             ? DeserializeBatchGroup(json)
             : null;
@@ -1004,18 +1039,17 @@ internal static class SqlSupervisorAndBatchStore
 
     internal static Task InsertBatchGroupAsync(
         WorkflowTransactionContext context, WorkflowBatchGroup group, CancellationToken cancellationToken) =>
-        WriteBatchGroupAsync(context.Transaction.Connection!, context.Transaction, SchemaOf(context), group, upsert: false, cancellationToken);
+        WriteBatchGroupAsync(RequireConnection(context), context.Transaction, SchemaOf(context), group, upsert: false, cancellationToken);
 
     internal static Task StoreBatchGroupAsync(
         WorkflowTransactionContext context, WorkflowBatchGroup group, CancellationToken cancellationToken) =>
-        WriteBatchGroupAsync(context.Transaction.Connection!, context.Transaction, SchemaOf(context), group, upsert: true, cancellationToken);
+        WriteBatchGroupAsync(RequireConnection(context), context.Transaction, SchemaOf(context), group, upsert: true, cancellationToken);
 
     internal static async Task StoreBatchGroupAsync(
         VisitAndResultStore documents, WorkflowBatchGroup group, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.DataSource.CreateConnection();
-        await conn.OpenAsync(cancellationToken);
-        await WriteBatchGroupAsync(conn, null, SchemaOf(documents), group, upsert: true, cancellationToken);
+        await using var scope = await WorkflowConnectionScope.OpenAsync(documents.DataSource, cancellationToken);
+        await WriteBatchGroupAsync(scope.Connection, null, SchemaOf(documents), group, upsert: true, cancellationToken);
     }
 
     private static async Task WriteBatchGroupAsync(
@@ -1050,17 +1084,18 @@ internal static class SqlSupervisorAndBatchStore
               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb)
               """;
         await using var cmd = new NpgsqlCommand(sql, connection, transaction);
-        cmd.Parameters.AddWithValue(serviceSchema);
-        cmd.Parameters.AddWithValue(group.Id);
-        cmd.Parameters.AddWithValue(group.Budget);
-        cmd.Parameters.AddWithValue(group.Partition);
-        cmd.Parameters.AddWithValue(group.Open);
-        cmd.Parameters.AddWithValue(group.Settled);
-        cmd.Parameters.AddWithValue(group.HasReview);
-        cmd.Parameters.AddWithValue(activationId);
-        cmd.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, (object?)group.CheckAt ?? DBNull.Value);
-        cmd.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, (object?)group.CleanupAt ?? DBNull.Value);
-        cmd.Parameters.AddWithValue(NpgsqlDbType.Jsonb, payloadJson);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(serviceSchema)
+            .Uuid(group.Id)
+            .Text(group.Budget)
+            .Text(group.Partition)
+            .Bool(group.Open)
+            .Bool(group.Settled)
+            .Bool(group.HasReview)
+            .Text(activationId)
+            .TimestampTz(group.CheckAt)
+            .TimestampTz(group.CleanupAt)
+            .Jsonb(payloadJson);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -1071,8 +1106,9 @@ internal static class SqlSupervisorAndBatchStore
             "DELETE FROM bifrost_allocation.batch_group WHERE service_schema = $1 AND group_id = $2",
             context.Transaction.Connection,
             context.Transaction);
-        cmd.Parameters.AddWithValue(SchemaOf(context));
-        cmd.Parameters.AddWithValue(groupId);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(SchemaOf(context))
+            .Uuid(groupId);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -1080,7 +1116,8 @@ internal static class SqlSupervisorAndBatchStore
         NpgsqlDataSource dataSource, string serviceSchema, DateTimeOffset observed, string[] supportedActivations,
         int skip, int take, CancellationToken cancellationToken)
     {
-        await using var cmd = dataSource.CreateCommand(
+        await using var scope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        await using var cmd = new NpgsqlCommand(
             """
             SELECT payload::text
             FROM bifrost_allocation.batch_group
@@ -1090,12 +1127,14 @@ internal static class SqlSupervisorAndBatchStore
             ORDER BY check_at ASC, group_id ASC
             OFFSET $4
             LIMIT $5
-            """);
-        cmd.Parameters.AddWithValue(serviceSchema);
-        cmd.Parameters.AddWithValue(observed);
-        cmd.Parameters.AddWithValue(supportedActivations);
-        cmd.Parameters.AddWithValue(skip);
-        cmd.Parameters.AddWithValue(take);
+            """,
+            scope.Connection);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(serviceSchema)
+            .TimestampTz(observed)
+            .TextArray(supportedActivations)
+            .Int(skip)
+            .Int(take);
         return await ReadBatchGroupsAsync(cmd, cancellationToken);
     }
 
@@ -1103,49 +1142,50 @@ internal static class SqlSupervisorAndBatchStore
         NpgsqlDataSource dataSource, string serviceSchema, DateTimeOffset now, int limit,
         CancellationToken cancellationToken)
     {
-        await using var cmd = dataSource.CreateCommand(
+        await using var scope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        await using var cmd = new NpgsqlCommand(
             """
             SELECT payload::text
             FROM bifrost_allocation.batch_group
             WHERE service_schema = $1 AND cleanup_at <= $2
             ORDER BY cleanup_at ASC
             LIMIT $3
-            """);
-        cmd.Parameters.AddWithValue(serviceSchema);
-        cmd.Parameters.AddWithValue(now);
-        cmd.Parameters.AddWithValue(limit);
+            """,
+            scope.Connection);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(serviceSchema)
+            .TimestampTz(now)
+            .Int(limit);
         return await ReadBatchGroupsAsync(cmd, cancellationToken);
     }
 
     internal static async Task<IReadOnlyList<WorkflowBatchGroup>> ListBatchGroupsAsync(
         VisitAndResultStore documents, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.DataSource.CreateConnection();
-        await conn.OpenAsync(cancellationToken);
+        await using var scope = await WorkflowConnectionScope.OpenAsync(documents.DataSource, cancellationToken);
         await using var cmd = new NpgsqlCommand(
             "SELECT payload::text FROM bifrost_allocation.batch_group WHERE service_schema = $1",
-            conn);
-        cmd.Parameters.AddWithValue(SchemaOf(documents));
+            scope.Connection);
+        PgParamBuilder.For(cmd.Parameters).Text(SchemaOf(documents));
         return await ReadBatchGroupsAsync(cmd, cancellationToken);
     }
 
     internal static Task<WorkflowBatchItem?> LoadBatchItemAsync(
         WorkflowTransactionContext context, Guid itemId, CancellationToken cancellationToken) =>
-        LoadBatchItemAsync(context.Transaction.Connection!, context.Transaction, SchemaOf(context), itemId, cancellationToken);
+        LoadBatchItemAsync(RequireConnection(context), context.Transaction, SchemaOf(context), itemId, cancellationToken);
 
     internal static async Task<WorkflowBatchItem?> LoadBatchItemAsync(
         VisitAndResultStore documents, Guid itemId, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.DataSource.CreateConnection();
-        await conn.OpenAsync(cancellationToken);
-        return await LoadBatchItemAsync(conn, null, SchemaOf(documents), itemId, cancellationToken);
+        await using var scope = await WorkflowConnectionScope.OpenAsync(documents.DataSource, cancellationToken);
+        return await LoadBatchItemAsync(scope.Connection, null, SchemaOf(documents), itemId, cancellationToken);
     }
 
     internal static async Task<WorkflowBatchItem?> LoadBatchItemAsync(
         NpgsqlDataSource dataSource, string serviceSchema, Guid itemId, CancellationToken cancellationToken)
     {
-        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
-        return await LoadBatchItemAsync(conn, null, serviceSchema, itemId, cancellationToken);
+        await using var scope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        return await LoadBatchItemAsync(scope.Connection, null, serviceSchema, itemId, cancellationToken);
     }
 
     internal static async Task<WorkflowBatchItem?> LoadBatchItemAsync(
@@ -1156,8 +1196,9 @@ internal static class SqlSupervisorAndBatchStore
             "SELECT payload::text FROM bifrost_allocation.batch_item WHERE service_schema = $1 AND item_id = $2",
             connection,
             transaction);
-        cmd.Parameters.AddWithValue(serviceSchema);
-        cmd.Parameters.AddWithValue(itemId);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(serviceSchema)
+            .Uuid(itemId);
         return await cmd.ExecuteScalarAsync(cancellationToken) is string json
             ? DeserializeBatchItem(json)
             : null;
@@ -1171,12 +1212,14 @@ internal static class SqlSupervisorAndBatchStore
             return [];
         }
 
+        using var itemIdsColumn = PooledUnnestColumn<Guid>.WrapBorrowed(itemIds, itemIds.Length);
         await using var cmd = new NpgsqlCommand(
             "SELECT payload::text FROM bifrost_allocation.batch_item WHERE service_schema = $1 AND item_id = ANY($2)",
             context.Transaction.Connection,
             context.Transaction);
-        cmd.Parameters.AddWithValue(SchemaOf(context));
-        cmd.Parameters.AddWithValue(itemIds);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(SchemaOf(context))
+            .Array(NpgsqlDbType.Uuid, itemIdsColumn);
         return await ReadBatchItemsAsync(cmd, cancellationToken);
     }
 
@@ -1192,26 +1235,26 @@ internal static class SqlSupervisorAndBatchStore
             """,
             context.Transaction.Connection,
             context.Transaction);
-        cmd.Parameters.AddWithValue(SchemaOf(context));
-        cmd.Parameters.AddWithValue(groupId);
-        cmd.Parameters.AddWithValue(limit);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(SchemaOf(context))
+            .Uuid(groupId)
+            .Int(limit);
         return await ReadBatchItemsAsync(cmd, cancellationToken);
     }
 
     internal static Task InsertBatchItemAsync(
         WorkflowTransactionContext context, WorkflowBatchItem item, CancellationToken cancellationToken) =>
-        WriteBatchItemAsync(context.Transaction.Connection!, context.Transaction, SchemaOf(context), item, upsert: false, cancellationToken);
+        WriteBatchItemAsync(RequireConnection(context), context.Transaction, SchemaOf(context), item, upsert: false, cancellationToken);
 
     internal static Task StoreBatchItemAsync(
         WorkflowTransactionContext context, WorkflowBatchItem item, CancellationToken cancellationToken) =>
-        WriteBatchItemAsync(context.Transaction.Connection!, context.Transaction, SchemaOf(context), item, upsert: true, cancellationToken);
+        WriteBatchItemAsync(RequireConnection(context), context.Transaction, SchemaOf(context), item, upsert: true, cancellationToken);
 
     internal static async Task StoreBatchItemAsync(
         VisitAndResultStore documents, WorkflowBatchItem item, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.DataSource.CreateConnection();
-        await conn.OpenAsync(cancellationToken);
-        await WriteBatchItemAsync(conn, null, SchemaOf(documents), item, upsert: true, cancellationToken);
+        await using var scope = await WorkflowConnectionScope.OpenAsync(documents.DataSource, cancellationToken);
+        await WriteBatchItemAsync(scope.Connection, null, SchemaOf(documents), item, upsert: true, cancellationToken);
     }
 
     private static async Task WriteBatchItemAsync(
@@ -1241,15 +1284,16 @@ internal static class SqlSupervisorAndBatchStore
               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
               """;
         await using var cmd = new NpgsqlCommand(sql, connection, transaction);
-        cmd.Parameters.AddWithValue(serviceSchema);
-        cmd.Parameters.AddWithValue(item.Id);
-        cmd.Parameters.AddWithValue(item.Tenant);
-        cmd.Parameters.AddWithValue(item.Budget);
-        cmd.Parameters.AddWithValue(item.Partition);
-        cmd.Parameters.AddWithValue(item.Group);
-        cmd.Parameters.AddWithValue(item.Pending);
-        cmd.Parameters.AddWithValue((int)item.State);
-        cmd.Parameters.AddWithValue(NpgsqlDbType.Jsonb, payloadJson);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(serviceSchema)
+            .Uuid(item.Id)
+            .Text(item.Tenant)
+            .Text(item.Budget)
+            .Text(item.Partition)
+            .Uuid(item.Group)
+            .Bool(item.Pending)
+            .Int((int)item.State)
+            .Jsonb(payloadJson);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -1261,24 +1305,25 @@ internal static class SqlSupervisorAndBatchStore
             return;
         }
 
+        using var itemIdsColumn = PooledUnnestColumn<Guid>.WrapBorrowed(itemIds, itemIds.Length);
         await using var cmd = new NpgsqlCommand(
             "DELETE FROM bifrost_allocation.batch_item WHERE service_schema = $1 AND item_id = ANY($2)",
             context.Transaction.Connection,
             context.Transaction);
-        cmd.Parameters.AddWithValue(SchemaOf(context));
-        cmd.Parameters.AddWithValue(itemIds);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(SchemaOf(context))
+            .Array(NpgsqlDbType.Uuid, itemIdsColumn);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
     internal static async Task<int> CountBatchItemsAsync(
         VisitAndResultStore documents, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.DataSource.CreateConnection();
-        await conn.OpenAsync(cancellationToken);
+        await using var scope = await WorkflowConnectionScope.OpenAsync(documents.DataSource, cancellationToken);
         await using var cmd = new NpgsqlCommand(
             "SELECT count(*)::int FROM bifrost_allocation.batch_item WHERE service_schema = $1",
-            conn);
-        cmd.Parameters.AddWithValue(SchemaOf(documents));
+            scope.Connection);
+        PgParamBuilder.For(cmd.Parameters).Text(SchemaOf(documents));
         return (await cmd.ExecuteScalarAsync(cancellationToken)) is int count
             ? count
             : throw new InvalidOperationException("Expected integer scalar result.");
@@ -1295,11 +1340,12 @@ internal static class SqlSupervisorAndBatchStore
             """,
             context.Transaction.Connection,
             context.Transaction);
-        cmd.Parameters.AddWithValue(SchemaOf(context));
-        cmd.Parameters.AddWithValue(caseId);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(SchemaOf(context))
+            .Text(caseId);
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken)
-            ? await ReadReconciliationRowAsync(caseId, reader, cancellationToken)
+            ? ReadReconciliationRow(caseId, reader, 0)
             : null;
     }
 
@@ -1317,17 +1363,18 @@ internal static class SqlSupervisorAndBatchStore
             """,
             context.Transaction.Connection,
             context.Transaction);
-        cmd.Parameters.AddWithValue(SchemaOf(context));
-        cmd.Parameters.AddWithValue(document.Id);
-        cmd.Parameters.AddWithValue(document.Address.Tenant);
-        cmd.Parameters.AddWithValue(document.Address.Scope);
-        cmd.Parameters.AddWithValue(document.Address.Generation);
-        cmd.Parameters.AddWithValue(document.Address.InvocationId);
-        cmd.Parameters.AddWithValue(document.Revision);
-        cmd.Parameters.AddWithValue(document.Reason);
-        cmd.Parameters.AddWithValue(document.OpenedAt);
-        cmd.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)document.RecoveredBy ?? DBNull.Value);
-        cmd.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, (object?)document.RecoveredAt ?? DBNull.Value);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(SchemaOf(context))
+            .Text(document.Id)
+            .Text(document.Address.Tenant)
+            .Text(document.Address.Scope)
+            .BigInt(document.Address.Generation)
+            .Uuid(document.Address.InvocationId)
+            .BigInt(document.Revision)
+            .Text(document.Reason)
+            .TimestampTz(document.OpenedAt)
+            .Text(document.RecoveredBy)
+            .TimestampTz(document.RecoveredAt);
         return await cmd.ExecuteNonQueryAsync(cancellationToken) == 1;
     }
 
@@ -1347,25 +1394,25 @@ internal static class SqlSupervisorAndBatchStore
             """,
             context.Transaction.Connection,
             context.Transaction);
-        cmd.Parameters.AddWithValue(SchemaOf(context));
-        cmd.Parameters.AddWithValue(document.Id);
-        cmd.Parameters.AddWithValue(document.Address.Tenant);
-        cmd.Parameters.AddWithValue(document.Address.Scope);
-        cmd.Parameters.AddWithValue(document.Address.Generation);
-        cmd.Parameters.AddWithValue(document.Address.InvocationId);
-        cmd.Parameters.AddWithValue(document.Revision);
-        cmd.Parameters.AddWithValue(document.Reason);
-        cmd.Parameters.AddWithValue(document.OpenedAt);
-        cmd.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)document.RecoveredBy ?? DBNull.Value);
-        cmd.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, (object?)document.RecoveredAt ?? DBNull.Value);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(SchemaOf(context))
+            .Text(document.Id)
+            .Text(document.Address.Tenant)
+            .Text(document.Address.Scope)
+            .BigInt(document.Address.Generation)
+            .Uuid(document.Address.InvocationId)
+            .BigInt(document.Revision)
+            .Text(document.Reason)
+            .TimestampTz(document.OpenedAt)
+            .Text(document.RecoveredBy)
+            .TimestampTz(document.RecoveredAt);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
     internal static async Task<IReadOnlyList<WorkflowReconciliationDocument>> ListReconciliationCasesAsync(
         VisitAndResultStore documents, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.DataSource.CreateConnection();
-        await conn.OpenAsync(cancellationToken);
+        await using var scope = await WorkflowConnectionScope.OpenAsync(documents.DataSource, cancellationToken);
         await using var cmd = new NpgsqlCommand(
             """
             SELECT case_id, tenant, scope, generation, invocation_id, revision, reason, opened_at, recovered_by, recovered_at
@@ -1373,30 +1420,14 @@ internal static class SqlSupervisorAndBatchStore
             WHERE service_schema = $1
             ORDER BY opened_at ASC
             """,
-            conn);
-        cmd.Parameters.AddWithValue(SchemaOf(documents));
+            scope.Connection);
+        PgParamBuilder.For(cmd.Parameters).Text(SchemaOf(documents));
         var list = new List<WorkflowReconciliationDocument>();
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
             string id = reader.GetString(0);
-            var address = new DispatchAddress(
-                reader.GetString(1),
-                reader.GetString(2),
-                reader.GetInt64(3),
-                reader.GetGuid(4));
-            list.Add(new WorkflowReconciliationDocument(
-                id,
-                address,
-                reader.GetInt64(5),
-                reader.GetString(6),
-                await reader.GetFieldValueAsync<DateTimeOffset>(7, cancellationToken))
-            {
-                RecoveredBy = await reader.IsDBNullAsync(8, cancellationToken) ? null : reader.GetString(8),
-                RecoveredAt = await reader.IsDBNullAsync(9, cancellationToken)
-                    ? null
-                    : await reader.GetFieldValueAsync<DateTimeOffset>(9, cancellationToken),
-            });
+            list.Add(ReadReconciliationRow(id, reader, 1));
         }
 
         return list;
@@ -1404,13 +1435,13 @@ internal static class SqlSupervisorAndBatchStore
 
     internal static Task<WorkflowInferenceEvidenceDocument?> LoadInferenceEvidenceAsync(
         WorkflowTransactionContext context, string evidenceId, CancellationToken cancellationToken) =>
-        LoadInferenceEvidenceAsync(context.Transaction.Connection!, context.Transaction, SchemaOf(context), evidenceId, cancellationToken);
+        LoadInferenceEvidenceAsync(RequireConnection(context), context.Transaction, SchemaOf(context), evidenceId, cancellationToken);
 
     internal static async Task<WorkflowInferenceEvidenceDocument?> LoadInferenceEvidenceAsync(
         NpgsqlDataSource dataSource, string serviceSchema, string evidenceId, CancellationToken cancellationToken)
     {
-        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
-        return await LoadInferenceEvidenceAsync(conn, null, serviceSchema, evidenceId, cancellationToken);
+        await using var scope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        return await LoadInferenceEvidenceAsync(scope.Connection, null, serviceSchema, evidenceId, cancellationToken);
     }
 
     internal static async Task<WorkflowInferenceEvidenceDocument?> LoadInferenceEvidenceAsync(
@@ -1421,8 +1452,9 @@ internal static class SqlSupervisorAndBatchStore
             "SELECT payload::text FROM bifrost_allocation.inference_evidence WHERE service_schema = $1 AND evidence_id = $2",
             connection,
             transaction);
-        cmd.Parameters.AddWithValue(serviceSchema);
-        cmd.Parameters.AddWithValue(evidenceId);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(serviceSchema)
+            .Text(evidenceId);
         return await cmd.ExecuteScalarAsync(cancellationToken) is string json
             ? DeserializeInferenceEvidence(json)
             : null;
@@ -1439,21 +1471,21 @@ internal static class SqlSupervisorAndBatchStore
             """,
             context.Transaction.Connection,
             context.Transaction);
-        cmd.Parameters.AddWithValue(SchemaOf(context));
-        cmd.Parameters.AddWithValue(document.Id);
-        cmd.Parameters.AddWithValue(NpgsqlDbType.Jsonb, payloadJson);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(SchemaOf(context))
+            .Text(document.Id)
+            .Jsonb(payloadJson);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
     internal static async Task<IReadOnlyList<WorkflowInferenceEvidenceDocument>> ListInferenceEvidenceAsync(
         VisitAndResultStore documents, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.DataSource.CreateConnection();
-        await conn.OpenAsync(cancellationToken);
+        await using var scope = await WorkflowConnectionScope.OpenAsync(documents.DataSource, cancellationToken);
         await using var cmd = new NpgsqlCommand(
             "SELECT payload::text FROM bifrost_allocation.inference_evidence WHERE service_schema = $1",
-            conn);
-        cmd.Parameters.AddWithValue(SchemaOf(documents));
+            scope.Connection);
+        PgParamBuilder.For(cmd.Parameters).Text(SchemaOf(documents));
         var list = new List<WorkflowInferenceEvidenceDocument>();
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -1464,25 +1496,24 @@ internal static class SqlSupervisorAndBatchStore
         return list;
     }
 
-    private static async Task<WorkflowReconciliationDocument> ReadReconciliationRowAsync(
-        string caseId, NpgsqlDataReader reader, CancellationToken cancellationToken)
+    private static WorkflowReconciliationDocument ReadReconciliationRow(
+        string caseId, NpgsqlDataReader reader, int offset)
     {
+        var row = PgRowReader.Over(reader);
         var address = new DispatchAddress(
-            reader.GetString(0),
-            reader.GetString(1),
-            reader.GetInt64(2),
-            reader.GetGuid(3));
+            row.String(offset),
+            row.String(offset + 1),
+            row.Int64(offset + 2),
+            row.Guid(offset + 3));
         return new WorkflowReconciliationDocument(
             caseId,
             address,
-            reader.GetInt64(4),
-            reader.GetString(5),
-            await reader.GetFieldValueAsync<DateTimeOffset>(6, cancellationToken))
+            row.Int64(offset + 4),
+            row.String(offset + 5),
+            row.DateTimeOffset(offset + 6))
         {
-            RecoveredBy = await reader.IsDBNullAsync(7, cancellationToken) ? null : reader.GetString(7),
-            RecoveredAt = await reader.IsDBNullAsync(8, cancellationToken)
-                ? null
-                : await reader.GetFieldValueAsync<DateTimeOffset>(8, cancellationToken),
+            RecoveredBy = row.StringOrNull(offset + 7),
+            RecoveredAt = row.DateTimeOffsetOrNull(offset + 8),
         };
     }
 

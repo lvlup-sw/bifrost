@@ -11,6 +11,7 @@ using Bifrost.Durable.Workflow.Effects;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
@@ -246,12 +247,41 @@ public sealed partial class WorkflowTransactions
     // A request cancellation must not interrupt the caller-owned commit after it starts.
     // Durable envelope delivery can recover separately. The transaction already committed.
     /// <summary>Executes a workflow transition under the corresponding independently recoverable scope.</summary>
-    public async Task<T> ExecuteScopedAsync<T>(
+    public Task<T> ExecuteScopedAsync<T>(
         ExecutionTransaction step,
         Guid invocationId,
         DurableMessageEnvelope? incoming,
         RecoveryScope? scope,
         Func<WorkflowTransactionContext, CancellationToken, Task<T>> work,
+        CancellationToken cancellationToken = default)
+    {
+        if (work is null)
+        {
+            return Task.FromException<T>(new ArgumentNullException(nameof(work)));
+        }
+
+        return this.ExecuteScopedAsync(step, invocationId, incoming, scope, work,
+            static (callback, context, token) => callback(context, token), cancellationToken);
+    }
+
+    /// <summary>Executes a transition with a static callback and explicit state.</summary>
+    internal Task<T> ExecuteAsync<TState, T>(
+        ExecutionTransaction step,
+        Guid invocationId,
+        DurableMessageEnvelope? incoming,
+        TState state,
+        Func<TState, WorkflowTransactionContext, CancellationToken, Task<T>> work,
+        CancellationToken cancellationToken = default) =>
+        this.ExecuteScopedAsync(step, invocationId, incoming, null, state, work, cancellationToken);
+
+    /// <summary>Enlists one transition without allocating a closure for its input values.</summary>
+    internal async Task<T> ExecuteScopedAsync<TState, T>(
+        ExecutionTransaction step,
+        Guid invocationId,
+        DurableMessageEnvelope? incoming,
+        RecoveryScope? scope,
+        TState state,
+        Func<TState, WorkflowTransactionContext, CancellationToken, Task<T>> work,
         CancellationToken cancellationToken = default)
     {
         ArgumentOutOfRangeException.ThrowIfEqual(invocationId, Guid.Empty);
@@ -263,7 +293,7 @@ public sealed partial class WorkflowTransactions
             throw new InvalidOperationException("An inbound workflow envelope must already belong to this durable inbox.");
         }
 
-        using var transactionActivity = new DurableTracing.QuietScope(DurableTracing.StartTransaction(step, invocationId, incoming));
+        using var transactionActivity = DurableTracing.StartTransaction(step, invocationId, incoming);
         if (this.observer is not null)
         {
             await this.observer.ReachAsync(new TransactionCheckpoint(
@@ -284,10 +314,11 @@ public sealed partial class WorkflowTransactions
         HashSet<string>? stagedQueuedCarrierWakes;
         List<(string Pool, ClaimedStepVisit Claim)>? stagedDirectStepClaims;
         List<IOutboxFlushHandle>? stagedFlushHandles;
-        await using (var connection = await this.dataSource.OpenConnectionAsync(cancellationToken))
-        await using (var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
+        await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken))
+        await using (var transaction = await connectionScope.Connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
         await using (var session = this.documents.LightweightSession(transaction))
         {
+            var connection = connectionScope.Connection;
             outbox = await outboxFactory.EnlistAsync(transaction, cancellationToken);
             await using var context = new WorkflowTransactionContext(
                 transaction, session, outbox, step, invocationId, this.observer, this.recovery, this.recordHistory)
@@ -296,7 +327,7 @@ public sealed partial class WorkflowTransactions
                 PermitEpoch = permit is ManagedRecoveryRuntimeGate.ManagedPermit managed ? managed.Epoch : this.recovery?.Epoch,
             };
 
-            result = await work(context, cancellationToken);
+            result = await work(state, context, cancellationToken);
             await session.SaveChangesAsync(cancellationToken);
             await context.ObserveWriteAsync("documents", cancellationToken);
             if (incoming is not null)
@@ -313,7 +344,7 @@ public sealed partial class WorkflowTransactions
 
             try
             {
-                await transaction.CommitAsync(CancellationToken.None);
+                await FencedCommit.CommitOnceAsync(transaction, CancellationToken.None);
             }
             catch (NpgsqlException exception) when (exception is not PostgresException server
                 || server.SqlState is PostgresErrorCodes.StatementCompletionUnknown or PostgresErrorCodes.TransactionResolutionUnknown)
@@ -394,17 +425,7 @@ public sealed partial class WorkflowTransactions
 
         if (stagedFlushHandles is not null)
         {
-            for (int i = 0; i < stagedFlushHandles.Count; i++)
-            {
-                try
-                {
-                    await stagedFlushHandles[i].FlushAsync();
-                }
-                catch (Exception exception)
-                {
-                    LogFlushFailure(this.logger, step, invocationId, exception);
-                }
-            }
+            await ProcessStagedFlushHandlesAsync(stagedFlushHandles, step, invocationId);
         }
 
         if (stagedAdmissions is not null)
@@ -424,22 +445,46 @@ public sealed partial class WorkflowTransactions
             }
         }
 
-        if (stagedPoolWakes is not null && this.WakeNotifier is { } notifier)
+        if (stagedPoolWakes is null || this.WakeNotifier is not { } notifier)
         {
-            bool remoteNotify = this.EagerBridge?.Options.EnableRemotePoolNotify == true;
-            foreach (string pool in stagedPoolWakes)
+            return;
+        }
+
+        bool remoteNotify = this.EagerBridge?.Options.EnableRemotePoolNotify == true;
+        foreach (string pool in stagedPoolWakes)
+        {
+            if (remoteNotify)
             {
-                if (remoteNotify)
+                notifier.ScheduleNotify(pool);
+            }
+            else
+            {
+                notifier.PulseLocal(pool);
+            }
+        }
+
+        async ValueTask ProcessStagedFlushHandlesAsync(
+            List<IOutboxFlushHandle> stagedFlushHandles,
+            ExecutionTransaction step,
+            Guid invocationId)
+        {
+            for (int i = 0; i < stagedFlushHandles.Count; i++)
+            {
+                try
                 {
-                    notifier.ScheduleNotify(pool);
+                    await stagedFlushHandles[i].FlushAsync();
                 }
-                else
+                catch (Exception exception)
                 {
-                    notifier.PulseLocal(pool);
+                    LogFlushFailure(this.logger, step, invocationId, exception);
                 }
             }
         }
     }
+
+    /// <summary>Reports a relay wake failure when the commit has no single invocation.</summary>
+    internal void ReportRelayWakeFailure(Exception error) =>
+        this.ReportOutboxFlushFailure(ExecutionTransaction.Outcome, Guid.Empty, error);
 
     internal void ReportOutboxFlushFailure(ExecutionTransaction step, Guid invocationId, Exception exception) =>
         LogFlushFailure(this.logger, step, invocationId, exception);
@@ -537,10 +582,11 @@ internal sealed class ScopedCompensationEvidenceProvider(IServiceProvider rootSe
         OutcomeNotification proof,
         CancellationToken cancellationToken)
     {
-        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        var conn = connScope.Connection;
         await using var tx = await conn.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
         string? effect = await evidence.FindAppliedEffectAsync(tx, proof, cancellationToken);
-        await tx.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(tx, cancellationToken);
         return effect;
     }
 }

@@ -2,6 +2,7 @@ using Npgsql;
 
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Transport;
 
 namespace Bifrost.Durable.Workflow.Supervisor.Runner;
 
@@ -77,20 +78,21 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
             return epoch == this.recovery?.Epoch;
         }
 
-        for (int attempt = 0; attempt < 2 && epoch is not null; attempt++)
+        var retry = BackoffRetry.Immediate(maxAttempts: 2);
+        while (epoch is not null && managed.CurrentEpoch is { } current)
         {
-            if (managed.CurrentEpoch is not { } current)
-            {
-                return false;
-            }
-
             try
             {
                 await managed.VerifySendAsync(current, cancellationToken);
                 return current == epoch;
             }
+            catch (RecoveryGateException error) when (retry.ShouldRetry(error))
+            {
+                await retry.DelayNextAsync(cancellationToken);
+            }
             catch (RecoveryGateException)
             {
+                return false;
             }
         }
 
@@ -129,8 +131,10 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
     internal ValueTask<IsolatedWorkerObservation> LookupAsync(Guid launchId, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfEqual(launchId, Guid.Empty);
-        return this.ledger.LockedAsync<IsolatedWorkerObservation>(launchId, async (_, entry, ct) =>
+        return this.ledger.LockedAsync(launchId, (owner: this, launchId),
+        static async ValueTask<IsolatedWorkerObservation> (state, _, entry, ct) =>
         {
+            var (owner, launchId) = state;
             if (entry is null)
             {
                 return new(IsolatedWorkerState.Missing);
@@ -141,7 +145,7 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
                 return entry.Tombstone ?? Unknown();
             }
 
-            return await this.backend.LookupAsync(launchId, ct);
+            return await owner.backend.LookupAsync(launchId, ct);
         }, cancellationToken);
     }
 
@@ -160,14 +164,16 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
             return Unknown();
         }
 
-        bool reserved = await this.ledger.LockedAsync(request.LaunchId, async (tx, entry, ct) =>
+        bool reserved = await this.ledger.LockedAsync(request.LaunchId, (owner: this, request, canonical),
+        static async (state, tx, entry, ct) =>
         {
+            var (owner, request, canonical) = state;
             if (entry is not null)
             {
                 return !entry.Stopping && WorkerRunnerAuthority.EqualRequests(entry.Request, request);
             }
 
-            var deployment = this.deployments.Resolve(canonical.Request);
+            var deployment = owner.deployments.Resolve(canonical.Request);
             if (deployment?.IsPinnedTo(canonical.Request.Executable.ArtifactDigest) != true)
             {
                 return false;
@@ -181,31 +187,28 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
             return Unknown();
         }
 
-        return await this.ledger.LockedAsync(request.LaunchId, async (_, entry, ct) =>
+        return await this.ledger.LockedAsync(request.LaunchId, (owner: this, request, authority, canonical),
+        static async (state, _, entry, ct) =>
         {
+            var (owner, request, authority, canonical) = state;
             if (entry is not { Stopping: false, Deployment: { } deployment } ||
                 !WorkerRunnerAuthority.EqualRequests(entry.Request, request))
             {
                 return Unknown();
             }
 
-            var observed = await this.backend.LookupAsync(request.LaunchId, ct);
+            var observed = await owner.backend.LookupAsync(request.LaunchId, ct);
             if (observed.State != IsolatedWorkerState.Missing)
             {
                 return observed;
             }
 
-            bool DeploymentStillApproved() => this.deployments.Resolve(entry.Request) == deployment;
-
-            if (!DeploymentStillApproved())
+            if (owner.deployments.Resolve(entry.Request) != deployment)
             {
                 return Unknown();
             }
 
-            return await this.InvokeAsync(canonical, authority, start: true, null,
-                (acceptance, token) => this.backend.StartAsync(new WorkerIsolationLaunch(entry.Request, deployment),
-                    acceptToken => DeploymentStillApproved() ? acceptance(acceptToken) : ValueTask.FromResult(false), token),
-                ct);
+            return await owner.InvokeAsync(canonical, authority, new WorkerIsolationLaunch(entry.Request, deployment), null, null, ct);
         }, cancellationToken);
     }
 
@@ -248,7 +251,8 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
             return Unknown();
         }
 
-        bool stopping = await this.ledger.LockedAsync(launchId, async (tx, entry, ct) =>
+        bool stopping = await this.ledger.LockedAsync(launchId, canonical,
+        static async (canonical, tx, entry, ct) =>
         {
             if (entry is not null && !WorkerRunnerAuthority.EqualRequests(entry.Request, canonical.Request))
             {
@@ -268,8 +272,10 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
             return Unknown();
         }
 
-        return await this.ledger.LockedAsync(launchId, async (tx, entry, ct) =>
+        return await this.ledger.LockedAsync(launchId, (owner: this, launchId, claim, retirement, epoch, canonical),
+        static async (state, tx, entry, ct) =>
         {
+            var (owner, launchId, claim, retirement, epoch, canonical) = state;
             if (entry is not { Stopping: true })
             {
                 return Unknown();
@@ -280,8 +286,7 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
                 return prior;
             }
 
-            var stopped = await this.InvokeAsync(canonical, claim, start: false, retirement,
-                (acceptance, token) => this.backend.StopAsync(launchId, epoch, acceptance, token), ct);
+            var stopped = await owner.InvokeAsync(canonical, claim, null, retirement, epoch, ct);
             if (stopped is not { State: IsolatedWorkerState.Stopped, ActualSpend: { } spend } ||
                 spend < 0 || spend > canonical.Request.SpendLimit)
             {
@@ -296,70 +301,98 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
     // A timed start deferral without a provider identity passes even when the backend never asked for acceptance: the provider ran
     // nothing, so a permit taken for it records a known refusal instead of an uncertain mutation. Every other answer needs acceptance and the current epoch.
     private async ValueTask<IsolatedWorkerObservation> InvokeAsync(WorkflowSupervisorLaunch launch, SupervisedClaim? claim,
-        bool start, RecoveryScope? retirement,
-        Func<Func<CancellationToken, ValueTask<bool>>, CancellationToken, ValueTask<IsolatedWorkerObservation>> invoke,
-        CancellationToken cancellationToken)
+        WorkerIsolationLaunch? startRequest, RecoveryScope? retirement, RecoveryEpoch? stopEpoch, CancellationToken cancellationToken)
     {
+        bool start = startRequest is not null;
         if (!await this.authority.ValidateAsync(launch, claim, start, retirement, cancellationToken))
         {
             return Unknown();
         }
 
-        IRecoveryMutationPermit? permit = null;
-        bool accepted = false;
-        int requested = 0;
-        try
+        await using var permitBox = new RecoveryPermitBox(this, launch, claim, startRequest, retirement);
+        var observed = startRequest is not null
+            ? await this.backend.StartAsync(startRequest, permitBox.AcceptAsync, cancellationToken)
+            : await this.backend.StopAsync(launch.Id, stopEpoch, permitBox.AcceptAsync, cancellationToken);
+        if (start && observed is { State: IsolatedWorkerState.Deferred, RecheckAt: not null } &&
+            (!permitBox.Requested ||
+                (observed.ExternalReference is null && observed.RecoveryEpoch == this.recovery?.Epoch)))
         {
-            var observed = await invoke(async ct =>
-            {
-                if (Interlocked.Exchange(ref requested, 1) != 0 ||
-                    !await this.authority.ValidateAsync(launch, claim, start, retirement, ct))
-                {
-                    return false;
-                }
-
-                if (this.recovery is { } session)
-                {
-                    permit = await session.EnterAsync(SupervisorStore.Scope(launch.Request.Address), RecoveryMutation.WorkerLaunch,
-                        launch.Id, ct);
-                }
-
-                accepted = true;
-                return true;
-            }, cancellationToken);
-            if (start && observed is { State: IsolatedWorkerState.Deferred, RecheckAt: not null } &&
-                (Volatile.Read(ref requested) == 0 ||
-                    (observed.ExternalReference is null && observed.RecoveryEpoch == this.recovery?.Epoch)))
-            {
-                if (permit is not null)
-                {
-                    await permit.RecordNoMutationAsync(CancellationToken.None);
-                }
-
-                return observed;
-            }
-
-            if (!accepted || observed.RecoveryEpoch != this.recovery?.Epoch ||
-                (start ? observed.State is IsolatedWorkerState.Missing or IsolatedWorkerState.Unknown : observed.State != IsolatedWorkerState.Stopped))
-            {
-                return Unknown();
-            }
-
-            if (permit is not null)
-            {
-                await permit.RecordCommittedAsync(CancellationToken.None);
-            }
-
+            await permitBox.RecordNoMutationAsync();
             return observed;
         }
-        finally
+
+        if (!permitBox.Accepted || observed.RecoveryEpoch != this.recovery?.Epoch ||
+            (start ? observed.State is IsolatedWorkerState.Missing or IsolatedWorkerState.Unknown : observed.State != IsolatedWorkerState.Stopped))
         {
-            if (permit is not null)
-            {
-                await permit.DisposeAsync();
-            }
+            return Unknown();
         }
+
+        await permitBox.RecordCommittedAsync();
+        return observed;
+    }
+
+    private async ValueTask<bool> TryAcceptInvocationAsync(
+        WorkflowSupervisorLaunch launch,
+        SupervisedClaim? claim,
+        bool start,
+        RecoveryScope? retirement,
+        RecoveryPermitBox permitBox,
+        CancellationToken ct)
+    {
+        if (!permitBox.TryMarkRequested() ||
+            !await this.authority.ValidateAsync(launch, claim, start, retirement, ct))
+        {
+            return false;
+        }
+
+        if (this.recovery is { } session)
+        {
+            permitBox.Permit = await session.EnterAsync(
+                SupervisorStore.Scope(launch.Request.Address),
+                RecoveryMutation.WorkerLaunch,
+                launch.Id,
+                ct);
+        }
+
+        permitBox.Accepted = true;
+        return true;
     }
 
     private static IsolatedWorkerObservation Unknown() => new(IsolatedWorkerState.Unknown);
+
+    [Bifrost.Conventions.MustScopeResource]
+    [Bifrost.Conventions.ResourcePrimitive]
+    private sealed class RecoveryPermitBox(
+        TrustedWorkerRunner owner, WorkflowSupervisorLaunch launch, SupervisedClaim? claim,
+        WorkerIsolationLaunch? startRequest, RecoveryScope? retirement) : IAsyncDisposable
+    {
+        private int requested;
+
+        public IRecoveryMutationPermit? Permit { get; set; }
+
+        public bool Accepted { get; set; }
+
+        public bool Requested => Volatile.Read(ref this.requested) != 0;
+
+        public ValueTask<bool> AcceptAsync(CancellationToken cancellationToken)
+        {
+            if (startRequest is not null && owner.deployments.Resolve(startRequest.Request) != startRequest.Deployment)
+            {
+                return ValueTask.FromResult(false);
+            }
+
+            return owner.TryAcceptInvocationAsync(launch, claim, startRequest is not null, retirement, this, cancellationToken);
+        }
+
+        public bool TryMarkRequested() => Interlocked.Exchange(ref this.requested, 1) == 0;
+
+        public ValueTask RecordNoMutationAsync() =>
+            this.Permit is { } active ? active.RecordNoMutationAsync(CancellationToken.None) : ValueTask.CompletedTask;
+
+        public ValueTask RecordCommittedAsync() =>
+            this.Permit is { } active ? active.RecordCommittedAsync(CancellationToken.None) : ValueTask.CompletedTask;
+
+        public ValueTask DisposeAsync() =>
+            this.Permit is { } active ? active.DisposeAsync() : ValueTask.CompletedTask;
+    }
 }

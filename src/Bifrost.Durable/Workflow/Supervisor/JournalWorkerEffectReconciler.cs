@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
+using Bifrost.Collections;
 using Bifrost.Durable.Workflow.Effects;
 
 namespace Bifrost.Durable.Workflow.Supervisor;
@@ -46,8 +47,7 @@ public sealed class JournalWorkerEffectReconciler(WorkflowEffectJournal journal,
 
         var actual = await journal.ReadForSupervisionAsync(context, new WorkflowEffectClaim(claim.Address, claim.WorkId, claim.LeaseId),
             intents.Count, cancellationToken);
-        if (actual is null || actual.Count != intents.Count || actual.Any(effect =>
-                effect.WorkId != claim.WorkId || effect.Intent is not { } intent || !intents.Remove(intent.Key, out var expectedIntent) ||
+        if (actual is null || actual.Count != intents.Count || actual.Any((claim, intents), static (state, effect) => effect.WorkId != state.claim.WorkId || effect.Intent is not { } intent || !state.intents.Remove(intent.Key, out var expectedIntent) ||
                 intent != expectedIntent))
         {
             return WorkerEffectDecision.Unknown;

@@ -7,6 +7,7 @@ using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 
 namespace Bifrost.Durable.Workflow.Effects;
 
@@ -19,7 +20,8 @@ public sealed partial class WorkflowEffectJournal
         Validate(address);
         return transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, address.InvocationId, null,
             new RecoveryScope(address.Tenant, address.Scope),
-            (context, cancellationToken) => this.OpenPreAdmissionReviewAsync(context, address, cancellationToken), cancellationToken);
+            (owner: this, address),
+            static (state, context, cancellationToken) => state.owner.OpenPreAdmissionReviewAsync(context, state.address, cancellationToken), cancellationToken);
     }
 
     internal async Task<WorkflowEffectResult> OpenPreAdmissionReviewAsync(
@@ -102,8 +104,8 @@ public sealed partial class WorkflowEffectJournal
         ArgumentOutOfRangeException.ThrowIfEqual(caseId, Guid.Empty);
         ArgumentOutOfRangeException.ThrowIfEqual(decisionId, Guid.Empty);
 
-        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
-        return await ReadDecisionAuditAsync(connection, null, address, caseId, decisionId, cancellationToken);
+        await using var connectionScope = await Bifrost.Postgres.WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        return await ReadDecisionAuditAsync(connectionScope.Connection, null, address, caseId, decisionId, cancellationToken);
     }
 
     internal static async Task<WorkflowEffectCase?> ReadAdmittedCaseAsync(NpgsqlTransaction tx, DispatchAddress address,
@@ -127,18 +129,25 @@ public sealed partial class WorkflowEffectJournal
             WHERE c.tenant = $1 AND c.scope = $2 AND c.generation = $3
               AND c.invocation_id = $4 AND c.case_id = $5 AND d.decision_id = $6
             """, connection, transaction);
-        Add(command, address.Tenant, address.Scope, address.Generation, address.InvocationId, caseId, decisionId);
+        PgParamBuilder.For(command.Parameters)
+            .Text(address.Tenant)
+            .Text(address.Scope)
+            .BigInt(address.Generation)
+            .Uuid(address.InvocationId)
+            .Uuid(caseId)
+            .Uuid(decisionId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
         {
             return null;
         }
 
-        long? proofRevision = await reader.IsDBNullAsync(8, cancellationToken) ? null : reader.GetInt64(8);
-        var observation = Decode(reader.GetInt16(6), reader.GetString(7), proofRevision);
-        var recordedAt = await reader.GetFieldValueAsync<DateTimeOffset>(5, cancellationToken);
-        var receipt = await ReadDecisionReceiptAsync(reader, 0, cancellationToken);
-        return new(decisionId, caseId, reader.GetString(3), reader.GetString(4), observation, recordedAt, receipt);
+        var row = Bifrost.Postgres.PgRowReader.Over(reader);
+        long? proofRevision = row.Int64OrNull(8);
+        var observation = Decode(row.Int16(6), row.String(7), proofRevision);
+        var recordedAt = row.DateTimeOffset(5);
+        var receipt = ReadDecisionReceipt(row, 0);
+        return new(decisionId, caseId, row.String(3), row.String(4), observation, recordedAt, receipt);
     }
 
     internal Task<WorkflowEffectDecisionReceipt> DecideCoreAsync(
@@ -188,94 +197,96 @@ public sealed partial class WorkflowEffectJournal
 
         var step = closure is null ? ExecutionTransaction.Outcome : ExecutionTransaction.Resume;
         return transactions.ExecuteScopedAsync(step, address.InvocationId, null,
-            new RecoveryScope(address.Tenant, address.Scope), async (context, cancellationToken) =>
-        {
-            var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId, cancellationToken);
-            if (observed?.VisitGeneration != address.Generation)
+            new RecoveryScope(address.Tenant, address.Scope), (allocator, preAdmissionCloser, owner: this, address, caseId, decision, completion, closure, authorize, fingerprint),
+            static async (state, context, cancellationToken) =>
             {
-                return new WorkflowEffectDecisionReceipt(WorkflowEffectDisposition.Ineligible);
-            }
+                var (allocator, preAdmissionCloser, owner, address, caseId, decision, completion, closure, authorize, fingerprint) = state;
+                var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId, cancellationToken);
+                if (observed?.VisitGeneration != address.Generation)
+                {
+                    return new WorkflowEffectDecisionReceipt(WorkflowEffectDisposition.Ineligible);
+                }
 
-            var tx = context.Transaction;
-            var saved = await ReadAsync(tx.Connection!, tx, address, caseId, true, cancellationToken);
-            if (saved is null || saved.Kind == Publication || (authorize is not null &&
-                !await authorize(context, saved.Case, cancellationToken)))
-            {
-                return new(WorkflowEffectDisposition.Ineligible);
-            }
+                var tx = context.Transaction;
+                var saved = await ReadAsync(tx.Connection!, tx, address, caseId, true, cancellationToken);
+                if (saved is null || saved.Kind == Publication || (authorize is not null &&
+                    !await authorize(context, saved.Case, cancellationToken)))
+                {
+                    return new(WorkflowEffectDisposition.Ineligible);
+                }
 
-            if (await ReplayDecisionAsync(tx, saved.Case, decision.DecisionId, fingerprint, cancellationToken) is { } replay)
-            {
-                return replay;
-            }
+                if (await ReplayDecisionAsync(tx, saved.Case, decision.DecisionId, fingerprint, cancellationToken) is { } replay)
+                {
+                    return replay;
+                }
 
-            if (observed.ActiveGeneration != address.Generation || saved.Case.Revision != decision.ExpectedRevision ||
-                (saved.Case.Observation is not (null or WorkflowEffectObservation.Unknown) &&
-                    saved.Case.Observation != decision.Observation) ||
-                (completion is not null && saved.Case.WorkId != completion.WorkId) ||
-                (closure is not null && saved.Kind != Admission))
-            {
-                return new(WorkflowEffectDisposition.Conflict);
-            }
+                if (observed.ActiveGeneration != address.Generation || saved.Case.Revision != decision.ExpectedRevision ||
+                    (saved.Case.Observation is not (null or WorkflowEffectObservation.Unknown) &&
+                        saved.Case.Observation != decision.Observation) ||
+                    (completion is not null && saved.Case.WorkId != completion.WorkId) ||
+                    (closure is not null && saved.Kind != Admission))
+                {
+                    return new(WorkflowEffectDisposition.Conflict);
+                }
 
-            bool accepted = saved.Kind switch
-            {
-                Admission => await this.AcceptsAdmissionDecisionAsync(
-                    context, address, decision.Observation, observed.WorkId, cancellationToken),
-                Transactional => saved.Case.Observation is WorkflowEffectObservation.Applied
-                    && saved.Case.Observation == decision.Observation,
-                _ => this.Accepts(saved.Case, decision.Observation),
-            };
-            if (!accepted)
-            {
-                return new(WorkflowEffectDisposition.Ineligible);
-            }
+                bool accepted = saved.Kind switch
+                {
+                    Admission => await owner.AcceptsAdmissionDecisionAsync(
+                        context, address, decision.Observation, observed.WorkId, cancellationToken),
+                    Transactional => saved.Case.Observation is WorkflowEffectObservation.Applied
+                        && saved.Case.Observation == decision.Observation,
+                    _ => owner.Accepts(saved.Case, decision.Observation),
+                };
+                if (!accepted)
+                {
+                    return new(WorkflowEffectDisposition.Ineligible);
+                }
 
-            const string savepoint = "effect_decision";
-            await tx.SaveAsync(savepoint, cancellationToken);
-            var updated = await RecordAsync(context, saved.Case, decision.Observation, null, decision.Owner ?? saved.Case.Owner, cancellationToken);
-            if (!await StoreDecisionAsync(tx, updated, decision, fingerprint, cancellationToken))
-            {
-                await tx.RollbackAsync(savepoint, cancellationToken);
-                return new(WorkflowEffectDisposition.Conflict);
-            }
-
-            long? workRevision = null;
-            if (completion is not null)
-            {
-                workRevision = await this.CompleteAsync(context, updated, decision, completion, cancellationToken);
-                if (workRevision is null)
+                const string savepoint = "effect_decision";
+                await tx.SaveAsync(savepoint, cancellationToken);
+                var updated = await RecordAsync(context, saved.Case, decision.Observation, null, decision.Owner ?? saved.Case.Owner, cancellationToken);
+                if (!await StoreDecisionAsync(tx, updated, decision, fingerprint, cancellationToken))
                 {
                     await tx.RollbackAsync(savepoint, cancellationToken);
                     return new(WorkflowEffectDisposition.Conflict);
                 }
 
-                await using var link = Command(tx, """
-                    UPDATE bifrost_effects.decision SET work_revision = $3 WHERE tenant = $1 AND decision_id = $2
-                    """, address.Tenant, decision.DecisionId, workRevision.Value);
-                await link.ExecuteNonQueryAsync(cancellationToken);
-            }
-
-            long? workflowRevision = null;
-            if (closure is not null)
-            {
-                workflowRevision = preAdmissionCloser is null ? null :
-                    await preAdmissionCloser.CloseAsync(context, address, closure, cancellationToken);
-                if (workflowRevision is null)
+                long? workRevision = null;
+                if (completion is not null)
                 {
-                    await tx.RollbackAsync(savepoint, cancellationToken);
-                    return new(WorkflowEffectDisposition.Conflict);
+                    workRevision = await owner.CompleteAsync(context, updated, decision, completion, cancellationToken);
+                    if (workRevision is null)
+                    {
+                        await tx.RollbackAsync(savepoint, cancellationToken);
+                        return new(WorkflowEffectDisposition.Conflict);
+                    }
+
+                    await using var link = Command(tx, """
+                        UPDATE bifrost_effects.decision SET work_revision = $3 WHERE tenant = $1 AND decision_id = $2
+                        """, address.Tenant, decision.DecisionId, workRevision.Value);
+                    await link.ExecuteNonQueryAsync(cancellationToken);
                 }
 
-                await using var link = Command(tx, """
-                    UPDATE bifrost_effects.decision SET workflow_revision = $3 WHERE tenant = $1 AND decision_id = $2
-                    """, address.Tenant, decision.DecisionId, workflowRevision.Value);
-                await link.ExecuteNonQueryAsync(cancellationToken);
-            }
+                long? workflowRevision = null;
+                if (closure is not null)
+                {
+                    workflowRevision = preAdmissionCloser is null ? null :
+                        await preAdmissionCloser.CloseAsync(context, address, closure, cancellationToken);
+                    if (workflowRevision is null)
+                    {
+                        await tx.RollbackAsync(savepoint, cancellationToken);
+                        return new(WorkflowEffectDisposition.Conflict);
+                    }
 
-            await context.ObserveWriteAsync("effect-decision", cancellationToken);
-            return new(WorkflowEffectDisposition.Recorded, updated.Revision, workRevision) { WorkflowRevision = workflowRevision };
-        }, cancellationToken);
+                    await using var link = Command(tx, """
+                        UPDATE bifrost_effects.decision SET workflow_revision = $3 WHERE tenant = $1 AND decision_id = $2
+                        """, address.Tenant, decision.DecisionId, workflowRevision.Value);
+                    await link.ExecuteNonQueryAsync(cancellationToken);
+                }
+
+                await context.ObserveWriteAsync("effect-decision", cancellationToken);
+                return new(WorkflowEffectDisposition.Recorded, updated.Revision, workRevision) { WorkflowRevision = workflowRevision };
+            }, cancellationToken);
     }
 
     private async Task<bool> AcceptsAdmissionDecisionAsync(
@@ -362,15 +373,14 @@ public sealed partial class WorkflowEffectJournal
             return new(WorkflowEffectDisposition.Conflict);
         }
 
-        return await ReadDecisionReceiptAsync(reader, 2, cancellationToken);
+        return ReadDecisionReceipt(Bifrost.Postgres.PgRowReader.Over(reader), 2);
     }
 
-    private static async Task<WorkflowEffectDecisionReceipt> ReadDecisionReceiptAsync(
-        NpgsqlDataReader reader, int start, CancellationToken cancellationToken)
+    private static WorkflowEffectDecisionReceipt ReadDecisionReceipt(Bifrost.Postgres.PgRowReader row, int start)
     {
-        long? work = await reader.IsDBNullAsync(start + 1, cancellationToken) ? null : reader.GetInt64(start + 1);
-        long? workflow = await reader.IsDBNullAsync(start + 2, cancellationToken) ? null : reader.GetInt64(start + 2);
-        return new(WorkflowEffectDisposition.Recorded, reader.GetInt64(start), work) { WorkflowRevision = workflow };
+        long? work = row.Int64OrNull(start + 1);
+        long? workflow = row.Int64OrNull(start + 2);
+        return new(WorkflowEffectDisposition.Recorded, row.Int64(start), work) { WorkflowRevision = workflow };
     }
 
     private static async Task<bool> StoreDecisionAsync(

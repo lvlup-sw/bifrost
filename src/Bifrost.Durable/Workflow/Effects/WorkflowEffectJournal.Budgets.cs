@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Security.Claims;
 
 using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.Workflow.Effects;
@@ -105,23 +106,7 @@ public sealed partial class WorkflowEffectJournal
         {
             while (await rows.ReadAsync(token))
             {
-                now = await rows.GetFieldValueAsync<DateTimeOffset>(8, token);
-                var quota = new DurableDependencyQuota
-                {
-                    StartsPerSecond = rows.GetDecimal(1), Burst = rows.GetInt32(2), MaximumConcurrent = rows.GetInt32(3),
-                };
-                var bucket = new WorkflowDependencyBucket(rows.GetString(0), quota, rows.GetDecimal(5), await rows.GetFieldValueAsync<DateTimeOffset>(6, token));
-                var reserved = interactive ? 0 : rows.GetInt32(4);
-                var tokens = bucket.TokensAt(now);
-                buckets.Add((bucket.Id, tokens - 1));
-                if (!await rows.IsDBNullAsync(7, token)) Wait(await rows.GetFieldValueAsync<DateTimeOffset>(7, token), "cooldown");
-                if (rows.GetInt64(9) >= quota.MaximumConcurrent - reserved) Wait(now.AddMilliseconds(250), "capacity");
-                if (tokens < reserved + 1)
-                {
-                    var missing = reserved + 1 - tokens;
-                    var seconds = quota.StartsPerSecond <= missing / 86400m ? 86400m : missing / quota.StartsPerSecond;
-                    Wait(now.AddTicks(10 * (long)decimal.Ceiling(seconds * 1000000m)), "rate");
-                }
+                EvaluateBudgetRow(rows, interactive, buckets, ref now, ref wake, ref reason);
             }
         }
 
@@ -140,7 +125,13 @@ public sealed partial class WorkflowEffectJournal
                 granted_at=CASE WHEN d.expired OR $3 IS NOT NULL THEN NULL ELSE $2 END,
                 wait_reason=CASE WHEN NOT coalesce(d.expired,false) THEN $3 END
             FROM decision d WHERE c.command_id=$1 RETURNING c.status
-            """, id, now, (object?)reason ?? DBNull.Value, wake == default ? now : wake, lease);
+            """);
+        PgParamBuilder.For(finalize.Parameters)
+            .Uuid(id)
+            .TimestampTz(now)
+            .Text(reason)
+            .TimestampTz(wake == default ? now : wake)
+            .Interval(lease);
         if (await finalize.ExecuteScalarAsync(token) is not "sending") return false;
         foreach (var bucket in buckets)
         {
@@ -151,12 +142,61 @@ public sealed partial class WorkflowEffectJournal
         }
 
         return true;
+    }
 
-        void Wait(DateTimeOffset until, string cause)
+    private static void EvaluateBudgetRow(
+        NpgsqlDataReader rows,
+        bool interactive,
+        List<(string Key, decimal Balance)> buckets,
+        ref DateTimeOffset now,
+        ref DateTimeOffset wake,
+        ref string? reason)
+    {
+        var row = Bifrost.Postgres.PgRowReader.Over(rows);
+        now = row.DateTimeOffset(8);
+        var quota = new DurableDependencyQuota
         {
-            if (until <= now || until <= wake) return;
-            wake = until;
-            reason = cause;
+            StartsPerSecond = row.Decimal(1),
+            Burst = row.Int32(2),
+            MaximumConcurrent = row.Int32(3),
+        };
+        var bucket = new WorkflowDependencyBucket(row.String(0), quota, row.Decimal(5), row.DateTimeOffset(6));
+        int reserved = interactive ? 0 : row.Int32(4);
+        decimal tokens = bucket.TokensAt(now);
+        buckets.Add((bucket.Id, tokens - 1));
+        if (row.DateTimeOffsetOrNull(7) is { } cooldownUntil)
+        {
+            ApplyBudgetWait(cooldownUntil, "cooldown", now, ref wake, ref reason);
         }
+
+        if (row.Int64(9) >= quota.MaximumConcurrent - reserved)
+        {
+            ApplyBudgetWait(now.AddMilliseconds(250), "capacity", now, ref wake, ref reason);
+        }
+
+        if (tokens >= reserved + 1)
+        {
+            return;
+        }
+
+        decimal missing = reserved + 1 - tokens;
+        decimal seconds = quota.StartsPerSecond <= missing / 86400m ? 86400m : missing / quota.StartsPerSecond;
+        ApplyBudgetWait(now.AddTicks(10 * (long)decimal.Ceiling(seconds * 1000000m)), "rate", now, ref wake, ref reason);
+    }
+
+    private static void ApplyBudgetWait(
+        DateTimeOffset until,
+        string cause,
+        DateTimeOffset now,
+        ref DateTimeOffset wake,
+        ref string? reason)
+    {
+        if (until <= now || until <= wake)
+        {
+            return;
+        }
+
+        wake = until;
+        reason = cause;
     }
 }

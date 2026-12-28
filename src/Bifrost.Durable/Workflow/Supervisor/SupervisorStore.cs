@@ -2,11 +2,13 @@ using System.Text.Json;
 
 using Npgsql;
 
+using Bifrost.Collections;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Effects;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services.Compilation;
 
 namespace Bifrost.Durable.Workflow.Supervisor;
@@ -21,16 +23,18 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
         IReadOnlyCollection<HostActivationCheck>? roles = null)
     {
         if (transactions.Drain is { IsAccepting: false }) return null;
-        var (claim, delay) = await transactions.ExecuteScopedAsync<(SupervisedClaim?, TimeSpan?)>(
-            ExecutionTransaction.Admit, address.InvocationId, null, Scope(address), async (context, cancellationToken) =>
+        var (claim, delay) = await transactions.ExecuteScopedAsync(
+            ExecutionTransaction.Admit, address.InvocationId, null, Scope(address), (allocator, limits, owner: this, address, workId, roles),
+            static async Task<(SupervisedClaim?, TimeSpan?)> (state, context, cancellationToken) =>
             {
+                var (allocator, limits, owner, address, workId, roles) = state;
                 var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId, cancellationToken);
                 if (observed is null || observed.ActiveGeneration != address.Generation || observed.WorkId != workId)
                 {
                     return default;
                 }
 
-                var visit = (await this.LoadSupervisedVisitAsync(context, address, workId, cancellationToken))?.View;
+                var visit = (await owner.LoadSupervisedVisitAsync(context, address, workId, cancellationToken))?.View;
                 if (visit?.Visit.Intent.Address != address || visit.Visit.WorkId != workId ||
                     visit.Visit.Phase != DispatchPhase.AwaitingOutcome)
                 {
@@ -38,7 +42,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                 }
 
                 var run = visit.Visit.Intent.Run;
-                if (roles is not null && !roles.Any(role => role.GraphDigest == run.GraphDigest &&
+                if (roles is not null && !roles.Any(run, static (run, role) => role.GraphDigest == run.GraphDigest &&
                         (role.ActivationId is null || role.ActivationId == run.ActivationId)))
                 {
                     return default;
@@ -100,317 +104,328 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
 
     // A retiring host reconciles existing sends without reserving new launches or retries.
     private Task<BeginResult> ReserveOnceAsync(SupervisedClaim claim, CancellationToken cancellationToken) =>
-        transactions.ExecuteScopedAsync<BeginResult>(
-            ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), async (context, cancellationToken) =>
+        transactions.ExecuteScopedAsync(
+            ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), (owner: this, claim),
+            static (state, context, token) => state.owner.ReserveInTransactionAsync(context, state.claim, token),
+            cancellationToken);
+
+    private async Task<BeginResult> ReserveInTransactionAsync(
+        WorkflowTransactionContext context, SupervisedClaim claim, CancellationToken cancellationToken)
+    {
+        var address = claim.Address;
+        var generation = await PostgresAllocator.LockGenerationAsync(context.Transaction, address.Tenant, address.Scope, cancellationToken);
+        if (generation != address.Generation) return new(SupervisorDisposition.LeaseLost, null);
+        var supervised = await this.LoadSupervisedVisitAsync(context, claim.Address, claim.WorkId, cancellationToken);
+        var kernelStep = supervised?.Match<KernelSupervisedStep?>(static _ => null, static step => step);
+        var visit = supervised?.View;
+        if (visit?.Visit.Intent.Address != claim.Address || visit.Visit.WorkId != claim.WorkId ||
+            visit.Visit.Phase != DispatchPhase.AwaitingOutcome)
+        {
+            return new(SupervisorDisposition.LeaseLost, null);
+        }
+
+        if (visit.Route.SerializeRenewalWithDependency && visit.Route.Dependency is { } resource &&
+            !await DurableDependencyAdministration.TryLockAsync(context.Transaction, resource, cancellationToken))
+        {
+            var current = await PostgresAllocator.RenewLockedSupervisedLeaseAsync(context.Transaction, address,
+                claim.WorkId, claim.LeaseId, null, cancellationToken);
+            return current is null ? new(SupervisorDisposition.LeaseLost, null) :
+                new(SupervisorDisposition.Waiting, null) { BusyDependency = resource };
+        }
+
+        var now = await PostgresAllocator.RenewLockedSupervisedLeaseAsync(context.Transaction, address,
+            claim.WorkId, claim.LeaseId, limits.HeartbeatLease, cancellationToken);
+        if (now is null) return new(SupervisorDisposition.LeaseLost, null);
+
+        if (visit.Route.DependencyQuota is null && visit.Route.Dependency is { } dependency && dependency != limits.Budget)
+        {
+            throw new InvalidOperationException("This supervisor does not own the provider permits for this visit.");
+        }
+
+        var intent = visit.Visit.Intent;
+        if (intent.Run.ActivationId is not { } activation || intent.Executable is not { } executable ||
+            intent.Job != executable.Job)
+        {
+            throw new InvalidOperationException("Isolated execution requires the pinned job activation and readers.");
+        }
+
+        var last = await SqlSupervisorAndBatchStore.FindLatestLaunchByWorkAsync(context, claim.WorkId, cancellationToken);
+        if (last is not null && (last.Request.Address != claim.Address || last.Budget != limits.Budget ||
+            (last.DependencyKey is not null && last.DependencyKey != visit.Route.Dependency)))
+        {
+            throw new InvalidOperationException("The launch belongs to another workflow visit or budget.");
+        }
+
+        if (visit.Submission is { ReplayExpiredClaims: false } &&
+            await HasExpiredGrantAsync(context.Transaction, claim, cancellationToken))
+        {
+            return new(SupervisorDisposition.Waiting, null, new(AllocationOutcomeKind.ReviewRequired, Reason: "uncertain-effect"))
             {
-                var address = claim.Address;
-                var generation = await PostgresAllocator.LockGenerationAsync(context.Transaction, address.Tenant, address.Scope, cancellationToken);
-                if (generation != address.Generation) return new(SupervisorDisposition.LeaseLost, null);
-                var supervised = await this.LoadSupervisedVisitAsync(context, claim.Address, claim.WorkId, cancellationToken);
-                var kernelStep = supervised?.Match<KernelSupervisedStep?>(static _ => null, static step => step);
-                var visit = supervised?.View;
-                if (visit?.Visit.Intent.Address != claim.Address || visit.Visit.WorkId != claim.WorkId ||
-                    visit.Visit.Phase != DispatchPhase.AwaitingOutcome)
-                {
-                    return new(SupervisorDisposition.LeaseLost, null);
-                }
+                KernelRun = kernelStep is not null,
+            };
+        }
 
-                if (visit.Route.SerializeRenewalWithDependency && visit.Route.Dependency is { } resource &&
-                    !await DurableDependencyAdministration.TryLockAsync(context.Transaction, resource, cancellationToken))
-                {
-                    var current = await PostgresAllocator.RenewLockedSupervisedLeaseAsync(context.Transaction, address,
-                        claim.WorkId, claim.LeaseId, null, cancellationToken);
-                    return current is null ? new(SupervisorDisposition.LeaseLost, null) :
-                        new(SupervisorDisposition.Waiting, null) { BusyDependency = resource };
-                }
+        if (last is null && now >= visit.ExternalDeadline)
+        {
+            return new(SupervisorDisposition.Waiting, null, BeforeLaunchOutcome: new(AllocationOutcomeKind.Failed, Reason: "DeadlineElapsed"))
+            {
+                KernelRun = kernelStep is not null,
+            };
+        }
 
-                var now = await PostgresAllocator.RenewLockedSupervisedLeaseAsync(context.Transaction, address,
-                    claim.WorkId, claim.LeaseId, limits.HeartbeatLease, cancellationToken);
-                if (now is null) return new(SupervisorDisposition.LeaseLost, null);
+        if (last is { Number: > 1, InheritedWaitUntil: null })
+        {
+            var earlier = await SqlSupervisorAndBatchStore.FindEarliestWaitLaunchBeforeAsync(
+                context, claim.WorkId, last.Number, cancellationToken);
+            if (earlier?.WaitUntil is { } original && earlier.Request.Address == claim.Address)
+            {
+                last = last with { InheritedWaitUntil = original };
+                await SqlSupervisorAndBatchStore.StoreLaunchAsync(context, last, cancellationToken);
+            }
+        }
 
-                if (visit.Route.DependencyQuota is null && visit.Route.Dependency is { } dependency && dependency != limits.Budget)
-                {
-                    throw new InvalidOperationException("This supervisor does not own the provider permits for this visit.");
-                }
+        if (last?.RetryAt is not null && now >= last.ExternalDeadline)
+        {
+            last = last.Deferred
+                ? last with { RetryAt = null, Outcome = AllocationOutcomeKind.Failed, Reason = DeferredPastDeadline }
+                : last with { RetryAt = null };
+            await SqlSupervisorAndBatchStore.StoreLaunchAsync(context, last, cancellationToken);
+        }
 
-                var intent = visit.Visit.Intent;
-                if (intent.Run.ActivationId is not { } activation || intent.Executable is not { } executable ||
-                    intent.Job != executable.Job)
-                {
-                    throw new InvalidOperationException("Isolated execution requires the pinned job activation and readers.");
-                }
+        if (last is { Metered: true, Deferred: true, WaitReason: "operation-capacity" } && last.RetryAt > now &&
+            await CapacityWakeDueAsync(context, claim, cancellationToken))
+        {
+            last = last with { RetryAt = now };
+            await SqlSupervisorAndBatchStore.StoreLaunchAsync(context, last, cancellationToken);
+        }
 
-                var last = await SqlSupervisorAndBatchStore.FindLatestLaunchByWorkAsync(context, claim.WorkId, cancellationToken);
-                if (last is not null && (last.Request.Address != claim.Address || last.Budget != limits.Budget ||
-                    (last.DependencyKey is not null && last.DependencyKey != visit.Route.Dependency)))
-                {
-                    throw new InvalidOperationException("The launch belongs to another workflow visit or budget.");
-                }
+        if (last is not null)
+        {
+            await RecordSupervisorStateAsync(context.Transaction, last, cancellationToken);
+        }
 
-                if (visit.Submission is { ReplayExpiredClaims: false } &&
-                    await HasExpiredGrantAsync(context.Transaction, claim, cancellationToken))
-                {
-                    return new(SupervisorDisposition.Waiting, null, new(AllocationOutcomeKind.ReviewRequired, Reason: "uncertain-effect"))
-                    {
-                        KernelRun = kernelStep is not null,
-                    };
-                }
-
-                if (last is null && now >= visit.ExternalDeadline)
-                {
-                    return new(SupervisorDisposition.Waiting, null, BeforeLaunchOutcome: new(AllocationOutcomeKind.Failed, Reason: "DeadlineElapsed"))
-                    {
-                        KernelRun = kernelStep is not null,
-                    };
-                }
-
-                if (last is { Number: > 1, InheritedWaitUntil: null })
-                {
-                    var earlier = await SqlSupervisorAndBatchStore.FindEarliestWaitLaunchBeforeAsync(
-                        context, claim.WorkId, last.Number, cancellationToken);
-                    if (earlier?.WaitUntil is { } original && earlier.Request.Address == claim.Address)
-                    {
-                        last = last with { InheritedWaitUntil = original };
-                        await SqlSupervisorAndBatchStore.StoreLaunchAsync(context, last, cancellationToken);
-                    }
-                }
-
-                if (last?.RetryAt is not null && now >= last.ExternalDeadline)
-                {
-                    last = last.Deferred
-                        ? last with { RetryAt = null, Outcome = AllocationOutcomeKind.Failed, Reason = DeferredPastDeadline }
-                        : last with { RetryAt = null };
-                    await SqlSupervisorAndBatchStore.StoreLaunchAsync(context, last, cancellationToken);
-                }
-
-                if (last is { Metered: true, Deferred: true, WaitReason: "operation-capacity" } && last.RetryAt > now &&
-                    await CapacityWakeDueAsync(context, claim, cancellationToken))
-                {
-                    last = last with { RetryAt = now };
-                    await SqlSupervisorAndBatchStore.StoreLaunchAsync(context, last, cancellationToken);
-                }
-
-                if (last is not null)
-                {
-                    await RecordSupervisorStateAsync(context.Transaction, last, cancellationToken);
-                }
-
-                bool resume = last is { Phase: SupervisorLaunchPhase.ExternalWait, YieldedLease: not null };
-                if (!resume && last is not null && (last.RetryAt is null || last.RetryAt > now))
-                {
-                    if (last.Phase == SupervisorLaunchPhase.ExternalWait && last.DependencyKey is not null && last.ReleaseDependencyWhileParked &&
-                        now < last.ExternalDeadline && now < last.Request.ExecutionDeadline && last.Request.RecoveryEpoch == this.RecoveryEpoch)
-                    {
-                        if ((!last.DependencyHeld || last.DependencyWakeLease != claim.LeaseId) &&
-                            !await ReserveDependencyAsync(context, visit.Route, now!.Value, cancellationToken, last.Id))
-                        {
-                            return new(SupervisorDisposition.Throttled, last);
-                        }
-
-                        last = last with { DependencyHeld = true, DependencyWakeLease = claim.LeaseId, DependencyWakeUntil = now + limits.HeartbeatLease };
-                        await SqlSupervisorAndBatchStore.StoreLaunchAsync(context, last, cancellationToken);
-                    }
-
-                    return new(SupervisorDisposition.Waiting, last) { Now = now };
-                }
-
-                await using var gate = new NpgsqlCommand("SELECT bifrost_allocation.allow_grant($1)",
-                    context.Transaction.Connection, context.Transaction);
-                gate.Parameters.AddWithValue(visit.Route.Pool);
-                if (transactions.Drain is { IsAccepting: false } || await gate.ExecuteScalarAsync(cancellationToken) is false)
-                {
-                    if (last is null && await PostgresAllocator.ReleaseForExternalRecheckAsync(context.Transaction,
-                        address.Tenant, claim.WorkId, claim.LeaseId, now.Value, cancellationToken))
-                        return new(SupervisorDisposition.ScheduledRecheck, null);
-                    return new(SupervisorDisposition.Waiting, null);
-                }
-
-                if (!resume && last is { RetryAt: not null } &&
-                    !await PostgresAllocator.DueRetryHasPlaceAsync(context.Transaction, visit.Route.Pool, address.Tenant, claim.WorkId,
-                        visit.FairnessKey, visit.Route.Limits, cancellationToken))
+        var yielded = last is { Phase: SupervisorLaunchPhase.ExternalWait, YieldedLease: not null } ? last : null;
+        if (yielded is null && last is not null && (last.RetryAt is null || last.RetryAt > now))
+        {
+            if (last.Phase == SupervisorLaunchPhase.ExternalWait && last.DependencyKey is not null && last.ReleaseDependencyWhileParked &&
+                now < last.ExternalDeadline && now < last.Request.ExecutionDeadline && last.Request.RecoveryEpoch == this.RecoveryEpoch)
+            {
+                if ((!last.DependencyHeld || last.DependencyWakeLease != claim.LeaseId) &&
+                    !await ReserveDependencyAsync(context, visit.Route, now!.Value, cancellationToken, last.Id))
                 {
                     return new(SupervisorDisposition.Throttled, last);
                 }
 
-                if (resume)
-                {
-                    var prior = last!;
-                    if (prior.YieldedLease == claim.LeaseId || prior.RecheckAt > now)
-                        return new(SupervisorDisposition.LeaseLost, prior);
-                    bool allowed = await CanResumeAsync(context, claim, prior, visit.Route.HandlerReentryPolicy, now!.Value, cancellationToken);
-                    now = await RenewAsync(context, claim, null, cancellationToken);
-                    if (now is null) return new(SupervisorDisposition.LeaseLost, null);
-                    if (!allowed || now >= prior.ExternalDeadline)
+                last = last with { DependencyHeld = true, DependencyWakeLease = claim.LeaseId, DependencyWakeUntil = now + limits.HeartbeatLease };
+                await SqlSupervisorAndBatchStore.StoreLaunchAsync(context, last, cancellationToken);
+            }
+
+            return new(SupervisorDisposition.Waiting, last) { Now = now };
+        }
+
+        await using var gate = new NpgsqlCommand("SELECT bifrost_allocation.allow_grant($1)",
+            context.Transaction.Connection, context.Transaction);
+        PgParamBuilder.For(gate.Parameters).Text(visit.Route.Pool);
+        if (transactions.Drain is { IsAccepting: false } || await gate.ExecuteScalarAsync(cancellationToken) is false)
+        {
+            if (last is null && await PostgresAllocator.ReleaseForExternalRecheckAsync(context.Transaction,
+                address.Tenant, claim.WorkId, claim.LeaseId, now.Value, cancellationToken))
+                return new(SupervisorDisposition.ScheduledRecheck, null);
+            return new(SupervisorDisposition.Waiting, null);
+        }
+
+        if (yielded is null && last is { RetryAt: not null } &&
+            !await PostgresAllocator.DueRetryHasPlaceAsync(context.Transaction, visit.Route.Pool, address.Tenant, claim.WorkId,
+                visit.FairnessKey, visit.Route.Limits, cancellationToken))
+        {
+            return new(SupervisorDisposition.Throttled, last);
+        }
+
+        if (yielded is not null)
+        {
+            var prior = yielded;
+            if (prior.YieldedLease == claim.LeaseId || prior.RecheckAt > now)
+                return new(SupervisorDisposition.LeaseLost, prior);
+            bool allowed = await CanResumeAsync(context, claim, prior, visit.Route.HandlerReentryPolicy, now!.Value, cancellationToken);
+            now = await RenewAsync(context, claim, null, cancellationToken);
+            if (now is null) return new(SupervisorDisposition.LeaseLost, null);
+            if (!allowed || now >= prior.ExternalDeadline)
+            {
+                var refused = prior with { Phase = SupervisorLaunchPhase.Closed, ClosedAt = now, Outcome = AllocationOutcomeKind.ReviewRequired,
+                    Reason = "The yielded handler lacks current authority for another effect observation." };
+                refused = await RecordDependencyTransitionAsync(context, refused, now.Value, cancellationToken);
+                await RecordSupervisorStateAsync(context.Transaction, refused, cancellationToken);
+                await this.StoreClosureAsync(context, prior, refused, YieldedSpend(prior), cancellationToken);
+                return new(SupervisorDisposition.Waiting, refused);
+            }
+        }
+
+        long launchSpend = visit.Route.LaunchSpend ?? limits.LaunchSpend;
+        if (launchSpend <= 0 || launchSpend > limits.SpendLimit)
+        {
+            throw new InvalidOperationException(
+                $"Route LaunchSpend ({launchSpend}) must be positive and cannot exceed SupervisorLimits.SpendLimit ({limits.SpendLimit}).");
+        }
+
+        var budget = await this.ReadBudgetAsync(context, cancellationToken);
+        var throttled = last;
+        if (yielded is not null)
+        {
+            var prior = yielded;
+            budget = budget with { Providers = budget.Providers - 1, Waits = budget.Waits - 1,
+                Spend = budget.Spend - prior.Request.SpendLimit + YieldedSpend(prior) };
+        }
+
+        if (budget.Cpu >= limits.CpuSlots || budget.Providers >= limits.ProviderPermits ||
+            budget.Spend > limits.SpendLimit - launchSpend)
+        {
+            return new(SupervisorDisposition.Throttled, last);
+        }
+
+        if (limits.TenantProviderPermits is { } tenantLimit)
+        {
+            await this.LockTenantPermitsAsync(context, cancellationToken);
+            var tenant = claim.Address.Tenant;
+            var held = await SqlSupervisorAndBatchStore.CountActiveTenantPermitsAsync(
+                context, limits.Budget, tenant, cancellationToken);
+            if (held - (yielded is null ? 0 : 1) >= tenantLimit)
+            {
+                return new(SupervisorDisposition.Throttled, last);
+            }
+        }
+
+        if (visit.Route.DependencyQuota is not null && yielded?.DependencyHeld != true && !await ReserveDependencyAsync(context, visit.Route, now!.Value, cancellationToken))
+        {
+            return new(SupervisorDisposition.Throttled, last);
+        }
+
+        Guid id = Guid.NewGuid();
+        var effect = last?.Request.EffectId ?? visit.InheritedEffectId ?? Guid.NewGuid();
+        var input = JsonSerializer.Deserialize(
+            intent.InputBytes.AsSpan(), DurableDefaultJsonContext.Default.JsonElement);
+        if (kernelStep is null && visit.Origin is null)
+        {
+            throw new InvalidOperationException("Isolated execution requires a kernel step or standalone origin.");
+        }
+
+        var timeout = intent.ExecutionTimeout ?? limits.ExecutionTimeout;
+        if (visit.Origin?.Schedule is not null && timeout > limits.ExecutionTimeout)
+            timeout = limits.ExecutionTimeout;
+        var executionDeadline = now!.Value.Add(timeout);
+        var inherited = last?.ExternalDeadline ?? visit.ExternalDeadline;
+        if (inherited is { } originalDeadline && executionDeadline > originalDeadline)
+        {
+            executionDeadline = originalDeadline;
+        }
+
+        var progress = limits.IncludeHandlerProgress || visit.Route.HandlerReentryPolicy is not null
+            ? await ReadProgressAsync(context, claim, last, visit.ExternalDeadline, visit.Route.HandlerReentryPolicy is not null, cancellationToken) : null;
+        var rerunDecision = visit.RerunDecisionId;
+        if (rerunDecision is null && visit.Origin is not null && visit.RerunLineage is { } lineage)
+        {
+            var parentId = await PostgresAllocator.FindRetainedInvocationAsync(context.Transaction, claim.Address.Tenant, lineage.ParentWorkId, cancellationToken);
+            var parent = parentId is { } retained ? await context.Documents.LoadAsync<WorkflowVisitDocument>(retained, cancellationToken) : null;
+            var issued = parent?.IssuedRerun;
+            if (issued?.Receipt.Child != claim.Address || issued.Receipt.Allocation.WorkId != claim.WorkId ||
+                issued.Receipt.Lineage != lineage || issued.Request.ParentWorkId != lineage.ParentWorkId)
+                throw new InvalidOperationException("The retained parent cannot establish this producer replacement's admission identity.");
+            rerunDecision = issued.Request.DecisionId;
+            context.Documents.Store(visit with { RerunDecisionId = rerunDecision });
+        }
+
+        DateTimeOffset? scheduleAdmissionDeadline = visit.Origin?.Schedule is not null ? intent.AdmissionDeadline : null;
+        DateTimeOffset? submittedDeadline = visit.Submission?.Deadline ?? scheduleAdmissionDeadline;
+        string? submittedScheduleKey = rerunDecision is null ? visit.Origin?.Schedule?.Key : null;
+        var request = new IsolatedWorkerRequest(id, claim.Address, effect, activation, executable,
+            intent.InputSchema, intent.ResultSchema, input, executionDeadline,
+            launchSpend)
+        {
+            IsBatch = intent.Node == "batch" && visit.Origin is not null,
+            SubmittedWork = visit.Origin is { } origin
+                ? new(claim.Address.Tenant, visit.FairnessKey, rerunDecision?.ToString("N") ?? origin.Key.DeliveryKey, executable.Handler, executable.Job.Version,
+                    visit.Route.AllocationClass, submittedDeadline,
+                    visit.Submission?.NotBefore, visit.Route.Dependency,
+                    intent.AuthoredRetry?.MaxAttempts ?? 1, visit.Submission?.ReplayExpiredClaims ?? true,
+                    visit.ExternalWork?.Lifetime, visit.ExternalWork?.RetainDependencyPermit ?? false)
                     {
-                        var refused = prior with { Phase = SupervisorLaunchPhase.Closed, ClosedAt = now, Outcome = AllocationOutcomeKind.ReviewRequired,
-                            Reason = "The yielded handler lacks current authority for another effect observation." };
-                        refused = await RecordDependencyTransitionAsync(context, refused, now.Value, cancellationToken);
-                        await RecordSupervisorStateAsync(context.Transaction, refused, cancellationToken);
-                        await this.StoreClosureAsync(context, prior, refused, prior.ActualSpend!.Value, cancellationToken);
-                        return new(SupervisorDisposition.Waiting, refused);
+                        RerunDecisionId = rerunDecision,
+                        ScheduleKey = submittedScheduleKey,
+                        FinalizeOnFull = rerunDecision is null && origin.Schedule?.RejectOnFull == true,
                     }
-                }
+                : null,
+            HandlerReentryPolicy = visit.Route.HandlerReentryPolicy,
+            PreviousFailure = last is not null && last.WorkId == claim.WorkId && last.Request.Address == claim.Address
+                ? last.Failure ?? last.Request.PreviousFailure : null,
+            PreviousYield = yielded?.Id ?? last?.Request.PreviousYield,
+            DurableProgress = progress,
+            RecoveryEpoch = this.RecoveryEpoch,
+            IngressActor = visit.Origin?.Actor ?? kernelStep?.Payload.IngressActor,
+            WorkId = claim.WorkId,
+            OperationKey = intent.OperationKey,
+        };
+        if (request.HandlerReentryPolicy is not null &&
+            (effectPlan is not IWorkerHandlerReentryPlan bound || !bound.Supports(request) || progress is null))
+            throw new InvalidOperationException("The resumable handler requires its pinned continuation policy and tracked claim.");
+        var declared = effectPlan?.Describe(request);
+        var single = declared is { Count: 1 } ? declared.Single() : null;
+        if (request.HandlerReentryPolicy is not null &&
+            (declared is null || declared.Count > 1 || (single is not null && single.Key.OccurrenceId != effect) ||
+            (last is not null && (last.EffectFreePlan != (declared.Count == 0) || last.PinnedExternalEffect != single))))
+            throw new InvalidOperationException("The resumable handler must retain its exact original effect or effect-free declaration.");
+        if (visit.Route.Operations is not null && (declared is not { Count: 0 } || request.HandlerReentryPolicy is null))
+            throw new InvalidOperationException("Operation handlers must declare no unprotected effects.");
+        if (yielded is not null)
+        {
+            last = await RecordDependencyTransitionAsync(context, yielded with { Phase = SupervisorLaunchPhase.Closed,
+                ClosedAt = now, Outcome = AllocationOutcomeKind.Succeeded, DependencyHeld = false }, now.Value, cancellationToken);
+            await SqlSupervisorAndBatchStore.StoreLaunchAsync(context, last, cancellationToken);
+        }
 
-                long launchSpend = visit.Route.LaunchSpend ?? limits.LaunchSpend;
-                if (launchSpend <= 0 || launchSpend > limits.SpendLimit)
-                {
-                    throw new InvalidOperationException(
-                        $"Route LaunchSpend ({launchSpend}) must be positive and cannot exceed SupervisorLimits.SpendLimit ({limits.SpendLimit}).");
-                }
+        if (visit.EffectTransfer is { } transfer && single != transfer.Intent)
+        {
+            throw new InvalidOperationException("The replacement worker has lost the original pinned effect plan.");
+        }
 
-                var budget = await this.ReadBudgetAsync(context, cancellationToken);
-                var throttled = last;
-                if (resume)
-                {
-                    var prior = last!;
-                    budget = budget with { Providers = budget.Providers - 1, Waits = budget.Waits - 1,
-                        Spend = budget.Spend - prior.Request.SpendLimit + prior.ActualSpend!.Value };
-                }
+        bool requiresInferenceEvidence = kernelStep?.RequiresInferenceEvidence ?? InferenceCompletion.RequiresEvidence(
+            visit.Origin?.ActivationManifest
+                ?? throw new InvalidOperationException("The workflow activation manifest is missing."),
+            intent.Job);
+        var launch = new WorkflowSupervisorLaunch(id, claim.WorkId, budget.Id, (last?.Number ?? 0) + 1, request,
+            SupervisorLaunchPhase.Reserved, intent.AuthoredRetry?.MaxAttempts ?? 1, intent.AuthoredRetry?.Delay ?? TimeSpan.Zero,
+            CompensableEffect: last is null ? this.SelectCompensableEffect(request) : last.CompensableEffect,
+            RequiresInferenceEvidence: requiresInferenceEvidence, ReservedAt: now,
+            EffectFreePlan: (last is null || last.EffectFreePlan) && declared is { Count: 0 },
+            PinnedExternalEffect: last is null || last.PinnedExternalEffect == single ? single : null,
+            InheritedWaitUntil: inherited)
+        {
+            ReviewFailedActivities = last?.ReviewFailedActivities ?? (limits.ReviewFailedActivities && visit.Origin is null),
+            Metered = visit.Route.Operations is not null,
+            DeferredLaunches = (last?.DeferredLaunches ?? 0) + (last?.Deferred == true ? 1 : 0),
+            DeadlineOutcome = visit.Route.ExternalDeadlineOutcome,
+            DependencyHistoryFromFirstLaunch = last is null || last.DependencyHistoryFromFirstLaunch,
+            DependencyRevision = last?.DependencyRevision ?? 0,
+            DependencyKey = visit.Route.DependencyQuota is null ? null : visit.Route.Dependency,
+            DependencyHeld = visit.Route.DependencyQuota is not null,
+            ReleaseDependencyWhileParked = visit.ExternalWork is { } external ? !external.RetainDependencyPermit : visit.Route.ReleaseDependencyWhileParked,
+            KernelRun = kernelStep is not null,
+        };
+        launch = await RecordDependencyTransitionAsync(context, launch, now.Value, cancellationToken);
+        await RecordSupervisorStateAsync(context.Transaction, launch, cancellationToken);
+        await SqlSupervisorAndBatchStore.InsertLaunchAsync(context, launch, cancellationToken);
+        var reserved = yielded is not null
+            ? new BudgetDelta(1, 0, -1, launchSpend - yielded.Request.SpendLimit + YieldedSpend(yielded))
+            : new BudgetDelta(1, 1, 0, launchSpend);
+        if (!await this.ChangeBudgetAsync(context, reserved, cancellationToken))
+        {
+            throw new BudgetExhaustedException(throttled);
+        }
 
-                if (budget.Cpu >= limits.CpuSlots || budget.Providers >= limits.ProviderPermits ||
-                    budget.Spend > limits.SpendLimit - launchSpend)
-                {
-                    return new(SupervisorDisposition.Throttled, last);
-                }
+        await context.ObserveWriteAsync("supervisor-launch-reserved", cancellationToken);
+        return new(SupervisorDisposition.Waiting, launch) { Now = now, Fresh = true };
+    }
 
-                if (limits.TenantProviderPermits is { } tenantLimit)
-                {
-                    await this.LockTenantPermitsAsync(context, cancellationToken);
-                    var tenant = claim.Address.Tenant;
-                    var held = await SqlSupervisorAndBatchStore.CountActiveTenantPermitsAsync(
-                        context, limits.Budget, tenant, cancellationToken);
-                    if (held - (resume ? 1 : 0) >= tenantLimit)
-                    {
-                        return new(SupervisorDisposition.Throttled, last);
-                    }
-                }
-
-                if (visit.Route.DependencyQuota is not null && !(resume && last!.DependencyHeld) && !await ReserveDependencyAsync(context, visit.Route, now!.Value, cancellationToken))
-                {
-                    return new(SupervisorDisposition.Throttled, last);
-                }
-
-                Guid id = Guid.NewGuid();
-                var effect = last?.Request.EffectId ?? visit.InheritedEffectId ?? Guid.NewGuid();
-                var input = JsonSerializer.Deserialize(
-                    intent.InputBytes.AsSpan(), DurableDefaultJsonContext.Default.JsonElement);
-                if (kernelStep is null && visit.Origin is null)
-                {
-                    throw new InvalidOperationException("Isolated execution requires a kernel step or standalone origin.");
-                }
-
-                var timeout = intent.ExecutionTimeout ?? limits.ExecutionTimeout;
-                if (visit.Origin?.Schedule is not null && timeout > limits.ExecutionTimeout)
-                    timeout = limits.ExecutionTimeout;
-                var executionDeadline = now!.Value.Add(timeout);
-                var inherited = last?.ExternalDeadline ?? visit.ExternalDeadline;
-                if (inherited is { } originalDeadline && executionDeadline > originalDeadline)
-                {
-                    executionDeadline = originalDeadline;
-                }
-
-                var progress = limits.IncludeHandlerProgress || visit.Route.HandlerReentryPolicy is not null
-                    ? await ReadProgressAsync(context, claim, last, visit.ExternalDeadline, visit.Route.HandlerReentryPolicy is not null, cancellationToken) : null;
-                var rerunDecision = visit.RerunDecisionId;
-                if (rerunDecision is null && visit.Origin is not null && visit.RerunLineage is { } lineage)
-                {
-                    var parentId = await PostgresAllocator.FindRetainedInvocationAsync(context.Transaction, claim.Address.Tenant, lineage.ParentWorkId, cancellationToken);
-                    var parent = parentId is { } retained ? await context.Documents.LoadAsync<WorkflowVisitDocument>(retained, cancellationToken) : null;
-                    var issued = parent?.IssuedRerun;
-                    if (issued?.Receipt.Child != claim.Address || issued.Receipt.Allocation.WorkId != claim.WorkId ||
-                        issued.Receipt.Lineage != lineage || issued.Request.ParentWorkId != lineage.ParentWorkId)
-                        throw new InvalidOperationException("The retained parent cannot establish this producer replacement's admission identity.");
-                    rerunDecision = issued.Request.DecisionId;
-                    context.Documents.Store(visit with { RerunDecisionId = rerunDecision });
-                }
-
-                var request = new IsolatedWorkerRequest(id, claim.Address, effect, activation, executable,
-                    intent.InputSchema, intent.ResultSchema, input, executionDeadline,
-                    launchSpend)
-                {
-                    IsBatch = intent.Node == "batch" && visit.Origin is not null,
-                    SubmittedWork = visit.Origin is { } origin
-                        ? new(claim.Address.Tenant, visit.FairnessKey, rerunDecision?.ToString("N") ?? origin.Key.DeliveryKey, executable.Handler, executable.Job.Version,
-                            visit.Route.AllocationClass, visit.Submission?.Deadline ?? (origin.Schedule is not null ? intent.AdmissionDeadline : null),
-                            visit.Submission?.NotBefore, visit.Route.Dependency,
-                            intent.AuthoredRetry?.MaxAttempts ?? 1, visit.Submission?.ReplayExpiredClaims ?? true,
-                            visit.ExternalWork?.Lifetime, visit.ExternalWork?.RetainDependencyPermit ?? false)
-                            {
-                                RerunDecisionId = rerunDecision,
-                                ScheduleKey = rerunDecision is null ? origin.Schedule?.Key : null,
-                                FinalizeOnFull = rerunDecision is null && origin.Schedule?.RejectOnFull == true,
-                            }
-                        : null,
-                    HandlerReentryPolicy = visit.Route.HandlerReentryPolicy,
-                    PreviousFailure = last is not null && last.WorkId == claim.WorkId && last.Request.Address == claim.Address
-                        ? last.Failure ?? last.Request.PreviousFailure : null,
-                    PreviousYield = resume ? last!.Id : last?.Request.PreviousYield,
-                    DurableProgress = progress,
-                    RecoveryEpoch = this.RecoveryEpoch,
-                    IngressActor = visit.Origin?.Actor ?? kernelStep?.Payload.IngressActor,
-                    WorkId = claim.WorkId,
-                    OperationKey = intent.OperationKey,
-                };
-                if (request.HandlerReentryPolicy is not null &&
-                    (effectPlan is not IWorkerHandlerReentryPlan bound || !bound.Supports(request) || progress is null))
-                    throw new InvalidOperationException("The resumable handler requires its pinned continuation policy and tracked claim.");
-                var declared = effectPlan?.Describe(request);
-                var single = declared is { Count: 1 } ? declared.Single() : null;
-                if (request.HandlerReentryPolicy is not null &&
-                    (declared is null || declared.Count > 1 || (single is not null && single.Key.OccurrenceId != effect) ||
-                    (last is not null && (last.EffectFreePlan != (declared.Count == 0) || last.PinnedExternalEffect != single))))
-                    throw new InvalidOperationException("The resumable handler must retain its exact original effect or effect-free declaration.");
-                if (visit.Route.Operations is not null && (declared is not { Count: 0 } || request.HandlerReentryPolicy is null))
-                    throw new InvalidOperationException("Operation handlers must declare no unprotected effects.");
-                if (resume)
-                {
-                    last = await RecordDependencyTransitionAsync(context, last! with { Phase = SupervisorLaunchPhase.Closed,
-                        ClosedAt = now, Outcome = AllocationOutcomeKind.Succeeded, DependencyHeld = false }, now.Value, cancellationToken);
-                    await SqlSupervisorAndBatchStore.StoreLaunchAsync(context, last, cancellationToken);
-                }
-
-                if (visit.EffectTransfer is { } transfer && single != transfer.Intent)
-                {
-                    throw new InvalidOperationException("The replacement worker has lost the original pinned effect plan.");
-                }
-
-                bool requiresInferenceEvidence = kernelStep?.RequiresInferenceEvidence ?? InferenceCompletion.RequiresEvidence(
-                    visit.Origin?.ActivationManifest
-                        ?? throw new InvalidOperationException("The workflow activation manifest is missing."),
-                    intent.Job);
-                var launch = new WorkflowSupervisorLaunch(id, claim.WorkId, budget.Id, (last?.Number ?? 0) + 1, request,
-                    SupervisorLaunchPhase.Reserved, intent.AuthoredRetry?.MaxAttempts ?? 1, intent.AuthoredRetry?.Delay ?? TimeSpan.Zero,
-                    CompensableEffect: last is null ? this.SelectCompensableEffect(request) : last.CompensableEffect,
-                    RequiresInferenceEvidence: requiresInferenceEvidence, ReservedAt: now,
-                    EffectFreePlan: (last is null || last.EffectFreePlan) && declared is { Count: 0 },
-                    PinnedExternalEffect: last is null || last.PinnedExternalEffect == single ? single : null,
-                    InheritedWaitUntil: inherited)
-                {
-                    ReviewFailedActivities = last?.ReviewFailedActivities ?? (limits.ReviewFailedActivities && visit.Origin is null),
-                    Metered = visit.Route.Operations is not null,
-                    DeferredLaunches = (last?.DeferredLaunches ?? 0) + (last?.Deferred == true ? 1 : 0),
-                    DeadlineOutcome = visit.Route.ExternalDeadlineOutcome,
-                    DependencyHistoryFromFirstLaunch = last is null || last.DependencyHistoryFromFirstLaunch,
-                    DependencyRevision = last?.DependencyRevision ?? 0,
-                    DependencyKey = visit.Route.DependencyQuota is null ? null : visit.Route.Dependency,
-                    DependencyHeld = visit.Route.DependencyQuota is not null,
-                    ReleaseDependencyWhileParked = visit.ExternalWork is { } external ? !external.RetainDependencyPermit : visit.Route.ReleaseDependencyWhileParked,
-                    KernelRun = kernelStep is not null,
-                };
-                launch = await RecordDependencyTransitionAsync(context, launch, now.Value, cancellationToken);
-                await RecordSupervisorStateAsync(context.Transaction, launch, cancellationToken);
-                await SqlSupervisorAndBatchStore.InsertLaunchAsync(context, launch, cancellationToken);
-                var reserved = resume
-                    ? new BudgetDelta(1, 0, -1, launchSpend - throttled!.Request.SpendLimit + throttled.ActualSpend!.Value)
-                    : new BudgetDelta(1, 1, 0, launchSpend);
-                if (!await this.ChangeBudgetAsync(context, reserved, cancellationToken))
-                {
-                    throw new BudgetExhaustedException(throttled);
-                }
-
-                await context.ObserveWriteAsync("supervisor-launch-reserved", cancellationToken);
-                return new(SupervisorDisposition.Waiting, launch) { Now = now, Fresh = true };
-            }, cancellationToken);
+    private static long YieldedSpend(WorkflowSupervisorLaunch launch) =>
+        launch.ActualSpend ?? throw new InvalidOperationException("A yielded launch must have a recorded spend.");
 
     // Lease grants count independently of provider launches. An externally parked operation may acquire another lease.
     // A pre-journal lease has no certified grant ordinal.
@@ -423,9 +438,10 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
             WHERE kind=1 AND lease_fingerprint=sha256(uuid_send($3))
             ORDER BY sequence DESC LIMIT 1
             """, context.Transaction.Connection, context.Transaction);
-        command.Parameters.AddWithValue(claim.Address.Tenant);
-        command.Parameters.AddWithValue(claim.WorkId);
-        command.Parameters.AddWithValue(claim.LeaseId);
+        PgParamBuilder.For(command.Parameters)
+            .Text(claim.Address.Tenant)
+            .Uuid(claim.WorkId)
+            .Uuid(claim.LeaseId);
         var grant = await command.ExecuteScalarAsync(cancellationToken);
         if (grant is null) return null;
         long attempt = Convert.ToInt64(grant, System.Globalization.CultureInfo.InvariantCulture);
@@ -433,7 +449,8 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
         if (previous.Request.DurableProgress is { } prior)
         {
             if (handlerReentry && previous.Deferred) return prior with { ExternalDeadline = horizon };
-            long waits = handlerReentry ? (previous.YieldedLease.HasValue ? 1 : 0) : previous.WaitCount;
+            long yieldedWait = previous.YieldedLease.HasValue ? 1L : 0L;
+            long waits = handlerReentry ? yieldedWait : previous.WaitCount;
             return new(handlerReentry ? checked(prior.Attempt + 1) : attempt, checked(prior.FailureCount + (previous.Outcome == AllocationOutcomeKind.Failed ? 1 : 0)),
                 checked(prior.WaitCount + waits), horizon);
         }
@@ -451,26 +468,28 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
 
         var plans = effectPlan.Describe(request);
         if (selected.OccurrenceId != request.EffectId || plans is null ||
-            plans.Count is < 1 or > 500 || plans.Any(effect => effect.Key.OccurrenceId != request.EffectId) ||
+            plans.Count is < 1 or > 500 || plans.Any(request, static (request, effect) => effect.Key.OccurrenceId != request.EffectId) ||
             plans.Select(effect => effect.Key).Distinct().Count() != plans.Count)
         {
             throw new InvalidOperationException("The compensable effect must come from the complete pinned launch effect plan.");
         }
 
-        return plans.SingleOrDefault(effect => effect.Key == selected)
+        return plans.SingleOrDefault(selected, static (selected, effect) => effect.Key == selected)
             ?? throw new InvalidOperationException("The selected compensation occurrence was not authored by this activation.");
     }
 
     internal Task<bool> HasAuthorityAsync(SupervisedClaim claim, Guid launchId, bool starting, CancellationToken cancellationToken) =>
-        transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), async (context, cancellationToken) =>
+        transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), (owner: this, claim, launchId, starting),
+        static async (state, context, cancellationToken) =>
         {
+            var (owner, claim, launchId, starting) = state;
             var now = await RenewAsync(context, claim, null, cancellationToken);
             var launch = await SqlSupervisorAndBatchStore.LoadLaunchAsync(context, launchId, cancellationToken);
             if (now is null || launch?.Request.Address != claim.Address || launch.WorkId != claim.WorkId ||
                 launch.Phase == SupervisorLaunchPhase.Closed) return false;
             if (!starting) return true;
             if (launch.Phase != SupervisorLaunchPhase.Reserved || now >= launch.Request.ExecutionDeadline || now >= launch.ExternalDeadline ||
-                launch.Request.RecoveryEpoch != this.RecoveryEpoch) return false;
+                launch.Request.RecoveryEpoch != owner.RecoveryEpoch) return false;
             if (launch.Request.SubmittedWork is { ReplayExpiredClaims: false } &&
                 await HasExpiredGrantAsync(context.Transaction, claim, cancellationToken)) return false;
             if (launch.Request.PreviousYield is not { } id) return true;
@@ -478,7 +497,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
             if (previous is not { Phase: SupervisorLaunchPhase.Closed, Outcome: AllocationOutcomeKind.Succeeded } ||
                 previous.Request.EffectId != launch.Request.EffectId || previous.Request.Executable != launch.Request.Executable ||
                 previous.Request.ActivationId != launch.Request.ActivationId ||
-                !await CanResumeAsync(context, claim, previous, launch.Request.HandlerReentryPolicy, now.Value, cancellationToken)) return false;
+                !await owner.CanResumeAsync(context, claim, previous, launch.Request.HandlerReentryPolicy, now.Value, cancellationToken)) return false;
             now = await RenewAsync(context, claim, null, cancellationToken);
             return now is not null && now < launch.Request.ExecutionDeadline && !(now >= launch.ExternalDeadline);
         }, cancellationToken);
@@ -488,8 +507,9 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
         await using var command = new NpgsqlCommand("""
             SELECT EXISTS(SELECT FROM bifrost_allocation.attempt_event WHERE tenant=$1 AND work_id=$2 AND kind=2)
             """, tx.Connection, tx);
-        command.Parameters.AddWithValue(claim.Address.Tenant);
-        command.Parameters.AddWithValue(claim.WorkId);
+        PgParamBuilder.For(command.Parameters)
+            .Text(claim.Address.Tenant)
+            .Uuid(claim.WorkId);
         return (await command.ExecuteScalarAsync(cancellationToken)) is bool exists
             ? exists
             : throw new InvalidOperationException("Expected boolean scalar from EXISTS query.");
@@ -528,14 +548,17 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
 
     internal Task<bool> IsRetiredAsync(WorkflowSupervisorLaunch launch, CancellationToken cancellationToken) =>
         transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, launch.Id, null, Scope(launch.Request.Address),
-            (context, cancellationToken) => this.IsRetiredAsync(context, launch, cancellationToken), cancellationToken);
+            (owner: this, launch),
+            static (state, context, cancellationToken) => state.owner.IsRetiredAsync(context, state.launch, cancellationToken), cancellationToken);
 
     internal Task<bool> SettleRetiredAsync(WorkflowSupervisorLaunch known, long actualSpend, CancellationToken cancellationToken) =>
-        transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, known.Id, null, Scope(known.Request.Address), async (context, cancellationToken) =>
+        transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, known.Id, null, Scope(known.Request.Address), (owner: this, known, actualSpend),
+        static async (state, context, cancellationToken) =>
         {
-            var launch = await this.LoadLaunchForUpdateAsync(context, known.Id, cancellationToken);
+            var (owner, known, actualSpend) = state;
+            var launch = await owner.LoadLaunchForUpdateAsync(context, known.Id, cancellationToken);
             if (launch is null || launch.Request.Address != known.Request.Address ||
-                !await this.IsRetiredAsync(context, launch, cancellationToken))
+                !await owner.IsRetiredAsync(context, launch, cancellationToken))
             {
                 return false;
             }
@@ -551,19 +574,21 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
             };
             retired = await RecordDependencyTransitionAsync(context, retired, closedAt, cancellationToken);
             await RecordSupervisorStateAsync(context.Transaction, retired, cancellationToken);
-            await this.StoreClosureAsync(context, launch, retired, actualSpend, cancellationToken);
+            await owner.StoreClosureAsync(context, launch, retired, actualSpend, cancellationToken);
             await context.ObserveWriteAsync("supervisor-retired-launch-closed", cancellationToken);
             return true;
         }, cancellationToken);
 
     internal Task<DateTimeOffset?> ClockAsync(SupervisedClaim claim, CancellationToken cancellationToken) =>
         transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address),
-            (context, cancellationToken) => RenewAsync(context, claim, null, cancellationToken), cancellationToken);
+            claim, static (claim, context, cancellationToken) => RenewAsync(context, claim, null, cancellationToken), cancellationToken);
 
     internal Task<WorkflowSupervisorLaunch?> RecordExternalReferenceAsync(
         SupervisedClaim claim, Guid launchId, string reference, CancellationToken cancellationToken) =>
-        transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), async (context, cancellationToken) =>
+        transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), (claim, launchId, reference),
+        static async (state, context, cancellationToken) =>
         {
+            var (claim, launchId, reference) = state;
             var now = await RenewAsync(context, claim, null, cancellationToken);
             var launch = now is null ? null : await SqlSupervisorAndBatchStore.LoadLaunchAsync(context, launchId, cancellationToken);
             if (launch is null || launch.WorkId != claim.WorkId || launch.Phase == SupervisorLaunchPhase.Closed ||
@@ -591,8 +616,10 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
     /// </summary>
     internal Task<bool> RecheckUnknownAsync(SupervisedClaim claim, Guid launchId, DateTimeOffset? requested, CancellationToken cancellationToken,
         TimeSpan? fallbackInterval = null) =>
-        transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), async (context, cancellationToken) =>
+        transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), (claim, launchId, requested, fallbackInterval),
+        static async (state, context, cancellationToken) =>
         {
+            var (claim, launchId, requested, fallbackInterval) = state;
             var now = await RenewAsync(context, claim, null, cancellationToken);
             var launch = now is null ? null : await SqlSupervisorAndBatchStore.LoadLaunchAsync(context, launchId, cancellationToken);
             if (launch is null || launch.WorkId != claim.WorkId || launch.Phase == SupervisorLaunchPhase.Closed)
@@ -633,8 +660,10 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
 
     /// <summary>Restarts the unknown-state backoff once the provider answers again.</summary>
     internal Task ClearUnknownAsync(SupervisedClaim claim, Guid launchId, CancellationToken cancellationToken) =>
-        transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), async (context, cancellationToken) =>
+        transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), (claim, launchId),
+        static async (state, context, cancellationToken) =>
         {
+            var (claim, launchId) = state;
             var now = await RenewAsync(context, claim, null, cancellationToken);
             var launch = now is null ? null : await SqlSupervisorAndBatchStore.LoadLaunchAsync(context, launchId, cancellationToken);
             if (launch is { UnknownCount: > 0 } && launch.WorkId == claim.WorkId)
@@ -654,28 +683,30 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
     internal async Task<WorkflowSupervisorLaunch?> MarkFailureAsync(
         SupervisedClaim claim, Guid launchId, IsolatedWorkerObservation observation, CancellationToken cancellationToken)
     {
-        var committed = await transactions.ExecuteScopedAsync<WorkflowSupervisorLaunch?>(ExecutionTransaction.Admit, claim.Address.InvocationId, null,
-            Scope(claim.Address), async (context, cancellationToken) =>
-        {
-            var now = await RenewAsync(context, claim, null, cancellationToken);
-            var launch = now is null ? null : await this.LoadLaunchForUpdateAsync(context, launchId, cancellationToken);
-            if (launch is null || launch.WorkId != claim.WorkId || launch.Phase == SupervisorLaunchPhase.Closed)
+        var committed = await transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null,
+            Scope(claim.Address), (transactions, owner: this, claim, launchId, observation),
+            static async Task<WorkflowSupervisorLaunch?> (state, context, cancellationToken) =>
             {
-                return null;
-            }
+                var (transactions, owner, claim, launchId, observation) = state;
+                var now = await RenewAsync(context, claim, null, cancellationToken);
+                var launch = now is null ? null : await owner.LoadLaunchForUpdateAsync(context, launchId, cancellationToken);
+                if (launch is null || launch.WorkId != claim.WorkId || launch.Phase == SupervisorLaunchPhase.Closed)
+                {
+                    return null;
+                }
 
-            var detail = WorkerFailure.Validate(observation.Failure, launch.Id);
-            if (detail is not null && transactions.FailureCodes is { } policy) detail = policy.Apply(detail);
-            var marked = launch with
-            {
-                Failure = launch.Failure ?? detail,
-                FinalFailureReason = launch.FinalFailureReason ??
-                    (observation.IsFinalFailure ? BoundFinalReason(observation.FailureReason) : null),
-            };
-            if (marked == launch) return launch;
-            await SqlSupervisorAndBatchStore.StoreLaunchAsync(context, marked, cancellationToken);
-            return marked;
-        }, cancellationToken);
+                var detail = WorkerFailure.Validate(observation.Failure, launch.Id);
+                if (detail is not null && transactions.FailureCodes is { } policy) detail = policy.Apply(detail);
+                var marked = launch with
+                {
+                    Failure = launch.Failure ?? detail,
+                    FinalFailureReason = launch.FinalFailureReason ??
+                        (observation.IsFinalFailure ? BoundFinalReason(observation.FailureReason) : null),
+                };
+                if (marked == launch) return launch;
+                await SqlSupervisorAndBatchStore.StoreLaunchAsync(context, marked, cancellationToken);
+                return marked;
+            }, cancellationToken);
         if (committed?.Failure is { } failure && transactions.Diagnostics is { } diagnostics)
         {
             try
@@ -690,9 +721,15 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
         return committed;
     }
 
-    internal static string BoundFinalReason(string? reason) =>
-        string.IsNullOrWhiteSpace(reason) ? DefaultFinalFailureReason
-            : reason.Length <= MaxFinalFailureReason ? reason : reason[..MaxFinalFailureReason];
+    internal static string BoundFinalReason(string? reason)
+    {
+        if (string.IsNullOrWhiteSpace(reason))
+        {
+            return DefaultFinalFailureReason;
+        }
+
+        return reason.Length <= MaxFinalFailureReason ? reason : reason[..MaxFinalFailureReason];
+    }
 
     internal sealed record CompletedYield(long Spend, WorkerResultArtifact Artifact, RecoveryArtifactRegistration? Registration);
 
@@ -711,14 +748,16 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
 
     private Task<bool> ParkAsync(SupervisedClaim claim, Guid launchId, IsolatedWorkerObservation observation, CancellationToken cancellationToken,
         CompletedYield? yielded) =>
-        transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), async (context, cancellationToken) =>
+        transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), (limits, owner: this, claim, launchId, observation, yielded),
+        static async (state, context, cancellationToken) =>
         {
+            var (limits, owner, claim, launchId, observation, yielded) = state;
             if (await RenewAsync(context, claim, null, cancellationToken) is not { } now)
             {
                 return false;
             }
 
-            var launch = await this.LoadLaunchForUpdateAsync(context, launchId, cancellationToken);
+            var launch = await owner.LoadLaunchForUpdateAsync(context, launchId, cancellationToken);
             if (launch is null || launch.Phase == SupervisorLaunchPhase.Closed)
             {
                 return false;
@@ -741,7 +780,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
             }
 
             bool parking = launch.Phase != SupervisorLaunchPhase.ExternalWait;
-            if (parking && (await this.ReadBudgetAsync(context, cancellationToken)).Waits >= limits.WaitSlots)
+            if (parking && (await owner.ReadBudgetAsync(context, cancellationToken)).Waits >= limits.WaitSlots)
             {
                 return false;
             }
@@ -780,7 +819,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                 await SqlSupervisorAndBatchStore.StoreLaunchAsync(context, launch with { DependencyHeld = false }, cancellationToken);
             }
 
-            if (parking && !await this.ChangeBudgetAsync(context, new BudgetDelta(-1, 0, 1, 0), cancellationToken))
+            if (parking && !await owner.ChangeBudgetAsync(context, new BudgetDelta(-1, 0, 1, 0), cancellationToken))
             {
                 throw new BudgetExhaustedException(launch);
             }
@@ -793,97 +832,107 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
         SupervisedClaim claim, Guid launchId, long actualSpend, AllocationOutcomeKind outcome, string? reason,
         WorkerResultArtifact? artifact, string? resultJson, IWorkerEffectReconciler? stoppedEffects, CancellationToken cancellationToken,
         WorkerInferenceCandidate? candidate = null, RecoveryArtifactRegistration? registration = null) =>
-        transactions.ExecuteScopedAsync<WorkflowSupervisorLaunch?>(ExecutionTransaction.Outcome, claim.Address.InvocationId, null,
-            Scope(claim.Address), async (context, cancellationToken) =>
+        transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, claim.Address.InvocationId, null,
+            Scope(claim.Address), (owner: this, claim, launchId, actualSpend, outcome, reason, artifact, resultJson,
+                stoppedEffects, candidate, registration),
+            static (state, context, token) => state.owner.CloseInTransactionAsync(context, state.claim, state.launchId,
+                state.actualSpend, state.outcome, state.reason, state.artifact, state.resultJson, state.stoppedEffects,
+                state.candidate, state.registration, token), cancellationToken);
+
+    private async Task<WorkflowSupervisorLaunch?> CloseInTransactionAsync(
+        WorkflowTransactionContext context, SupervisedClaim claim, Guid launchId, long actualSpend,
+        AllocationOutcomeKind outcome, string? reason, WorkerResultArtifact? artifact, string? resultJson,
+        IWorkerEffectReconciler? stoppedEffects, WorkerInferenceCandidate? candidate,
+        RecoveryArtifactRegistration? registration, CancellationToken cancellationToken)
+    {
+        var now = await RenewAsync(context, claim, null, cancellationToken);
+        var launch = now is null ? null : await this.LoadLaunchForUpdateAsync(context, launchId, cancellationToken);
+        if (launch?.Request.Address != claim.Address || launch.WorkId != claim.WorkId || launch.Budget != limits.Budget)
         {
-            var now = await RenewAsync(context, claim, null, cancellationToken);
-            var launch = now is null ? null : await this.LoadLaunchForUpdateAsync(context, launchId, cancellationToken);
-            if (launch?.Request.Address != claim.Address || launch.WorkId != claim.WorkId || launch.Budget != limits.Budget)
-            {
-                return null;
-            }
+            return null;
+        }
 
-            if (launch.Phase == SupervisorLaunchPhase.Closed)
-            {
-                return launch;
-            }
+        if (launch.Phase == SupervisorLaunchPhase.Closed)
+        {
+            return launch;
+        }
 
-            bool canRetry = false;
-            if (stoppedEffects is not null)
+        bool canRetry = false;
+        if (stoppedEffects is not null)
+        {
+            var decision = await stoppedEffects.ReconcileAsync(context, claim, launch.Request, cancellationToken);
+            canRetry = decision == WorkerEffectDecision.SafeToRetry;
+            if (canRetry)
             {
-                var decision = await stoppedEffects.ReconcileAsync(context, claim, launch.Request, cancellationToken);
-                canRetry = decision == WorkerEffectDecision.SafeToRetry;
-                if (canRetry)
-                {
-                    outcome = AllocationOutcomeKind.Failed;
-                    reason = launch.FinalFailureReason ?? "Isolated worker stopped before producing a successful result.";
-                    canRetry = launch.FinalFailureReason is null;
-                }
+                outcome = AllocationOutcomeKind.Failed;
+                reason = launch.FinalFailureReason ?? "Isolated worker stopped before producing a successful result.";
+                canRetry = launch.FinalFailureReason is null;
             }
+        }
 
-            now = await RenewAsync(context, claim, null, cancellationToken);
-            if (now is null)
-            {
-                return null;
-            }
+        now = await RenewAsync(context, claim, null, cancellationToken);
+        if (now is null)
+        {
+            return null;
+        }
 
-            if (outcome == AllocationOutcomeKind.Succeeded && (now >= launch.Request.ExecutionDeadline || now >= launch.ExternalDeadline))
-            {
-                outcome = AllocationOutcomeKind.ReviewRequired;
-                reason = "Worker success was not verified before the execution deadline.";
-                artifact = null;
-                resultJson = null;
-            }
+        if (outcome == AllocationOutcomeKind.Succeeded && (now >= launch.Request.ExecutionDeadline || now >= launch.ExternalDeadline))
+        {
+            outcome = AllocationOutcomeKind.ReviewRequired;
+            reason = "Worker success was not verified before the execution deadline.";
+            artifact = null;
+            resultJson = null;
+        }
 
-            if (outcome == AllocationOutcomeKind.Succeeded && recoveryArtifacts is not null &&
-                (artifact is null || registration is null || registration.RetainUntil <= now ||
-                    !RecoveryWorkerArtifactRegistrar.Matches(claim.Address, artifact, registration.Reference)))
-            {
-                outcome = AllocationOutcomeKind.ReviewRequired;
-                reason = "The independent artifact registration was unavailable at worker closure.";
-                artifact = null;
-                resultJson = null;
-            }
+        if (outcome == AllocationOutcomeKind.Succeeded && recoveryArtifacts is not null &&
+            (artifact is null || registration is null || registration.RetainUntil <= now ||
+                !RecoveryWorkerArtifactRegistrar.Matches(claim.Address, artifact, registration.Reference)))
+        {
+            outcome = AllocationOutcomeKind.ReviewRequired;
+            reason = "The independent artifact registration was unavailable at worker closure.";
+            artifact = null;
+            resultJson = null;
+        }
 
-            if (launch.Metered && await CloseOperationsAsync(context, launch, now!.Value, cancellationToken))
-            {
-                outcome = AllocationOutcomeKind.ReviewRequired;
-                reason = "An operation may have reached its supplier. Reconcile the grant before resolving the work.";
-                canRetry = false;
-                artifact = null;
-                resultJson = null;
-            }
+        if (launch.Metered && await CloseOperationsAsync(context, launch, now!.Value, cancellationToken))
+        {
+            outcome = AllocationOutcomeKind.ReviewRequired;
+            reason = "An operation may have reached its supplier. Reconcile the grant before resolving the work.";
+            canRetry = false;
+            artifact = null;
+            resultJson = null;
+        }
 
-            int retryAttempt = launch.Request.HandlerReentryPolicy is null
-                ? launch.Attempt
-                : (launch.Request.DurableProgress?.FailureCount ?? 0) + 1;
-            DateTimeOffset? retryAt = canRetry && retryAttempt < launch.MaxAttempts ? now.Value.Add(launch.RetryDelay) : null;
-            if (retryAt is null && outcome == AllocationOutcomeKind.Failed && launch.ReviewFailedActivities &&
-                launch.EffectFreePlan && !launch.RequiresInferenceEvidence && !launch.Metered &&
-                launch.CompensableEffect is null && reason != AttemptSupervisor.ExternalDeadlineElapsed)
-            {
-                outcome = AllocationOutcomeKind.ReviewRequired;
-            }
+        int retryAttempt = launch.Request.HandlerReentryPolicy is null
+            ? launch.Attempt
+            : (launch.Request.DurableProgress?.FailureCount ?? 0) + 1;
+        DateTimeOffset? retryAt = canRetry && retryAttempt < launch.MaxAttempts ? now.Value.Add(launch.RetryDelay) : null;
+        if (retryAt is null && outcome == AllocationOutcomeKind.Failed && launch.ReviewFailedActivities &&
+            launch.EffectFreePlan && !launch.RequiresInferenceEvidence && !launch.Metered &&
+            launch.CompensableEffect is null && reason != AttemptSupervisor.ExternalDeadlineElapsed)
+        {
+            outcome = AllocationOutcomeKind.ReviewRequired;
+        }
 
-            var closed = launch with
-            {
-                Phase = SupervisorLaunchPhase.Closed,
-                ClosedAt = now,
-                RetryAt = retryAt >= launch.ExternalDeadline ? null : retryAt,
-                ActualSpend = actualSpend,
-                Outcome = outcome,
-                Reason = reason,
-                Artifact = artifact,
-                ArtifactRegistration = outcome == AllocationOutcomeKind.Succeeded ? registration : null,
-                ResultJson = resultJson,
-                InferenceCandidate = outcome == AllocationOutcomeKind.Succeeded ? candidate : null,
-            };
-            closed = await RecordDependencyTransitionAsync(context, closed, now!.Value, cancellationToken);
-            await RecordSupervisorStateAsync(context.Transaction, closed, cancellationToken);
-            await this.StoreClosureAsync(context, launch, closed, actualSpend, cancellationToken);
-            await context.ObserveWriteAsync("supervisor-launch-closed", cancellationToken);
-            return closed;
-        }, cancellationToken);
+        var closed = launch with
+        {
+            Phase = SupervisorLaunchPhase.Closed,
+            ClosedAt = now,
+            RetryAt = retryAt >= launch.ExternalDeadline ? null : retryAt,
+            ActualSpend = actualSpend,
+            Outcome = outcome,
+            Reason = reason,
+            Artifact = artifact,
+            ArtifactRegistration = outcome == AllocationOutcomeKind.Succeeded ? registration : null,
+            ResultJson = resultJson,
+            InferenceCandidate = outcome == AllocationOutcomeKind.Succeeded ? candidate : null,
+        };
+        closed = await RecordDependencyTransitionAsync(context, closed, now!.Value, cancellationToken);
+        await RecordSupervisorStateAsync(context.Transaction, closed, cancellationToken);
+        await this.StoreClosureAsync(context, launch, closed, actualSpend, cancellationToken);
+        await context.ObserveWriteAsync("supervisor-launch-closed", cancellationToken);
+        return closed;
+    }
 
     internal const string DeferredPastDeadline = "DeferredPastDeadline";
 
@@ -898,59 +947,81 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
     /// </remarks>
     internal Task<WorkflowSupervisorLaunch?> DeferAsync(
         SupervisedClaim claim, Guid launchId, DateTimeOffset retryAt, string? reason, CancellationToken cancellationToken) =>
-        transactions.ExecuteScopedAsync<WorkflowSupervisorLaunch?>(ExecutionTransaction.Outcome, claim.Address.InvocationId, null,
-            Scope(claim.Address), async (context, cancellationToken) =>
+        transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, claim.Address.InvocationId, null,
+            Scope(claim.Address), (limits, owner: this, claim, launchId, retryAt, reason),
+            static async Task<WorkflowSupervisorLaunch?> (state, context, cancellationToken) =>
+            {
+                var (limits, owner, claim, launchId, retryAt, reason) = state;
+                var now = await RenewAsync(context, claim, null, cancellationToken);
+                var launch = now is null ? null : await owner.LoadLaunchForUpdateAsync(context, launchId, cancellationToken);
+                if (launch?.Request.Address != claim.Address || launch.WorkId != claim.WorkId || launch.Budget != limits.Budget ||
+                    launch.Phase != SupervisorLaunchPhase.Reserved)
+                {
+                    return null;
+                }
+
+                if (launch is { DependencyKey: { } dependency, DependencyHeld: true })
+                {
+                    await DurableDependencyAdministration.LockAsync(context.Transaction, dependency, cancellationToken);
+                }
+
+                now = await RenewAsync(context, claim, null, cancellationToken);
+                if (now is null)
+                {
+                    return null;
+                }
+
+                bool uncertain = launch.Metered && await CloseOperationsAsync(context, launch, now.Value, cancellationToken);
+                var at = retryAt > now ? retryAt : now.Value;
+                bool expired = launch.ExternalDeadline is { } deadline && at >= deadline;
+                var closed = launch with
+                {
+                    Phase = SupervisorLaunchPhase.Closed,
+                    ClosedAt = now,
+                    Deferred = !uncertain,
+                    RetryAt = expired || uncertain ? null : at,
+                    ActualSpend = 0,
+                    Outcome = ResolveDeferredOutcome(uncertain, expired),
+                    Reason = ResolveDeferredReason(uncertain, expired),
+                    WaitReason = reason ?? launch.WaitReason,
+                };
+                closed = await RecordDependencyTransitionAsync(context, closed, now.Value, cancellationToken);
+                await RecordSupervisorStateAsync(context.Transaction, closed, cancellationToken);
+                if (!launch.Metered && launch is { DependencyKey: { } key, DependencyHeld: true })
+                {
+                    await RefundDependencyAsync(context, key, now.Value, cancellationToken);
+                }
+
+                if (!expired && !uncertain)
+                {
+                    await PostgresAllocator.ReleaseForExternalRecheckAsync(context.Transaction, claim.Address.Tenant, claim.WorkId,
+                        claim.LeaseId, at, cancellationToken);
+                }
+
+                await owner.StoreClosureAsync(context, launch, closed, 0, cancellationToken);
+                await context.ObserveWriteAsync("supervisor-launch-deferred", cancellationToken);
+                return closed;
+            }, cancellationToken);
+
+    private static AllocationOutcomeKind? ResolveDeferredOutcome(bool uncertain, bool expired)
+    {
+        if (uncertain)
         {
-            var now = await RenewAsync(context, claim, null, cancellationToken);
-            var launch = now is null ? null : await this.LoadLaunchForUpdateAsync(context, launchId, cancellationToken);
-            if (launch?.Request.Address != claim.Address || launch.WorkId != claim.WorkId || launch.Budget != limits.Budget ||
-                launch.Phase != SupervisorLaunchPhase.Reserved)
-            {
-                return null;
-            }
+            return AllocationOutcomeKind.ReviewRequired;
+        }
 
-            if (launch is { DependencyKey: { } dependency, DependencyHeld: true })
-            {
-                await DurableDependencyAdministration.LockAsync(context.Transaction, dependency, cancellationToken);
-            }
+        return expired ? AllocationOutcomeKind.Failed : null;
+    }
 
-            now = await RenewAsync(context, claim, null, cancellationToken);
-            if (now is null)
-            {
-                return null;
-            }
+    private static string? ResolveDeferredReason(bool uncertain, bool expired)
+    {
+        if (uncertain)
+        {
+            return "An operation requires reconciliation.";
+        }
 
-            bool uncertain = launch.Metered && await CloseOperationsAsync(context, launch, now.Value, cancellationToken);
-            var at = retryAt > now ? retryAt : now.Value;
-            bool expired = launch.ExternalDeadline is { } deadline && at >= deadline;
-            var closed = launch with
-            {
-                Phase = SupervisorLaunchPhase.Closed,
-                ClosedAt = now,
-                Deferred = !uncertain,
-                RetryAt = expired || uncertain ? null : at,
-                ActualSpend = 0,
-                Outcome = uncertain ? AllocationOutcomeKind.ReviewRequired : expired ? AllocationOutcomeKind.Failed : null,
-                Reason = uncertain ? "An operation requires reconciliation." : expired ? DeferredPastDeadline : null,
-                WaitReason = reason ?? launch.WaitReason,
-            };
-            closed = await RecordDependencyTransitionAsync(context, closed, now.Value, cancellationToken);
-            await RecordSupervisorStateAsync(context.Transaction, closed, cancellationToken);
-            if (!launch.Metered && launch is { DependencyKey: { } key, DependencyHeld: true })
-            {
-                await RefundDependencyAsync(context, key, now.Value, cancellationToken);
-            }
-
-            if (!expired && !uncertain)
-            {
-                await PostgresAllocator.ReleaseForExternalRecheckAsync(context.Transaction, claim.Address.Tenant, claim.WorkId,
-                    claim.LeaseId, at, cancellationToken);
-            }
-
-            await this.StoreClosureAsync(context, launch, closed, 0, cancellationToken);
-            await context.ObserveWriteAsync("supervisor-launch-deferred", cancellationToken);
-            return closed;
-        }, cancellationToken);
+        return expired ? DeferredPastDeadline : null;
+    }
 
     // A deferred start consumed no provider capacity, so its start token goes back to the bucket, never above the burst.
     // The caller holds the dependency lock.
@@ -1002,24 +1073,26 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
             _ when launch.RetryAt.HasValue => "retry-pending",
             _ => "launch-closed",
         };
+        DateTimeOffset? eligible = launch.RetryAt ?? (launch.Phase == SupervisorLaunchPhase.ExternalWait ? launch.RecheckAt : null);
+        bool failedClosure = launch.Phase == SupervisorLaunchPhase.Closed && launch.Outcome == AllocationOutcomeKind.Failed;
         await using var command = new NpgsqlCommand("""
             SELECT bifrost_allocation.record_work_history($1, $2, $3, $4, jsonb_build_object(
                 'state', $3::text, 'waits', $5::bigint, 'waitReason', $6::text, 'eligible', $7::timestamptz,
                 'deadline', $8::timestamptz, 'permit', $9::boolean, 'launch', $10::integer,
                 'failureCode', CASE WHEN $11 THEN 'ExecutionFailed' END), $11)
             """, context.Transaction.Connection, context.Transaction);
-        command.Parameters.AddWithValue(launch.Request.Address.Tenant);
-        command.Parameters.AddWithValue(launch.WorkId);
-        command.Parameters.AddWithValue(state);
-        command.Parameters.AddWithValue(at);
-        command.Parameters.AddWithValue(checked((launch.Request.DurableProgress?.WaitCount ?? 0) + launch.WaitCount));
-        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, (object?)launch.WaitReason ?? DBNull.Value);
-        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.TimestampTz, (object?)(launch.RetryAt ??
-            (launch.Phase == SupervisorLaunchPhase.ExternalWait ? launch.RecheckAt : null)) ?? DBNull.Value);
-        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.TimestampTz, (object?)launch.ExternalDeadline ?? DBNull.Value);
-        command.Parameters.AddWithValue(transition.PermitHeld);
-        command.Parameters.AddWithValue(launch.Number);
-        command.Parameters.AddWithValue(launch.Phase == SupervisorLaunchPhase.Closed && launch.Outcome == AllocationOutcomeKind.Failed);
+        PgParamBuilder.For(command.Parameters)
+            .Text(launch.Request.Address.Tenant)
+            .Uuid(launch.WorkId)
+            .Text(state)
+            .TimestampTz(at)
+            .BigInt(checked((launch.Request.DurableProgress?.WaitCount ?? 0) + launch.WaitCount))
+            .Text(launch.WaitReason)
+            .TimestampTz(eligible)
+            .TimestampTz(launch.ExternalDeadline)
+            .Bool(transition.PermitHeld)
+            .Int(launch.Number)
+            .Bool(failedClosure);
         await command.ExecuteNonQueryAsync(cancellationToken);
         await SqlSupervisorAndBatchStore.InsertDependencyTransitionAsync(context, transition, cancellationToken);
         return launch with { DependencyRevision = revision };
@@ -1036,10 +1109,11 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
             WHERE tenant = $1 AND work_id = $2 AND outcome_kind IS NULL
                 AND (supervisor_waiting, supervisor_retry_at) IS DISTINCT FROM ($3, $4)
             """, transaction.Connection, transaction);
-        command.Parameters.AddWithValue(launch.Request.Address.Tenant);
-        command.Parameters.AddWithValue(launch.WorkId);
-        command.Parameters.AddWithValue(launch.Phase == SupervisorLaunchPhase.ExternalWait);
-        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.TimestampTz, (object?)launch.RetryAt ?? DBNull.Value);
+        PgParamBuilder.For(command.Parameters)
+            .Text(launch.Request.Address.Tenant)
+            .Uuid(launch.WorkId)
+            .Bool(launch.Phase == SupervisorLaunchPhase.ExternalWait)
+            .TimestampTz(launch.RetryAt);
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -1108,7 +1182,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
     {
         await using var mutex = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended($1, 76331))",
             context.Transaction.Connection, context.Transaction);
-        mutex.Parameters.AddWithValue(limits.Budget);
+        PgParamBuilder.For(mutex.Parameters).Text(limits.Budget);
         await mutex.ExecuteNonQueryAsync(cancellationToken);
     }
 

@@ -1,12 +1,13 @@
 using System.Data;
 
+using Bifrost.Collections;
 using Bifrost.Contracts;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
 using Npgsql;
-using NpgsqlTypes;
 
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution;
@@ -60,7 +61,7 @@ internal sealed class DurableTenantCounts(NpgsqlDataSource dataSource, PostgresA
         ArgumentNullException.ThrowIfNull(job);
         _ = new OperationKey(physicalPool);
         if (job.Service != catalog.Current.Manifest.Service ||
-            !catalog.Activations.Any(activation => activation.Manifest.Workers.Any(worker => worker.Job.Name == job.Job && worker.Job.Version == job.Version)) ||
+            !catalog.Activations.Any(job, static (job, activation) => activation.Manifest.Workers.Any(job, static (job, worker) => worker.Job.Name == job.Job && worker.Job.Version == job.Version)) ||
             !await access.AllowsAsync(principal, job, physicalPool, cancellationToken))
         {
             return null;
@@ -75,13 +76,15 @@ internal sealed class DurableTenantCounts(NpgsqlDataSource dataSource, PostgresA
     internal static async Task<long[]> ReadCountsAsync(NpgsqlDataSource dataSource, PostgresAllocator allocator, string tenant,
         string physicalPool, CancellationToken cancellationToken)
     {
-        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var tx = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
         await using var batch = new NpgsqlBatch(connection, tx);
         batch.BatchCommands.Add(allocator.CreateTenantPendingBatchCommand(tx, physicalPool, tenant));
         var query = new NpgsqlBatchCommand(ReadIntentCountsSql);
-        query.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = physicalPool });
-        query.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = tenant });
+        PgParamBuilder.For(query.Parameters)
+            .Text(physicalPool)
+            .Text(tenant);
         batch.BatchCommands.Add(query);
 
         await using var reader = await batch.ExecuteReaderAsync(cancellationToken);

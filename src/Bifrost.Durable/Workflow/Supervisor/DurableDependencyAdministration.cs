@@ -1,6 +1,8 @@
+using Bifrost.Concurrency;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Bifrost.Execution;
+using Bifrost.Postgres;
 
 namespace Bifrost.Durable.Workflow.Supervisor;
 
@@ -16,8 +18,8 @@ public static class DurableDependencyAdministration
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
         await using var scope = services.CreateAsyncScope();
         var transactions = scope.ServiceProvider.GetRequiredService<WorkflowTransactions>();
-        return await transactions.ExecuteAsync(ExecutionTransaction.Admit, Guid.NewGuid(), null, async (context, cancellationToken) =>
-            (await SqlSupervisorAndBatchStore.LoadDependencyBucketAsync(context, key, cancellationToken))?.Quota, cancellationToken);
+        return await transactions.ExecuteAsync(ExecutionTransaction.Admit, Guid.NewGuid(), null, key,
+            static async (key, context, cancellationToken) => (await SqlSupervisorAndBatchStore.LoadDependencyBucketAsync(context, key, cancellationToken))?.Quota, cancellationToken);
     }
 
     /// <summary>Changes a declared resource's limits without replenishing consumed permits or revoking running work.</summary>
@@ -56,8 +58,10 @@ public static class DurableDependencyAdministration
 
         await using var scope = services.CreateAsyncScope();
         var transactions = scope.ServiceProvider.GetRequiredService<WorkflowTransactions>();
-        await transactions.ExecuteAsync(ExecutionTransaction.Admit, Guid.NewGuid(), null, async (context, cancellationToken) =>
+        await transactions.ExecuteAsync(ExecutionTransaction.Admit, Guid.NewGuid(), null, (key, expected, replacement),
+        static async (state, context, cancellationToken) =>
         {
+            var (key, expected, replacement) = state;
             await using var mutex = Mutex(context.Transaction, key, wait: true);
             await mutex.ExecuteNonQueryAsync(cancellationToken);
             var now = await EmbeddedWorkflowKernelStore.DatabaseNowAsync(context, cancellationToken);
@@ -109,13 +113,14 @@ public static class DurableDependencyAdministration
                 WHERE i.tenant=$2 AND i.scope=$3 AND i.generation=$4 AND i.invocation_id=$5 AND i.work_id=$6
                     AND i.lease_id=$7 AND i.lease_expires_at>clock_timestamp() AND i.outcome_kind IS NULL
                 """);
-            check.Parameters.AddWithValue(key);
-            check.Parameters.AddWithValue(claim.Address.Tenant);
-            check.Parameters.AddWithValue(claim.Address.Scope);
-            check.Parameters.AddWithValue(claim.Address.Generation);
-            check.Parameters.AddWithValue(claim.Address.InvocationId);
-            check.Parameters.AddWithValue(claim.WorkId);
-            check.Parameters.AddWithValue(claim.LeaseId);
+            var p = PgParamBuilder.For(check.Parameters);
+            p.Text(key);
+            p.Text(claim.Address.Tenant);
+            p.Text(claim.Address.Scope);
+            p.BigInt(claim.Address.Generation);
+            p.Uuid(claim.Address.InvocationId);
+            p.Uuid(claim.WorkId);
+            p.Uuid(claim.LeaseId);
             if (await check.ExecuteScalarAsync(cancellationToken) is not false) return;
 
             await Task.Delay(TimeSpan.FromMilliseconds(delay), cancellationToken);
@@ -125,11 +130,12 @@ public static class DurableDependencyAdministration
 
     private static NpgsqlCommand Mutex(NpgsqlTransaction transaction, string key, bool wait)
     {
-        var command = new NpgsqlCommand(wait
+        using var setup = ResourceAcquisition.Own(new NpgsqlCommand(wait
             ? "SELECT pg_advisory_xact_lock(hashtextextended($1, 76332))"
             : "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 76332))",
-            transaction.Connection, transaction);
-        command.Parameters.AddWithValue(key);
-        return command;
+            transaction.Connection, transaction));
+        var command = setup.Value;
+        PgParamBuilder.For(command.Parameters).Text(key);
+        return setup.Transfer();
     }
 }

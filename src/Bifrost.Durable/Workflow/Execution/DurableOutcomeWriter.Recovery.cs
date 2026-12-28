@@ -5,12 +5,22 @@ using Bifrost.Durable.Allocation;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 
+using Bifrost.Postgres;
+using Bifrost.Transport;
 using Npgsql;
 
 namespace Bifrost.Durable.Workflow;
 
 public sealed partial class DurableOutcomeWriter
 {
+    /// <summary>
+    /// Classifies a storage fault and never advances. One <see cref="BackoffRetry"/> counts the attempts, because a
+    /// storage fault and a lost commit acknowledgment share the same limit of three.
+    /// </summary>
+    private static readonly PostgresTransientRetry StorageFaults = PostgresTransientRetry.Start(maxAttempts: 2);
+
+    internal TimeProvider RetryClock { private get; init; } = TimeProvider.System;
+
     /// <summary>Holds a transition unless reconciliation explicitly permits retrying the effect.</summary>
     public Task<OutcomeResult> CompleteReconciledAsync(DispatchAddress address, Guid workId, Guid leaseId,
         WorkerEffectDecision decision, AllocationOutcome outcome, DurableTypedResult? result = null, CancellationToken cancellationToken = default) =>
@@ -27,7 +37,8 @@ public sealed partial class DurableOutcomeWriter
     {
         ArgumentNullException.ThrowIfNull(address);
         ArgumentNullException.ThrowIfNull(outcome);
-        for (int attempt = 0; ; attempt++)
+        var retry = BackoffRetry.Start(this.RetryClock, TimeSpan.Zero, maxAttempts: 3);
+        while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
             try
@@ -40,11 +51,14 @@ public sealed partial class DurableOutcomeWriter
                 return await this.CompleteWithRecoveryAsync(address, workId, leaseId,
                     new(AllocationOutcomeKind.ReviewRequired, Reason: "Corrupt transition"), null, cancellationToken);
             }
-            catch (Exception error) when (attempt < 2 && (error is NpgsqlException { IsTransient: true } ||
-                (error is WorkflowCommitUncertainException { Step: ExecutionTransaction.Outcome } uncertain &&
-                    uncertain.InvocationId == address.InvocationId)))
+            catch (NpgsqlException error) when (StorageFaults.ShouldRetry(error) && retry.ShouldRetry(error))
             {
-                await Task.Delay(Random.Shared.Next(25, 51) << attempt, cancellationToken);
+                await retry.DelayNextAsync(RetryTiming.Milliseconds(25, 51) * (1 << (retry.Attempt - 1)), cancellationToken);
+            }
+            catch (WorkflowCommitUncertainException error) when (error.Step == ExecutionTransaction.Outcome &&
+                error.InvocationId == address.InvocationId && retry.ShouldRetry(error))
+            {
+                await retry.DelayNextAsync(RetryTiming.Milliseconds(25, 51) * (1 << (retry.Attempt - 1)), cancellationToken);
             }
         }
     }
