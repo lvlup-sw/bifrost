@@ -412,6 +412,62 @@ public sealed partial class LocalExecutionTests
     }
 
     [Test]
+    public async Task FailureToStartTheAttemptTimerFaultsTheTicketAndReleasesTheWorker()
+    {
+        var fixture = Compile();
+        var failure = new InvalidOperationException("Timer unavailable.");
+        var clock = new UnavailableTimerClock(failure);
+        int calls = 0;
+        var worker = Bind(fixture, (_, input, _) =>
+        {
+            Interlocked.Increment(ref calls);
+            return ValueTask.FromResult(input);
+        });
+        await using var local = new LocalDispatcher(fixture.Service.Dispatcher, worker, fixture.Service.Digest, Limits(4, 3, 1), clock);
+        var timed = Request("tenant", "timed", clock) with { AttemptTimeout = TimeSpan.FromSeconds(1) };
+        var attempt = local.TryDispatch(fixture.First, timed);
+        await Assert.That(attempt.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
+        var ticket = TestValue.Required(attempt.Ticket);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => ticket.Completion.WaitAsync(Timeout));
+        await Assert.That(ReferenceEquals(error, failure)).IsTrue();
+        await Assert.That(calls).IsEqualTo(0);
+        await Assert.That(await Completion(local.TryDispatch(fixture.First, Request("tenant", "next", clock)))).IsEqualTo("next");
+        await Assert.That(calls).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task HandlerCancellationWithAnInnerTimeoutDoesNotTriggerLocalRetries()
+    {
+        var fixture = Compile();
+        var clock = new FakeTimeProvider(Start);
+        var canceled = new TaskCanceledException("Provider canceled.", new TimeoutException(), new CancellationToken(canceled: true));
+        var retry = new LocalHandlerRetry
+        {
+            Budget = TimeSpan.FromMinutes(2),
+            PerAttemptTimeout = TimeSpan.FromMinutes(1),
+            MaximumAttempts = 2,
+            Delay = TimeSpan.Zero,
+            ShouldRetry = static error => error is TimeoutException,
+        };
+        int calls = 0;
+        var worker = new WorkerBindings(fixture.Service.Worker, fixture.Service.Digest)
+            .BindLocal(fixture.First, "local.first", (_, _, _) =>
+            {
+                Interlocked.Increment(ref calls);
+                return ValueTask.FromException<string>(canceled);
+            }, retry)
+            .Bind(fixture.Second, "local.second", Echo)
+            .Build();
+        await using var local = new LocalDispatcher(fixture.Service.Dispatcher, worker, fixture.Service.Digest, Limits(4, 3, 1), clock);
+        var attempt = local.TryDispatch(fixture.First, Request("tenant", "timed", clock));
+        await Assert.That(attempt.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
+        var ticket = TestValue.Required(attempt.Ticket);
+        var error = await Assert.ThrowsAsync<TaskCanceledException>(() => ticket.Completion.WaitAsync(Timeout));
+        await Assert.That(ReferenceEquals(error, canceled)).IsTrue();
+        await Assert.That(calls).IsEqualTo(1);
+    }
+
+    [Test]
     public async Task AttemptTimeoutStartsAtExecutionAndKeepsTheWorkerUntilTheHandlerExits()
     {
         var fixture = Compile();
@@ -553,6 +609,11 @@ public sealed partial class LocalExecutionTests
     }
 
     private sealed record Fixture(CompiledService Service, TypedJob<string, string> First, TypedJob<string, string> Second);
+
+    private sealed class UnavailableTimerClock(Exception failure) : TimeProvider
+    {
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) => throw failure;
+    }
 
     private sealed class Listener : IHostedService
     {

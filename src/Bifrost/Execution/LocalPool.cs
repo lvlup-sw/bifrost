@@ -3894,10 +3894,6 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             using var relayScope = new AttemptRelayReleaseScope(this);
             var clock = this.Pool.Clock;
             long? started = null;
-            var callerSignal = this.CallerRelay?.Token ?? cancellationToken;
-            var shutdownSignal = workerShutdown.CanBeCanceled ? workerShutdown : abort;
-            using var upstream = DeadlineScope.Link(callerSignal, shutdownSignal);
-            using var attemptDeadline = DeadlineScope.Start(upstream.Token, request.AttemptTimeout ?? Timeout.InfiniteTimeSpan, clock);
             try
             {
                 abort.ThrowIfCancellationRequested();
@@ -3913,11 +3909,30 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
                 };
                 started = clock.GetTimestamp();
                 ExecutionTelemetry.StartHandler(request.Class, clock.GetElapsedTime(queuedAt, started.Value));
-                var budgetToken = request.AttemptTimeout is not null ? attemptDeadline.Token : default;
-                var result = await this.ExecuteAsync(context, attemptDeadline.Token, abort, budgetToken);
-                abort.ThrowIfCancellationRequested();
-                cancellationToken.ThrowIfCancellationRequested();
-                budgetToken.ThrowIfCancellationRequested();
+                TResult result;
+                {
+                    var callerSignal = this.CallerRelay?.Token ?? cancellationToken;
+                    var shutdownSignal = workerShutdown.CanBeCanceled ? workerShutdown : abort;
+                    using var upstream = DeadlineScope.Link(callerSignal, shutdownSignal);
+                    using var attemptDeadline = DeadlineScope.Start(upstream.Token, request.AttemptTimeout ?? Timeout.InfiniteTimeSpan, clock);
+                    try
+                    {
+                        var budgetToken = request.AttemptTimeout is not null ? attemptDeadline.Token : default;
+                        result = await this.ExecuteAsync(context, attemptDeadline.Token, abort, budgetToken);
+                        abort.ThrowIfCancellationRequested();
+                        cancellationToken.ThrowIfCancellationRequested();
+                        budgetToken.ThrowIfCancellationRequested();
+                    }
+                    catch (OperationCanceledException error) when (attemptDeadline.IsDeadlineExpired)
+                    {
+                        throw attemptDeadline.Translate(error, "The local handler reached its attempt timeout.");
+                    }
+                    catch (Exception error) when (attemptDeadline.IsDeadlineExpired)
+                    {
+                        throw new TimeoutException("The local handler reached its attempt timeout.", error);
+                    }
+                }
+
                 var elapsed = clock.GetElapsedTime(started.Value);
                 this.SetDuration(elapsed);
                 ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Succeeded, elapsed);
@@ -3941,15 +3956,9 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
                 this.Cancel();
             }
-            catch (OperationCanceledException error)
-            {
-                this.FailAttempt(attemptDeadline.Translate(error, "The local handler reached its attempt timeout."), started);
-            }
             catch (Exception failure)
             {
-                this.FailAttempt(attemptDeadline.IsDeadlineExpired
-                    ? new TimeoutException("The local handler reached its attempt timeout.", failure)
-                    : failure, started);
+                this.FailAttempt(failure, started);
             }
         }
 
@@ -4019,7 +4028,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
                 perAttemptDeadline.Token.ThrowIfCancellationRequested();
                 return result;
             }
-            catch (OperationCanceledException error)
+            catch (OperationCanceledException error) when (perAttemptDeadline.IsDeadlineExpired)
             {
                 throw perAttemptDeadline.Translate(error, "The local handler reached its per-attempt timeout.");
             }
