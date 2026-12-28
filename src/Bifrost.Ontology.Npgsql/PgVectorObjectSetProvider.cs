@@ -546,6 +546,8 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     // Symmetric with ExecuteAsync: the same lowering, page and default limit.
 
     /// <inheritdoc />
+    /// <remarks>Sequential access can leave the JSON payload on the wire after ReadAsync, so the
+    /// field read must also support asynchronous I/O and cancellation.</remarks>
     public async IAsyncEnumerable<T> StreamAsync<T>(
         ObjectSetExpression expression, [EnumeratorCancellation] CancellationToken cancellationToken = default) where T : class
     {
@@ -561,8 +563,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         while (await reader.ReadAsync(cancellationToken))
         {
             rowIndex++;
-            var row = PgRowReader.Over(reader);
-            var dataJson = row.String(1);
+            var dataJson = await reader.GetFieldValueAsync<string>(1, cancellationToken);
             var item = JsonSerializer.Deserialize<T>(dataJson);
             if (item is not null)
             {
