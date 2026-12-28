@@ -155,12 +155,19 @@ public sealed partial class WorkflowCoordinatorTests
         return (long)((await check.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 
+    /// <summary>Each bulk queue needs its own generation row because every decision locks the tenant and scope.</summary>
+    private static OperatorQueuePolicy BulkQueue()
+    {
+        var queue = Dedicated();
+        return queue with { Tenant = $"incident-team-{queue.Environment:N}" };
+    }
+
     [Test]
     [Property("Consumer", "307")]
     public async Task BulkClearPreservesAudit()
     {
         await using var fixture = await Fixture.StartAsync();
-        var queue = Dedicated();
+        var queue = BulkQueue();
         await using var host = await QueueHostAsync(fixture, queue);
         using var http = QueueHttp(host);
         var client = new BifrostClient(http);
@@ -183,7 +190,7 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task BulkRetryResumesAfterCrash()
     {
         await using var fixture = await Fixture.StartAsync();
-        var queue = Dedicated();
+        var queue = BulkQueue();
         var ids = await FailuresAsync(fixture, queue, 10000);
         var allowed = ids.Take(5000).ToHashSet();
         var denied = ids.Skip(5000).Take(2000).ToHashSet();

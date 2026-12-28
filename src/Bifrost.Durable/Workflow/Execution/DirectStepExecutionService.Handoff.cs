@@ -35,6 +35,7 @@ internal sealed partial class DirectStepExecutionService
         ILogger<DirectStepExecutionService> logger,
         CancellationToken stoppingToken) : IAsyncDisposable
     {
+        private const int HandoffsPerTurn = 128;
         private readonly Queue<(ClaimedStepVisit Item, ActiveLease Lease)> waiting = new();
 
         internal async Task RunAsync()
@@ -81,8 +82,13 @@ internal sealed partial class DirectStepExecutionService
             while (!token.IsCancellationRequested)
             {
                 long observed = changes.Observe();
-                this.ReadAvailable(token);
+                bool checkBacklog = this.ReadAvailable(token);
                 this.StartWaiting(token);
+                if (checkBacklog)
+                {
+                    continue;
+                }
+
                 if (this.waiting.Count > 0)
                 {
                     await changes.WaitForNextBoundedAsync(observed, pollInterval, token, clock);
@@ -96,10 +102,13 @@ internal sealed partial class DirectStepExecutionService
             }
         }
 
-        private void ReadAvailable(CancellationToken token)
+        /// <summary>Give waiting visits a chance at every released slot even if producers continuously refill the channel.</summary>
+        private bool ReadAvailable(CancellationToken token)
         {
-            while (!token.IsCancellationRequested && reader.TryRead(out var incoming))
+            int read = 0;
+            while (read < HandoffsPerTurn && !token.IsCancellationRequested && reader.TryRead(out var incoming))
             {
+                read++;
                 using var reserved = this.waiting.Count == 0 ? slots.Reserve(1) : default;
                 if (!reserved.IsEmpty)
                 {
@@ -112,6 +121,8 @@ internal sealed partial class DirectStepExecutionService
                 this.waiting.Enqueue((incoming, setup.Value));
                 setup.TransferTo(this.waiting);
             }
+
+            return read == HandoffsPerTurn;
         }
 
         private void StartWaiting(CancellationToken token)
