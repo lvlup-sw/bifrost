@@ -8,7 +8,7 @@
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../benchmarks/postgres-dispatch/Shared/BenchCpu.cs" Link="Shared/BenchCpu.cs" />
+    <Compile Include="../../../benchmarks/engines/postgres-dispatch/Shared/BenchCpu.cs" Link="Shared/BenchCpu.cs" />
     <PackageReference Include="Npgsql" />
   </ItemGroup>
 </Project>

@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
-HARNESS = ROOT / "verification/benchmarks/postgres-dispatch"
+HARNESS = ROOT / "benchmarks/engines/postgres-dispatch"
 sys.path.insert(0, str(HARNESS))
 import qualify  # noqa: E402
 import suite_schema  # noqa: E402

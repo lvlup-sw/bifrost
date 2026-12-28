@@ -591,8 +591,8 @@ internal static partial class Program
 
             return Path.Combine(
                 directory?.FullName ?? throw new InvalidOperationException("The repository root was not found. Set BIFROST_BENCH_ARMS_SCRIPT."),
-                "verification",
                 "benchmarks",
+                "engines",
                 "postgres-dispatch",
                 "BifrostServerBench",
                 "portable-arms.mjs");

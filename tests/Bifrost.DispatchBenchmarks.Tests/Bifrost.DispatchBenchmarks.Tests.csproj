@@ -7,7 +7,7 @@
     <ServerGarbageCollection>true</ServerGarbageCollection>
   </PropertyGroup>
 
-  <Import Project="../../verification/benchmarks/postgres-dispatch/Shared/Suite.props" />
+  <Import Project="../../benchmarks/engines/postgres-dispatch/Shared/Suite.props" />
 
   <ItemGroup>
     <PackageReference Include="Npgsql" />

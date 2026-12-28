@@ -177,6 +177,9 @@ def resumes(host):
 
 def committed(revision, name):
     path = (compare.HERE / name).relative_to(compare.ROOT)
+    # A session can be older than the move to benchmarks/engines.
+    if subprocess.run(["git", "cat-file", "-e", f"{revision}:{path}"], cwd=compare.ROOT, capture_output=True).returncode != 0:
+        path = f"verification/benchmarks/postgres-dispatch/{name}"
     return subprocess.check_output(["git", "show", f"{revision}:{path}"], cwd=compare.ROOT)
 
 

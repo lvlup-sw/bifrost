@@ -27,7 +27,7 @@ VM=${AZ_GATE_VM:-bench528}
 TAG_PURPOSE=bifrost-528-gate-bench
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO=$(cd "$HERE/../.." && pwd)
-BENCH_DIR=$REPO/verification/benchmarks/postgres-dispatch
+BENCH_DIR=$REPO/benchmarks/engines/postgres-dispatch
 MOUNT=/mnt/nvme
 
 mkdir -p "$STATE"
@@ -178,7 +178,7 @@ cmd_compare() {
   shift
   label_ok "$label"
   remaining
-  start_detached "$label" "GOTOOLCHAIN=auto python3 source/verification/benchmarks/postgres-dispatch/compare.py results/$label --engine docker --store-data-dir $MOUNT/pgdata ${*@Q}"
+  start_detached "$label" "GOTOOLCHAIN=auto python3 source/benchmarks/engines/postgres-dispatch/compare.py results/$label --engine docker --store-data-dir $MOUNT/pgdata ${*@Q}"
 }
 
 cmd_ab() {

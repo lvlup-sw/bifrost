@@ -193,13 +193,13 @@ class RepositoryPipelineTests(unittest.TestCase):
             ('coverage', 'scripts/ci/durable-validation.sh source-with-coverage', [
                 'scripts/ci/services.sh',
                 'src/Bifrost.Server.Sdk/Bifrost.Server.Sdk.csproj',
-                'verification/benchmarks/postgres-dispatch/Shared/SuiteLoad.cs',
-                'verification/benchmarks/postgres-dispatch/testdata/payloads.json',
-                'verification/benchmarks/postgres-dispatch/CONTRACT.md',
+                'benchmarks/engines/postgres-dispatch/Shared/SuiteLoad.cs',
+                'benchmarks/engines/postgres-dispatch/testdata/payloads.json',
+                'benchmarks/engines/postgres-dispatch/CONTRACT.md',
             ]),
             ('dispatch-benchmarks', 'scripts/ci/dispatch-benchmarks.sh', [
-                'verification/benchmarks/postgres-dispatch/DbosBench/suite.go',
-                'verification/benchmarks/postgres-dispatch/profile.json',
+                'benchmarks/engines/postgres-dispatch/DbosBench/suite.go',
+                'benchmarks/engines/postgres-dispatch/profile.json',
                 'verification/distributed-workflows/CombinerBench/Program.cs',
                 'tests/Bifrost.DispatchBenchmarks.Tests/SuiteCountersTests.cs',
                 'scripts/bench/azure-gate.sh',

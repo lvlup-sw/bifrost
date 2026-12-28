@@ -20,7 +20,7 @@ echo "--- Repository conventions (base ${base:0:12})"
 bash scripts/ci/conventions.sh "$base"
 echo '--- Quality gates'
 bash scripts/ci/quality.sh
-if ! git diff --quiet "$base" HEAD -- verification/benchmarks/postgres-dispatch scripts/bench scripts/benchmarks benchmarks/site/src; then
+if ! git diff --quiet "$base" HEAD -- benchmarks/engines/postgres-dispatch scripts/bench scripts/benchmarks benchmarks/site/src; then
   echo '--- Benchmark harness, without a build or a server'
   bash scripts/ci/dispatch-benchmarks.sh python
 fi

@@ -8,7 +8,7 @@ import time
 import unittest
 
 SCRIPT = Path(__file__).with_name("azure-gate.sh")
-README = SCRIPT.parents[2] / "verification/benchmarks/postgres-dispatch/README.md"
+README = SCRIPT.parents[2] / "benchmarks/engines/postgres-dispatch/README.md"
 STUBS = {
     "az": """echo "az $*" >> "$STUB_LOG"; case "$*" in *publicIpAddress*|*publicIps*) echo 203.0.113.7;; esac""",
     "ssh": """for command; do :; done; echo "ssh $command" >> "$STUB_LOG"; [ -z "$STUB_RUN" ] || HOME=$STUB_HOME bash -c "$command" """,
