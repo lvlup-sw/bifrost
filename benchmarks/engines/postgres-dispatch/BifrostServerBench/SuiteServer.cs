@@ -48,13 +48,20 @@ internal sealed record SuiteTls(byte[] Worker, byte[] Server)
 
     public static SuiteTls Create() => new(Program.CreateLoopbackPkcs12("CN=bench-worker"), Program.CreateLoopbackPkcs12("CN=bench-server"));
 
-    /// <summary>Makes a listener present <paramref name="mine"/> and accept only a client with the certificate <paramref name="peer"/>.</summary>
-    public static void Listen(ListenOptions listen, X509Certificate2 mine, X509Certificate2 peer) => listen.UseHttps(new HttpsConnectionAdapterOptions
+    /// <summary>
+    /// Makes a listener present <paramref name="mine"/> and accept only a client with the certificate <paramref name="peer"/>.
+    /// The listener keeps <paramref name="mine"/> until the process ends. It reads <paramref name="peer"/> only during this call.
+    /// </summary>
+    public static void Listen(ListenOptions listen, X509Certificate2 mine, X509Certificate2 peer)
     {
-        ServerCertificate = mine,
-        ClientCertificateMode = ClientCertificateMode.RequireCertificate,
-        ClientCertificateValidation = (certificate, _, _) => certificate.Thumbprint == peer.Thumbprint,
-    });
+        string accepted = peer.Thumbprint;
+        listen.UseHttps(new HttpsConnectionAdapterOptions
+        {
+            ServerCertificate = mine,
+            ClientCertificateMode = ClientCertificateMode.RequireCertificate,
+            ClientCertificateValidation = (certificate, _, _) => certificate.Thumbprint == accepted,
+        });
+    }
 
     /// <summary>A client that presents <paramref name="mine"/>, if there is one, and trusts only the certificate <paramref name="peer"/>.</summary>
     public static SocketsHttpHandler Dial(X509Certificate2? mine, X509Certificate2 peer)

@@ -76,7 +76,7 @@ internal static class Program
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
         if (SuiteCommand.Matches(args))
         {
-            return await SuiteCommand.RunAsync(args, SuiteArms, static profile => SuiteDriver.Effective(profile, new SagaWork(profile, retry: false, compensate: false)));
+            return await SuiteCommand.RunWithAsyncLimitsAsync(args, SuiteArms, static profile => SuiteDriver.EffectiveAsync(profile, static p => new SagaWork(p, retry: false, compensate: false)));
         }
 
         if (SuiteWorker.Matches(args))

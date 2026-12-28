@@ -459,8 +459,9 @@ internal static class SuiteDriver
     public static SuiteArm Arm(Func<SuiteContext, SuiteWork> create) => new(cell => UseAsync(cell, create, ProbeAsync), cell => UseAsync(cell, create, RunAsync));
 
     /// <summary>The limits that the engine gets, for <c>suite-probe</c>.</summary>
-    public static SuiteEffective Effective(BenchProfile profile, SuiteWork work)
+    public static async Task<SuiteEffective> EffectiveAsync(BenchProfile profile, Func<BenchProfile, SuiteWork> create)
     {
+        await using SuiteWork work = create(profile);
         RetryPolicy retry = SuiteHost.Compile(work, profile).Graph.Workflows
             .SelectMany(workflow => workflow.Nodes).Select(node => node.Retry).OfType<RetryPolicy>().Distinct().Single();
         return new SuiteEffective(SuiteHost.Limits(profile, profile.Int("contract.lease_s")).CpuSlots, retry.MaxAttempts, (int)retry.Delay.TotalMilliseconds);

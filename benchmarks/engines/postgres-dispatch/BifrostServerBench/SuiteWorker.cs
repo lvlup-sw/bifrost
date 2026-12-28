@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.Net;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -41,10 +42,13 @@ internal static class SuiteWorker
             kestrel.Listen(IPAddress.Loopback, port, listen =>
             {
                 listen.Protocols = HttpProtocols.Http2;
-                if (keys?.Tls is { } tls)
+                if (keys?.Tls is not { } tls)
                 {
-                    SuiteTls.Listen(listen, tls.LoadWorker(), tls.LoadServer());
+                    return;
                 }
+
+                using X509Certificate2 peer = tls.LoadServer();
+                SuiteTls.Listen(listen, tls.LoadWorker(), peer);
             });
         });
         builder.Services.AddBifrostHandlerSdk(
@@ -65,7 +69,8 @@ internal static class SuiteWorker
                 }
 
                 sdk.RequireClientCertificate = true;
-                sdk.AllowedClientCertificateThumbprints.Add(tls.LoadServer().Thumbprint);
+                using X509Certificate2 server = tls.LoadServer();
+                sdk.AllowedClientCertificateThumbprints.Add(server.Thumbprint);
                 sdk.ServerHttpMessageHandlerFactory = () => SuiteTls.Dial(tls.LoadWorker(), tls.LoadServer());
             },
             registry =>

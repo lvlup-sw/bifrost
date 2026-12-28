@@ -593,8 +593,13 @@ public sealed partial class WorkflowCoordinatorTests
     /// Gives the supervisor of a recovery host a launcher that enforces the recovery epoch, which the supervisor requires on
     /// such a host. The count service runs each step on the kernel, so no case launches a worker through it.
     /// </summary>
-    private static void EnforceRecoveryEpochAtLaunch(IServiceCollection services) =>
-        services.AddSingleton<IIsolatedWorkerLauncher>(new HttpIsolatedWorkerLauncher(new HttpClient { BaseAddress = new Uri("https://runner.internal/") }, enforcesLaunchAuthority: true, enforcesRecoveryEpoch: true));
+    private static void EnforceRecoveryEpochAtLaunch(IServiceCollection services)
+    {
+        const string runner = "recovery-epoch-runner";
+        services.AddKeyedSingleton(runner, static (_, _) => new HttpClient { BaseAddress = new Uri("https://runner.internal/") });
+        services.AddSingleton<IIsolatedWorkerLauncher>(static provider => new HttpIsolatedWorkerLauncher(
+            provider.GetRequiredKeyedService<HttpClient>(runner), enforcesLaunchAuthority: true, enforcesRecoveryEpoch: true));
+    }
 
     private static void AddManagedRecovery(IServiceCollection services, string installation, GatedHighWater highWater) =>
         services.AddBifrostManagedRecovery(options =>

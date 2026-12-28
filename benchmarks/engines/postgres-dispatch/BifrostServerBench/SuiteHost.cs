@@ -67,7 +67,8 @@ internal sealed class SuiteHost
                 kestrel.Listen(IPAddress.Loopback, settings.CallbackPort, listen =>
                 {
                     listen.Protocols = HttpProtocols.Http2;
-                    SuiteTls.Listen(listen, tls.LoadServer(), tls.LoadWorker());
+                    using X509Certificate2 peer = tls.LoadWorker();
+                    SuiteTls.Listen(listen, tls.LoadServer(), peer);
                 });
             }
         });
