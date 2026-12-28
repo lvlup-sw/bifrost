@@ -370,12 +370,8 @@ public sealed class ZeroArrowPrimitivesTests
         var handle = operation.Token.WaitHandle.SafeWaitHandle;
         await Assert.That(handle.IsClosed).IsFalse();
         operation.Completion.SetException(new InvalidOperationException("late failure"));
-        long start = Environment.TickCount64;
-        while (!handle.IsClosed && Environment.TickCount64 - start < 10_000)
-        {
-            await Task.Delay(1);
-        }
-
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            _ => Task.FromResult(handle.IsClosed), TimeSpan.FromSeconds(10));
         await Assert.That(handle.IsClosed).IsTrue();
     }
 
@@ -394,6 +390,20 @@ public sealed class ZeroArrowPrimitivesTests
         int completed = await DeadlineScope.RunBoundedAsync(
             9, TimeSpan.FromDays(1), CancellationToken.None, static (state, _) => ValueTask.FromResult(state));
         await Assert.That(completed).IsEqualTo(9);
+    }
+
+    [Test]
+    public async Task BoundedWaitRejectsExpiredAndCanceledCallsBeforeDispatch()
+    {
+        var operation = new UncooperativeOperation();
+        await Assert.That(() => DeadlineScope.RunBoundedAsync(
+            operation, TimeSpan.Zero, CancellationToken.None, static (state, token) => state.Start(token)).AsTask())
+            .Throws<TimeoutException>();
+        var canceled = new CancellationToken(canceled: true);
+        var error = await Assert.ThrowsAsync<OperationCanceledException>(() => DeadlineScope.RunBoundedAsync(
+            operation, TimeSpan.FromMinutes(1), canceled, static (state, token) => state.Start(token)).AsTask());
+        await Assert.That(error?.CancellationToken).IsEqualTo(canceled);
+        await Assert.That(operation.Token.CanBeCanceled).IsFalse();
     }
 
     private sealed class UncooperativeOperation
