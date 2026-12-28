@@ -1360,55 +1360,7 @@ public sealed partial class WorkflowCoordinatorTests
                 await entered.Task.WaitAsync(ct);
             }
 
-            await using (var source = NpgsqlDataSource.Create(connection))
-            {
-                await using var conn = await source.OpenConnectionAsync(ct);
-                await using var tx = await conn.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, ct);
-                await using (var carry = new NpgsqlCommand(
-                    """
-                    WITH moved AS (
-                        UPDATE bifrost_server.workflow_run
-                        SET lease_id = NULL, lease_expires_at = NULL, active_work_id = NULL
-                        WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4 AND status = 'Running'
-                        RETURNING 1)
-                    DELETE FROM bifrost_server.workflow_slot WHERE tenant = $1 AND scope = $4
-                    """,
-                    conn,
-                    tx))
-                {
-                    carry.Parameters.AddWithValue(run.Tenant);
-                    carry.Parameters.AddWithValue(run.Workflow.Name);
-                    carry.Parameters.AddWithValue(run.Workflow.Version);
-                    carry.Parameters.AddWithValue(run.Scope);
-                    await carry.ExecuteNonQueryAsync(ct);
-                }
-
-                foreach (string reset in new[]
-                {
-                    "UPDATE bifrost_allocation.pool SET active_count = 0 WHERE pool = $1",
-                    "UPDATE bifrost_allocation.pool_tenant_active SET active_count = 0 WHERE pool = $1",
-                })
-                {
-                    await using var command = new NpgsqlCommand(reset, conn, tx);
-                    command.Parameters.AddWithValue(pool);
-                    await command.ExecuteNonQueryAsync(ct);
-                }
-
-                string generationScope;
-                await using (var scopeRead = new NpgsqlCommand("SELECT scope FROM bifrost_allocation.generation WHERE tenant = $1", conn, tx))
-                {
-                    scopeRead.Parameters.AddWithValue(run.Tenant);
-                    generationScope = (string)(await scopeRead.ExecuteScalarAsync(ct))!;
-                }
-
-                var kernelRun = new Bifrost.Durable.Workflow.Kernel.WorkflowKernel.Run(run.Workflow.Name, run.Workflow.Version, run.Scope, "dep", "digest", run.Generation);
-                string payload = marked ? Bifrost.Durable.Workflow.Kernel.CarrierIntent.KernelPayload(kernelRun) : "{\"visit\":\"document\"}";
-                var request = new AllocationRequest(
-                    run.Tenant, generationScope, run.Generation, Guid.CreateVersion7(), pool, "carried-first", payload, DateTimeOffset.UtcNow.AddHours(1));
-                await Assert.That(await new PostgresAllocator().RecordWorkflowIntentAsync(tx, request, new WorkflowPendingLimits { Pool = 64, PerTenant = 16 }, 0, windowed))
-                    .IsEqualTo(IntentStatus.Recorded);
-                await tx.CommitAsync(ct);
-            }
+            await CarryKernelRunAsync(connection, run, pool, windowed, marked, ct);
 
             await using (var host2 = await StartCarrierHostAsync(compiled, schema, (input, context, _) =>
             {
@@ -1539,20 +1491,23 @@ public sealed partial class WorkflowCoordinatorTests
                 run.Scope);
             await Assert.That(attempts).IsEqualTo("0").Because("host 1 must not reclaim its own expired lease during shutdown and consume a retry");
 
-            await using var host2 = await StartCarrierHostAsync(compiled, schema, (input, context, _) =>
+            await CarryKernelRunAsync(connection, run, pool, windowed, marked: true, ct);
+            var configured = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            await using var host2 = await StartCarrierHostAsync(compiled, schema, async (input, context, token) =>
             {
+                await configured.Task.WaitAsync(token);
                 effects.Enqueue((input, context.EffectId));
                 if (input == 5 && Interlocked.Increment(ref firstAttempts) == 1)
                 {
                     throw new InvalidOperationException("The first attempt fails.");
                 }
 
-                return ValueTask.FromResult(input + 10);
+                return input + 10;
             }, limits: windowed, useWorkflowKernel: true);
             var kernelService = host2.Services.GetRequiredService<EmbeddedWorkflowKernelService>();
             await Assert.That(kernelService.TryGetPoolKernel(pool, out var carrierKernel) && carrierKernel.NeedsCarrier).IsTrue();
             carrierKernel!.CarrierRetryOnRunRow = broken;
-            await CarryKernelRunAsync(connection, run, pool, windowed, ct);
+            configured.SetResult();
             kernelService.TriggerTimedPoolSweep(pool);
 
             bool parkedSeen = false;
@@ -2664,9 +2619,12 @@ public sealed partial class WorkflowCoordinatorTests
 
     /// <summary>
     /// Puts a kernel run in the position that the carrier route commits: no kernel lease, no slot and no active work, and an
-    /// allocator intent of its step in <paramref name="pool"/> whose payload names the run, recorded by the allocator.
+    /// allocator intent of its step in <paramref name="pool"/>. The negative control omits the kernel marker.
+    /// Complete the transfer before the replacement host checks ownership. A first attempt can start immediately,
+    /// so the retry case waits for the host to install the chosen control before failing.
     /// </summary>
-    private static async Task CarryKernelRunAsync(string connection, WorkflowRunIdentity run, string pool, AllocationLimits limits, CancellationToken ct)
+    private static async Task CarryKernelRunAsync(
+        string connection, WorkflowRunIdentity run, string pool, AllocationLimits limits, bool marked, CancellationToken ct)
     {
         await using var source = NpgsqlDataSource.Create(connection);
         await using var conn = await source.OpenConnectionAsync(ct);
@@ -2709,9 +2667,9 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         var kernelRun = new Bifrost.Durable.Workflow.Kernel.WorkflowKernel.Run(run.Workflow.Name, run.Workflow.Version, run.Scope, "dep", "digest", run.Generation);
+        string payload = marked ? Bifrost.Durable.Workflow.Kernel.CarrierIntent.KernelPayload(kernelRun) : "{\"visit\":\"document\"}";
         var request = new AllocationRequest(
-            run.Tenant, generationScope, run.Generation, Guid.CreateVersion7(), pool, "carried-first",
-            Bifrost.Durable.Workflow.Kernel.CarrierIntent.KernelPayload(kernelRun), DateTimeOffset.UtcNow.AddHours(1));
+            run.Tenant, generationScope, run.Generation, Guid.CreateVersion7(), pool, "carried-first", payload, DateTimeOffset.UtcNow.AddHours(1));
         await Assert.That(await new PostgresAllocator().RecordWorkflowIntentAsync(tx, request, new WorkflowPendingLimits { Pool = 64, PerTenant = 16 }, 0, limits))
             .IsEqualTo(IntentStatus.Recorded);
         await tx.CommitAsync(ct);

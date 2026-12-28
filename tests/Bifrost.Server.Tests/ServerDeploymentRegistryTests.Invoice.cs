@@ -770,14 +770,16 @@ namespace Bifrost.Server.Tests
         /// <summary>
         /// One address for the servers, as a load balancer gives it. Each new connection goes to the first server of the
         /// current route that accepts it, so the servers behind it can be replaced while the workers and clients keep the
-        /// address.
+        /// address. Only the accept loop adds pumps. Shutdown joins that loop before draining every
+        /// connection, including the pending half of a link that the test cut during a payment.
         /// </summary>
         private sealed class FrontDoor : IAsyncDisposable
         {
             private readonly object gate = new();
             private readonly TcpListener listener;
             private readonly CancellationTokenSource stop = new();
-            private readonly ConcurrentDictionary<Task, bool> pumps = new();
+            private readonly List<Task> pumps = [];
+            private readonly Task accepting;
             private readonly Dictionary<(TcpClient Client, TcpClient Server), Uri> links = [];
             private readonly Dictionary<Uri, long> backendCutEpochs = [];
             private Uri[] backends = [];
@@ -787,6 +789,7 @@ namespace Bifrost.Server.Tests
             {
                 this.listener = listener;
                 this.Uri = new Uri($"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/");
+                this.accepting = this.AcceptAsync();
             }
 
             public Uri Uri { get; }
@@ -795,9 +798,7 @@ namespace Bifrost.Server.Tests
             {
                 var listener = new TcpListener(IPAddress.Loopback, 0);
                 listener.Start();
-                var door = new FrontDoor(listener);
-                _ = door.AcceptAsync();
-                return door;
+                return new FrontDoor(listener);
             }
 
             public void Route(params Uri[] servers)
@@ -841,17 +842,18 @@ namespace Bifrost.Server.Tests
 
             public async ValueTask DisposeAsync()
             {
-                await this.stop.CancelAsync();
-                this.listener.Stop();
                 try
                 {
-                    await Task.WhenAll(this.pumps.Keys).WaitAsync(TimeSpan.FromSeconds(5));
+                    await this.stop.CancelAsync();
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    await this.accepting.WaitAsync(timeout.Token);
+                    await Task.WhenAll(this.pumps).WaitAsync(timeout.Token);
                 }
-                catch (Exception error) when (error is OperationCanceledException or IOException or SocketException or TimeoutException or ObjectDisposedException)
+                finally
                 {
+                    this.listener.Stop();
+                    this.stop.Dispose();
                 }
-
-                this.stop.Dispose();
             }
 
             private static void ClosePair(TcpClient client, TcpClient server)
@@ -883,9 +885,18 @@ namespace Bifrost.Server.Tests
                         return;
                     }
 
-                    var pump = this.ForwardAsync(client);
-                    this.pumps[pump] = true;
-                    _ = pump.ContinueWith(done => this.pumps.TryRemove(done, out _), TaskScheduler.Default);
+                    this.pumps.Add(this.ForwardAsync(client));
+                }
+            }
+
+            private static async Task CopyAsync(NetworkStream source, NetworkStream destination, CancellationToken cancellationToken)
+            {
+                try
+                {
+                    await source.CopyToAsync(destination, cancellationToken);
+                }
+                catch (Exception error) when (error is OperationCanceledException or IOException or SocketException or ObjectDisposedException)
+                {
                 }
             }
 
@@ -922,6 +933,10 @@ namespace Bifrost.Server.Tests
                             connected = backend;
                             break;
                         }
+                        catch (OperationCanceledException) when (this.stop.IsCancellationRequested)
+                        {
+                            return;
+                        }
                         catch (SocketException)
                         {
                         }
@@ -932,6 +947,8 @@ namespace Bifrost.Server.Tests
                         return;
                     }
 
+                    var inbound = client.GetStream();
+                    var outbound = server.GetStream();
                     bool cutDuringConnect;
                     lock (this.gate)
                     {
@@ -951,14 +968,13 @@ namespace Bifrost.Server.Tests
                     }
 
                     using var linked = CancellationTokenSource.CreateLinkedTokenSource(this.stop.Token);
-                    var inbound = client.GetStream();
-                    var outbound = server.GetStream();
                     try
                     {
-                        await Task.WhenAny(inbound.CopyToAsync(outbound, linked.Token), outbound.CopyToAsync(inbound, linked.Token));
-                    }
-                    catch (Exception error) when (error is OperationCanceledException or IOException or SocketException or ObjectDisposedException)
-                    {
+                        var request = CopyAsync(inbound, outbound, linked.Token);
+                        var response = CopyAsync(outbound, inbound, linked.Token);
+                        await Task.WhenAny(request, response);
+                        await linked.CancelAsync();
+                        await Task.WhenAll(request, response);
                     }
                     finally
                     {
@@ -966,8 +982,6 @@ namespace Bifrost.Server.Tests
                         {
                             this.links.Remove((client, server));
                         }
-
-                        await linked.CancelAsync();
                     }
                 }
             }

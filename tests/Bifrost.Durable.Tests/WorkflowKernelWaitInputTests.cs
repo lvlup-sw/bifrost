@@ -5,6 +5,7 @@
 // =============================================================================
 
 using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Hosting;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Schema;
 using Npgsql;
@@ -559,6 +560,8 @@ public sealed partial class WorkflowKernelWaitInputTests
                 || ' ' || ((SELECT xmin::text FROM bifrost_server.workflow_signal WHERE deduplication_id = 'late')
                            = (SELECT xmin::text FROM bifrost_server.workflow_queue WHERE scope = 'x'))
             """, U(run.N + 23))).IsEqualTo("Waiting/5 false 6/true/true true");
+        await using var reader = bench.NewSource("cold-after-buffer");
+        await Assert.That(await WorkflowWakePlan.ReadAsync(ColdScope(reader), null, default)).IsTypeOf<WorkflowWakePlan.Ready>();
         await Assert.That(await bench.TextAsync("""
             SELECT string_agg(o_queue_kind || ':' || o_scope || ':' || o_revision, ',')
             FROM bifrost_server.claim_due_waits_v1('p1', interval '30 seconds', 10, false, '')
@@ -1015,6 +1018,103 @@ public sealed partial class WorkflowKernelWaitInputTests
         command.Parameters.AddWithValue(U(decision + 1).ToString("D"));
         return await command.ExecuteScalarAsync(cancellationToken) as string ?? string.Empty;
     }
+
+    // Both workers have consumed their start entries. Only their parent could be claimed.
+    [Test]
+    public async Task ColdDiscoveryMatchesTheClaimantBeforeAndAfterTheLastArmSettles()
+    {
+        await using var bench = await Bench.CreateAsync();
+        await using var reader = bench.NewSource("cold-after-fork");
+        var scope = ColdScope(reader);
+        var run = await bench.StartAsync("x");
+        var barrier = VisitId.From(U(run.N + 50));
+        var start = ForkStart(run, barrier, ArmsOf(run, "x", 2));
+        var started = await bench.Kernel.StartChildrenAsync(start, default);
+        await Assert.That(started.Code).IsEqualTo(WaitInputCode.Applied);
+        await bench.ExecuteAsync("DELETE FROM bifrost_server.workflow_queue WHERE scope LIKE 'x-arm-%'");
+        for (var index = 0; index < 2; index++)
+        {
+            var arm = $"x-arm-{index:D2}";
+            await Assert.That(await bench.TextAsync(SettleSql, (object)new[] { arm })).IsEqualTo("1");
+            await bench.ExecuteAsync(SettleArmSql, arm, barrier.Value, index, "Completed");
+            var plan = await WorkflowWakePlan.ReadAsync(scope, null, default);
+            await Assert.That(plan.GetType()).IsEqualTo(index == 0 ? typeof(WorkflowWakePlan.Idle) : typeof(WorkflowWakePlan.Ready));
+            await Assert.That(await bench.TextAsync("""
+                SELECT count(*)::text FROM bifrost_server.claim_due_waits_v1('p1', interval '1 hour', 10, false, '')
+                WHERE o_queue_kind=6 AND o_scope='x' AND o_revision=2
+                """)).IsEqualTo(index == 0 ? "0" : "1");
+        }
+    }
+
+    // Preserve the parent and its real link or barrier, but isolate history from the workers' queue.
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task HeldParentWakesForTheUnstampedHistoryOnlyInItsService(bool fork)
+    {
+        await using var bench = await Bench.CreateAsync();
+        await using var reader = bench.NewSource("after-settlement");
+        var run = await bench.StartAsync("x");
+        var id = U(run.N + 50);
+        var scope = new WorkflowWakeScope(reader, "embedded", () => [new("elsewhere", 1, 1)], [], () => true);
+        var name = fork ? "x-arm-00" : "child-x";
+        var start = fork
+            ? ForkStart(run, VisitId.From(id), ArmsOf(run, "x", 2))
+            : ChildStart(run, ChildCallId.From(id), name);
+        await Assert.That((await bench.Kernel.StartChildrenAsync(start, default)).Code).IsEqualTo(WaitInputCode.Applied);
+        await bench.ExecuteAsync("UPDATE bifrost_server.workflow_run SET service_schema='embedded' WHERE scope='x'");
+        await Assert.That(await WorkflowWakePlan.ReadAsync(scope, null, default)).IsTypeOf<WorkflowWakePlan.Idle>();
+        await using (await bench.HoldAsync("SELECT 1 FROM bifrost_server.workflow_run WHERE scope='x' FOR NO KEY UPDATE"))
+        {
+            await Assert.That(await bench.TextAsync(SettleSql, (object)new[] { name })).IsEqualTo("1");
+            if (fork) await bench.ExecuteAsync(SettleArmSql, name, id, 0, "Completed");
+            else await bench.ExecuteAsync(SettleChildSql, name, id);
+            await Assert.That(await bench.Kernel.StampHeldSettlementsAsync(64, default)).IsZero();
+        }
+
+        await Assert.That(await WorkflowWakePlan.ReadAsync(scope with { ServiceSchema = "other" }, null, default))
+            .IsTypeOf<WorkflowWakePlan.Idle>();
+        await Assert.That(await WorkflowWakePlan.ReadAsync(scope, null, default)).IsTypeOf<WorkflowWakePlan.Ready>();
+        await Assert.That(await bench.Kernel.StampHeldSettlementsAsync(64, default)).IsEqualTo(1);
+        await Assert.That(await WorkflowWakePlan.ReadAsync(scope, null, default)).IsTypeOf<WorkflowWakePlan.Idle>();
+        await Assert.That(await bench.Kernel.StampHeldSettlementsAsync(64, default)).IsZero();
+    }
+
+    [Test]
+    public async Task ColdDiscoveryMatchesEveryRegisteredDeadlineAndTheClaimant()
+    {
+        await using var bench = await Bench.CreateAsync();
+        await using var reader = bench.NewSource("cold-after-registration");
+        var scope = ColdScope(reader);
+        foreach (var minute in new[] { 45, 60, 8, 19, 3, 9 })
+        {
+            var run = await bench.StartAsync($"wait-{minute}");
+            if (minute % 2 == 0)
+            {
+                await bench.RegisterApprovalAsync(run, timeout: TimeSpan.FromMinutes(minute));
+            }
+            else
+            {
+                var target = WaitTarget.Sleep(VisitId.From(U(run.N + 5)), WaitDeadline.After(TimeSpan.FromMinutes(minute)));
+                var registration = await bench.Kernel.RegisterWaitAsync(bench.Registration(run, target, "nap"), default);
+                await Assert.That(registration.Code).IsEqualTo(WaitInputCode.Applied);
+            }
+
+            var plan = await WorkflowWakePlan.ReadAsync(scope, null, default);
+            await Assert.That(plan).IsTypeOf<WorkflowWakePlan.Scheduled>();
+            var scheduled = (WorkflowWakePlan.Scheduled)plan;
+            await using var query = reader.CreateCommand("""
+                SELECT min(not_before) FROM bifrost_server.workflow_queue
+                """);
+            await Assert.That((DateTime)(await query.ExecuteScalarAsync())!).IsEqualTo(scheduled.ObservedAt + scheduled.Delay);
+            await Assert.That(await bench.TextAsync("""
+                SELECT count(*)::text FROM bifrost_server.claim_due_waits_v1('p1', interval '1 minute', 10, false, '')
+                """)).IsEqualTo("0");
+        }
+    }
+
+    private static WorkflowWakeScope ColdScope(NpgsqlDataSource source) =>
+        new(source, string.Empty, () => [new("p1", 1, 1)], [], () => true);
 
     /// <summary>The ids of one started run.</summary>
     /// <param name="Key">The run key.</param>

@@ -29,6 +29,9 @@ public sealed partial class ServerWorkflowRuntime
     private static readonly TimeSpan PeriodicUnadmittedSafetyScanInterval = TimeSpan.FromMinutes(5);
 
     private readonly ConcurrentDictionary<Guid, Task> activeRecoveredTasks = new();
+    internal bool HasActiveRecovery => !this.activeRecoveredTasks.IsEmpty;
+    internal TimeSpan CheckpointGrace => TimeSpan.FromMilliseconds(Math.Clamp(this.options.StepLeaseDuration.TotalMilliseconds, 250.0, 2000.0));
+
     private long nonFusedCheckpointWriteEpoch = 1;
     private long scannedNonFusedCheckpointEpoch;
     private long lastUnadmittedScanTicks = Stopwatch.GetTimestamp();
@@ -89,7 +92,6 @@ public sealed partial class ServerWorkflowRuntime
             }
         }
 
-        TimeSpan checkpointGrace = TimeSpan.FromMilliseconds(Math.Clamp(this.options.StepLeaseDuration.TotalMilliseconds, 250.0, 2000.0));
         string[] pools = this.RecoverablePools();
 
         var wakeNotifier = PostgresWakeNotifier.SharedFor(this.dataSource);
@@ -124,7 +126,7 @@ public sealed partial class ServerWorkflowRuntime
             pools,
             effectivePageSize,
             shouldScanUnadmitted,
-            checkpointGrace,
+            this.CheckpointGrace,
             unadmittedStartedBeforeUtc,
             cancellationToken);
 

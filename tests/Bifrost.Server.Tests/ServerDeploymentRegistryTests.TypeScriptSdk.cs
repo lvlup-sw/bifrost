@@ -73,7 +73,7 @@ public sealed partial class ServerDeploymentRegistryTests
             checkedCases++;
         }
 
-        await Assert.That(checkedCases).IsGreaterThanOrEqualTo(15);
+        await Assert.That(checkedCases).IsGreaterThanOrEqualTo(17);
         var replay = cases.RootElement.GetProperty("cases").EnumerateArray().Single(entry => entry.GetProperty("name").GetString()!.StartsWith("a memo in the snapshot", StringComparison.Ordinal));
         await Assert.That(CheckCase(replay, await ExchangeAsync(brokenHttp, replay, attempt))).IsNotNull();
 
@@ -688,7 +688,8 @@ public sealed partial class ServerDeploymentRegistryTests
         return new RunningApp(app, new Uri(app.Urls.First()));
     }
 
-    private static async Task<RunningApp> StartClientHostAsync(string connectionString)
+    private static async Task<RunningApp> StartClientHostAsync(
+        string connectionString, Action<BifrostServerOptions>? configure = null, Action<IServiceCollection>? addServices = null)
     {
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.Logging.ClearProviders();
@@ -698,15 +699,17 @@ public sealed partial class ServerDeploymentRegistryTests
             .AddScheme<AuthenticationSchemeOptions, SdkBearerAuthHandler>(ClientAuthScheme, static _ => { });
         builder.Services.AddAuthorization(static authorization =>
             authorization.AddPolicy(ProgramPolicy, static policy => policy.RequireClaim("grant", "programs.publish")));
-        builder.Services.AddBifrostServer(connectionString, static opts =>
+        builder.Services.AddBifrostServer(connectionString, opts =>
         {
             opts.UseInsecureDevelopmentDefaults();
             opts.TenantClaimType = "bifrost:tenant";
             opts.ProgramAuthorizationPolicy = ProgramPolicy;
             opts.DefaultPoolCapacity = 16;
             opts.AttachPollInterval = TimeSpan.FromMilliseconds(15);
+            configure?.Invoke(opts);
         });
 
+        addServices?.Invoke(builder.Services);
         var app = builder.Build();
         app.UseAuthentication();
         app.UseAuthorization();

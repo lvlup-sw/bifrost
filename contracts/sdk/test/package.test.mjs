@@ -60,7 +60,12 @@ test("the offline pack makes one archive that carries the licence, the notice an
     assert.ok(read("LICENSE").equals(await readFile(new URL("../../../LICENSE-APACHE", import.meta.url))));
     assert.ok(read("NOTICE").length > 0);
     const names = execFileSync("tar", ["-tzf", archive], { encoding: "utf8" }).split("\n");
-    assert.ok(names.includes("package/dist/index.js"));
+    for (const entry of [".","./fetch","./controller","./cloudflare"]) {
+      for (const kind of ["types","default"]) {
+        const path = packed.exports[entry][kind];
+        assert.ok(names.includes("package/"+path.slice(2)), path);
+      }
+    }
     assert.ok(!names.some((name) => name.startsWith("package/node_modules/") || name.startsWith("package/test/") || name.startsWith("package/src/")));
   } finally {
     rmSync(out, { recursive: true, force: true });

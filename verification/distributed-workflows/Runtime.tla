@@ -129,8 +129,99 @@ ReplayRuntime ==
     ELSE IF ~small THEN Arrive /\ UNCHANGED turn
     ELSE Serve /\ turn'=turn+1
 \* Compare after Arrive, when all classes are ready and before the next Serve.
+WakeSamples ==
+    << <<0,0,0,0,0,0,0,0>>, <<0,0,0,0,0,0,0,0>>, <<1,0,0,0,0,1,0,1>>, <<3,0,0,0,0,1,0,1>>,
+       <<1,0,0,0,0,1,0,1>>, <<0,2,0,0,1,1,1,1>>, <<0,2,1,3,1,1,1,1>>, <<0,2,1,0,1,1,1,1>>,
+       <<0,2,3,2,1,1,1,1>>, <<0,1,3,2,1,1,1,1>>, <<0,2,0,0,1,1,1,0>>, <<0,2,0,0,1,1,0,0>>,
+       <<0,0,0,0,1,1,1,1>>, <<0,2,0,0,1,0,1,1>>, <<0,0,0,0,1,0,0,0>>, <<0,0,0,0,0,0,0,0>> >>
+WakeMinimum ==
+    /\ Len(Frames[18])=Len(WakeSamples)
+    /\ \A j \in 1..Len(WakeSamples) :
+        LET f == WakeSamples[j]
+            message == IF f[3] > f[4] THEN f[3] ELSE f[4]
+            reclaim == IF f[5]=0 THEN 0 ELSE IF f[6]=0 \/ f[7]=0 \/ f[2]=0 THEN 1
+                       ELSE IF f[8]=1 THEN f[2] ELSE 0
+            times == {f[1],reclaim,message} \ {0}
+            due == IF times={} THEN 0 ELSE CHOOSE n \in times : \A t \in times : n <= t
+        IN Frames[18][j]=Append(SubSeq(f,1,4),due) \o SubSeq(f,5,8)
+
+ColdProcess ==
+    LET rows == Frames[19]
+    IN /\ Len(rows)=5 /\ rows[1] = <<1,1,3,2,0>> /\ rows[2]=rows[1]
+       /\ rows[3] = <<1,1,1,2,0>>
+       /\ rows[4] = <<0,0,0,rows[3][4]+1,1>> /\ rows[5]=rows[4]
+
+ControllerReplay ==
+    LET rows == Frames[20]
+    IN /\ Len(rows)=13
+       /\ rows[1]= <<0,0,0,0,0,0,0,5000>>
+       /\ rows[2]= <<1,1,0,0,0,0,2,0>>
+       /\ rows[3]= [rows[2] EXCEPT ![7]=3, ![8]=20000]
+       /\ rows[4]= [rows[3] EXCEPT ![3]=1, ![8]=1]
+       /\ rows[5]= rows[4] \o <<1,0,0>>
+       /\ rows[6]= [rows[4] EXCEPT ![2]=0, ![7]=0]
+       /\ rows[7]= [rows[6] EXCEPT ![8]=1000]
+       /\ rows[8]= <<2,1,1,0,1,1,2,2000>>
+       /\ rows[9]= [rows[8] EXCEPT ![3]=0, ![4]=1, ![5]=2, ![8]=0]
+       /\ rows[10]=rows[9] /\ rows[11]= [rows[10] EXCEPT ![7]=3]
+       /\ rows[12]= [rows[11] EXCEPT ![2]=0, ![7]=0]
+       /\ rows[13]=rows[12]
+       /\ \A i \in 4..13 : rows[i][3]+rows[i][4]=1
+       /\ \A i \in 8..13 : rows[i][6]=1
+
+\* Wrong launch ID, first permit, retry, distinct item, valid receipt,
+\* expired fresh permit and late receipt. Count actual rows and journal events.
+SupervisedEffects ==
+    LET rows == Frames[21]
+        item == <<1,1,1,2,2,3,1>>
+        sendsBefore(i) == IF i=1 THEN 0 ELSE rows[i-1][6]
+        knownBefore(i) == IF i=1 THEN 0 ELSE rows[i-1][7]
+    IN /\ Len(rows)=7
+       /\ \A i \in 1..7 :
+            LET matched == IF i=1 THEN 0 ELSE 1
+                live == IF i<6 THEN 1 ELSE 0
+                owner == matched=1 /\ live=1
+                reserved == {item[k] : k \in {j \in 1..(i-1) : rows[j][3]=1}}
+                permit == IF owner /\ i \notin {5,7} /\ item[i] \notin reserved THEN 1 ELSE 0
+                record == IF owner /\ i \in {5,7} /\ item[i] \in reserved THEN 1 ELSE 0
+                after == sendsBefore(i)+permit
+            IN rows[i]= <<matched,live,permit,record,after,after,knownBefore(i)+record>>
+
+\* Compare both the probe and the claimant with the post-grant capacity.
+Execution ==
+    LET inputs == << <<128,1,1,1,0>>, <<128,2,1,1,1>>, <<128,2,1,1,0>>,
+                     <<1,2,2,1,1>>, <<1,3,2,1,1>> >>
+    IN /\ Len(Frames[22])=Len(inputs)
+       /\ \A i \in 1..Len(inputs) :
+            LET row == inputs[i]
+                fits == IF row[4]+1 <= row[2] /\ row[5]+1 <= row[3] THEN 1 ELSE 0
+            IN Frames[22][i]=Append(Append(row,fits),fits)
+
+\* Refuse a mixed owner, observe a settle without release, then claim
+\* the queued successor once, before any worker launches.
+CarrierSwitch ==
+    LET rows == Frames[23]
+    IN /\ Len(rows)=2 /\ rows[1]= <<1,1,1,1>>
+       /\ rows[2][1]+1=rows[1][4] /\ rows[2]= <<0,1,0,0>>
+
+HandoffRaces ==
+    LET sweeps == Frames[24]
+        checkpoints == Frames[25]
+        callbacks == Frames[26]
+    IN /\ sweeps = << <<0,1,0>>, <<0,0,1>> >>
+       /\ Len(checkpoints)=2 /\ Len(callbacks)=4
+       /\ \A i \in 1..2 :
+            LET grace == checkpoints[i][2]
+            IN grace=375 /\ checkpoints[i]= <<2-i,grace,grace,1,0,1,1,1,0>>
+       /\ \A i \in 1..4 :
+            LET writerDone == callbacks[i][1]
+                returned == callbacks[i][2]
+                sent == callbacks[i][4]
+            IN writerDone=0 /\ returned<=writerDone /\ sent=1 /\ callbacks[i]= <<0,0,1,sent,sent>>
+
 Correspondence == small =>
-    /\ Len(Frames)=17 /\ Epochs /\ Dedup
+    /\ Len(Frames)=26 /\ Execution /\ CarrierSwitch /\ HandoffRaces
+    /\ SupervisedEffects /\ ControllerReplay /\ WakeMinimum /\ ColdProcess /\ Epochs /\ Dedup
     /\ Handoffs(Frames[7],0) /\ Handoffs(Frames[8],2)
     /\ Len(Frames[9])=14 /\ Resize(SubSeq(Frames[9],1,6),1,2,1)
     /\ Resize(SubSeq(Frames[9],7,14),2,1,3)

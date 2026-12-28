@@ -5,6 +5,7 @@ using Npgsql;
 
 using Bifrost.Builders;
 using Bifrost.Contracts;
+using Bifrost.Durable.Hosting;
 using Bifrost.Durable.Workflow.Scheduling;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
@@ -16,6 +17,8 @@ namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
+    // Isolate calendar work. A parked owner only has its next tick. A terminal owner needs
+    // immediate journal reconciliation, even before that tick and with no delivery pending.
     [Test]
     [Property("Consumer", "89")]
     public async Task SingletonSurvivesParking()
@@ -60,9 +63,14 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(parked.CurrentInvocation).IsNull();
         await replica.ReconcileDueAsync(calendar.Service, now.AddMinutes(1), 2);
         await Assert.That(await replica.ClaimAsync(calendar.Service, now.AddMinutes(1), TimeSpan.FromMinutes(1))).IsNull();
+        var probe = new WorkflowWakeScope(db, fixture.Documents.Options.DatabaseSchemaName, () => [new("other", 1, 1)], [], () => true);
+        await Assert.That(await WorkflowWakePlan.ReadAsync(probe, calendar.Service, default)).IsTypeOf<WorkflowWakePlan.Scheduled>();
         await peer.Coordinator.DeliverSignalAsync(parked.Run,
             new WorkflowSignal { Name = "release", DeliveryKey = "release-1", PayloadSchema = Schema }, Json(1), actor: "operator");
         await Assert.That(((await fixture.ReadRunAsync(run)) ?? throw new InvalidOperationException("Expected non-null value.")).TerminalOutcome).IsNotNull();
+        var other = new WorkflowWakeScope(db, "other-" + shared, () => [new("other", 1, 1)], [], () => true);
+        await Assert.That(await WorkflowWakePlan.ReadAsync(other, calendar.Service, default)).IsTypeOf<WorkflowWakePlan.Scheduled>();
+        await Assert.That(await WorkflowWakePlan.ReadAsync(probe, calendar.Service, default)).IsTypeOf<WorkflowWakePlan.Ready>();
         await replica.ReconcileDueAsync(calendar.Service, now.AddMinutes(2), 2);
         var next = await journal.ClaimAsync(calendar.Service, now.AddMinutes(2), TimeSpan.FromMinutes(1));
         await Assert.That((next ?? throw new InvalidOperationException("Expected non-null value.")).Occurrence.NominalAt).IsEqualTo(now.AddMinutes(2));

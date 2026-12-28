@@ -312,6 +312,11 @@ public sealed class DurableWorkerHandlers
         SupervisedClaim? claim, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
+        if (claim is not null && (claim.Address != request.Address || claim.WorkId != request.WorkId || claim.LeaseId == Guid.Empty))
+        {
+            throw new InvalidOperationException("The supervisor claim does not own this launch.");
+        }
+
         if (request.WorkId == Guid.Empty || request.Address.InvocationId == Guid.Empty || request.EffectId == Guid.Empty ||
             request.LaunchId == Guid.Empty || request.OperationKey is null || request.ActivationId is null ||
             !this.activations.TryGetValue(request.ActivationId, out var jobs) ||
@@ -327,6 +332,7 @@ public sealed class DurableWorkerHandlers
         {
             SubmittedWork = request.SubmittedWork,
             WorkId = request.WorkId,
+            Fence = claim is null ? null : new(claim.Address, claim.WorkId, claim.LeaseId, request.LaunchId, request.EffectId),
             ActivationId = request.ActivationId,
             Executable = request.Executable,
             DurableProgress = request.DurableProgress,

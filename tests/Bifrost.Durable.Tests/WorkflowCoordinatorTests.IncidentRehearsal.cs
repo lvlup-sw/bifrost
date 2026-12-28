@@ -65,9 +65,8 @@ public sealed partial class WorkflowCoordinatorTests
         await log.InstallAsync(token);
         var other = Dedicated() with { Tenant = "foreign" };
         var active = await EnqueueAsync(fixture, other);
-        var claim = await StartSupervisedAsync(fixture, token: token);
-        var launch = (await fixture.Supervisor.AdvanceAsync(claim, token)).LaunchId ?? throw new InvalidOperationException("Expected non-null value.");
-        var run = ((await fixture.ReadVisitAsync(claim.Address.InvocationId)) ?? throw new InvalidOperationException("Expected non-null value.")).Visit.Intent.Run;
+        var (run, claim) = await ClaimIncidentRunAsync(fixture, token);
+        var launch = (await fixture.Supervisor.AdvanceAsync(claim, token)).LaunchId ?? throw new InvalidOperationException("The incident must start a launch.");
         var id = WorkflowRunDocument.Key(run);
         Guid incident = default;
         await ProducerTests.InterruptRouteAsync(async () =>

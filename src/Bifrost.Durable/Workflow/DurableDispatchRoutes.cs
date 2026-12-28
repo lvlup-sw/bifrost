@@ -674,6 +674,7 @@ public sealed class DurableDispatchRoutes
         return false;
     }
 
+    // A host-wide reconciler alone must not move unrelated one-shot jobs to another executor.
     internal bool RequiresSupervision(
         (string Graph, VersionedKey Job) key,
         DurableJobRoute route,
@@ -1024,6 +1025,9 @@ public sealed class DurableDispatchRoutes
 
     internal string? ProjectFairnessKey(string graphDigest, VersionedKey job, ReadOnlySpan<byte> input) =>
         this.fairness.GetValueOrDefault((graphDigest, job))?.Select(input);
+
+    internal IEnumerable<(DurableJobRoute Route, DispatchJobContract Job)> JobRoutes =>
+        this.routes.Values.Select(route => (route, this.graphJobs[route.GraphDigest][route.Job]));
 
     internal DurableJobRoute? Find(string graphDigest, VersionedKey job) => this.routes.GetValueOrDefault((graphDigest, job));
 

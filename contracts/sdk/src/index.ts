@@ -88,8 +88,7 @@ export {
 export {
   AttemptCancelledError,
   AttemptEndedError,
-  BifrostWorker,
-  createWorker,
+  defineJob,
   DeadlineExceededError,
   EffectQuarantinedError,
   LeaseLostError,
@@ -99,11 +98,11 @@ export {
   type MemoOptions,
   type WorkerCounters,
   type WorkerJob,
-  type WorkerOptions,
-} from "./worker.js";
+} from "./handler.js";
+export { BifrostWorker, createWorker, type WorkerOptions } from "./worker.js";
 export {
   defaultMaxInboundBytes,
   RequestBodyTooLargeError,
   transportSignature,
   type TransportKeys,
-} from "./transport.js";
+} from "./wire.js";

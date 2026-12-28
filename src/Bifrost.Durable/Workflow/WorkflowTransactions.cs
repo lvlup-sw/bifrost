@@ -221,6 +221,8 @@ public sealed partial class WorkflowTransactions
 
     internal bool RecoveryEnabled => this.recovery is not null;
 
+    internal ManagedRecoveryRuntimeGate? ManagedGate => this.recovery?.Gate as ManagedRecoveryRuntimeGate;
+
     internal RecoveryEpoch? RecoveryEpoch => this.recovery?.Epoch;
 
     // A managed gate can hold the send back after a restore. Null releases the send.

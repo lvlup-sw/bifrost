@@ -18,6 +18,7 @@ using System.Text.Json.Serialization;
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Hosting;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Durable.Workflow.Registry;
@@ -198,6 +199,10 @@ public sealed partial class ServerWorkflowRuntime
         return (new WorkflowPendingLimits { Pool = pendingCap, PerTenant = pendingCap }, dispatcherLimits);
     }
 
+    // Read the same current limits as the queue drain, including registered lane overrides.
+    internal WorkflowWakePool[] WakePools() =>
+        [.. this.lanes.Select(static lane => WorkflowWakePool.From(lane.Name, lane.AllocationLimits))];
+
     /// <summary>Gets the names of the pools that this host serves, the default pool first.</summary>
     internal IEnumerable<string> ServedPools => this.lanes.Select(static lane => lane.Name);
 
@@ -230,7 +235,8 @@ public sealed partial class ServerWorkflowRuntime
         int tenantPendingCapacity = 65_536,
         AllocationLimits? limits = null,
         string? expectedSystem = null,
-        IReadOnlyList<(string Pool, int PendingCapacity, AllocationLimits Limits)>? additionalPools = null)
+        IReadOnlyList<(string Pool, int PendingCapacity, AllocationLimits Limits)>? additionalPools = null,
+        bool requireCurrent = false)
     {
         var allocator = new PostgresAllocator();
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
@@ -242,25 +248,28 @@ public sealed partial class ServerWorkflowRuntime
 
         foreach (string store in ServerStores)
         {
-            await RefuseOlderStoreAsync(connection, store, cancellationToken);
+            await RefuseOlderStoreAsync(connection, store, requireCurrent, cancellationToken);
         }
 
-        await using (var allocatorTx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
+        if (!requireCurrent)
         {
-            await allocator.InitializeAsync(allocatorTx, cancellationToken);
-            await allocatorTx.CommitAsync(cancellationToken);
-        }
+            await using (var allocatorTx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
+            {
+                await allocator.InitializeAsync(allocatorTx, cancellationToken);
+                await allocatorTx.CommitAsync(cancellationToken);
+            }
 
-        await using (var effectsTx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
-        {
-            await SchemaMigrator.ApplyAsync("effects", SchemaMigrator.CurrentTarget("effects"), effectsTx, cancellationToken);
-            await effectsTx.CommitAsync(cancellationToken);
-        }
+            await using (var effectsTx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
+            {
+                await SchemaMigrator.ApplyAsync("effects", SchemaMigrator.CurrentTarget("effects"), effectsTx, cancellationToken);
+                await effectsTx.CommitAsync(cancellationToken);
+            }
 
-        await using (var workflowTx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
-        {
-            await SchemaMigrator.ApplyAsync("workflow", SchemaMigrator.CurrentTarget("workflow"), workflowTx, cancellationToken);
-            await workflowTx.CommitAsync(cancellationToken);
+            await using (var workflowTx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
+            {
+                await SchemaMigrator.ApplyAsync("workflow", SchemaMigrator.CurrentTarget("workflow"), workflowTx, cancellationToken);
+                await workflowTx.CommitAsync(cancellationToken);
+            }
         }
 
         if (!string.IsNullOrWhiteSpace(defaultPool))
@@ -283,13 +292,18 @@ public sealed partial class ServerWorkflowRuntime
     /// connected. A start installs an empty store, and records the history of a store that has the current shape.
     /// </summary>
     /// <exception cref="InvalidOperationException">The store has an older shape, or a shape that no release wrote.</exception>
-    private static async Task RefuseOlderStoreAsync(NpgsqlConnection connection, string store, CancellationToken cancellationToken)
+    private static async Task RefuseOlderStoreAsync(NpgsqlConnection connection, string store, bool requireCurrent, CancellationToken cancellationToken)
     {
         SchemaPlan plan;
         await using (var planTx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
         {
             plan = await SchemaMigrator.PlanAsync(store, planTx, cancellationToken);
             await planTx.CommitAsync(cancellationToken);
+        }
+
+        if (requireCurrent && plan.State != "current")
+        {
+            throw new InvalidOperationException($"On-demand hosting requires operator migration of {store} to {plan.Target} before startup.");
         }
 
         if (plan.State == "rename" || (plan.State != "empty" && plan.Apply.Count > 0))
@@ -443,6 +457,7 @@ public sealed partial class ServerWorkflowRuntime
         {
             Kind = "job",
             DeploymentId = resolvedDeploymentId,
+            FetchBindingDigest = this.deploymentRegistry?.FetchDigestFor(tenant, resolvedDeploymentId),
             GraphDigest = "0000000000000000000000000000000000000000000000000000000000000000",
             JobName = request.JobName,
             JobVersion = request.JobVersion,
@@ -559,6 +574,7 @@ public sealed partial class ServerWorkflowRuntime
             {
                 Kind = "job",
                 DeploymentId = resolvedDeploymentId,
+                FetchBindingDigest = this.deploymentRegistry?.FetchDigestFor(tenant, resolvedDeploymentId),
                 GraphDigest = emptyDigest,
                 JobName = req.JobName,
                 JobVersion = req.JobVersion,
@@ -1633,9 +1649,9 @@ public sealed partial class ServerWorkflowRuntime
                 string? effectiveDeploymentId;
                 bool runDeploymentServes = true;
                 string? routeRefusal = null;
+                var contract = program?.JobContract(currentPayload.JobName, currentPayload.JobVersion);
                 if (program is not null)
                 {
-                    var contract = program.JobContract(currentPayload.JobName, currentPayload.JobVersion);
                     var route = contract is { } pinned && this.deploymentRegistry is not null
                         ? await this.deploymentRegistry.RoutePortableStepAsync(currentGrant.Tenant, currentPayload.JobName, currentPayload.JobVersion, pinned, cancellationToken)
                         : JobRoute.Refused.NoDeployment;
@@ -1656,7 +1672,7 @@ public sealed partial class ServerWorkflowRuntime
                             cancellationToken)
                         : null;
                 }
-                else if (workflowStep && this.deploymentRegistry is not null)
+                else if (this.deploymentRegistry is not null)
                 {
                     var route = await this.deploymentRegistry.RouteStepAsync(
                         currentGrant.Tenant,
@@ -1669,10 +1685,34 @@ public sealed partial class ServerWorkflowRuntime
                         static () => (null, true, null),
                         static refusal => (null, false, RouteRefusalReason(refusal)));
                     effectiveDeploymentId = routedId ?? currentPayload.DeploymentId;
+                    if (!workflowStep && routeRefusal is null)
+                    {
+                        if (!runDeploymentServes)
+                        {
+                            routeRefusal = RouteRefusalReason(JobRouteRefusal.ContractMismatch);
+                        }
+                        else if (routedId is null && this.deploymentRegistry.FetchHandler?.Tenant == currentGrant.Tenant)
+                        {
+                            routeRefusal = RouteRefusalReason(JobRouteRefusal.NoDeployment);
+                        }
+                    }
                 }
                 else
                 {
                     effectiveDeploymentId = currentPayload.DeploymentId;
+                }
+
+                if (program is null && routeRefusal is null && !string.IsNullOrWhiteSpace(effectiveDeploymentId) &&
+                    this.deploymentRegistry is { FetchHandler: not null } registry)
+                {
+                    contract = registry.FetchJobContract(
+                        currentGrant.Tenant, effectiveDeploymentId, currentPayload.JobName, currentPayload.JobVersion);
+                }
+
+                if (routeRefusal is null && currentPayload.FetchBindingDigest is { } admitted &&
+                    (contract is null || admitted != this.deploymentRegistry?.FetchHandler?.Digest))
+                {
+                    routeRefusal = RouteRefusalReason(JobRouteRefusal.ContractMismatch);
                 }
 
                 var continuationContext = program is null && runDeploymentServes ? currentPayload.ContinuationContext : null;
@@ -1694,16 +1734,17 @@ public sealed partial class ServerWorkflowRuntime
                     Address = new DispatchAddress(currentGrant.Tenant, addressScope, generation, currentGrant.InvocationId),
                     WorkId = currentGrant.WorkId,
                     LeaseId = currentLease.LeaseId,
-                    AttemptId = Guid.Empty,
+                    AttemptId = currentLease.LeaseId,
                     EffectId = effectGuid,
                     ActivationId = effectiveDeploymentId ?? "server-v1",
                     GraphDigest = effectiveGraphDigest,
                     Executable = cachedExecutable,
                     OperationKey = currentPayload.OperationKey,
-                    InputSchema = currentPayload.RequestSchemaId ?? "bifrost.json",
+                    InputSchema = currentPayload.RequestSchemaId ?? contract?.RequestSchemaId ?? "bifrost.json",
                     InputUtf8 = ReadOnlyMemory<byte>.Empty,
-                    ResultSchema = "bifrost.json",
+                    ResultSchema = contract?.ResultSchemaId ?? "bifrost.json",
                     ExecutionDeadline = currentLease.ExpiresAt,
+                    ExecutionBudget = this.options.StepLeaseDuration,
                     ExpectedRunRevision = currentPayload.ContinuationContext?.ExpectedRunRevision,
                 };
 
@@ -3857,6 +3898,11 @@ public sealed partial class ServerWorkflowRuntime
         [JsonPropertyName("deploymentId")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? DeploymentId { get; init; }
+
+        /// <summary>Gets the signed handler contract selected for a standalone job at admission.</summary>
+        [JsonPropertyName("fetchBindingDigest")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? FetchBindingDigest { get; init; }
 
         [JsonPropertyName("graphDigest")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

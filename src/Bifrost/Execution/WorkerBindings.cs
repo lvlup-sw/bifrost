@@ -39,6 +39,10 @@ public sealed record TypedJob<TRequest, TResult>
     }
 }
 
+// Only a supervised local launch carries this fence. Never serialize it in a worker request.
+internal sealed record JobAttemptFence(
+    Continuation.DispatchAddress Address, Guid WorkId, Guid LeaseId, Guid LaunchId, Guid EffectId);
+
 /// <summary>The trusted identity supplied to a typed job handler for one attempt.</summary>
 /// <param name="Tenant">The authorized tenant.</param>
 /// <param name="InvocationId">The persisted or locally assigned dispatch visit.</param>
@@ -58,6 +62,8 @@ public sealed record JobAttemptContext(
     public DurableAttemptProgress? DurableProgress { get; init; }
 
     internal LocalResultSnapshot? ResultSnapshot { get; init; }
+
+    internal JobAttemptFence? Fence { get; init; }
 
     /// <summary>The allocation identity, when the dispatcher or worker host supplies it.</summary>
     public Guid WorkId { get; init; }

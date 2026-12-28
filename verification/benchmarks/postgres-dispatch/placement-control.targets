@@ -1,0 +1,8 @@
+<Project>
+  <!-- Use the same CPU reader on an external control with a shared cgroup.
+       Leave every product source, benchmark workflow and package at the control revision. -->
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'BifrostServerBench'">
+    <Compile Remove="../Shared/BenchCpu.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Shared/BenchCpu.cs" Link="Shared/BenchCpu.cs" />
+  </ItemGroup>
+</Project>

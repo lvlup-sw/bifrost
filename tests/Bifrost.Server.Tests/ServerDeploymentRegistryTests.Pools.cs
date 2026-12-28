@@ -142,7 +142,8 @@ public sealed partial class ServerDeploymentRegistryTests
     /// A C# step in the default pool hands its run to a TypeScript step in another pool. The hand-off is one call of
     /// <c>hand_off_cross_pool_v1</c>, and with room in the target pool the next step gets its lease in that commit,
     /// so no queued claim runs (DR-15: a cross-pool step is 1 exchange with room). The TypeScript worker runs on Node
-    /// against this server: without Node the test fails.
+    /// against this server: without Node the test fails. The test drives the two background recovery probes
+    /// separately and counts both outside the handoff window.
     /// </summary>
     /// <remarks>
     /// Broken control, run by hand: when the server ignores the program pool of a job, the run takes a same-pool
@@ -157,7 +158,11 @@ public sealed partial class ServerDeploymentRegistryTests
         await using var worker = await StartSdkWorkerAsync("relay-worker", builder => builder
             .AddJobContract(PoolContract("add"))
             .AddRawJobHandler("add", 1, static (_, input, _) => ValueTask.FromResult(Bump(input, 1)), PortableSchema, PortableSchema));
-        await using var server = await StartPortableHostAsync(db.ConnectionString, counter, configure: static opts => opts.AddPool("ts", 2));
+        await using var server = await StartPortableHostAsync(db.ConnectionString, counter, configure: static opts =>
+        {
+            opts.AddPool("ts", 2);
+            opts.EnableBackgroundRecovery = false;
+        });
         var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
         var registry = server.App.Services.GetRequiredService<ServerDeploymentRegistry>();
         await using var shipper = await NodeProcess.StartWorkerAsync(new
@@ -191,6 +196,10 @@ public sealed partial class ServerDeploymentRegistryTests
                 await Assert.That(counter.Count("claim_queued_leases_v2(") - queuedClaims).IsEqualTo(0L);
             }
         }
+
+        long beforeRecovery = counter.Count("claim_queued_leases_v2(");
+        await runtime.RecoverInFlightWorkflowsAsync(CancellationToken.None);
+        await Assert.That(counter.Count("claim_queued_leases_v2(") - beforeRecovery).IsEqualTo(2L);
     }
 
     /// <summary>

@@ -1,4 +1,5 @@
 // Getting-started scenarios for LevelUp.Bifrost.Server and LevelUp.Bifrost.Server.Sdk.
+using Bifrost.Contracts.Generated;
 using Bifrost.Server;
 using Bifrost.Server.Sdk;
 using Microsoft.AspNetCore.Builder;
@@ -23,6 +24,28 @@ internal static class ServerMode
         app.MapBifrostServer();
         #endregion
         return app;
+    }
+
+    // The private bridge forwards this origin only to the bound service.
+    internal static void RegisterEmbeddedHandler(
+        WebApplicationBuilder builder, HandlerJobContractV1 lookup,
+        ReadOnlyMemory<byte> leaseKey, ReadOnlyMemory<byte> transportKey)
+    {
+        #region embedded-fetch-binding
+        var binding = new FetchHandlerBinding
+        {
+            Address = new Uri("http://lookup.internal"),
+            Tenant = "orders",
+            DeploymentName = "order-status",
+            Jobs = [lookup],
+        };
+        builder.Services.AddBifrostFetchHandlers(binding, options =>
+        {
+            options.LeaseSigningKey = leaseKey;
+            options.HandlerTransportSigningKey = transportKey;
+            options.HandlerTransportSigningKeyId = "status-v1";
+        });
+        #endregion
     }
 
     internal static WebApplication BuildHandlerWorker(WebApplicationBuilder builder)

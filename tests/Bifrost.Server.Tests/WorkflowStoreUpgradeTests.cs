@@ -20,6 +20,23 @@ public sealed class WorkflowStoreUpgradeTests
 {
     private const string LastReleasedMigration = "20261204000003_IndexPinnedWorkflowRunPlans";
 
+    /// <summary>Installing the wake reader preserves the physical workflow run table.</summary>
+    [Test]
+    public async Task InstallingTheWakeReaderKeepsTheExistingWorkflowRunHeap()
+    {
+        await using var db = await UpgradeDatabase.CreateAsync();
+        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await InstallReleasedStoreAsync(source, "20261225000011_OperationsRunTrigger");
+        await ExecuteAsync(source, Seed);
+        const string heap = "SELECT pg_relation_filenode('bifrost_server.workflow_run')::bigint";
+        var before = await ScalarAsync<long>(source, heap);
+
+        await ApplyCurrentAsync(source, "workflow");
+
+        await Assert.That(await ScalarAsync<long>(source, heap)).IsEqualTo(before);
+        await Assert.That(await ScalarAsync<long>(source, "SELECT count(*) FROM bifrost_server.workflow_run")).IsEqualTo(2L);
+    }
+
     /// <summary>The upgrade keeps each row that a v4.1.0 store holds, and a second start changes nothing.</summary>
     [Test]
     public async Task PopulatedV410StoreKeepsItsRunsAndSignalsThroughTheUpgrade()
@@ -42,7 +59,14 @@ public sealed class WorkflowStoreUpgradeTests
 
         var current = await PlanAsync(source);
         await Assert.That(current.State).IsEqualTo("current");
-        await Assert.That(await ScalarAsync<long>(source, "SELECT count(*) FROM bifrost_workflow_history.history")).IsEqualTo(11L);
+        await Assert.That(await ScalarAsync<long>(source, "SELECT count(*) FROM bifrost_workflow_history.history")).IsEqualTo(12L);
+        await Assert.That(await ScalarAsync<bool>(
+            source,
+            """
+            SELECT wake_at = (SELECT lease_expires_at FROM bifrost_server.workflow_run WHERE scope = 'scope-run')
+                AND wake_at > observed_at
+            FROM bifrost_server.read_wake_plan_v1('', ARRAY['default'], ARRAY[1], ARRAY[1], ARRAY[]::text[], NULL, NULL)
+            """)).IsTrue();
         await Assert.That(await ScalarAsync<long>(source, "SELECT count(*) FROM bifrost_server.workflow_run")).IsEqualTo(2L);
         await Assert.That(await ScalarAsync<bool>(
             source,
@@ -103,7 +127,7 @@ public sealed class WorkflowStoreUpgradeTests
         await Assert.That(error.Message).Contains("sent 2 exchanges");
     }
 
-    private static async Task InstallReleasedStoreAsync(NpgsqlDataSource source)
+    private static async Task InstallReleasedStoreAsync(NpgsqlDataSource source, string version = LastReleasedMigration)
     {
         await using var connection = await source.OpenConnectionAsync();
         await using (var allocatorTx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
@@ -119,7 +143,7 @@ public sealed class WorkflowStoreUpgradeTests
         }
 
         await using var workflowTx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
-        await SchemaMigrator.ApplyAsync("workflow", LastReleasedMigration, workflowTx);
+        await SchemaMigrator.ApplyAsync("workflow", version, workflowTx);
         await workflowTx.CommitAsync();
     }
 

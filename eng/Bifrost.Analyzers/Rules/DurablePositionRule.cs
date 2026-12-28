@@ -168,6 +168,13 @@ internal static class DurablePositionRule
             Report(context, reporter, field, Name(field), "an evidence binding", entryPoint);
         }
 
+        if (!arguments.TryGetValue("Wake", out var wake) || wake.Value is not int source || source == 0 ||
+            wake.Type is not INamedTypeSymbol sourceType ||
+            !sourceType.GetMembers().OfType<IFieldSymbol>().Any(member => member.ConstantValue is int value && value == source))
+        {
+            Report(context, reporter, field, Name(field), "a wake binding for a stopped host", entryPoint);
+        }
+
         foreach (var binding in new[] { "Discovery", "Recovery" })
         {
             var name = arguments.TryGetValue(binding, out var value) ? value.Value as string : null;

@@ -155,6 +155,19 @@ internal sealed class DurablePositionCatalogAttribute : System.Attribute
     public System.Type Bindings { get; }
 }
 
+/// <summary>The binding that lets a deployment with no live host rediscover a position.</summary>
+internal enum DurableWakeSource
+{
+    Unspecified,
+    Queue,
+    Lease,
+    Allocator,
+    InputOrTimeout,
+    Participant,
+    Operator,
+    Relay,
+}
+
 /// <summary>
 /// Declares one durable position: the evidence committed with it, the method that
 /// discovers it on a fresh host and the method that recovers it (U-12, BFI007).
@@ -167,6 +180,9 @@ internal sealed class DurablePositionAttribute : System.Attribute
 
     /// <summary>Gets or sets the name of the discovery method on the catalog's binding type.</summary>
     public string? Discovery { get; set; }
+
+    /// <summary>Gets or sets the wake source that remains observable after all processes exit.</summary>
+    public DurableWakeSource Wake { get; set; }
 
     /// <summary>Gets or sets the name of the recovery method on the catalog's binding type.</summary>
     public string? Recovery { get; set; }

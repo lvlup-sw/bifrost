@@ -22,6 +22,9 @@ namespace Bifrost.Server;
 /// </summary>
 public sealed class BifrostServerOptions
 {
+    /// <summary>Gets or sets a private, signed Fetch binding. Other origins retain HTTP/2.</summary>
+    public FetchHandlerBinding? FetchHandler { get; set; }
+
     private readonly Dictionary<string, int> additionalPools = new(StringComparer.Ordinal);
     private byte[] leaseSigningKey = [];
     private byte[] handlerTransportSigningKey = [];
@@ -760,6 +763,11 @@ public sealed record ScopedLeaseTokenClaims
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     internal Guid? MeteredLaunch { get; init; }
 
+    [JsonInclude]
+    [JsonPropertyName("fetch")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal string? FetchAttempt { get; init; }
+
     /// <summary>Gets the owning tenant identifier.</summary>
     [JsonPropertyName("t")]
     public required string Tenant { get; init; }
@@ -825,7 +833,7 @@ public sealed class ServerLeaseTokenCodec
             claims.WorkId,
             claims.LeaseId,
             claims.Generation,
-            claims.ExpiresAtUtc, claims.MeteredLaunch);
+            claims.ExpiresAtUtc, claims.MeteredLaunch, claims.FetchAttempt);
     }
 
     internal string Mint(
@@ -836,7 +844,7 @@ public sealed class ServerLeaseTokenCodec
         Guid workId,
         Guid leaseId,
         long generation,
-        DateTimeOffset expiresAtUtc, Guid? meteredLaunch = null)
+        DateTimeOffset expiresAtUtc, Guid? meteredLaunch = null, string? fetchAttempt = null)
     {
         using var buffer = new HttpStepExecutor.PooledUtf8BufferWriter(512);
         HttpStepExecutor.WriteLeaseTokenClaimsToBuffer(
@@ -848,7 +856,7 @@ public sealed class ServerLeaseTokenCodec
             workId,
             leaseId,
             generation,
-            expiresAtUtc, meteredLaunch);
+            expiresAtUtc, meteredLaunch, fetchAttempt);
         ReadOnlySpan<byte> payloadBytes = buffer.WrittenSpan;
 
         Span<byte> mac = stackalloc byte[HMACSHA256.HashSizeInBytes];

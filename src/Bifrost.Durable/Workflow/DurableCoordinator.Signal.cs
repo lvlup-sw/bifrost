@@ -6,6 +6,7 @@
 
 using System.Text.Json;
 
+using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
@@ -69,6 +70,11 @@ public sealed record DurableSignalDeliveryResult(
 public sealed partial class DurableCoordinator
 {
     /// <summary>Delivers an external signal to a workflow run inside the caller's open PostgreSQL transaction.</summary>
+    /// <remarks>
+    /// The transaction of the caller holds no permit of the independent recovery gate, so a host with that gate refuses the
+    /// call before any write. The managed gate puts its epoch into the call and checks it there.
+    /// </remarks>
+    /// <exception cref="RecoveryGateException">The host cannot fence the call.</exception>
     internal async Task<(DurableSignalDeliveryResult Result, CallerTransactionCommit Commit)> DeliverSignalInCallerTransactionAsync(
         NpgsqlTransaction transaction,
         WorkflowRunIdentity run,
@@ -90,6 +96,17 @@ public sealed partial class DurableCoordinator
         }
 
         transactions.ValidateCallerTransaction(transaction);
+        if (!transactions.KernelFenceSupported)
+        {
+            return (new DurableSignalDeliveryResult(DurableSignalDeliveryStatus.Ignored), CallerTransactionCommit.None);
+        }
+
+        if (transactions.RecoveryEnabled && transactions.ManagedGate is null)
+        {
+            throw new RecoveryGateException(
+                "The independent recovery gate cannot fence a signal in the transaction of a caller. Deliver the signal outside the transaction.");
+        }
+
         var kernelDelivered = await EmbeddedWorkflowKernelStore.TryDeliverKernelSignalInCallerTransactionAsync(
             transactions,
             activations,

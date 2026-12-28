@@ -400,6 +400,22 @@ public sealed partial class ManagedRecoveryRuntimeGate
     private async ValueTask<string?> ReadGenerationAsync(CancellationToken cancellationToken) =>
         this.options.EndpointGeneration is { } source ? await source(cancellationToken) : null;
 
+    /// <summary>Compares the endpoint generation that the provider reports with the epoch row, on the connection of the caller.</summary>
+    private async Task CheckGenerationAsync(NpgsqlTransaction transaction, RecoveryEpoch epoch, CancellationToken cancellationToken)
+    {
+        string? generation = await this.ReadGenerationAsync(cancellationToken);
+        await using var command = new NpgsqlCommand("""
+            SELECT endpoint_generation IS NOT DISTINCT FROM $2 FROM bifrost_allocation.managed_epoch WHERE installation = $1
+            """, transaction.Connection, transaction);
+        command.Parameters.AddWithValue(epoch.Installation);
+        command.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)generation ?? DBNull.Value);
+        if (await command.ExecuteScalarAsync(cancellationToken) is not true)
+        {
+            Refusals.Add(1);
+            throw new RecoveryGateException("The managed recovery endpoint generation moved before the mutation committed.");
+        }
+    }
+
     private static async Task<ServerState> ReadIdentityAsync(NpgsqlDataReader reader, int first, string? generation, bool inRecovery,
         CancellationToken cancellationToken) =>
         new(await reader.IsDBNullAsync(first, cancellationToken) ? null : reader.GetString(first),

@@ -64,10 +64,10 @@ public sealed class DurablePositionRuleTests
             [DurablePositionCatalog(typeof(PositionBindings))]
             internal enum Position
             {
-                [DurablePosition(Evidence = typeof(SleepEvidence), Discovery = nameof(PositionBindings.DiscoverSleeping), Recovery = nameof(PositionBindings.RecoverSleeping))]
+                [DurablePosition(Wake = DurableWakeSource.Queue, Evidence = typeof(SleepEvidence), Discovery = nameof(PositionBindings.DiscoverSleeping), Recovery = nameof(PositionBindings.RecoverSleeping))]
                 Sleeping,
 
-                [DurablePosition(Evidence = typeof(SignalEvidence), Discovery = nameof(PositionBindings.DiscoverSignal), Recovery = nameof(PositionBindings.RecoverSignal))]
+                [DurablePosition(Wake = DurableWakeSource.InputOrTimeout, Evidence = typeof(SignalEvidence), Discovery = nameof(PositionBindings.DiscoverSignal), Recovery = nameof(PositionBindings.RecoverSignal))]
                 AwaitingSignal,
             }
         }
@@ -157,10 +157,10 @@ public sealed class DurablePositionRuleTests
                 [DurablePositionCatalog(typeof(PositionBindings))]
                 internal enum Position
                 {
-                    [DurablePosition(Evidence = typeof(SleepEvidence), Discovery = nameof(PositionBindings.DiscoverSleeping))]
+                    [DurablePosition(Wake = DurableWakeSource.Queue, Evidence = typeof(SleepEvidence), Discovery = nameof(PositionBindings.DiscoverSleeping))]
                     Sleeping,
 
-                    [DurablePosition(Discovery = "DiscoverSignal", Recovery = "RecoverSignalLater")]
+                    [DurablePosition(Wake = DurableWakeSource.InputOrTimeout, Discovery = "DiscoverSignal", Recovery = "RecoverSignalLater")]
                     AwaitingSignal,
 
                     Paused,
@@ -369,6 +369,14 @@ public sealed class DurablePositionRuleTests
     /// <param name="replace">The replacement.</param>
     /// <param name="expected">A part of the message of the one diagnostic.</param>
     [Test]
+    [Arguments(
+        "Wake = DurableWakeSource.Lease,",
+        "",
+        "'WorkflowDurablePosition.Executing' lacks a wake binding")]
+    [Arguments(
+        "Wake = DurableWakeSource.Lease,",
+        "Wake = (DurableWakeSource)1234,",
+        "'WorkflowDurablePosition.Executing' lacks a wake binding")]
     [Arguments(
         ",\n        Recovery = nameof(WorkflowPositionBindings.RecoverQueued))]",
         ")]",

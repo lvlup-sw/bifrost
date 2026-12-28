@@ -5,6 +5,7 @@
 // The options are one JSON object: `serverUrl`, `contracts` (the job contracts that the published program pins).
 // The worker serves the jobs `add` and `twice` of the portable program, writes {"event":"listening","url":...} as one
 // line, and stops when its standard input closes. It needs the built SDK in contracts/sdk/dist and Node 22 or 24.
+import { typedJobs } from "./portable-jobs.mjs";
 import * as sdk from "../../../../contracts/sdk/dist/index.js";
 
 const options = JSON.parse(process.argv[2] ?? "{}");
@@ -17,9 +18,10 @@ const behaviours = {
 
 const worker = sdk.createWorker({
   deploymentName: "bench-ts-worker",
-  jobs: options.contracts.map((contract) => ({ contract, run: async (input) => behaviours[contract.jobName](input) })),
+  jobs: options.signed ? typedJobs(options.contracts) : options.contracts.map((contract) => ({ contract, run: async (input) => behaviours[contract.jobName](input) })),
   serverUrl: options.serverUrl,
-  sessions: true,
+  sessions: !options.signed,
+  ...(options.signed ? {transport:{signingKey:new Uint8Array(32).fill(19),signingKeyId:"bench"}} : {}),
 });
 const url = await worker.listen();
 process.stdout.write(JSON.stringify({ event: "listening", url: url.href }) + "\n");

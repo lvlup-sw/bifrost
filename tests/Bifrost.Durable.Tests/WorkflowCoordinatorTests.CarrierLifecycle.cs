@@ -7,6 +7,7 @@
 using System.Collections.Concurrent;
 using Bifrost.Builders;
 using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Hosting;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
@@ -135,10 +136,266 @@ public sealed partial class WorkflowCoordinatorTests
         }
     }
 
+    // This is the single sweep delivered by a fired wake timer. A paused
+    // kernel must retain it even when no later transport message arrives.
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task AOneShotPoolWakeWaitsForTheHandoffDecision(bool committed)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var ct = timeout.Token;
+        await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(ct);
+        await using var host = await Fixture.StartAsync(
+            service: Compile(terminalFirst: true), connectionString: db.ConnectionString,
+            productionFastPath: true, useWorkflowKernel: true,
+            supervisedLimits: NewSupervisorLimits(), supervisedRunner: new SupervisorRunner(),
+            configureProducer: services => services.AddBifrostWorkerDrain(TimeSpan.FromSeconds(1)));
+        var kernel = host.Services.GetRequiredService<EmbeddedWorkflowKernelService>();
+        var drain = host.Services.GetRequiredService<DurableWorkerDrain>();
+        await kernel.WaitForIdleAsync(ct);
+        var version = drain.IdleVersion ?? throw new InvalidOperationException("Expected an idle kernel.");
+        await Assert.That(await drain.TryPauseAsync(version, ct)).IsTrue();
+        try
+        {
+            Task wake = kernel.SweepPoolAsync(host.PhysicalPool, reclaimExpired: true, ct, checkTimedHorizon: true);
+            var quiet = kernel.Quiescent();
+            await Assert.That(quiet).IsFalse();
+            if (committed)
+                drain.BeginDrain();
+            else
+                drain.Resume(version);
+            await wake.WaitAsync(ct);
+            await kernel.WaitForIdleAsync(ct);
+            await Assert.That(kernel.IsReady).IsEqualTo(!committed);
+            if (RuntimeObservations.Directory is not null)
+            {
+                RuntimeObservations.Save<int>(committed ? "wake_stop" : "wake_resume",
+                    [[quiet ? 1 : 0, kernel.IsReady ? 1 : 0, drain.Stopping.IsCancellationRequested ? 1 : 0]]);
+            }
+        }
+        finally
+        {
+            drain.Resume(version);
+        }
+    }
+
+    [Test]
+    [Arguments(false, "local dispatcher")]
+    [Arguments(true, "supervisor polling")]
+    public async Task StandaloneWakeRequiresAnAutonomousOwnerForEveryPool(bool manual, string missing)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(timeout.Token);
+        string pool = "remote-" + Guid.NewGuid().ToString("N");
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await using var host = await Fixture.StartAsync(
+                service: Compile(terminalFirst: true), physicalPool: pool, connectionString: db.ConnectionString,
+                supervisedLimits: manual ? NewSupervisorLimits() : null,
+                supervisedRunner: manual ? new SupervisorRunner() : null,
+                productionFastPath: true, useWorkflowKernel: true,
+                configureProducer: RegisterWakeBoundary);
+        });
+        await Assert.That(failure!.Message).Contains(missing);
+        await Assert.That(failure.Message).Contains(pool);
+    }
+
+    // Isolate the kernel's startup check from the transport and any actual stop attempts.
+    private static void RegisterWakeBoundary(IServiceCollection services) =>
+        services.AddSingleton<IWorkflowHostController>(
+            _ => throw new InvalidOperationException("Startup must not contact the controller."));
+
+    private static Task<Fixture> StartSharedPoolAsync(
+        string connection, string pool, CompiledService current, WorkflowActivation retained,
+        CompiledService? routed, Action<IServiceCollection> configure) =>
+        Fixture.StartAsync(
+            service: current, retained: retained, retainedService: routed,
+            physicalPool: pool, connectionString: connection,
+            supervisedLimits: NewSupervisorLimits(), supervisedRunner: new SupervisorRunner(),
+            polling: new SupervisorPollingPolicy { Interval = TimeSpan.FromSeconds(1), MaxOwned = 1, ScanBatch = 1 },
+            inProcessWorker: routed is null ? null : (input, _, _) => ValueTask.FromResult(input),
+            configureRoute: route => route with { LaunchSpend = 1 },
+            productionFastPath: true, useWorkflowKernel: true,
+            configureProducer: RegisterWakeBoundary,
+            configureHost: options => configure(options.Services));
+
+    [Test]
+    [Arguments("current", false)]
+    [Arguments("retained", false)]
+    [Arguments("both", true)]
+    [Arguments("unpinned", true)]
+    public async Task SupervisedWakeCoversEachActivationSharingThePool(string dispatch, bool complete)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(timeout.Token);
+        var compiled = Compile(terminalFirst: true);
+        var retained = new WorkflowActivation(WorkerActivation(compiled), compiled, new FixtureBindings(compiled.Coordinator));
+        string pool = "shared-" + Guid.NewGuid().ToString("N");
+        string currentId = string.Empty;
+        Task<Fixture> StartAsync() => StartSharedPoolAsync(db.ConnectionString, pool, compiled, retained, null,
+            services =>
+            {
+                var catalog = services.Select(s => s.ImplementationInstance).OfType<WorkflowActivationCatalog>().Single();
+                currentId = catalog.Current.Manifest.Identity;
+                var registration = services.Single(s => s.ImplementationInstance is HostActivationCheck { Role: ServiceRole.Dispatcher });
+                var role = (HostActivationCheck)registration.ImplementationInstance!;
+                if (dispatch == "unpinned")
+                {
+                    return;
+                }
+
+                services.Remove(registration);
+                if (dispatch is "current" or "both")
+                {
+                    services.AddSingleton(role with { ActivationId = currentId });
+                }
+
+                if (dispatch is "retained" or "both")
+                {
+                    services.AddSingleton(role with { ActivationId = retained.Manifest.Identity });
+                }
+            });
+
+        if (complete)
+        {
+            await using var host = await StartAsync();
+            await Assert.That(host.Services.GetRequiredService<EmbeddedWorkflowKernelService>().IsSupervisedKernelPool(pool)).IsTrue();
+        }
+        else
+        {
+            var failure = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            {
+                await using var host = await StartAsync();
+            });
+            await Assert.That(failure!.Message).Contains("No dispatcher serves activation");
+            await Assert.That(failure.Message).Contains(dispatch == "current" ? retained.Manifest.Identity : currentId);
+            await Assert.That(failure.Message).Contains(pool);
+        }
+
+        await Assert.That(currentId).IsNotEqualTo(retained.Manifest.Identity);
+    }
+
+    [Test]
+    [Arguments(true, true)]
+    [Arguments(true, false)]
+    [Arguments(false, true)]
+    public async Task SupervisedWakeChecksEachGraphSharingThePool(bool routeRetained, bool dispatchCurrent)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(timeout.Token);
+        var current = Compile(terminalFirst: true);
+        var older = Compile();
+        var retained = new WorkflowActivation(WorkerActivation(older), older, new FixtureBindings(older.Coordinator));
+        string pool = "graphs-" + Guid.NewGuid().ToString("N");
+        Task<Fixture> StartAsync() => StartSharedPoolAsync(db.ConnectionString, pool, current, retained, routeRetained ? older : null,
+            services =>
+            {
+                if (!dispatchCurrent)
+                {
+                    services.Remove(services.Single(s =>
+                        s.ImplementationInstance is HostActivationCheck { Role: ServiceRole.Dispatcher } role &&
+                        role.GraphDigest == current.Digest));
+                }
+            });
+
+        if (routeRetained && dispatchCurrent)
+        {
+            await using var host = await StartAsync();
+            await Assert.That(host.Services.GetRequiredService<EmbeddedWorkflowKernelService>().IsSupervisedKernelPool(pool)).IsTrue();
+            return;
+        }
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await using var host = await StartAsync();
+        });
+        await Assert.That(failure!.Message).Contains(routeRetained ? "No dispatcher serves activation" : "requires a route for job");
+        await Assert.That(failure.Message).Contains(routeRetained ? current.Digest : retained.Manifest.Identity);
+    }
+
+    /// <summary>
+    /// A direct lease survives process exit. A supervisor can reclaim the slot only
+    /// after the previous owner settles the run, even if that owner crashed before release.
+    /// </summary>
+    [Test]
+    public async Task ChangingToSupervisionReleasesOnlyOrphanedSlotsBeforeAdmittingTheNextRun()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        var ct = timeout.Token;
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(ct);
+        string connection = database.ConnectionString;
+        string schema = "p" + Guid.NewGuid().ToString("N");
+        string pool = Pool + schema;
+        var compiled = Compile(terminalFirst: true);
+        var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runner = new SupervisorRunner();
+        WorkflowRunIdentity first;
+        WorkflowRunIdentity queued;
+        Guid firstWork;
+        await using (var direct = await StartCarrierHostAsync(compiled, schema, async (input, _, token) =>
+        {
+            entered.TrySetResult();
+            await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
+            return input;
+        }, connectionString: connection, useWorkflowKernel: true))
+        {
+            first = direct.NewRun();
+            await direct.Coordinator.StartAsync(first, Json(1), window, ct);
+            await entered.Task.WaitAsync(ct);
+            firstWork = (Guid)(await direct.ExecuteEffectFixtureSqlAsync(
+                "SELECT work_id FROM bifrost_server.workflow_slot WHERE pool=$1 AND scope=$2", pool, first.Scope))!;
+            queued = direct.NewRun();
+            await direct.Coordinator.StartAsync(queued, Json(2), window, ct);
+            await Assert.That((long)(await direct.ExecuteEffectFixtureSqlAsync(
+                "SELECT count(*) FROM bifrost_server.workflow_queue WHERE pool=$1 AND scope=$2", pool, queued.Scope))!).IsEqualTo(1L);
+        }
+
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await using var wrongOwner = await StartSupervisorAsync();
+        });
+        await Assert.That(refused!.Message).Contains("direct workflow leases");
+        long retained = await OpenKernelSlotCountAsync(connection, first);
+        await Assert.That(retained).IsEqualTo(1L);
+        int changed = await ExecuteAsync(connection, """
+            UPDATE bifrost_server.workflow_run
+            SET status = 'Succeeded', active_work_id = NULL, lease_id = NULL, lease_expires_at = NULL
+            WHERE tenant=$1 AND scope=$2 AND active_work_id=$3 AND status='Running'
+            """, first.Tenant, first.Scope, firstWork);
+        await Assert.That(changed).IsEqualTo(1);
+        long orphaned = await OpenKernelSlotCountAsync(connection, first);
+        await Assert.That(orphaned).IsEqualTo(1L);
+        await using var replacement = await StartSupervisorAsync();
+        var kernel = replacement.Services.GetRequiredService<EmbeddedWorkflowKernelService>();
+        await Assert.That(kernel.IsSupervisedKernelPool(pool)).IsTrue();
+        await kernel.WaitForIdleAsync(ct);
+        long remaining = await OpenKernelSlotCountAsync(connection, first);
+        await Assert.That(remaining).IsZero();
+        var next = await replacement.Dispatcher.TryClaimNextAsync(pool, ct);
+        await Assert.That(next).IsNotNull();
+        await Assert.That(next!.Value.Claim.Address.Scope).IsEqualTo(queued.Scope);
+        var second = await replacement.Dispatcher.TryClaimNextAsync(pool, ct);
+        await Assert.That(second).IsNull();
+        await Assert.That(runner.StartCount).IsZero();
+        if (RuntimeObservations.Directory is not null)
+        {
+            RuntimeObservations.Save<long>("carrier_switch",
+                [[refused is not null ? 1 : 0, retained, changed, orphaned],
+                 [remaining, next.Value.Claim.Address.Scope == queued.Scope ? 1 : 0, second is null ? 0 : 1, runner.StartCount]]);
+        }
+
+        Task<Fixture> StartSupervisorAsync() => Fixture.StartAsync(
+            service: compiled, providerSchema: schema, physicalPool: pool, connectionString: connection,
+            supervisedLimits: NewSupervisorLimits(), supervisedRunner: runner,
+            productionFastPath: true, useWorkflowKernel: true);
+    }
+
     /// <summary>
     /// On the kernel (#533 DR-8, DR-10), if a host settles a run outside the slot lane and crashes before its
     /// <c>release_slot_v2</c> call commits, the next host's sweeper deletes the orphaned <c>workflow_slot</c>, lowers
-    /// the pool counters, and never re-runs a step.
+    /// the pool counters, and never re-runs a step. Seed the lost release only after the original sweeper exits.
     /// </summary>
     [Test]
     public async Task KernelSlotReleaseLostInACrashIsRecoveredWithoutRerunningAStep()
@@ -158,6 +415,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             WorkflowRunIdentity run;
             string pool;
+            string service;
             await using (var host1 = await StartCarrierHostAsync(
                 compiled,
                 schema,
@@ -166,39 +424,44 @@ public sealed partial class WorkflowCoordinatorTests
                 useWorkflowKernel: true))
             {
                 pool = host1.PhysicalPool;
+                service = host1.Documents.Options.DatabaseSchemaName;
                 run = host1.NewRun();
                 await Assert.That(await host1.Coordinator.StartAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct)).IsNotNull();
                 var settled = await WaitForSettledRunAsync(host1, run, useWorkflowKernel: true, ct);
                 await Assert.That(settled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
                 await Assert.That(settled.State.GetInt32()).IsEqualTo(35);
-
-                Guid orphanedWorkId = Guid.CreateVersion7();
-                int seededOrphanRows = await ExecuteAsync(
-                    baseConn,
-                    """
-                    WITH ins AS (
-                        INSERT INTO bifrost_server.workflow_slot (tenant, work_id, invocation_id, pool, workflow_name, workflow_version, scope, taken_at)
-                        VALUES ($1, $2, $3, $4, $5, $6, $7, clock_timestamp())
-                    ),
-                    bump_pool AS (
-                        UPDATE bifrost_allocation.pool SET active_count = active_count + 1 WHERE pool = $4
-                    )
-                    INSERT INTO bifrost_allocation.pool_tenant_active (pool, tenant, active_count)
-                    VALUES ($4, $1, 1)
-                    ON CONFLICT (pool, tenant) DO UPDATE SET active_count = bifrost_allocation.pool_tenant_active.active_count + 1
-                    """,
-                    run.Tenant,
-                    orphanedWorkId,
-                    Guid.CreateVersion7(),
-                    pool,
-                    run.Workflow.Name,
-                    run.Workflow.Version,
-                    run.Scope);
-                await Assert.That(seededOrphanRows).IsEqualTo(1);
             }
+
+            Guid orphanedWorkId = Guid.CreateVersion7();
+            int seededOrphanRows = await ExecuteAsync(
+                baseConn,
+                """
+                WITH ins AS (
+                    INSERT INTO bifrost_server.workflow_slot (tenant, work_id, invocation_id, pool, workflow_name, workflow_version, scope, taken_at)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, clock_timestamp())
+                ),
+                bump_pool AS (
+                    UPDATE bifrost_allocation.pool SET active_count = active_count + 1 WHERE pool = $4
+                )
+                INSERT INTO bifrost_allocation.pool_tenant_active (pool, tenant, active_count)
+                VALUES ($4, $1, 1)
+                ON CONFLICT (pool, tenant) DO UPDATE SET active_count = bifrost_allocation.pool_tenant_active.active_count + 1
+                """,
+                run.Tenant,
+                orphanedWorkId,
+                Guid.CreateVersion7(),
+                pool,
+                run.Workflow.Name,
+                run.Workflow.Version,
+                run.Scope);
+            await Assert.That(seededOrphanRows).IsEqualTo(1);
 
             await Assert.That(await OpenKernelSlotCountAsync(baseConn, run)).IsEqualTo(1L)
                 .Because("the simulated crash left an orphaned workflow_slot row for the settled run");
+
+            await using var probe = NpgsqlDataSource.Create(baseConn);
+            var wake = new WorkflowWakeScope(probe, service, () => [new(pool, 1, 1)], [], () => true);
+            await Assert.That(await WorkflowWakePlan.ReadAsync(wake, null, ct)).IsTypeOf<WorkflowWakePlan.Ready>();
 
             await using (var host2 = await StartCarrierHostAsync(
                 compiled,
@@ -215,6 +478,7 @@ public sealed partial class WorkflowCoordinatorTests
                     await OpenKernelSlotCountAsync(baseConn, run) == 0 ? Guid.NewGuid() : (Guid?)null);
             }
 
+            await Assert.That(await WorkflowWakePlan.ReadAsync(wake, null, ct)).IsTypeOf<WorkflowWakePlan.Idle>();
             await using var verify = new NpgsqlConnection(baseConn);
             await verify.OpenAsync(ct);
             await using var cmd = new NpgsqlCommand(

@@ -1,5 +1,6 @@
 import Kernel
 import Adaptive
+import Suspension
 
 namespace Bifrost.Runtime
 open Kernel
@@ -149,10 +150,122 @@ def crossDomainR14Ok (rows : List (List Nat)) : Bool :=
 def bucketMoveR14Ok (rows : List (List Nat)) : Bool :=
   rows == [[1,0,1,0,2,2], [1,2,0,0,2,2], [1,3,0,0,2,2], [2,4,0,0,2,2], [2,0,0,1,3,0]]
 
+-- Four storage times (queue, run lease and both message clocks) followed
+-- by slot present, running, matching identity and same-service bits.
+-- 0 denotes absent, 1 due, 2 soon, 3 distant. Include rollback and cleanup.
+def wakeFrames : List (List Nat) :=
+  [[0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0],[1,0,0,0,0,1,0,1],[3,0,0,0,0,1,0,1],
+   [1,0,0,0,0,1,0,1],[0,2,0,0,1,1,1,1],[0,2,1,3,1,1,1,1],[0,2,1,0,1,1,1,1],
+   [0,2,3,2,1,1,1,1],[0,1,3,2,1,1,1,1],[0,2,0,0,1,1,1,0],[0,2,0,0,1,1,0,0],
+   [0,0,0,0,1,1,1,1],[0,2,0,0,1,0,1,1],[0,0,0,0,1,0,0,0],[0,0,0,0,0,0,0,0]]
+
+def wakeFrame : List Nat → List Nat
+  | [queued,leased,available,held,slot,running,matched,owned] =>
+    let times := [queued,max available held]
+    let expiry := if leased == 0 then none else some leased
+    let duties := if slot == 1 then
+        Suspension.slotDuties 1 (running == 1 && matched == 1) (owned == 1) expiry
+      else []
+    let plan := Suspension.read 1 (duties ++ ((times.filter (· != 0)).map Suspension.Duty.due))
+    let observed := match plan with
+      | .unavailable => 4
+      | .idle => 0
+      | .ready => 1
+      | .scheduled deadline => deadline
+    [queued,leased,available,held,observed,slot,running,matched,owned]
+  | _ => []
+
+-- A timer commits at revision two. A hard process exit changes no row.
+-- A later probe sees it due, then two probes see one settled continuation.
+def coldFrame (deadline resumes : Nat) : List Nat :=
+  let live := if resumes == 0 then 1 else 0
+  let duties := if live == 1 then [Suspension.Duty.due deadline] else []
+  let wake := match Suspension.read 1 duties with
+    | .unavailable => 4
+    | .idle => 0
+    | .ready => 1
+    | .scheduled n => n
+  [live,live,wake,2 + resumes,resumes]
+
+-- Independent projection of the script in the SDK fixture. Losing a
+-- PostgreSQL response changes neither the logical commit nor the pending
+-- copy. Only an acknowledgement can remove the pending copy.
+def controllerFrame (starts pending acknowledgements forwards phase alarm : Nat) : List Nat :=
+  [starts, if phase == 0 then 0 else 1, pending, acknowledgements, forwards,
+   min forwards 1, phase, alarm]
+
+def controllerFrames : List (List Nat) :=
+  let replayed := controllerFrame 2 0 1 2 2 0
+  let exited := controllerFrame 2 0 1 2 0 0
+  [controllerFrame 0 0 0 0 0 5000, controllerFrame 1 0 0 0 2 0,
+   controllerFrame 1 0 0 0 3 20000, controllerFrame 1 1 0 0 3 1,
+   controllerFrame 1 1 0 0 3 1 ++ [1,0,0],
+   controllerFrame 1 1 0 0 0 1, controllerFrame 1 1 0 0 0 1000,
+   controllerFrame 2 1 0 1 2 2000, replayed, replayed, controllerFrame 2 0 1 2 3 0,
+   exited, exited]
+
+-- The first two items share an occurrence and have distinct stable keys.
+-- A reservation is visible even if a response is lost. A receipt needs
+-- the same live authority and a pending case. Repeat sends are disabled.
+def effectFrame (matched live sends receipts : Nat) (pending observe : Bool) : List Nat :=
+  let r := (item 0 1 matched live .settle).2
+  let prior := if pending then Suspension.Effect.uncertain else Suspension.Effect.fresh
+  let granted := !observe && Suspension.permit r true prior false
+  let recorded := observe && pending && (match applyRow r with
+    | .accepted _ => true
+    | _ => false)
+  let total := sends + granted.toNat
+  [matched,live,granted.toNat,recorded.toNat,total,total,receipts + recorded.toNat]
+
+def effectFrames : List (List Nat) :=
+  [effectFrame 0 1 0 0 false false, effectFrame 1 1 0 0 false false,
+   effectFrame 1 1 1 0 true false, effectFrame 1 1 1 0 false false,
+   effectFrame 1 1 2 0 true true, effectFrame 1 0 2 1 false false,
+   effectFrame 1 0 2 1 true true]
+
+-- Each input is pending capacity, pool slots, tenant cap, observed slots
+-- and observed slots of the requesting tenant. The last two fields record
+-- the actual primary wake result and the number of granted leases.
+def executionFrame (pending slots perTenant used owned : Nat) : List Nat :=
+  let ready := if Suspension.room slots perTenant used owned then 1 else 0
+  let grant := if used + 1 ≤ slots ∧ owned + 1 ≤ perTenant then 1 else 0
+  [pending,slots,perTenant,used,owned,ready,grant]
+
+def executionFrames : List (List Nat) :=
+  [executionFrame 128 1 1 1 0, executionFrame 128 2 1 1 1, executionFrame 128 2 1 1 0,
+   executionFrame 1 2 2 1 1, executionFrame 1 3 2 1 1]
+
+def switchFrames : List (List Nat) :=
+  let refused := (Suspension.afterSwitch true true (some 0) 1).isNone
+  let remaining := (Suspension.afterSwitch false true none 1).getD 1
+  [[if refused then 1 else 0,1,1,1],[remaining,if remaining = 0 then 1 else 0,0,0]]
+
+def sweepFrame (stop : Bool) : List Nat :=
+  let early := Suspension.wakeOwner none
+  let owner := Suspension.wakeOwner (some stop)
+  [(early != .waiting).toNat, (owner == .localOwner).toNat, (owner == .transferred).toNat]
+
+def checkpointFrame (onRun : Bool) : List Nat :=
+  let duties := Suspension.checkpointDuties onRun (!onRun) false 0 375
+  let deadline := (Suspension.earliest duties).getD 0
+  let fresh := Suspension.read 0 duties
+  let due := Suspension.read 1000 duties
+  let settled := Suspension.read 1000 (Suspension.checkpointDuties false false false 0 375)
+  [onRun.toNat,375,deadline,(fresh == .scheduled 375).toNat,(fresh == .ready).toNat,
+   (due == .ready).toNat,(due == .ready).toNat,(settled == .idle).toNat,(settled == .ready).toNat]
+
+def callbackFrame : List Nat :=
+  let gated := [Suspension.Callback.enter,.close].foldl Suspension.callback ⟨false,0,0⟩
+  let late := Suspension.callback gated .enter
+  let final := Suspension.callback late .commit
+  [gated.permits,(Suspension.ledger gated).isSome.toNat,(late == gated).toNat,final.permits,
+   (Suspension.ledger final == some 1).toNat]
+
 def agrees (frames : List (List (List Nat))) : Bool :=
   match frames with
   | [leases,barriers,turns,epochs,starts,replies,elastic,held,resize,small,large,pacing,
-     adaptiveR14,recoveryFloorR14,escrowR14,crossDomainR14,bucketMoveR14] =>
+     adaptiveR14,recoveryFloorR14,escrowR14,crossDomainR14,bucketMoveR14,wakes,cold,controller,effects,
+     execution,switchover,sweeps,checkpoints,callbacks] =>
       leases == leaseFrames &&
       barriers == (List.range 5).map (fun n => barrierFrame ([2,0,3,1].take n)) &&
       turns.length == 9 && rotation [0,1,2] turns &&
@@ -164,7 +277,13 @@ def agrees (frames : List (List (List Nat))) : Bool :=
       recoveryFloorR14Ok recoveryFloorR14 &&
       escrowR14Ok escrowR14 &&
       crossDomainR14Ok crossDomainR14 &&
-      bucketMoveR14Ok bucketMoveR14
+      bucketMoveR14Ok bucketMoveR14 && wakes == wakeFrames.map wakeFrame &&
+      effects == effectFrames && controller == controllerFrames &&
+      execution == executionFrames && switchover == switchFrames &&
+      sweeps == [sweepFrame false,sweepFrame true] &&
+      checkpoints == [checkpointFrame true,checkpointFrame false] &&
+      callbacks == List.replicate 4 callbackFrame &&
+      cold == [coldFrame 3 0,coldFrame 3 0,coldFrame 1 0,coldFrame 0 1,coldFrame 0 1]
   | _ => false
 
 end Bifrost.Runtime

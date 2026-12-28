@@ -73,7 +73,7 @@ const closedSets = [
   {
     name: "a new effect permit disposition",
     patch: { file: "platform/EffectAuthorizeResponseV1.d.ts", change: addAfter("granted", "deferred") },
-    breaks: "src/worker.ts",
+    breaks: "src/handler.ts",
   },
   {
     name: "a new schema shape",

@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution.Continuation;
 using Bifrost.Server;
 using TUnit.Core;
 
@@ -28,16 +29,28 @@ public sealed partial class WorkflowCoordinatorTests
         runner.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
         var index = new OperationsStore(fixture.Database, fixture.Documents.Options.DatabaseSchemaName, RandomNumberGenerator.GetBytes(32));
         await index.InstallAsync(token);
-        var claim = await StartSupervisedAsync(fixture, token: token);
-        var id = (await fixture.Supervisor.AdvanceAsync(claim, token)).LaunchId ?? throw new InvalidOperationException("Expected non-null value.");
+        var (run, claim) = await ClaimIncidentRunAsync(fixture, token);
+        var id = (await fixture.Supervisor.AdvanceAsync(claim, token)).LaunchId ?? throw new InvalidOperationException("The incident must start a launch.");
         runner.FailWith(id, RunCustomAction(id), true);
         await fixture.Supervisor.AdvanceAsync(claim, token);
-        var run = ((await fixture.ReadVisitAsync(claim.Address.InvocationId)) ?? throw new InvalidOperationException("Expected non-null value.")).Visit.Intent.Run;
-        var seed = (await fixture.ReadRunAsync(run)) ?? throw new InvalidOperationException("Expected non-null value.");
+        var seed = await fixture.ReadRunAsync(run) ?? throw new InvalidOperationException("Missing initial incident.");
         await SeedRunsAsync(fixture, fixture.Database, index, seed, 22);
         var foreign = (await SeedRunsAsync(fixture, fixture.Database, index, seed with { Run = run with { Tenant = "foreign" } }, 1)).Single();
         await using var host = await OperationsHostAsync(index, run.Tenant);
         await VerifyMcpViewAsync(host.Urls.Single(), seed.Id, foreign.Id, 23, token);
+    }
+
+    // The incident must be visible through the same durable run as its supervised launch.
+    private static async Task<(WorkflowRunIdentity Run, SupervisedClaim Claim)> ClaimIncidentRunAsync(
+        Fixture fixture, CancellationToken token)
+    {
+        var run = fixture.NewRun();
+        var issued = await fixture.Coordinator.StartAsync(run, Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), token);
+        await Assert.That(issued).IsNotNull();
+        var grant = await fixture.Dispatcher.TryClaimNextAsync(fixture.PhysicalPool, token);
+        await Assert.That(grant).IsNotNull();
+        await Assert.That(grant!.Value.Claim.Address).IsEqualTo(issued!.Address);
+        return (run, grant.Value.Claim);
     }
 
     private static async Task VerifyMcpViewAsync(string endpoint, Guid runId, Guid foreignId, int expectedCount, CancellationToken token)

@@ -28,6 +28,8 @@ public interface IStepExecutor
 /// <summary>Describes one leased workflow step or standalone visit dispatched to an <see cref="IStepExecutor"/>.</summary>
 public sealed record StepExecutionRequest
 {
+    internal int AttemptNumber { get; init; } = 1;
+
     /// <summary>Gets the canonical dispatch address for the visit.</summary>
     public required DispatchAddress Address { get; init; }
 
@@ -66,6 +68,12 @@ public sealed record StepExecutionRequest
 
     /// <summary>Gets the wall-clock execution deadline for this attempt.</summary>
     public required DateTimeOffset ExecutionDeadline { get; init; }
+
+    /// <summary>
+    /// Gets the time that the attempt may take, when the deadline comes from the storage clock. The host counts it on its
+    /// monotonic clock, so a difference between the two clocks neither shortens nor extends the attempt.
+    /// </summary>
+    internal TimeSpan? ExecutionBudget { get; init; }
 
     /// <summary>Gets the optional standalone submission context when the visit originated outside a workflow.</summary>
     public DurableSubmittedWork? SubmittedWork { get; init; }

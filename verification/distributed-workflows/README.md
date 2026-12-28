@@ -23,6 +23,41 @@ python3 -B verify.py --suite all --pg-bin "$PG_BIN" --logs /tmp/bifrost-live
 
 `--suite five` selects the five joint guarantees and their supporting replays. `--suite proofs` runs Lean and Z3 without TLC. Use `--suite models` or `--suite controls` to isolate TLC checks. See `python3 -B verify.py --help` for protocol-specific selections. To replay a live capture, replace `--pg-bin "$PG_BIN"` with `--history /tmp/bifrost-live/history.json --capture /tmp/bifrost-live/capture.json --arms /tmp/bifrost-live/arms.json` and use a different log directory. The checked-in inputs stay unchanged.
 
+## Suspension and recovery
+
+Run `python3 -B verify.py --suite suspension --logs /tmp/bifrost-suspension` to check the protocol separately.
+Use a new log directory for every run. The full proof audit is part of `--suite all`.
+
+| Action | Implementation boundary | Evidence |
+| --- | --- | --- |
+| Commit, Hint, Finish, Unavailable | Workflow storage transaction, post-commit notification, completion, primary snapshot failure | `Suspension.committed`, `minimum`, `noFalseIdle`, `noLateAlarm` and the cold discovery test |
+| Sample, Release, Outage, Evict, Reply | Check capacity, orphan slots and lease prerequisites, recheck the generation before starting | `orphanWakes`, `liveSlot`, `prerequisites` and `SuspensionResources` compare the candidate against every eligible instant |
+| Fire, Decide | A timed pool sweep during the reversible pause | `wakeRetained` and `SuspensionRaces.Retained` keep one owner until resume or transfer |
+| Checkpoint | Run payload or latest staged dispatch before admission | `checkpointCovered`, `checkpointEligible` and `SuspensionRaces.Discovery` match the recovery grace |
+| Enter, Close, Finish, Read | Close Fetch callbacks and wait for writes before consulting the ledger | `finalLedger` and `SuspensionRaces.Drained` exclude late permits |
+| Switch | Read execution limits, refuse a live or expired direct owner, release a lost slot under the recovery fence before serving | `executionRoom`, `keepDirect`, `freeLastSlot`, `SuspensionCapacity.tla` and the carrier restart test |
+| Capture, Install, LoseAck, Ack, Cancel, Stop | `DurableWorkerDrain`, `OnDemandWorkflowHost`, controller ticket and transactional alarm | `handoff`, `sampledExit`, `retryAfterLoss`, `earlierHint` and the provider-neutral controller corpus |
+| Crash, LoseAlarm, Probe, Fire, Tick, Claim | Independent primary read, readiness and fenced claim after restart | `recoveryTurn`, `service`, temporal `Progress` and the child-process test |
+| Accept, Admit, Clear | Pending delivery, committed PostgreSQL receipt and removal of pending bytes | `retained`, `Retention` and lost-response tests |
+| Disable, Authorize, Rotate, Supersede, Send, Reconcile | Kill switch, current attempt and recovery epoch, fresh provider evidence, uncertain effect disposition | `fenced`, `Fenced` and the existing lease and recovery tests |
+
+Lean reasons about lists of duties and protocol transitions, including the projection of `Kernel.Writes`.
+It assumes the SQL inventory is complete. The catalog analyzer and PostgreSQL fixtures test that correspondence.
+TLC explores resource contention, execution capacity, lifecycle and effect schedules in **separate** state spaces.
+The capacity check varies the pool and tenant execution limits independently through two and three slots.
+It includes pending limits of 1 and 128, occupancy up to one above the new ceiling, and the last slot held by either tenant.
+The check assumes consistent counters and a drained previous deployment when changing execution mode.
+It models a single fenced cleanup pass. The PostgreSQL tests exercise the actual cleanup function.
+The lifecycle configuration uses two obligations, a bounded clock and up to two crashes.
+The progress configuration varies the last clock tick (2 or 3) and crash budget (1 or 2).
+It assumes eventual service, advancing time and successful primary access during a stable enabled interval.
+There is no bound on real outage duration. The 33 negative controls include a pending capacity substituted for either execution limit, mixed owners, missed orphans, foreign lease recovery, loss of progress without a probe and restoring admission on a lost stop reply.
+The replay witness combines pending input, an earlier alarm, and reconciliation of a committed stop.
+An enabled controller must eventually answer an exact retry for a paused host to make progress.
+Nine witnesses require reachable sleep without a timer, recovery after failure, alarm repair, acknowledgement replay, disablement, reconciliation, room reclaimed at restart, a resumed sweep and a final read with two permits.
+The race model varies checkpoint source, existing owner, grace and clock independently. It interleaves up to two admitted writes with closure and the final ledger read. It assumes every admitted write eventually commits or rolls back before the host can finish.
+These checks establish no cloud billing rate, startup latency bound or guarantee about an operator's deployment.
+
 ## Check the running Bifrost kernel locally
 
 Run this opt-in suite from this directory with the repository .NET SDK, Lean and TLC on PATH (set `TLA2TOOLS_JAR` as above).
@@ -30,6 +65,13 @@ Set `BIFROST_ALLOCATION_TEST_CONN` and `BIFROST_RECOVERY_CONTROL_TEST_CONN` to d
 The managed recovery fixture creates and drops databases on both. Use roles with database creation rights.
 The first connection also needs schema creation rights. No remote deployment is required.
 Use a fresh database for each schema version. The existing Durable tests migrate it and leave test data behind.
+Build the contracts and install the SDK dependencies first. From the repository root run
+`npm ci --prefix src/Bifrost.Platform.Contracts`, `npm ci --prefix contracts`, `npm run build --prefix contracts`
+and `npm ci --prefix contracts/sdk` with Node 22 or 24. The runner compiles the SDK and compares both controllers.
+Set `BIFROST_VERIFY_WORKERD=1` with `esbuild` and `workerd` on PATH for local service-binding
+and SQLite Durable Object checks. The separate restart test kills workerd twice, reuses the same
+disk store, removes the persisted alarm and checks that the repaired alarm actually fires.
+It uses a loopback listener and doubles for the primary and container port. No Cloudflare account is required.
 
 ```sh
 python3 -B verify.py --suite runtime --logs /tmp/bifrost-runtime
@@ -39,7 +81,7 @@ The runner selects the existing TUnit cases, runs them serially and reads only n
 Missing data or a failed test stops the run. The optional log directory retains `runtime.json` and TLC output.
 The ordinary test run keeps its concurrent arm release. Neither CI nor `--suite all` starts the local runtime suite.
 
-The seventeen arrays in `runtime.json` are in this order.
+The 26 arrays in `runtime.json` are in this order.
 
 | Source | Rows | What the models check |
 | --- | --- | --- |
@@ -58,10 +100,20 @@ The seventeen arrays in `runtime.json` are in this order.
 | `MultiCellEscrowConservesCapacityUnderRetriesFreezesAndOnlineResize` | Total units, free, granted, in-transit, budget/floor/conservation violation counts | Exercises multi-cell `CapacityEscrowCoordinator` across two PostgreSQL databases: debit/credit certificates, duplicate credit open during freeze, lost-ack retries with zero timeout refund, unsafe shrink refusal, and safe online shrink/grow. |
 | `CrossDomainInvocationAndReplyAreExactlyOnceUnderDuplicatesReorderingCrashesAndSupersededVisits` | Target starts, source advances, durable inbox receipts, applied outbox rows | Exercises cross-domain `domain_invocation_outbox` and `domain_invocation_inbox` across two PostgreSQL databases under duplicates, conflicts, restarts, and superseded visits (`Bifrost.Server.Tests` separately exercises HTTP/2 relay and epoch routing). |
 | `BucketOwnershipMovePreservesSingleWriterZeroLostWritesAndUncertainChargesAcrossInterruptions` | Epoch, move phase, source/target write-accept bits, acknowledged writes, uncertain work charges | Exercises `Prepare -> Seal -> Copy -> CAS Decide (e -> e+1) -> Enable`, stale-epoch fencing, and uncertain work charge preservation (`RealPostgresStreamingReplicationPromotionPreservesProtectedPrefixAndUncertainCharges` separately exercises live PostgreSQL 16 `pg_basebackup -R` and `pg_ctl promote`). |
+| `ColdDiscoveryIncludesCommittedLockedWorkAndThePreviousOwnersLease` | Storage-relative eligibility, queue and lease rows, slot ownership, locks and message deadlines | A fresh observer sees committed work and orphaned capacity. Live leases for other services stay with their owner. |
+| `IndependentProbeRecoversCommittedTimerAfterProcessLoss` | Committed rows, child exit, probe, claim and one continuation | The parent kills the host before the alarm handoff and advances the stored deadline. |
+| `capture` in [controller.mjs](../../contracts/sdk/test/fixtures/controller.mjs) | Start, receipt, pending, ticket and alarm observations | Same frames from the portable and Cloudflare adapters, including lost responses, outage and disablement. |
+| `OnlyTheSupervisedLeaseCanAuthorizeOneSendOrRecordItsReceipt` | Presented lease match, database time before expiry, issue and record results, case count, send events and observation events | A launch ID cannot stand in for a lease. Two items share an occurrence. Repeating the first leaves it pending. The second is observed. Expiry rejects a fresh send and a late receipt. |
+| `WakeUsesTheClaimantsExecutionLimits` | Pending and execution limits, pool and tenant occupancy, immediate wake and grants | Five tests separate a full pool, a full tenant and an eligible neighbor. Increasing pending capacity alone never makes an execution slot. |
+| `ChangingToSupervisionReleasesOnlyOrphanedSlotsBeforeAdmittingTheNextRun` | Refusal, slot and run counts, successor identity, duplicate grant and launch counts | A matching direct lease survives a refused switch. A later startup frees an orphan and the queued successor is claimed once. |
+| `AOneShotPoolWakeWaitsForTheHandoffDecision` | Local quiescence while paused, readiness and shutdown after each decision | A consumed timer waits for the decision. Only rejection reopens local work. |
+| `ACommittedDispatchWakesWhenTheRecoverySweepCanAdmitIt` | Staging source, grace, scheduled offset, fresh and stale scans and successor observations | The wake time agrees with the scanner for both payload locations. A superseded dispatch contributes no deadline. |
+| `FetchWaitsForAnAdmittedPermitBeforeConsultingTheLedger` | Completion under a held lease lock, late rejection, permit and review disposition | The terminal, yield, truncated and HTTP failure paths all wait for the last admitted writer. |
 
-Lean applies `Kernel.transaction`, `Continuity.Step.serve`, `Shared.accepts`, `Shared.combine` and `Adaptive` (`Wait`, `target`, `ordinary`, `repairs`).
+
+Lean applies `Kernel.transaction`, `Continuity.Step.serve`, `Shared.accepts`, `Shared.combine`, `Suspension.permit`, `Suspension.room`, `Suspension.afterSwitch` and `Adaptive` (`Wait`, `target`, `ordinary`, `repairs`).
 TLC uses `Contract.Scalar`, `Snapshot`, the `Continuity` selector, `Adaptive.Due`, and the five Revision 14 production replay invariants.
-The replay also checks the concrete schedules and accounting above. Both tools must reject each of 21 deliberately corrupted histories (16 baseline + 5 Revision 14 negative controls).
+The replay also checks the concrete schedules and accounting above. Both tools must reject each of 64 deliberately corrupted histories (16 baseline, 5 Revision 14, 38 suspension and 5 supervised effect controls).
 
 ### Scope of local production checks vs formal models
 

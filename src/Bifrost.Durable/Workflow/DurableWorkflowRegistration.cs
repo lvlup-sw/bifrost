@@ -392,7 +392,24 @@ public static class DurableWorkflowRegistration
                 schemas.Documents,
                 provider.GetRequiredService<ILogger<PostgresDurableMessageTransport>>(),
                 provider.GetRequiredService<IServiceScopeFactory>(),
-                queues);
+                queues)
+            {
+                Drain = provider.GetService<Hosting.DurableWorkerDrain>(),
+            };
+        });
+        services.AddSingleton(provider =>
+        {
+            var kernel = provider.GetRequiredService<EmbeddedWorkflowKernelService>();
+            var transport = provider.GetRequiredService<PostgresDurableMessageTransport>();
+            if (!ReferenceEquals(provider.GetRequiredService<IDurableTransactionOutbox>(), transport) ||
+                !ReferenceEquals(provider.GetRequiredService<IDurableInboxTransaction>(), transport))
+            {
+                throw new InvalidOperationException("On-demand hosting requires the PostgreSQL inbox and outbox.");
+            }
+
+            return new Hosting.WorkflowWakeScope(DataSource(provider), schemas.Documents,
+                kernel.WakePools, transport.WakeQueues, kernel.Quiescent,
+                provider.GetService<SupervisorPollingPolicy>() is null ? null : provider.GetRequiredService<SupervisorLimits>().Budget);
         });
         services.TryAddSingleton<ITerminalOutboxEmitter>(NoOpTerminalOutboxEmitter.Instance);
         services.TryAddSingleton<IDurableTransactionOutbox>(provider => provider.GetRequiredService<PostgresDurableMessageTransport>());

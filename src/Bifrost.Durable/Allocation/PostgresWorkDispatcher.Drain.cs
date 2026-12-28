@@ -43,10 +43,18 @@ public sealed partial class PostgresWorkDispatcher
 
     // A prefetched item can have been queued for longer than a lease. Verify before launch.
     // An in-process handler may ignore cancellation. Never substitute a second execution for uncertain work.
+    // A direct grant leaves its workflow slot under the kernel lease if the pause wins.
     private async ValueTask<AllocationOutcome> RunGuardedAsync(AllocatedWorkGrant grant,
         Func<AllocatedWorkGrant, CancellationToken, ValueTask<AllocationOutcome>> handler, DurableWorkerDrain drain)
     {
         var unowned = new AllocationOutcome(AllocationOutcomeKind.None);
+        if (grant.KernelLease)
+        {
+            using var activity = drain.TryBeginActivity();
+            if (activity is null) return unowned;
+            return await handler(grant, drain.Cutoff);
+        }
+
         using var attempt = CancellationTokenSource.CreateLinkedTokenSource(drain.Cutoff);
         Task<AllocationOutcome>? running = null;
         try
@@ -56,7 +64,8 @@ public sealed partial class PostgresWorkDispatcher
             if (!drain.IsAccepting) return await this.ReturnUnusedAsync(grant);
             running = Task.Run(async () =>
             {
-                if (!drain.IsAccepting) return await this.ReturnUnusedAsync(grant);
+                using var activity = drain.TryBeginActivity();
+                if (activity is null) return await this.ReturnUnusedAsync(grant);
                 return await handler(grant, attempt.Token);
             }, CancellationToken.None);
             var interval = TimeSpan.FromTicks(Math.Max(TimeSpan.TicksPerMillisecond, this.options.LeaseDuration.Ticks / 3));

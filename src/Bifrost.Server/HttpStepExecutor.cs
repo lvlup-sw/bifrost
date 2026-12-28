@@ -144,12 +144,15 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
     /// <summary>Gets the number of worker continuations that the server did not ask for and discarded.</summary>
     internal long DiscardedContinuationCount => Interlocked.Read(ref this.discardedContinuationCount);
 
+    internal FetchHandlerBinding? FetchHandler { get; init; }
+
+    internal TimeSpan FetchTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
     /// <summary>Gets or sets the logger that names each deployment whose worker returns a continuation that it was not asked for.</summary>
     internal ILogger Logger { get; set; } = NullLogger.Instance;
 
     /// <summary>
-    /// Gets or sets the clock that measures the age of each step session (DR-15, task 5.3). Only its monotonic time is
-    /// read. Registration sets the clock of the host.
+    /// Gets or sets the host clock for session age (monotonic) and private Fetch deadlines (absolute and elapsed).
     /// </summary>
     internal TimeProvider SessionClock
     {
@@ -412,6 +415,11 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
     /// the fenced kernel lane transition, inside the batched dispatcher completion, or before applying
     /// a fallback. Every other outcome is checked here.
     /// </summary>
+    /// <remarks>
+    /// One Fetch invocation includes response headers, every frame and the EOF after the terminal frame.
+    /// A heartbeat or lease renewal does not extend either deadline. Release callback authority before
+    /// consulting the effect ledger so an interrupted write cannot become an ordinary retry.
+    /// </remarks>
     internal async ValueTask<StepExecutionOutcome> ExecuteCoreInternalAsync(
         StepExecutionRequest request,
         int attemptNumber,
@@ -449,13 +457,63 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         Uri baseUri = this.endpointResolver is IAsyncServerHandlerEndpointResolver asyncResolver
             ? await asyncResolver.ResolveEndpointAsync(request.Address.Tenant, deploymentId, jobKey, cancellationToken)
             : this.endpointResolver.ResolveEndpoint(request.Address.Tenant, deploymentId, jobKey);
+        var fetch = this.FetchHandler is { } binding && binding.Matches(baseUri) ? binding : null;
+        fetch?.CheckAttempt(request, jobKey, operationPolicy);
         Uri executeUri = operationPolicy is null
             ? this.executeUris.GetOrAdd(baseUri, static b => new Uri(b, "/bifrost/v1/steps:execute"))
             : new Uri(baseUri, "/bifrost/v1/steps:executeMetered");
 
+        if (fetch is null) return await InvokeAsync(cancellationToken);
+
+        cancellationToken.ThrowIfCancellationRequested();
+        long startedAt = this.SessionClock.GetTimestamp();
+        var remaining = request.ExecutionBudget ?? (request.ExecutionDeadline - this.SessionClock.GetUtcNow());
+        if (remaining > TimeSpan.Zero)
+        {
+            var limit = remaining < this.FetchTimeout ? remaining : this.FetchTimeout;
+            using var deadline = new CancellationTokenSource(limit, this.SessionClock);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, cancellationToken);
+            try
+            {
+                var outcome = await InvokeAsync(linked.Token);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!deadline.IsCancellationRequested && this.SessionClock.GetElapsedTime(startedAt) < limit)
+                    return outcome;
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                return await this.QuarantineOrFailAsync(request, "FetchDeadlineExceeded", cancellationToken, attempt);
+            }
+        }
+
+        return await this.QuarantineOrFailAsync(request, "FetchDeadlineExceeded", cancellationToken, attempt);
+
+        ValueTask<StepExecutionOutcome> InvokeAsync(CancellationToken token) =>
+            this.ExecuteAtEndpointAsync(request, attemptNumber, deploymentId, continuationContext, preParsedInput,
+                checkSuccessInBatch, attempt, token, hydratePriorMemos, preFormattedEffectScope, operationPolicy,
+                executeUri, fetch, jobKey);
+    }
+
+    // Reissuing the same execution request must never reopen its old callback token.
+    private async ValueTask<StepExecutionOutcome> ExecuteAtEndpointAsync(
+        StepExecutionRequest request,
+        int attemptNumber,
+        string? deploymentId,
+        StepContinuationContextV1? continuationContext,
+        JsonElement? preParsedInput,
+        bool checkSuccessInBatch,
+        AttemptArtifacts? attempt,
+        CancellationToken cancellationToken,
+        bool hydratePriorMemos,
+        string? preFormattedEffectScope,
+        string? operationPolicy,
+        Uri executeUri,
+        FetchHandlerBinding? fetch,
+        string jobKey)
+    {
         string effectScope = preFormattedEffectScope ?? request.EffectId.ToString("N");
         IReadOnlyList<HandlerMemoEntryV1>? memoSnapshot = null;
-        if (attemptNumber > 1 || hydratePriorMemos)
+        if (fetch is not { Callbacks: false } && (attemptNumber > 1 || hydratePriorMemos))
         {
             var loaded = await this.stepStore.LoadMemoSnapshotAsync(request.Address.Tenant, effectScope, cancellationToken);
             if (loaded.Count > 0)
@@ -472,7 +530,8 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             request.WorkId,
             request.LeaseId,
             request.Address.Generation,
-            request.ExecutionDeadline, operationPolicy is null ? null : request.AttemptId);
+            request.ExecutionDeadline, operationPolicy is null ? null : request.AttemptId,
+            fetch is null ? null : string.Concat(fetch.Digest, ".", Guid.NewGuid().ToString("N")));
 
         using var activity = BifrostServerTelemetry.StartOutboundActivity("bifrost.server.step.execute");
         activity?.SetTag("bifrost.invocation.id", request.Address.InvocationId);
@@ -533,6 +592,10 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             SerializeToBuffer(pooledBody, payload, ServerWireJson.StepExecuteRequestV1);
         }
 
+        fetch?.Bind(httpRequest, request.LeaseId);
+        await using var callbackScope = fetch is { Callbacks: true } ? this.stepStore.TrackFetch(leaseToken, fetch) : null;
+        if (fetch is not null && pooledBody.WrittenMemory.Length > FetchHandlerBinding.MaxBytes)
+            throw new InvalidOperationException("Fetch handler request exceeds the byte limit.");
         httpRequest.Content = new ReadOnlyMemoryContent(pooledBody.WrittenMemory);
         httpRequest.Content.Headers.ContentType = JsonContentTypeHeader;
 
@@ -562,14 +625,20 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                     $"HandlerHttpStatus{statusCode}",
                     streamToken,
                     attempt,
-                    retryableStatus);
+                    retryableStatus,
+                    callbackScope);
             }
+
+            if (fetch is not null && (response.StatusCode != HttpStatusCode.OK ||
+                response.Content.Headers.ContentType?.MediaType != "application/x-ndjson"))
+                throw new InvalidDataException("Expected one signed Fetch attempt stream.");
 
             pooledBody.MarkConfirmedConsumed();
 
             await using var stream = await response.Content.ReadAsStreamAsync(streamToken);
             using var cancellationRegistration = streamToken.Register(static s => ((Stream)s!).Close(), stream);
             byte[] readBuffer = ArrayPool<byte>.Shared.Rent(4096);
+            long received = 0;
             int bufStart = 0;
             int bufLen = 0;
             bool bomChecked = false;
@@ -632,6 +701,8 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                         }
                         else if (eof)
                         {
+                            if (fetch is not null)
+                                throw new InvalidDataException("The last Fetch frame is incomplete.");
                             ReadOnlySpan<byte> tailSpan = readBuffer.AsSpan(bufStart, bufLen);
                             bufStart = 0;
                             bufLen = 0;
@@ -689,10 +760,22 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                         }
                         else
                         {
+                            if (fetch is not null && (received += bytesRead) > FetchHandlerBinding.MaxBytes)
+                                throw new InvalidDataException("Fetch handler response exceeds the byte limit.");
                             bufLen += bytesRead;
                         }
 
                         continue;
+                    }
+
+                    if (fetch is not null && frame is StepCompletedFrameV1 or StepYieldFrameV1)
+                    {
+                        if (bufLen != 0 || await stream.ReadAsync(readBuffer.AsMemory(0, 1), streamToken) != 0)
+                            throw new InvalidDataException("More data followed the terminal Fetch frame.");
+                        if (callbackScope is not null) await callbackScope.CloseAsync();
+                        if (frame is StepCompletedFrameV1 { Outcome: StepAttemptOutcomeKindV1.Succeeded } result &&
+                            result.ResultSchemaId != request.ResultSchema)
+                            throw new InvalidDataException("The Fetch result does not match the pinned schema.");
                     }
 
                     switch (frame)
@@ -730,6 +813,12 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                                 cancellationToken);
                             if (fenceStatus != LeaseFenceStatus.Applied)
                             {
+                                if (fetch is not null)
+                                {
+                                    return await this.QuarantineOrFailAsync(request, "LeaseLostDuringMemo", cancellationToken,
+                                        attempt, retryableTransportLoss: false, callbacks: callbackScope);
+                                }
+
                                 return new StepExecutionOutcome
                                 {
                                     Outcome = new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "LeaseLostDuringMemo"),
@@ -816,7 +905,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                 };
             }
 
-            return await this.QuarantineOrFailAsync(request, "TruncatedHandlerStream", cancellationToken, attempt);
+            return await this.QuarantineOrFailAsync(request, "TruncatedHandlerStream", cancellationToken, attempt, callbacks: callbackScope);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -845,7 +934,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             }
 
             activity?.SetStatus(ActivityStatusCode.Error, error.Message);
-            return await this.QuarantineOrFailAsync(request, error.GetType().Name, CancellationToken.None, attempt);
+            return await this.QuarantineOrFailAsync(request, error.GetType().Name, CancellationToken.None, attempt, callbacks: callbackScope);
         }
         finally
         {
@@ -2586,7 +2675,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         Guid workId,
         Guid leaseId,
         long generation,
-        DateTimeOffset expiresAtUtc, Guid? meteredLaunch = null)
+        DateTimeOffset expiresAtUtc, Guid? meteredLaunch = null, string? fetchAttempt = null)
     {
         Utf8JsonWriter? writer = reusableJsonWriter;
         reusableJsonWriter = null;
@@ -2611,6 +2700,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             writer.WriteNumber("g"u8, generation);
             writer.WriteString("e"u8, expiresAtUtc);
             if (meteredLaunch is { } launch) writer.WriteString("op"u8, launch);
+            if (fetchAttempt is not null) writer.WriteString("fetch"u8, fetchAttempt);
             writer.WriteEndObject();
             writer.Flush();
         }
@@ -3965,8 +4055,10 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         string fallbackReason,
         CancellationToken cancellationToken,
         AttemptArtifacts? attempt,
-        bool retryableTransportLoss = true)
+        bool retryableTransportLoss = true,
+        ServerStepStore.ActiveFetchAttempt? callbacks = null)
     {
+        if (callbacks is not null) await callbacks.CloseAsync();
         bool unconfirmed = await this.stepStore.HasUnconfirmedExternalEffectsAsync(
             request.Address.Tenant,
             request.Address.InvocationId,

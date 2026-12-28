@@ -613,7 +613,7 @@ public sealed partial class DurableCoordinator
     {
         var currentActivation = this.ResolveStartActivation(job.Service);
         if (currentActivation is null ||
-            transactions.RecoveryEnabled ||
+            (transactions.RecoveryEnabled && transactions.ManagedGate is null) ||
             !transactions.KernelPathEnabled ||
             !kernelService.IsReady ||
             grant.Generation < 1 ||
@@ -642,6 +642,12 @@ public sealed partial class DurableCoordinator
         await transaction.SaveAsync(callerKernelSavepoint, cancellationToken);
         try
         {
+            if (transactions.ManagedGate is { } gate)
+            {
+                var epoch = gate.CurrentEpoch ?? throw new RecoveryGateException("The managed host has no writer epoch.");
+                await using var permit = await gate.EnterStagedAsync(transaction, epoch, cancellationToken);
+            }
+
             await EmbeddedWorkflowKernelStore.AcquireDeliveryLockAsync(conn, transaction, deliveryId, cancellationToken);
 
             var saved = await SqlDeliveryAndEmissionStore.LoadDeliveryAsync(conn, transaction, serviceSchema, deliveryId, cancellationToken);

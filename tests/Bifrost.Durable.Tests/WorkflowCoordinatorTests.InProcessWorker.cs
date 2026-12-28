@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging;
 
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Effects;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
@@ -14,6 +15,119 @@ namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
+    [Test]
+    public async Task OneShotJobsUseTheSupervisorOnlyWhenTheirPoolRequiresIt()
+    {
+        foreach (bool idempotent in new[] { false, true })
+        {
+            var service = Compile(supervisedRetry: idempotent);
+            var route = new DurableJobRoute(service.Digest, service.Worker.Jobs.Single().Key, "shared", new() { Pool = 2, PerTenant = 1 });
+            var routes = new DurableDispatchRoutes([service.Dispatcher], [route]);
+            await Assert.That(routes.PoolRequiresSupervision(route.Pool, null, false, null)).IsFalse();
+            await Assert.That(routes.PoolRequiresSupervision(route.Pool, null, false, null, customEffectReconciler: true))
+                .IsFalse();
+
+            var reserved = new DurableDispatchRoutes([service.Dispatcher], [route with { LaunchSpend = 1 }]);
+            await Assert.That(reserved.PoolRequiresSupervision(route.Pool, null, false, null, customEffectReconciler: true))
+                .IsTrue();
+        }
+    }
+
+    // Read the lease, cases and committed events independently of the journal response.
+    [Test]
+    public async Task OnlyTheSupervisedLeaseCanAuthorizeOneSendOrRecordItsReceipt()
+    {
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(40)));
+        var ct = timeout.Token;
+        var seen = new TaskCompletionSource<JobAttemptContext>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var fixture = await Fixture.StartAsync(supervisedLimits: NewSupervisorLimits(), terminalFirst: true,
+            effects: true, effectPlan: new SupervisorEffectPlan(), inProcessWorker: (input, attempt, token) =>
+            {
+                seen.TrySetResult(attempt);
+                return new(finish.Task.WaitAsync(token));
+            });
+        var owner = await StartSupervisedAsync(fixture);
+        try
+        {
+            var started = await fixture.Supervisor.AdvanceAsync(owner, ct);
+            var attempt = await seen.Task.WaitAsync(ct);
+            var claim = WorkflowEffectClaim.FromAttempt(attempt);
+            await Assert.That(claim).IsEqualTo(new WorkflowEffectClaim(owner.Address, owner.WorkId, owner.LeaseId));
+            await Assert.That(owner.LeaseId).IsNotEqualTo(started.LaunchId!.Value);
+            var request = (await SqlSupervisorAndBatchStore.LoadLaunchAsync(fixture.Documents, started.LaunchId.Value, ct))!.Request;
+            var handlers = fixture.Services.GetRequiredService<DurableWorkerHandlers>();
+            await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+                await handlers.InvokeAsync(request, null, owner with { WorkId = Guid.NewGuid() }, ct));
+            foreach (var other in new JobAttemptContext[]
+            {
+                new(attempt.Tenant, attempt.InvocationId, attempt.AttemptId, attempt.EffectId, attempt.Operation) { WorkId = attempt.WorkId },
+                attempt with { Tenant = "another" },
+                attempt with { InvocationId = Guid.NewGuid() },
+                attempt with { WorkId = Guid.NewGuid() },
+                attempt with { AttemptId = Guid.NewGuid() },
+                attempt with { EffectId = Guid.NewGuid() },
+            })
+            {
+                Assert.Throws<InvalidOperationException>(() => WorkflowEffectClaim.FromAttempt(other));
+            }
+
+            var intent = SupervisorEffectPlan.Create(attempt.EffectId, "first") with { ReplayWindow = TimeSpan.Zero };
+            var journal = fixture.Effects;
+            var frames = new List<int[]>();
+            var wrong = claim with { LeaseId = attempt.AttemptId };
+            await CheckAsync(wrong, await journal.AuthorizeExternalAsync(wrong, intent, ct), WorkflowEffectDisposition.Ineligible);
+            var send = await journal.AuthorizeExternalAsync(claim, intent, ct);
+            await CheckAsync(claim, send, WorkflowEffectDisposition.SendAuthorized);
+            await CheckAsync(claim, await journal.AuthorizeExternalAsync(claim, intent, ct), WorkflowEffectDisposition.Existing);
+            var second = SupervisorEffectPlan.Create(attempt.EffectId, "second");
+            var another = await journal.AuthorizeExternalAsync(claim, second, ct);
+            await CheckAsync(claim, another, WorkflowEffectDisposition.SendAuthorized);
+            var known = another.Case!;
+            await CheckAsync(claim, await journal.ObserveAsync(claim, known.Id, known.Revision, Applied(known), ct),
+                WorkflowEffectDisposition.Recorded);
+            await fixture.ExpireLeaseAsync(owner);
+            var fresh = SupervisorEffectPlan.Create(attempt.EffectId, "after-expiry");
+            await CheckAsync(claim, await journal.AuthorizeExternalAsync(claim, fresh, ct), WorkflowEffectDisposition.Ineligible);
+            var uncertain = send.Case!;
+            await CheckAsync(claim, await journal.ObserveAsync(claim, uncertain.Id, uncertain.Revision, Applied(uncertain), ct),
+                WorkflowEffectDisposition.Ineligible);
+            await Assert.That((await journal.FindAsync(claim.Address, uncertain.Id, ct))!.Observation).IsNull();
+            if (RuntimeObservations.Directory is not null) RuntimeObservations.Save("supervised_effects", frames);
+
+            async Task CheckAsync(WorkflowEffectClaim presented, WorkflowEffectResult result, WorkflowEffectDisposition expected)
+            {
+                await Assert.That(result.Disposition).IsEqualTo(expected);
+                if (RuntimeObservations.Directory is null) return;
+
+                await using var query = fixture.Database.CreateCommand("""
+                    SELECT i.lease_id = $3, i.lease_expires_at > clock_timestamp(), count(DISTINCT c.case_id)::int,
+                           count(e.case_id) FILTER (WHERE e.observation IS NULL)::int,
+                           count(e.case_id) FILTER (WHERE e.observation IS NOT NULL)::int
+                      FROM bifrost_allocation.intent AS i
+                      LEFT JOIN bifrost_effects.review_case AS c ON c.tenant = i.tenant AND c.work_id = i.work_id
+                      LEFT JOIN bifrost_effects.event AS e ON e.tenant = c.tenant AND e.case_id = c.case_id
+                     WHERE i.tenant = $1 AND i.work_id = $2
+                     GROUP BY i.lease_id, i.lease_expires_at
+                    """);
+                query.Parameters.AddWithValue(owner.Address.Tenant);
+                query.Parameters.AddWithValue(owner.WorkId);
+                query.Parameters.AddWithValue(presented.LeaseId);
+                await using var row = await query.ExecuteReaderAsync(ct);
+                await Assert.That(await row.ReadAsync(ct)).IsTrue();
+                frames.Add([row.GetBoolean(0) ? 1 : 0, row.GetBoolean(1) ? 1 : 0,
+                    result.Disposition == WorkflowEffectDisposition.SendAuthorized ? 1 : 0,
+                    result.Disposition == WorkflowEffectDisposition.Recorded ? 1 : 0,
+                    row.GetInt32(2), row.GetInt32(3), row.GetInt32(4)]);
+                await Assert.That(await row.ReadAsync(ct)).IsFalse();
+            }
+        }
+        finally
+        {
+            finish.TrySetResult(27);
+        }
+    }
+
     [Test]
     public async Task InProcessWorkerRunsSupervisedStepsBesideTheSupervisor()
     {

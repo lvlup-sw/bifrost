@@ -24,6 +24,7 @@ internal enum WorkflowDurablePosition
     [DurablePosition(
         Evidence = typeof(WorkflowKernel.RecoveredStep),
         Discovery = nameof(WorkflowPositionBindings.DiscoverQueued),
+        Wake = DurableWakeSource.Queue,
         Recovery = nameof(WorkflowPositionBindings.RecoverQueued))]
     Queued,
 
@@ -31,6 +32,7 @@ internal enum WorkflowDurablePosition
     [DurablePosition(
         Evidence = typeof(AllocationLease),
         Discovery = nameof(WorkflowPositionBindings.DiscoverExecuting),
+        Wake = DurableWakeSource.Lease,
         Recovery = nameof(WorkflowPositionBindings.RecoverExecuting))]
     Executing,
 
@@ -43,6 +45,7 @@ internal enum WorkflowDurablePosition
     [DurablePosition(
         Evidence = typeof(SupervisedClaim),
         Discovery = nameof(WorkflowPositionBindings.DiscoverCarrierWork),
+        Wake = DurableWakeSource.Allocator,
         Recovery = nameof(WorkflowPositionBindings.RecoverCarrierWork))]
     CarrierWork,
 
@@ -57,6 +60,7 @@ internal enum WorkflowDurablePosition
     [DurablePosition(
         Evidence = typeof(WorkflowKernel.CarriedStep),
         Discovery = nameof(WorkflowPositionBindings.DiscoverCarriedStep),
+        Wake = DurableWakeSource.Allocator,
         Recovery = nameof(WorkflowPositionBindings.RecoverCarriedStep))]
     CarriedStep,
 
@@ -64,6 +68,7 @@ internal enum WorkflowDurablePosition
     [DurablePosition(
         Evidence = typeof(WorkflowKernel.DueSleepCursor),
         Discovery = nameof(WorkflowPositionBindings.DiscoverSleeping),
+        Wake = DurableWakeSource.Queue,
         Recovery = nameof(WorkflowPositionBindings.RecoverSleeping))]
     Sleeping,
 
@@ -71,6 +76,7 @@ internal enum WorkflowDurablePosition
     [DurablePosition(
         Evidence = typeof(WorkflowKernel.WaitSnapshot),
         Discovery = nameof(WorkflowPositionBindings.DiscoverAwaitingInput),
+        Wake = DurableWakeSource.InputOrTimeout,
         Recovery = nameof(WorkflowPositionBindings.RecoverAwaitingInput))]
     AwaitingInput,
 
@@ -78,6 +84,7 @@ internal enum WorkflowDurablePosition
     [DurablePosition(
         Evidence = typeof(WorkflowKernel.RunSnapshot),
         Discovery = nameof(WorkflowPositionBindings.DiscoverAwaitingParticipants),
+        Wake = DurableWakeSource.Participant,
         Recovery = nameof(WorkflowPositionBindings.RecoverAwaitingParticipants))]
     AwaitingParticipants,
 
@@ -85,6 +92,7 @@ internal enum WorkflowDurablePosition
     [DurablePosition(
         Evidence = typeof(WorkflowKernel.RunSnapshot),
         Discovery = nameof(WorkflowPositionBindings.DiscoverOperatorHold),
+        Wake = DurableWakeSource.Operator,
         Recovery = nameof(WorkflowPositionBindings.RecoverOperatorHold))]
     OperatorHold,
 
@@ -92,6 +100,7 @@ internal enum WorkflowDurablePosition
     [DurablePosition(
         Evidence = typeof(WorkflowKernel.WaitRegistration),
         Discovery = nameof(WorkflowPositionBindings.DiscoverRegistrationInterrupted),
+        Wake = DurableWakeSource.Queue,
         Recovery = nameof(WorkflowPositionBindings.RecoverRegistrationInterrupted))]
     RegistrationInterrupted,
 
@@ -99,6 +108,7 @@ internal enum WorkflowDurablePosition
     [DurablePosition(
         Evidence = typeof(ClaimedEmissionRelay),
         Discovery = nameof(WorkflowPositionBindings.DiscoverDeliveryPending),
+        Wake = DurableWakeSource.Relay,
         Recovery = nameof(WorkflowPositionBindings.RecoverDeliveryPending))]
     DeliveryPending,
 }

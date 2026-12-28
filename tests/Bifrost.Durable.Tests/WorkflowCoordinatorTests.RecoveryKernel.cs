@@ -5,9 +5,12 @@
 // =============================================================================
 
 using System.Text.Json;
+using Bifrost.Contracts;
+using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
@@ -26,6 +29,136 @@ namespace Bifrost.Durable.Tests;
 /// </remarks>
 public sealed partial class WorkflowCoordinatorTests
 {
+    /// <summary>The managed polling host owns its pool. The caller retains the epoch lock through its own commit.</summary>
+    [Test]
+    public async Task ManagedWakeOwnerFencesTheCallersStartUntilCommit()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var ct = timeout.Token;
+        await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(ct);
+        var compiled = Compile(terminalFirst: true);
+        var declared = compiled.Coordinator.Workflows.First();
+        var workflow = new WorkflowHandle<int>(compiled.Coordinator.Header.ServiceKey,
+            declared.Key.Name, declared.Key.Version, declared.StateSchema);
+        const string installation = "wake-test";
+        await using var host = await Fixture.StartAsync(
+            service: compiled, connectionString: db.ConnectionString, productionFastPath: true, useWorkflowKernel: true,
+            supervisedLimits: NewSupervisorLimits(), supervisedRunner: new SupervisorRunner { ExpectedRecoveryEpoch = new(installation, 1) },
+            polling: new SupervisorPollingPolicy { Interval = TimeSpan.FromSeconds(1), MaxOwned = 1, ScanBatch = 1 },
+            configureProducer: services =>
+            {
+                RegisterWakeBoundary(services);
+                AddManagedRecovery(services, installation, new GatedHighWater());
+            });
+        var kernel = host.Services.GetRequiredService<EmbeddedWorkflowKernelService>();
+        await Assert.That(kernel.IsSupervisedKernelPool(host.PhysicalPool)).IsTrue();
+        var principal = new RemoteJobPrincipal { TenantId = "tenant-test", ActorId = "author" };
+        var client = new DurableWorkflowClient(host.Coordinator, new ProducerPolicy(), principal, JsonSerializerOptions.Web);
+        await using var connection = await host.Database.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        var started = await client.StartWorkflowAsync(workflow, 41, "first", transaction, ct);
+        await Assert.That(started.Result is WorkflowStartResult.Accepted).IsTrue();
+        await using var probe = host.Database.CreateCommand(
+            "SELECT epoch FROM bifrost_allocation.managed_epoch WHERE installation = 'wake-test' FOR UPDATE NOWAIT");
+        var blocked = await Assert.ThrowsAsync<PostgresException>(() => probe.ExecuteScalarAsync(ct));
+        await Assert.That(blocked?.SqlState).IsEqualTo(PostgresErrorCodes.LockNotAvailable);
+        await transaction.CommitAsync(ct);
+        await started.Commit.AfterCommitAsync();
+        await using var move = host.Database.CreateCommand(
+            "UPDATE bifrost_allocation.managed_epoch SET epoch = epoch + 1 WHERE installation = 'wake-test'");
+        await Assert.That(await move.ExecuteNonQueryAsync(ct)).IsEqualTo(1);
+        await using var stale = await connection.BeginTransactionAsync(ct);
+        await Assert.ThrowsAsync<RecoveryGateException>(() => client.StartWorkflowAsync(workflow, 41, "head-b", stale, ct).AsTask());
+        await stale.RollbackAsync(ct);
+    }
+
+    /// <summary>
+    /// An independent gate cannot put its permit into the transaction of a caller. After the fence, the ordinary signal is
+    /// refused, and so is the signal in a caller transaction. The run does not move.
+    /// </summary>
+    /// <returns>A task that completes when the test ends.</returns>
+    [Test]
+    public async Task AnIndependentFenceRefusesASignalInACallerTransaction()
+    {
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")
+            ?? throw new InvalidOperationException("Set BIFROST_RECOVERY_CONTROL_TEST_CONN."));
+        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_DURABLE_WAL_TEST_CONN")
+            ?? Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        var gate = new PostgresRecoveryRuntimeGate(control, workload, new EffectRevocationAuthority());
+        string installation = "kernel-batches-" + Guid.NewGuid().ToString("N")[..12];
+        var epoch = await gate.InitializeAsync(installation);
+        var artifacts = new SupervisorArtifactAuthority(keyAvailable: true);
+        var catalog = new PostgresRecoveryCatalog(control, new(artifacts));
+        await using (var system = workload.CreateCommand("SELECT system_identifier::text FROM pg_control_system()"))
+        {
+            await catalog.InitializeAsync(new RecoveryPosition((string)(await system.ExecuteScalarAsync())!, 1, "0/0"));
+        }
+
+        await using var bench = await CountBench.StartAsync(
+            services: services =>
+            {
+                services.AddSingleton(new RecoveryRuntimeSession(gate, epoch));
+                services.AddBifrostRecoveryWorkerArtifacts(catalog, artifacts);
+            },
+            pollInterval: TimeSpan.FromSeconds(10),
+            clock: new FakeTimeProvider(DateTimeOffset.UtcNow),
+            lateServices: EnforceRecoveryEpochAtLaunch);
+
+        await WaitForKernelQuietAsync(bench);
+        var stopped = await bench.StartAsync("signal");
+        await bench.WaitForStatusAsync(stopped.Receipt.Scope, "Waiting");
+        await WaitForKernelQuietAsync(bench);
+        var before = await ReadKernelRunAsync(bench, stopped.Receipt.Scope);
+        await gate.PauseClaimsAsync(epoch);
+        await gate.FenceAsync(new(epoch, "effect-revoked", "kernel-fence", DateTimeOffset.UtcNow));
+        var coordinator = bench.Services.GetRequiredService<DurableCoordinator>();
+        await Assert.ThrowsAsync<RecoveryGateException>(() => coordinator.DeliverSignalAsync(
+            stopped.Identity, bench.Signal("after-fence"), JsonSerializer.SerializeToElement(5), "caller", bench.Token));
+        var client = new DurableWorkflowClient(coordinator, new ProducerPolicy(), new RemoteJobPrincipal { TenantId = bench.Tenant, ActorId = "caller" }, JsonSerializerOptions.Web);
+        await using (var connection = await bench.Observer.OpenConnectionAsync(bench.Token))
+        await using (var transaction = await connection.BeginTransactionAsync(bench.Token))
+        {
+            await Assert.ThrowsAsync<RecoveryGateException>(() =>
+                client.SendSignalAsync(stopped.Identity, bench.Signal("after-fence-tx"), 5, transaction, bench.Token).AsTask());
+        }
+
+        var after = await ReadKernelRunAsync(bench, stopped.Receipt.Scope);
+        await Assert.That(after).IsEqualTo(before);
+    }
+
+    /// <summary>
+    /// The managed gate checks its generation on the connection of the caller. A host whose pool has one connection can
+    /// then start a workflow in the transaction that holds that connection.
+    /// </summary>
+    /// <returns>A task that completes when the test ends.</returns>
+    [Test]
+    public async Task TheManagedGateStartsInACallerTransactionWithAPoolOfOneConnection()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var ct = timeout.Token;
+        await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(ct);
+        await using var source = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(db.ConnectionString) { MaxPoolSize = 1, Timeout = 3 }.ConnectionString);
+        await using (var migrate = await source.OpenConnectionAsync(ct))
+        await using (var schema = await migrate.BeginTransactionAsync(ct))
+        {
+            await Bifrost.Schema.SchemaMigrator.ApplyAsync("allocator", Bifrost.Schema.SchemaMigrator.CurrentTarget("allocator"), schema, ct);
+            await schema.CommitAsync(ct);
+        }
+
+        const string installation = "one-connection";
+        var gate = new ManagedRecoveryRuntimeGate(source, ManagedOptions(installation, new GatedHighWater()));
+        var epoch = await gate.StartAsync(ct);
+        await using var connection = await source.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        await using (await gate.EnterStagedAsync(transaction, epoch, ct))
+        {
+            await transaction.CommitAsync(ct);
+        }
+
+        await using var next = await connection.BeginTransactionAsync(ct);
+        await Assert.ThrowsAsync<RecoveryGateException>(() => gate.EnterStagedAsync(next, epoch with { Value = epoch.Value + 1 }, ct).AsTask());
+    }
+
     /// <summary>
     /// A fenced host commits nothing after its managed epoch moves. A second host joins the installation with its own gate
     /// and its own data source, and sends inputs to the runs of the first. Another host moves the epoch. A signal of the
