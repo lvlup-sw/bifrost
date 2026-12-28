@@ -28,7 +28,14 @@ public sealed partial class ProducerStore
             WHERE w.datname=current_database() AND w.pid=ANY($1)
             ORDER BY 1,3,5
             """);
-        PgParamBuilder.For(command.Parameters).Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(backendIds.ToArray()));
+        using var ids = PooledUnnestColumn<int>.Rent(backendIds.Count);
+        int index = 0;
+        foreach (int pid in backendIds)
+        {
+            ids[index++] = pid;
+        }
+
+        PgParamBuilder.For(command.Parameters).Array(NpgsqlDbType.Integer, ids);
         var rows = new List<ProducerBlocker>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -73,13 +80,7 @@ public sealed partial class ProducerStore
                 await using var attempt = await connectionScope.BeginRepeatableAttemptAsync(isolation, cancellationToken);
                 active = attempt;
                 var transaction = attempt.Transaction;
-                if (span is { IsAllDataRequested: true })
-                {
-                    await using var read = new NpgsqlCommand("SELECT pg_current_xact_id()::xid::text", connection, transaction);
-                    span.SetTag("db.postgresql.backend_pid", connection.ProcessID);
-                    span.SetTag("db.postgresql.transaction", (string?)await read.ExecuteScalarAsync(cancellationToken));
-                }
-
+                await RecordPostgresAttemptAsync(span, connection, transaction, cancellationToken);
                 session = new ProducerSession(this.tenant, commandId, this.owner, connection, transaction);
                 inserted = await session.StageAsync(write, cancellationToken);
                 await FencedCommit.CommitAsync(attempt, cancellationToken);
@@ -105,5 +106,18 @@ public sealed partial class ProducerStore
             await session.ConfirmAsync();
             return inserted;
         }
+    }
+
+    private static async ValueTask RecordPostgresAttemptAsync(
+        Activity? span, NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken cancellationToken)
+    {
+        if (span is not { IsAllDataRequested: true })
+        {
+            return;
+        }
+
+        await using var read = new NpgsqlCommand("SELECT pg_current_xact_id()::xid::text", connection, transaction);
+        span.SetTag("db.postgresql.backend_pid", connection.ProcessID);
+        span.SetTag("db.postgresql.transaction", (string?)await read.ExecuteScalarAsync(cancellationToken));
     }
 }

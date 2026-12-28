@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Transactions;
 using Bifrost.Concurrency;
+using Bifrost.Conventions;
 using Bifrost.Postgres;
 using Npgsql;
 
@@ -42,6 +43,7 @@ public sealed class ProducerAdmission : IDisposable
         this.Source = source;
     }
 
+
     internal NpgsqlDataSource Source { get; }
 
     /// <summary>Checks the known peak replica count, including any rollout overlap, against the database budget.</summary>
@@ -58,7 +60,7 @@ public sealed class ProducerAdmission : IDisposable
     /// <inheritdoc/>
     public void Dispose() => this.writers.Dispose();
 
-    internal async Task<bool> EnterAsync(CancellationToken token)
+    private async Task<bool> EnterAsync(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (Interlocked.Increment(ref this.outstanding) > this.capacity)
@@ -79,7 +81,36 @@ public sealed class ProducerAdmission : IDisposable
         }
     }
 
-    internal void Exit()
+    internal async ValueTask<Permit> AcquireAsync(CancellationToken token)
+    {
+        using var acquisition = Trace.StartActivity("producer.acquire");
+        try
+        {
+            if (await this.EnterAsync(token))
+            {
+                return new Permit(this);
+            }
+
+            acquisition?.SetTag("outcome", "overloaded");
+            return default;
+        }
+        catch (OperationCanceledException)
+        {
+            acquisition?.SetStatus(ActivityStatusCode.Error, "cancelled");
+            throw;
+        }
+    }
+
+    [MustScopeResource]
+    [ResourcePrimitive]
+    internal readonly struct Permit(ProducerAdmission? owner) : IDisposable
+    {
+        internal bool Granted => owner is not null;
+
+        public void Dispose() => owner?.Exit();
+    }
+
+    private void Exit()
     {
         this.writers.Release();
         Interlocked.Decrement(ref this.outstanding);
@@ -102,80 +133,72 @@ public sealed partial class ProducerStore
         if (InsideScopedWrite.Value || Transaction.Current is not null)
             throw new InvalidOperationException("Bounded producers require an independent transaction.");
 
-        using (var acquisition = ProducerAdmission.Trace.StartActivity("producer.acquire"))
-        {
-            try
-            {
-                if (!await admission.EnterAsync(cancellationToken))
-                {
-                    acquisition?.SetTag("outcome", "overloaded");
-                    return ProducerAdmissionResult.Overloaded;
-                }
-            }
-            catch (OperationCanceledException)
-            {
-                acquisition?.SetStatus(ActivityStatusCode.Error, "cancelled");
-                throw;
-            }
-        }
-
         ProducerSession session;
         bool inserted;
-        try
+        using (var permit = await admission.AcquireAsync(cancellationToken))
         {
-            await using var scope = await this.OpenWriterAsync(cancellationToken);
-            var connection = scope.Connection;
-            await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
-            session = new ProducerSession(this.tenant, commandId, this.owner, connection, transaction);
-            using (var execution = ProducerAdmission.Trace.StartActivity("producer.execute"))
+            if (!permit.Granted)
             {
-                execution?.SetTag("db.postgresql.backend_pid", connection.ProcessID);
-                InsideScopedWrite.Value = true;
-                try
-                {
-                    inserted = await session.StageAsync(write, cancellationToken);
-                }
-                catch (Exception error)
-                {
-                    RecordFailure(execution, error);
-                    throw;
-                }
-                finally
-                {
-                    InsideScopedWrite.Value = false;
-                }
+                return ProducerAdmissionResult.Overloaded;
             }
 
-            using var commit = ProducerAdmission.Trace.StartActivity("producer.commit");
-            try
-            {
-                await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
-            }
-            catch (Exception error)
-            {
-                RecordFailure(commit, error);
-                throw;
-            }
-        }
-        finally
-        {
-            admission.Exit();
+            (session, inserted) = await this.WriteBoundedAsync(commandId, write, cancellationToken);
         }
 
         await session.ConfirmAsync();
         return inserted ? ProducerAdmissionResult.Committed : ProducerAdmissionResult.Duplicate;
     }
 
-    private async Task<WorkflowConnectionScope> OpenWriterAsync(CancellationToken token)
+    private async Task<(ProducerSession Session, bool Inserted)> WriteBoundedAsync(
+        Guid commandId,
+        Func<ProducerSession, Task> write,
+        CancellationToken cancellationToken)
     {
-        using var connection = ProducerAdmission.Trace.StartActivity("producer.connect");
+        using var opening = ProducerAdmission.Trace.StartActivity("producer.connect");
+        await using var scope = await ObserveOpenAsync(WorkflowConnectionScope.OpenAsync(this.source, cancellationToken), opening);
+        opening?.Stop();
+        var connection = scope.Connection;
+        await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
+        var session = new ProducerSession(this.tenant, commandId, this.owner, connection, transaction);
+        bool inserted;
+        using (var execution = ProducerAdmission.Trace.StartActivity("producer.execute"))
+        {
+            execution?.SetTag("db.postgresql.backend_pid", connection.ProcessID);
+            using var current = new ScopedWrite();
+            try
+            {
+                inserted = await session.StageAsync(write, cancellationToken);
+            }
+            catch (Exception error)
+            {
+                RecordFailure(execution, error);
+                throw;
+            }
+        }
+
+        using var commit = ProducerAdmission.Trace.StartActivity("producer.commit");
         try
         {
-            return await WorkflowConnectionScope.OpenAsync(this.source, token);
+            await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
+            return (session, inserted);
         }
         catch (Exception error)
         {
-            RecordFailure(connection, error);
+            RecordFailure(commit, error);
+            throw;
+        }
+    }
+
+    private static async ValueTask<WorkflowConnectionScope> ObserveOpenAsync(
+        ValueTask<WorkflowConnectionScope> pending, Activity? opening)
+    {
+        try
+        {
+            return await pending;
+        }
+        catch (Exception error)
+        {
+            RecordFailure(opening, error);
             throw;
         }
     }
