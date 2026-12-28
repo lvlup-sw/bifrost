@@ -145,13 +145,50 @@ internal static class BoundedBufferShapes
             return false;
         }
 
+        if (allocatedUtf8Only && RoslynUnwrap.AllConversions(source) is IInvocationOperation input)
+        {
+            return IsConversion(input, allocatedUtf8Only: true);
+        }
+
         if (ConvertsText(source, allocatedUtf8Only))
         {
             return true;
         }
 
         var variables = VariablesIn(source);
-        return variables is not null && AnyConversionFeeds(Root(source), variables, allocatedUtf8Only);
+        var root = Root(source);
+        return variables is not null && AnyConversionFeeds(root, variables, allocatedUtf8Only)
+            && (!allocatedUtf8Only || OnlyUsedForDigests(root, source));
+    }
+
+    /// <summary>A payload that is also returned, sent or decoded would still need its bytes after the hash.</summary>
+    private static bool OnlyUsedForDigests(IOperation root, IOperation source)
+    {
+        var variable = LocalOrParameter(RoslynUnwrap.AllConversions(source));
+        if (variable is null)
+        {
+            return false;
+        }
+
+        foreach (var operation in root.Descendants())
+        {
+            if (SymbolEqualityComparer.Default.Equals(LocalOrParameter(operation), variable) && !IsDigestOrWrite(operation))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsDigestOrWrite(IOperation operation)
+    {
+        return RoslynUnwrap.FirstConsumingParent(operation, includeExplicitConversions: true) switch
+        {
+            ISimpleAssignmentOperation assignment => RoslynUnwrap.AllConversions(assignment.Target) == operation,
+            IArgumentOperation { Parent: IInvocationOperation call } => BoundedBufferNames.IsByteDigest(call.TargetMethod),
+            _ => false,
+        };
     }
 
     /// <summary>Tells whether an operation tree calls the static <c>SHA256.Create</c>.</summary>

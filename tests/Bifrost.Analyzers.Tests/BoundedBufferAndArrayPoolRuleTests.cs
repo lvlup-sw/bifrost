@@ -1519,6 +1519,23 @@ public sealed class BoundedBufferAndArrayPoolRuleTests
                         return Generator.Sha256Hex(bytes);
                     }
                     public static string Span(string text) => Utf8Sha256.HexLower(Encoding.UTF8.GetBytes(text));
+                    public static string Assigned(string text)
+                    {
+                        byte[] encoded;
+                        encoded = Encoding.UTF8.GetBytes(text);
+                        return Utf8Sha256.HexLower(encoded);
+                    }
+                    public static (string, byte[]) Relay(string text)
+                    {
+                        var body = Encoding.UTF8.GetBytes(text);
+                        var digest = Utf8Sha256.HexLower(body);
+                        return (digest, body);
+                    }
+                    public static string Segment(string text)
+                    {
+                        var body = Encoding.UTF8.GetBytes(text);
+                        return Utf8Sha256.HexLower(body.AsSpan(1));
+                    }
                     public static string Borrowed(byte[] bytes) => Runtime.Sha256Hex(bytes);
                     public static string Strict(string text) => Runtime.Sha256Hex(new UTF8Encoding(false, true).GetBytes(text));
                     public static string Text(string text) => Utf8Sha256.HexLower(text);
@@ -1537,7 +1554,8 @@ public sealed class BoundedBufferAndArrayPoolRuleTests
             source,
             new Expected(Buffer, "Direct(string text)", "'PortablePlatform.Sha256Hex over Encoding.GetBytes'", HashDropIn),
             new Expected(Buffer, "Generator.Sha256Hex(bytes)", "'PortablePlatform.Sha256Hex over Encoding.GetBytes'", HashDropIn),
-            new Expected(Buffer, "Span(string text)", "'Utf8Sha256.HexLower over Encoding.GetBytes'", HashDropIn));
+            new Expected(Buffer, "Span(string text)", "'Utf8Sha256.HexLower over Encoding.GetBytes'", HashDropIn),
+            new Expected(Buffer, "Utf8Sha256.HexLower(encoded)", "'Utf8Sha256.HexLower over Encoding.GetBytes'", HashDropIn));
     }
 
     [Test]

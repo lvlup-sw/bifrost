@@ -57,7 +57,8 @@ namespace Bifrost.Analyzers.Rules;
 /// bytes of <c>Encoding.GetBytes</c> or <c>TryGetBytes</c>; and a <c>SHA256.Create</c> or an
 /// <c>IncrementalHash.CreateHash(HashAlgorithmName.SHA256)</c> in a member that also calls such a conversion.
 /// For byte-taking digest helpers, a fresh <c>Encoding.UTF8.GetBytes</c> array can be replaced with the text
-/// overload. Already-encoded bytes, span writes and encoders with different fallback semantics stay legal.
+/// overload when only the digest needs the bytes. Shared payloads, already-encoded bytes, span writes
+/// and encoders with different fallback semantics stay legal.
 /// </description></item>
 /// <item><description>
 /// Cosine similarity (<c>cosineOwners</c>). A call or a method group of <c>TensorPrimitives.CosineSimilarity</c>.
