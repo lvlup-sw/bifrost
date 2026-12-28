@@ -35,6 +35,69 @@ public sealed class PostgresPrimitiveIntegrationTests
     }
 
     [Test]
+    [NotInParallel]
+    public async Task IndependentSourcesAndUnpooledSessionsDoNotShareARegistration(CancellationToken token)
+    {
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(token);
+        await using var first = CreatePool(database.ConnectionString);
+        await using var second = CreatePool(database.ConnectionString);
+        await using var dedicated = BifrostNpgsqlDataSourceDefaults.CreateDedicated(database.ConnectionString);
+        using var detection = new PoolDetection();
+        await using var outer = await WorkflowConnectionScope.OpenAsync(first, token);
+        await CheckoutAsync(second);
+        await RetainedCheckoutAsync(second);
+        await using var unpooled = await WorkflowConnectionScope.OpenAsync(dedicated, token);
+        await CheckoutAsync(dedicated);
+        await using var direct = await WorkflowConnectionScope.OpenFromConnectionStringAsync(database.ConnectionString, token);
+        await CheckoutAsync(database.ConnectionString);
+        await Assert.That(() => CheckoutAsync(first)).Throws<PoolReentrancyException>();
+    }
+
+    [Test]
+    [NotInParallel]
+    public async Task ConnectionStringPoolTracksEquivalentCheckoutsIndependentlyFromSources(CancellationToken token)
+    {
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(token);
+        var settings = PoolSettings(database.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings);
+        using var detection = new PoolDetection();
+        string pooled = settings.ConnectionString;
+        try
+        {
+            await using var outer = await WorkflowConnectionScope.OpenFromConnectionStringAsync(pooled, token);
+            await CheckoutAsync(source);
+            await Assert.That(() => CheckoutAsync(pooled + ";")).Throws<PoolReentrancyException>();
+            await Assert.That(() => RetainedCheckoutAsync(pooled)).Throws<PoolReentrancyException>();
+        }
+        finally
+        {
+            WorkflowConnectionScope.ClearPool(pooled);
+        }
+    }
+
+    [Test]
+    [NotInParallel]
+    public async Task MultiHostPoolSharesItsTargetViewsInEitherCheckoutOrder(CancellationToken token)
+    {
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(token);
+        var settings = PoolSettings(database.ConnectionString);
+        settings.Host = $"{settings.Host},{settings.Host}";
+        await using var root = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings);
+        await using var independent = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings);
+        var multi = (NpgsqlMultiHostDataSource)root;
+        using var detection = new PoolDetection();
+        await using (var outer = await WorkflowConnectionScope.OpenAsync(multi, token))
+        {
+            await CheckoutAsync(independent);
+            await Assert.That(() => CheckoutAsync(multi.WithTargetSession(TargetSessionAttributes.Primary)))
+                .Throws<PoolReentrancyException>();
+        }
+
+        await using var view = await WorkflowConnectionScope.OpenAsync(multi.WithTargetSession(TargetSessionAttributes.Any), token);
+        await Assert.That(() => CheckoutAsync(multi)).Throws<PoolReentrancyException>();
+    }
+
+    [Test]
     public async Task DedicatedSessionsRejectPoolBypassesAndNeverMultiplex()
     {
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
@@ -335,6 +398,19 @@ public sealed class PostgresPrimitiveIntegrationTests
     }
 
     [Test]
+    public async Task MultiplexedNotificationFallbackIsRejectedBeforeOpeningTheSession()
+    {
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(
+            "Host=localhost;Database=unused;Multiplexing=true;Max Auto Prepare=0");
+        await Assert.That(() => SubscribeAsync(source)).Throws<ArgumentException>();
+
+        static async Task SubscribeAsync(NpgsqlDataSource source)
+        {
+            await using var session = await PostgresNotificationSession.ConnectAsync(source, ListenAsync, static _ => { });
+        }
+    }
+
+    [Test]
     public async Task FailedUnlistenRetiresTheSubscribedPooledSession()
     {
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
@@ -367,12 +443,25 @@ public sealed class PostgresPrimitiveIntegrationTests
     }
 
     private static NpgsqlDataSource CreatePool(string connectionString) =>
-        BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(connectionString)
+        BifrostNpgsqlDataSourceDefaults.CreatePooled(PoolSettings(connectionString));
+
+    private static NpgsqlConnectionStringBuilder PoolSettings(string connectionString) =>
+        new(connectionString)
         {
             Pooling = true,
             MaxPoolSize = 1,
             NoResetOnClose = true,
-        });
+        };
+
+    private static async Task CheckoutAsync(string connectionString)
+    {
+        await using var checkout = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+    }
+
+    private static async Task RetainedCheckoutAsync(string connectionString)
+    {
+        await using var checkout = await WorkflowConnectionScope.OpenRetainedAsync(connectionString);
+    }
 
     private static async Task CheckoutAsync(NpgsqlDataSource source)
     {

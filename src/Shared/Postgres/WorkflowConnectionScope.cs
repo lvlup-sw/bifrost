@@ -60,8 +60,7 @@ internal readonly struct WorkflowConnectionScope : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(dataSource);
-        var hold = PoolReentrancyDetector.Enabled ? PoolReentrancyDetector.Enter(dataSource.ConnectionString) : default;
-        return OpenPooledAsync(dataSource, hold, cancellationToken);
+        return OpenPooledAsync(dataSource, EnterPool(dataSource), cancellationToken);
     }
 
     /// <summary>Creates a connection for a provider that owns the open, close and dispose calls.</summary>
@@ -80,7 +79,7 @@ internal readonly struct WorkflowConnectionScope : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(dataSource);
-        using var pending = PoolReentrancyDetector.Enabled ? PoolReentrancyDetector.Enter(dataSource.ConnectionString) : default;
+        using var pending = EnterPool(dataSource);
         return await dataSource.OpenConnectionAsync(cancellationToken);
     }
 
@@ -102,7 +101,7 @@ internal readonly struct WorkflowConnectionScope : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
-        using var pending = PoolReentrancyDetector.Enter(connectionString);
+        using var pending = EnterPool(connectionString);
         return await OpenConnectionCoreAsync(connectionString, cancellationToken);
     }
 
@@ -167,6 +166,51 @@ internal readonly struct WorkflowConnectionScope : IAsyncDisposable
     {
         using var connection = new NpgsqlConnection(connectionString);
         NpgsqlConnection.ClearPool(connection);
+    }
+
+    private static PoolReentrancyDetector.PoolHoldScope EnterPool(string connectionString)
+    {
+        if (!PoolReentrancyDetector.Enabled)
+        {
+            return default;
+        }
+
+        var settings = new NpgsqlConnectionStringBuilder(connectionString);
+        return settings.Pooling ? PoolReentrancyDetector.Enter(settings.ConnectionString) : default;
+    }
+
+    private static PoolReentrancyDetector.PoolHoldScope EnterPool(NpgsqlDataSource dataSource)
+    {
+        if (!PoolReentrancyDetector.Enabled)
+        {
+            return default;
+        }
+
+        var settings = new NpgsqlConnectionStringBuilder(dataSource.ConnectionString);
+        return settings.Pooling ? PoolReentrancyDetector.Enter(dataSource, SamePool) : default;
+    }
+
+    /// <summary>
+    /// Each data source owns its pool, including when its settings match another source or the
+    /// process-wide connection string pool. A multi-host owner exposes its cached target views
+    /// via WithTargetSession. Two different views alone expose no shared owner in Npgsql's API.
+    /// </summary>
+    private static bool SamePool(NpgsqlDataSource left, NpgsqlDataSource right) =>
+        ReferenceEquals(left, right)
+        || (left is NpgsqlMultiHostDataSource first && OwnsTargetView(first, right))
+        || (right is NpgsqlMultiHostDataSource second && OwnsTargetView(second, left));
+
+    private static bool OwnsTargetView(NpgsqlMultiHostDataSource owner, NpgsqlDataSource candidate)
+    {
+        foreach (var target in Enum.GetValues<TargetSessionAttributes>())
+        {
+            if (ReferenceEquals(owner.WithTargetSession(target), candidate))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -237,7 +281,7 @@ internal readonly struct WorkflowConnectionScope : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
-        return OpenPooledAsync(connectionString, PoolReentrancyDetector.Enter(connectionString), cancellationToken);
+        return OpenPooledAsync(connectionString, EnterPool(connectionString), cancellationToken);
     }
 
     private static async ValueTask<WorkflowConnectionScope> OpenPooledAsync(

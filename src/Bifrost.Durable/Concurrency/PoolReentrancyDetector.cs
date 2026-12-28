@@ -22,7 +22,7 @@ namespace Bifrost.Conventions.Shared;
 /// </summary>
 /// <remarks>
 /// Disabled by default in production so steady-state <c>OpenConnectionAsync</c> pays zero
-/// <see cref="AsyncLocal{T}"/> write cost. Test hosts enable <see cref="Enabled"/> unconditionally
+/// <see cref="AsyncLocal{T}"/> write cost. Connection ownership tests enable <see cref="Enabled"/>
 /// so nested pool re-entrancy fails deterministically even when <c>MaxPoolSize = 64</c>.
 /// </remarks>
 internal static class PoolReentrancyDetector
@@ -51,10 +51,22 @@ internal static class PoolReentrancyDetector
             throw new ArgumentException("Pool key must be non-empty.", nameof(poolKey));
         }
 
+        return Enter(poolKey, static (left, right) => string.Equals(left, right, StringComparison.Ordinal));
+    }
+
+    /// <summary>Tracks the owner's identity separately from its connection settings.</summary>
+    internal static PoolHoldScope Enter<T>(T poolKey, Func<T, T, bool> samePool)
+        where T : class
+    {
+        if (!Enabled)
+        {
+            return default;
+        }
+
         var current = ActiveHead();
         for (var held = current; held is not null; held = held.Previous)
         {
-            if (string.Equals(held.Key, poolKey, StringComparison.Ordinal))
+            if (held.Key is T active && samePool(active, poolKey))
             {
                 throw new PoolReentrancyException("Async flow attempted a second checkout while already holding this connection pool.");
             }
@@ -80,11 +92,11 @@ internal static class PoolReentrancyDetector
     /// Each child flow inherits the current chain. An open failure or disposal in another execution
     /// context releases the same node, without installing the child's stack in its caller.
     /// </summary>
-    internal sealed class Hold(string key, Hold? previous)
+    internal sealed class Hold(object key, Hold? previous)
     {
-        private string? key = key;
+        private object? key = key;
 
-        internal string? Key => Volatile.Read(ref this.key);
+        internal object? Key => Volatile.Read(ref this.key);
 
         internal Hold? Previous { get; } = previous;
 

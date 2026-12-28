@@ -110,13 +110,18 @@ internal sealed class PostgresNotificationSession : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(onNotification);
         var shutdownTimeout = RequireBoundedTimeout(unlistenTimeout);
 
-        bool pooled = new NpgsqlConnectionStringBuilder(dedicatedDataSource.ConnectionString).Pooling;
-        var scope = pooled
+        var settings = new NpgsqlConnectionStringBuilder(dedicatedDataSource.ConnectionString);
+        if (settings.Multiplexing)
+        {
+            throw new ArgumentException("LISTEN requires a non-multiplexed session.", nameof(dedicatedDataSource));
+        }
+
+        var scope = settings.Pooling
             ? await WorkflowConnectionScope.OpenAsync(dedicatedDataSource, cancellationToken)
             : await WorkflowConnectionScope.OpenDedicatedAsync(dedicatedDataSource, cancellationToken);
         return await InitializeSessionAsync(
             scope,
-            pooled ? dedicatedDataSource : null,
+            settings.Pooling ? dedicatedDataSource : null,
             executeListenAsync,
             onNotification,
             executeUnlistenAsync,
