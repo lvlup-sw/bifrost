@@ -250,6 +250,7 @@ public sealed partial class ProducerTests
         await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(db.ConnectionString)
         {
             PersistSecurityInfo = true,
+            Pooling = true,
         }.ConnectionString);
         await new DeliveryReceiver(source, "red", true).InstallAsync(token);
         await using var create = source.CreateCommand("CREATE TABLE effects(id uuid PRIMARY KEY)");

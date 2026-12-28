@@ -184,12 +184,9 @@ public sealed class DeliverySubscription
             this.health = this.health with { Ready = true, Pending = pending };
             if (pending == 0) waiting = null;
             else waiting ??= this.clock.GetTimestamp();
-            if (!mailbox.Reader.TryRead(out var item))
-            {
-                await this.WaitForDeliveryAsync(mailbox.Reader, waiting, token);
-                continue;
-            }
-
+            var next = await this.ReadDeliveryAsync(mailbox.Reader, waiting, token);
+            token.ThrowIfCancellationRequested();
+            if (next is not { } item) continue;
             if (!channel.IsOpen || !accepting()) break;
             waiting = null;
             var delivery = JsonSerializer.Deserialize<ProducerDelivery>(item.Body) ?? throw new JsonException();
@@ -204,11 +201,13 @@ public sealed class DeliverySubscription
         if (!channel.IsOpen) throw new IOException("Subscription closed.");
     }
 
-    private async ValueTask WaitForDeliveryAsync(
+    /// <summary>A woken reader can process the delivery without a second passive queue declaration.</summary>
+    private async ValueTask<(ulong Tag, byte[] Body)?> ReadDeliveryAsync(
         ChannelReader<(ulong Tag, byte[] Body)> mailbox,
         long? waiting,
         CancellationToken token)
     {
+        if (mailbox.TryRead(out var item)) return item;
         if (waiting is { } since && this.clock.GetElapsedTime(since) >= this.window)
         {
             this.health = this.health with { Stalls = this.health.Stalls + 1, Ready = false };
@@ -218,10 +217,11 @@ public sealed class DeliverySubscription
         using var probe = DeadlineScope.Start(token, this.interval);
         try
         {
-            await mailbox.WaitToReadAsync(probe.Token);
+            return await mailbox.ReadAsync(probe.Token);
         }
         catch (OperationCanceledException ex) when (probe.Translate(ex) is TimeoutException)
         {
+            return null;
         }
     }
 }
