@@ -346,8 +346,7 @@ internal sealed class OntologyContractEmitter(string outputDir) : ISchemaEmissio
                 : "action schema";
             if (!root.TryGetProperty("x-bifrost-action-name", out _))
             {
-                using var members = root.EnumerateObject();
-                var orphanMetadata = members
+                var orphanMetadata = root.EnumerateObject()
                     .Select(property => property.Name)
                     .FirstOrDefault(name => name.StartsWith("x-bifrost-", StringComparison.Ordinal)
                         && !string.Equals(name, ContractFamilies.FamilyKey, StringComparison.Ordinal));

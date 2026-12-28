@@ -102,14 +102,17 @@ public static class BifrostAgentFrameworkExtensions
             combinedTools.AddRange(BifrostAgentToolBridge.ToAITools(authorizedTools));
         }
 
-        return new ChatClientAgent(
-            client.AsBuilder().UseBifrostStepMemoization().Build(),
-            instructions: instructions,
-            name: name,
-            description: description,
-            tools: combinedTools.Count > 0 ? combinedTools : null,
-            loggerFactory: loggerFactory,
-            services: services);
+        return client
+            .AsBuilder()
+            .UseBifrostStepMemoization()
+            .Build()
+            .AsAIAgent(
+                instructions: instructions,
+                name: name,
+                description: description,
+                tools: combinedTools.Count > 0 ? combinedTools : null,
+                loggerFactory: loggerFactory,
+                services: services);
     }
 
     /// <summary>

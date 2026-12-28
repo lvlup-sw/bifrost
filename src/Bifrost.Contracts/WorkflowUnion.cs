@@ -105,7 +105,7 @@ public abstract class WorkflowUnionConverter<TUnion> : JsonConverter<TUnion>, IW
     {
         var root = JsonElement.ParseValue(ref reader);
         WireJson.ValidateOpaqueElement(root);
-        if (root.ValueKind != JsonValueKind.Object || root.GetPropertyCount() != 4 ||
+        if (root.ValueKind != JsonValueKind.Object || root.EnumerateObject().Count() != 4 ||
             !root.TryGetProperty("version", out var version) || version.ValueKind != JsonValueKind.Number || version.GetDouble() != 1 ||
             !root.TryGetProperty("tag", out var tag) || tag.ValueKind != JsonValueKind.String || !byTag.TryGetValue(tag.GetString()!, out var item) ||
             !root.TryGetProperty("schema", out var schema) || schema.ValueKind != JsonValueKind.String || schema.GetString() != item.Schema ||
