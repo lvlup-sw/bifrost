@@ -20,7 +20,11 @@ dotnet tool run lvlup-policy -- check \
   --baseline verification/policy/comment-baseline.json --report "$report"
 
 mkdir -p artifacts
-if git diff --name-only "$base" "$subject" | grep -Ei '(\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$|^contracts/(sdk/)?(package(-lock)?|tsconfig)\.json$|^tools/conventions/|^scripts/ci/conventions\.sh$)' >/dev/null; then
+# Match paths in Git so quoted names and both sides of a rename reach the same checks.
+if ! git diff --quiet --no-renames "$base" "$subject" -- \
+  ':(icase)*.[jt]s' ':(icase)*.[jt]sx' ':(icase)*.[cm][jt]s' \
+  ':(icase)contracts/'{,sdk/}{package,package-lock,tsconfig}.json \
+  ':(icase)tools/conventions/' ':(icase)scripts/ci/conventions.sh'; then
   npm --prefix contracts ci --ignore-scripts --no-audit --no-fund
   npm --prefix contracts/sdk ci --ignore-scripts --no-audit --no-fund
   npm --prefix contracts run --silent conventions:check \

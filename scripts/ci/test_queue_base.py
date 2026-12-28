@@ -74,6 +74,33 @@ class QueueBaseTests(unittest.TestCase):
         self.queue['BUILDKITE_COMMIT'] = self.git('rev-parse', 'HEAD')
         self.check(fails=True, **self.queue)
 
+    def test_conventions_check_quoted_typescript_paths_and_renames(self):
+        # Exercise the actual file selection with Git's default path quoting, without installing tools.
+        tools = self.repo / 'bin'
+        tools.mkdir()
+        for name in ('dotnet', 'python3', 'npm'):
+            executable = tools / name
+            executable.write_text('#!/bin/sh\necho "$@"\n')
+            executable.chmod(0o755)
+        env = dict(self.env, PATH=str(tools) + os.pathsep + self.env['PATH'])
+
+        def ran_typescript(base):
+            result = subprocess.check_output(['bash', LIB.with_name('conventions.sh'), base],
+                                             cwd=self.repo, env=env, text=True)
+            return 'conventions:scripts' in result
+
+        self.assertFalse(ran_typescript(self.first))
+        for name in ('解析.ts', 'quoted"path.MJS', 'line\nbreak.cts', 'nested/view.tsx',
+                     'contracts/sdk/package-lock.json'):
+            with self.subTest(name=name):
+                parent = self.git('rev-parse', 'HEAD')
+                (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+                added = self.commit(name)
+                self.assertTrue(ran_typescript(parent))
+                self.git('mv', name, name + '.txt')
+                self.git('commit', '-qm', 'rename to text')
+                self.assertTrue(ran_typescript(added))
+
     def run_typescript(self, **overrides):
         env = dict(self.env, **self.queue, BUILDKITE_PIPELINE_SLUG='bifrost-pr-run', BASE_SHA=self.main)
         env.update(overrides)
