@@ -36,7 +36,6 @@ internal sealed class QuartzWakeDataSource : IAsyncDisposable
         }
 
         var builder = BifrostNpgsqlDataSourceDefaults.CreateBuilder(options.ConnectionString);
-        BifrostNpgsqlDataSourceDefaults.ConfigurePooledWorkload(builder);
         options.ConfigureDataSource!(services, builder);
         return new(BifrostNpgsqlDataSourceDefaults.BuildConfigured(builder), owned: true);
     }

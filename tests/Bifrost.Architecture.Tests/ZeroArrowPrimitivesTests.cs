@@ -1206,7 +1206,6 @@ public sealed class ZeroArrowPrimitivesTests
         await Assert.That(() => PgIdentifier.Quote("bad\0name")).Throws<ArgumentException>();
 
         var builder = BifrostNpgsqlDataSourceDefaults.CreateBuilder("Host=localhost;Database=bifrost_test");
-        BifrostNpgsqlDataSourceDefaults.ConfigurePooledWorkload(builder);
         await Assert.That(builder.ConnectionStringBuilder.MaxAutoPrepare).IsEqualTo(64);
         await Assert.That(builder.ConnectionStringBuilder.AutoPrepareMinUsages).IsEqualTo(2);
         await Assert.That(builder.ConnectionStringBuilder.NoResetOnClose).IsTrue();
@@ -1228,7 +1227,6 @@ public sealed class ZeroArrowPrimitivesTests
         StrictSequenceAssert.Equal([7, 8, 9], segment.ToArray());
 
         var pinned = BifrostNpgsqlDataSourceDefaults.CreateBuilder("Host=localhost;Max Auto Prepare=0;No Reset On Close=false");
-        BifrostNpgsqlDataSourceDefaults.ConfigurePooledWorkload(pinned);
         await Assert.That(pinned.ConnectionStringBuilder.MaxAutoPrepare).IsEqualTo(0);
         await Assert.That(pinned.ConnectionStringBuilder.NoResetOnClose).IsFalse();
     }

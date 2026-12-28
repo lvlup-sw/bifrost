@@ -205,7 +205,10 @@ public sealed class DurableDataSourceFactoryTests
     [Arguments(";No Reset On Close=true", 64, 2)]
     public async Task ApplyBifrostDefaults_HostBuilder_MatchesTheBuiltDataSource(string suffix, int maxAutoPrepare, int minUsages)
     {
-        var builder = BifrostNpgsqlDataSourceDefaults.CreateBuilder(SampleConnectionString + suffix);
+        var builder = BifrostNpgsqlDataSourceDefaults.CreateBuilder(SampleConnectionString);
+        builder.ConnectionStringBuilder.ConnectionString = SampleConnectionString + suffix;
+        await Assert.That(builder.ConnectionStringBuilder.NoResetOnClose).IsEqualTo(suffix.Contains("No Reset", StringComparison.Ordinal))
+            .Because("the host builder must start without the Bifrost defaults");
 
         var returned = builder.ApplyBifrostDefaults();
 
