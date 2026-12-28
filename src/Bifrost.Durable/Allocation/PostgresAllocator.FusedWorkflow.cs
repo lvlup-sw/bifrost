@@ -663,34 +663,35 @@ public sealed partial class PostgresAllocator
         int initialStripe = ComputeInitialStripe(limits, stripeCount);
 
         await using var cmd = Command(transaction, RecordConfiguredBatchWorkflowIntentFastSql);
-        AddTextParam(cmd, request.Tenant);
-        AddGuidParam(cmd, request.InvocationId);
-        AddTextParam(cmd, request.Scope);
-        AddLongParam(cmd, request.Generation);
-        AddTextParam(cmd, request.Pool);
-        AddTextParam(cmd, request.OperationKey);
-        AddByteaParam(cmd, Fingerprint(request));
-        AddTextParam(cmd, request.Payload);
-        AddFairnessKey(cmd, request.FairnessKey);
-        AddTimestampParam(cmd, request.Deadline);
-        AddIntParam(cmd, pending.Pool);
-        AddIntParam(cmd, pending.PerTenant);
-        AddIntParam(cmd, relaxedVersion);
-        AddIntParam(cmd, sizingInput);
-        AddBoolParam(cmd, explicitSizing);
-        AddIntParam(cmd, stripeCount);
-        AddTextParam(cmd, orderingIdentity);
-        AddIntParam(cmd, fairness?.Pending ?? 0);
-        AddIntParam(cmd, fairness?.Concurrency ?? 0);
-        AddIntParam(cmd, pending.PoolCeiling(request.WorkClass));
-        AddIntParam(cmd, pending.TenantCeiling(request.WorkClass));
-        AddIntParam(cmd, fairness?.Pending ?? 0);
-        AddIntParam(cmd, priority);
-        AddTextParam(cmd, laneKey);
-        AddIntParam(cmd, initialStripe);
-        AddBoolParam(cmd, rank is not null);
-        AddLongParam(cmd, rank?.Offset(request.WorkClass) ?? 0L);
-        AddNullableTimestampParam(cmd, request.FirstGrantAfter);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(request.Tenant)
+            .Uuid(request.InvocationId)
+            .Text(request.Scope)
+            .BigInt(request.Generation)
+            .Text(request.Pool)
+            .Text(request.OperationKey)
+            .Bytea(Fingerprint(request))
+            .Text(request.Payload)
+            .Text(request.FairnessKey)
+            .TimestampTz(request.Deadline.UtcDateTime)
+            .Int(pending.Pool)
+            .Int(pending.PerTenant)
+            .Int(relaxedVersion)
+            .Int(sizingInput)
+            .Bool(explicitSizing)
+            .Int(stripeCount)
+            .Text(orderingIdentity)
+            .Int(fairness?.Pending ?? 0)
+            .Int(fairness?.Concurrency ?? 0)
+            .Int(pending.PoolCeiling(request.WorkClass))
+            .Int(pending.TenantCeiling(request.WorkClass))
+            .Int(fairness?.Pending ?? 0)
+            .Int(priority)
+            .Text(laneKey)
+            .Int(initialStripe)
+            .Bool(rank is not null)
+            .BigInt(rank?.Offset(request.WorkClass) ?? 0L)
+            .TimestampTz(request.FirstGrantAfter?.UtcDateTime);
 
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))

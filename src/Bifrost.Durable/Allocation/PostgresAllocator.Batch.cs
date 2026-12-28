@@ -708,9 +708,10 @@ public sealed partial class PostgresAllocator
         using var columns = CompletionBatchColumns.RentAndPack(completions);
         await using var command = new NpgsqlCommand(HandoffBatchSql, connection, transaction);
         columns.BindTo(command.Parameters);
-        AddTextParam(command, pool);
-        AddIntParam(command, maxGrants);
-        AddBoolParam(command, replaceAcceptedOnly);
+        PgParamBuilder.For(command.Parameters)
+            .Text(pool)
+            .Int(maxGrants)
+            .Bool(replaceAcceptedOnly);
         AddPoolPolicyParameters(command, limits, topology, leaseDuration);
         try
         {
@@ -780,8 +781,9 @@ public sealed partial class PostgresAllocator
         RelaxedDispatchTopology? topology,
         TimeSpan? leaseDuration)
     {
-        AddTextParam(command, pool);
-        AddIntParam(command, maxCount);
+        PgParamBuilder.For(command.Parameters)
+            .Text(pool)
+            .Int(maxCount);
         AddPoolPolicyParameters(command, limits, topology, leaseDuration);
     }
 
@@ -791,19 +793,20 @@ public sealed partial class PostgresAllocator
         RelaxedDispatchTopology? topology,
         TimeSpan? leaseDuration)
     {
-        AddIntParam(command, limits.Pool);
-        AddIntParam(command, limits.PerTenant);
-        AddIntParam(command, limits.FairnessKey?.Concurrency ?? 0);
-        AddIntParam(command, limits.FairnessKey?.Pending ?? 0);
-        AddTextParam(command, limits.OrderingIdentity);
-        AddIntParam(command, topology is null ? 0 : RelaxedDispatchTopology.AlgorithmVersion);
-        AddIntParam(command, topology?.SizingInput ?? 0);
-        AddBoolParam(command, topology?.ExplicitSizing ?? false);
-        AddIntParam(command, topology?.StripeCount ?? 0);
-        AddIntervalParam(command, limits.ReceiptRetention ?? TimeSpan.Zero);
-        AddNullableIntervalParam(command, limits.MaximumAdmissionWindow);
-        AddBoolParam(command, leaseDuration.HasValue);
-        AddIntervalParam(command, leaseDuration ?? TimeSpan.Zero);
+        PgParamBuilder.For(command.Parameters)
+            .Int(limits.Pool)
+            .Int(limits.PerTenant)
+            .Int(limits.FairnessKey?.Concurrency ?? 0)
+            .Int(limits.FairnessKey?.Pending ?? 0)
+            .Text(limits.OrderingIdentity)
+            .Int(topology is null ? 0 : RelaxedDispatchTopology.AlgorithmVersion)
+            .Int(topology?.SizingInput ?? 0)
+            .Bool(topology?.ExplicitSizing ?? false)
+            .Int(topology?.StripeCount ?? 0)
+            .Interval(limits.ReceiptRetention ?? TimeSpan.Zero)
+            .Interval(limits.MaximumAdmissionWindow)
+            .Bool(leaseDuration.HasValue)
+            .Interval(leaseDuration ?? TimeSpan.Zero);
     }
 
     [MustScopeResource]

@@ -29,7 +29,7 @@ public sealed partial class PostgresAllocator
         string? stored;
         await using (var read = Command(transaction, LockPoolOrderingSql))
         {
-            AddTextParam(read, pool);
+            PgParamBuilder.For(read.Parameters).Text(pool);
             await using var reader = await read.ExecuteReaderAsync(cancellationToken);
             if (!await reader.ReadAsync(cancellationToken))
             {
@@ -56,8 +56,9 @@ public sealed partial class PostgresAllocator
         }
 
         await using var change = Command(transaction, ChangePoolOrderingSql);
-        AddTextParam(change, pool);
-        AddTextParam(change, identity);
+        PgParamBuilder.For(change.Parameters)
+            .Text(pool)
+            .Text(identity);
         await change.ExecuteNonQueryAsync(cancellationToken);
         return PoolOrderingChange.Changed;
     }

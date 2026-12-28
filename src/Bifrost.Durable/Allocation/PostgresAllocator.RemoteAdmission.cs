@@ -109,20 +109,21 @@ public sealed partial class PostgresAllocator
 
         var connection = transaction.Connection ?? throw new InvalidOperationException("The transaction must be active.");
         await using var command = new NpgsqlCommand(AdmitRemoteV1Sql, connection, transaction);
-        AddIntParam(command, version.Major);
-        AddIntParam(command, version.Minor);
-        AddTextParam(command, request.Tenant);
-        AddTextParam(command, request.Scope);
-        AddLongParam(command, request.Generation);
-        AddGuidParam(command, request.InvocationId);
-        AddTextParam(command, request.Pool);
-        AddTextParam(command, request.OperationKey);
-        AddByteaParam(command, fingerprint);
-        AddTextParam(command, request.Payload);
-        AddTimestampParam(command, request.Deadline);
-        AddFairnessKey(command, request.FairnessKey);
-        AddNullableTimestampParam(command, request.FirstGrantAfter);
-        AddIntParam(command, priority);
+        PgParamBuilder.For(command.Parameters)
+            .Int(version.Major)
+            .Int(version.Minor)
+            .Text(request.Tenant)
+            .Text(request.Scope)
+            .BigInt(request.Generation)
+            .Uuid(request.InvocationId)
+            .Text(request.Pool)
+            .Text(request.OperationKey)
+            .Bytea(fingerprint)
+            .Text(request.Payload)
+            .TimestampTz(request.Deadline.UtcDateTime)
+            .Text(request.FairnessKey)
+            .TimestampTz(request.FirstGrantAfter?.UtcDateTime)
+            .Int(priority);
 
         try
         {

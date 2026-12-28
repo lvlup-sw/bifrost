@@ -38,9 +38,10 @@ public sealed partial class PostgresAllocator
                    statement_timestamp() - min(entered) FILTER (WHERE NOT running)
             FROM scoped
             """);
-        AddTextParam(command, pool);
-        AddTextParam(command, tenant);
-        AddFairnessKey(command, key);
+        PgParamBuilder.For(command.Parameters)
+            .Text(pool)
+            .Text(tenant)
+            .Text(key);
         await using var rows = await command.ExecuteReaderAsync(cancellationToken);
         if (!await rows.ReadAsync(cancellationToken))
         {

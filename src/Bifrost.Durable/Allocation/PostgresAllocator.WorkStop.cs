@@ -1,6 +1,7 @@
 using Npgsql;
 
 using Bifrost.Execution;
+using Bifrost.Postgres;
 
 namespace Bifrost.Durable.Allocation;
 
@@ -72,13 +73,14 @@ public sealed partial class PostgresAllocator
         }
 
         await using var write = Command(transaction, RequestStopSql);
-        AddTextParam(write, tenant);
-        AddGuidParam(write, workId);
-        AddLongParam(write, scope.Generation);
-        AddGuidParam(write, decisionId);
-        AddTextParam(write, actor);
-        AddTextParam(write, reason);
-        AddBoolParam(write, neverLaunched);
+        PgParamBuilder.For(write.Parameters)
+            .Text(tenant)
+            .Uuid(workId)
+            .BigInt(scope.Generation)
+            .Uuid(decisionId)
+            .Text(actor)
+            .Text(reason)
+            .Bool(neverLaunched);
 
         AllocationOutcomeReceipt receipt;
         await using (var reader = await write.ExecuteReaderAsync(cancellationToken))

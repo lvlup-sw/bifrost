@@ -70,7 +70,7 @@ public sealed partial class PostgresAllocator
             SELECT tenant, coalesce(fairness_key, ''), count(*)::integer
             FROM bifrost_allocation.open_work WHERE pool = $1 GROUP BY tenant, fairness_key
             """);
-        AddTextParam(usage, pool);
+        PgParamBuilder.For(usage.Parameters).Text(pool);
         batch.BatchCommands.Add(usage);
         var command = new NpgsqlBatchCommand("""
             WITH ready AS (
@@ -94,9 +94,10 @@ public sealed partial class PostgresAllocator
             ORDER BY CASE WHEN $2::text IS NULL OR r.tenant > $2 THEN 0 ELSE 1 END,
                      r.tenant, greatest(r.first_position, t.last_turn), r.dispatch_key
             """);
-        AddTextParam(command, pool);
-        AddFairnessKey(command, cursor.LastTenant);
-        AddIntParam(command, limits.ContinuationBurst);
+        PgParamBuilder.For(command.Parameters)
+            .Text(pool)
+            .Text(cursor.LastTenant)
+            .Int(limits.ContinuationBurst);
         batch.BatchCommands.Add(command);
         var occupancy = new CapacityUse();
         await using var rows = await batch.ExecuteReaderAsync(token);
