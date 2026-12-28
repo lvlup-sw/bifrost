@@ -2,6 +2,7 @@ using System.Collections.Frozen;
 using System.Collections.Immutable;
 using System.Text;
 
+using Bifrost.Collections;
 namespace Bifrost.Execution;
 
 /// <summary>Specifies whether unused guaranteed slots can be lent to other eligible work.</summary>
@@ -62,7 +63,7 @@ internal sealed class CapacityPlan
             var keys = group.Where(share => share.Key is not null).ToFrozenDictionary(share => share.Key!, StringComparer.Ordinal);
             long floor = Math.Max(tenant?.Floor ?? 0, keys.Values.Sum(share => (long)share.Floor));
             int ceiling = tenant?.Ceiling ?? hard;
-            if (floor > ceiling || keys.Values.Any(share => share.Ceiling > ceiling) || (required += floor) > capacity)
+            if (floor > ceiling || keys.Values.Any(ceiling, static (ceiling, share) => share.Ceiling > ceiling) || (required += floor) > capacity)
                 throw new ArgumentException("Nested guarantees must fit the tenant and total guarantees must fit the pool.", nameof(policy));
             int ownerKeyedSlot = keys.Count > 0 ? keyedIdx++ : -1;
             var owner = new Owner((int)floor, ceiling, keys, ownerKeyedSlot);

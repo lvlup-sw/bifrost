@@ -1,3 +1,4 @@
+using Bifrost.Collections;
 using Bifrost.Concurrency;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -19,7 +20,7 @@ public static class WorkerDependencyRegistration
             throw new ArgumentException("Use a stable dependency name.", nameof(identity));
         if (!services.Any(s => s.ServiceType == typeof(DurableWorkerDrain)))
             throw new InvalidOperationException("Register worker drain before declaring dependencies.");
-        if (services.Any(s => s.ImplementationInstance is WorkerDependency item && item.Identity == identity))
+        if (services.Any(identity, static (identity, s) => s.ImplementationInstance is WorkerDependency item && item.Identity == identity))
             throw new ArgumentException("Duplicate dependency.", nameof(identity));
         var dependency = new WorkerDependency(identity);
         services.AddSingleton(dependency);

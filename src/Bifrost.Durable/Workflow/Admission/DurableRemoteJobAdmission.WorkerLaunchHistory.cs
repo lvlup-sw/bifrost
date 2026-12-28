@@ -1,5 +1,6 @@
 using System.Data;
 
+using Bifrost.Collections;
 using Bifrost.Contracts;
 
 using Bifrost.Durable.Workflow.Supervisor;
@@ -38,7 +39,7 @@ internal sealed partial class DurableRemoteJobAdmission : IRemoteJobWorkerLaunch
             return null;
         }
 
-        if (launches.Any(launch => launch.Request.Address != intent.Address || launch.Request.LaunchId != launch.Id))
+        if (launches.Any(intent, static (intent, launch) => launch.Request.Address != intent.Address || launch.Request.LaunchId != launch.Id))
         {
             throw new InvalidOperationException("Supervisor launch history belongs to a different workflow visit.");
         }

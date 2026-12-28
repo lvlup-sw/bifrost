@@ -9,6 +9,7 @@ using System.Collections.Immutable;
 #if BIFROST_ANALYZER
 namespace Bifrost.Generators.ServiceModel;
 #else
+using Bifrost.Collections;
 namespace Bifrost.Services;
 #endif
 
@@ -112,5 +113,5 @@ internal static class DispatchOutcomeDefaults
         ?? throw new ArgumentOutOfRangeException(nameof(disposition), "Select a non-success dispatch outcome.");
 
     internal static IEnumerable<EdgeDefinition> Fill(IReadOnlyCollection<EdgeDefinition> edges)
-        => edges.Concat(Defaults.Where(fallback => !edges.Any(edge => edge?.Kind == fallback.Kind)));
+        => edges.Concat(Defaults.Where(fallback => !edges.Any(fallback, static (fallback, edge) => edge?.Kind == fallback.Kind)));
 }

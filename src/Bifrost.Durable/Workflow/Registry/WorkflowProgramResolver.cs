@@ -9,6 +9,7 @@ using System.Collections.Frozen;
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using Bifrost.Collections;
 using Bifrost.Execution.Continuation;
 using Bifrost.Execution.Portable;
 using Bifrost.Services.Compilation;
@@ -337,7 +338,7 @@ internal sealed class WorkflowProgramResolver
         }
 
         var view = await this.ReadAsync(tenant, new ProgramService(string.Empty, string.Empty), [graphDigest], cancellationToken);
-        return view.Programs.FirstOrDefault(entry => entry.Digest.Value == graphDigest) is { Bytes: { } bytes }
+        return view.Programs.FirstOrDefault(graphDigest, static (graphDigest, entry) => entry.Digest.Value == graphDigest) is { Bytes: { } bytes }
             ? this.Admit(tenant, graphDigest, bytes)
             : null;
     }
@@ -402,7 +403,7 @@ internal sealed class WorkflowProgramResolver
             var stamp = this.ReadInvalidationStamp(tenant);
             string[] held = this.published.ContainsKey(key) ? [digest.Value] : [];
             var catalog = await this.ReadAsync(tenant, new ProgramService(string.Empty, string.Empty), [digest.Value], cancellationToken, held);
-            view = catalog.Programs.FirstOrDefault(entry => entry.Digest == digest) is { } entry
+            view = catalog.Programs.FirstOrDefault(digest, static (digest, entry) => entry.Digest == digest) is { } entry
                 ? new StartView(this.clock.GetTimestamp(), entry.Digest.Value, null, entry.Retired, entry.Bytes)
                 : new StartView(this.clock.GetTimestamp(), null, null, false, null);
             this.TryCacheStartView(this.retirements, key, tenant, stamp, view);

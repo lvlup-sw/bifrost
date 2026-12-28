@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 
+using Bifrost.Collections;
 using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -104,7 +105,7 @@ public sealed partial class DurableWorkerHandlerBuilder
             throw new ArgumentException("The retained activation does not belong to the retained worker role's graph.", nameof(activation));
         }
 
-        if (this.activations.Any(served => served.Activation.Identity == activation.Identity))
+        if (this.activations.Any(activation, static (activation, served) => served.Activation.Identity == activation.Identity))
         {
             throw new ArgumentException("The worker already serves this activation.", nameof(activation));
         }
@@ -201,11 +202,11 @@ public sealed partial class DurableWorkerHandlerBuilder
     }
 
     private static WorkerJobContract? Declared(WorkerManifest role, string job, long version, string inputSchema, string resultSchema) =>
-        role.Jobs.SingleOrDefault(contract => contract.Key.Name == job && contract.Key.Version == version &&
-            contract.InputSchema == inputSchema && contract.ResultSchema == resultSchema);
+        role.Jobs.SingleOrDefault((job, version, inputSchema, resultSchema), static (state, contract) => contract.Key.Name == state.job && contract.Key.Version == state.version &&
+            contract.InputSchema == state.inputSchema && contract.ResultSchema == state.resultSchema);
 
     internal string GraphFor(string activationId) =>
-        this.activations.Single(item => item.Activation.Identity == activationId).Role.Header.GraphDigest;
+        this.activations.Single(activationId, static (activationId, item) => item.Activation.Identity == activationId).Role.Header.GraphDigest;
 
     private sealed record ServedActivation(WorkerManifest Role, ActivationManifest Activation, ActivatedJobExecutable[] Deployed);
 

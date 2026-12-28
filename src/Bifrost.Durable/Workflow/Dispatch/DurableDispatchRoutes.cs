@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json.Serialization;
 
+using Bifrost.Collections;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
@@ -552,7 +553,7 @@ public sealed class DurableDispatchRoutes
 
     internal void RequireSupervisorBudget(string budget)
     {
-        if (this.routes.Values.Any(route => !this.dependencies.ContainsKey((route.GraphDigest, route.Job)) && route.DependencyQuota is null && route.Dependency is { } dependency && dependency != budget))
+        if (this.routes.Values.Any((owner: this, budget), static (state, route) => !state.owner.dependencies.ContainsKey((route.GraphDigest, route.Job)) && route.DependencyQuota is null && route.Dependency is { } dependency && dependency != state.budget))
         {
             throw new InvalidOperationException("The isolated supervisor budget must match the declared dependency of every route it serves.");
         }

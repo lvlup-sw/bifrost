@@ -9,6 +9,7 @@ using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Bifrost.Collections;
 using Bifrost.Services;
 
 namespace Bifrost.Services.Compilation;
@@ -182,8 +183,7 @@ public sealed class ActivationManifest
         }
 
         var jobs = worker.Jobs.ToDictionary(job => job.Key);
-        return coordinator.Jobs.All(job =>
-            jobs.TryGetValue(job.Key, out var contract)
+        return coordinator.Jobs.All(jobs, static (jobs, job) => jobs.TryGetValue(job.Key, out var contract)
             && StringComparer.Ordinal.Equals(contract.InputSchema, job.InputSchema)
             && StringComparer.Ordinal.Equals(contract.ResultSchema, job.ResultSchema));
     }

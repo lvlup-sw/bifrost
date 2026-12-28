@@ -2,6 +2,7 @@ using System.Text.Json;
 
 using Npgsql;
 
+using Bifrost.Collections;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Effects;
 using Bifrost.Durable.Workflow.Recovery;
@@ -41,7 +42,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                 }
 
                 var run = visit.Visit.Intent.Run;
-                if (roles is not null && !roles.Any(role => role.GraphDigest == run.GraphDigest &&
+                if (roles is not null && !roles.Any(run, static (run, role) => role.GraphDigest == run.GraphDigest &&
                         (role.ActivationId is null || role.ActivationId == run.ActivationId)))
                 {
                     return default;
@@ -459,13 +460,13 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
 
         var plans = effectPlan.Describe(request);
         if (selected.OccurrenceId != request.EffectId || plans is null ||
-            plans.Count is < 1 or > 500 || plans.Any(effect => effect.Key.OccurrenceId != request.EffectId) ||
+            plans.Count is < 1 or > 500 || plans.Any(request, static (request, effect) => effect.Key.OccurrenceId != request.EffectId) ||
             plans.Select(effect => effect.Key).Distinct().Count() != plans.Count)
         {
             throw new InvalidOperationException("The compensable effect must come from the complete pinned launch effect plan.");
         }
 
-        return plans.SingleOrDefault(effect => effect.Key == selected)
+        return plans.SingleOrDefault(selected, static (selected, effect) => effect.Key == selected)
             ?? throw new InvalidOperationException("The selected compensation occurrence was not authored by this activation.");
     }
 

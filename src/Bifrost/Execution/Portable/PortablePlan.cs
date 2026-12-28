@@ -10,6 +10,7 @@ using System.Collections.Frozen;
 using System.Collections.Immutable;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using Bifrost.Collections;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -204,7 +205,7 @@ internal sealed class PortableFunctions : IContinuationBindings
     public PortableWorkflowCost CostOf(WorkflowTransitionTable table) =>
         this.costs.GetOrAdd(table, static (key, functions) => PortableCostModel.Analyze(
             functions.service.Graph,
-            functions.service.Graph.Workflows.First(workflow => workflow.Key == key.Key)), this);
+            functions.service.Graph.Workflows.First(key, static (key, workflow) => workflow.Key == key.Key)), this);
 
     /// <summary>Gives the plan of one workflow: the programs of its pure nodes by the integer slot of each node.</summary>
     /// <param name="table">The transition table of a workflow of this program.</param>
@@ -305,7 +306,7 @@ internal sealed class PortableFunctions : IContinuationBindings
     {
         if (StringComparer.Ordinal.Equals(migration.SourceGraphDigest, this.service.Digest))
         {
-            var sameProgramWorkflow = this.service.Graph.Workflows.FirstOrDefault(candidate => candidate.Key == migration.SourceWorkflow);
+            var sameProgramWorkflow = this.service.Graph.Workflows.FirstOrDefault(migration, static (migration, candidate) => candidate.Key == migration.SourceWorkflow);
             return sameProgramWorkflow is null ? null : this.Shape(sameProgramWorkflow.StateSchema);
         }
 

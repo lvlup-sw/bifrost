@@ -3,6 +3,7 @@ using System.Collections.Immutable;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
+using Bifrost.Collections;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
@@ -210,7 +211,7 @@ public sealed class WorkerBindings
         if ((activation.GraphDigest != manifest.Header.GraphDigest && !RoleArtifacts.CarriesOwnDigest(manifest)) || activation.Service != manifest.Header.ServiceKey
             || implementations.Length != contracts.Count
             || implementations.Select(item => item.Job).Distinct().Count() != contracts.Count
-            || implementations.Any(item => !contracts.ContainsKey(item.Job) || item != activation.GetExecutable(item.Job)))
+            || implementations.Any((owner: this, activation), static (state, item) => !state.owner.contracts.ContainsKey(item.Job) || item != state.activation.GetExecutable(item.Job)))
         {
             throw new ArgumentException("The loaded worker implementations do not match the pinned activation.", nameof(deployed));
         }

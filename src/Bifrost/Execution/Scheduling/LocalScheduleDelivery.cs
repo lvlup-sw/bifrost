@@ -11,6 +11,7 @@ using System.ComponentModel;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
+using Bifrost.Collections;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Bifrost.Services.Routes;
@@ -170,9 +171,9 @@ public sealed class LocalScheduleBindings
         var bySchedule = bindings.ToFrozenDictionary(binding => binding.Schedule, StringComparer.Ordinal);
         var jobs = manifest.Jobs.ToDictionary(job => job.Key);
         if (manifest.Schedules.Length == 0 || manifest.Schedules.Length != bySchedule.Count ||
-            manifest.Schedules.Any(schedule => !bySchedule.TryGetValue(schedule.Key, out var binding) ||
+            manifest.Schedules.Any((bySchedule, jobs), static (state, schedule) => !state.bySchedule.TryGetValue(schedule.Key, out var binding) ||
                 schedule.Target != binding.Target || schedule.Job != binding.Job ||
-                (schedule.Target == ScheduleTargetKind.Job && (!jobs.TryGetValue(schedule.Job, out var job) || job.InputSchema != binding.Schema)) ||
+                (schedule.Target == ScheduleTargetKind.Job && (!state.jobs.TryGetValue(schedule.Job, out var job) || job.InputSchema != binding.Schema)) ||
                 schedule.Input is not { InputSchemas: [PlatformSchemas.Occurrence] } projection ||
                 projection.Id != binding.Projection || projection.OutputSchema != binding.Schema))
         {

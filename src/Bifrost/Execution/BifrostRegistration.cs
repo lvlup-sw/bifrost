@@ -3,6 +3,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
+using Bifrost.Collections;
 using Bifrost.Services.Routes;
 using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
@@ -260,7 +261,7 @@ public sealed class BifrostServiceBuilder
 
         var children = this.Service.Transitions.SelectMany(table => table.Nodes.Values)
             .Where(node => node.Subworkflow is not null).Select(node => node.Subworkflow!.Workflow).ToHashSet();
-        if (this.Service.Transitions.Any(table => children.Contains(table.Key) && table.Nodes.Values.Any(node => node.Compensation is not null)))
+        if (this.Service.Transitions.Any(children, static (children, table) => children.Contains(table.Key) && table.Nodes.Values.Any(node => node.Compensation is not null)))
         {
             throw new InvalidOperationException("A child workflow with compensation requires a durable host.");
         }
@@ -325,13 +326,13 @@ public sealed class BifrostServiceBuilder
             throw new ArgumentOutOfRangeException(nameof(workClass));
         }
 
-        var declaration = this.Service.Worker.Jobs.SingleOrDefault(item => item.Key.Name == job.Key.Job && item.Key.Version == job.Key.Version);
+        var declaration = this.Service.Worker.Jobs.SingleOrDefault(job, static (job, item) => item.Key.Name == job.Key.Job && item.Key.Version == job.Key.Version);
         if (job.Key.Service != this.Service.Graph.ServiceKey || declaration?.InputSchema != job.InputSchema || declaration.ResultSchema != job.ResultSchema)
         {
             throw new ArgumentException("The handle does not match a job and both schemas in the service declaration.", nameof(job));
         }
 
-        var route = this.Service.Dispatcher.Jobs.Single(item => item.Key == declaration.Key);
+        var route = this.Service.Dispatcher.Jobs.Single(declaration, static (declaration, item) => item.Key == declaration.Key);
         if (retry is { MaximumAttempts: > 1 } && route.Recovery != JobRecovery.Idempotent)
         {
             throw new ArgumentException("Multiple local attempts require an explicitly idempotent job.", nameof(retry));

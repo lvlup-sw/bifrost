@@ -1,3 +1,4 @@
+using Bifrost.Collections;
 using Bifrost.Contracts;
 
 using Microsoft.Extensions.DependencyInjection;
@@ -112,7 +113,7 @@ internal sealed class DurableWorkflowRunCensus(
         var activation = activationId is null ? null : catalog.Find(activationId);
         var standing = activation is null ? WorkflowActivationStandingV1.NotServed
             : ReferenceEquals(activation, catalog.Current) ? WorkflowActivationStandingV1.Current : WorkflowActivationStandingV1.Retained;
-        var nodes = activation?.Coordinator.Workflows.FirstOrDefault(flow => flow.Key == group.Workflow)?.Nodes
+        var nodes = activation?.Coordinator.Workflows.FirstOrDefault(group, static (group, flow) => flow.Key == group.Workflow)?.Nodes
             .ToDictionary(node => node.Key, node => node.Kind, StringComparer.Ordinal);
         long sleeping = 0, signal = 0, approval = 0;
         foreach (var (node, count) in group.ByNextNode)

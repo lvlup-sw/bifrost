@@ -1,3 +1,4 @@
+using Bifrost.Collections;
 using Bifrost.Contracts;
 
 using Microsoft.Extensions.DependencyInjection;
@@ -20,7 +21,7 @@ public static partial class DurableRemoteJobRegistration
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(input);
         services.AddBifrostDurableRemoteJobAdmission();
-        if (services.Any(item => item.ServiceType == typeof(IRemoteJobAdmission) && Equals(item.ServiceKey, input.Job)))
+        if (services.Any(input, static (input, item) => item.ServiceType == typeof(IRemoteJobAdmission) && Equals(item.ServiceKey, input.Job)))
         {
             throw new ArgumentException("This versioned job already has a typed admission registration.", nameof(input));
         }

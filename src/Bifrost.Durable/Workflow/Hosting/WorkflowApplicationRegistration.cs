@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 
+using Bifrost.Collections;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
@@ -261,8 +262,7 @@ public sealed class PostgresWorkflowBuilder
 
         RoleRequirements[] roles = [RoleArtifacts.Requirements(service.Coordinator), RoleArtifacts.Requirements(service.Dispatcher),
             RoleArtifacts.Requirements(service.Worker)];
-        if (deployment.Capabilities.IsDefault || deployment.Capabilities.Any(grant =>
-            !roles.Any(role => role.Header.RequiredCapabilities.Contains(grant, StringComparer.Ordinal))))
+        if (deployment.Capabilities.IsDefault || deployment.Capabilities.Any(roles, static (roles, grant) => !roles.Any(grant, static (grant, role) => role.Header.RequiredCapabilities.Contains(grant, StringComparer.Ordinal))))
         {
             throw new InvalidOperationException("Grant only capabilities required by the selected workflow roles.");
         }

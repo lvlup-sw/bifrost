@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
+using Bifrost.Collections;
 using Bifrost.Execution.Scheduling;
 
 using Bifrost.Services;
@@ -638,7 +639,7 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
         var binding = this.fairness.GetValueOrDefault(pool.Key);
         if ((pool.FairnessKey is null) != (binding is null) || (binding is null) != (configured.FairnessKey is null) ||
             (pool.FairnessKey is { } contract && (!binding!.Matches(contract) ||
-                this.jobs.Values.Any(job => job.Pool == pool.Key && !contract.InputSchemas.SequenceEqual([job.InputSchema])))))
+                this.jobs.Values.Any((pool, contract), static (state, job) => job.Pool == state.pool.Key && !state.contract.InputSchemas.SequenceEqual([job.InputSchema])))))
         {
             throw new ArgumentException("The dispatcher needs a matching fairness projection and key limits for each keyed pool.", nameof(limits));
         }

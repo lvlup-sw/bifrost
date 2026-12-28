@@ -1,3 +1,4 @@
+using Bifrost.Collections;
 using Bifrost.Contracts;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -23,8 +24,8 @@ public static class PortableJobHandles
         ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(result);
-        var declaration = catalog.Jobs.SingleOrDefault(job => job.Identity.Service == catalog.Header.ServiceKey &&
-            job.Identity.Job == key.Name && job.Identity.Version == key.Version);
+        var declaration = catalog.Jobs.SingleOrDefault((catalog, key), static (state, job) => job.Identity.Service == state.catalog.Header.ServiceKey &&
+            job.Identity.Job == state.key.Name && job.Identity.Version == state.key.Version);
         if (declaration is null || declaration.InputSchema != input.Id || declaration.ResultSchema != result.Id)
         {
             throw new ArgumentException("The job version and both serialization schemas must match the role catalog.", nameof(key));

@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
+using Bifrost.Collections;
 using Bifrost.Contracts;
 using Bifrost.Execution.Continuation;
 using Bifrost.Execution.Portable;
@@ -66,7 +67,7 @@ internal sealed class LocalWorkflowRegistry(
     {
         var key = new VersionedKey(handle.Workflow, handle.Version);
         return handle.Service == service.Graph.ServiceKey &&
-            service.Coordinator.Workflows.Any(flow => flow.Key == key && flow.StateSchema == handle.StateSchema)
+            service.Coordinator.Workflows.Any((handle, key), static (state, flow) => flow.Key == state.key && flow.StateSchema == state.handle.StateSchema)
             ? new WorkflowRunIdentity(tenant, deliveryKey, 1, key, service.Digest) { ActivationId = this.activation }
             : null;
     }

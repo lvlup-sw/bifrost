@@ -8,6 +8,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
+using Bifrost.Collections;
 using Bifrost.Conventions;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Recovery;
@@ -313,7 +314,7 @@ public static partial class PostgresScheduleRegistration
         }
 
         var byGraph = bindings.ToFrozenDictionary(binding => binding.GraphDigest, StringComparer.Ordinal);
-        if (byGraph.Count == 0 || byGraph.Values.Any(binding => binding.Service != options.Service))
+        if (byGraph.Count == 0 || byGraph.Values.Any(options, static (options, binding) => binding.Service != options.Service))
         {
             throw new ArgumentException("Delivery needs compiled bindings for the configured service.", nameof(bindings));
         }

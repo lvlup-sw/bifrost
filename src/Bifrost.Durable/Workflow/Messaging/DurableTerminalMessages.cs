@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using Bifrost.Collections;
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
@@ -261,7 +262,7 @@ internal sealed class DurableTerminalMessages : IAsyncDisposable
     private (TerminalMessageCodec Codec, Uri Destination) Resolve(WorkflowActivation activation, TerminalEmission emission)
     {
         var schema = StringPool.Shared.GetOrAdd(emission.Projection.OutputSchema);
-        var digest = activation.Manifest.CoordinatorReaders.Single(reader => reader.Name == schema).Digest;
+        var digest = activation.Manifest.CoordinatorReaders.Single(schema, static (schema, reader) => reader.Name == schema).Digest;
         if (!this.catalog.TryGetValue((schema, emission.MessageVersion, digest), out var codec))
         {
             throw new InvalidOperationException($"Missing terminal codec for {schema} version {emission.MessageVersion} and reader {digest}.");
@@ -287,7 +288,7 @@ internal sealed class TerminalMessagePreflight(IServiceProvider services, IEnume
     {
         var catalog = services.GetService<WorkflowActivationCatalog>();
         var emitting = catalog?.Activations.Where(a => a.Coordinator.Header.RoleSchemaVersion == 2).ToArray() ?? [];
-        if (roles.Any(role => role.SchemaVersion == 2 && !emitting.Any(a => a.Manifest.GraphDigest == role.GraphDigest)))
+        if (roles.Any(emitting, static (emitting, role) => role.SchemaVersion == 2 && !emitting.Any(role, static (role, a) => a.Manifest.GraphDigest == role.GraphDigest)))
         {
             throw new InvalidOperationException("The emitting coordinator requires its pinned workflow activation.");
         }

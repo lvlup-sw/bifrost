@@ -1,5 +1,6 @@
 using System.Data;
 
+using Bifrost.Collections;
 using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -45,7 +46,7 @@ public static class DurablePoolAdministration
         DurableVirtualPriority replacement, CancellationToken cancellationToken)
     {
         var limits = routes.LimitsInPool(pool).ToArray();
-        if (limits.Length == 0 || limits.Any(route => route.FirstInFirstOut || route.VirtualPriority != replacement))
+        if (limits.Length == 0 || limits.Any(replacement, static (replacement, route) => route.FirstInFirstOut || route.VirtualPriority != replacement))
         {
             throw new InvalidOperationException("Register the replacement ordering on every route of the pool on the deployment host before changing it.");
         }
