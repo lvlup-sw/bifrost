@@ -287,7 +287,7 @@ internal sealed class LocalStandaloneJobs(LocalStartLedger ledger, IJobStartPoli
 
         try
         {
-            if (WireJson.Serialize(start).Length > 1_048_576)
+            if (WireJson.MeasureSerializedByteCount(start) > 1_048_576)
             {
                 return new JobStartResult.Rejected(JobStartFailure.InvalidRequest);
             }

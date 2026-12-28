@@ -244,9 +244,125 @@ public sealed class ContinuationOptimizationParityTests
         await Assert.That(replay.GetProperty("v").GetInt32()).IsEqualTo(42);
         await Assert.That(memoizer.Count).IsEqualTo(1);
 
+        var retainedOther = new AttemptStepKey("tenant-a", Guid.NewGuid().ToString("N"), "other-step");
+        _ = await memoizer.StoreIfAbsentAsync(retainedOther, ParseCloned("""{"keep":1}"""), "int.v1");
+        Guid unmemoizedEffectId = Guid.NewGuid();
+        memoizer.ReleaseEffect("tenant-a", unmemoizedEffectId);
+
+        long populatedBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 64; i++)
+        {
+            memoizer.ReleaseEffect("tenant-a", unmemoizedEffectId);
+        }
+
+        long populatedAfter = GC.GetAllocatedBytesForCurrentThread();
+        await Assert.That(populatedAfter - populatedBefore).IsEqualTo(0L);
+        await Assert.That(memoizer.Count).IsEqualTo(2);
+
         memoizer.ReleaseEffect("tenant-a", effectId);
-        await Assert.That(memoizer.Count).IsEqualTo(0);
+        await Assert.That(memoizer.Count).IsEqualTo(1);
         await Assert.That(await memoizer.TryReadAsync(stepKey, "int.v1")).IsNull();
+    }
+
+    /// <summary>Verifies exact outcome and state parity between C# <see cref="IContinuationBindings"/> and Format-4 portable continuation evaluation.</summary>
+    /// <returns>The asynchronous test.</returns>
+    [Test]
+    public async Task PortableProgramAndCSharpContinuationBindingsProduceIdenticalOutcomesAndStates()
+    {
+        const string stateSchema = "parity.portable.state.v1";
+        const string reqSchema = "parity.charge.req.v1";
+        const string resSchema = "parity.charge.res.v1";
+        var wfKey = new VersionedKey("portable-parity-flow", 1);
+        var jobKey = new VersionedKey("charge", 1);
+        var pool = new PoolDefinition("work", PoolOrdering.TenantRotation, 16, 4, 1, 16);
+        var jobDef = new JobDefinition(
+            jobKey,
+            pool.Key,
+            reqSchema,
+            resSchema,
+            JobRecovery.Idempotent,
+            null,
+            null,
+            new BindingReference("charge.handler", [reqSchema], resSchema));
+        var typedJob = new TypedJob<int, int>(jobKey, new Schema<int>(reqSchema), new Schema<int>(resSchema));
+
+        var csharpWf = new WorkflowDefinition(
+            wfKey,
+            stateSchema,
+            "init",
+            [
+                new NodeDefinition("init", NodeKind.Step, [new EdgeDefinition(EdgeKind.Next, "to-route", "route")], Function: new BindingReference("fn.init", [stateSchema], stateSchema)),
+                new NodeDefinition("route", NodeKind.Branch, [
+                    new EdgeDefinition(EdgeKind.Case, "when-vip", "vip-boost", new BindingReference("fn.is-vip", [stateSchema], PlatformSchemas.Boolean)),
+                    new EdgeDefinition(EdgeKind.Otherwise, "otherwise", "loop-head")]),
+                new NodeDefinition("vip-boost", NodeKind.Step, [new EdgeDefinition(EdgeKind.Next, "to-loop", "loop-head")], Function: new BindingReference("fn.vip-boost", [stateSchema], stateSchema)),
+                new NodeDefinition("loop-head", NodeKind.Loop, [
+                    new EdgeDefinition(EdgeKind.Iterate, "iter", "loop-body", new BindingReference("fn.loop-guard", [stateSchema], PlatformSchemas.Boolean)),
+                    new EdgeDefinition(EdgeKind.Exit, "exit", "charge-step")], MaxIterations: 4),
+                new NodeDefinition("loop-body", NodeKind.Step, [new EdgeDefinition(EdgeKind.Next, "back", "loop-head")], Function: new BindingReference("fn.loop-step", [stateSchema], stateSchema)),
+                new NodeDefinition("charge-step", NodeKind.Dispatch, [
+                    new EdgeDefinition(EdgeKind.Success, "ok", "done", new BindingReference("fn.apply-charge", [stateSchema, resSchema], stateSchema)),
+                    new EdgeDefinition(EdgeKind.Failure, "fail"),
+                    new EdgeDefinition(EdgeKind.Cancelled, "cancel"),
+                    new EdgeDefinition(EdgeKind.Superseded, "superseded"),
+                    new EdgeDefinition(EdgeKind.ReviewRequired, "review")],
+                    Dispatch: new DispatchDefinition(
+                        jobKey,
+                        new BindingReference("fn.charge-req", [stateSchema], reqSchema),
+                        null,
+                        new BindingReference("fn.deadline", [stateSchema], PlatformSchemas.Instant))),
+                new NodeDefinition("done", NodeKind.End, []),
+            ]);
+
+        var csharpCompiled = ServiceCompiler.Compile(new ServiceDefinition("portable-parity-svc", 1, [pool], [jobDef], [csharpWf], [], [], [], [])).Service
+            ?? throw new InvalidOperationException("The C# parity service failed to compile.");
+        var portableCompiled = CompilePortableOrderParityService(wfKey, stateSchema, reqSchema, resSchema);
+
+        var intTypeInfo = (JsonTypeInfo<int>)JsonSerializerOptions.Web.GetTypeInfo(typeof(int));
+        var csJobs = new LocalWorkflowJobs();
+        csJobs.Bind(typedJob, intTypeInfo, intTypeInfo);
+        var ptJobs = new LocalWorkflowJobs();
+        ptJobs.Bind(typedJob, intTypeInfo, intTypeInfo);
+
+        var limits = new Dictionary<string, LocalPoolLimits>
+        {
+            ["work"] = new() { Pending = 16, PendingPerTenant = 16, Concurrency = 4 },
+        };
+        await using var csDispatcher = new LocalDispatcher(
+            csharpCompiled.Dispatcher,
+            new WorkerBindings(csharpCompiled.Worker, csharpCompiled.Digest)
+                .Bind(typedJob, "charge.handler", static (_, amount, _) => ValueTask.FromResult(amount * 2))
+                .Build(),
+            csharpCompiled.Digest,
+            limits);
+        await using var ptDispatcher = new LocalDispatcher(
+            portableCompiled.Dispatcher,
+            new WorkerBindings(portableCompiled.Worker, portableCompiled.Worker.Header.GraphDigest)
+                .Bind(typedJob, "charge.handler", static (_, amount, _) => ValueTask.FromResult(amount * 2))
+                .Build(),
+            portableCompiled.Dispatcher.Header.GraphDigest,
+            limits);
+
+        var csRunner = new LocalWorkflowRunner(csharpCompiled, new PortableOrderParityCSharpBindings(), csDispatcher, csJobs);
+        var ptRunner = new LocalWorkflowRunner(portableCompiled, new ThrowingContinuationBindings(), ptDispatcher, ptJobs);
+
+        for (int i = 0; i < 64; i++)
+        {
+            int amount = (i * 17) % 240;
+            string tier = (i & 1) == 0 ? "vip" : "std";
+            var input = ParseCloned($$"""{"amount":{{amount}},"charged":0,"loops":0,"tier":"{{tier}}"}""");
+            var scope = new LocalWorkflowScope { Tenant = "tenant-parity", Scope = $"ord-{i}" };
+
+            var csResult = await csRunner.RunJsonAsync(wfKey, scope, input);
+            var ptResult = await ptRunner.RunJsonAsync(wfKey, scope, input);
+
+            await Assert.That(csResult.Outcome).IsEqualTo(EdgeKind.Success);
+            await Assert.That(ptResult.Outcome).IsEqualTo(EdgeKind.Success);
+            await Assert.That(ptResult.State.GetProperty("amount").GetInt32()).IsEqualTo(csResult.State.GetProperty("amount").GetInt32());
+            await Assert.That(ptResult.State.GetProperty("charged").GetInt32()).IsEqualTo(csResult.State.GetProperty("charged").GetInt32());
+            await Assert.That(ptResult.State.GetProperty("loops").GetInt32()).IsEqualTo(csResult.State.GetProperty("loops").GetInt32());
+            await Assert.That(ptResult.State.GetProperty("tier").GetString()).IsEqualTo(csResult.State.GetProperty("tier").GetString());
+        }
     }
 
     /// <summary>Verifies quiescent signal mailbox pruning bounds memory while preserving pre-buffered future deliveries.</summary>
@@ -535,5 +651,105 @@ public sealed class ContinuationOptimizationParityTests
             binding.Id == "sig.add"
                 ? JsonSerializer.SerializeToElement(arguments[0].GetInt32() + arguments[1].GetInt32())
                 : throw new InvalidOperationException(binding.Id);
+    }
+
+    private static CompiledService CompilePortableOrderParityService(
+        VersionedKey wfKey,
+        string stateSchema,
+        string reqSchema,
+        string resSchema)
+    {
+        const string stateShape = """{"closed":true,"properties":{"amount":{"type":"integer"},"charged":{"type":"integer"},"loops":{"type":"integer"},"tier":{"type":"string"}},"required":["amount","charged","loops","tier"],"type":"object"}""";
+        const string intShape = """{"type":"integer"}""";
+        static string Digest(string s) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(s)));
+        static string Field(string input, params string[] path) =>
+            "{\"kind\":\"field\",\"input\":\"" + input + "\",\"path\":[" + string.Join(",", path.Select(static p => "\"" + p + "\"")) + "]}";
+        static string LitInt(int v) => "{\"kind\":\"literal\",\"value\":{\"type\":\"integer\",\"value\":" + v + "}}";
+        static string LitStr(string v) => "{\"kind\":\"literal\",\"value\":{\"type\":\"string\",\"value\":\"" + v + "\"}}";
+        static string LitInst(string v) => "{\"kind\":\"literal\",\"value\":{\"type\":\"instant\",\"value\":\"" + v + "\"}}";
+        static string Bin(string op, string l, string r) => "{\"kind\":\"binary\",\"left\":" + l + ",\"op\":\"" + op + "\",\"right\":" + r + "}";
+        static string All(params string[] ops) => "{\"kind\":\"all\",\"operands\":[" + string.Join(",", ops) + "]}";
+        static string Upd(params (string K, string V)[] set) =>
+            "{\"kind\":\"update\",\"target\":" + Field("state") + ",\"set\":[" + string.Join(",", set.Select(static m => "{\"path\":[\"" + m.K + "\"],\"value\":" + m.V + "}")) + "]}";
+
+        string initExpr = Upd(("amount", Bin("add", Field("state", "amount"), LitInt(5))));
+        string isVipGuard = All(
+            Bin("equal", Field("state", "tier"), LitStr("vip")),
+            Bin("greater-than", Field("state", "amount"), LitInt(99)));
+        string vipBoostExpr = Upd(("amount", Bin("add", Field("state", "amount"), LitInt(20))));
+        string loopGuard = Bin("less-than", Field("state", "loops"), LitInt(3));
+        string loopBodyExpr = Upd(
+            ("loops", Bin("add", Field("state", "loops"), LitInt(1))),
+            ("amount", Bin("add", Field("state", "amount"), LitInt(2))));
+        string applyChargeExpr = Upd(("charged", Field("result")));
+
+        var steps = new[]
+        {
+            "{\"kind\":\"Step\",\"key\":\"init\",\"expression\":" + initExpr + ",\"routes\":[{\"kind\":\"Next\",\"label\":\"to-route\",\"target\":\"route\"}]}",
+            "{\"kind\":\"Branch\",\"key\":\"route\",\"routes\":[{\"kind\":\"Case\",\"label\":\"when-vip\",\"target\":\"vip-boost\",\"expression\":" + isVipGuard + "},{\"kind\":\"Otherwise\",\"label\":\"otherwise\",\"target\":\"loop-head\"}]}",
+            "{\"kind\":\"Step\",\"key\":\"vip-boost\",\"expression\":" + vipBoostExpr + ",\"routes\":[{\"kind\":\"Next\",\"label\":\"to-loop\",\"target\":\"loop-head\"}]}",
+            "{\"kind\":\"Loop\",\"key\":\"loop-head\",\"maxIterations\":4,\"routes\":[{\"kind\":\"Iterate\",\"label\":\"iter\",\"target\":\"loop-body\",\"expression\":" + loopGuard + "},{\"kind\":\"Exit\",\"label\":\"exit\",\"target\":\"charge-step\"}]}",
+            "{\"kind\":\"Step\",\"key\":\"loop-body\",\"expression\":" + loopBodyExpr + ",\"routes\":[{\"kind\":\"Next\",\"label\":\"back\",\"target\":\"loop-head\"}]}",
+            "{\"kind\":\"Dispatch\",\"key\":\"charge-step\",\"dispatch\":{\"deadline\":" + LitInst("9000-01-01T00:00:00.000Z") + ",\"job\":{\"name\":\"charge\",\"version\":1},\"request\":" + Field("state", "amount") + "},\"routes\":["
+                + "{\"kind\":\"Success\",\"label\":\"ok\",\"target\":\"done\",\"expression\":" + applyChargeExpr + "},"
+                + "{\"kind\":\"Failure\",\"label\":\"fail\"},{\"kind\":\"Cancelled\",\"label\":\"cancel\"},{\"kind\":\"Superseded\",\"label\":\"superseded\"},{\"kind\":\"ReviewRequired\",\"label\":\"review\"}]}",
+            "{\"kind\":\"End\",\"key\":\"done\"}",
+        };
+
+        var schemas = new (string Id, string Shape)[]
+        {
+            (stateSchema, stateShape),
+            (reqSchema, intShape),
+            (resSchema, intShape),
+        };
+
+        string doc = "{\"serviceKey\":\"portable-parity-svc\",\"formatVersion\":4,\"schemas\":["
+            + string.Join(",", schemas.Select(static s => "{\"id\":\"" + s.Id + "\",\"digest\":\"" + Digest(s.Shape) + "\",\"shape\":" + s.Shape + "}"))
+            + "],\"pools\":[{\"capacity\":16,\"key\":\"work\",\"maximumCapacity\":16,\"minimumCapacity\":4,\"ordering\":\"TenantRotation\",\"perTenantConcurrency\":4}]"
+            + ",\"jobs\":[{\"handler\":\"charge.handler\",\"inputSchema\":\"" + reqSchema + "\",\"key\":{\"name\":\"charge\",\"version\":1},\"pool\":\"work\",\"recovery\":\"Idempotent\",\"resultSchema\":\"" + resSchema + "\"}]"
+            + ",\"workflows\":[{\"key\":{\"name\":\"" + wfKey.Name + "\",\"version\":" + wfKey.Version + "},\"stateSchema\":\"" + stateSchema + "\",\"entry\":\"init\",\"steps\":["
+            + string.Join(",", steps) + "]}],\"schedules\":[],\"requiredCapabilities\":[],\"roleContracts\":[],\"imports\":[]}";
+
+        var compiled = ServiceCompiler.CompileJson(doc);
+        return compiled.Service ?? throw new InvalidOperationException(string.Join("; ", compiled.Diagnostics));
+    }
+
+    private sealed class ThrowingContinuationBindings : IContinuationBindings
+    {
+        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments) =>
+            throw new NotSupportedException($"Portable workflow should not invoke C# binding '{binding.Id}'.");
+    }
+
+    private sealed class PortableOrderParityCSharpBindings : IContinuationBindings
+    {
+        private static readonly JsonElement TrueJson = ParseCloned("true");
+        private static readonly JsonElement FalseJson = ParseCloned("false");
+        private static readonly JsonElement FixedDeadline = ParseCloned("\"9000-01-01T00:00:00.000Z\"");
+
+        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments)
+        {
+            if (binding.Id == "fn.deadline")
+            {
+                return FixedDeadline;
+            }
+
+            var s = arguments[0];
+            int amount = s.GetProperty("amount").GetInt32();
+            int charged = s.GetProperty("charged").GetInt32();
+            int loops = s.GetProperty("loops").GetInt32();
+            string tier = s.GetProperty("tier").GetString() ?? string.Empty;
+
+            return binding.Id switch
+            {
+                "fn.init" => JsonSerializer.SerializeToElement(new { amount = amount + 5, charged, loops, tier }),
+                "fn.is-vip" => (tier == "vip" && amount > 99) ? TrueJson : FalseJson,
+                "fn.vip-boost" => JsonSerializer.SerializeToElement(new { amount = amount + 20, charged, loops, tier }),
+                "fn.loop-guard" => loops < 3 ? TrueJson : FalseJson,
+                "fn.loop-step" => JsonSerializer.SerializeToElement(new { amount = amount + 2, charged, loops = loops + 1, tier }),
+                "fn.charge-req" => JsonSerializer.SerializeToElement(amount),
+                "fn.apply-charge" => JsonSerializer.SerializeToElement(new { amount, charged = arguments[1].GetInt32(), loops, tier }),
+                _ => throw new InvalidOperationException(binding.Id),
+            };
+        }
     }
 }

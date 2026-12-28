@@ -26,6 +26,17 @@ namespace Bifrost.Infrastructure.Tests.LoopDetection;
 [Property("Category", "Unit")]
 public sealed class SimdLoopDetectorParityTests
 {
+    /// <summary>The products of the vectors are too small for a float, so the dot product is zero there while the norms are not.</summary>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    public async Task ComputeSimilarity_ProductsBelowTheFloatRange_KeepsTheAngle()
+    {
+        float[] left = [1f, 1e-30f, 0f, 0f, 0f, 0f, 0f, 0f];
+        float[] right = [0f, 1e-20f, 0f, 0f, 0f, 0f, 0f, 0f];
+
+        await Assert.That(SimdCosineSimilarity.CosineSimilarity(left, right)).IsEqualTo(1e-30).Within(1e-34);
+    }
+
     /// <summary>
     /// Verifies that SimdCosineSimilarity matches double-precision scalar cosine similarity
     /// across tail, Vector128, Vector256, and 2x-unrolled FMA vector lengths with 0 B allocated.

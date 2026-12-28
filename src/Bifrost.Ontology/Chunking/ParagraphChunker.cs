@@ -40,14 +40,13 @@ public sealed class ParagraphChunker : ITextChunker
 
         var maxWords = TokensToMaxWords(options.MaxTokens);
 
-        var paragraphs = SplitParagraphs(text);
+        var paragraphs = SplitParagraphs(text, out var totalWords);
 
         if (paragraphs.Count == 0)
         {
             return [];
         }
 
-        var totalWords = CountWords(text);
         if (totalWords <= maxWords)
         {
             return [new TextChunk(text, 0, 0, text.Length)];
@@ -64,7 +63,7 @@ public sealed class ParagraphChunker : ITextChunker
 
             while (paragraphIndex < paragraphs.Count)
             {
-                var paraWordCount = CountWords(paragraphs[paragraphIndex].Content);
+                var paraWordCount = paragraphs[paragraphIndex].WordCount;
 
                 if (currentWords > 0 && currentWords + paraWordCount > maxWords)
                 {
@@ -78,7 +77,8 @@ public sealed class ParagraphChunker : ITextChunker
             if (paragraphIndex == startParagraphIndex + 1 && currentWords > maxWords)
             {
                 var para = paragraphs[startParagraphIndex];
-                var subChunks = _sentenceChunker.Chunk(para.Content, options);
+                var paraContent = text.Substring(para.Offset, para.Length);
+                var subChunks = _sentenceChunker.Chunk(paraContent, options);
 
                 foreach (var subChunk in subChunks)
                 {
@@ -94,7 +94,7 @@ public sealed class ParagraphChunker : ITextChunker
             {
                 var startOffset = paragraphs[startParagraphIndex].Offset;
                 var lastPara = paragraphs[paragraphIndex - 1];
-                var endOffset = lastPara.Offset + lastPara.Content.Length;
+                var endOffset = lastPara.Offset + lastPara.Length;
                 var content = text[startOffset..endOffset];
 
                 chunks.Add(new TextChunk(content, chunkIndex, startOffset, endOffset));
@@ -110,27 +110,30 @@ public sealed class ParagraphChunker : ITextChunker
     // Find the end of this paragraph (look for \n\n or \r\n\r\n)
     //
     // Skip past the paragraph separator
-    private static List<ParagraphSpan> SplitParagraphs(string text)
+    private static List<ParagraphSpan> SplitParagraphs(string text, out int totalWords)
     {
         var paragraphs = new List<ParagraphSpan>();
+        var span = text.AsSpan();
+        var sumWords = 0;
         var i = 0;
 
         while (i < text.Length)
         {
             var paragraphStart = i;
-
             var paragraphEnd = FindParagraphEnd(text, i);
 
             if (paragraphEnd > paragraphStart)
             {
-                var content = text[paragraphStart..paragraphEnd];
-                paragraphs.Add(new ParagraphSpan(content, paragraphStart));
+                var length = paragraphEnd - paragraphStart;
+                var words = CountWords(span.Slice(paragraphStart, length));
+                sumWords += words;
+                paragraphs.Add(new ParagraphSpan(paragraphStart, length, words));
             }
 
-            i = paragraphEnd;
-            i = SkipParagraphSeparator(text, i);
+            i = SkipParagraphSeparator(text, paragraphEnd);
         }
 
+        totalWords = sumWords;
         return paragraphs;
     }
 
@@ -181,5 +184,5 @@ public sealed class ParagraphChunker : ITextChunker
         return i;
     }
 
-    private readonly record struct ParagraphSpan(string Content, int Offset);
+    private readonly record struct ParagraphSpan(int Offset, int Length, int WordCount);
 }

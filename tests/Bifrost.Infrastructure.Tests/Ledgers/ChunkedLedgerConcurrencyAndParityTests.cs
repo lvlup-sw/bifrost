@@ -27,6 +27,33 @@ namespace Bifrost.Infrastructure.Tests.Ledgers;
 [Property("Category", "Unit")]
 public sealed class ChunkedLedgerConcurrencyAndParityTests
 {
+    /// <summary>A token total above the range of the metric fails. It does not wrap to a negative number.</summary>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    public async Task ProgressLedger_TokenTotalAboveTheRange_Throws()
+    {
+        var entry = ProgressEntry.Create("task", "exec", "work", progressMade: true) with { TokensConsumed = int.MaxValue };
+        var ledger = (ProgressLedger)ProgressLedger.Create("task-ledger").WithEntry(entry).WithEntry(entry);
+
+        await Assert.That(() => ledger.GetMetrics()).Throws<OverflowException>();
+        await Assert.That(() => (ledger with { Entries = new List<ProgressEntry> { entry, entry } }).GetMetrics()).Throws<OverflowException>();
+    }
+
+    /// <summary>The entries can be a list that the caller still owns, so its metrics follow the list.</summary>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    public async Task ProgressLedger_EntriesOfTheCallerChange_MetricsFollow()
+    {
+        var entry = ProgressEntry.Create("task", "exec", "work", progressMade: true) with { TokensConsumed = 5 };
+        var entries = new List<ProgressEntry> { entry };
+        var ledger = ProgressLedger.Create("task-ledger") with { Entries = entries };
+        await Assert.That(ledger.GetMetrics().TotalTokensConsumed).IsEqualTo(5);
+
+        entries[0] = entry with { TokensConsumed = 7 };
+
+        await Assert.That(ledger.GetMetrics().TotalTokensConsumed).IsEqualTo(7);
+    }
+
     /// <summary>
     /// Verifies that concurrent WithEntry forks from a shared ProgressLedger across chunk boundaries
     /// remain completely isolated with zero overwritten slots.

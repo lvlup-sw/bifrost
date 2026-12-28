@@ -74,8 +74,8 @@ public sealed class InMemoryBeliefStore : IBeliefStore
     private readonly ConcurrentDictionary<string, HashSet<string>> _byCategory =
         new(Environment.ProcessorCount, 16, StringComparer.Ordinal);
 
-    private readonly object _agentLock = new();
-    private readonly object _categoryLock = new();
+    private readonly Lock[] _agentLocks = CreateStripeLocks();
+    private readonly Lock[] _categoryLocks = CreateStripeLocks();
 
     /// <summary>
     /// Initializes a new instance of the <see cref="InMemoryBeliefStore"/> class
@@ -201,7 +201,7 @@ public sealed class InMemoryBeliefStore : IBeliefStore
 
         string[] rentedCategories;
         int count;
-        lock (_agentLock)
+        lock (GetAgentIndexLock(agentId))
         {
             count = categorySet.Count;
             if (count == 0)
@@ -250,7 +250,7 @@ public sealed class InMemoryBeliefStore : IBeliefStore
 
         string[] rentedAgents;
         int count;
-        lock (_categoryLock)
+        lock (GetCategoryIndexLock(taskCategory))
         {
             count = agentSet.Count;
             if (count == 0)
@@ -570,9 +570,17 @@ public sealed class InMemoryBeliefStore : IBeliefStore
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private Lock GetAgentIndexLock(string agentId) =>
+        _agentLocks[(uint)agentId.GetHashCode(StringComparison.Ordinal) % StripeCount];
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private Lock GetCategoryIndexLock(string taskCategory) =>
+        _categoryLocks[(uint)taskCategory.GetHashCode(StringComparison.Ordinal) % StripeCount];
+
     private void AddToIndices(string agentId, string taskCategory)
     {
-        lock (_agentLock)
+        lock (GetAgentIndexLock(agentId))
         {
             var agentCategories = _byAgent.GetOrAdd(
                 agentId,
@@ -580,7 +588,7 @@ public sealed class InMemoryBeliefStore : IBeliefStore
             agentCategories.Add(taskCategory);
         }
 
-        lock (_categoryLock)
+        lock (GetCategoryIndexLock(taskCategory))
         {
             var categoryAgents = _byCategory.GetOrAdd(
                 taskCategory,
@@ -599,7 +607,7 @@ public sealed class InMemoryBeliefStore : IBeliefStore
                 key.TaskCategory);
         }
 
-        lock (_agentLock)
+        lock (GetAgentIndexLock(key.AgentId))
         {
             if (!_beliefs.TryGet(key, out _)
                 && _byAgent.TryGetValue(key.AgentId, out var agentCategories))
@@ -612,7 +620,7 @@ public sealed class InMemoryBeliefStore : IBeliefStore
             }
         }
 
-        lock (_categoryLock)
+        lock (GetCategoryIndexLock(key.TaskCategory))
         {
             if (!_beliefs.TryGet(key, out _)
                 && _byCategory.TryGetValue(key.TaskCategory, out var categoryAgents))

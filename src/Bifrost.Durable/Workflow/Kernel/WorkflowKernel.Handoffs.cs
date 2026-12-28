@@ -87,8 +87,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             entry.BusyPending = false;
             int expectedRev = entry.Continuation.ExpectedRunRevision;
             Guid carrierInvId = entry.CurrentGrant.InvocationId;
-            Guid nextEffectId = Guid.CreateVersion7();
-            string nextEffectScope = nextEffectId.ToString("N");
+            Guid nextEffectId = FastUuidV7.CreateWithHex(out string nextEffectScope);
             slot.Tenants[i] = entry.CurrentGrant.Tenant;
             slot.WfNames[i] = entry.Run.WorkflowName;
             slot.WfVers[i] = entry.Run.WorkflowVersion;
@@ -107,21 +106,21 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             slot.NextPayloads[i] = entry.Continuation.CreatePayload(entry.Run, expectedRev + 1, carrierInvId, nextEffectId, nextEffectScope);
         }
 
-        parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = slot.Ords });
-        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = slot.Tenants });
-        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = slot.WfNames });
-        parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = slot.WfVers });
-        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = slot.Scopes });
-        parameters.Add(new NpgsqlParameter<long[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, TypedValue = slot.ExpectedGens });
-        parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = slot.ExpectedRevs });
-        parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = slot.CarrierWorkIds });
-        parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = slot.PrevLeaseIds });
-        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = slot.NextNodes });
-        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = slot.StateJsons });
-        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = slot.LoopsJsons });
-        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = slot.NextEffectScopes });
-        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = slot.StagedJsons });
-        parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = slot.NextLeaseIds });
+        parameters.Add(new NpgsqlParameter<ArraySegment<int>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = new ArraySegment<int>(slot.Ords, 0, count) });
+        parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = new ArraySegment<string>(slot.Tenants, 0, count) });
+        parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = new ArraySegment<string>(slot.WfNames, 0, count) });
+        parameters.Add(new NpgsqlParameter<ArraySegment<int>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = new ArraySegment<int>(slot.WfVers, 0, count) });
+        parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = new ArraySegment<string>(slot.Scopes, 0, count) });
+        parameters.Add(new NpgsqlParameter<ArraySegment<long>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, TypedValue = new ArraySegment<long>(slot.ExpectedGens, 0, count) });
+        parameters.Add(new NpgsqlParameter<ArraySegment<int>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = new ArraySegment<int>(slot.ExpectedRevs, 0, count) });
+        parameters.Add(new NpgsqlParameter<ArraySegment<Guid>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = new ArraySegment<Guid>(slot.CarrierWorkIds, 0, count) });
+        parameters.Add(new NpgsqlParameter<ArraySegment<Guid>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = new ArraySegment<Guid>(slot.PrevLeaseIds, 0, count) });
+        parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = new ArraySegment<string>(slot.NextNodes, 0, count) });
+        parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = new ArraySegment<string>(slot.StateJsons, 0, count) });
+        parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = new ArraySegment<string>(slot.LoopsJsons, 0, count) });
+        parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = new ArraySegment<string>(slot.NextEffectScopes, 0, count) });
+        parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = new ArraySegment<string>(slot.StagedJsons, 0, count) });
+        parameters.Add(new NpgsqlParameter<ArraySegment<Guid>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = new ArraySegment<Guid>(slot.NextLeaseIds, 0, count) });
         parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = this.StepLeaseDuration });
         parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = !this.PrefixGenerationScope });
         return slot;
@@ -189,7 +188,15 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 Task? roundTask = Volatile.Read(ref this.slotRound)?.Task;
                 if (roundTask is { IsCompleted: false } && this.HasQueuedHandoffs())
                 {
-                    await Task.WhenAny(roundTask, Task.Delay(LaneRoundCapMilliseconds));
+                    using (var roundDelayCts = new CancellationTokenSource())
+                    {
+                        Task completedRound = await Task.WhenAny(roundTask, Task.Delay(LaneRoundCapMilliseconds, roundDelayCts.Token));
+                        if (ReferenceEquals(completedRound, roundTask))
+                        {
+                            await roundDelayCts.CancelAsync();
+                        }
+                    }
+
                     if (!this.IsActiveAndQueuedBelowRoundMinimum() && this.HasQueuedHandoffs())
                     {
                         await this.PaceAdaptiveLaneAsync(
@@ -334,17 +341,20 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 throw;
             }
 
-            if (!allApplied)
+            if (!allApplied || slot is not { } completedSlot)
             {
                 return false;
             }
 
-            this.CompleteCompactHandoffBatch(batch, slot!, rotatedAt);
+            this.CompleteCompactHandoffBatch(batch, completedSlot, rotatedAt);
             return true;
         }
         finally
         {
-            slot?.ClearReferences();
+            if (slot is { } rentedSlot)
+            {
+                this.compactHandoffBuffers.Return(rentedSlot, batch.Count);
+            }
         }
     }
 
@@ -484,8 +494,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             int expectedRev = entry.Continuation.ExpectedRunRevision;
             Guid carrierInvId = entry.CurrentGrant.InvocationId;
             Guid carrierWorkId = entry.CurrentGrant.WorkId;
-            Guid nextEffectId = Guid.CreateVersion7();
-            string nextEffectScope = nextEffectId.ToString("N");
+            Guid nextEffectId = FastUuidV7.CreateWithHex(out string nextEffectScope);
             var hydratedNextPayload = entry.Continuation.CreatePayload(entry.Run, expectedRev + 1, carrierInvId, nextEffectId, nextEffectScope);
 
             ords[i] = i;

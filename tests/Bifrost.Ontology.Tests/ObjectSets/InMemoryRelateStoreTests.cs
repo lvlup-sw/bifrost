@@ -1,4 +1,5 @@
 using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Identity;
 using Bifrost.Ontology.ObjectSets;
 using TUnit.Assertions.Enums;
 
@@ -9,6 +10,9 @@ namespace Bifrost.Ontology.Tests.ObjectSets;
 // ---------------------------------------------------------------------------
 
 public sealed record RelateNode(string Id);
+
+/// <summary>A type with no declared key. It can be stored and queried, but no relation can name it.</summary>
+public sealed record RelateNote(string Text);
 
 // DR-4 (Task 17): a reified association linking two RelateNode endpoints with
 // its own key + edge attribute, for the attributed-relate seam.
@@ -25,6 +29,7 @@ public sealed class RelateTestOntology : DomainOntology
             obj.Key(n => n.Id);
             obj.HasMany<RelateNode>("links_to");
         });
+        builder.Object<RelateNote>(obj => obj.Property(n => n.Text));
 
         builder.Association<RelateAssociation>("RelateAssociation", a =>
         {
@@ -53,6 +58,21 @@ public class InMemoryRelateStoreTests
         }
 
         return provider;
+    }
+
+    [Test]
+    public async Task StoreAsync_TypeWithoutAKey_StoresEachObjectAndRefusesARelation()
+    {
+        var provider = SeededProvider("a");
+        provider.Seed(new RelateNote("one"), "one", nameof(RelateNote));
+        await provider.StoreAsync(nameof(RelateNote), new RelateNote("two"));
+        await provider.StoreBatchAsync(nameof(RelateNote), new[] { new RelateNote("three") });
+
+        var stored = await provider.ExecuteAsync<RelateNote>(new RootExpression(typeof(RelateNote), nameof(RelateNote)));
+
+        await Assert.That(stored.Items.Select(static note => note.Text)).IsEquivalentTo(["one", "two", "three"]);
+        await Assert.That(() => ((IObjectSetWriter)provider).RelateAsync(new RelateRequest { SourceDescriptor = nameof(RelateNode), SourceId = "a", LinkName = "links_to", TargetDescriptor = nameof(RelateNote), TargetId = "one" }))
+            .Throws<MissingIdAccessorException>();
     }
 
     // -----------------------------------------------------------------------

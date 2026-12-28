@@ -23,32 +23,19 @@ namespace Bifrost.Infrastructure.Budget;
 /// </remarks>
 public sealed record WorkflowBudget : IWorkflowBudget
 {
-    private readonly Lazy<ScarcityLevel> _cachedScarcity;
+    private int _cachedScarcityState;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="WorkflowBudget"/> class.
     /// </summary>
     public WorkflowBudget()
     {
-        _cachedScarcity = new Lazy<ScarcityLevel>(ComputeOverallScarcity);
     }
 
     /// <summary>
     /// Initializes a new instance of the <see cref="WorkflowBudget"/> class.
-    /// Copy constructor that reinitializes the lazy cache.
+    /// Copy constructor that resets the cached scarcity value for the copied record.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This constructor is required because C# record copy semantics (<c>this with { ... }</c>)
-    /// copy the <see cref="Lazy{T}"/> field by reference. The original <c>Lazy</c> captures
-    /// <c>this</c> in its closure, causing the copied record to compute scarcity from the
-    /// original instance's resources instead of its own.
-    /// </para>
-    /// <para>
-    /// By providing this copy constructor, we ensure each record instance has its own
-    /// <see cref="Lazy{T}"/> that correctly references its own <see cref="Resources"/>.
-    /// </para>
-    /// </remarks>
     /// <param name="original">The original record being copied.</param>
     private WorkflowBudget(WorkflowBudget original)
     {
@@ -57,7 +44,7 @@ public sealed record WorkflowBudget : IWorkflowBudget
         Resources = original.Resources;
         CreatedAt = original.CreatedAt;
         UpdatedAt = original.UpdatedAt;
-        _cachedScarcity = new Lazy<ScarcityLevel>(ComputeOverallScarcity);
+        _cachedScarcityState = 0;
     }
 
     /// <inheritdoc />
@@ -82,8 +69,43 @@ public sealed record WorkflowBudget : IWorkflowBudget
     /// <inheritdoc />
     public ScarcityLevel OverallScarcity
     {
-        get { return _cachedScarcity.Value; }
+        get
+        {
+            var state = Volatile.Read(ref _cachedScarcityState);
+            if (state != 0)
+            {
+                return (ScarcityLevel)(state - 1);
+            }
+
+            var computed = ComputeOverallScarcity();
+            Volatile.Write(ref _cachedScarcityState, (int)computed + 1);
+            return computed;
+        }
     }
+
+    /// <inheritdoc />
+    public bool Equals(WorkflowBudget? other)
+    {
+        if (ReferenceEquals(this, other))
+        {
+            return true;
+        }
+
+        if (other is null)
+        {
+            return false;
+        }
+
+        return string.Equals(BudgetId, other.BudgetId, StringComparison.Ordinal)
+            && string.Equals(WorkflowId, other.WorkflowId, StringComparison.Ordinal)
+            && EqualityComparer<IReadOnlyDictionary<ResourceType, IResourceBudget>>.Default.Equals(Resources, other.Resources)
+            && CreatedAt.Equals(other.CreatedAt)
+            && UpdatedAt.Equals(other.UpdatedAt);
+    }
+
+    /// <inheritdoc />
+    public override int GetHashCode() =>
+        HashCode.Combine(BudgetId, WorkflowId, Resources, CreatedAt, UpdatedAt);
 
     // Return the most severe (highest ordinal) scarcity level
     private ScarcityLevel ComputeOverallScarcity()
@@ -93,9 +115,17 @@ public sealed record WorkflowBudget : IWorkflowBudget
             return ScarcityLevel.Abundant;
         }
 
-        return Resources.Values
-            .Select(r => r.Scarcity)
-            .Max();
+        var max = ScarcityLevel.Abundant;
+        foreach (var resource in Resources.Values)
+        {
+            var level = resource.Scarcity;
+            if (level > max)
+            {
+                max = level;
+            }
+        }
+
+        return max;
     }
 
     /// <inheritdoc />

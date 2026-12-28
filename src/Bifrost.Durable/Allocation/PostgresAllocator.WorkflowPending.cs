@@ -261,15 +261,9 @@ public sealed partial class PostgresAllocator
         """;
 
     private const string PrecheckPoolFullSql = """
-        SELECT (p.active_count + (SELECT count(*) FROM (
-            SELECT 1 FROM (
-                SELECT 1 FROM bifrost_allocation.open_work AS i WHERE i.pool = $1
-                UNION ALL
-                SELECT 1 FROM bifrost_allocation.pool_shard AS ps
-                CROSS JOIN LATERAL generate_series(1, ps.active_count)
-                WHERE ps.pool = $1 AND ps.active_count > 0
-            ) AS combined_open
-            LIMIT $9) AS open_rows)) >= $9
+        SELECT (p.active_count
+            + COALESCE((SELECT sum(ps.active_count) FROM bifrost_allocation.pool_shard AS ps WHERE ps.pool = $1 AND ps.active_count > 0), 0)
+            + (SELECT count(*) FROM (SELECT 1 FROM bifrost_allocation.open_work AS i WHERE i.pool = $1 LIMIT $9) AS open_rows)) >= $9
         FROM bifrost_allocation.pool AS p
         WHERE p.pool = $1 AND COALESCE(p.virtual_policy, '') = $6
             AND (p.relaxed_version, p.relaxed_sizing_input, p.relaxed_explicit, p.relaxed_stripes) = ($2, $3, $4, $5)

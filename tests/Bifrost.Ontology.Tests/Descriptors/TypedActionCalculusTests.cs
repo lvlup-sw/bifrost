@@ -851,6 +851,232 @@ public sealed class TypedActionCalculusTests
         }
     }
 
+    [Test]
+    public async Task FiniteDomainSolver_PrefixDisjunctionsWithDirectContradiction_ResolvesViaCdclClauseLearning()
+    {
+        var z = new LogicResource("Z", LogicScalarKind.Integer, false);
+        var clauses = new List<LogicFormula>();
+        for (var i = 0; i < 16; i++)
+        {
+            var prefix = new LogicResource($"A{i:D2}", LogicScalarKind.Integer, false);
+            clauses.Add(LogicFormula.Any(
+                Comparison(z, LogicComparisonOperator.Equal, IntegerLiteral(0)),
+                Comparison(prefix, LogicComparisonOperator.Equal, IntegerLiteral(0)),
+                Comparison(prefix, LogicComparisonOperator.Equal, IntegerLiteral(1))));
+        }
+
+        clauses.Add(Comparison(z, LogicComparisonOperator.Equal, IntegerLiteral(1)));
+        clauses.Add(Comparison(z, LogicComparisonOperator.Equal, IntegerLiteral(2)));
+
+        var decision = FiniteDomainSolver.IsSatisfiable(LogicFormula.All(clauses));
+
+        await Assert.That(decision.Kind).IsEqualTo(LogicDecisionKind.Unsatisfiable);
+    }
+
+    [Test]
+    public async Task FiniteDomainSolver_RandomizedMixedDomainFormulas_MatchExhaustiveOracleAndProduceIrreducibleWitnesses()
+    {
+        var count = new LogicResource("count", LogicScalarKind.Integer, true);
+        var price = new LogicResource("price", LogicScalarKind.Decimal, false);
+        var state = new LogicResource("state", LogicScalarKind.String, false);
+        var owner = new LogicResource("owner", LogicScalarKind.Symbol, false);
+        var phase = new LogicResource("phase", LogicScalarKind.Enum, false, "Phase");
+        var linkRes = new LogicResource("link|invoice", LogicScalarKind.Boolean, false);
+        var relRes = new LogicResource("relation|approver", LogicScalarKind.Boolean, false);
+
+        var p01 = PredicateDecimal.Parse("0.1");
+        var p02 = PredicateDecimal.Parse("0.2");
+        var atoms = new (LogicFormula Formula, Func<OracleState, bool> Eval)[]
+        {
+            (LogicFormula.True, static _ => true),
+            (LogicFormula.False, static _ => false),
+            (Comparison(count, LogicComparisonOperator.Equal, LogicLiteral.Null), static s => s.Count is null),
+            (Comparison(count, LogicComparisonOperator.NotEqual, LogicLiteral.Null), static s => s.Count is not null),
+            (Comparison(count, LogicComparisonOperator.Equal, IntegerLiteral(0)), static s => s.Count == 0),
+            (Comparison(count, LogicComparisonOperator.NotEqual, IntegerLiteral(0)), static s => s.Count != 0),
+            (Comparison(count, LogicComparisonOperator.LessThan, IntegerLiteral(0)), static s => s.Count is < 0),
+            (Comparison(count, LogicComparisonOperator.LessThanOrEqual, IntegerLiteral(2)), static s => s.Count is <= 2),
+            (Comparison(count, LogicComparisonOperator.GreaterThan, IntegerLiteral(0)), static s => s.Count is > 0),
+            (Comparison(count, LogicComparisonOperator.GreaterThanOrEqual, IntegerLiteral(2)), static s => s.Count is >= 2),
+            (Comparison(price, LogicComparisonOperator.LessThan, DecimalLiteral("0.1")), s => s.Price < p01),
+            (Comparison(price, LogicComparisonOperator.Equal, DecimalLiteral("0.1")), s => s.Price == p01),
+            (Comparison(price, LogicComparisonOperator.GreaterThan, DecimalLiteral("0.1")), s => s.Price > p01),
+            (Comparison(price, LogicComparisonOperator.LessThanOrEqual, DecimalLiteral("0.2")), s => s.Price <= p02),
+            (Comparison(price, LogicComparisonOperator.GreaterThanOrEqual, DecimalLiteral("0.2")), s => s.Price >= p02),
+            (Comparison(state, LogicComparisonOperator.Equal, StringLiteral("ready")), static s => s.State == "ready"),
+            (Comparison(state, LogicComparisonOperator.NotEqual, StringLiteral("ready")), static s => s.State != "ready"),
+            (Comparison(owner, LogicComparisonOperator.Equal, SymbolLiteral("alpha")), static s => s.Owner == "alpha"),
+            (Comparison(owner, LogicComparisonOperator.NotEqual, SymbolLiteral("alpha")), static s => s.Owner != "alpha"),
+            (Comparison(phase, LogicComparisonOperator.Equal, EnumLiteral("Phase", "Ready")), static s => s.Phase == "Ready"),
+            (Comparison(phase, LogicComparisonOperator.NotEqual, EnumLiteral("Phase", "Ready")), static s => s.Phase != "Ready"),
+            (LogicFormula.BooleanAtom(linkRes), static s => s.Link),
+            (LogicFormula.BooleanAtom(relRes), static s => s.Relation),
+        };
+
+        (LogicFormula Formula, Func<OracleState, bool> Eval) BuildRandom(Random rng, int depth)
+        {
+            if (depth <= 0 || rng.Next(4) == 0)
+            {
+                return atoms[rng.Next(atoms.Length)];
+            }
+
+            var op = rng.Next(3);
+            if (op == 0)
+            {
+                var inner = BuildRandom(rng, depth - 1);
+                return (LogicFormula.Not(inner.Formula), s => !inner.Eval(s));
+            }
+
+            var arity = 2 + rng.Next(3);
+            var childFormulas = new LogicFormula[arity];
+            var childEvals = new Func<OracleState, bool>[arity];
+            for (var i = 0; i < arity; i++)
+            {
+                var child = BuildRandom(rng, depth - 1);
+                childFormulas[i] = child.Formula;
+                childEvals[i] = child.Eval;
+            }
+
+            if (op == 1)
+            {
+                return (
+                    LogicFormula.All(childFormulas),
+                    s =>
+                    {
+                        for (var i = 0; i < childEvals.Length; i++)
+                        {
+                            if (!childEvals[i](s))
+                            {
+                                return false;
+                            }
+                        }
+
+                        return true;
+                    });
+            }
+
+            return (
+                LogicFormula.Any(childFormulas),
+                s =>
+                {
+                    for (var i = 0; i < childEvals.Length; i++)
+                    {
+                        if (childEvals[i](s))
+                        {
+                            return true;
+                        }
+                    }
+
+                    return false;
+                });
+        }
+
+        bool MatchesWitnessEntry(OracleState s, KeyValuePair<string, string> entry) => entry.Key switch
+        {
+            "count" => entry.Value switch
+            {
+                "null" => s.Count is null,
+                "<0" => s.Count is < 0,
+                "0" => s.Count == 0,
+                ">0" => s.Count is > 0,
+                "(0, 2)" => s.Count is > 0 and < 2,
+                "<2" => s.Count is < 2,
+                "2" => s.Count == 2,
+                ">2" => s.Count is > 2,
+                _ => throw new InvalidOperationException($"Unexpected count witness '{entry.Value}'."),
+            },
+            "price" => entry.Value switch
+            {
+                "<0.1" => s.Price < p01,
+                "0.1" => s.Price == p01,
+                ">0.1" => s.Price > p01,
+                "(0.1, 0.2)" => s.Price > p01 && s.Price < p02,
+                "<0.2" => s.Price < p02,
+                "0.2" => s.Price == p02,
+                ">0.2" => s.Price > p02,
+                "0" => s.Price == PredicateDecimal.Parse("0"),
+                _ => throw new InvalidOperationException($"Unexpected price witness '{entry.Value}'."),
+            },
+            "state" => entry.Value == "\"ready\"" ? s.State == "ready" : s.State != "ready",
+            "owner" => entry.Value == "symbol(\"alpha\")" ? s.Owner == "alpha" : s.Owner != "alpha",
+            "phase" => entry.Value == "Phase.Ready" ? s.Phase == "Ready" : s.Phase != "Ready",
+            "link|invoice" => s.Link == (entry.Value == "true"),
+            "relation|approver" => s.Relation == (entry.Value == "true"),
+            _ => throw new InvalidOperationException($"Unexpected witness key '{entry.Key}'."),
+        };
+
+        var states = OracleStates().ToArray();
+        var rng = new Random(20261227);
+        for (var trial = 0; trial < 500; trial++)
+        {
+            var (formula, eval) = BuildRandom(rng, depth: 3);
+            var expectedSat = false;
+            for (var i = 0; i < states.Length; i++)
+            {
+                if (eval(states[i]))
+                {
+                    expectedSat = true;
+                    break;
+                }
+            }
+
+            var decision = FiniteDomainSolver.IsSatisfiable(formula);
+            var actualSat = decision.Kind == LogicDecisionKind.Satisfiable;
+            await Assert.That(actualSat).IsEqualTo(expectedSat);
+
+            if (actualSat)
+            {
+                var witness = decision.Witness;
+                var matchingCount = 0;
+                for (var i = 0; i < states.Length; i++)
+                {
+                    var stateMatch = true;
+                    for (var w = 0; w < witness.Length; w++)
+                    {
+                        if (!MatchesWitnessEntry(states[i], witness[w]))
+                        {
+                            stateMatch = false;
+                            break;
+                        }
+                    }
+
+                    if (stateMatch)
+                    {
+                        matchingCount++;
+                        await Assert.That(eval(states[i])).IsTrue();
+                    }
+                }
+
+                await Assert.That(matchingCount).IsGreaterThan(0);
+
+                for (var omit = 0; omit < witness.Length; omit++)
+                {
+                    var foundCounterexample = false;
+                    for (var i = 0; i < states.Length; i++)
+                    {
+                        var partialMatch = true;
+                        for (var w = 0; w < witness.Length; w++)
+                        {
+                            if (w != omit && !MatchesWitnessEntry(states[i], witness[w]))
+                            {
+                                partialMatch = false;
+                                break;
+                            }
+                        }
+
+                        if (partialMatch && !eval(states[i]))
+                        {
+                            foundCounterexample = true;
+                            break;
+                        }
+                    }
+
+                    await Assert.That(foundCounterexample).IsTrue();
+                }
+            }
+        }
+    }
+
     private static ActionDescriptor Action(
         string name,
         ActionPredicate? requires = null,

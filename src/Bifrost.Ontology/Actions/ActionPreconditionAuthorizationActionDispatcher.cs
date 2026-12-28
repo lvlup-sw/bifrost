@@ -68,6 +68,7 @@ internal sealed class ActionPreconditionAuthorizationActionDispatcher : IActionD
         var enforceAll = context.Options?.EnforcePreconditions ?? true;
         var hasApplicable = false;
         var needsFacts = false;
+        var needsAsyncSession = false;
         for (var i = 0; i < preconditions.Count; i++)
         {
             var candidate = preconditions[i];
@@ -89,6 +90,11 @@ internal sealed class ActionPreconditionAuthorizationActionDispatcher : IActionD
             {
                 needsFacts = true;
             }
+
+            if (!needsAsyncSession && (candidate.Predicate.ContainsCustom || candidate.Predicate.ContainsRelation))
+            {
+                needsAsyncSession = true;
+            }
         }
 
         if (!hasApplicable)
@@ -100,40 +106,78 @@ internal sealed class ActionPreconditionAuthorizationActionDispatcher : IActionD
             ? await ResolveAuthoritativeFactsAsync(authorizedContext, cancellationToken)
             : ActionFacts.Empty;
 
-        var evaluation = predicateEvaluator.BeginEvaluation(facts, authorizedContext, request);
         List<ConstraintEvaluation>? enforcedHardViolations = null;
         List<ConstraintEvaluation>? advisoryHardViolations = null;
         List<ConstraintEvaluation>? softViolations = null;
 
-        for (var i = 0; i < preconditions.Count; i++)
+        if (!needsAsyncSession)
         {
-            var precondition = preconditions[i];
-            if (precondition.Strength == ConstraintStrength.Hard)
+            cancellationToken.ThrowIfCancellationRequested();
+            for (var i = 0; i < preconditions.Count; i++)
             {
-                if (enforceAll || precondition.Predicate.ContainsRelation)
+                var precondition = preconditions[i];
+                if (precondition.Strength == ConstraintStrength.Hard)
                 {
-                    enforcedHardViolations = await EvaluateSingleConstraintAsync(
-                        precondition,
-                        evaluation,
-                        enforcedHardViolations,
-                        cancellationToken);
+                    if (enforceAll)
+                    {
+                        enforcedHardViolations = EvaluateSingleConstraintLocal(
+                            precondition,
+                            predicateEvaluator,
+                            facts,
+                            enforcedHardViolations);
+                    }
+                    else if (reportSoftConstraints)
+                    {
+                        advisoryHardViolations = EvaluateSingleConstraintLocal(
+                            precondition,
+                            predicateEvaluator,
+                            facts,
+                            advisoryHardViolations);
+                    }
                 }
-                else if (reportSoftConstraints)
+                else if (reportSoftConstraints && precondition.Strength == ConstraintStrength.Soft)
                 {
-                    advisoryHardViolations = await EvaluateSingleConstraintAsync(
+                    softViolations = EvaluateSingleConstraintLocal(
                         precondition,
-                        evaluation,
-                        advisoryHardViolations,
-                        cancellationToken);
+                        predicateEvaluator,
+                        facts,
+                        softViolations);
                 }
             }
-            else if (reportSoftConstraints && precondition.Strength == ConstraintStrength.Soft)
+        }
+        else
+        {
+            var evaluation = predicateEvaluator.BeginEvaluation(facts, authorizedContext, request);
+            for (var i = 0; i < preconditions.Count; i++)
             {
-                softViolations = await EvaluateSingleConstraintAsync(
-                    precondition,
-                    evaluation,
-                    softViolations,
-                    cancellationToken);
+                var precondition = preconditions[i];
+                if (precondition.Strength == ConstraintStrength.Hard)
+                {
+                    if (enforceAll || precondition.Predicate.ContainsRelation)
+                    {
+                        enforcedHardViolations = await EvaluateSingleConstraintAsync(
+                            precondition,
+                            evaluation,
+                            enforcedHardViolations,
+                            cancellationToken);
+                    }
+                    else if (reportSoftConstraints)
+                    {
+                        advisoryHardViolations = await EvaluateSingleConstraintAsync(
+                            precondition,
+                            evaluation,
+                            advisoryHardViolations,
+                            cancellationToken);
+                    }
+                }
+                else if (reportSoftConstraints && precondition.Strength == ConstraintStrength.Soft)
+                {
+                    softViolations = await EvaluateSingleConstraintAsync(
+                        precondition,
+                        evaluation,
+                        softViolations,
+                        cancellationToken);
+                }
             }
         }
 
@@ -171,6 +215,16 @@ internal sealed class ActionPreconditionAuthorizationActionDispatcher : IActionD
         };
     }
 
+    private static List<ConstraintEvaluation>? EvaluateSingleConstraintLocal(
+        ActionPrecondition precondition,
+        ActionPredicateEvaluator evaluator,
+        ActionFacts facts,
+        List<ConstraintEvaluation>? violations)
+    {
+        var truthValue = evaluator.Evaluate(precondition.Predicate, facts);
+        return RecordConstraintOutcome(precondition, truthValue, violations);
+    }
+
     private static async ValueTask<List<ConstraintEvaluation>?> EvaluateSingleConstraintAsync(
         ActionPrecondition precondition,
         ActionPredicateEvaluator.EvaluationSession evaluation,
@@ -180,6 +234,14 @@ internal sealed class ActionPreconditionAuthorizationActionDispatcher : IActionD
         var truthValue = await evaluation.EvaluateAsync(
             precondition.Predicate,
             cancellationToken);
+        return RecordConstraintOutcome(precondition, truthValue, violations);
+    }
+
+    private static List<ConstraintEvaluation>? RecordConstraintOutcome(
+        ActionPrecondition precondition,
+        PredicateTruthValue truthValue,
+        List<ConstraintEvaluation>? violations)
+    {
         if (truthValue == PredicateTruthValue.Satisfied)
         {
             return violations;
@@ -269,8 +331,22 @@ internal sealed class ActionPreconditionAuthorizationActionDispatcher : IActionD
     private ActionDescriptor? ResolveAction(ActionContext context)
     {
         var objectType = graph.GetObjectType(context.Domain, context.ObjectType);
-        return objectType?.Actions.FirstOrDefault(candidate =>
-            string.Equals(candidate.Name, context.ActionName, StringComparison.Ordinal));
+        if (objectType is null)
+        {
+            return null;
+        }
+
+        var actions = objectType.Actions;
+        for (var i = 0; i < actions.Count; i++)
+        {
+            var candidate = actions[i];
+            if (string.Equals(candidate.Name, context.ActionName, StringComparison.Ordinal))
+            {
+                return candidate;
+            }
+        }
+
+        return null;
     }
 
     private static ActionResult DeniedUnknownAction(ActionContext context) => new(

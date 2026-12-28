@@ -2750,7 +2750,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
                 {
                     PublishGrantedBatch(shardIndex, handoffGranted, slotTable, ref pumpSession, ref enqueueBatch);
                     Interlocked.Add(ref state.QueuedForWorkers, handoffGranted.Length);
-                    state.PulseWorkers();
+                    state.PulseWorkers(handoffGranted.Length);
                 }
 
                 if (remainingTotal == 0 || lowDepthCrossStripeEligible)
@@ -2924,7 +2924,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
                         Interlocked.Decrement(ref state.ActiveGrantCalls);
                         PublishGrantedBatch(shardIndex, grantedItems, slotTable, ref pumpSession, ref enqueueBatch);
                         Interlocked.Add(ref state.QueuedForWorkers, grantedItems.Length);
-                        state.PulseWorkers();
+                        state.PulseWorkers(grantedItems.Length);
                         continue;
                     }
 
@@ -3383,7 +3383,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
                             if (remaining > 0)
                             {
                                 workerSession.EnqueueRange(miniBatch.AsSpan(i + 1, remaining));
-                                state.PulseWorkers();
+                                state.PulseWorkers(remaining);
                             }
 
                             await runTask;
@@ -3415,9 +3415,17 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
                 }
             }
 
+            ulong workerBit = workerIndex < 64 ? (1UL << workerIndex) : 0UL;
             long waitTicket = workerWake.PrepareWait();
+            if (workerBit != 0UL)
+            {
+                Interlocked.Or(ref state.SleepingWorkersMask, workerBit);
+            }
+
             if (workerSession.TryDequeue(out int racedSlot, out _))
             {
+                state.LeaveSleep(workerBit);
+
                 var racedItem = slotTable.Take(racedSlot);
                 var racedTask = this.RunShardedItemAsync(racedItem, completionChannels, state);
                 if (racedTask.IsCompletedSuccessfully)
@@ -3438,11 +3446,26 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
 
             if (Volatile.Read(ref state.WorkersStop) != 0)
             {
+                if (workerBit != 0UL)
+                {
+                    Interlocked.And(ref state.SleepingWorkersMask, ~workerBit);
+                }
+
                 break;
             }
 
             syncStreak = 0;
-            await workerWake.WaitAsync(waitTicket);
+            try
+            {
+                await workerWake.WaitAsync(waitTicket);
+            }
+            finally
+            {
+                if (workerBit != 0UL)
+                {
+                    Interlocked.And(ref state.SleepingWorkersMask, ~workerBit);
+                }
+            }
         }
     }
 
@@ -3825,7 +3848,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         }
     }
 
-    private sealed class ShardedPumpState
+    internal sealed class ShardedPumpState
     {
         public readonly int[] ShardOutstanding;
         public readonly ResettableWakeSignal[] WorkerWakes;
@@ -3845,6 +3868,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         public long ConfirmedEmptyActivityEpoch = -1L;
         public long ConfirmedEmptyWakeEpoch = -1L;
         public long ConfirmedEmptyBucket = -1L;
+        public ulong SleepingWorkersMask;
         public int Collapsed;
 
         public ShardedPumpState(int shardCount, int workerCount)
@@ -3863,11 +3887,57 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             }
         }
 
+        /// <summary>
+        /// Takes back the sleep mark of a worker that found an item before it slept. If a targeted wake already took the
+        /// mark, that wake was for another item, so it goes to the next sleeping worker.
+        /// </summary>
+        public void LeaveSleep(ulong workerBit)
+        {
+            if (workerBit != 0UL && (Interlocked.And(ref this.SleepingWorkersMask, ~workerBit) & workerBit) == 0UL)
+            {
+                this.PulseWorkers(1);
+            }
+        }
+
         public void PulseWorkers()
         {
+            Interlocked.Exchange(ref this.SleepingWorkersMask, 0UL);
             for (int i = 0; i < this.WorkerWakes.Length; i++)
             {
                 this.WorkerWakes[i].Pulse();
+            }
+        }
+
+        public void PulseWorkers(int maxToWake)
+        {
+            if (maxToWake <= 0)
+            {
+                return;
+            }
+
+            if (this.WorkerWakes.Length > 64 || maxToWake >= this.WorkerWakes.Length)
+            {
+                this.PulseWorkers();
+                return;
+            }
+
+            int woken = 0;
+            while (woken < maxToWake)
+            {
+                ulong mask = Volatile.Read(ref this.SleepingWorkersMask);
+                if (mask == 0UL)
+                {
+                    break;
+                }
+
+                int idx = System.Numerics.BitOperations.TrailingZeroCount(mask);
+                ulong bit = 1UL << idx;
+                ulong prior = Interlocked.And(ref this.SleepingWorkersMask, ~bit);
+                if ((prior & bit) != 0UL)
+                {
+                    this.WorkerWakes[idx].Pulse();
+                    woken++;
+                }
             }
         }
 
@@ -4486,14 +4556,14 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
                 limits.MaximumAdmissionWindow is null &&
                 topology is null)
             {
-                fastWakeLock = new PlannerPinnedCommand(PostgresAllocator.LockWakeFifoSql, connection);
+                fastWakeLock = new PlannerPinnedCommand(PostgresAllocator.LockWakeFifoSql, connection, alreadyPinnedInFunction: true);
                 fastWakeLock.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
                 fastWakeWanted = new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = 1 };
                 fastWakeLock.Parameters.Add(fastWakeWanted);
                 fastWakeLock.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = limits.Pool });
                 fastWakeLock.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = leaseDuration });
 
-                fastWakeSucceeded = new PlannerPinnedCommand(PostgresAllocator.FinalizeWakeFifoSucceededSql, connection);
+                fastWakeSucceeded = new PlannerPinnedCommand(PostgresAllocator.FinalizeWakeFifoSucceededSql, connection, alreadyPinnedInFunction: true);
                 fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = [] });
                 fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = [] });
                 fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = [] });
@@ -4526,16 +4596,18 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
                 connection);
             var inlineCompleteSegments = AddCompletionSegmentParameters(inlineComplete);
 
+            bool isFastFifoHandoff = fastWakeLock is not null;
             var handoff = new PlannerPinnedCommand(
-                fastWakeLock is not null ? PostgresAllocator.HandoffFastFifoSql : PostgresAllocator.HandoffBatchSql,
-                connection);
+                isFastFifoHandoff ? PostgresAllocator.HandoffFastFifoSql : PostgresAllocator.HandoffBatchSql,
+                connection,
+                alreadyPinnedInFunction: isFastFifoHandoff);
             var handoffSegments = AddCompletionSegmentParameters(handoff);
             handoff.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
             var handoffMaxGrants = new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = 1 };
             var handoffReplaceOnly = new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = false };
             handoff.Parameters.Add(handoffMaxGrants);
             handoff.Parameters.Add(handoffReplaceOnly);
-            if (fastWakeLock is not null)
+            if (isFastFifoHandoff)
             {
                 handoff.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = limits.Pool });
                 handoff.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = retention });
@@ -4547,11 +4619,11 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             }
 
             await grant.PrepareAsync(cancellationToken);
-            if (fastWakeLock is not null)
+            if (fastWakeLock is { } wakeLock && fastWakeSucceeded is { } wakeSucceeded && fastWakeLease is { } wakeLease)
             {
-                await fastWakeLock.PrepareAsync(cancellationToken);
-                await fastWakeSucceeded!.PrepareAsync(cancellationToken);
-                await fastWakeLease!.PrepareAsync(cancellationToken);
+                await wakeLock.PrepareAsync(cancellationToken);
+                await wakeSucceeded.PrepareAsync(cancellationToken);
+                await wakeLease.PrepareAsync(cancellationToken);
             }
 
             await complete.PrepareAsync(cancellationToken);
@@ -5102,11 +5174,19 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         {
             this.completionBuffers.ClearReferences();
             await this.grantCommand.DisposeAsync();
-            if (this.fastWakeLockCommand is not null)
+            if (this.fastWakeLockCommand is { } wakeLock)
             {
-                await this.fastWakeLockCommand.DisposeAsync();
-                await this.fastWakeFinalizeSucceededCommand!.DisposeAsync();
-                await this.fastWakeFinalizeLeaseCommand!.DisposeAsync();
+                await wakeLock.DisposeAsync();
+            }
+
+            if (this.fastWakeFinalizeSucceededCommand is { } wakeSucceeded)
+            {
+                await wakeSucceeded.DisposeAsync();
+            }
+
+            if (this.fastWakeFinalizeLeaseCommand is { } wakeLease)
+            {
+                await wakeLease.DisposeAsync();
             }
 
             await this.completeCommand.DisposeAsync();

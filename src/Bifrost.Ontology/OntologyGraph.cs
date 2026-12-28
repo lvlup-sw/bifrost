@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Collections.ObjectModel;
 using Bifrost.Ontology.Descriptors;
@@ -8,9 +9,11 @@ namespace Bifrost.Ontology;
 
 public sealed class OntologyGraph
 {
+    private readonly Dictionary<string, DomainDescriptor> _domainLookup;
     private readonly Dictionary<(string Domain, string Name), ObjectTypeDescriptor> _objectTypeLookup;
     private readonly Dictionary<string, List<ObjectTypeDescriptor>> _implementorsLookup;
     private readonly Dictionary<string, List<WorkflowChain>> _workflowChainLookup;
+    private readonly ConcurrentDictionary<string, AuthorityLattice> _authorityLattices = new(StringComparer.Ordinal);
 
     public IReadOnlyList<DomainDescriptor> Domains { get; }
     public IReadOnlyList<ObjectTypeDescriptor> ObjectTypes { get; }
@@ -79,6 +82,7 @@ public sealed class OntologyGraph
             ? ImmutableArray<OntologyDiagnostic>.Empty
             : nonFatalDiagnostics;
 
+        _domainLookup = BuildDomainLookup(Domains);
         _objectTypeLookup = BuildObjectTypeLookup(ObjectTypes);
         _implementorsLookup = BuildImplementorsLookup(ObjectTypes);
         _workflowChainLookup = BuildWorkflowChainLookup(WorkflowChains);
@@ -179,9 +183,20 @@ public sealed class OntologyGraph
     public AuthorityLattice GetAuthorityLattice(string domainName)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(domainName);
-        var domain = Domains.FirstOrDefault(candidate => candidate.DomainName == domainName)
-            ?? throw new KeyNotFoundException($"Unknown ontology domain '{domainName}'.");
-        return new AuthorityLattice(domain.AuthorityAxes, domain.Authorities);
+        if (_authorityLattices.TryGetValue(domainName, out var cached))
+        {
+            return cached;
+        }
+
+        if (!_domainLookup.TryGetValue(domainName, out var domain))
+        {
+            throw new KeyNotFoundException($"Unknown ontology domain '{domainName}'.");
+        }
+
+        return _authorityLattices.GetOrAdd(
+            domainName,
+            static (_, descriptor) => new AuthorityLattice(descriptor.AuthorityAxes, descriptor.Authorities),
+            domain);
     }
 
     // First try the preferred domain
@@ -203,6 +218,18 @@ public sealed class OntologyGraph
         }
 
         return null;
+    }
+
+    private static Dictionary<string, DomainDescriptor> BuildDomainLookup(
+        IReadOnlyList<DomainDescriptor> domains)
+    {
+        var lookup = new Dictionary<string, DomainDescriptor>(domains.Count, StringComparer.Ordinal);
+        foreach (var domain in domains)
+        {
+            lookup.TryAdd(domain.DomainName, domain);
+        }
+
+        return lookup;
     }
 
     private static Dictionary<(string Domain, string Name), ObjectTypeDescriptor> BuildObjectTypeLookup(

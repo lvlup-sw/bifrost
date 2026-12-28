@@ -52,8 +52,16 @@ public sealed class AuthorityAuthorizationActionDispatcher : IActionDispatcher
         }
 
         var lattice = graph.GetAuthorityLattice(context.Domain);
-        var authorized = context.Principal.GrantedAuthorities.Any(granted =>
-            IsSufficientGrant(lattice, granted, descriptor.RequiredAuthority));
+        var authorized = false;
+        foreach (var granted in context.Principal.GrantedAuthorities)
+        {
+            if (lattice.TrySatisfies(granted, descriptor.RequiredAuthority))
+            {
+                authorized = true;
+                break;
+            }
+        }
+
         if (!authorized)
         {
             return Task.FromResult(new ActionResult(
@@ -66,25 +74,25 @@ public sealed class AuthorityAuthorizationActionDispatcher : IActionDispatcher
         return inner.DispatchAsync(authorizedContext, request, cancellationToken);
     }
 
-    private static bool IsSufficientGrant(
-        AuthorityLattice lattice,
-        string granted,
-        string required)
-    {
-        try
-        {
-            return lattice.Satisfies(granted, required);
-        }
-        catch (KeyNotFoundException)
-        {
-            return false;
-        }
-    }
-
     private ActionDescriptor? ResolveAction(ActionContext context)
     {
         var objectType = graph.GetObjectType(context.Domain, context.ObjectType);
-        return objectType?.Actions.FirstOrDefault(action => action.Name == context.ActionName);
+        if (objectType is null)
+        {
+            return null;
+        }
+
+        var actions = objectType.Actions;
+        for (var i = 0; i < actions.Count; i++)
+        {
+            var candidate = actions[i];
+            if (string.Equals(candidate.Name, context.ActionName, StringComparison.Ordinal))
+            {
+                return candidate;
+            }
+        }
+
+        return null;
     }
 
     private static ActionResult DeniedUnknownAction(ActionContext context) => new(

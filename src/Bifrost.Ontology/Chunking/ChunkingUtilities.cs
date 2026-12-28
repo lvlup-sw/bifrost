@@ -25,12 +25,20 @@ internal static class ChunkingUtilities
     internal static int CountWords(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
+        return CountWords(text.AsSpan());
+    }
+
+    /// <summary>
+    /// Counts the number of whitespace-delimited words in the given character span.
+    /// </summary>
+    internal static int CountWords(ReadOnlySpan<char> text)
+    {
         var count = 0;
         var inWord = false;
 
-        foreach (var c in text)
+        for (var i = 0; i < text.Length; i++)
         {
-            if (char.IsWhiteSpace(c))
+            if (char.IsWhiteSpace(text[i]))
             {
                 inWord = false;
             }

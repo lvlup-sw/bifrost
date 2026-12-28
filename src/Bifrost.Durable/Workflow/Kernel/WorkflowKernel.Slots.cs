@@ -833,7 +833,15 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     Task? inFlightHandoff = Volatile.Read(ref this.handoffRound)?.Task;
                     if (inFlightHandoff is { IsCompleted: false })
                     {
-                        await Task.WhenAny(inFlightHandoff, Task.Delay(LaneRoundCapMilliseconds));
+                        using (var handoffDelayCts = new CancellationTokenSource())
+                        {
+                            Task completedHandoff = await Task.WhenAny(inFlightHandoff, Task.Delay(LaneRoundCapMilliseconds, handoffDelayCts.Token));
+                            if (ReferenceEquals(completedHandoff, inFlightHandoff))
+                            {
+                                await handoffDelayCts.CancelAsync();
+                            }
+                        }
+
                         if (!this.IsActiveAndQueuedBelowRoundMinimum() && this.HasSlotRoomForHandoffRound())
                         {
                             await this.PaceAdaptiveLaneAsync(
@@ -1449,7 +1457,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             wfNames[i] = entry.Run.WorkflowName;
             wfVers[i] = entry.Run.WorkflowVersion;
             scopes[i] = entry.Run.Scope;
-            runIds[i] = entry.Continuation.DeterministicRunId ?? Guid.CreateVersion7();
+            runIds[i] = entry.Continuation.DeterministicRunId ?? FastUuidV7.Create();
             depIds[i] = entry.Run.DeploymentId;
             digests[i] = entry.Run.GraphDigest;
             statusTexts[i] = entry.Continuation.Status;
@@ -1462,10 +1470,9 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 originJsons[i] = entry.Continuation.RunOriginJson ?? string.Empty;
             }
 
-            Guid invId = entry.Continuation.PreparedInvocationId ?? Guid.CreateVersion7();
+            Guid invId = entry.Continuation.PreparedInvocationId ?? FastUuidV7.Create();
             step1InvIds[i] = invId;
-            Guid effectId = Guid.CreateVersion7();
-            string effectScope = effectId.ToString("N");
+            Guid effectId = FastUuidV7.CreateWithHex(out string effectScope);
             effectScopes[i] = effectScope;
             if (entry.Continuation.HasDispatch && entry.Continuation.NextNode is not null)
             {
@@ -1474,7 +1481,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 {
                     canDirect[i] = true;
                     directCandidateCount++;
-                    step1WorkIds[i] = Guid.CreateVersion7();
+                    step1WorkIds[i] = FastUuidV7.Create();
                     step1LeaseIds[i] = Guid.CreateVersion7();
                     step1HydratedPayloads[i] = entry.Continuation.CreatePayload(entry.Run, 1, invId, effectId, effectScope);
                     continue;

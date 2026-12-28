@@ -298,12 +298,20 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
 
         var tcs = new TaskCompletionSource<BindingEvaluateResultV1>(TaskCreationOptions.RunContinuationsAsynchronously);
         var pending = new PendingItem(item, Activity.Current?.Context ?? default, tcs);
+        var laneKey = (tenant, deploymentId, graphDigest);
+
+        if (Volatile.Read(ref this.disposed) == 0
+            && this.lanes.TryGetValue(laneKey, out var existingChannel)
+            && existingChannel.Writer.TryWrite(pending))
+        {
+            return await tcs.Task.WaitAsync(cancellationToken);
+        }
 
         lock (this.admissionGate)
         {
             ObjectDisposedException.ThrowIf(this.disposed != 0, this);
             var channel = this.lanes.GetOrAdd(
-                (tenant, deploymentId, graphDigest),
+                laneKey,
                 key =>
                 {
                     var created = Channel.CreateUnbounded<PendingItem>(new UnboundedChannelOptions
@@ -346,26 +354,28 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
         using var httpRequest = Http2RelayClient.CreateRequest(HttpMethod.Post, targetUri);
         BifrostServerTelemetry.InjectTraceContext(httpRequest, activity, out _, out _);
         using var pooledBody = new HttpStepExecutor.PooledUtf8BufferWriter(4096, returnToPoolOnDispose: false);
-        if (!HttpStepExecutor.TryWriteFastBindingBatchRequest(pooledBody, request))
-        {
-            HttpStepExecutor.SerializeToBuffer(pooledBody, request, ServerWireJson.BindingEvaluateBatchRequestV1);
-        }
-
-        httpRequest.Content = new ReadOnlyMemoryContent(pooledBody.WrittenMemory);
-        httpRequest.Content.Headers.ContentType = JsonContentTypeHeader;
-
+        bool sendStarted = false;
         using var timeoutCts = cancellationToken.CanBeCanceled
             ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
             : new CancellationTokenSource();
-        timeoutCts.CancelAfter(this.unaryTimeout);
-        var effectiveToken = timeoutCts.Token;
-
         try
         {
+            if (!HttpStepExecutor.TryWriteFastBindingBatchRequest(pooledBody, request))
+            {
+                HttpStepExecutor.SerializeToBuffer(pooledBody, request, ServerWireJson.BindingEvaluateBatchRequestV1);
+            }
+
+            httpRequest.Content = new ReadOnlyMemoryContent(pooledBody.WrittenMemory);
+            httpRequest.Content.Headers.ContentType = JsonContentTypeHeader;
+
+            timeoutCts.CancelAfter(this.unaryTimeout);
+            var effectiveToken = timeoutCts.Token;
+
             Interlocked.Increment(ref this.sentBatchCount);
+            sendStarted = true;
             using var response = await this.SelectHttpClient().SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, effectiveToken);
-            response.EnsureSuccessStatusCode();
             pooledBody.MarkConfirmedConsumed();
+            response.EnsureSuccessStatusCode();
             await using var responseStream = await response.Content.ReadAsStreamAsync(effectiveToken);
             byte[] rented = ArrayPool<byte>.Shared.Rent(4096);
             try
@@ -419,6 +429,13 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
             throw new TimeoutException(
                 $"Handler unary bindings:evaluate request for deployment '{request.DeploymentId}' exceeded timeout ({this.unaryTimeout}).",
                 ex);
+        }
+        finally
+        {
+            if (!sendStarted)
+            {
+                pooledBody.MarkConfirmedConsumed();
+            }
         }
     }
 
