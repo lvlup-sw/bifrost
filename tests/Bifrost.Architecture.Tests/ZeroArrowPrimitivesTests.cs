@@ -1142,6 +1142,23 @@ public sealed class ZeroArrowPrimitivesTests
     }
 
     [Test]
+    [Arguments(16, 1e-30f)]
+    [Arguments(64, 1e-30f)]
+    [Arguments(67, 3e-23f)]
+    [Arguments(64, 1e-42f)]
+    public async Task VectorMath_KeepsTheAngleOfVectorsWhoseSquaresUnderflowAFloat(int length, float scale)
+    {
+        float[] tiny = [.. Enumerable.Range(0, length).Select(index => scale * (1 + (index % 3)))];
+        float[] normal = [.. Enumerable.Range(0, length).Select(index => 1f + (index % 3))];
+        float[] opposite = [.. normal.Select(value => -value)];
+
+        await Assert.That(VectorMath.CosineSimilarity(tiny, tiny)).IsEqualTo(1.0).Within(1e-6);
+        await Assert.That(VectorMath.CosineSimilarityOrZero(tiny, normal)).IsEqualTo(1.0).Within(1e-3);
+        await Assert.That(VectorMath.CosineSimilarityOrZero(opposite, tiny)).IsEqualTo(-1.0).Within(1e-3);
+        await Assert.That(VectorMath.CosineSimilarity(new float[length], tiny)).IsEqualTo(0.0);
+    }
+
+    [Test]
     [Arguments(DateTimeKind.Unspecified, NpgsqlDbType.Timestamp)]
     [Arguments(DateTimeKind.Local, NpgsqlDbType.Timestamp)]
     [Arguments(DateTimeKind.Utc, NpgsqlDbType.TimestampTz)]

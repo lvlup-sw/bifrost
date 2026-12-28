@@ -21,6 +21,12 @@ namespace Bifrost.Numerics;
 internal static class VectorMath
 {
     /// <summary>
+    /// The smallest sum of squares that the float path may report. Below it, the squares are near or under the
+    /// smallest normal float (about 1.2e-38) and lose their digits or become zero, so the double path computes the result.
+    /// </summary>
+    private const double MinPreciseSumOfSquares = 1e-30;
+
+    /// <summary>
     /// Computes the cosine similarity in <c>[-1.0, 1.0]</c> between two equal-length non-empty vectors,
     /// returning <c>0.0</c> when either vector has zero magnitude.
     /// </summary>
@@ -105,13 +111,13 @@ internal static class VectorMath
             sumSqRight += b * b;
         }
 
-        if (sumSqLeft == 0.0 || sumSqRight == 0.0)
+        if (sumSqLeft < MinPreciseSumOfSquares || sumSqRight < MinPreciseSumOfSquares)
         {
-            return 0.0;
+            return CosineSimilarityDoubleFallback(left, right);
         }
 
         double denominator = Math.Sqrt(sumSqLeft) * Math.Sqrt(sumSqRight);
-        return denominator == 0.0 ? 0.0 : Math.Clamp(dot / denominator, -1.0, 1.0);
+        return Math.Clamp(dot / denominator, -1.0, 1.0);
     }
 
     private static double CosineSimilarityDoubleFallback(ReadOnlySpan<float> left, ReadOnlySpan<float> right)
