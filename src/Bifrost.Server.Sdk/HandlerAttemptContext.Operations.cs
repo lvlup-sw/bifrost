@@ -110,7 +110,7 @@ public sealed partial class HandlerAttemptContext
         };
         message.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         BifrostHandlerSdkTelemetry.InjectTraceContext(message, activity);
-        using var response = await client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, token);
+        using var response = await BoundedStreamReader.SendBufferedAsync(client, message, token);
         if (response.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
             throw new BifrostLeaseLostException(response.StatusCode, "The server rejected this operation callback.");
         response.EnsureSuccessStatusCode();

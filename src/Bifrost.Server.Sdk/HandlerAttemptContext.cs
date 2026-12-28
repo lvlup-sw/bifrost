@@ -313,7 +313,7 @@ public sealed partial class HandlerAttemptContext
             authHttp.Content = new ByteArrayContent(authBytes);
             authHttp.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
 
-            using var authResponse = await this.serverClient.SendAsync(authHttp, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            using var authResponse = await BoundedStreamReader.SendBufferedAsync(this.serverClient, authHttp, cancellationToken);
             if (authResponse.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
             {
                 throw new BifrostLeaseLostException(
@@ -495,7 +495,7 @@ public sealed partial class HandlerAttemptContext
         httpRequest.Content = new ByteArrayContent(bytes);
         httpRequest.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
 
-        using var response = await this.serverClient.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        using var response = await BoundedStreamReader.SendBufferedAsync(this.serverClient, httpRequest, cancellationToken);
         if (response.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
         {
             throw new BifrostLeaseLostException(

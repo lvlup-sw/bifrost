@@ -220,7 +220,7 @@ public sealed class RemoteAttemptStepMemoizer : IRemoteAttemptStepMemoizer
             httpRequest.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
 
             Interlocked.Increment(ref this.remoteWriteCount);
-            using var response = await this.serverClient.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            using var response = await BoundedStreamReader.SendBufferedAsync(this.serverClient, httpRequest, cancellationToken);
             if (response.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
             {
                 throw new BifrostLeaseLostException(

@@ -119,7 +119,7 @@ public sealed partial class BifrostClient
             var delay = RetryTiming.Delay(attempt, policy.InitialBackoff, policy.MaximumBackoff, Random.Shared);
             try
             {
-                using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
+                using var response = await BoundedStreamReader.SendBufferedAsync(this.httpClient, request, token);
                 token.ThrowIfCancellationRequested();
                 if (body is null && response.StatusCode == HttpStatusCode.NotFound)
                 {

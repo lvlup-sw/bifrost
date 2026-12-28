@@ -913,6 +913,49 @@ public sealed class BifrostHandlerSdkTests
         await Assert.That(badSessionResp.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
     }
 
+    private static StepExecuteRequestV1 StandaloneSessionCommand(string deadlineUtc) =>
+        new()
+        {
+            ProtocolVersion = "1.0",
+            Tenant = "t1",
+            InvocationId = Guid.CreateVersion7().ToString("N"),
+            WorkId = Guid.CreateVersion7().ToString("D"),
+            EffectScope = Guid.CreateVersion7().ToString("N"),
+            LeaseToken = "tok-1",
+            Generation = 1,
+            Attempt = 1,
+            JobName = "standalone-echo",
+            JobVersion = 1,
+            OperationKey = "op-job-1",
+            DeadlineUtc = deadlineUtc,
+            Input = JsonSerializer.SerializeToElement(new OrderInput(10), WireOptions),
+        };
+
+    [Test]
+    public async Task ReusableStepSessionReportsJsonExceptionForMalformedFollowUpCommand()
+    {
+        await using var worker = await StartSdkWorkerAsync(
+            opts => opts.DeploymentName = "sdk-malformed-session",
+            registry => registry.AddJobHandler<OrderInput, OrderOutput>(
+                "standalone-echo", 1, (_, input, _) => ValueTask.FromResult(new OrderOutput(input.Amount * 2))),
+            resolveLateServerUri: null);
+        using var client = CreateHttp2Client(worker.BaseUri);
+        var first = StandaloneSessionCommand(DateTimeOffset.UtcNow.AddMinutes(1).ToString("O", CultureInfo.InvariantCulture));
+        using var commands = new StringContent(JsonSerializer.Serialize(first, WireOptions) + "\n{!\n", Encoding.UTF8, "application/x-ndjson");
+        using var response = await client.PostAsync("/bifrost/v1/steps:session", commands);
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        var lines = (await response.Content.ReadAsStringAsync()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        await Assert.That(lines.Length).IsEqualTo(2);
+        await Assert.That(Completion(lines[0]).Outcome).IsEqualTo(StepAttemptOutcomeKindV1.Succeeded);
+        var failed = Completion(lines[1]);
+        await Assert.That(failed.Outcome).IsEqualTo(StepAttemptOutcomeKindV1.Failed);
+        await Assert.That(failed.FailureCode).IsEqualTo(nameof(JsonException));
+        await Assert.That(TestValue.Required(failed.Retryable)).IsFalse();
+
+        static StepCompletedFrameV1 Completion(string line) =>
+            (StepCompletedFrameV1)TestValue.Required(JsonSerializer.Deserialize<StepStreamFrameV1>(line, WireOptions));
+    }
+
     [Test]
     public async Task ReusableStepSessionProcessesMultipleStandaloneAndFusedInvocationsOnOneDuplexStream()
     {
@@ -983,22 +1026,7 @@ public sealed class BifrostHandlerSdkTests
             await pipe.Writer.FlushAsync(deadline.Token);
         }
 
-        await WriteCommandLineAsync(new StepExecuteRequestV1
-        {
-            ProtocolVersion = "1.0",
-            Tenant = "t1",
-            InvocationId = Guid.CreateVersion7().ToString("N"),
-            WorkId = Guid.CreateVersion7().ToString("D"),
-            EffectScope = Guid.CreateVersion7().ToString("N"),
-            LeaseToken = "tok-1",
-            Generation = 1,
-            Attempt = 1,
-            JobName = "standalone-echo",
-            JobVersion = 1,
-            OperationKey = "op-job-1",
-            DeadlineUtc = deadlineUtc,
-            Input = JsonSerializer.SerializeToElement(new OrderInput(10), WireOptions),
-        });
+        await WriteCommandLineAsync(StandaloneSessionCommand(deadlineUtc));
 
         try
         {

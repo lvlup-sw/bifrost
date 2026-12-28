@@ -921,7 +921,7 @@ public static class BifrostHandlerSdkRegistration
                         new StepCompletedFrameV1
                         {
                             Outcome = StepAttemptOutcomeKindV1.Failed,
-                            FailureCode = parseErr.GetType().Name,
+                            FailureCode = parseErr is JsonException ? nameof(JsonException) : nameof(InvalidDataException),
                             FailureMessage = parseErr.Message,
                             Retryable = false,
                         });
@@ -1892,7 +1892,7 @@ public static class BifrostHandlerSdkRegistration
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", options.RegistrationBearerToken);
             }
 
-            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            using var response = await BoundedStreamReader.SendBufferedAsync(client, request, cancellationToken);
             if (response.IsSuccessStatusCode) return true;
             if ((int)response.StatusCode is < 400 or >= 500 || response.StatusCode == HttpStatusCode.RequestTimeout) return false;
             using var body = await BoundedStreamReader.ReadToPooledWriterAsync(

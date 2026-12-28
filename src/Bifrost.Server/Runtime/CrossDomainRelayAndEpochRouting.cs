@@ -1650,7 +1650,9 @@ internal sealed class CrossDomainHttpRelayClient : IDisposable
         TRequest payload,
         CancellationToken ct)
     {
-        using var deadline = DeadlineScope.Start(ct, PerAttemptTimeout);
+        var timeout = this.httpClient.Timeout;
+        using var deadline = DeadlineScope.Start(
+            ct, timeout == Timeout.InfiniteTimeSpan || timeout > PerAttemptTimeout ? PerAttemptTimeout : timeout);
         using var request = Http2RelayClient.CreateRequest(HttpMethod.Post, uri, JsonContent.Create(payload));
         try
         {
@@ -1663,12 +1665,29 @@ internal sealed class CrossDomainHttpRelayClient : IDisposable
                     statusCode: response.StatusCode);
             }
 
-            using var bytes = await BoundedStreamReader.ReadToPooledWriterAsync(response.Content, BoundedStreamReader.DefaultMaxBytes, deadline.Token);
+            int limit = (int)Math.Min(this.httpClient.MaxResponseContentBufferSize, BoundedStreamReader.DefaultMaxBytes);
+            using var bytes = await ReadRelayBodyAsync(response.Content, limit, deadline.Token);
             return (response.StatusCode, ReadReply<TResponse>(response.StatusCode, bytes.WrittenSpan));
         }
         catch (OperationCanceledException ex)
         {
             throw deadline.Translate(ex, "Cross-domain relay attempt timed out.");
+        }
+    }
+
+    /// <summary>Keep interrupted body reads retryable, just as HttpClient does for buffered requests.</summary>
+    private static async ValueTask<PooledByteBufferWriter> ReadRelayBodyAsync(
+        HttpContent content,
+        int maxBytes,
+        CancellationToken token)
+    {
+        try
+        {
+            return await BoundedStreamReader.ReadToPooledWriterAsync(content, maxBytes, token);
+        }
+        catch (IOException error)
+        {
+            throw new HttpRequestException("Cross-domain relay response ended during transfer.", error);
         }
     }
 

@@ -19,6 +19,87 @@ public sealed class HandlerAttemptLifetimeTests
     private static readonly Uri Server = new("https://server.example/");
 
     [Test]
+    public async Task MemoResponseBodyHonorsTheHttpClientTimeout()
+    {
+        using var pending = new PendingMemoContent();
+        using var client = new HttpClient(new MemoTransport(pending))
+        {
+            Timeout = TestTiming.Deadline(TimeSpan.FromMilliseconds(300)),
+        };
+
+        var error = await Assert.That(() => StoreMemoAsync(client).WaitAsync(Timeout)).Throws<OperationCanceledException>();
+
+        await Assert.That(error!.InnerException).IsTypeOf<TimeoutException>();
+        await Assert.That(pending.Started.Task.IsCompleted).IsTrue();
+        await Assert.That(pending.Disposed).IsTrue();
+    }
+
+    [Test]
+    public async Task CancellingAnUnboundedMemoReadPreservesCallerCancellation()
+    {
+        using var pending = new PendingMemoContent();
+        using var client = new HttpClient(new MemoTransport(pending)) { Timeout = System.Threading.Timeout.InfiniteTimeSpan };
+        using var cancellation = new CancellationTokenSource();
+        var read = StoreMemoAsync(client, cancellation.Token);
+        await pending.Started.Task.WaitAsync(Timeout);
+        await cancellation.CancelAsync();
+
+        var error = await Assert.That(() => read.WaitAsync(Timeout)).Throws<OperationCanceledException>();
+        await Assert.That(error!.CancellationToken).IsEqualTo(cancellation.Token);
+        await Assert.That(error.InnerException).IsNull();
+        await Assert.That(pending.Disposed).IsTrue();
+    }
+
+    [Test]
+    public async Task MemoBodyRespectsASmallerClientBufferLimit()
+    {
+        using var body = new StringContent("""{"value":42}""");
+        using var client = new HttpClient(new MemoTransport(body)) { MaxResponseContentBufferSize = 8 };
+        await Assert.That(() => StoreMemoAsync(client)).Throws<HttpRequestException>();
+    }
+
+    private static Task<JsonElement> StoreMemoAsync(HttpClient client, CancellationToken token = default)
+    {
+        var writer = new RemoteAttemptStepMemoizer("tenant", "scope", "lease", serverClient: client, serverBaseUri: Server);
+        var key = new RemoteAttemptStepKey { Tenant = "tenant", EffectScope = "scope", StepKey = "step" };
+        return writer.StoreIfAbsentAsync(key, JsonSerializer.SerializeToElement(42), cancellationToken: token).AsTask();
+    }
+
+    private sealed class MemoTransport(HttpContent body) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = body });
+    }
+
+    private sealed class PendingMemoContent : HttpContent
+    {
+        internal TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal bool Disposed { get; private set; }
+
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+            throw new InvalidOperationException("Missing body cancellation token.");
+
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken cancellationToken)
+        {
+            this.Started.TrySetResult();
+            return Task.Delay(TestTiming.Deadline(TimeSpan.FromSeconds(5)), TimeProvider.System, cancellationToken);
+        }
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+            return false;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            this.Disposed |= disposing;
+            base.Dispose(disposing);
+        }
+    }
+
+    [Test]
     public async Task CancellingOneWaiterPreservesTheStepGateAndAllowsIndependentSteps()
     {
         using var transport = new BlockingTransport();

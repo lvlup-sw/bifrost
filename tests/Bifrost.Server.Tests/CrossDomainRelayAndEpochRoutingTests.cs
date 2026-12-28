@@ -35,6 +35,43 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
     };
 
     [Test]
+    public async Task AnInterruptedRelayBodyRetriesTheSameInvocation(CancellationToken ct)
+    {
+        using var handler = new InterruptedBodyHandler();
+        using var client = new HttpClient(handler, disposeHandler: false);
+        using var relay = new CrossDomainHttpRelayClient(client);
+        var request = new CrossDomainInvocationHttpRequest(
+            Guid.NewGuid(), "source", "target", Guid.NewGuid(), Guid.NewGuid(), 1, "digest", "AQ==", "{}");
+
+        var reply = await relay.RelayInvocationAsync(new Uri("https://relay.example/"), request, maxAttempts: 2, ct: ct);
+
+        await Assert.That(handler.Calls).IsEqualTo(2);
+        await Assert.That(reply.Body.Completed).IsTrue();
+    }
+
+    private sealed class InterruptedBodyHandler : HttpMessageHandler
+    {
+        internal int Calls { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            this.Calls++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = this.Calls == 1
+                    ? new StreamContent(new InterruptedStream())
+                    : new StringContent("""{"status":1,"completed":true}"""),
+            });
+        }
+    }
+
+    private sealed class InterruptedStream() : MemoryStream([1])
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            ValueTask.FromException<int>(new IOException("Connection interrupted after headers."));
+    }
+
+    [Test]
     public async Task Http2CrossDomainRelayDeduplicatesAndBucketEpochMiddlewareFencesStaleWriters(CancellationToken ct)
     {
         string? baseConn = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN");

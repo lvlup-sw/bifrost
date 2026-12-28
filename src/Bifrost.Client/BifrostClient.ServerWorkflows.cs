@@ -666,7 +666,7 @@ public sealed partial class BifrostClient
             Content = new ByteArrayContent(bytes),
         };
         req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-        return await this.httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        return await BoundedStreamReader.SendBufferedAsync(this.httpClient, req, cancellationToken);
     }
 
     private string BuildServerPath(string suffix) =>
@@ -681,7 +681,7 @@ public sealed partial class BifrostClient
             Version = this.httpClient.DefaultRequestVersion,
             VersionPolicy = this.httpClient.DefaultVersionPolicy,
         };
-        using var resp = await this.httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        using var resp = await BoundedStreamReader.SendBufferedAsync(this.httpClient, req, cancellationToken);
         if (resp.StatusCode == HttpStatusCode.NotFound)
         {
             return null;
@@ -706,7 +706,7 @@ public sealed partial class BifrostClient
             Content = new ByteArrayContent(bytes),
         };
         req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-        using var resp = await this.httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        using var resp = await BoundedStreamReader.SendBufferedAsync(this.httpClient, req, cancellationToken);
         resp.EnsureSuccessStatusCode();
         await using var stream = await BoundedStreamReader.OpenContentAsync(resp.Content, cancellationToken);
         return await JsonSerializer.DeserializeAsync<ClientWorkflowSnapshot>(stream, ServerWireDefaults.Options, cancellationToken)
