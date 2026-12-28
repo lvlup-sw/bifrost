@@ -29,7 +29,7 @@ namespace Bifrost.Collections;
 internal readonly struct BoundedGraphWalk<TNode> : IDisposable
     where TNode : notnull
 {
-    private const int MaxCachedNodes = 4096;
+    internal const int MaxCachedNodes = 4096;
 
     [ThreadStatic]
     private static Traversal? idle;
@@ -197,6 +197,14 @@ internal readonly struct BoundedGraphWalk<TNode> : IDisposable
         public HashSet<TNode>.Enumerator GetEnumerator() => walk.Active.Seen.GetEnumerator();
     }
 
+    internal static bool CanCacheComparer(IEqualityComparer<TNode> comparer) =>
+        ReferenceEquals(comparer, EqualityComparer<TNode>.Default) ||
+#if !NETSTANDARD2_0
+        ReferenceEquals(comparer, ReferenceEqualityComparer.Instance) ||
+#endif
+        ReferenceEquals(comparer, StringComparer.Ordinal) ||
+        ReferenceEquals(comparer, StringComparer.OrdinalIgnoreCase);
+
     private sealed class Traversal
     {
         internal readonly IEqualityComparer<TNode> Comparer;
@@ -213,21 +221,13 @@ internal readonly struct BoundedGraphWalk<TNode> : IDisposable
         internal Traversal(IEqualityComparer<TNode> comparer, int capacity)
         {
             this.Comparer = comparer;
-            this.Reusable = capacity <= MaxCachedNodes && IsReusable(comparer);
+            this.Reusable = capacity <= MaxCachedNodes && CanCacheComparer(comparer);
 #if NETSTANDARD2_0
             this.Seen = new HashSet<TNode>(comparer);
 #else
             this.Seen = new HashSet<TNode>(capacity, comparer);
 #endif
         }
-
-        private static bool IsReusable(IEqualityComparer<TNode> comparer) =>
-            ReferenceEquals(comparer, EqualityComparer<TNode>.Default) ||
-#if !NETSTANDARD2_0
-            ReferenceEquals(comparer, ReferenceEqualityComparer.Instance) ||
-#endif
-            ReferenceEquals(comparer, StringComparer.Ordinal) ||
-            ReferenceEquals(comparer, StringComparer.OrdinalIgnoreCase);
 
         internal bool Discover(TNode node)
         {

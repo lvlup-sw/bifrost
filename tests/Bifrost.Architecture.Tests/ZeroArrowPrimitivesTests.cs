@@ -559,6 +559,74 @@ public sealed class ZeroArrowPrimitivesTests
     }
 
     [Test]
+    public async Task CycleIndexConsumesBorrowedEdgesOnceAndKeepsTheFirstDeclaration()
+    {
+        string[] names = ["A", "a", "B", "C", "d"];
+        string[] shared = new string[9];
+        int calls = 0;
+
+        ReadOnlySpan<string> Outgoing(string name)
+        {
+            calls++;
+            Array.Fill(shared, name switch
+            {
+                "A" => "b",
+                "B" => "C",
+                "C" => "a",
+                _ => "missing",
+            });
+            return shared;
+        }
+
+        bool found = DirectedCycleDetector.TryFindCycle(names, Outgoing, out var witness, StringComparer.OrdinalIgnoreCase);
+        await Assert.That(found).IsTrue();
+        await Assert.That(calls).IsEqualTo(4);
+        StrictSequenceAssert.Equal(["A", "B", "C", "A"], witness);
+    }
+
+    [Test]
+    public async Task DeepCycleSearchDoesNotRecurseAndReturnsOnlyTheBackEdgePath()
+    {
+        const int length = 50_000;
+        int[] nodes = Enumerable.Range(0, length).ToArray();
+        int[] scratch = new int[1];
+        int terminal = length;
+
+        ReadOnlySpan<int> Outgoing(int node)
+        {
+            scratch[0] = node == length - 1 ? terminal : node + 1;
+            return scratch;
+        }
+
+        await Assert.That(DirectedCycleDetector.HasCycle(nodes, Outgoing)).IsFalse();
+        terminal = length - 2;
+        await Assert.That(DirectedCycleDetector.TryFindCycle(nodes, Outgoing, out var cycle)).IsTrue();
+        StrictSequenceAssert.Equal([length - 2, length - 1, length - 2], cycle);
+    }
+
+    [Test]
+    public async Task NestedCycleCallbacksCannotReuseAnActiveIndexAndFaultsReturnTheScratchState()
+    {
+        int[] nodes = [1, 2, 3];
+        int[] edge = [1];
+
+        ReadOnlySpan<int> Nested(int node)
+        {
+            if (!DirectedCycleDetector.HasCycle(nodes, _ => edge))
+            {
+                throw new InvalidOperationException("The nested self-loop was lost.");
+            }
+
+            return node == 1 ? [] : edge;
+        }
+
+        await Assert.That(() => DirectedCycleDetector.HasCycle(nodes, _ => throw new FormatException())).Throws<FormatException>();
+        await Assert.That(DirectedCycleDetector.HasCycle(nodes, Nested)).IsFalse();
+        await Assert.That(DirectedCycleDetector.TryFindCycle(nodes, _ => edge, out var cycle)).IsTrue();
+        StrictSequenceAssert.Equal([1, 1], cycle);
+    }
+
+    [Test]
     public async Task CutoffKeepsOneSignalAcrossGraceArmingAndParentCancellation()
     {
         using var parent = new CancellationTokenSource();

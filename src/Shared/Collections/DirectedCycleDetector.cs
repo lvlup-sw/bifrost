@@ -46,23 +46,7 @@ internal static class DirectedCycleDetector
         IEqualityComparer<TNode>? comparer = null)
         where TNode : notnull
     {
-        ValidateArguments(nodes, getOutgoing);
-        if (nodes.Count == 0)
-        {
-            return false;
-        }
-
-        var indexMap = BuildNodeIndexMap(nodes, comparer);
-        int count = indexMap.Count;
-        using var inDegrees = PooledArrayLease<int>.RentCleared(count);
-        var adjacency = BuildIndexedAdjacency(nodes, indexMap, getOutgoing, inDegrees.Span, out bool hasSelfLoop);
-        if (hasSelfLoop)
-        {
-            return true;
-        }
-
-        int peeled = PeelZeroInDegreeNodes(adjacency, inDegrees.Span);
-        return peeled < count;
+        return Detect(nodes, getOutgoing, comparer, capturePath: false, out _);
     }
 
     /// <summary>
@@ -81,6 +65,17 @@ internal static class DirectedCycleDetector
         IEqualityComparer<TNode>? comparer = null)
         where TNode : notnull
     {
+        return Detect(nodes, getOutgoing, comparer, capturePath: true, out cyclePath);
+    }
+
+    private static bool Detect<TNode>(
+        IReadOnlyList<TNode> nodes,
+        Outgoing<TNode> getOutgoing,
+        IEqualityComparer<TNode>? comparer,
+        bool capturePath,
+        out IReadOnlyList<TNode> cyclePath)
+        where TNode : notnull
+    {
         ValidateArguments(nodes, getOutgoing);
         cyclePath = Array.Empty<TNode>();
         if (nodes.Count == 0)
@@ -88,18 +83,24 @@ internal static class DirectedCycleDetector
             return false;
         }
 
-        var indexMap = BuildNodeIndexMap(nodes, comparer);
-        int count = indexMap.Count;
-        var canonicalNodes = BuildCanonicalNodeList(nodes, indexMap);
-        using var inDegrees = PooledArrayLease<int>.RentCleared(count);
-        var adjacency = BuildIndexedAdjacency(canonicalNodes, indexMap, getOutgoing, inDegrees.Span, out _);
-        int peeled = PeelZeroInDegreeNodes(adjacency, inDegrees.Span);
-        if (peeled == count)
+        using var graph = IndexedGraph<TNode>.Rent(nodes.Count, comparer ?? EqualityComparer<TNode>.Default);
+        graph.IndexNodes(nodes);
+        int count = graph.Nodes.Count;
+        using var degrees = PooledArrayLease<int>.RentCleared(count);
+        using var offsets = PooledArrayLease<int>.Rent(checked(count + 1));
+        graph.IndexEdges(getOutgoing, degrees.Span, offsets.Span);
+        var edges = new Adjacency(offsets.Span, graph.Targets);
+        if (PeelZeroInDegreeNodes(edges, degrees.Span) == count)
         {
             return false;
         }
 
-        cyclePath = ExtractCycleWitness(canonicalNodes, adjacency, inDegrees.Span);
+        if (!capturePath)
+        {
+            return true;
+        }
+
+        cyclePath = ExtractCycleWitness(graph.Nodes, edges, degrees.Span);
         return cyclePath.Count > 0;
     }
 
@@ -192,99 +193,136 @@ internal static class DirectedCycleDetector
         }
     }
 
-    private static Dictionary<TNode, int> BuildNodeIndexMap<TNode>(
-        IReadOnlyList<TNode> nodes,
-        IEqualityComparer<TNode>? comparer)
+    /// <summary>
+    /// Snapshot each callback span before the next call can reuse its backing storage. Offsets keep
+    /// each vertex's edges contiguous in one rental, including parallel edges and zero-length rows.
+    /// </summary>
+    private readonly ref struct Adjacency(ReadOnlySpan<int> offsets, ReadOnlySpan<int> targets)
+    {
+        private readonly ReadOnlySpan<int> starts = offsets;
+        private readonly ReadOnlySpan<int> items = targets;
+
+        internal ReadOnlySpan<int> this[int index] =>
+            this.items.Slice(this.starts[index], this.starts[index + 1] - this.starts[index]);
+    }
+
+    [ResourcePrimitive]
+    private sealed class IndexedGraph<TNode> : IDisposable
         where TNode : notnull
     {
-        var map = new Dictionary<TNode, int>(nodes.Count, comparer);
-        for (int i = 0; i < nodes.Count; i++)
+        [ThreadStatic]
+        private static IndexedGraph<TNode>? idle;
+
+        private readonly Dictionary<TNode, int> index;
+        private readonly IEqualityComparer<TNode> comparer;
+        private PooledArrayLease<int> targets;
+
+        private IndexedGraph(int capacity, IEqualityComparer<TNode> comparer)
         {
+            this.comparer = comparer;
+            this.index = new Dictionary<TNode, int>(capacity, comparer);
+            this.Nodes = new List<TNode>(capacity);
+        }
+
+        internal List<TNode> Nodes { get; }
+
+        internal ReadOnlySpan<int> Targets => this.targets.Span;
+
+        internal static IndexedGraph<TNode> Rent(int capacity, IEqualityComparer<TNode> comparer)
+        {
+            if (idle is not { } cached || !ReferenceEquals(cached.comparer, comparer))
+            {
+                return new IndexedGraph<TNode>(capacity, comparer);
+            }
+
+            idle = null;
+            return cached;
+        }
+
+        public void Dispose()
+        {
+            this.targets.Dispose();
+            this.targets = default;
+            if (this.Nodes.Capacity > BoundedGraphWalk<TNode>.MaxCachedNodes ||
+                idle is not null || !BoundedGraphWalk<TNode>.CanCacheComparer(this.comparer))
+            {
+                return;
+            }
+
+            this.Nodes.Clear();
+            this.index.Clear();
+            idle = this;
+        }
+
+        internal void IndexNodes(IReadOnlyList<TNode> nodes)
+        {
+            for (int i = 0; i < nodes.Count; i++)
+            {
+                TNode node = nodes[i];
 #if NETSTANDARD2_0
-            if (!map.ContainsKey(nodes[i]))
-            {
-                map.Add(nodes[i], map.Count);
-            }
+                if (this.index.ContainsKey(node))
+                {
+                    continue;
+                }
+
+                this.index.Add(node, this.Nodes.Count);
 #else
-            map.TryAdd(nodes[i], map.Count);
+                if (!this.index.TryAdd(node, this.Nodes.Count))
+                {
+                    continue;
+                }
 #endif
+                this.Nodes.Add(node);
+            }
         }
 
-        return map;
-    }
-
-    private static TNode[] BuildCanonicalNodeList<TNode>(
-        IReadOnlyList<TNode> nodes,
-        Dictionary<TNode, int> indexMap)
-        where TNode : notnull
-    {
-        var canonical = new TNode[indexMap.Count];
-        foreach (var pair in indexMap)
+        internal void IndexEdges(Outgoing<TNode> getOutgoing, Span<int> degrees, Span<int> offsets)
         {
-            canonical[pair.Value] = pair.Key;
-        }
-
-        return canonical;
-    }
-
-    private static List<int>[] BuildIndexedAdjacency<TNode>(
-        IReadOnlyList<TNode> nodes,
-        Dictionary<TNode, int> indexMap,
-        Outgoing<TNode> getOutgoing,
-        Span<int> inDegrees,
-        out bool hasSelfLoop)
-        where TNode : notnull
-    {
-        hasSelfLoop = false;
-        var adjacency = new List<int>[indexMap.Count];
-        for (int i = 0; i < adjacency.Length; i++)
-        {
-            adjacency[i] = new List<int>();
-        }
-
-        for (int i = 0; i < nodes.Count; i++)
-        {
-            TNode source = nodes[i];
-            if (!indexMap.TryGetValue(source, out int fromIndex))
+            this.targets = PooledArrayLease<int>.Rent(this.Nodes.Count);
+            int written = 0;
+            offsets[0] = 0;
+            for (int i = 0; i < this.Nodes.Count; i++)
             {
-                continue;
+                written = this.Append(getOutgoing(this.Nodes[i]), degrees, written);
+                offsets[i + 1] = written;
+            }
+        }
+
+        private int Append(ReadOnlySpan<TNode> neighbors, Span<int> degrees, int written)
+        {
+            var buffer = this.targets.Span;
+            foreach (TNode neighbor in neighbors)
+            {
+                if (!this.index.TryGetValue(neighbor, out int target))
+                {
+                    continue;
+                }
+
+                if (written == buffer.Length)
+                {
+                    buffer = this.Grow();
+                }
+
+                buffer[written++] = target;
+                degrees[target]++;
             }
 
-            PopulateNodeEdges(fromIndex, getOutgoing(source), indexMap, adjacency[fromIndex], inDegrees, ref hasSelfLoop);
+            return written;
         }
 
-        return adjacency;
-    }
-
-    private static void PopulateNodeEdges<TNode>(
-        int fromIndex,
-        ReadOnlySpan<TNode> targets,
-        Dictionary<TNode, int> indexMap,
-        List<int> edges,
-        Span<int> inDegrees,
-        ref bool hasSelfLoop)
-        where TNode : notnull
-    {
-        foreach (TNode target in targets)
+        private Span<int> Grow()
         {
-            if (!indexMap.TryGetValue(target, out int toIndex))
-            {
-                continue;
-            }
-
-            if (toIndex == fromIndex)
-            {
-                hasSelfLoop = true;
-            }
-
-            edges.Add(toIndex);
-            inDegrees[toIndex]++;
+            var previous = this.targets;
+            this.targets = PooledArrayLease<int>.Rent(checked(previous.Length * 2));
+            previous.Span.CopyTo(this.targets.Span);
+            previous.Dispose();
+            return this.targets.Span;
         }
     }
 
-    private static int PeelZeroInDegreeNodes(List<int>[] adjacency, Span<int> inDegrees)
+    private static int PeelZeroInDegreeNodes(Adjacency adjacency, Span<int> inDegrees)
     {
-        using var queue = PooledArrayLease<int>.Rent(adjacency.Length);
+        using var queue = PooledArrayLease<int>.Rent(inDegrees.Length);
         var qSpan = queue.Span;
         int head = 0;
         int tail = 0;
@@ -306,12 +344,12 @@ internal static class DirectedCycleDetector
     }
 
     private static void DecrementNeighborDegrees(
-        List<int> edges,
+        ReadOnlySpan<int> edges,
         Span<int> inDegrees,
         Span<int> queue,
         ref int tail)
     {
-        for (int i = 0; i < edges.Count; i++)
+        for (int i = 0; i < edges.Length; i++)
         {
             int target = edges[i];
             int remaining = --inDegrees[target];
@@ -323,17 +361,15 @@ internal static class DirectedCycleDetector
     }
 
     private static IReadOnlyList<TNode> ExtractCycleWitness<TNode>(
-        TNode[] nodes,
-        List<int>[] adjacency,
+        List<TNode> nodes,
+        Adjacency adjacency,
         ReadOnlySpan<int> residualInDegrees)
         where TNode : notnull
     {
-        int count = nodes.Length;
+        int count = nodes.Count;
         using var color = PooledArrayLease<byte>.RentCleared(count);
-        using var parent = PooledArrayLease<int>.Rent(count);
         using var edgeCursor = PooledArrayLease<int>.RentCleared(count);
         using var stack = PooledArrayLease<int>.Rent(count);
-        parent.Span.Fill(-1);
 
         for (int start = 0; start < count; start++)
         {
@@ -342,7 +378,7 @@ internal static class DirectedCycleDetector
                 continue;
             }
 
-            var found = WalkCycleFromSeed(start, nodes, adjacency, residualInDegrees, color.Span, parent.Span, edgeCursor.Span, stack.Span);
+            var found = WalkCycleFromSeed(start, nodes, adjacency, residualInDegrees, color.Span, edgeCursor.Span, stack.Span);
             if (found.Count > 0)
             {
                 return found;
@@ -354,11 +390,10 @@ internal static class DirectedCycleDetector
 
     private static IReadOnlyList<TNode> WalkCycleFromSeed<TNode>(
         int seed,
-        TNode[] nodes,
-        List<int>[] adjacency,
+        List<TNode> nodes,
+        Adjacency adjacency,
         ReadOnlySpan<int> residualInDegrees,
         Span<byte> color,
-        Span<int> parent,
         Span<int> edgeCursor,
         Span<int> stack)
         where TNode : notnull
@@ -380,7 +415,7 @@ internal static class DirectedCycleDetector
 
             if (color[nextNeighbor] == 1)
             {
-                return ReconstructCycle(current, nextNeighbor, nodes, parent);
+                return ReconstructCycle(stack.Slice(0, sp), nextNeighbor, nodes);
             }
 
             if (color[nextNeighbor] != 0)
@@ -388,7 +423,6 @@ internal static class DirectedCycleDetector
                 continue;
             }
 
-            parent[nextNeighbor] = current;
             color[nextNeighbor] = 1;
             stack[sp++] = nextNeighbor;
         }
@@ -398,11 +432,11 @@ internal static class DirectedCycleDetector
 
     private static int AdvanceNextCycleEdge(
         int current,
-        List<int> edges,
+        ReadOnlySpan<int> edges,
         ReadOnlySpan<int> residualInDegrees,
         ref int cursor)
     {
-        while (cursor < edges.Count)
+        while (cursor < edges.Length)
         {
             int candidate = edges[cursor++];
             if (candidate == current || residualInDegrees[candidate] > 0)
@@ -415,22 +449,19 @@ internal static class DirectedCycleDetector
     }
 
     private static IReadOnlyList<TNode> ReconstructCycle<TNode>(
-        int tailNode,
+        ReadOnlySpan<int> path,
         int headNode,
-        TNode[] nodes,
-        ReadOnlySpan<int> parent)
+        List<TNode> nodes)
         where TNode : notnull
     {
-        var reverse = new List<TNode> { nodes[headNode] };
-        int cursor = tailNode;
-        while (cursor != headNode && cursor >= 0)
+        int first = path.IndexOf(headNode);
+        var cycle = new TNode[path.Length - first + 1];
+        for (int i = first; i < path.Length; i++)
         {
-            reverse.Add(nodes[cursor]);
-            cursor = parent[cursor];
+            cycle[i - first] = nodes[path[i]];
         }
 
-        reverse.Add(nodes[headNode]);
-        reverse.Reverse();
-        return reverse;
+        cycle[cycle.Length - 1] = nodes[headNode];
+        return cycle;
     }
 }
