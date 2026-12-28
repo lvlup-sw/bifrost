@@ -1,14 +1,15 @@
 using System.Globalization;
 using System.Security.Claims;
-using System.Security.Cryptography;
-using System.Text;
 
+using Bifrost.Buffers;
+using Bifrost.Conventions;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Scheduling;
 using Bifrost.Execution.Continuation;
 using Bifrost.Postgres;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 
 namespace Bifrost.Durable.EntityFrameworkCore;
@@ -63,7 +64,7 @@ public sealed class ProducerSession
 
         if (this.transaction is not null)
         {
-            await context.Database.UseTransactionAsync(this.transaction, cancellationToken);
+            await VerifyEnlistmentAsync(context, await context.Database.UseTransactionAsync(this.transaction, cancellationToken));
         }
 
         if (context.GetType() == this.owner)
@@ -211,7 +212,7 @@ public sealed class ProducerSession
         }
 
         var identity = string.Create(CultureInfo.InvariantCulture, $"{this.tenant}/{this.commandId:N}/{this.ordinal++}");
-        var deliveryId = new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(identity)).AsSpan(0, 16));
+        var deliveryId = Utf8Sha256.DeterministicGuid(identity);
         await using var command = new NpgsqlCommand("""
             WITH locked AS MATERIALIZED (SELECT pg_advisory_xact_lock(hashtextextended($1 || '/' || $4, 581002))),
             numbered AS (
@@ -255,16 +256,38 @@ public sealed class ProducerSession
             return false;
         }
 
-        this.active = true;
-        try
+        using var callback = new ActiveCallback(this);
+        await write(this);
+        this.RequireActive();
+        return true;
+    }
+
+    [ResourcePrimitive]
+    private readonly struct ActiveCallback : IDisposable
+    {
+        private readonly ProducerSession session;
+
+        internal ActiveCallback(ProducerSession session)
         {
-            await write(this);
-            this.RequireActive();
-            return true;
+            this.session = session;
+            session.active = true;
         }
-        finally
+
+        public void Dispose() => this.session.active = false;
+    }
+
+    /// <summary>EF owns the adapter for the external transaction for the lifetime of the context.</summary>
+    private static async ValueTask VerifyEnlistmentAsync(DbContext context, IDbContextTransaction? adapter)
+    {
+        if (adapter is null)
         {
-            this.active = false;
+            throw new InvalidOperationException("The context did not enlist the producer transaction.");
+        }
+
+        if (!ReferenceEquals(context.Database.CurrentTransaction, adapter))
+        {
+            await adapter.DisposeAsync();
+            throw new InvalidOperationException("The context replaced the producer transaction during enlistment.");
         }
     }
 
