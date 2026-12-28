@@ -319,8 +319,10 @@ const ndjsonFragmentCapacity = 512;
 
 /** The decoder and the unfinished line of one NDJSON stream. */
 interface NdjsonLineState {
-  /** A streaming decoder, so a code point split across two chunks stays whole. */
-  decoder: InstanceType<typeof TextDecoder> | undefined;
+  /** Lazily allocated when a split code point cannot fit in scratch. */
+  decoder?: InstanceType<typeof TextDecoder>;
+  /** The current line needs a final decode to flush any incomplete code point. */
+  streaming: boolean;
   /** Scratch space shared by short fragments of split UTF-8 code points. */
   scratch?: Buffer;
   /** Bytes in scratch that have not reached the decoder. */
@@ -374,7 +376,7 @@ export class BoundedUtf8StreamReader {
     maxLineBytes: number = defaultMaxInboundBytes,
   ): AsyncGenerator<string> {
     const state: NdjsonLineState = {
-      decoder: undefined,
+      streaming: false,
       buffered: 0,
       pending: "",
       pendingBytes: 0,
@@ -465,8 +467,8 @@ export class BoundedUtf8StreamReader {
    * or require a second buffer for every line sharing its chunk.
    *
    * A newline or any other ASCII byte ends a UTF-8 sequence. Decode these ranges directly until
-   * a chunk could split a code point, then use one streaming decoder through the next newline.
-   * The decoder can start mid-line, so preserve an embedded BOM and trim only complete lines.
+   * a chunk could split a code point. Gather short fragments in scratch and stream larger ones.
+   * A decoder can start mid-line, so preserve an embedded BOM and trim only complete lines.
    */
   private static *extractChunkLines(
     buf: Buffer,
@@ -480,13 +482,9 @@ export class BoundedUtf8StreamReader {
       if (state.pendingBytes + sliceLen > state.maxLineBytes) {
         throw new RequestBodyTooLargeError(state.maxLineBytes);
       }
-      BoundedUtf8StreamReader.flushPartial(state);
-      const text =
-        state.decoder === undefined
-          ? buf.toString("utf8", offset, nl)
-          : state.decoder.decode(buf.subarray(offset, nl));
+      const text = BoundedUtf8StreamReader.finishFragment(buf, offset, nl, state);
       const line = (state.pending + text).trim();
-      state.decoder = undefined;
+      state.streaming = false;
       state.pending = "";
       state.pendingBytes = 0;
       offset = nl + 1;
@@ -510,35 +508,57 @@ export class BoundedUtf8StreamReader {
     if (state.pendingBytes > state.maxLineBytes) {
       throw new RequestBodyTooLargeError(state.maxLineBytes);
     }
-    if (state.decoder === undefined && (buf[buf.length - 1] ?? 0) < 0x80) {
+    if (!state.streaming && state.buffered === 0 && (buf[buf.length - 1] ?? 0) < 0x80) {
       state.pending += buf.toString("utf8", offset);
       return;
     }
-    state.decoder ??= new TextDecoder("utf-8", { ignoreBOM: true });
     const bytes = offset === 0 ? buf : buf.subarray(offset);
-    if (state.pending.length > 0 && state.buffered + bytes.length <= ndjsonFragmentCapacity) {
+    if (state.buffered + bytes.length <= ndjsonFragmentCapacity) {
       const scratch = (state.scratch ??= Buffer.alloc(ndjsonFragmentCapacity));
       scratch.set(bytes, state.buffered);
       state.buffered += bytes.length;
       return;
     }
-    BoundedUtf8StreamReader.flushPartial(state);
-    state.pending += state.decoder.decode(bytes, { stream: true });
+    const decoder = BoundedUtf8StreamReader.streamFragments(state);
+    state.pending += decoder.decode(bytes, { stream: true });
   }
 
-  private static flushPartial(state: NdjsonLineState): void {
-    if (state.buffered === 0 || state.scratch === undefined || state.decoder === undefined) {
-      return;
+  /** A whole line or a small split line only needs one decode. */
+  private static finishFragment(
+    buf: Buffer,
+    offset: number,
+    end: number,
+    state: NdjsonLineState,
+  ): string {
+    if (!state.streaming && state.buffered === 0) {
+      return buf.toString("utf8", offset, end);
     }
-    state.pending += state.decoder.decode(state.scratch.subarray(0, state.buffered), {
-      stream: true,
-    });
+    const size = state.buffered + end - offset;
+    if (!state.streaming && state.scratch !== undefined && size <= ndjsonFragmentCapacity) {
+      state.scratch.set(buf.subarray(offset, end), state.buffered);
+      state.buffered = 0;
+      return state.scratch.toString("utf8", 0, size);
+    }
+    return BoundedUtf8StreamReader.streamFragments(state).decode(buf.subarray(offset, end));
+  }
+
+  /** Switch to streaming only for a large split line. Flush buffered fragments in wire order. */
+  private static streamFragments(state: NdjsonLineState): InstanceType<typeof TextDecoder> {
+    const decoder = (state.decoder ??= new TextDecoder("utf-8", { ignoreBOM: true }));
+    state.streaming = true;
+    if (state.buffered === 0 || state.scratch === undefined) {
+      return decoder;
+    }
+    state.pending += decoder.decode(state.scratch.subarray(0, state.buffered), { stream: true });
     state.buffered = 0;
+    return decoder;
   }
 
   private static flushRemainingLine(state: NdjsonLineState): string {
-    BoundedUtf8StreamReader.flushPartial(state);
-    const line = state.pending + (state.decoder?.decode() ?? "");
+    const suffix = state.streaming
+      ? BoundedUtf8StreamReader.streamFragments(state).decode()
+      : state.scratch?.toString("utf8", 0, state.buffered) ?? "";
+    const line = state.pending + suffix;
     if (Buffer.byteLength(line, "utf8") > state.maxLineBytes) {
       throw new RequestBodyTooLargeError(state.maxLineBytes);
     }

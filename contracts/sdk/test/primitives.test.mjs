@@ -188,6 +188,28 @@ test("readNdjsonLines counts fragmented UTF-8 before emitting or refusing the ne
   assert.deepEqual(tooLarge.lines, [text]);
 });
 
+test("readNdjsonLines preserves split code points across scratch boundaries and recycled input", async () => {
+  const frame = "🌍".repeat(260);
+  const bytes = Buffer.from(frame + "\n");
+  for (const cut of [509, 510, 511, 513, 514, 515]) {
+    const chunks = [bytes.subarray(0, cut), bytes.subarray(cut), Buffer.from("ok\n"), bytes.subarray(0, cut), bytes.subarray(cut)];
+    const result = await drainLines(chunks, bytes.length - 1);
+    assert.equal(result.error, undefined);
+    assert.deepEqual(result.lines, [frame, "ok", frame]);
+  }
+  async function* recycled() {
+    const chunk = Buffer.from([0xf0, 0x9f]);
+    yield chunk;
+    chunk.set([0x8c, 0x8d]);
+    yield chunk;
+  }
+  const lines = [];
+  for await (const line of BoundedUtf8StreamReader.readNdjsonLines(recycled(), 4)) {
+    lines.push(line);
+  }
+  assert.deepEqual(lines, ["🌍"]);
+});
+
 test("readNdjsonLines gives each complete line before it refuses an unterminated oversized line", async () => {
   const sameChunk = await drainLines([Buffer.from('{"a":1}\n{"b":2}\n' + "x".repeat(40), "utf8")], 16);
   assert.deepEqual(sameChunk.lines, ['{"a":1}', '{"b":2}']);
