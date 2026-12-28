@@ -180,20 +180,6 @@ internal static class CollectionSearch
         }
     }
 
-    internal static int Count<T, TState>(this IEnumerable<T> items, TState state, Func<TState, T, bool> predicate)
-    {
-        int count = 0;
-        foreach (var item in items)
-        {
-            if (predicate(state, item))
-            {
-                count = checked(count + 1);
-            }
-        }
-
-        return count;
-    }
-
     internal static int FindIndex<T, TState>(this List<T> items, TState state, Func<TState, T, bool> predicate)
     {
         for (int index = 0; index < items.Count; index++)

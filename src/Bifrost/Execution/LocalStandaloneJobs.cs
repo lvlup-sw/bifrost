@@ -56,17 +56,25 @@ internal sealed class LocalStartBinding<TRequest, TResult>(TypedJob<TRequest, TR
     }
 
     internal override void Bind(WorkerBindings worker, IServiceScopeFactory scopes) =>
-        worker.BindLocal(job, handlerId, async (context, request, token) =>
+        worker.BindLocal(job, handlerId, new Invocation(scopes, handler, resultMetadata).RunAsync, retry);
+
+    private sealed class Invocation(
+        IServiceScopeFactory scopes,
+        Func<IServiceProvider, TRequest, JobAttemptContext, CancellationToken, ValueTask<TResult>> invoke,
+        JsonTypeInfo<TResult> resultType)
+    {
+        internal async ValueTask<TResult> RunAsync(JobAttemptContext context, TRequest request, CancellationToken token)
         {
             await using var scope = scopes.CreateAsyncScope();
-            var result = await handler(scope.ServiceProvider, request, context, token);
+            var result = await invoke(scope.ServiceProvider, request, context, token);
             if (context.ResultSnapshot is { } snapshot)
             {
-                snapshot.Value = JsonSerializer.SerializeToElement(result, resultMetadata);
+                snapshot.Value = JsonSerializer.SerializeToElement(result, resultType);
             }
 
             return result;
-        }, retry);
+        }
+    }
 
     // Without a validator, preserve JSON null for handlers that accept a nullable TRequest.
     internal override LocalStartTicket Submit(LocalDispatcher dispatcher, JsonElement input, string tenant, Guid invocation,

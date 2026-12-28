@@ -74,8 +74,13 @@ public sealed class WorkflowActivation
         Manifest = manifest;
         Coordinator = coordinator;
         binding = bindings;
-        tables = coordinator.Workflows.ToFrozenDictionary(workflow => workflow.Key,
-            workflow => RoleArtifacts.TransitionsFor(coordinator, workflow.Key));
+        var transitions = new Dictionary<VersionedKey, WorkflowTransitionTable>(coordinator.Workflows.Length);
+        foreach (var workflow in coordinator.Workflows)
+        {
+            transitions.Add(workflow.Key, RoleArtifacts.TransitionsFor(coordinator, workflow.Key));
+        }
+
+        tables = transitions.ToFrozenDictionary();
     }
 
     /// <summary>

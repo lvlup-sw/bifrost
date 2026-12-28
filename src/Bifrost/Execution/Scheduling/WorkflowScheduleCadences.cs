@@ -61,8 +61,6 @@ public sealed class WorkflowScheduleCadences(IServiceScopeFactory scopes)
         return false;
     }
 
-    private static readonly Func<Func<DateTimeOffset, DateTimeOffset?>, bool> ValidateProbe = static _ => true;
-
     /// <summary>Checks the exact application calendars required by the compiled manifest.</summary>
     public void Validate(IEnumerable<ScheduleDefinition> schedules)
     {
@@ -71,7 +69,7 @@ public sealed class WorkflowScheduleCadences(IServiceScopeFactory scopes)
         {
             if (schedule.Cadence.Registration is { } registration)
             {
-                this.Use(registration, ValidateProbe);
+                this.Use(registration, schedule, static (_, _) => true);
             }
         }
     }
@@ -79,7 +77,7 @@ public sealed class WorkflowScheduleCadences(IServiceScopeFactory scopes)
     /// <summary>Validates the registration and calculates the first due instant.</summary>
     public WorkflowScheduleState Initialize(WorkflowSchedule schedule) =>
         schedule?.Definition?.Cadence?.Registration is { } registration
-            ? this.Use(registration, next => ScheduleOccurrenceCalculator.Initialize(schedule, next))
+            ? this.Use(registration, schedule, static (value, next) => ScheduleOccurrenceCalculator.Initialize(value, next))
             : ScheduleOccurrenceCalculator.Initialize(schedule!);
 
     /// <summary>Calculates a bounded batch from the persisted cursor.</summary>
@@ -89,7 +87,8 @@ public sealed class WorkflowScheduleCadences(IServiceScopeFactory scopes)
         if (state.Wake is not { } wake || wake.DueAt > now || state.Schedule.Definition.Cadence.Registration is not { } registration)
             return ScheduleOccurrenceCalculator.Reconcile(state, now);
 
-        return this.Use(registration, next => this.ReconcileWithCallback(state, now, wake, next));
+        return this.Use(registration, (owner: this, state, now, wake),
+            static (args, next) => args.owner.ReconcileWithCallback(args.state, args.now, args.wake, next));
     }
 
     private WorkflowSchedulePlan ReconcileWithCallback(
@@ -140,13 +139,19 @@ public sealed class WorkflowScheduleCadences(IServiceScopeFactory scopes)
         return cadence;
     }
 
-    private T Use<T>(RegisteredCadence registration, Func<Func<DateTimeOffset, DateTimeOffset?>, T> calculate)
+    private T Use<TState, T>(RegisteredCadence registration, TState state,
+        Func<TState, Func<DateTimeOffset, DateTimeOffset?>, T> calculate)
     {
         using var scope = scopes.CreateScope();
         var cadence = Resolve(scope.ServiceProvider, registration.Key);
         using var payload = JsonDocument.Parse(registration.PayloadJson);
         cadence.Validate(payload.RootElement, registration.MinimumSpacing);
-        return calculate(after => cadence.Next(payload.RootElement, after));
+        return calculate(state, new CadenceCallback(cadence, payload.RootElement).Next);
+    }
+
+    private sealed class CadenceCallback(IWorkflowScheduleCadence cadence, JsonElement payload)
+    {
+        internal DateTimeOffset? Next(DateTimeOffset after) => cadence.Next(payload, after);
     }
 }
 
