@@ -12,7 +12,7 @@ internal static class Harness
     private static readonly string Root = FindRoot();
 
     public static string PathOf(string name) =>
-        Path.GetFullPath(Path.Combine(Root, "verification/benchmarks/postgres-dispatch", name));
+        Path.GetFullPath(Path.Combine(Root, "benchmarks/engines/postgres-dispatch", name));
 
     private static string FindRoot()
     {

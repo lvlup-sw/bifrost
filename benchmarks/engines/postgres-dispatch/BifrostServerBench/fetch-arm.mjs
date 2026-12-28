@@ -22,7 +22,7 @@ try {
     input: `
       import { createFetchHandler } from "./dist/fetch.js";
       import { reserveFetchAttempt } from "./dist/cloudflare.js";
-      import { typedJobs } from "../../verification/benchmarks/postgres-dispatch/BifrostServerBench/portable-jobs.mjs";
+      import { typedJobs } from "../../benchmarks/engines/postgres-dispatch/BifrostServerBench/portable-jobs.mjs";
       const jobs = typedJobs(${JSON.stringify(options.contracts)});
       export class Replay {
         constructor(ctx) { this.ctx=ctx; }

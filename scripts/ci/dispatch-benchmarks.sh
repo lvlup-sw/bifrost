@@ -7,7 +7,7 @@
 source "$(dirname "$0")/lib.sh"
 source "$(dirname "$0")/services.sh"
 
-bench=verification/benchmarks/postgres-dispatch
+bench=benchmarks/engines/postgres-dispatch
 go_modules=(DbosBench RestateGoBench)
 go_version=1.26.12
 go_sha256_amd64=625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f

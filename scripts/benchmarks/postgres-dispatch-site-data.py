@@ -276,7 +276,7 @@ def main() -> None:
         "restateVersion": "Restate 1.8.1 (replicated loglet, replication 1, log-server WAL fsync on)",
         "dbosVersion": "DBOS Transact 1.10.0 (official Go SDK)",
         "reproduceCommand": (
-            "python3 verification/benchmarks/postgres-dispatch/compare.py /tmp/postgres-dispatch-results "
+            "python3 benchmarks/engines/postgres-dispatch/compare.py /tmp/postgres-dispatch-results "
             f"--engine docker --repeats {host['repeats']} --store-cpus {host['store_cpus']} --worker-cpus {host['worker_cpus']} "
             f"--seed {host['order_seed']} --bifrost-modes {','.join(BIFROST_CONFIGS)} "
             "--bifrost-server-modes default,keyed,workflow "

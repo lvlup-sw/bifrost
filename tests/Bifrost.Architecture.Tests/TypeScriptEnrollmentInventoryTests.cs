@@ -21,7 +21,7 @@ public sealed class TypeScriptEnrollmentInventoryTests
         "contracts/typescript/generated.ts",
         "src/Bifrost.Platform.Contracts/Generated/zod/",
         "tools/conventions/typescript/",
-        "verification/benchmarks/postgres-dispatch/InngestBench/",
+        "benchmarks/engines/postgres-dispatch/InngestBench/",
     ];
 
     private static readonly string[] ExactAuthoredScriptPrefixes =
@@ -39,8 +39,8 @@ public sealed class TypeScriptEnrollmentInventoryTests
         "src/Bifrost.Platform.Contracts/scripts/",
         "src/Bifrost.Platform.Contracts/typecheck/",
         "tools/conventions/bifrost-ts-rules",
-        "verification/benchmarks/postgres-dispatch/BifrostServerBench/",
-        "verification/benchmarks/postgres-dispatch/wake-workload.mjs",
+        "benchmarks/engines/postgres-dispatch/BifrostServerBench/",
+        "benchmarks/engines/postgres-dispatch/wake-workload.mjs",
     ];
 
     /// <summary>Every tracked JS/TS file is either enrolled in enrollment.json, comment-enrolled authored code, or an exact-pinned exclusion.</summary>

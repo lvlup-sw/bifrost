@@ -19,7 +19,11 @@ def git(root, *args):
 
 
 def build(root, binaries, out, variant):
-    project = root / HERE.relative_to(ROOT) / "BifrostBench"
+    harness = root / HERE.relative_to(ROOT)
+    # The baseline commit is older than the move to benchmarks/engines.
+    if not harness.is_dir():
+        harness = root / "verification/benchmarks/postgres-dispatch"
+    project = harness / "BifrostBench"
     with (out / f"build-{variant}.log").open("w") as log:
         subprocess.run(["dotnet", "build", str(project), "-c", "Release", "-m:1"], cwd=root,
                        check=True, stdout=log, stderr=subprocess.STDOUT)

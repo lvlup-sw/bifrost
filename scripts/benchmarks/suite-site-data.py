@@ -19,7 +19,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "verification/benchmarks/postgres-dispatch"))
+sys.path.insert(0, str(ROOT / "benchmarks/engines/postgres-dispatch"))
 import qualify  # noqa: E402
 import suite_schema  # noqa: E402
 

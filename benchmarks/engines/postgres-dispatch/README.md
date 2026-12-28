@@ -103,7 +103,7 @@ Both CPU columns follow the CPU sets and not the products:
 Use a clean checkout and a directory on the disk under test:
 
 ```bash
-bench=verification/benchmarks/postgres-dispatch
+bench=benchmarks/engines/postgres-dispatch
 python3 "$bench/compare.py" /tmp/suites --suites suite-a,suite-b,suite-c,suite-d --repeats 5 \
   --engine docker --store-cpus 0,2 --worker-cpus 4,6 --store-data-dir /mnt/bench --block-cooldown-seconds 10
 ```
@@ -197,7 +197,7 @@ Use a host that runs nothing else, with at least four physical cores, 32 GB of m
 1. **Prepare.** Check out the revision to measure and keep the tree clean until the last session is finished. `lscpu -e=CPU,SOCKET,CORE` shows the topology. Choose two CPU sets that share no core. Create an empty directory on the local disk for `--store-data-dir`, and one outside the checkout for the results. Results inside the checkout make the tree dirty, and then the session cannot qualify. Git ignores only `results/` and `bench-results/` at the root, where `azure-gate.sh collect` writes.
 
    ```bash
-   bench=verification/benchmarks/postgres-dispatch
+   bench=benchmarks/engines/postgres-dispatch
    revision=$(git rev-parse HEAD)
    host=(--engine docker --store-cpus 0,2 --worker-cpus 4,6 --store-data-dir /mnt/bench --block-cooldown-seconds 10)
    sessions=$HOME/bifrost-sessions
@@ -301,7 +301,7 @@ Add `--inngest-modes inngest-live,inngest-workflow,inngest-latency` to a source 
 Run just the Inngest smoke test from the repository root with
 
 ```bash
-python3 verification/benchmarks/postgres-dispatch/compare.py /tmp/inngest-smoke \
+python3 benchmarks/engines/postgres-dispatch/compare.py /tmp/inngest-smoke \
   --inngest-modes inngest-live,inngest-workflow --depths 64,128 --repeats 1 \
   --bifrost-modes none --bifrost-server-modes none --external-modes none \
   --restate-modes none --dbos-modes none --latency-rates none --skip-warp
@@ -320,7 +320,7 @@ For the two drain modes, timing begins at the first SDK send after a checkpoint.
 Run on a clean source checkout with four dedicated logical CPUs. Choose CPU sets that match the host's physical cores. Keep other activity off the host for release comparisons. Use a fresh output directory and retain it even if a block fails. For development runs, report any concurrent disk, memory or CPU load.
 
 ```sh
-bench=verification/benchmarks/postgres-dispatch
+bench=benchmarks/engines/postgres-dispatch
 revision=$(git rev-parse HEAD)
 python3 "$bench/compare.py" /tmp/dispatch-qualification \
   --engine podman --store-cpus 0,2 --worker-cpus 4,6 --seed 587 --repeats 5 \
@@ -337,14 +337,14 @@ The final check requires every selected engine, workload, rate and round. It che
 Linux host with Docker or Podman, .NET 10, Go 1.26+, Python 3.11+ and Git, and at least 4 CPUs. Choose CPU sets that share no physical core:
 
 ```bash
-python3 verification/benchmarks/postgres-dispatch/compare.py /tmp/postgres-dispatch-results \
+python3 benchmarks/engines/postgres-dispatch/compare.py /tmp/postgres-dispatch-results \
   --engine docker --repeats 5 --store-cpus 0,2 --worker-cpus 4,6
 ```
 
 A fast smoke pass at depth 64 without Warp:
 
 ```bash
-python3 verification/benchmarks/postgres-dispatch/compare.py /tmp/postgres-dispatch-smoke \
+python3 benchmarks/engines/postgres-dispatch/compare.py /tmp/postgres-dispatch-smoke \
   --depths 64 --repeats 1 --skip-warp
 ```
 
@@ -373,7 +373,7 @@ scripts/bench/azure-gate.sh compare risk --suites suite-a,suite-b,suite-c --repe
 scripts/bench/azure-gate.sh wait risk
 scripts/bench/azure-gate.sh compare suite-a --suites suite-a --repeats 5 "${cpus[@]}"
 scripts/bench/azure-gate.sh wait suite-a
-scripts/bench/azure-gate.sh run python3 bench/source/verification/benchmarks/postgres-dispatch/qualify.py --suites bench/results/suite-a "$(git rev-parse HEAD)"
+scripts/bench/azure-gate.sh run python3 bench/source/benchmarks/engines/postgres-dispatch/qualify.py --suites bench/results/suite-a "$(git rev-parse HEAD)"
 scripts/bench/azure-gate.sh collect suite-a ~/bifrost-sessions
 ```
 
@@ -404,7 +404,7 @@ The resume pulls the images by the digests in `host.json`, so a tag that moved i
 Use an empty results directory per revision. Keep the VM exclusive during measurement, including setup, storage calibration and profiling. The 2026-12-11 host used four physical cores with SMT. Verify the topology against `lscpu -e=CPU,SOCKET,CORE` before using these CPU lists. For Docker use the disposable data disk for Docker's data directory. The root filesystem in `host.json` can differ from that mount.
 
 ```bash
-python3 verification/benchmarks/postgres-dispatch/compare.py results/candidate \
+python3 benchmarks/engines/postgres-dispatch/compare.py results/candidate \
   --engine docker --dotnet "$PWD/runtime/dotnet" --prebuilt pkg2/candidate \
   --store-cpus 0,2 --worker-cpus 4,6 --seed 525 --repeats 5 \
   --bifrost-server-modes default,keyed,workflow \
@@ -428,7 +428,7 @@ On an isolated Azure VM, `--store-data-dir /mnt/bench` places calibration and ev
 On the disposable VM, use `wal_probe.py` for the diagnostic timeline. The probe samples PostgreSQL WAL and checkpoint counters, logs the segment at each sample and records the producer clock alongside the job file. For runs longer than two minutes it also samples segment inodes. A continuous run needs enough space for all intents, indexes and the final per-job export.
 
 ```bash
-python3 verification/benchmarks/postgres-dispatch/wal_probe.py results/sustained \
+python3 benchmarks/engines/postgres-dispatch/wal_probe.py results/sustained \
   --dotnet "$PWD/runtime/dotnet" --dll "$PWD/pkg2/candidate/BifrostBench/BifrostBench.dll" \
   --store-cpus 0,2 --worker-cpus 4,6 --rates 4000 --seconds 5400 --burst \
   --segments 192 --min-mb 4096
