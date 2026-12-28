@@ -98,7 +98,7 @@ internal static class SuiteWorker
         return new Program.RunningApp(app, new Uri(app.Urls.First()));
     }
 
-    private static async Task<JsonElement> RunAroundAsync(
+    private static async ValueTask<JsonElement> RunAroundAsync(
         SuiteStep step,
         SuiteWorkload workload,
         Func<SuiteStep, Func<Task<SuiteState>>, Task<SuiteState>> around,
