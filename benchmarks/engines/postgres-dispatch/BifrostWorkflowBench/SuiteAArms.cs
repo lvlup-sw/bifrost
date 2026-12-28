@@ -76,12 +76,18 @@ internal sealed class SagaWork(BenchProfile profile, bool retry, bool compensate
     public override Task StartAsync(SuiteHost host, string scope, int run, DateTimeOffset due) =>
         host.StartRunAsync(SuiteAService.Workflows.SagaV1, new RunState(run, host.Deadline, 0), scope);
 
-    public override IEnumerable<WantRun> Want(int run) =>
-    [
-        compensate && Faulty(run)
-            ? new(string.Empty, "saga", "Failed", -(1000 + run), "reserve charge reserve end", "reserve charge release")
-            : new(string.Empty, "saga", "Succeeded", 3000 + run, "reserve charge fulfill end", retry && Faulty(run) ? "reserve charge charge fulfill" : "reserve charge fulfill"),
-    ];
+    public override IEnumerable<WantRun> Want(int run) => [BuildSagaWant(run)];
+
+    private WantRun BuildSagaWant(int run)
+    {
+        if (compensate && Faulty(run))
+        {
+            return new(string.Empty, "saga", "Failed", -(1000 + run), "reserve charge reserve end", "reserve charge release");
+        }
+
+        string steps = retry && Faulty(run) ? "reserve charge charge fulfill" : "reserve charge fulfill";
+        return new(string.Empty, "saga", "Succeeded", 3000 + run, "reserve charge fulfill end", steps);
+    }
 
     public override IEnumerable<string> WantRetries(int run) => retry && Faulty(run) ? ["charge"] : [];
 

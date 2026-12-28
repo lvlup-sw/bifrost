@@ -62,20 +62,7 @@ internal sealed class RabbitOrders(SuiteSettings store) : OrderWork
     /// </summary>
     protected override async Task<IHostBuilder> ComposeMessagesAsync(SuiteHost host, IHostBuilder builder)
     {
-        int port;
-        int epmdPort;
-        int distPort;
-        using (var l1 = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0))
-        using (var l2 = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0))
-        using (var l3 = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0))
-        {
-            l1.Start();
-            l2.Start();
-            l3.Start();
-            port = ((System.Net.IPEndPoint)l1.LocalEndpoint).Port;
-            epmdPort = ((System.Net.IPEndPoint)l2.LocalEndpoint).Port;
-            distPort = ((System.Net.IPEndPoint)l3.LocalEndpoint).Port;
-        }
+        var (port, epmdPort, distPort) = AllocateLoopbackPorts();
 
         string[] settings =
         [
@@ -105,6 +92,20 @@ internal sealed class RabbitOrders(SuiteSettings store) : OrderWork
             AddMessage(services);
             host.AddEngine(services, bifrost => bifrost.UsePostgres(host.Pool, SuiteHost.Schemas));
         });
+    }
+
+    private static (int Port, int EpmdPort, int DistPort) AllocateLoopbackPorts()
+    {
+        using var l1 = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        using var l2 = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        using var l3 = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        l1.Start();
+        l2.Start();
+        l3.Start();
+        return (
+            ((System.Net.IPEndPoint)l1.LocalEndpoint).Port,
+            ((System.Net.IPEndPoint)l2.LocalEndpoint).Port,
+            ((System.Net.IPEndPoint)l3.LocalEndpoint).Port);
     }
 
     /// <summary>Stores one command and its one delivery. A second one for the same message fails the relay.</summary>

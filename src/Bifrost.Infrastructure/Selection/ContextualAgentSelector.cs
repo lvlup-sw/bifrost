@@ -4,11 +4,11 @@
 // </copyright>
 // =============================================================================
 
-using System.Buffers;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 
 using Bifrost.Abstractions;
+using Bifrost.Buffers;
 using Bifrost.Primitives;
 using Bifrost.Selection;
 
@@ -144,75 +144,29 @@ public sealed class ContextualAgentSelector : IAgentSelector
 
         if (smallExcluded is null && excludedSet is null)
         {
-            if (available is List<string> list)
-            {
-                var span = CollectionsMarshal.AsSpan(list);
-                for (var i = 0; i < span.Length; i++)
-                {
-                    SampleInMemoryCandidate(
-                        inMemoryStore,
-                        defaultFactory,
-                        span[i],
-                        categoryName,
-                        features,
-                        ref bestAgentId,
-                        ref bestTheta,
-                        ref bestObservationCount);
-                }
-            }
-            else if (available is string[] array)
-            {
-                for (var i = 0; i < array.Length; i++)
-                {
-                    SampleInMemoryCandidate(
-                        inMemoryStore,
-                        defaultFactory,
-                        array[i],
-                        categoryName,
-                        features,
-                        ref bestAgentId,
-                        ref bestTheta,
-                        ref bestObservationCount);
-                }
-            }
-            else
-            {
-                var total = available.Count;
-                for (var i = 0; i < total; i++)
-                {
-                    SampleInMemoryCandidate(
-                        inMemoryStore,
-                        defaultFactory,
-                        available[i],
-                        categoryName,
-                        features,
-                        ref bestAgentId,
-                        ref bestTheta,
-                        ref bestObservationCount);
-                }
-            }
+            SampleAllInMemoryCandidates(
+                inMemoryStore,
+                defaultFactory,
+                available,
+                categoryName,
+                features,
+                ref bestAgentId,
+                ref bestTheta,
+                ref bestObservationCount);
         }
         else
         {
-            var total = available.Count;
-            for (var i = 0; i < total; i++)
-            {
-                var agentId = available[i];
-                if (BetaSampler.IsExcluded(agentId, smallExcluded, excludedSet))
-                {
-                    continue;
-                }
-
-                SampleInMemoryCandidate(
-                    inMemoryStore,
-                    defaultFactory,
-                    agentId,
-                    categoryName,
-                    features,
-                    ref bestAgentId,
-                    ref bestTheta,
-                    ref bestObservationCount);
-            }
+            SampleUnexcludedInMemoryCandidates(
+                inMemoryStore,
+                defaultFactory,
+                available,
+                smallExcluded,
+                excludedSet,
+                categoryName,
+                features,
+                ref bestAgentId,
+                ref bestTheta,
+                ref bestObservationCount);
         }
 
         if (bestAgentId is null)
@@ -221,6 +175,116 @@ public sealed class ContextualAgentSelector : IAgentSelector
         }
 
         return Task.FromResult(BuildSelectionResult(bestAgentId, features, bestTheta, bestObservationCount));
+    }
+
+    private void SampleAllInMemoryCandidates(
+        InMemoryBeliefStore inMemoryStore,
+        DefaultBeliefPriorFactory? defaultFactory,
+        IReadOnlyList<string> available,
+        string categoryName,
+        TaskFeatures features,
+        ref string? bestAgentId,
+        ref double bestTheta,
+        ref int bestObservationCount)
+    {
+        if (available is List<string> list)
+        {
+            SampleSpanInMemoryCandidates(
+                inMemoryStore,
+                defaultFactory,
+                CollectionsMarshal.AsSpan(list),
+                categoryName,
+                features,
+                ref bestAgentId,
+                ref bestTheta,
+                ref bestObservationCount);
+            return;
+        }
+
+        if (available is string[] array)
+        {
+            SampleSpanInMemoryCandidates(
+                inMemoryStore,
+                defaultFactory,
+                array,
+                categoryName,
+                features,
+                ref bestAgentId,
+                ref bestTheta,
+                ref bestObservationCount);
+            return;
+        }
+
+        var total = available.Count;
+        for (var i = 0; i < total; i++)
+        {
+            SampleInMemoryCandidate(
+                inMemoryStore,
+                defaultFactory,
+                available[i],
+                categoryName,
+                features,
+                ref bestAgentId,
+                ref bestTheta,
+                ref bestObservationCount);
+        }
+    }
+
+    private void SampleSpanInMemoryCandidates(
+        InMemoryBeliefStore inMemoryStore,
+        DefaultBeliefPriorFactory? defaultFactory,
+        ReadOnlySpan<string> candidates,
+        string categoryName,
+        TaskFeatures features,
+        ref string? bestAgentId,
+        ref double bestTheta,
+        ref int bestObservationCount)
+    {
+        for (var i = 0; i < candidates.Length; i++)
+        {
+            SampleInMemoryCandidate(
+                inMemoryStore,
+                defaultFactory,
+                candidates[i],
+                categoryName,
+                features,
+                ref bestAgentId,
+                ref bestTheta,
+                ref bestObservationCount);
+        }
+    }
+
+    private void SampleUnexcludedInMemoryCandidates(
+        InMemoryBeliefStore inMemoryStore,
+        DefaultBeliefPriorFactory? defaultFactory,
+        IReadOnlyList<string> available,
+        IReadOnlyList<string>? smallExcluded,
+        IReadOnlySet<string>? excludedSet,
+        string categoryName,
+        TaskFeatures features,
+        ref string? bestAgentId,
+        ref double bestTheta,
+        ref int bestObservationCount)
+    {
+        var total = available.Count;
+        for (var i = 0; i < total; i++)
+        {
+            var agentId = available[i];
+            if (BetaSampler.IsExcluded(agentId, smallExcluded, excludedSet))
+            {
+                continue;
+            }
+
+            SampleInMemoryCandidate(
+                inMemoryStore,
+                defaultFactory,
+                agentId,
+                categoryName,
+                features,
+                ref bestAgentId,
+                ref bestTheta,
+                ref bestObservationCount);
+        }
     }
 
     private void SampleInMemoryCandidate(
@@ -258,12 +322,14 @@ public sealed class ContextualAgentSelector : IAgentSelector
         }
 
         var theta = SampleBeta(alpha, beta);
-        if (theta > bestTheta || bestAgentId is null)
+        if (theta <= bestTheta && bestAgentId is not null)
         {
-            bestTheta = theta;
-            bestAgentId = agentId;
-            bestObservationCount = obsCount;
+            return;
         }
+
+        bestTheta = theta;
+        bestAgentId = agentId;
+        bestObservationCount = obsCount;
     }
 
     private async Task<Result<AgentSelection>> SelectFromGenericStoreAsync(
@@ -341,71 +407,97 @@ public sealed class ContextualAgentSelector : IAgentSelector
         CancellationToken cancellationToken)
     {
         var maxRemaining = available.Count - firstPendingIndex;
-        var rentedTasks = ArrayPool<ValueTask<Result<AgentBelief>>>.Shared.Rent(maxRemaining);
-        var rentedAgents = ArrayPool<string>.Shared.Rent(maxRemaining);
-        var pendingCount = 0;
+        using var tasksLease = PooledArrayLease<ValueTask<Result<AgentBelief>>>.Rent(maxRemaining);
+        using var agentsLease = PooledArrayLease<string>.Rent(maxRemaining);
+        var rentedTasks = tasksLease.RawArray;
+        var rentedAgents = agentsLease.RawArray;
 
+        rentedAgents[0] = firstPendingAgentId;
+        rentedTasks[0] = firstPendingTask;
+        var pendingCount = 1;
+        var firstFailure = StartRemainingBeliefQueries(
+            available,
+            firstPendingIndex + 1,
+            smallExcluded,
+            excludedSet,
+            categoryName,
+            rentedAgents,
+            rentedTasks,
+            ref pendingCount,
+            cancellationToken);
+
+        for (var p = 0; p < pendingCount; p++)
+        {
+            var (beliefResult, failure) = await AwaitPendingBeliefSafeAsync(rentedTasks[p]);
+            if (failure is not null)
+            {
+                firstFailure ??= failure;
+                continue;
+            }
+
+            if (firstFailure is null)
+            {
+                SampleGenericCandidate(
+                    rentedAgents[p],
+                    beliefResult,
+                    features,
+                    ref bestAgentId,
+                    ref bestTheta,
+                    ref bestObservationCount);
+            }
+        }
+
+        firstFailure?.Throw();
+        var selectedAgentId = bestAgentId ?? throw new InvalidOperationException("Expected at least one sampled candidate.");
+        return BuildSelectionResult(selectedAgentId, features, bestTheta, bestObservationCount);
+    }
+
+    private ExceptionDispatchInfo? StartRemainingBeliefQueries(
+        IReadOnlyList<string> available,
+        int startIndex,
+        IReadOnlyList<string>? smallExcluded,
+        IReadOnlySet<string>? excludedSet,
+        string categoryName,
+        string[] rentedAgents,
+        ValueTask<Result<AgentBelief>>[] rentedTasks,
+        ref int pendingCount,
+        CancellationToken cancellationToken)
+    {
         try
         {
-            rentedAgents[0] = firstPendingAgentId;
-            rentedTasks[0] = firstPendingTask;
-            pendingCount = 1;
-
-            ExceptionDispatchInfo? firstFailure = null;
-            try
+            for (var i = startIndex; i < available.Count; i++)
             {
-                for (var i = firstPendingIndex + 1; i < available.Count; i++)
+                var agentId = available[i];
+                if (BetaSampler.IsExcluded(agentId, smallExcluded, excludedSet))
                 {
-                    var agentId = available[i];
-                    if (BetaSampler.IsExcluded(agentId, smallExcluded, excludedSet))
-                    {
-                        continue;
-                    }
-
-                    var pendingTask = _beliefStore.GetBeliefAsync(agentId, categoryName, cancellationToken);
-                    rentedAgents[pendingCount] = agentId;
-                    rentedTasks[pendingCount] = pendingTask;
-                    pendingCount++;
+                    continue;
                 }
-            }
-            catch (Exception ex)
-            {
-                firstFailure = ExceptionDispatchInfo.Capture(ex);
+
+                var pendingTask = _beliefStore.GetBeliefAsync(agentId, categoryName, cancellationToken);
+                rentedAgents[pendingCount] = agentId;
+                rentedTasks[pendingCount] = pendingTask;
+                pendingCount++;
             }
 
-            for (var p = 0; p < pendingCount; p++)
-            {
-                try
-                {
-                    var beliefResult = await rentedTasks[p];
-                    if (firstFailure is null)
-                    {
-                        SampleGenericCandidate(
-                            rentedAgents[p],
-                            beliefResult,
-                            features,
-                            ref bestAgentId,
-                            ref bestTheta,
-                            ref bestObservationCount);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    firstFailure ??= ExceptionDispatchInfo.Capture(ex);
-                }
-            }
-
-            firstFailure?.Throw();
+            return null;
         }
-        finally
+        catch (Exception ex)
         {
-            Array.Clear(rentedTasks, 0, pendingCount);
-            Array.Clear(rentedAgents, 0, pendingCount);
-            ArrayPool<ValueTask<Result<AgentBelief>>>.Shared.Return(rentedTasks);
-            ArrayPool<string>.Shared.Return(rentedAgents);
+            return ExceptionDispatchInfo.Capture(ex);
         }
+    }
 
-        return BuildSelectionResult(bestAgentId!, features, bestTheta, bestObservationCount);
+    private static async ValueTask<(Result<AgentBelief> Belief, ExceptionDispatchInfo? Failure)> AwaitPendingBeliefSafeAsync(
+        ValueTask<Result<AgentBelief>> pendingTask)
+    {
+        try
+        {
+            return (await pendingTask, null);
+        }
+        catch (Exception ex)
+        {
+            return (default, ExceptionDispatchInfo.Capture(ex));
+        }
     }
 
     private void SampleGenericCandidate(
@@ -427,12 +519,14 @@ public sealed class ContextualAgentSelector : IAgentSelector
         }
 
         var theta = SampleBeta(belief.Alpha, belief.Beta);
-        if (theta > bestTheta || bestAgentId is null)
+        if (theta <= bestTheta && bestAgentId is not null)
         {
-            bestTheta = theta;
-            bestAgentId = agentId;
-            bestObservationCount = belief.ObservationCount;
+            return;
         }
+
+        bestTheta = theta;
+        bestAgentId = agentId;
+        bestObservationCount = belief.ObservationCount;
     }
 
     private double SampleBeta(double alpha, double beta)

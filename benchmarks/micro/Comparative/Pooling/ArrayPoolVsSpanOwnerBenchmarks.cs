@@ -8,6 +8,8 @@ using System.Buffers;
 
 using BenchmarkDotNet.Attributes;
 
+using Bifrost.Conventions;
+
 using CommunityToolkit.HighPerformance.Buffers;
 
 namespace Bifrost.Benchmarks.Comparative.Pooling;
@@ -26,6 +28,7 @@ namespace Bifrost.Benchmarks.Comparative.Pooling;
 /// </para>
 /// </remarks>
 [MemoryDiagnoser]
+[ResourcePrimitive]
 public class ArrayPoolVsSpanOwnerBenchmarks
 {
     private const int BufferSize = 4096;

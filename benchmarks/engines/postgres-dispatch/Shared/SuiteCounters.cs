@@ -409,12 +409,22 @@ internal sealed class SuiteCounters(
         }
     }
 
-    private async Task<Dictionary<int, string>> BackendsAsync(NpgsqlConnection monitor, string sql, params object[] more)
+    private async Task<Dictionary<int, string>> BackendsAsync(NpgsqlConnection monitor, string sql, DateTime? warmUpEnd = null)
     {
         await using var command = new NpgsqlCommand(sql, monitor);
-        foreach (object value in (object[])[_names, _harness.Values.Select(connection => connection.ProcessID).ToArray(), .. more])
+        using var pids = Bifrost.Postgres.PooledUnnestColumn<int>.Rent(_harness.Count);
+        int index = 0;
+        foreach (NpgsqlConnection connection in _harness.Values)
         {
-            command.Parameters.AddWithValue(value);
+            pids[index++] = connection.ProcessID;
+        }
+
+        var p = Bifrost.Postgres.PgParamBuilder.For(command.Parameters);
+        p.TextArray(_names)
+            .Array(NpgsqlTypes.NpgsqlDbType.Integer, pids);
+        if (warmUpEnd is { } cutoff)
+        {
+            p.TimestampTz(cutoff);
         }
 
         Dictionary<int, string> backends = [];
@@ -452,7 +462,7 @@ internal sealed class SuiteCounters(
                    ({walSyncs})::bigint, (SELECT dealloc FROM pg_stat_statements_info)
             FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid WHERE d.datname = ANY($1)
             """, monitor);
-        command.Parameters.AddWithValue(_names);
+        Bifrost.Postgres.PgParamBuilder.For(command.Parameters).TextArray(_names);
         await using NpgsqlDataReader reader = await command.ExecuteReaderAsync();
         await reader.ReadAsync();
         return new Totals(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetDouble(3), reader.GetInt64(4), reader.GetInt64(5));

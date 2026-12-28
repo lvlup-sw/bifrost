@@ -154,7 +154,7 @@ internal static class SuiteStore
 
         int attempts = SuiteCensus.Same(
             "attempts of retried steps",
-            want.SelectMany(run => run.Facts.Everything.Where(step => workload.StoresAttempts && step.Attempts > 1).SelectMany(step => Enumerable.Range(1, step.Attempts).Select(attempt => (run.Tenant, run.Run, step.Step, attempt)))),
+            want.SelectMany(run => run.Facts.Everything.Where(step => workload.StoresAttempts && step.Attempts > 1).SelectMany(step => ExpandAttempts(run.Tenant, run.Run, step.Step, step.Attempts))),
             (await ReadAsync(connectionString, Attempts, row => (Tenant: row.GetString(0), Run: row.GetInt32(1), Step: row.GetString(2), Attempt: row.GetInt32(3))))
                 .Where(attempt => attempt.Run < SuiteWorkload.WarmBase));
         int retried = want.Sum(run => run.Facts.Everything.Count(step => workload.StoresAttempts && step.Attempts > 1));
@@ -165,10 +165,13 @@ internal static class SuiteStore
             """, row => (row.GetString(0), row.GetString(1), row.GetString(2), row.GetString(3)));
         SuiteCensus.Same(
             "handler entries",
-            want.SelectMany(run => run.Facts.Everything.SelectMany(step => Enumerable.Range(1, step.Attempts).Select(attempt => (run.Tenant, run.Run, step.Step, attempt)))),
+            want.SelectMany(run => run.Facts.Everything.SelectMany(step => ExpandAttempts(run.Tenant, run.Run, step.Step, step.Attempts))),
             entries);
         return new SuiteFindings(runs.Where(run => run.Kind == "run").ToLookup(run => run.Tenant, run => run.Times), attempts - retried, compensations, children);
     }
+
+    private static IEnumerable<(string Tenant, int Run, string Step, int Attempt)> ExpandAttempts(string tenant, int run, string step, int attempts) =>
+        Enumerable.Range(1, attempts).Select(attempt => (tenant, run, step, attempt));
 
     /// <summary>Compares the rows of one query with one fact for each run.</summary>
     public static async Task<int> SameAsync<T>(string connectionString, string what, IEnumerable<T> expected, string sql, Func<NpgsqlDataReader, T> read)
@@ -264,7 +267,7 @@ internal sealed class SuiteBarrier(string connectionString)
         await using var command = new NpgsqlCommand(sql, connection);
         if (key is not null)
         {
-            command.Parameters.AddWithValue(key);
+            Bifrost.Postgres.PgParamBuilder.For(command.Parameters).Text(key);
         }
 
         string have = await command.ExecuteScalarAsync() as string ?? "nothing";

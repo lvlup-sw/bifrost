@@ -4,10 +4,11 @@
 // </copyright>
 // =============================================================================
 
-using Microsoft.Extensions.AI;
 using Bifrost.Agents.Abstractions;
 using Bifrost.Agents.Exceptions;
 using Bifrost.Agents.Extensions;
+using Bifrost.Concurrency;
+using Microsoft.Extensions.AI;
 
 namespace Bifrost.Agents.Configuration;
 
@@ -53,8 +54,8 @@ internal sealed class BifrostFunctionsChatClient : DelegatingChatClient
     private const int SmallHostToolsThreshold = 8;
 
     private readonly IReadOnlyList<IToolSource> _toolSources;
-#pragma warning disable CA2213 // SemaphoreSlim without AvailableWaitHandle holds no unmanaged handle
-    private readonly SemaphoreSlim _resolveLock = new(1, 1);
+#pragma warning disable CA2213 // AsyncMutex without WaitHandle allocation holds no unmanaged handle
+    private readonly AsyncMutex _resolveLock = new();
 #pragma warning restore CA2213
     private AITool[]? _cachedMergedTools;
 
@@ -182,18 +183,28 @@ internal sealed class BifrostFunctionsChatClient : DelegatingChatClient
 
         if (hostCount <= SmallHostToolsThreshold)
         {
-            for (int i = 0; i < mergedBifrostAndSourceTools.Length; i++)
-            {
-                var candidate = mergedBifrostAndSourceTools[i];
-                if (!ContainsInPrefix(target, hostCount, candidate))
-                {
-                    target.Add(candidate);
-                }
-            }
-
+            AppendNonCollidingSmallHost(target, hostCount, mergedBifrostAndSourceTools);
             return clone;
         }
 
+        AppendNonCollidingLargeHost(target, hostCount, mergedBifrostAndSourceTools);
+        return clone;
+    }
+
+    private static void AppendNonCollidingSmallHost(IList<AITool> target, int hostCount, AITool[] candidates)
+    {
+        for (int i = 0; i < candidates.Length; i++)
+        {
+            var candidate = candidates[i];
+            if (!ContainsInPrefix(target, hostCount, candidate))
+            {
+                target.Add(candidate);
+            }
+        }
+    }
+
+    private static void AppendNonCollidingLargeHost(IList<AITool> target, int hostCount, AITool[] candidates)
+    {
         var existingRefs = new HashSet<AITool>(hostCount, ReferenceEqualityComparer.Instance);
         var existingNames = new HashSet<string>(hostCount, StringComparer.Ordinal);
         for (int i = 0; i < hostCount; i++)
@@ -206,9 +217,9 @@ internal sealed class BifrostFunctionsChatClient : DelegatingChatClient
             }
         }
 
-        for (int i = 0; i < mergedBifrostAndSourceTools.Length; i++)
+        for (int i = 0; i < candidates.Length; i++)
         {
-            var candidate = mergedBifrostAndSourceTools[i];
+            var candidate = candidates[i];
             if (existingRefs.Contains(candidate))
             {
                 continue;
@@ -221,8 +232,6 @@ internal sealed class BifrostFunctionsChatClient : DelegatingChatClient
 
             target.Add(candidate);
         }
-
-        return clone;
     }
 
     private static bool ContainsInPrefix(IList<AITool> hostTools, int hostCount, AITool candidate)
@@ -309,55 +318,49 @@ internal sealed class BifrostFunctionsChatClient : DelegatingChatClient
             return existing;
         }
 
-        await _resolveLock.WaitAsync(cancellationToken);
+        using var resolveLease = await _resolveLock.AcquireAsync(cancellationToken);
+        existing = _cachedMergedTools;
+        if (existing is not null)
+        {
+            return existing;
+        }
+
+        var aggregated = new List<AIFunction>();
+        for (int i = 0; i < _toolSources.Count; i++)
+        {
+            var resolved = await ResolveSingleSourceAsync(_toolSources[i], cancellationToken);
+            if (resolved is not null)
+            {
+                aggregated.AddRange(resolved);
+            }
+        }
+
+        var merged = BuildDeduplicatedMergedArray(Tools, aggregated);
+        Volatile.Write(ref _cachedMergedTools, merged);
+        return merged;
+    }
+
+    private static async Task<IReadOnlyList<AIFunction>?> ResolveSingleSourceAsync(
+        IToolSource source,
+        CancellationToken cancellationToken)
+    {
         try
         {
-            existing = _cachedMergedTools;
-            if (existing is not null)
-            {
-                return existing;
-            }
-
-            var aggregated = new List<AIFunction>();
-            for (int i = 0; i < _toolSources.Count; i++)
-            {
-                var source = _toolSources[i];
-                IReadOnlyList<AIFunction>? resolved;
-                try
-                {
-                    resolved = await source.GetToolsAsync(cancellationToken);
-                }
-                catch (OperationCanceledException)
-                {
-                    throw;
-                }
-                catch (AgentException)
-                {
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    var redacted = UriRedaction.RedactUserInfo(ex.Message);
-                    var safeInner = redacted == ex.Message ? ex : new Exception($"{ex.GetType().Name}: {redacted}");
-                    throw new AgentToolSourceException(redacted, source.GetType().FullName, safeInner);
-                }
-
-                if (resolved is not null)
-                {
-                    for (int j = 0; j < resolved.Count; j++)
-                    {
-                        aggregated.Add(resolved[j]);
-                    }
-                }
-            }
-
-            var merged = BuildDeduplicatedMergedArray(Tools, aggregated);
-            Volatile.Write(ref _cachedMergedTools, merged);
-            return merged;
+            return await source.GetToolsAsync(cancellationToken);
         }
-        finally
+        catch (OperationCanceledException)
         {
-            _resolveLock.Release();
+            throw;
+        }
+        catch (AgentException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            var redacted = UriRedaction.RedactUserInfo(ex.Message);
+            var safeInner = redacted == ex.Message ? ex : new Exception($"{ex.GetType().Name}: {redacted}");
+            throw new AgentToolSourceException(redacted, source.GetType().FullName, safeInner);
         }
     }
 }

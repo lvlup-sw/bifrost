@@ -365,46 +365,57 @@ public sealed class ObjectSet<T> where T : class
             ?? throw new InvalidOperationException(
                 "Cannot resolve a graph-backed traversal without its source descriptor.");
 
-        ObjectTypeDescriptor target;
-        if (source.Kind == ObjectKind.Association)
-        {
-            var endpoint = source.AssociationEndpoints.FirstOrDefault(candidate =>
-                string.Equals(candidate.Role, linkName, StringComparison.Ordinal));
-            if (endpoint is null)
-            {
-                var availableRoles = string.Join(", ", source.AssociationEndpoints.Select(candidate => candidate.Role));
-                throw new InvalidOperationException(
-                    $"Endpoint role '{linkName}' was not found on association '{source.DomainName}.{source.Name}'. " +
-                    $"Available roles: {availableRoles}.");
-            }
+        return source.Kind == ObjectKind.Association
+            ? ResolveAssociationRoleTarget(source, linkName, explicitDescriptorName)
+            : ResolveRegularLinkTarget<TLinked>(source, linkName, explicitDescriptorName);
+    }
 
-            target = ResolveNamedTarget(source.DomainName, endpoint.DescriptorName);
-            if (explicitDescriptorName is not null
-                && !string.Equals(explicitDescriptorName, target.Name, StringComparison.Ordinal))
-            {
-                throw new InvalidOperationException(
-                    $"Association endpoint role '{linkName}' resolves to '{target.Name}', not " +
-                    $"the requested descriptor '{explicitDescriptorName}'.");
-            }
+    private ObjectTypeDescriptor ResolveAssociationRoleTarget(
+        ObjectTypeDescriptor source,
+        string linkName,
+        string? explicitDescriptorName)
+    {
+        var endpoint = source.AssociationEndpoints.FirstOrDefault(candidate =>
+            string.Equals(candidate.Role, linkName, StringComparison.Ordinal));
+        if (endpoint is null)
+        {
+            var availableRoles = string.Join(", ", source.AssociationEndpoints.Select(candidate => candidate.Role));
+            throw new InvalidOperationException(
+                $"Endpoint role '{linkName}' was not found on association '{source.DomainName}.{source.Name}'. " +
+                $"Available roles: {availableRoles}.");
         }
-        else
-        {
-            var link = source.Links.FirstOrDefault(candidate =>
-                string.Equals(candidate.Name, linkName, StringComparison.Ordinal));
-            if (link is null)
-            {
-                var availableLinks = string.Join(", ", source.Links.Select(candidate => candidate.Name));
-                throw new InvalidOperationException(
-                    $"Link '{linkName}' was not found on object type '{source.DomainName}.{source.Name}'. " +
-                    $"Available links: {availableLinks}.");
-            }
 
-            target = explicitDescriptorName is not null
-                ? ResolveNamedTarget(source.DomainName, explicitDescriptorName)
-                : ResolveDeclaredOrConcreteTarget<TLinked>(source, link);
+        var target = ResolveNamedTarget(source.DomainName, endpoint.DescriptorName);
+        if (explicitDescriptorName is not null
+            && !string.Equals(explicitDescriptorName, target.Name, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                $"Association endpoint role '{linkName}' resolves to '{target.Name}', not " +
+                $"the requested descriptor '{explicitDescriptorName}'.");
         }
 
         return target;
+    }
+
+    private ObjectTypeDescriptor ResolveRegularLinkTarget<TLinked>(
+        ObjectTypeDescriptor source,
+        string linkName,
+        string? explicitDescriptorName)
+        where TLinked : class
+    {
+        var link = source.Links.FirstOrDefault(candidate =>
+            string.Equals(candidate.Name, linkName, StringComparison.Ordinal));
+        if (link is null)
+        {
+            var availableLinks = string.Join(", ", source.Links.Select(candidate => candidate.Name));
+            throw new InvalidOperationException(
+                $"Link '{linkName}' was not found on object type '{source.DomainName}.{source.Name}'. " +
+                $"Available links: {availableLinks}.");
+        }
+
+        return explicitDescriptorName is not null
+            ? ResolveNamedTarget(source.DomainName, explicitDescriptorName)
+            : ResolveDeclaredOrConcreteTarget<TLinked>(source, link);
     }
 
     // A link that itself names an association is authoritative even when the
@@ -422,42 +433,8 @@ public sealed class ObjectSet<T> where T : class
     {
         var graph = _graph
             ?? throw new InvalidOperationException("Cannot resolve a traversal target without an ontology graph.");
-        ObjectTypeDescriptor? declaredTarget = null;
-        if (!string.IsNullOrWhiteSpace(link.TargetTypeName))
-        {
-            declaredTarget = graph.GetObjectType(source.DomainName, link.TargetTypeName);
-            if (declaredTarget is null)
-            {
-                var namedMatches = graph.ObjectTypes
-                    .Where(candidate =>
-                        string.Equals(candidate.Name, link.TargetTypeName, StringComparison.Ordinal))
-                    .ToArray();
-                if (namedMatches.Length == 1)
-                {
-                    declaredTarget = namedMatches[0];
-                }
-                else if (namedMatches.Length > 1)
-                {
-                    throw AmbiguousTraversalTarget<TLinked>(source, link, namedMatches);
-                }
-            }
-        }
-
-        if (declaredTarget is null && !string.IsNullOrWhiteSpace(link.TargetSymbolKey))
-        {
-            var symbolMatches = graph.ObjectTypes
-                .Where(candidate =>
-                    string.Equals(candidate.SymbolKey, link.TargetSymbolKey, StringComparison.Ordinal))
-                .ToArray();
-            if (symbolMatches.Length == 1)
-            {
-                declaredTarget = symbolMatches[0];
-            }
-            else if (symbolMatches.Length > 1)
-            {
-                throw AmbiguousTraversalTarget<TLinked>(source, link, symbolMatches);
-            }
-        }
+        var declaredTarget = ResolveTargetByName<TLinked>(graph, source, link)
+            ?? ResolveTargetBySymbolKey<TLinked>(graph, source, link);
 
         if (declaredTarget?.Kind == ObjectKind.Association)
         {
@@ -505,6 +482,56 @@ public sealed class ObjectSet<T> where T : class
             _ => throw new InvalidOperationException(
                 $"Link '{source.DomainName}.{source.Name}.{link.Name}' has no graph-resolvable target " +
                 $"descriptor for '{typeof(TLinked).FullName}'. Use the descriptor-name traversal overload."),
+        };
+    }
+
+    private static ObjectTypeDescriptor? ResolveTargetByName<TLinked>(
+        OntologyGraph graph,
+        ObjectTypeDescriptor source,
+        LinkDescriptor link)
+        where TLinked : class
+    {
+        if (string.IsNullOrWhiteSpace(link.TargetTypeName))
+        {
+            return null;
+        }
+
+        var local = graph.GetObjectType(source.DomainName, link.TargetTypeName);
+        if (local is not null)
+        {
+            return local;
+        }
+
+        var namedMatches = graph.ObjectTypes
+            .Where(candidate => string.Equals(candidate.Name, link.TargetTypeName, StringComparison.Ordinal))
+            .ToArray();
+        return namedMatches.Length switch
+        {
+            1 => namedMatches[0],
+            > 1 => throw AmbiguousTraversalTarget<TLinked>(source, link, namedMatches),
+            _ => null,
+        };
+    }
+
+    private static ObjectTypeDescriptor? ResolveTargetBySymbolKey<TLinked>(
+        OntologyGraph graph,
+        ObjectTypeDescriptor source,
+        LinkDescriptor link)
+        where TLinked : class
+    {
+        if (string.IsNullOrWhiteSpace(link.TargetSymbolKey))
+        {
+            return null;
+        }
+
+        var symbolMatches = graph.ObjectTypes
+            .Where(candidate => string.Equals(candidate.SymbolKey, link.TargetSymbolKey, StringComparison.Ordinal))
+            .ToArray();
+        return symbolMatches.Length switch
+        {
+            1 => symbolMatches[0],
+            > 1 => throw AmbiguousTraversalTarget<TLinked>(source, link, symbolMatches),
+            _ => null,
         };
     }
 

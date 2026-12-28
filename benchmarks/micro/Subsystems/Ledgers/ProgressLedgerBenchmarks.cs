@@ -93,9 +93,6 @@ public class ProgressLedgerBenchmarks
     /// </summary>
     private static ProgressEntry CreateTestEntry(string taskId, string executorId, int index)
     {
-        var hasSignal = index % 5 == 0;
-        var signalType = index % 10 == 0 ? SignalType.Failure : SignalType.Success;
-
         return new ProgressEntry
         {
             EntryId = $"progress-{Guid.NewGuid():N}",
@@ -107,19 +104,28 @@ public class ProgressLedgerBenchmarks
             TokensConsumed = 100 + (index % 500),
             Duration = TimeSpan.FromMilliseconds(50 + (index % 100)),
             Artifacts = index % 3 == 0 ? [$"artifact-{index}.txt"] : [],
-            Signal = hasSignal
-                ? new ExecutorSignal
-                {
-                    ExecutorId = executorId,
-                    Type = signalType,
-                    SuccessData = signalType == SignalType.Success
-                        ? new ExecutorSuccessData { Result = "Success result" }
-                        : null,
-                    FailureData = signalType == SignalType.Failure
-                        ? new ExecutorFailureData { Reason = "Benchmark failure" }
-                        : null
-                }
-                : null
+            Signal = CreateSignal(executorId, index),
+        };
+    }
+
+    private static ExecutorSignal? CreateSignal(string executorId, int index)
+    {
+        if (index % 5 != 0)
+        {
+            return null;
+        }
+
+        var signalType = index % 10 == 0 ? SignalType.Failure : SignalType.Success;
+        return new ExecutorSignal
+        {
+            ExecutorId = executorId,
+            Type = signalType,
+            SuccessData = signalType == SignalType.Success
+                ? new ExecutorSuccessData { Result = "Success result" }
+                : null,
+            FailureData = signalType == SignalType.Failure
+                ? new ExecutorFailureData { Reason = "Benchmark failure" }
+                : null,
         };
     }
 }

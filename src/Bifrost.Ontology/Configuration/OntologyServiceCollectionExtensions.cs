@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Bifrost.Concurrency;
 using Bifrost.Ontology.Actions;
 using Bifrost.Ontology.Events;
 using Bifrost.Ontology.ObjectSets;
@@ -53,11 +54,7 @@ public static class OntologyServiceCollectionExtensions
         }
         else
         {
-            var factories = options.SourceFactories.ToArray();
-            services.AddSingleton(_ => new DeferredOntologyGraphHolder(
-                () => CreateGraphBuilder(options, domains, workflowMetadata),
-                factories));
-            services.AddSingleton<OntologyGraph>(sp => sp.GetRequiredService<DeferredOntologyGraphHolder>().GetInitializedGraph());
+            RegisterDeferredGraph(services, options, domains, workflowMetadata);
         }
 
         services.AddSingleton<IOntologyQuery>(sp =>
@@ -85,15 +82,7 @@ public static class OntologyServiceCollectionExtensions
         }
 
         ApplyDispatcherDecorators(services, options);
-
-        var providerDescriptor = services.FirstOrDefault(d => d.ServiceType == typeof(IObjectSetProvider));
-        if (providerDescriptor is not null && typeof(IObjectSetWriter).IsAssignableFrom(providerDescriptor.ImplementationType))
-        {
-            if (!services.Any(d => d.ServiceType == typeof(IObjectSetWriter)))
-            {
-                services.AddSingleton<IObjectSetWriter>(sp => (IObjectSetWriter)sp.GetRequiredService<IObjectSetProvider>());
-            }
-        }
+        TryAutoRegisterObjectSetWriter(services);
 
         return services;
     }
@@ -118,6 +107,31 @@ public static class OntologyServiceCollectionExtensions
         return Task.FromResult(services.GetRequiredService<OntologyGraph>());
     }
 
+    private static void RegisterDeferredGraph(
+        IServiceCollection services,
+        OntologyOptions options,
+        DomainOntology[] domains,
+        Extensions.WorkflowMetadataBuilder[] workflowMetadata)
+    {
+        var factories = options.SourceFactories.ToArray();
+        Func<OntologyGraphBuilder> builderFactory = () => CreateGraphBuilder(options, domains, workflowMetadata);
+        services.AddSingleton(_ => new DeferredOntologyGraphHolder(builderFactory, factories));
+        services.AddSingleton<OntologyGraph>(sp => sp.GetRequiredService<DeferredOntologyGraphHolder>().GetInitializedGraph());
+    }
+
+    private static void TryAutoRegisterObjectSetWriter(IServiceCollection services)
+    {
+        var providerDescriptor = services.FirstOrDefault(d => d.ServiceType == typeof(IObjectSetProvider));
+        if (providerDescriptor is null
+            || !typeof(IObjectSetWriter).IsAssignableFrom(providerDescriptor.ImplementationType)
+            || services.Any(d => d.ServiceType == typeof(IObjectSetWriter)))
+        {
+            return;
+        }
+
+        services.AddSingleton<IObjectSetWriter>(sp => (IObjectSetWriter)sp.GetRequiredService<IObjectSetProvider>());
+    }
+
     private static OntologyGraphBuilder CreateGraphBuilder(
         OntologyOptions options,
         DomainOntology[] domains,
@@ -137,7 +151,7 @@ public static class OntologyServiceCollectionExtensions
         Func<OntologyGraphBuilder> builderFactory,
         Func<IOntologySource>[] sourceFactories) : IDisposable
     {
-        private readonly SemaphoreSlim gate = new(1, 1);
+        private readonly AsyncMutex gate = new();
         private OntologyGraph? initializedGraph;
 
         public OntologyGraph GetInitializedGraph() =>
@@ -153,30 +167,23 @@ public static class OntologyServiceCollectionExtensions
                 return existing;
             }
 
-            await this.gate.WaitAsync(cancellationToken);
-            try
+            using var lease = await this.gate.AcquireAsync(cancellationToken);
+            if (this.initializedGraph is { } cached)
             {
-                if (this.initializedGraph is { } cached)
-                {
-                    return cached;
-                }
-
-                var builder = builderFactory();
-                var sources = new IOntologySource[sourceFactories.Length];
-                for (var i = 0; i < sourceFactories.Length; i++)
-                {
-                    sources[i] = sourceFactories[i]();
-                }
-
-                builder.AddSources(sources);
-                var built = await builder.BuildAsync(cancellationToken);
-                Volatile.Write(ref this.initializedGraph, built);
-                return built;
+                return cached;
             }
-            finally
+
+            var builder = builderFactory();
+            var sources = new IOntologySource[sourceFactories.Length];
+            for (var i = 0; i < sourceFactories.Length; i++)
             {
-                this.gate.Release();
+                sources[i] = sourceFactories[i]();
             }
+
+            builder.AddSources(sources);
+            var built = await builder.BuildAsync(cancellationToken);
+            Volatile.Write(ref this.initializedGraph, built);
+            return built;
         }
 
         public void Dispose() => this.gate.Dispose();

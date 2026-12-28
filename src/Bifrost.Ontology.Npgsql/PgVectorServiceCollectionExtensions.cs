@@ -7,6 +7,7 @@ using Npgsql;
 using Bifrost.Ontology.Configuration;
 using Bifrost.Ontology.Embeddings;
 using Bifrost.Ontology.ObjectSets;
+using Bifrost.Postgres;
 
 namespace Bifrost.Ontology.Npgsql;
 
@@ -138,21 +139,19 @@ public static class PgVectorServiceCollectionExtensions
         Action<IServiceProvider, NpgsqlDataSourceBuilder> configureDataSource)
     {
         var raw = new DbConnectionStringBuilder { ConnectionString = connectionString };
-        var builder = new NpgsqlDataSourceBuilder(connectionString);
-        builder.UseVector();
-        if (!raw.ContainsKey("No Reset On Close") && !raw.ContainsKey("NoResetOnClose"))
-        {
-            builder.ConnectionStringBuilder.NoResetOnClose = true;
-        }
-
-        if (!raw.ContainsKey("Max Auto Prepare") && !raw.ContainsKey("MaxAutoPrepare")
-            && builder.ConnectionStringBuilder.MaxAutoPrepare == 0)
-        {
-            builder.ConnectionStringBuilder.MaxAutoPrepare = DefaultMaxAutoPrepare;
-        }
-
-        configureDataSource(services, builder);
-        return builder.Build();
+        bool setNoReset = !raw.ContainsKey("No Reset On Close") && !raw.ContainsKey("NoResetOnClose");
+        int maxAutoPrepare = !raw.ContainsKey("Max Auto Prepare") && !raw.ContainsKey("MaxAutoPrepare")
+            ? DefaultMaxAutoPrepare
+            : 0;
+        return BifrostNpgsqlDataSourceDefaults.CreatePooled(
+            connectionString,
+            builder =>
+            {
+                builder.UseVector();
+                configureDataSource(services, builder);
+            },
+            maxAutoPrepare: maxAutoPrepare,
+            enableNoResetOnClose: setNoReset);
     }
 
     /// <summary>

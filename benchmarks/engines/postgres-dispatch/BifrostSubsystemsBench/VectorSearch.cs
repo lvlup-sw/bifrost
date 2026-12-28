@@ -124,7 +124,7 @@ internal sealed partial class VectorSearch(bool filtered, Func<VectorStore, Sear
         await connection.OpenAsync();
         await using var command = new NpgsqlCommand(
             "SELECT s.query, s.calls FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid WHERE d.datname = $1", connection);
-        command.Parameters.AddWithValue(database.Name);
+        Bifrost.Postgres.PgParamBuilder.For(command.Parameters).Text(database.Name);
         await using NpgsqlDataReader reader = await command.ExecuteReaderAsync();
         List<(string, long)> statements = [];
         while (await reader.ReadAsync())

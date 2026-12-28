@@ -8,12 +8,11 @@ using System.Collections.Immutable;
 using System.Linq.Expressions;
 using System.Reflection;
 using System.Runtime.Loader;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
 using BenchmarkDotNet.Attributes;
 
+using Bifrost.Buffers;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -49,8 +48,7 @@ public class ForkJoinPlanningBenchmarks
     [GlobalSetup]
     public void Setup()
     {
-        using var seedDoc = JsonDocument.Parse("""{"batchId":"batch-7721","items":16,"region":"us-east-1","total":1024}""");
-        this.seedState = seedDoc.RootElement.Clone();
+        this.seedState = DetachedJson.ParseElement("""{"batchId":"batch-7721","items":16,"region":"us-east-1","total":1024}""");
 
         var durableAssembly = LoadDurableAssembly();
         this.enterImmediateFork2 = BuildImmediateForkInvoker(durableAssembly, armCount: 2, this.seedState, out _, out _);
@@ -141,8 +139,7 @@ public class ForkJoinPlanningBenchmarks
             return loaded;
         }
 
-        string baseDir = AppContext.BaseDirectory;
-        string localCandidate = Path.Combine(baseDir, "Bifrost.Durable.dll");
+        string localCandidate = Path.Combine(AppContext.BaseDirectory, "Bifrost.Durable.dll");
         if (File.Exists(localCandidate))
         {
             return AssemblyLoadContext.Default.LoadFromAssemblyPath(localCandidate);
@@ -150,58 +147,87 @@ public class ForkJoinPlanningBenchmarks
 
         foreach (string startDir in new[] { AppContext.BaseDirectory, Environment.CurrentDirectory })
         {
-            var directory = new DirectoryInfo(startDir);
-            while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "bifrost.slnx")))
+            if (TryLoadDurableFromRepoRoot(startDir) is { } repoAssembly)
             {
-                directory = directory.Parent;
-            }
-
-            if (directory is not null)
-            {
-                string releaseDll = Path.Combine(directory.FullName, "src", "Bifrost.Durable", "bin", "Release", "net10.0", "Bifrost.Durable.dll");
-                string durableBinDir = Path.GetDirectoryName(releaseDll)!;
-                if (File.Exists(releaseDll))
-                {
-                    var resolver = new AssemblyDependencyResolver(releaseDll);
-                    string nugetRoot = Environment.GetEnvironmentVariable("NUGET_PACKAGES")
-                        ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nuget", "packages");
-                    AssemblyLoadContext.Default.Resolving += (_, name) =>
-                    {
-                        string? depPath = resolver.ResolveAssemblyToPath(name);
-                        if (depPath is not null && File.Exists(depPath))
-                        {
-                            return AssemblyLoadContext.Default.LoadFromAssemblyPath(depPath);
-                        }
-
-                        string sibling = Path.Combine(durableBinDir, $"{name.Name}.dll");
-                        if (File.Exists(sibling))
-                        {
-                            return AssemblyLoadContext.Default.LoadFromAssemblyPath(sibling);
-                        }
-
-                        if (name.Name is not null)
-                        {
-                            string pkgDir = Path.Combine(nugetRoot, name.Name.ToLowerInvariant());
-                            if (Directory.Exists(pkgDir))
-                            {
-                                string? found = Directory.EnumerateFiles(pkgDir, $"{name.Name}.dll", SearchOption.AllDirectories)
-                                    .OrderByDescending(p => p, StringComparer.Ordinal)
-                                    .FirstOrDefault();
-                                if (found is not null)
-                                {
-                                    return AssemblyLoadContext.Default.LoadFromAssemblyPath(found);
-                                }
-                            }
-                        }
-
-                        return null;
-                    };
-                    return AssemblyLoadContext.Default.LoadFromAssemblyPath(releaseDll);
-                }
+                return repoAssembly;
             }
         }
 
         throw new FileNotFoundException("Could not locate compiled Bifrost.Durable.dll in Release output.");
+    }
+
+    private static Assembly? TryLoadDurableFromRepoRoot(string startDir)
+    {
+        var directory = FindSolutionDirectory(startDir);
+        if (directory is null)
+        {
+            return null;
+        }
+
+        string releaseDll = Path.Combine(directory.FullName, "src", "Bifrost.Durable", "bin", "Release", "net10.0", "Bifrost.Durable.dll");
+        if (!File.Exists(releaseDll))
+        {
+            return null;
+        }
+
+        string durableBinDir = Path.GetDirectoryName(releaseDll)
+            ?? throw new InvalidOperationException("Release assembly path has no parent directory.");
+        var resolver = new AssemblyDependencyResolver(releaseDll);
+        string nugetRoot = Environment.GetEnvironmentVariable("NUGET_PACKAGES")
+            ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nuget", "packages");
+        AssemblyLoadContext.Default.Resolving += (_, name) => ResolveDurableDependency(resolver, durableBinDir, nugetRoot, name);
+        return AssemblyLoadContext.Default.LoadFromAssemblyPath(releaseDll);
+    }
+
+    private static DirectoryInfo? FindSolutionDirectory(string startDir)
+    {
+        var directory = new DirectoryInfo(startDir);
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "bifrost.slnx")))
+        {
+            directory = directory.Parent;
+        }
+
+        return directory;
+    }
+
+    private static Assembly? ResolveDurableDependency(
+        AssemblyDependencyResolver resolver,
+        string durableBinDir,
+        string nugetRoot,
+        AssemblyName name)
+    {
+        string? depPath = resolver.ResolveAssemblyToPath(name);
+        if (depPath is not null && File.Exists(depPath))
+        {
+            return AssemblyLoadContext.Default.LoadFromAssemblyPath(depPath);
+        }
+
+        string sibling = Path.Combine(durableBinDir, $"{name.Name}.dll");
+        if (File.Exists(sibling))
+        {
+            return AssemblyLoadContext.Default.LoadFromAssemblyPath(sibling);
+        }
+
+        return ResolveNuGetPackageAssembly(nugetRoot, name.Name);
+    }
+
+    private static Assembly? ResolveNuGetPackageAssembly(string nugetRoot, string? simpleName)
+    {
+        if (simpleName is null)
+        {
+            return null;
+        }
+
+        string pkgDir = Path.Combine(nugetRoot, simpleName.ToLowerInvariant());
+        if (!Directory.Exists(pkgDir))
+        {
+            return null;
+        }
+
+        string? found = Directory.EnumerateFiles(pkgDir, $"{simpleName}.dll", SearchOption.AllDirectories)
+            .OrderByDescending(p => p, StringComparer.Ordinal)
+            .FirstOrDefault();
+        return found is not null ? AssemblyLoadContext.Default.LoadFromAssemblyPath(found) : null;
     }
 
     private static Func<Task> BuildImmediateForkInvoker(
@@ -268,10 +294,10 @@ public class ForkJoinPlanningBenchmarks
         var addMethod = builder.GetType().GetMethod("Add")!;
         for (int i = 0; i < armCount; i++)
         {
-            using var armDoc = JsonDocument.Parse($$"""{"armIndex":{{i}},"delta":{{(i + 1) * 10}},"status":"ready"}""");
+            var armElement = DetachedJson.ParseElement($$"""{"armIndex":{{i}},"delta":{{(i + 1) * 10}},"status":"ready"}""");
             object armState = armStateCtor.Invoke([
                 $"arm-{i:D2}",
-                armDoc.RootElement.Clone(),
+                armElement,
                 ImmutableDictionary<string, int>.Empty,
                 "join",
                 null,
@@ -330,7 +356,7 @@ public class ForkJoinPlanningBenchmarks
     }
 
     private static string Digest(string value) =>
-        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+        Utf8Sha256.HexLower(value);
 
     private void SetupSuspendedEightArmFork()
     {

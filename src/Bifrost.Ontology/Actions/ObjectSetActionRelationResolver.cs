@@ -29,6 +29,7 @@ public sealed class ObjectSetActionRelationResolver : IActionRelationResolver
     // The relation holds only when a returned principal IS the caller. A
     // provider that loses the principal filter would otherwise turn "some
     // principal is linked" into "the caller is linked".
+
     /// <inheritdoc />
     public async Task<bool> HoldsAsync(
         ActionContext context,

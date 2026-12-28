@@ -67,22 +67,41 @@ public sealed partial class InMemoryObjectSetProvider
         {
             foreach (var stored in rows)
             {
-                var row = stored.Row;
-                if (stored.AssociationDescriptor != path.Edge.Name || row.AssociationObjectId is not { } edgeId)
+                if (TryProjectScopedRelation(partition, stored, path.Edge.Name, origin, destination, forward) is not { } projected)
                 {
                     continue;
                 }
 
-                if (partition.SrcDescriptor == origin.DescriptorName && row.TargetDescriptor == destination.DescriptorName)
-                {
-                    yield return forward ? new(partition.SrcId, row.TargetId, edgeId) : new(row.TargetId, partition.SrcId, edgeId);
-                }
-                else if (partition.SrcDescriptor == destination.DescriptorName && row.TargetDescriptor == origin.DescriptorName)
-                {
-                    yield return forward ? new(row.TargetId, partition.SrcId, edgeId) : new(partition.SrcId, row.TargetId, edgeId);
-                }
+                yield return projected;
             }
         }
+    }
+
+    private static ScopedRelation? TryProjectScopedRelation(
+        (string SrcDescriptor, string SrcId, string LinkName) partition,
+        StoredRelation stored,
+        string edgeName,
+        AssociationEndpoint origin,
+        AssociationEndpoint destination,
+        bool forward)
+    {
+        var row = stored.Row;
+        if (stored.AssociationDescriptor != edgeName || row.AssociationObjectId is not { } edgeId)
+        {
+            return null;
+        }
+
+        if (partition.SrcDescriptor == origin.DescriptorName && row.TargetDescriptor == destination.DescriptorName)
+        {
+            return forward ? new(partition.SrcId, row.TargetId, edgeId) : new(row.TargetId, partition.SrcId, edgeId);
+        }
+
+        if (partition.SrcDescriptor == destination.DescriptorName && row.TargetDescriptor == origin.DescriptorName)
+        {
+            return forward ? new(row.TargetId, partition.SrcId, edgeId) : new(partition.SrcId, row.TargetId, edgeId);
+        }
+
+        return null;
     }
 
     private Dictionary<string, T> VisibleRows<T>(InMemoryExpressionEvaluator evaluator, ObjectTypeDescriptor descriptor,

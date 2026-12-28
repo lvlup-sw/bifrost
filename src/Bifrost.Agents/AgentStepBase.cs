@@ -4,13 +4,13 @@
 // </copyright>
 // =============================================================================
 
-using System.Buffers;
-using Microsoft.Extensions.AI;
 using Bifrost.Abstractions;
 using Bifrost.Agents.Abstractions;
 using Bifrost.Agents.Configuration;
 using Bifrost.Agents.Exceptions;
+using Bifrost.Buffers;
 using Bifrost.Steps;
+using Microsoft.Extensions.AI;
 
 namespace Bifrost.Agents;
 
@@ -88,10 +88,6 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
                     messages,
                     _configuration.ChatOptions,
                     cancellationToken: cancellationToken);
-        }
-        catch (OperationCanceledException)
-        {
-            throw;
         }
         catch (ArgumentNullException)
         {
@@ -181,7 +177,7 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
     //
     // Cancellation flowing through the handler is still cancellation — unwrapped.
     //
-    // Accumulates pure single-message text updates into a pooled ArrayPool<char> buffer
+    // Accumulates pure single-message text updates into a pooled PooledArrayLease<char> buffer
     // to eliminate List<ChatResponseUpdate> resizing and ToChatResponse() re-allocation
     // on the common path, while seamlessly falling back to ToChatResponse() when updates
     // carry multi-message metadata, tool calls, usage payloads, or additional properties.
@@ -205,188 +201,81 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
         StepContext context,
         CancellationToken cancellationToken)
     {
-        char[]? charBuffer = null;
-        int charLength = 0;
-        List<ChatResponseUpdate>? fallbackUpdates = null;
-        bool canFastMaterialize = true;
-        bool anyUpdate = false;
-        ChatRole? role = null;
-        string? authorName = null;
-        string? responseId = null;
-        string? messageId = null;
-        string? modelId = null;
-        DateTimeOffset? createdAt = null;
-        ChatFinishReason? finishReason = null;
-
+        using var accumulator = new StreamingResponseAccumulator();
         var workflowId = context.WorkflowId;
         var stepName = context.StepName;
 
-        var enumerator = _chatClient
+        await ConsumeStreamingUpdatesAsync(messages, handler, workflowId, stepName, accumulator, cancellationToken);
+        var (aggregate, fullText) = accumulator.Materialize();
+        await NotifyStreamingCompletedAsync(handler, fullText, workflowId, stepName, cancellationToken);
+        return new ChatResponse<TResult>(aggregate, AIJsonUtilities.DefaultOptions);
+    }
+
+    private async Task ConsumeStreamingUpdatesAsync(
+        IList<ChatMessage> messages,
+        IStreamingHandler handler,
+        Guid workflowId,
+        string stepName,
+        StreamingResponseAccumulator accumulator,
+        CancellationToken cancellationToken)
+    {
+        await using var enumerator = _chatClient
             .GetStreamingResponseAsync(messages, _configuration.ChatOptions, cancellationToken)
             .GetAsyncEnumerator(cancellationToken);
+
+        while (await enumerator.MoveNextAsync())
+        {
+            var update = enumerator.Current;
+            var chunkText = ExtractUpdateText(update, out bool hasRichContent);
+            accumulator.AppendUpdate(update, chunkText, hasRichContent);
+            if (!string.IsNullOrEmpty(chunkText))
+            {
+                await NotifyTokenReceivedAsync(handler, chunkText, workflowId, stepName, cancellationToken);
+            }
+        }
+    }
+
+    private static async ValueTask NotifyTokenReceivedAsync(
+        IStreamingHandler handler,
+        string chunkText,
+        Guid workflowId,
+        string stepName,
+        CancellationToken cancellationToken)
+    {
         try
         {
-            try
+            var tokenTask = handler.OnTokenReceivedAsync(chunkText, workflowId, stepName, cancellationToken);
+            if (!tokenTask.IsCompletedSuccessfully)
             {
-                while (await enumerator.MoveNextAsync())
-                {
-                    var update = enumerator.Current;
-                    var chunkText = ExtractUpdateText(update, out bool hasRichContent);
-
-                    if (canFastMaterialize)
-                    {
-                        if (hasRichContent
-                            || update.AdditionalProperties is not null
-                            || update.RawRepresentation is not null
-                            || (anyUpdate && update.Role is not null && update.Role != (role ?? ChatRole.Assistant))
-                            || (!string.IsNullOrEmpty(authorName) && !string.IsNullOrEmpty(update.AuthorName) && !string.Equals(update.AuthorName, authorName, StringComparison.Ordinal))
-                            || (anyUpdate && update.MessageId is not null && !string.Equals(update.MessageId, messageId, StringComparison.Ordinal)))
-                        {
-                            canFastMaterialize = false;
-                            fallbackUpdates = new List<ChatResponseUpdate>(4);
-                            if (anyUpdate)
-                            {
-                                var prefixText = charLength == 0 ? null : new string(charBuffer!, 0, charLength);
-                                fallbackUpdates.Add(new ChatResponseUpdate(role, prefixText)
-                                {
-                                    AuthorName = authorName,
-                                    ResponseId = responseId,
-                                    MessageId = messageId,
-                                    ModelId = modelId,
-                                    CreatedAt = createdAt,
-                                    FinishReason = finishReason,
-                                });
-                            }
-
-                            fallbackUpdates.Add(update);
-                        }
-                        else
-                        {
-                            anyUpdate = true;
-                            role ??= update.Role;
-                            if (update.AuthorName is not null)
-                            {
-                                authorName = update.AuthorName;
-                            }
-
-                            messageId ??= update.MessageId;
-                            if (update.ResponseId is not null)
-                            {
-                                responseId = update.ResponseId;
-                            }
-
-                            if (update.ModelId is not null)
-                            {
-                                modelId = update.ModelId;
-                            }
-
-                            if (update.CreatedAt is not null)
-                            {
-                                createdAt = update.CreatedAt;
-                            }
-
-                            if (update.FinishReason is not null)
-                            {
-                                finishReason = update.FinishReason;
-                            }
-
-                            if (!string.IsNullOrEmpty(chunkText))
-                            {
-                                AppendChars(ref charBuffer, ref charLength, chunkText.AsSpan());
-                            }
-                        }
-                    }
-                    else
-                    {
-                        fallbackUpdates!.Add(update);
-                    }
-
-                    if (!string.IsNullOrEmpty(chunkText))
-                    {
-                        try
-                        {
-                            var tokenTask = handler.OnTokenReceivedAsync(chunkText, workflowId, stepName, cancellationToken);
-                            if (!tokenTask.IsCompletedSuccessfully)
-                            {
-                                await tokenTask;
-                            }
-                        }
-                        catch (OperationCanceledException)
-                        {
-                            throw;
-                        }
-                        catch (Exception ex)
-                        {
-                            throw new AgentStreamingException(
-                                "Streaming token handler failed mid-stream.", ex);
-                        }
-                    }
-                }
+                await tokenTask;
             }
-            finally
-            {
-                await enumerator.DisposeAsync();
-            }
-
-            ChatResponse aggregate;
-            string fullText;
-            if (canFastMaterialize)
-            {
-                if (!anyUpdate)
-                {
-                    aggregate = new ChatResponse();
-                    fullText = string.Empty;
-                }
-                else
-                {
-                    fullText = charLength == 0 ? string.Empty : new string(charBuffer!, 0, charLength);
-                    var message = charLength == 0
-                        ? new ChatMessage(role ?? ChatRole.Assistant, Array.Empty<AIContent>())
-                        : new ChatMessage(role ?? ChatRole.Assistant, fullText);
-                    message.AuthorName = authorName;
-                    message.MessageId = messageId;
-                    message.CreatedAt = createdAt;
-                    aggregate = new ChatResponse(message)
-                    {
-                        ResponseId = responseId,
-                        ModelId = modelId,
-                        CreatedAt = createdAt,
-                        FinishReason = finishReason,
-                    };
-                }
-            }
-            else
-            {
-                aggregate = fallbackUpdates!.ToChatResponse();
-                fullText = aggregate.Text;
-            }
-
-            try
-            {
-                var completionTask = handler.OnResponseCompletedAsync(fullText, workflowId, stepName, cancellationToken);
-                if (!completionTask.IsCompletedSuccessfully)
-                {
-                    await completionTask;
-                }
-            }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                throw new AgentStreamingException(
-                    "Streaming completion handler failed.", ex);
-            }
-
-            return new ChatResponse<TResult>(aggregate, AIJsonUtilities.DefaultOptions);
         }
-        finally
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            if (charBuffer is not null)
+            throw new AgentStreamingException(
+                "Streaming token handler failed mid-stream.", ex);
+        }
+    }
+
+    private static async ValueTask NotifyStreamingCompletedAsync(
+        IStreamingHandler handler,
+        string fullText,
+        Guid workflowId,
+        string stepName,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var completionTask = handler.OnResponseCompletedAsync(fullText, workflowId, stepName, cancellationToken);
+            if (!completionTask.IsCompletedSuccessfully)
             {
-                ArrayPool<char>.Shared.Return(charBuffer);
+                await completionTask;
             }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            throw new AgentStreamingException(
+                "Streaming completion handler failed.", ex);
         }
     }
 
@@ -402,16 +291,7 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
 
         if (count == 1)
         {
-            if (contents[0] is TextContent singleText)
-            {
-                hasRichContent = singleText.AdditionalProperties is not null
-                    || singleText.Annotations is not null
-                    || singleText.RawRepresentation is not null;
-                return singleText.Text;
-            }
-
-            hasRichContent = true;
-            return null;
+            return ExtractSingleContentText(contents[0], out hasRichContent);
         }
 
         hasRichContent = false;
@@ -420,24 +300,7 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
         int textParts = 0;
         for (int i = 0; i < count; i++)
         {
-            if (contents[i] is TextContent tc)
-            {
-                if (tc.AdditionalProperties is not null || tc.Annotations is not null || tc.RawRepresentation is not null)
-                {
-                    hasRichContent = true;
-                }
-
-                if (!string.IsNullOrEmpty(tc.Text))
-                {
-                    firstText ??= tc;
-                    totalLength += tc.Text.Length;
-                    textParts++;
-                }
-            }
-            else
-            {
-                hasRichContent = true;
-            }
+            InspectContentPart(contents[i], ref hasRichContent, ref firstText, ref totalLength, ref textParts);
         }
 
         if (textParts == 0)
@@ -447,47 +310,74 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
 
         if (textParts == 1)
         {
-            return firstText!.Text;
+            return (firstText ?? throw new InvalidOperationException("Expected a single text content part.")).Text;
         }
 
-        var rented = ArrayPool<char>.Shared.Rent(totalLength);
-        try
-        {
-            int pos = 0;
-            for (int i = 0; i < count; i++)
-            {
-                if (contents[i] is TextContent tc && !string.IsNullOrEmpty(tc.Text))
-                {
-                    tc.Text.AsSpan().CopyTo(rented.AsSpan(pos));
-                    pos += tc.Text.Length;
-                }
-            }
-
-            return new string(rented, 0, pos);
-        }
-        finally
-        {
-            ArrayPool<char>.Shared.Return(rented);
-        }
+        return ConcatenateTextParts(contents, count, totalLength);
     }
 
-    private static void AppendChars(ref char[]? buffer, ref int length, ReadOnlySpan<char> value)
+    private static string? ExtractSingleContentText(AIContent content, out bool hasRichContent)
     {
-        if (buffer is null)
+        if (content is TextContent singleText)
         {
-            buffer = ArrayPool<char>.Shared.Rent(Math.Max(InitialCharPoolCapacity, value.Length));
-        }
-        else if (length + value.Length > buffer.Length)
-        {
-            int nextSize = Math.Max(buffer.Length * 2, length + value.Length);
-            var grown = ArrayPool<char>.Shared.Rent(nextSize);
-            buffer.AsSpan(0, length).CopyTo(grown);
-            ArrayPool<char>.Shared.Return(buffer);
-            buffer = grown;
+            hasRichContent = HasTextMetadata(singleText);
+            return singleText.Text;
         }
 
-        value.CopyTo(buffer.AsSpan(length));
-        length += value.Length;
+        hasRichContent = true;
+        return null;
+    }
+
+    private static void InspectContentPart(
+        AIContent content,
+        ref bool hasRichContent,
+        ref TextContent? firstText,
+        ref int totalLength,
+        ref int textParts)
+    {
+        if (content is not TextContent tc)
+        {
+            hasRichContent = true;
+            return;
+        }
+
+        if (HasTextMetadata(tc))
+        {
+            hasRichContent = true;
+        }
+
+        if (string.IsNullOrEmpty(tc.Text))
+        {
+            return;
+        }
+
+        firstText ??= tc;
+        totalLength += tc.Text.Length;
+        textParts++;
+    }
+
+    private static bool HasTextMetadata(TextContent textContent) =>
+        textContent.AdditionalProperties is not null
+        || textContent.Annotations is not null
+        || textContent.RawRepresentation is not null;
+
+    private static string ConcatenateTextParts(IList<AIContent> contents, int count, int totalLength)
+    {
+        using var lease = PooledArrayLease<char>.Rent(totalLength);
+        Span<char> dest = lease.Span;
+        int pos = 0;
+        for (int i = 0; i < count; i++)
+        {
+            if (contents[i] is not TextContent tc || string.IsNullOrEmpty(tc.Text))
+            {
+                continue;
+            }
+
+            tc.Text.AsSpan().CopyTo(dest.Slice(pos));
+            pos += tc.Text.Length;
+        }
+
+        return new string(dest.Slice(0, pos));
     }
 
     /// <summary>
@@ -504,5 +394,159 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
             new ChatMessage(ChatRole.System, _configuration.SystemPrompt(state)),
             new ChatMessage(ChatRole.User, _configuration.UserPrompt(state)),
         ];
+    }
+
+    private sealed class StreamingResponseAccumulator : IDisposable
+    {
+        private PooledArrayLease<char> charLease;
+        private int charLength;
+        private List<ChatResponseUpdate>? fallbackUpdates;
+        private bool canFastMaterialize = true;
+        private bool anyUpdate;
+        private ChatRole? role;
+        private string? authorName;
+        private string? responseId;
+        private string? messageId;
+        private string? modelId;
+        private DateTimeOffset? createdAt;
+        private ChatFinishReason? finishReason;
+
+        public void AppendUpdate(ChatResponseUpdate update, string? chunkText, bool hasRichContent)
+        {
+            if (!this.canFastMaterialize)
+            {
+                (this.fallbackUpdates ??= []).Add(update);
+                return;
+            }
+
+            if (this.RequiresFallback(update, hasRichContent))
+            {
+                this.TransitionToFallback(update);
+                return;
+            }
+
+            this.RecordFastUpdate(update, chunkText);
+        }
+
+        public (ChatResponse Response, string FullText) Materialize()
+        {
+            if (!this.canFastMaterialize)
+            {
+                var updates = this.fallbackUpdates ?? throw new InvalidOperationException("Fallback updates were not initialized.");
+                var fallbackAggregate = updates.ToChatResponse();
+                return (fallbackAggregate, fallbackAggregate.Text);
+            }
+
+            if (!this.anyUpdate)
+            {
+                return (new ChatResponse(), string.Empty);
+            }
+
+            string fullText = this.charLength == 0
+                ? string.Empty
+                : new string(this.charLease.Span.Slice(0, this.charLength));
+            var message = this.charLength == 0
+                ? new ChatMessage(this.role ?? ChatRole.Assistant, Array.Empty<AIContent>())
+                : new ChatMessage(this.role ?? ChatRole.Assistant, fullText);
+            message.AuthorName = this.authorName;
+            message.MessageId = this.messageId;
+            message.CreatedAt = this.createdAt;
+            var aggregate = new ChatResponse(message)
+            {
+                ResponseId = this.responseId,
+                ModelId = this.modelId,
+                CreatedAt = this.createdAt,
+                FinishReason = this.finishReason,
+            };
+            return (aggregate, fullText);
+        }
+
+        public void Dispose() => this.charLease.Dispose();
+
+        private bool RequiresFallback(ChatResponseUpdate update, bool hasRichContent) =>
+            hasRichContent
+            || update.AdditionalProperties is not null
+            || update.RawRepresentation is not null
+            || (this.anyUpdate && update.Role is not null && update.Role != (this.role ?? ChatRole.Assistant))
+            || (!string.IsNullOrEmpty(this.authorName) && !string.IsNullOrEmpty(update.AuthorName) && !string.Equals(update.AuthorName, this.authorName, StringComparison.Ordinal))
+            || (this.anyUpdate && update.MessageId is not null && !string.Equals(update.MessageId, this.messageId, StringComparison.Ordinal));
+
+        private void TransitionToFallback(ChatResponseUpdate update)
+        {
+            this.canFastMaterialize = false;
+            this.fallbackUpdates = new List<ChatResponseUpdate>(4);
+            if (this.anyUpdate)
+            {
+                string? prefixText = this.charLength == 0
+                    ? null
+                    : new string(this.charLease.Span.Slice(0, this.charLength));
+                this.fallbackUpdates.Add(new ChatResponseUpdate(this.role, prefixText)
+                {
+                    AuthorName = this.authorName,
+                    ResponseId = this.responseId,
+                    MessageId = this.messageId,
+                    ModelId = this.modelId,
+                    CreatedAt = this.createdAt,
+                    FinishReason = this.finishReason,
+                });
+            }
+
+            this.fallbackUpdates.Add(update);
+        }
+
+        private void RecordFastUpdate(ChatResponseUpdate update, string? chunkText)
+        {
+            this.anyUpdate = true;
+            this.role ??= update.Role;
+            if (update.AuthorName is not null)
+            {
+                this.authorName = update.AuthorName;
+            }
+
+            this.messageId ??= update.MessageId;
+            if (update.ResponseId is not null)
+            {
+                this.responseId = update.ResponseId;
+            }
+
+            if (update.ModelId is not null)
+            {
+                this.modelId = update.ModelId;
+            }
+
+            if (update.CreatedAt is not null)
+            {
+                this.createdAt = update.CreatedAt;
+            }
+
+            if (update.FinishReason is not null)
+            {
+                this.finishReason = update.FinishReason;
+            }
+
+            if (!string.IsNullOrEmpty(chunkText))
+            {
+                this.AppendChars(chunkText.AsSpan());
+            }
+        }
+
+        private void AppendChars(ReadOnlySpan<char> value)
+        {
+            if (this.charLease.IsEmpty)
+            {
+                this.charLease = PooledArrayLease<char>.Rent(Math.Max(InitialCharPoolCapacity, value.Length));
+            }
+            else if (this.charLength + value.Length > this.charLease.Length)
+            {
+                int nextSize = Math.Max(this.charLease.Length * 2, this.charLength + value.Length);
+                var grown = PooledArrayLease<char>.Rent(nextSize);
+                this.charLease.Span.Slice(0, this.charLength).CopyTo(grown.Span);
+                this.charLease.Dispose();
+                this.charLease = grown;
+            }
+
+            value.CopyTo(this.charLease.Span.Slice(this.charLength));
+            this.charLength += value.Length;
+        }
     }
 }

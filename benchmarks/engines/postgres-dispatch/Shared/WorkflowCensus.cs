@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace PostgresDispatchBench;
@@ -23,7 +24,7 @@ internal static class WorkflowCensus
             FROM bifrost_allocation.intent
             """;
         await using var command = new NpgsqlCommand(serverRuns, connection);
-        command.Parameters.AddWithValue(steps);
+        PgParamBuilder.For(command.Parameters).Int(steps);
         await using (var reader = await command.ExecuteReaderAsync())
         {
             await reader.ReadAsync();

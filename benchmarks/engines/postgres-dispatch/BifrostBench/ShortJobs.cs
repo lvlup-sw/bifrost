@@ -75,11 +75,7 @@ internal static partial class Program
             if (settled != jobs || counter != jobs - 1 || ids.Distinct().Count() != jobs)
                 throw new InvalidOperationException("Missing or duplicate handler executions.");
             var lag = starts.Select(t => Stopwatch.GetElapsedTime(start, t).TotalMilliseconds).ToArray();
-            await using (var raw = File.Create(output + ".gz"))
-            await using (var gzip = new GZipStream(raw, CompressionLevel.Fastest))
-            {
-                await JsonSerializer.SerializeAsync(gzip, new { ids, lag }, cancellationToken: token);
-            }
+            await WriteCompressedSamplesAsync(output + ".gz", new { ids, lag }, token);
 
             Array.Sort(lag);
             await using var stream = File.Create(output);
@@ -96,5 +92,12 @@ internal static partial class Program
         {
             await DropDatabaseAsync(monitor, name);
         }
+    }
+
+    private static async Task WriteCompressedSamplesAsync<T>(string gzPath, T payload, CancellationToken token)
+    {
+        await using var raw = File.Create(gzPath);
+        await using var gzip = new GZipStream(raw, CompressionLevel.Fastest);
+        await JsonSerializer.SerializeAsync(gzip, payload, cancellationToken: token);
     }
 }

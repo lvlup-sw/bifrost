@@ -155,23 +155,7 @@ internal sealed partial class RestateCell : IAsyncDisposable
             _relay?.CloseConnections();
             int first = WarmUpBase + (_active * runs);
             int before = _sent.Values.Count(sent => sent.Handler == "Run");
-            await _context.Load.WarmUpAsync(async index =>
-            {
-                int run = first + index;
-                await StartAsync(run, BenchLatency.NowUnixNs() + SuiteLoad.Ns(1));
-                if (_workload.Decision is null)
-                {
-                    return;
-                }
-
-                if (_workload.ParksOn is not null)
-                {
-                    await UntilAsync($"warm-up run {run} parks", async () => await CountAsync($"sys_invocation WHERE id = '{IdOf(run)}' AND {IsParked}") == 1);
-                    await ReadAwakeablesAsync();
-                }
-
-                await DecideAsync(run);
-            }, async () => await CompletedAsync() - before);
+            await _context.Load.WarmUpAsync(index => WarmUpSingleRunAsync(first, index), async () => await CompletedAsync() - before);
             if (_active == 0)
             {
                 break;
@@ -185,6 +169,24 @@ internal sealed partial class RestateCell : IAsyncDisposable
             await PostAsync(worker, "reset");
             worker.ResetSteadyStateLogCounter();
         }
+    }
+
+    private async Task WarmUpSingleRunAsync(int first, int index)
+    {
+        int run = first + index;
+        await StartAsync(run, BenchLatency.NowUnixNs() + SuiteLoad.Ns(1));
+        if (_workload.Decision is null)
+        {
+            return;
+        }
+
+        if (_workload.ParksOn is not null)
+        {
+            await UntilAsync($"warm-up run {run} parks", async () => await CountAsync($"sys_invocation WHERE id = '{IdOf(run)}' AND {IsParked}") == 1);
+            await ReadAwakeablesAsync();
+        }
+
+        await DecideAsync(run);
     }
 
     /// <summary>Gives <paramref name="load"/> the returned runs of a tenant while <paramref name="drive"/> runs. The worker process pushes each change.</summary>
@@ -410,24 +412,7 @@ internal sealed partial class RestateCell : IAsyncDisposable
         List<int> otherInputs = [];
         await foreach (JsonElement row in ReadJournalAsync())
         {
-            Invocation owner = invocations[Text(row, "id")];
-            string type = Text(row, "entry_type");
-            if (type == "Command: Input")
-            {
-                byte[] sent = Encoding.UTF8.GetBytes(ExpectedRun.Json(_workload.Input(owner.Run, 0)));
-                if (Convert.FromHexString(Text(row, "value")).AsSpan().IndexOf(sent) < 0)
-                {
-                    otherInputs.Add(owner.Run);
-                }
-            }
-            else if (owner.Run < WarmUpBase && (owner.Handler, type) != ("Decide", "Notification: GetPromise"))
-            {
-                journals[owner.Run].Add($"{owner.Handler}: {type} {Text(row, "value")}");
-                if (type == "Notification: Sleep")
-                {
-                    firedNs[owner.Run] = UnixNs(row, "appended_at");
-                }
-            }
+            RecordJournalRow(row, invocations, journals, firedNs, otherInputs);
         }
 
         SuiteCensus.Same("runs with another stored input", [], otherInputs);
@@ -478,6 +463,38 @@ internal sealed partial class RestateCell : IAsyncDisposable
             invocations.Values.Count(item => item is { Handler: "Escalate", Run: < WarmUpBase }));
     }
 
+    private void RecordJournalRow(
+        JsonElement row,
+        Dictionary<string, Invocation> invocations,
+        Dictionary<int, List<string>> journals,
+        Dictionary<int, long> firedNs,
+        List<int> otherInputs)
+    {
+        Invocation owner = invocations[Text(row, "id")];
+        string type = Text(row, "entry_type");
+        if (type == "Command: Input")
+        {
+            byte[] sent = Encoding.UTF8.GetBytes(ExpectedRun.Json(_workload.Input(owner.Run, 0)));
+            if (Convert.FromHexString(Text(row, "value")).AsSpan().IndexOf(sent) < 0)
+            {
+                otherInputs.Add(owner.Run);
+            }
+
+            return;
+        }
+
+        if (owner.Run >= WarmUpBase || (owner.Handler, type) == ("Decide", "Notification: GetPromise"))
+        {
+            return;
+        }
+
+        journals[owner.Run].Add($"{owner.Handler}: {type} {Text(row, "value")}");
+        if (type == "Notification: Sleep")
+        {
+            firedNs[owner.Run] = UnixNs(row, "appended_at");
+        }
+    }
+
     /// <summary>No tenant had more handler bodies than the cap at the same time.</summary>
     public async Task CheckTenantPeaksAsync(int cap) => SuiteCensus.Same("tenants with more handlers than the cap", [], (await StateAsync())
         .GetProperty("tenant_peaks").EnumerateObject().Where(tenant => tenant.Value.GetInt32() > cap).Select(tenant => $"{tenant.Name} {tenant.Value}"));
@@ -502,11 +519,13 @@ internal sealed partial class RestateCell : IAsyncDisposable
         }
 
         _http.Dispose();
-        if (_container.Length > 0)
+        if (_container.Length == 0)
         {
-            await Console.Error.WriteLineAsync($"peak memory of the Restate container: {await PeakMemoryAsync()}");
-            await RestateBenchRunner.StopAndRemoveContainerAsync(_engine, _container);
+            return;
         }
+
+        await Console.Error.WriteLineAsync($"peak memory of the Restate container: {await PeakMemoryAsync()}");
+        await RestateBenchRunner.StopAndRemoveContainerAsync(_engine, _container);
     }
 
     private static string Text(JsonElement row, string column) => row.GetProperty(column).GetString()!;

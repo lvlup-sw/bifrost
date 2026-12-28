@@ -34,22 +34,7 @@ internal static class SuitePool
         List<NpgsqlConnection> held = [];
         try
         {
-            while (held.Count < size)
-            {
-                if (await TryOpenAsync(pool) is { } connection)
-                {
-                    held.Add(connection);
-                }
-                else if (held.Count > 0 && (await BackendsAsync(held[0])).Count >= size)
-                {
-                    break;
-                }
-                else if (Environment.TickCount64 > end)
-                {
-                    throw new TimeoutException($"The pool did not get to its {size} connections in {Limit.TotalSeconds} s. It gave {held.Count}.");
-                }
-            }
-
+            await AcquireUntilFullAsync(pool, size, end, held);
             return size;
         }
         finally
@@ -57,6 +42,28 @@ internal static class SuitePool
             foreach (NpgsqlConnection connection in held)
             {
                 await connection.DisposeAsync();
+            }
+        }
+    }
+
+    private static async Task AcquireUntilFullAsync(NpgsqlDataSource pool, int size, long end, List<NpgsqlConnection> held)
+    {
+        while (held.Count < size)
+        {
+            if (await TryOpenAsync(pool) is { } connection)
+            {
+                held.Add(connection);
+                continue;
+            }
+
+            if (held.Count > 0 && (await BackendsAsync(held[0])).Count >= size)
+            {
+                break;
+            }
+
+            if (Environment.TickCount64 > end)
+            {
+                throw new TimeoutException($"The pool did not get to its {size} connections in {Limit.TotalSeconds} s. It gave {held.Count}.");
             }
         }
     }
