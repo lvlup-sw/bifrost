@@ -23,8 +23,10 @@ public interface IManagedRecoveryHighWater
 /// </remarks>
 public sealed class FileManagedRecoveryHighWater : IManagedRecoveryHighWater
 {
+    private static readonly KeyedAsyncMutex<string> Writers =
+        ProcessLifetime.Own(new KeyedAsyncMutex<string>(StringComparer.Ordinal)).Value;
+
     private readonly string directory;
-    private readonly AsyncMutex writer = new();
 
     /// <summary>Stores the files in the directory, which is created when missing.</summary>
     public FileManagedRecoveryHighWater(string directory)
@@ -34,9 +36,11 @@ public sealed class FileManagedRecoveryHighWater : IManagedRecoveryHighWater
     }
 
     /// <inheritdoc />
-    public async ValueTask<long?> ReadAsync(string installation, CancellationToken cancellationToken = default)
+    public async ValueTask<long?> ReadAsync(string installation, CancellationToken cancellationToken = default) =>
+        await ReadFileAsync(this.PathOf(installation), cancellationToken);
+
+    private static async ValueTask<long?> ReadFileAsync(string path, CancellationToken cancellationToken)
     {
-        var path = this.PathOf(installation);
         if (!File.Exists(path))
         {
             return null;
@@ -52,15 +56,15 @@ public sealed class FileManagedRecoveryHighWater : IManagedRecoveryHighWater
     public async ValueTask WriteAsync(RecoveryEpoch epoch, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(epoch);
-        using var lease = await this.writer.AcquireAsync(cancellationToken);
+        var path = this.PathOf(epoch.Installation);
+        using var lease = await Writers.AcquireAsync(path, cancellationToken);
         Directory.CreateDirectory(this.directory);
-        await using var exclusive = await LockAsync(this.PathOf(epoch.Installation) + ".lock", cancellationToken);
-        if (await this.ReadAsync(epoch.Installation, cancellationToken) is { } recorded && recorded >= epoch.Value)
+        await using var exclusive = await LockAsync(path + ".lock", cancellationToken);
+        if (await ReadFileAsync(path, cancellationToken) is { } recorded && recorded >= epoch.Value)
         {
             return;
         }
 
-        var path = this.PathOf(epoch.Installation);
         var staged = $"{path}.{Guid.NewGuid():N}.staged";
         await using (var stream = new FileStream(staged, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
         {

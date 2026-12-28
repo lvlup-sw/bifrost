@@ -29,6 +29,7 @@ public sealed partial class ManagedRecoveryRuntimeGate
         """;
 
     private volatile bool systemReadable;
+    private TaskCompletionSource<bool>? lastMove;
 
     private string IdentityQuery => this.systemReadable ? ReadableIdentityQuery : LimitedIdentityQuery;
 
@@ -178,13 +179,18 @@ public sealed partial class ManagedRecoveryRuntimeGate
                 LogDrainTimeout(this.logger, this.options.Installation, Interlocked.Read(ref this.inFlight));
             }
 
-            for (int attempt = 1; !await (this.LastMove = this.MoveAsync(preflight, deadline.Token)).WaitAsync(deadline.Token); attempt++)
+            for (int attempt = 0; attempt < 3; attempt++)
             {
-                if (attempt == 3)
+                var move = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                Volatile.Write(ref this.lastMove, move);
+                TrackedLoopOwner.Publish(move, this.MoveAsync(preflight, deadline.Token));
+                if (await move.Task.WaitAsync(deadline.Token))
                 {
-                    throw new RecoveryGateException("Other hosts kept moving the managed recovery epoch. Retry the start.");
+                    return;
                 }
             }
+
+            throw new RecoveryGateException("Other hosts kept moving the managed recovery epoch. Retry the start.");
         }
         catch (OperationCanceledException ex)
         {
@@ -195,7 +201,7 @@ public sealed partial class ManagedRecoveryRuntimeGate
     }
 
     /// <summary>The last epoch move that a start ran, which can go on after the start gave up at its deadline.</summary>
-    internal Task<bool>? LastMove { get; private set; }
+    internal Task<bool>? LastMove => Volatile.Read(ref this.lastMove)?.Task;
 
     private async Task<bool> MoveAsync(bool preflight, CancellationToken cancellationToken)
     {
