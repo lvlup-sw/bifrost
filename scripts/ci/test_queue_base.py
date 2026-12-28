@@ -111,6 +111,46 @@ class QueueBaseTests(unittest.TestCase):
                 self.git('commit', '-qm', 'rename to text')
                 self.assertTrue(self.ran_conventions_scripts(added))
 
+    def test_local_selection_sees_quoted_and_renamed_sources_and_runs_all_for_line_breaks(self):
+        tools = self.repo / 'bin'
+        tools.mkdir()
+        for name in ('local.sh', 'local_pipeline.py'):
+            shutil.copyfile(LIB.with_name(name), self.repo / name)
+        display = tools / 'jq'
+        display.write_text('#!/bin/sh\nexit 0\n')
+        display.chmod(0o755)
+        directory = self.repo / '.buildkite'
+        directory.mkdir()
+        (directory / 'pipeline.yml').write_text("""
+image: test
+steps:
+  - key: conventions
+    command: check
+    if_changed: ['**/*.ts']
+  - key: docs
+    command: docs
+    if_changed: ['docs/**']
+""")
+        cache = self.repo / 'cache'
+        env = dict(self.env, PATH=str(tools) + os.pathsep + self.env['PATH'],
+                   XDG_CACHE_HOME=str(cache), LOCAL_CI_ENGINE='true')
+
+        def selected(base):
+            subprocess.check_output(['bash', 'local.sh', '--list', '--no-fetch', '--base', base],
+                                    cwd=self.repo, env=env, text=True, stderr=subprocess.STDOUT)
+            path, = cache.glob('bifrost-ci/*/plan.json')
+            return [step['key'] for step in json.loads(path.read_text()) if not step['skip']]
+
+        self.git('add', 'local.sh', 'local_pipeline.py', '.buildkite')
+        initial = self.commit('setup')
+        added = self.commit('解析".ts')
+        self.assertEqual(selected(initial), ['conventions'])
+        self.git('mv', '解析".ts', 'renamed.txt')
+        renamed = self.commit('rename')
+        self.assertEqual(selected(added), ['conventions'])
+        self.commit('line\nbreak.txt')
+        self.assertEqual(selected(renamed), ['conventions', 'docs'])
+
     def run_typescript(self, **overrides):
         env = dict(self.env, **self.queue, BUILDKITE_PIPELINE_SLUG='bifrost-pr-run', BASE_SHA=self.main)
         env.update(overrides)
