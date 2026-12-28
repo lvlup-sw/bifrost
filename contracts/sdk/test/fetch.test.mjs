@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 import { test } from "node:test";
-import { createFetchHandler, defineJob } from "@lvlup-sw/bifrost/fetch";
+import { AttemptEndedError, createFetchHandler, defineJob } from "@lvlup-sw/bifrost/fetch";
 import { Handler } from "../dist/handler.js";
 import { verifyTransport } from "../dist/wire.js";
 import { active, execute, exercise, keys, sign, testHandler } from "./fixtures/fetch.mjs";
@@ -238,6 +238,38 @@ test("an attempt detaches from its cancellation signal on every outcome, and an 
   assert.equal(handler.tally.cancelledAttempts, 1);
   assert.equal(frames.length, 3);
   assert.equal(getEventListeners(stream.signal, "abort").length, 0);
+});
+
+test("setup and serialization failures close the attempt before writing the failure frame", async () => {
+  const stream = new AbortController();
+  const frames = [];
+  let context;
+  const job = {
+    contract: contractOf("echo"),
+    run(_, attempt) {
+      context = attempt;
+      return { toJSON() { throw new Error("cannot encode"); } };
+    },
+  };
+  const handler = new Handler({deploymentName:"failed", jobs:[job]}, []);
+  const sink = {
+    write(frame) {
+      assert.equal(frame.kind, "completed");
+      assert.equal(getEventListeners(stream.signal, "abort").length, 0);
+      if (context) {
+        assert.equal(getEventListeners(context.signal, "abort").length, 0);
+        assert.throws(() => context.heartbeat("late"), AttemptEndedError);
+      }
+      frames.push(frame);
+    },
+  };
+  const metered = {...active, memoSnapshot:[{stepKey:"billing", metered:true}]};
+  await handler.attempt(metered, job, sink, stream.signal);
+  assert.equal(context, undefined);
+  await handler.attempt(active, job, sink, stream.signal);
+  assert.deepEqual(frames.map(frame => frame.outcome), ["failed", "failed"]);
+  assert.match(frames[0].failureMessage, /metered operation/);
+  assert.equal(frames[1].failureMessage, "cannot encode");
 });
 
 test("one resolver answers each binding: a served job, an unknown job and a metered operation", () => {

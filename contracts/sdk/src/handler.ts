@@ -738,13 +738,14 @@ class Attempt implements AttemptContext {
 /**
  * Owns the cancellation of one attempt: the abort scope linked to the stream of the attempt, the
  * deadline alarm, and the pre- and post-`await` lease fence around user job execution (DR-28,
- * BFT002). `dispose` detaches each listener and stops the alarm, so a stream that outlives the
- * attempt holds nothing of it (BFT006).
+ * BFT002). The fence releases the attempt sink, timers and abort listeners before returning
+ * the terminal frame. A stream that outlives the attempt holds nothing of it (BFT006).
  */
 class AttemptController {
   readonly #scope: LinkedAbortScope;
   readonly #stopped: Promise<never>;
   readonly #stoppedBinding: DisposableSubscription;
+  readonly #deadline: Date;
   readonly #deadlineAlarm: { stop(): void };
 
   /** Links the attempt to `cancelled`, also when it has aborted already, and arms the deadline. */
@@ -755,6 +756,7 @@ class AttemptController {
     this.#stopped = stopped.promise;
     this.#stopped.catch(() => undefined);
     this.#stoppedBinding = bindAbort(scope.signal, stopped.reject);
+    this.#deadline = deadline;
     this.#deadlineAlarm = deadlineAlarm(deadline, () =>
       scope.controller.abort(new DeadlineExceededError(deadline)),
     );
@@ -765,25 +767,36 @@ class AttemptController {
     return this.#scope.signal;
   }
 
-  /** Executes an operation fenced before and after `await` against the attempt abort signal. */
-  async runFenced<T>(operation: (signal: AbortSignal) => Promise<T> | T): Promise<T> {
-    this.signal.throwIfAborted();
-    const value = await Promise.race([
-      Promise.resolve().then(() => {
-        this.signal.throwIfAborted();
-        return operation(this.signal);
-      }),
-      this.#stopped,
-    ]);
-    this.signal.throwIfAborted();
-    return value;
-  }
-
-  /** Stops the deadline alarm and detaches each abort listener of the attempt. It can run twice. */
-  dispose(): void {
-    this.#deadlineAlarm.stop();
-    this.#stoppedBinding.dispose();
-    this.#scope.dispose();
+  /** Runs one job with pre- and post-await cancellation checks, then closes the attempt on every path. */
+  async runFenced(
+    request: StepExecuteRequestV1,
+    job: WorkerJob,
+    callbacks: Callbacks | undefined,
+    sink: AttemptSink,
+    heartbeat: { stop(): void },
+    failed: (error: unknown) => AttemptOutcome | undefined,
+  ): Promise<AttemptOutcome | undefined> {
+    try {
+      const context = new Attempt(request, this.#deadline, this.signal, callbacks, sink);
+      this.signal.throwIfAborted();
+      const result = await Promise.race([
+        Promise.resolve().then(() => {
+          this.signal.throwIfAborted();
+          return job.run(request.input, context);
+        }),
+        this.#stopped,
+      ]);
+      this.signal.throwIfAborted();
+      return completedOutcome(request, job, result);
+    } catch (error) {
+      return failed(error);
+    } finally {
+      sink.end();
+      heartbeat.stop();
+      this.#deadlineAlarm.stop();
+      this.#stoppedBinding.dispose();
+      this.#scope.dispose();
+    }
   }
 }
 
@@ -923,14 +936,13 @@ export class Handler {
     );
     const controller = new AttemptController(cancelled, deadline);
     const own = attemptSink(sink, request.jobName);
-    const heartbeat = this.startHeartbeat(own);
-    const outcome = await releaseWhenSettled(
-      this.runAttempt(request, job, deadline, controller, cancelled, own),
-      () => {
-        own.end();
-        heartbeat.stop();
-        controller.dispose();
-      },
+    const outcome = await controller.runFenced(
+      request,
+      job,
+      this.callbacks,
+      own,
+      this.startHeartbeat(own),
+      (error) => this.failedOutcome(error, controller.signal, cancelled),
     );
     if (outcome === undefined) {
       return undefined;
@@ -955,27 +967,6 @@ export class Handler {
       interval,
     );
     return { stop: () => clearInterval(timer) };
-  }
-
-  /**
-   * Runs the job of one attempt inside the lease fence. It gives the terminal frame, or `undefined`
-   * when the server cancelled the attempt.
-   */
-  private async runAttempt(
-    request: StepExecuteRequestV1,
-    job: WorkerJob,
-    deadline: Date,
-    controller: AttemptController,
-    cancelled: AbortSignal,
-    own: AttemptSink,
-  ): Promise<AttemptOutcome | undefined> {
-    try {
-      const context = new Attempt(request, deadline, controller.signal, this.callbacks, own);
-      const result = await controller.runFenced(() => job.run(request.input, context));
-      return completedOutcome(request, job, result);
-    } catch (error) {
-      return this.failedOutcome(error, controller.signal, cancelled);
-    }
   }
 
   /** Gives the outcome of an attempt that threw, or `undefined` and one more cancelled attempt. */
