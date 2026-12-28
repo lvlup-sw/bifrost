@@ -1,7 +1,11 @@
 using System.Text.Json;
 using System.Threading.Channels;
 
+using Bifrost.Concurrency;
+using Bifrost.Conventions;
 using Bifrost.Durable.Hosting;
+using Bifrost.Postgres;
+using Bifrost.Transport;
 using Npgsql;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
@@ -51,66 +55,111 @@ public sealed class DeliverySubscription
     internal Func<IChannel, string, Task>? OnSubscribed { get; init; }
     internal Func<ProducerDelivery, Task>? BeforeAck { get; init; }
 
+    private PostgresTransientRetry ReconnectPolicy() =>
+        PostgresTransientRetry.Start(int.MaxValue, this.clock);
+
     /// <summary>Runs until cancellation or drain. Return false from the admission callback while paused or throttled.</summary>
     public async Task RunAsync(Func<ProducerDelivery, NpgsqlTransaction, CancellationToken, Task> apply,
         Func<bool> accepting, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(apply);
         ArgumentNullException.ThrowIfNull(accepting);
-        if (Interlocked.Exchange(ref this.running, 1) != 0) throw new InvalidOperationException("Subscription already running.");
-        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, this.drain?.Stopping ?? default);
-        var token = lifetime.Token;
-        int failures = 0;
-        int stalls = 0;
+        using var subscription = new SubscriptionScope(this);
+        using var lifetime = DeadlineScope.Link(cancellationToken, this.drain?.Stopping ?? default);
         try
         {
-            while (!token.IsCancellationRequested)
-            {
-                if (this.drain is { IsAccepting: false } || !accepting())
-                {
-                    this.health = this.health with { Paused = true, Ready = false, Pending = null };
-                    failures = 0;
-                    await Task.Delay(this.interval, this.clock, token);
-                    continue;
-                }
-
-                var before = this.health;
-                this.health = before with { Generation = checked(before.Generation + 1), Paused = false };
-                try
-                {
-                    await this.ConsumeAsync(apply, accepting, token);
-                }
-                catch (Exception error) when (error is RabbitMQClientException or IOException or TimeoutException
-                    or NpgsqlException { IsTransient: true } || (error is OperationCanceledException && !token.IsCancellationRequested))
-                {
-                    this.health = this.health with { Reconnects = this.health.Reconnects + 1 };
-                }
-                finally
-                {
-                    this.health = this.health with { Ready = false, Processing = false, Pending = null };
-                }
-
-                if (before.LastDelivery != this.health.LastDelivery) failures = stalls = 0;
-                if (before.Stalls != this.health.Stalls && ++stalls >= 3)
-                {
-                    this.drain?.BeginDrain();
-                    throw new InvalidOperationException("Repeated demand without delivery. Replace this receiver.");
-                }
-
-                var cap = Math.Min(5000, 100 << Math.Min(6, failures++));
-                await Task.Delay(TimeSpan.FromMilliseconds(Random.Shared.Next(cap / 2, cap + 1)), this.clock, token);
-            }
+            await this.RunGenerationsAsync(apply, accepting, lifetime.Token);
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        catch (OperationCanceledException) when (lifetime.Token.IsCancellationRequested)
         {
-        }
-        finally
-        {
-            Volatile.Write(ref this.running, 0);
         }
     }
 
-    // The callback only copies leased bytes. Each generation has a private mailbox, channel and ack namespace.
+    private async Task RunGenerationsAsync(
+        Func<ProducerDelivery, NpgsqlTransaction, CancellationToken, Task> apply,
+        Func<bool> accepting,
+        CancellationToken token)
+    {
+        var reconnect = this.ReconnectPolicy();
+        int stalls = 0;
+        while (!token.IsCancellationRequested)
+        {
+            if (this.drain is { IsAccepting: false } || !accepting())
+            {
+                this.health = this.health with { Paused = true, Ready = false, Pending = null };
+                reconnect = this.ReconnectPolicy();
+                await Task.Delay(this.interval, this.clock, token);
+                continue;
+            }
+
+            var before = this.health;
+            this.health = before with { Generation = checked(before.Generation + 1), Paused = false };
+            await this.RunGenerationAsync(apply, accepting, reconnect, token);
+            if (before.LastDelivery != this.health.LastDelivery)
+            {
+                reconnect = this.ReconnectPolicy();
+                stalls = 0;
+            }
+
+            if (before.Stalls != this.health.Stalls && ++stalls >= 3)
+            {
+                this.drain?.BeginDrain();
+                throw new InvalidOperationException("Repeated demand without delivery. Replace this receiver.");
+            }
+
+            await reconnect.DelayNextAsync(RetryTiming.Reconnect(reconnect.Attempt), token);
+        }
+    }
+
+    private async Task RunGenerationAsync(
+        Func<ProducerDelivery, NpgsqlTransaction, CancellationToken, Task> apply,
+        Func<bool> accepting,
+        PostgresTransientRetry reconnect,
+        CancellationToken token)
+    {
+        using var generation = new GenerationScope(this);
+        try
+        {
+            await this.ConsumeAsync(apply, accepting, token);
+        }
+        catch (NpgsqlException error) when (reconnect.ShouldRetry(error))
+        {
+            this.health = this.health with { Reconnects = this.health.Reconnects + 1 };
+        }
+        catch (Exception error) when (error is RabbitMQClientException or IOException or TimeoutException ||
+            (error is OperationCanceledException && !token.IsCancellationRequested))
+        {
+            this.health = this.health with { Reconnects = this.health.Reconnects + 1 };
+        }
+    }
+
+    [ResourcePrimitive]
+    [MustScopeResource]
+    private readonly struct SubscriptionScope : IDisposable
+    {
+        private readonly DeliverySubscription owner;
+
+        internal SubscriptionScope(DeliverySubscription owner)
+        {
+            if (Interlocked.Exchange(ref owner.running, 1) != 0)
+            {
+                throw new InvalidOperationException("Subscription already running.");
+            }
+
+            this.owner = owner;
+        }
+
+        public void Dispose() => Volatile.Write(ref this.owner.running, 0);
+    }
+
+    [ResourcePrimitive]
+    [MustScopeResource]
+    private readonly struct GenerationScope(DeliverySubscription owner) : IDisposable
+    {
+        public void Dispose() =>
+            owner.health = owner.health with { Ready = false, Processing = false, Pending = null };
+    }
+
     private async Task ConsumeAsync(Func<ProducerDelivery, NpgsqlTransaction, CancellationToken, Task> apply,
         Func<bool> accepting, CancellationToken token)
     {
@@ -136,27 +185,9 @@ public sealed class DeliverySubscription
             this.health = this.health with { Ready = true, Pending = pending };
             if (pending == 0) waiting = null;
             else waiting ??= this.clock.GetTimestamp();
-            if (!mailbox.Reader.TryRead(out var item))
-            {
-                if (waiting is { } since && this.clock.GetElapsedTime(since) >= this.window)
-                {
-                    this.health = this.health with { Stalls = this.health.Stalls + 1, Ready = false };
-                    throw new TimeoutException("Consumer stalled with ready demand.");
-                }
-
-                using var probe = CancellationTokenSource.CreateLinkedTokenSource(token);
-                probe.CancelAfter(this.interval);
-                try
-                {
-                    await mailbox.Reader.WaitToReadAsync(probe.Token);
-                }
-                catch (OperationCanceledException) when (!token.IsCancellationRequested)
-                {
-                }
-
-                continue;
-            }
-
+            var next = await this.ReadDeliveryAsync(mailbox.Reader, waiting, token);
+            token.ThrowIfCancellationRequested();
+            if (next is not { } item) continue;
             if (!channel.IsOpen || !accepting()) break;
             waiting = null;
             var delivery = JsonSerializer.Deserialize<ProducerDelivery>(item.Body) ?? throw new JsonException();
@@ -169,5 +200,29 @@ public sealed class DeliverySubscription
         }
 
         if (!channel.IsOpen) throw new IOException("Subscription closed.");
+    }
+
+    /// <summary>A woken reader can process the delivery without a second passive queue declaration.</summary>
+    private async ValueTask<(ulong Tag, byte[] Body)?> ReadDeliveryAsync(
+        ChannelReader<(ulong Tag, byte[] Body)> mailbox,
+        long? waiting,
+        CancellationToken token)
+    {
+        if (mailbox.TryRead(out var item)) return item;
+        if (waiting is { } since && this.clock.GetElapsedTime(since) >= this.window)
+        {
+            this.health = this.health with { Stalls = this.health.Stalls + 1, Ready = false };
+            throw new TimeoutException("Consumer stalled with ready demand.");
+        }
+
+        using var probe = DeadlineScope.Start(token, this.interval);
+        try
+        {
+            return await mailbox.ReadAsync(probe.Token);
+        }
+        catch (OperationCanceledException ex) when (probe.Translate(ex) is TimeoutException)
+        {
+            return null;
+        }
     }
 }

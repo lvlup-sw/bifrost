@@ -3,6 +3,7 @@ using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
+using Bifrost.Concurrency;
 using Bifrost.Contracts;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
@@ -37,11 +38,10 @@ public sealed class WorkflowHarness<TState> : IAsyncDisposable
     private LocalDispatcher? dispatcher;
     private LocalWorkflowRunner? runner;
     private LocalScheduleBindings? schedules;
-    private Task<LocalWorkflowRunResult<TState>>? run;
+    private TaskCompletionSource<LocalWorkflowRunResult<TState>>? run;
     private TaskCompletionSource<LocalApprovalDecision>? decision;
     private LocalApprovalPrompt? approval;
     private LocalWorkflowRunResult<TState>? result;
-    private readonly SemaphoreSlim transition = new(1, 1);
     private readonly TaskCompletionSource closing = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Dictionary<string, int> permits = new(StringComparer.Ordinal);
     private readonly WorkflowHarnessReplay history = new();
@@ -220,7 +220,7 @@ public sealed class WorkflowHarness<TState> : IAsyncDisposable
         using var lease = await this.EnterAsync(cancellationToken);
         ObjectDisposedException.ThrowIf(this.disposed, this);
         cancellationToken.ThrowIfCancellationRequested();
-        if (this.draining && ((this.run is { IsCompleted: false } && !this.paused.Task.IsCompleted) ||
+        if (this.draining && ((this.run?.Task is { IsCompleted: false } && !this.paused.Task.IsCompleted) ||
             !this.dispatcher!.WaitForIdleAsync(CancellationToken.None).IsCompletedSuccessfully))
         {
             throw new InvalidOperationException("Finish the outstanding handler before restarting.");
@@ -257,28 +257,20 @@ public sealed class WorkflowHarness<TState> : IAsyncDisposable
     {
         this.closing.TrySetResult();
         using var lease = await this.EnterAsync(CancellationToken.None, shutdown: true);
-        if (!this.disposed)
+        if (this.disposed)
         {
-            this.disposed = true;
-            await this.StopAsync();
-        }
-    }
-
-    private async ValueTask<DriverLease> EnterAsync(CancellationToken token, bool shutdown = false)
-    {
-        await this.transition.WaitAsync(token);
-        if (!shutdown && this.closing.Task.IsCompleted)
-        {
-            this.transition.Release();
-            throw new ObjectDisposedException(nameof(WorkflowHarness<TState>));
+            return;
         }
 
-        return new(this.transition);
+        this.disposed = true;
+        await this.StopAsync();
     }
 
-    private readonly record struct DriverLease(SemaphoreSlim Gate) : IDisposable
+    private async ValueTask<KeyedAsyncMutex<object>.Lease> EnterAsync(CancellationToken token, bool shutdown = false)
     {
-        public void Dispose() => this.Gate.Release();
+        using var acquisition = ResourceAcquisition.Own(await WorkflowDriverGates.Transitions.AcquireAsync(this, token));
+        ObjectDisposedException.ThrowIf(!shutdown && this.closing.Task.IsCompleted, this);
+        return acquisition.Transfer();
     }
 
     private async Task<WorkflowHarnessProgress<TState>> DriveAsync(TimeSpan? duration, int maxSteps, CancellationToken cancellationToken)
@@ -293,9 +285,7 @@ public sealed class WorkflowHarness<TState> : IAsyncDisposable
         if (this.run is null && maxSteps > 0)
         {
             this.EnsureRunner();
-            await this.ApplyAsync(() =>
-                this.run = this.runner!.RunAsync(this.key, this.scope, this.initial.Deserialize(this.stateInfo)!,
-                    this.stateInfo, this.lifetime.Token), cancellationToken);
+            await this.ApplyAsync(this.StartRun, cancellationToken);
             steps++;
         }
 
@@ -312,6 +302,14 @@ public sealed class WorkflowHarness<TState> : IAsyncDisposable
         }
 
         return new(steps, exhausted, this.NextTimer, this.approval, this.result);
+    }
+
+    private void StartRun()
+    {
+        var execution = this.runner!.RunAsync(
+            this.key, this.scope, this.initial.Deserialize(this.stateInfo)!, this.stateInfo, this.lifetime.Token);
+        this.run = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TrackedLoopOwner.Publish(this.run, execution);
     }
 
     private Task ApplyAsync(Action input, CancellationToken cancellationToken, bool resume = true) =>
@@ -349,15 +347,16 @@ public sealed class WorkflowHarness<TState> : IAsyncDisposable
     private async Task DrainAsync(CancellationToken cancellationToken)
     {
         this.draining = true;
-        await Task.WhenAny(this.run!, this.paused.Task, this.closing.Task).WaitAsync(cancellationToken);
+        var execution = this.run?.Task ?? throw new InvalidOperationException("The workflow has not started.");
+        await Task.WhenAny(execution, this.paused.Task, this.closing.Task).WaitAsync(cancellationToken);
         ObjectDisposedException.ThrowIf(this.closing.Task.IsCompleted, this);
         var idle = this.dispatcher!.WaitForIdleAsync(cancellationToken);
         await Task.WhenAny(idle, this.closing.Task).WaitAsync(cancellationToken);
         ObjectDisposedException.ThrowIf(this.closing.Task.IsCompleted, this);
         await idle.WaitAsync(cancellationToken);
-        if (this.run is { IsCompleted: true })
+        if (execution.IsCompleted)
         {
-            this.result = await this.run.WaitAsync(cancellationToken);
+            this.result = await execution.WaitAsync(cancellationToken);
         }
 
         this.draining = false;
@@ -423,22 +422,28 @@ public sealed class WorkflowHarness<TState> : IAsyncDisposable
         if (this.dispatcher is not null)
         {
             await this.dispatcher.DisposeAsync();
-            if (this.run is { } active)
-            {
-                try
-                {
-                    await active.WaitAsync(CancellationToken.None);
-                }
-                catch (OperationCanceledException) when (this.lifetime.IsCancellationRequested)
-                {
-                }
-            }
-
+            await this.AwaitCanceledRunAsync();
             this.dispatcher = null;
             this.runner = null;
         }
 
         this.lifetime.Dispose();
+    }
+
+    private async Task AwaitCanceledRunAsync()
+    {
+        if (this.run?.Task is not { } active)
+        {
+            return;
+        }
+
+        try
+        {
+            await active.WaitAsync(CancellationToken.None);
+        }
+        catch (OperationCanceledException) when (this.lifetime.IsCancellationRequested)
+        {
+        }
     }
 
     private interface IJob
@@ -497,4 +502,11 @@ public sealed class WorkflowHarness<TState> : IAsyncDisposable
             return result;
         }
     }
+}
+
+/// <summary>Each driver has an independent gate. Its last waiter releases the entry, including after shutdown.</summary>
+internal static class WorkflowDriverGates
+{
+    internal static KeyedAsyncMutex<object> Transitions { get; } =
+        ProcessLifetime.Own(new KeyedAsyncMutex<object>(ReferenceEqualityComparer.Instance)).Value;
 }

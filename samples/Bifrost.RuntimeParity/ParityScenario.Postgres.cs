@@ -1,5 +1,6 @@
 using System.Text.Json;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -19,7 +20,7 @@ internal sealed partial class ParityScenario
 {
     internal async Task RunPostgresAsync(string connection, CancellationToken ct)
     {
-        await using var source = NpgsqlDataSource.Create(connection);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
         var allocator = new PostgresAllocator();
         var journal = new PostgresWorkflowScheduleJournal(source, allocator);
         await journal.InitializeAsync(ct);
@@ -55,6 +56,15 @@ internal sealed partial class ParityScenario
             var directReceipt = direct.Receipt ?? throw new InvalidOperationException($"Direct PostgreSQL admission ended as {direct.Status}.");
             Require(await CompleteAsync(directReceipt, "direct") == Hash("direct"), "The direct PostgreSQL job failed.");
 
+            await RunScheduleAsync();
+        }
+        finally
+        {
+            await host.StopAsync(CancellationToken.None);
+        }
+
+        async Task RunScheduleAsync()
+        {
             var version = await this.InstallAsync(journal, journal, graph, anchor, ct);
             WorkflowOccurrenceReceipt? held = null;
             try
@@ -66,24 +76,18 @@ internal sealed partial class ParityScenario
                 }
 
                 var occurrence = await this.TriggerAsync(journal, version, requestId, reject: full, report: true, ct);
-                if (occurrence.WorkId is not null)
+                if (occurrence.WorkId is null)
                 {
-                    var receipt = await FindScheduledReceiptAsync(occurrence);
-                    PrintSuccess(await CompleteAsync(receipt, occurrence.Occurrence.Id));
+                    return;
                 }
+
+                var receipt = await FindScheduledReceiptAsync(occurrence);
+                PrintSuccess(await CompleteAsync(receipt, occurrence.Occurrence.Id));
             }
             finally
             {
-                if (held is not null)
-                {
-                    var receipt = await FindScheduledReceiptAsync(held);
-                    await CompleteAsync(receipt, held.Occurrence.Id);
-                }
+                await ReleaseResourcesAsync(ct, source, allocator, job, worker, route, held);
             }
-        }
-        finally
-        {
-            await host.StopAsync(CancellationToken.None);
         }
 
         async Task<AllocationReceipt> FindScheduledReceiptAsync(WorkflowOccurrenceReceipt occurrence)
@@ -133,11 +137,30 @@ internal sealed partial class ParityScenario
 
         async Task<T> InTransactionAsync<T>(Func<NpgsqlTransaction, Task<T>> action)
         {
-            await using var db = await source.OpenConnectionAsync(ct);
+            await using var dbScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+            var db = dbScope.Connection;
             await using var tx = await db.BeginTransactionAsync(ct);
             var result = await action(tx);
-            await tx.CommitAsync(ct);
+            await FencedCommit.CommitOnceAsync(tx, ct);
             return result;
+        }
+
+        async ValueTask ReleaseResourcesAsync(
+            CancellationToken ct,
+            NpgsqlDataSource? source,
+            PostgresAllocator? allocator,
+            TypedJob<string, string>? job,
+            BoundWorker? worker,
+            DurableJobRoute? route,
+            WorkflowOccurrenceReceipt? held)
+        {
+            if (held is null)
+            {
+                return;
+            }
+
+            var receipt = await FindScheduledReceiptAsync(held);
+            await CompleteAsync(receipt, held.Occurrence.Id);
         }
     }
 }

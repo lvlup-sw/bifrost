@@ -1,6 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
-
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -8,6 +5,7 @@ using Npgsql;
 using Quartz;
 using Quartz.Configuration;
 
+using Bifrost.Buffers;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Durable.Workflow.Scheduling;
@@ -86,7 +84,7 @@ public sealed class QuartzWakeOptions
             ? "Host=bifrost-quartz-data-source-factory" : this.ConnectionString;
 
     internal string SchedulerName =>
-        "bifrost-schedule-" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(this.Service)));
+        "bifrost-schedule-" + Utf8Sha256.HexLower(this.Service);
 }
 
 /// <summary>Registers Quartz as a wake source for the shared schedule journal.</summary>

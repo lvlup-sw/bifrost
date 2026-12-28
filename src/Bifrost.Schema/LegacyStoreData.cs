@@ -1,3 +1,4 @@
+using Bifrost.Schema.Postgres;
 using Npgsql;
 
 namespace Bifrost.Schema;
@@ -30,7 +31,7 @@ internal static class LegacyStoreData
         var checks = new List<(string Name, string Sql)>();
         await using (var query = new NpgsqlCommand(ForeignKeyChecks, tx.Connection, tx))
         {
-            query.Parameters.AddWithValue(store.Schema);
+            PgParamBuilder.For(query.Parameters).Text(store.Schema);
             await using var rows = await query.ExecuteReaderAsync(cancellationToken);
             while (await rows.ReadAsync(cancellationToken))
             {

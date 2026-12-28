@@ -408,13 +408,15 @@ public static class BifrostAspireExtensions
             builder.WithEnvironment(HandlerAdvertiseUrlVariable, advertiseEndpoint);
         }
 
-        if (builder.Resource is DotnetProjectResource)
+        if (builder.Resource is not DotnetProjectResource)
         {
-            string bindHost = builder.ApplicationBuilder.ExecutionContext.IsRunMode ? "localhost" : "+";
-            builder
-                .WithEnvironment("Kestrel__Endpoints__Http2__Url", ReferenceExpression.Create($"http://{bindHost}:{advertiseEndpoint.Property(EndpointProperty.TargetPort)}"))
-                .WithEnvironment("Kestrel__Endpoints__Http2__Protocols", "Http2");
+            return;
         }
+
+        string bindHost = builder.ApplicationBuilder.ExecutionContext.IsRunMode ? "localhost" : "+";
+        builder
+            .WithEnvironment("Kestrel__Endpoints__Http2__Url", ReferenceExpression.Create($"http://{bindHost}:{advertiseEndpoint.Property(EndpointProperty.TargetPort)}"))
+            .WithEnvironment("Kestrel__Endpoints__Http2__Protocols", "Http2");
     }
 
     private static string NormalizePath(string path)

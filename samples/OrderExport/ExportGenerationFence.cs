@@ -1,7 +1,7 @@
 using System.Buffers.Binary;
-using System.Security.Cryptography;
-using System.Text;
 
+using Bifrost.Buffers;
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Samples.OrderExport;
@@ -13,11 +13,11 @@ internal sealed class ExportGenerationFence(NpgsqlDataSource source)
     internal async Task<T> ExecuteAsync<T>(
         string tenant, string scope, Func<NpgsqlConnection, CancellationToken, Task<T>> work, CancellationToken ct)
     {
-        long key = BinaryPrimitives.ReadInt64BigEndian(SHA256.HashData(
-            Encoding.UTF8.GetBytes($"order-export-publication\0{tenant}\0{scope}")));
-        await using var connection = await source.OpenConnectionAsync(ct);
+        long key = BinaryPrimitives.ReadInt64BigEndian(Utf8Sha256.Digest($"order-export-publication\0{tenant}\0{scope}"));
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+        var connection = connectionScope.Connection;
         await using var acquire = new NpgsqlCommand("SELECT pg_advisory_lock($1)", connection);
-        acquire.Parameters.AddWithValue(key);
+        PgParamBuilder.For(acquire.Parameters).BigInt(key);
         await acquire.ExecuteNonQueryAsync(ct);
         try
         {
@@ -26,7 +26,7 @@ internal sealed class ExportGenerationFence(NpgsqlDataSource source)
         finally
         {
             await using var release = new NpgsqlCommand("SELECT pg_advisory_unlock($1)", connection);
-            release.Parameters.AddWithValue(key);
+            PgParamBuilder.For(release.Parameters).BigInt(key);
             await release.ExecuteNonQueryAsync(CancellationToken.None);
         }
     }

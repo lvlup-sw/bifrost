@@ -3,6 +3,8 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Bifrost.Buffers;
+using Bifrost.Postgres;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -28,7 +30,7 @@ internal sealed class AssuranceViewer(string tenant, long installation, string r
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(server => server.Listen(IPAddress.Loopback, port));
         await using var app = builder.Build();
-        await using var dataSource = NpgsqlDataSource.Create(database);
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(database);
         var store = new VisitAndResultStore(dataSource, AssuranceHostDefinition.DocumentSchema);
         var reader = new WorkflowHistoryReader(store);
 
@@ -38,7 +40,7 @@ internal sealed class AssuranceViewer(string tenant, long installation, string r
             context.Response.Headers.ContentSecurityPolicy = "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
             context.Response.Headers.XContentTypeOptions = "nosniff";
             if (context.Request.Headers.Authorization.ToString() is { } header &&
-                CryptographicOperations.FixedTimeEquals(this.credentials, SHA256.HashData(Encoding.UTF8.GetBytes(header))))
+                CryptographicOperations.FixedTimeEquals(this.credentials, Utf8Sha256.Digest(header, clearScratch: true)))
             {
                 await next(context);
                 return;
@@ -155,7 +157,7 @@ internal sealed class AssuranceViewer(string tenant, long installation, string r
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(password);
         var encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes("viewer:" + password));
-        return SHA256.HashData(Encoding.ASCII.GetBytes("Basic " + encoded));
+        return Utf8Sha256.Digest("Basic " + encoded, clearScratch: true);
     }
 
     private static IResult Asset(string name, string type)

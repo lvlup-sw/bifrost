@@ -108,13 +108,20 @@ internal sealed class SessionStore(InMemoryDurableAgentSessionStore durableSessi
     {
         lock (this.gate)
         {
-            return [.. this.sessions.Select(pair => (
-                pair.Key,
-                (IReadOnlyList<TurnRecord>)pair.Value.Completed.Select(id => this.turns[id] with { }).ToArray(),
-                (IReadOnlyList<TurnRecord>)this.turns.Values
-                    .Where(turn => turn.Session == pair.Key && turn.Status != TurnStatus.Completed)
-                    .OrderBy(turn => turn.Sequence).Select(turn => turn with { }).ToArray()))];
+            return this.sessions.Select(this.SnapshotLedger).ToArray();
         }
+    }
+
+    private (SessionKey Session, IReadOnlyList<TurnRecord> Completed, IReadOnlyList<TurnRecord> Other) SnapshotLedger(
+        KeyValuePair<SessionKey, SessionLedger> pair)
+    {
+        var completed = pair.Value.Completed.Select(id => this.turns[id] with { }).ToArray();
+        var other = this.turns.Values
+            .Where(turn => turn.Session == pair.Key && turn.Status != TurnStatus.Completed)
+            .OrderBy(turn => turn.Sequence)
+            .Select(static turn => turn with { })
+            .ToArray();
+        return (pair.Key, completed, other);
     }
 
     private sealed class SessionLedger

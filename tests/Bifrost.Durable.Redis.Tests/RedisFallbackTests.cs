@@ -5,6 +5,7 @@ using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 
+using Bifrost.Postgres;
 using Npgsql;
 using StackExchange.Redis;
 
@@ -25,13 +26,13 @@ public sealed class RedisFallbackTests
 
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var token = timeout.Token;
-        await using var source = NpgsqlDataSource.Create(postgres!);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(postgres!);
         var allocator = new PostgresAllocator();
-        await using (var db = await source.OpenConnectionAsync(token))
-        await using (var tx = await db.BeginTransactionAsync(token))
+        await using (var dbScope = await WorkflowConnectionScope.OpenAsync(source, token))
+        await using (var tx = await dbScope.Connection.BeginTransactionAsync(token))
         {
             await allocator.InitializeAsync(tx, token);
-            await tx.CommitAsync(token);
+            await FencedCommit.CommitOnceAsync(tx, token);
         }
 
         await using var connection = await ConnectionMultiplexer.ConnectAsync(redis!);
@@ -58,12 +59,13 @@ public sealed class RedisFallbackTests
         var run = dispatcher.RunUntilCompletedAsync(1, token);
         await Task.Delay(150, token);
         var notifications = subscriber.NotificationCount;
-        await using var writer = await source.OpenConnectionAsync(token);
+        await using var writerScope = await WorkflowConnectionScope.OpenAsync(source, token);
+        var writer = writerScope.Connection;
         await using var write = await writer.BeginTransactionAsync(token);
         await allocator.SetGenerationAsync(write, "tenant", pool, 1, token);
         var request = new AllocationRequest("tenant", pool, 1, Guid.NewGuid(), pool, "op", "{}"u8.ToArray(), DateTimeOffset.UtcNow.AddMinutes(1));
         await allocator.RecordWorkflowIntentAsync(write, request, pending, 0, limits, cancellationToken: token);
-        await write.CommitAsync(token);
+        await FencedCommit.CommitOnceAsync(write, token);
         var start = Stopwatch.GetTimestamp();
         await Assert.That(await run).IsEqualTo(1L);
         await Assert.That(Stopwatch.GetElapsedTime(start)).IsLessThan(budget + TimeSpan.FromMilliseconds(300));

@@ -64,7 +64,7 @@ internal static class AssuranceHostParity
             var expectsPublication = queue != "assurance_case" || role is AssuranceRole.Coordinator or AssuranceRole.Dispatcher;
             if (expectsPublication)
             {
-                var endpoint = runtime.Options.Transports.AllEndpoints().Single(item => item.Uri.Scheme == "postgresql" && item.Uri.Host == queue);
+                var endpoint = FindDurableEndpoint(runtime, queue);
                 if (destinations.Length != 1 || destinations[0] != endpoint.Uri || endpoint.Mode != EndpointMode.Durable ||
                     endpoint.IsListener != (role == listener))
                 {
@@ -78,6 +78,9 @@ internal static class AssuranceHostParity
 
             yield return $"{type.FullName} {string.Join(',', destinations.Select(uri => uri.AbsoluteUri))}";
         }
+
+        static Endpoint FindDurableEndpoint(IWolverineRuntime runtime, string queue) =>
+            runtime.Options.Transports.AllEndpoints().Single(item => item.Uri.Scheme == "postgresql" && item.Uri.Host == queue);
     }
 
     private static void ConfigureNative(WolverineOptions options, string database, AssuranceRole role)
@@ -101,11 +104,13 @@ internal static class AssuranceHostParity
             options.Discovery.IncludeType(typeof(AssuranceCaseHandler));
         }
 
-        if (role.HasFlag(AssuranceRole.Dispatcher))
+        if (!role.HasFlag(AssuranceRole.Dispatcher))
         {
-            options.Discovery.IncludeType(typeof(AssuranceAdmissionHandler));
-            options.ListenToPostgresqlQueue(DurableWorkflowRegistration.AdmissionQueue).UseDurableInbox();
+            return;
         }
+
+        options.Discovery.IncludeType(typeof(AssuranceAdmissionHandler));
+        options.ListenToPostgresqlQueue(DurableWorkflowRegistration.AdmissionQueue).UseDurableInbox();
 
         void Register<T>(string schema) where T : class, IWorkflowTerminalMessage
         {

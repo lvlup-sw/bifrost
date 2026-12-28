@@ -1,7 +1,10 @@
 using System.Diagnostics;
 using System.Transactions;
 
+using Bifrost.Postgres;
+using Bifrost.Transport;
 using Npgsql;
+using NpgsqlTypes;
 
 namespace Bifrost.Durable.EntityFrameworkCore;
 
@@ -26,13 +29,20 @@ public sealed partial class ProducerStore
             WHERE w.datname=current_database() AND w.pid=ANY($1)
             ORDER BY 1,3,5
             """);
-        command.Parameters.AddWithValue(backendIds.ToArray());
+        using var ids = PooledUnnestColumn<int>.Rent(backendIds.Count);
+        int index = 0;
+        foreach (int pid in backendIds)
+        {
+            ids[index++] = pid;
+        }
+
+        PgParamBuilder.For(command.Parameters).Array(NpgsqlDbType.Integer, ids);
         var rows = new List<ProducerBlocker>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            rows.Add(new(reader.GetInt32(0), await reader.IsDBNullAsync(1, cancellationToken) ? null : reader.GetString(1),
-                reader.GetInt32(2), await reader.IsDBNullAsync(3, cancellationToken) ? null : reader.GetString(3), reader.GetString(4)));
+            rows.Add(new(reader.GetInt32(0), PgRowReader.Over(reader).StringOrNull(1),
+                reader.GetInt32(2), PgRowReader.Over(reader).StringOrNull(3), reader.GetString(4)));
         }
 
         return rows;
@@ -56,48 +66,64 @@ public sealed partial class ProducerStore
             throw new InvalidOperationException("The outer owner must retry the whole transaction.");
 
         using var operation = ProducerAdmission.Trace.StartActivity("producer.transaction");
-        for (var attempt = 1; ; attempt++)
+        var retry = PostgresTransientRetry.Start(maxAttempts);
+        while (true)
         {
             using var span = ProducerAdmission.Trace.StartActivity("producer.attempt");
-            span?.SetTag("db.attempt", attempt);
+            span?.SetTag("db.attempt", retry.Attempt);
             ProducerSession session;
             bool inserted;
-            bool committed = false;
+            ScopedPgTransaction? active = null;
             try
             {
-                await using var connection = await this.source.OpenConnectionAsync(cancellationToken);
-                await using var transaction = await connection.BeginTransactionAsync(isolation, cancellationToken);
-                if (span is { IsAllDataRequested: true })
-                {
-                    await using var read = new NpgsqlCommand("SELECT pg_current_xact_id()::xid::text", connection, transaction);
-                    span.SetTag("db.postgresql.backend_pid", connection.ProcessID);
-                    span.SetTag("db.postgresql.transaction", (string?)await read.ExecuteScalarAsync(cancellationToken));
-                }
-
+                await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.source, cancellationToken);
+                var connection = connectionScope.Connection;
+                await using var attempt = await connectionScope.BeginRepeatableAttemptAsync(isolation, cancellationToken);
+                active = attempt;
+                var transaction = attempt.Transaction;
+                await RecordPostgresAttemptAsync(span, connection, transaction, cancellationToken);
                 session = new ProducerSession(this.tenant, commandId, this.owner, connection, transaction);
                 inserted = await session.StageAsync(write, cancellationToken);
-                await transaction.CommitAsync(cancellationToken);
-                committed = true;
+                await FencedCommit.CommitAsync(attempt, cancellationToken);
             }
-            catch (Exception error) when (!committed && error.GetBaseException() is PostgresException pg &&
-                (pg.SqlState == PostgresErrorCodes.DeadlockDetected ||
-                 (isolation == System.Data.IsolationLevel.Serializable && pg.SqlState == PostgresErrorCodes.SerializationFailure)))
+            catch (Exception error) when (error.GetBaseException() is PostgresException pg &&
+                IsRetryableConflict(pg, isolation) && retry.ShouldRetry(pg, active))
             {
                 RecordFailure(span, error);
-                span?.SetTag("db.outcome", attempt < maxAttempts ? "retry" : "exhausted");
-                if (attempt >= maxAttempts)
-                {
-                    operation?.SetStatus(ActivityStatusCode.Error, "exhausted");
-                    throw;
-                }
-
-                await Task.Delay(Random.Shared.Next(1, Math.Min(attempt, 100) * 10 + 1), cancellationToken);
+                span?.SetTag("db.outcome", "retry");
+                var window = Math.Min(retry.Attempt, 100) * 10;
+                await retry.DelayNextAsync(RetryTiming.Milliseconds(1, window + 1), cancellationToken);
                 continue;
+            }
+            catch (Exception error) when (error.GetBaseException() is PostgresException pg &&
+                IsRetryableConflict(pg, isolation))
+            {
+                RecordFailure(span, error);
+                span?.SetTag("db.outcome", "exhausted");
+                operation?.SetStatus(ActivityStatusCode.Error, "exhausted");
+                throw;
             }
 
             span?.SetTag("db.outcome", inserted ? "committed" : "duplicate");
             await session.ConfirmAsync();
             return inserted;
         }
+    }
+
+    private static bool IsRetryableConflict(PostgresException error, System.Data.IsolationLevel isolation) =>
+        PostgresTransientRetry.IsDefiniteServerRollbackSqlState(error.SqlState) &&
+        (isolation == System.Data.IsolationLevel.Serializable || error.SqlState == PostgresErrorCodes.DeadlockDetected);
+
+    private static async ValueTask RecordPostgresAttemptAsync(
+        Activity? span, NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken cancellationToken)
+    {
+        if (span is not { IsAllDataRequested: true })
+        {
+            return;
+        }
+
+        await using var read = new NpgsqlCommand("SELECT pg_current_xact_id()::xid::text", connection, transaction);
+        span.SetTag("db.postgresql.backend_pid", connection.ProcessID);
+        span.SetTag("db.postgresql.transaction", (string?)await read.ExecuteScalarAsync(cancellationToken));
     }
 }
