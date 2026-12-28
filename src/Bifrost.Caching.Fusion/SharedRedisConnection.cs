@@ -25,7 +25,8 @@ internal sealed class SharedRedisConnection : IAsyncDisposable, IDisposable
     private readonly Func<Task<IConnectionMultiplexer>> _factory;
     private readonly bool _owned;
     private readonly Lock _gate = new();
-    private Task<IConnectionMultiplexer>? _connection;
+    private TaskCompletionSource<IConnectionMultiplexer>? _connection;
+    private bool _disposeOnOpen;
     private IConnectionMultiplexer? _view;
     private int _factoryCalls;
     private bool _disposed;
@@ -80,101 +81,116 @@ internal sealed class SharedRedisConnection : IAsyncDisposable, IDisposable
     /// Returns a non-owning view of the shared multiplexer for a consumer (the L2 cache, the backplane
     /// or the locker), so a consumer that closes or disposes its connection leaves the others connected.
     /// </summary>
-    internal async Task<IConnectionMultiplexer> GetSharedAsync()
+    internal async Task<IConnectionMultiplexer> GetSharedAsync() => GetView(await GetAsync());
+
+    private IConnectionMultiplexer GetView(IConnectionMultiplexer multiplexer)
     {
-        var multiplexer = await GetAsync();
         lock (_gate)
         {
-            if (_view is null || !ReferenceEquals(((NonOwningConnectionMultiplexer)(object)_view).Inner, multiplexer))
+            if (_disposed)
             {
-                _view = NonOwningConnectionMultiplexer.Wrap(multiplexer);
+                return NonOwningConnectionMultiplexer.Wrap(multiplexer);
             }
 
-            return _view;
+            return _view ??= NonOwningConnectionMultiplexer.Wrap(multiplexer);
         }
     }
 
-    internal Task<IConnectionMultiplexer> GetAsync()
+    // A caller joining an existing open can abandon its own wait without cancelling the owner.
+    internal Task<IConnectionMultiplexer> GetAsync(CancellationToken waitCancellation = default)
     {
+        waitCancellation.ThrowIfCancellationRequested();
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (_connection is null || _connection.IsFaulted || _connection.IsCanceled)
+            if (_connection is { Task.IsFaulted: false, Task.IsCanceled: false } current)
             {
-                Interlocked.Increment(ref _factoryCalls);
-                _connection = _factory();
+                return current.Task.WaitAsync(waitCancellation);
             }
 
-            return _connection;
+            Interlocked.Increment(ref _factoryCalls);
+            return OpenAsync();
         }
+    }
+
+    // The first caller awaits the actual open. Concurrent callers share only its result.
+    // Publish completion under the disposal lock so a late success has exactly one owner.
+    private async Task<IConnectionMultiplexer> OpenAsync()
+    {
+        var opening = _factory();
+        var completion = new TaskCompletionSource<IConnectionMultiplexer>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _connection = completion;
+        await ((Task)opening).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        bool dispose;
+        lock (_gate)
+        {
+            completion.SetFromTask(opening);
+            dispose = _disposeOnOpen;
+        }
+
+        if (dispose && opening.IsCompletedSuccessfully)
+        {
+            opening.Result.Dispose();
+        }
+
+        return await completion.Task;
     }
 
     /// <inheritdoc/>
     /// <remarks>An open still in flight is awaited, so a late success is disposed and not leaked.</remarks>
     public async ValueTask DisposeAsync()
     {
-        if (TakeOwnedConnection() is not { } connection)
+        if (TakeOwnedConnection(synchronous: false) is not { } connection)
         {
             return;
         }
 
-        IConnectionMultiplexer multiplexer;
         try
         {
-            multiplexer = await connection;
+            await (Task)connection;
         }
         catch (Exception ex) when (ex is RedisException or OperationCanceledException or ObjectDisposedException)
         {
             return;
         }
 
-        await multiplexer.DisposeAsync();
+        if (connection.IsCompletedSuccessfully)
+        {
+            await connection.Result.DisposeAsync();
+        }
     }
 
     /// <inheritdoc/>
     /// <remarks>An open still in flight disposes its multiplexer when it completes.</remarks>
     public void Dispose()
     {
-        if (TakeOwnedConnection() is not { } connection)
-        {
-            return;
-        }
-
-        if (connection.IsCompletedSuccessfully)
+        if (TakeOwnedConnection(synchronous: true) is { } connection && connection.IsCompletedSuccessfully)
         {
             connection.Result.Dispose();
-            return;
         }
-
-        _ = connection.ContinueWith(
-            static completed =>
-            {
-                if (completed.IsCompletedSuccessfully)
-                {
-                    completed.Result.Dispose();
-                }
-            },
-            CancellationToken.None,
-            TaskContinuationOptions.OnlyOnRanToCompletion | TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default);
     }
 
-    /// <summary>
-    /// Marks the connection disposed, so no later call opens another multiplexer, and hands back
-    /// the open (completed or still in flight) when this class owns it.
-    /// </summary>
-    private Task<IConnectionMultiplexer>? TakeOwnedConnection()
+    private Task<IConnectionMultiplexer>? TakeOwnedConnection(bool synchronous)
     {
-        Task<IConnectionMultiplexer>? connection;
         lock (_gate)
         {
             _disposed = true;
-            connection = _connection;
+            var connection = _connection?.Task;
             _connection = null;
             _view = null;
-        }
+            if (!_owned || connection is null)
+            {
+                return null;
+            }
 
-        return _owned ? connection : null;
+            if (synchronous && !connection.IsCompleted)
+            {
+                _disposeOnOpen = true;
+                return null;
+            }
+
+            return connection;
+        }
     }
 
     private static HashSet<string> ExplicitKeys(string connectionString)
