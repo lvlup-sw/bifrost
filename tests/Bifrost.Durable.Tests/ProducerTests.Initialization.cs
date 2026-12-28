@@ -50,7 +50,7 @@ public sealed partial class ProducerTests
                 await channel.QueueDeclarePassiveAsync(queue, ct);
                 return await StartSenderAsync(queue);
             }, e => e is BrokerUnreachableException, token);
-            await Assert.ThrowsAsync<InvalidOperationException>(() => route.OpenAsync(_ => Task.FromResult(1), _ => true, token));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => OpenConcurrentlyAsync(route));
             using var host = await opening;
             await Assert.That(route.Failures).IsEqualTo(3);
             await Assert.That(times.Count).IsEqualTo(4);
@@ -77,6 +77,9 @@ public sealed partial class ProducerTests
         {
             await broker.QueueDeleteAsync(queue);
         }
+
+        Task<int> OpenConcurrentlyAsync(RouteInitializer route) =>
+            route.OpenAsync(_ => Task.FromResult(1), _ => true, token);
     }
 
     [Test]

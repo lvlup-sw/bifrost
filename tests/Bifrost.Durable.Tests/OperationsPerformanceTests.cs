@@ -110,6 +110,11 @@ public sealed class OperationsPerformanceTests
     {
         foreach (var enabled in new[] { Pair % 2 == 0, Pair % 2 != 0 })
         {
+            await RunPhaseAsync(enabled);
+        }
+
+        static async Task RunPhaseAsync(bool enabled)
+        {
             await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
             await using var source = DataSource(database.ConnectionString);
             var store = await PopulateAsync(source);
@@ -169,7 +174,7 @@ public sealed class OperationsPerformanceTests
             await Assert.That(samples.Count).IsEqualTo(600);
             if (enabled)
             {
-                await ProcessEnabledAsync(samples);
+                await AssertReadLatencyAsync(samples);
             }
 
             async Task MonitorAsync()
@@ -206,7 +211,7 @@ public sealed class OperationsPerformanceTests
             }
         }
 
-        static async ValueTask ProcessEnabledAsync(List<Sample> samples)
+        static async ValueTask AssertReadLatencyAsync(List<Sample> samples)
         {
             await Assert.That(samples.Select(x => x.Milliseconds).Order().ElementAt(569)).IsLessThan(250d);
         }

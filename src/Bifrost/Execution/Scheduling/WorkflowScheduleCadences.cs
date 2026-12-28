@@ -67,10 +67,12 @@ public sealed class WorkflowScheduleCadences(IServiceScopeFactory scopes)
         ArgumentNullException.ThrowIfNull(schedules);
         foreach (var schedule in schedules)
         {
-            if (schedule.Cadence.Registration is { } registration)
+            if (schedule.Cadence.Registration is not { } registration)
             {
-                this.Use(registration, schedule, static (_, _) => true);
+                continue;
             }
+
+            this.Use(registration, schedule, static (_, _) => true);
         }
     }
 

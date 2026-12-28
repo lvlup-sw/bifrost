@@ -6,14 +6,14 @@ using Bifrost.Execution.Continuation;
 namespace Bifrost.Execution;
 
 /// <summary>Serializes cancellation reservations against effect admission, completion and the terminal decision.</summary>
-internal sealed class LocalWorkflowLifetime(JsonElement initial)
+internal sealed class LocalWorkflowLifetime(JsonElement initial) : IAsyncDisposable
 {
     private readonly Lock gate = new();
     private readonly CancellationTokenSource closing = new();
     private readonly CancellationTokenSource stop = new();
     private TaskCompletionSource? drained;
     private readonly AsyncLocal<Lease?> current = new();
-    private Task? shutdown;
+    private TaskCompletionSource? shutdown;
     private int holders;
     private long revision;
     private int effects;
@@ -51,10 +51,7 @@ internal sealed class LocalWorkflowLifetime(JsonElement initial)
         lock (this.gate)
         {
             ObjectDisposedException.ThrowIf(this.shutdown is not null, this);
-            var lease = new Lease(this, this.current.Value, caller);
-            this.current.Value = lease;
-            this.holders++;
-            return lease;
+            return new Lease(this, this.current.Value, caller);
         }
     }
 
@@ -147,6 +144,8 @@ internal sealed class LocalWorkflowLifetime(JsonElement initial)
         }
     }
 
+    public ValueTask DisposeAsync() => new(this.CloseAsync());
+
     internal Task CloseAsync()
     {
         lock (this.gate)
@@ -154,10 +153,9 @@ internal sealed class LocalWorkflowLifetime(JsonElement initial)
             if (this.shutdown is null)
             {
                 this.reserved = !this.finished;
-                this.shutdown = this.DrainAsync();
             }
 
-            return this.shutdown;
+            return TrackedLoopOwner.StopOnceAsync(ref this.shutdown, this, static owner => owner.DrainAsync());
         }
     }
 
@@ -186,9 +184,22 @@ internal sealed class LocalWorkflowLifetime(JsonElement initial)
         }
     }
 
-    internal sealed class Lease(LocalWorkflowLifetime owner, Lease? parent, CancellationToken caller) : IDisposable
+    internal sealed class Lease : IDisposable
     {
-        private DeadlineScope linked = DeadlineScope.Link(owner.closing.Token, caller);
+        private readonly LocalWorkflowLifetime owner;
+        private readonly Lease? parent;
+        private readonly CancellationToken caller;
+        private DeadlineScope linked;
+
+        internal Lease(LocalWorkflowLifetime owner, Lease? parent, CancellationToken caller)
+        {
+            this.owner = owner;
+            this.parent = parent;
+            this.caller = caller;
+            this.linked = DeadlineScope.Link(owner.closing.Token, caller);
+            owner.current.Value = this;
+            owner.holders++;
+        }
 
         internal CancellationToken Token => this.linked.Token;
 
@@ -202,14 +213,23 @@ internal sealed class LocalWorkflowLifetime(JsonElement initial)
 
         public void Dispose()
         {
-            this.linked.Dispose();
-            owner.current.Value = parent;
-            lock (owner.gate)
+            lock (this.owner.gate)
             {
-                this.Active = false;
-                if (--owner.holders == 0)
+                if (!this.Active)
                 {
-                    owner.drained?.TrySetResult();
+                    return;
+                }
+
+                this.Active = false;
+            }
+
+            this.linked.Dispose();
+            this.owner.current.Value = this.parent;
+            lock (this.owner.gate)
+            {
+                if (--this.owner.holders == 0)
+                {
+                    this.owner.drained?.TrySetResult();
                 }
             }
         }

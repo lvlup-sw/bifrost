@@ -1783,6 +1783,7 @@ internal sealed class StripeStorage<TPayload, TPriority>
         int deletionCount = _deletionCount;
         int size = _header.HeapSize;
         _journalActive = true;
+        using var journal = new JournalScope(this);
         try
         {
             if (pop)
@@ -1809,15 +1810,21 @@ internal sealed class StripeStorage<TPayload, TPriority>
             _header.HeapSize = size;
             throw;
         }
-        finally
+    }
+
+    [Bifrost.Conventions.MustScopeResource]
+    [Bifrost.Conventions.ResourcePrimitive]
+    private readonly struct JournalScope(StripeStorage<TPayload, TPriority> stripe) : IDisposable
+    {
+        public void Dispose()
         {
-            _journalActive = false;
+            stripe._journalActive = false;
             if (RuntimeHelpers.IsReferenceOrContainsReferences<(TPayload, TPriority)>())
             {
-                Array.Clear(_journal, 0, _journalCount);
+                Array.Clear(stripe._journal, 0, stripe._journalCount);
             }
 
-            _journalCount = 0;
+            stripe._journalCount = 0;
         }
     }
 

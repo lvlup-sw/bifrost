@@ -1,3 +1,4 @@
+using Bifrost.Concurrency;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -8,7 +9,7 @@ internal sealed partial class LocalAutoscalingHost(LocalDispatcher dispatcher, I
 {
     private readonly Lock gate = new();
     private readonly List<ITimer> timers = [];
-    private Task? stopped;
+    private TaskCompletionSource? stopped;
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -60,7 +61,8 @@ internal sealed partial class LocalAutoscalingHost(LocalDispatcher dispatcher, I
     {
         lock (this.gate)
         {
-            return this.stopped ??= Task.WhenAll(this.timers.Select(timer => timer.DisposeAsync().AsTask()));
+            return TrackedLoopOwner.StopOnceAsync(ref this.stopped, this.timers,
+                static timers => Task.WhenAll(timers.Select(static timer => timer.DisposeAsync().AsTask())));
         }
     }
 }

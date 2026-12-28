@@ -1109,31 +1109,45 @@ public sealed partial class PostgresAllocator
     internal Task<(DispatchAddress? Address, AdmissionResult Result)> GrantNextWorkflowAsync(
         NpgsqlTransaction transaction, string pool, AllocationLimits limits,
         Func<DispatchAddress, CancellationToken, ValueTask<DateTimeOffset?>> authorize, CancellationToken cancellationToken)
-        => this.GrantAuthorizedWorkflowCoreAsync(transaction, pool, limits, includeFacts: false, async (address, _, ct) =>
-            await authorize(address, ct) is { } cutoff ? new(limits, cutoff) : null, cancellationToken, null);
+        => this.GrantAuthorizedWorkflowCoreAsync(transaction, pool, limits, includeFacts: false, (limits, authorize),
+            static async (state, address, _, ct) => await state.authorize(address, ct) is { } cutoff
+                ? new WorkflowGrantAuthorization(state.limits, cutoff) : null, cancellationToken, null);
 
     internal Task<(DispatchAddress? Address, AdmissionResult Result)> GrantAuthorizedWorkflowAsync(
         NpgsqlTransaction transaction, string pool, AllocationLimits limits,
         Func<DispatchAddress, CancellationToken, ValueTask<WorkflowGrantAuthorization?>> authorize, CancellationToken cancellationToken,
         int? poolCeiling = null) =>
-        this.GrantAuthorizedWorkflowCoreAsync(transaction, pool, limits, includeFacts: false, (address, _, ct) => authorize(address, ct), cancellationToken, poolCeiling);
+        this.GrantAuthorizedWorkflowCoreAsync(transaction, pool, limits, includeFacts: false, authorize,
+            static (check, address, _, ct) => check(address, ct), cancellationToken, poolCeiling);
+
+    internal Task<(DispatchAddress? Address, AdmissionResult Result)> GrantAuthorizedWorkflowAsync<TState>(
+        NpgsqlTransaction transaction, string pool, AllocationLimits limits, TState state,
+        Func<TState, DispatchAddress, CancellationToken, ValueTask<WorkflowGrantAuthorization?>> authorize,
+        CancellationToken cancellationToken, int? poolCeiling = null) =>
+        this.GrantAuthorizedWorkflowCoreAsync(transaction, pool, limits, includeFacts: false, (state, authorize),
+            static (call, address, _, ct) => call.authorize(call.state, address, ct), cancellationToken, poolCeiling);
 
     internal Task<(DispatchAddress? Address, AdmissionResult Result)> GrantAuthorizedWorkflowAsync(
         NpgsqlTransaction transaction, string pool, AllocationLimits limits,
         Func<DispatchAddress, PendingIntentFacts, CancellationToken, ValueTask<WorkflowGrantAuthorization?>> authorize,
-        CancellationToken cancellationToken,
-        int? poolCeiling = null) =>
-        this.GrantAuthorizedWorkflowCoreAsync(transaction, pool, limits, includeFacts: true, authorize, cancellationToken, poolCeiling);
+        CancellationToken cancellationToken, int? poolCeiling = null) =>
+        this.GrantAuthorizedWorkflowCoreAsync(transaction, pool, limits, includeFacts: true, authorize,
+            static (check, address, facts, ct) => check(address, facts, ct), cancellationToken, poolCeiling);
 
-    // Routes can share ordering while retaining different caps and receipt retention.
+    internal Task<(DispatchAddress? Address, AdmissionResult Result)> GrantAuthorizedWorkflowAsync<TState>(
+        NpgsqlTransaction transaction, string pool, AllocationLimits limits, TState state,
+        Func<TState, DispatchAddress, PendingIntentFacts, CancellationToken, ValueTask<WorkflowGrantAuthorization?>> authorize,
+        CancellationToken cancellationToken, int? poolCeiling = null) =>
+        this.GrantAuthorizedWorkflowCoreAsync(transaction, pool, limits, includeFacts: true, state, authorize,
+            cancellationToken, poolCeiling);
 
     // Named admissions lock generation before pool. Never wait for a generation while holding
     // the pool, and never grant a runner-up when the winning generation is busy.
     // Routes can share ordering while retaining their own caps and receipt retention.
-    private async Task<(DispatchAddress? Address, AdmissionResult Result)> GrantAuthorizedWorkflowCoreAsync(
+    private async Task<(DispatchAddress? Address, AdmissionResult Result)> GrantAuthorizedWorkflowCoreAsync<TState>(
         NpgsqlTransaction transaction, string pool, AllocationLimits limits,
-        bool includeFacts,
-        Func<DispatchAddress, PendingIntentFacts, CancellationToken, ValueTask<WorkflowGrantAuthorization?>> authorize,
+        bool includeFacts, TState state,
+        Func<TState, DispatchAddress, PendingIntentFacts, CancellationToken, ValueTask<WorkflowGrantAuthorization?>> authorize,
         CancellationToken cancellationToken,
         int? poolCeiling, Action<long>? captureRank = null, bool skipBusyPool = false)
     {
@@ -1203,7 +1217,7 @@ public sealed partial class PostgresAllocator
             }
         }
 
-        var authorization = await authorize(winner, facts, cancellationToken);
+        var authorization = await authorize(state, winner, facts, cancellationToken);
         if (authorization is not { } owner)
         {
             return (winner, new(AdmissionStatus.Full));

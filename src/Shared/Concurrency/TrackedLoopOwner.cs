@@ -27,6 +27,63 @@ internal sealed class TrackedLoopOwner : IAsyncDisposable
     private bool disposed;
     private int pruneAt = 16;
 
+    /// <summary>
+    /// Publishes one shutdown task before invoking its callbacks. Concurrent callers join the same
+    /// operation, including the original cancellation token and every fault reported by the drain.
+    /// The caller serializes the decision to stop with admission.
+    /// </summary>
+    internal static Task StopOnceAsync<TState>(
+        ref TaskCompletionSource? completion, TState state, Func<TState, Task> stop)
+    {
+        ArgumentNullException.ThrowIfNull(stop);
+        if (Volatile.Read(ref completion) is { } stopping)
+        {
+            return stopping.Task;
+        }
+
+        var signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (Interlocked.CompareExchange(ref completion, signal, null) is { } published)
+        {
+            return published.Task;
+        }
+
+        try
+        {
+            var pending = stop(state);
+            if (pending.IsCompleted)
+            {
+                signal.SetFromTask(pending);
+                return signal.Task;
+            }
+
+            _ = pending.ContinueWith(static (task, target) => ((TaskCompletionSource)target!).SetFromTask(task),
+                signal, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
+        catch (OperationCanceledException error) when (error.CancellationToken.IsCancellationRequested)
+        {
+            signal.SetCanceled(error.CancellationToken);
+        }
+        catch (Exception failure)
+        {
+            signal.SetException(failure);
+        }
+
+        return signal.Task;
+    }
+
+    /// <summary>Publishes the outcome of a run to its readers without tying their waits to the producer's lifetime.</summary>
+    internal static void Publish<TResult>(TaskCompletionSource<TResult> target, Task<TResult> pending)
+    {
+        if (pending.IsCompleted)
+        {
+            target.SetFromTask(pending);
+            return;
+        }
+
+        _ = pending.ContinueWith(static (task, destination) => ((TaskCompletionSource<TResult>)destination!).SetFromTask(task),
+            target, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
     /// <summary>Gets the current monotonic lifecycle generation.</summary>
     public long Generation => Volatile.Read(ref this.generation);
 
@@ -104,7 +161,13 @@ internal sealed class TrackedLoopOwner : IAsyncDisposable
     {
         lock (this.gate)
         {
-            return this.loops.Count == 0 ? this.stopping : Task.WhenAll(this.loops);
+            if (this.loops.Count == 0)
+            {
+                return this.stopping;
+            }
+
+            var current = this.loops.Count == 1 ? this.loops[0] : Task.WhenAll(this.loops);
+            return this.stopping.IsCompletedSuccessfully ? current : Task.WhenAll(this.stopping, current);
         }
     }
 
@@ -114,11 +177,18 @@ internal sealed class TrackedLoopOwner : IAsyncDisposable
     /// </summary>
     internal async Task DrainAsync()
     {
-        do
+        while (true)
         {
             await this.WhenAllAsync();
+            lock (this.gate)
+            {
+                this.loops.RemoveAll(static operation => operation.IsCompletedSuccessfully);
+                if (this.loops.Count == 0)
+                {
+                    return;
+                }
+            }
         }
-        while (this.ActiveLoopCount != 0);
     }
 
     /// <summary>

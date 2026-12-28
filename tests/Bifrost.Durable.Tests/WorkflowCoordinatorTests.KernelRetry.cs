@@ -555,7 +555,7 @@ public sealed partial class WorkflowCoordinatorTests
         string prefix1 = "p" + Guid.NewGuid().ToString("N");
         try
         {
-            await CreatePooledAsync(useWorkflowKernel, ct, handle, connectionString, tenant, prefix1);
+            await VerifyRestartDuringRetryAsync(useWorkflowKernel, ct, handle, connectionString, tenant, prefix1);
         }
         finally
         {
@@ -565,14 +565,14 @@ public sealed partial class WorkflowCoordinatorTests
         string prefix2 = "p" + Guid.NewGuid().ToString("N");
         try
         {
-            await HandleCreatePooledAsync(useWorkflowKernel, ct, handle, connectionString, tenant, prefix2);
+            await VerifyRestartAfterFinalAttemptAsync(useWorkflowKernel, ct, handle, connectionString, tenant, prefix2);
         }
         finally
         {
             await DropCarrierSchemasAsync(prefix2);
         }
 
-        static async ValueTask CreatePooledAsync(
+        static async ValueTask VerifyRestartDuringRetryAsync(
             bool useWorkflowKernel,
             CancellationToken ct,
             WorkflowHandle<KernelRetryOrder> handle,
@@ -657,7 +657,7 @@ public sealed partial class WorkflowCoordinatorTests
             }
         }
 
-        static async ValueTask HandleCreatePooledAsync(
+        static async ValueTask VerifyRestartAfterFinalAttemptAsync(
             bool useWorkflowKernel,
             CancellationToken ct,
             WorkflowHandle<KernelRetryOrder> handle,
@@ -670,6 +670,38 @@ public sealed partial class WorkflowCoordinatorTests
             var enteredFinalAttempt = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             WorkflowRunId runId2;
 
+            async ValueTask<int> InterruptFinalAttemptAsync(IServiceProvider _, int input, JobAttemptContext attempt, CancellationToken token)
+            {
+                if (input == 21)
+                {
+                    int n = Interlocked.Increment(ref primaryInvocations);
+                    if (n < 3)
+                    {
+                        throw new InvalidOperationException($"attempt-{n}-transient");
+                    }
+
+                    enteredFinalAttempt.TrySetResult(true);
+                    await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
+                }
+
+                Interlocked.Increment(ref fallbackInvocations);
+                return input + 10;
+            }
+
+            ValueTask<int> RecoverAfterRestartAsync(IServiceProvider _, int input, JobAttemptContext attempt, CancellationToken token)
+            {
+                if (input == 21)
+                {
+                    Interlocked.Increment(ref primaryInvocations);
+                }
+                else
+                {
+                    Interlocked.Increment(ref fallbackInvocations);
+                }
+
+                return ValueTask.FromResult(input + 10);
+            }
+
             await using (var source2 = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString))
             {
                 using (var host1 = BuildKernelRetryHost(
@@ -678,23 +710,7 @@ public sealed partial class WorkflowCoordinatorTests
                     tenant,
                     useWorkflowKernel,
                     new FixtureRerunEffectPlan(),
-                    async (_, input, _, token) =>
-                    {
-                        if (input == 21)
-                        {
-                            int n = Interlocked.Increment(ref primaryInvocations);
-                            if (n < 3)
-                            {
-                                throw new InvalidOperationException($"attempt-{n}-transient");
-                            }
-
-                            enteredFinalAttempt.TrySetResult(true);
-                            await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
-                        }
-
-                        Interlocked.Increment(ref fallbackInvocations);
-                        return input + 10;
-                    }))
+                    InterruptFinalAttemptAsync))
                 {
                     await host1.Services.MigrateBifrostWorkflowStorageAsync(ct);
                     await host1.StartAsync(ct);
@@ -716,19 +732,7 @@ public sealed partial class WorkflowCoordinatorTests
                     tenant,
                     useWorkflowKernel,
                     new FixtureRerunEffectPlan(),
-                    (_, input, _, _) =>
-                    {
-                        if (input == 21)
-                        {
-                            Interlocked.Increment(ref primaryInvocations);
-                        }
-                        else
-                        {
-                            Interlocked.Increment(ref fallbackInvocations);
-                        }
-
-                        return ValueTask.FromResult(input + 10);
-                    }))
+                    RecoverAfterRestartAsync))
                 {
                     await host2.StartAsync(ct);
                     await using var scope = host2.Services.CreateAsyncScope();
@@ -843,55 +847,56 @@ public sealed partial class WorkflowCoordinatorTests
         var principal = new RemoteJobPrincipal { TenantId = tenant, ActorId = "producer" };
         var jobKey = new JobKeyV1("kernel-retry-proof", "execute", 1);
 
+        IHost? builtHost = null;
+        async ValueTask<int> ExecuteWithTransientFailuresAsync(IServiceProvider services, int input, JobAttemptContext ctx, CancellationToken token)
+        {
+            RecordDispatchedNode(executedStepNodes, seenStepEffects, input, ctx);
+            if (input != 100)
+            {
+                return input + 20;
+            }
+
+            seenPrimaryEffects.Enqueue(ctx.EffectId);
+            seenPrimaryWorkIds.Enqueue(ctx.WorkId);
+            seenPrimaryAttemptIds.Enqueue(ctx.AttemptId);
+            int memoized = await ctx.RunAsync(
+                "primary-memo",
+                FixtureFairnessJson.Default.Int32,
+                _ =>
+                {
+                    Interlocked.Increment(ref memoSubstepExecutions);
+                    return ValueTask.FromResult(input + 10);
+                },
+                schemaId: Schema,
+                cancellationToken: token);
+
+            int current = Interlocked.Increment(ref primaryAttempts);
+            if (current <= transientFailures)
+            {
+                throw new InvalidOperationException($"transient-primary-{current}");
+            }
+
+            if (useWorkflowKernel && builtHost is not null)
+            {
+                await using var probeScope = builtHost.Services.CreateAsyncScope();
+                var probeHistory = probeScope.ServiceProvider.GetRequiredService<IRemoteJobAttemptHistory>();
+                var livePage = (await probeHistory.FindAttemptHistoryAsync(principal, jobKey, ctx.WorkId, 0, 20, token))!;
+                liveKernelPrimaryAttempts = livePage.Entries.Count();
+            }
+
+            return memoized;
+        }
+
         try
         {
             await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString);
-            IHost? builtHost = null;
             using var host = BuildKernelRetryHost(
                 source,
                 prefix,
                 tenant,
                 useWorkflowKernel,
                 new FixtureRerunEffectPlan(),
-                async (_, input, ctx, token) =>
-                {
-                    CheckTryAdd(executedStepNodes, seenStepEffects, input, ctx);
-
-                    if (input == 100)
-                    {
-                        seenPrimaryEffects.Enqueue(ctx.EffectId);
-                        seenPrimaryWorkIds.Enqueue(ctx.WorkId);
-                        seenPrimaryAttemptIds.Enqueue(ctx.AttemptId);
-                        int memoized = await ctx.RunAsync(
-                            "primary-memo",
-                            FixtureFairnessJson.Default.Int32,
-                            _ =>
-                            {
-                                Interlocked.Increment(ref memoSubstepExecutions);
-                                return ValueTask.FromResult(input + 10);
-                            },
-                            schemaId: Schema,
-                            cancellationToken: token);
-
-                        int current = Interlocked.Increment(ref primaryAttempts);
-                        if (current <= transientFailures)
-                        {
-                            throw new InvalidOperationException($"transient-primary-{current}");
-                        }
-
-                        if (useWorkflowKernel && builtHost is not null)
-                        {
-                            await using var probeScope = builtHost.Services.CreateAsyncScope();
-                            var probeHistory = probeScope.ServiceProvider.GetRequiredService<IRemoteJobAttemptHistory>();
-                            var livePage = (await probeHistory.FindAttemptHistoryAsync(principal, jobKey, ctx.WorkId, 0, 20, token))!;
-                            liveKernelPrimaryAttempts = livePage.Entries.Count();
-                        }
-
-                        return memoized;
-                    }
-
-                    return input + 20;
-                });
+                ExecuteWithTransientFailuresAsync);
             builtHost = host;
 
             await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
@@ -917,7 +922,7 @@ public sealed partial class WorkflowCoordinatorTests
 
             if (useWorkflowKernel)
             {
-                await ProcessReadHistoryAsync(transientFailures, ct, tenant, handle, source, host, started);
+                await AssertRetryHistoryAsync(transientFailures, ct, tenant, handle, source, host, started);
             }
 
             int docPrimaryV1 = 0;
@@ -968,7 +973,7 @@ public sealed partial class WorkflowCoordinatorTests
             await DropCarrierSchemasAsync(prefix);
         }
 
-        static void CheckTryAdd(
+        static void RecordDispatchedNode(
             ConcurrentQueue<string> executedStepNodes,
             ConcurrentDictionary<Guid, byte> seenStepEffects,
             int input,
@@ -980,7 +985,7 @@ public sealed partial class WorkflowCoordinatorTests
             }
         }
 
-        static async ValueTask ProcessReadHistoryAsync(
+        static async ValueTask AssertRetryHistoryAsync(
             int transientFailures,
             CancellationToken ct,
             string tenant,
@@ -1048,6 +1053,33 @@ public sealed partial class WorkflowCoordinatorTests
         Guid primaryEffect = Guid.Empty;
         Guid primaryWorkId = Guid.Empty;
 
+        ValueTask<int> ExecuteWithFallbackAsync(IServiceProvider _, int input, JobAttemptContext ctx, CancellationToken token)
+        {
+            RecordDispatchedNode(executedStepNodes, seenStepEffects, input, ctx);
+
+            if (input == 21)
+            {
+                primaryEffect = ctx.EffectId;
+                primaryWorkId = ctx.WorkId;
+                Interlocked.Increment(ref primaryAttempts);
+                if (finalFailureMessage is not null)
+                {
+                    throw new NonRetryableJobException(finalFailureMessage);
+                }
+
+                throw new InvalidOperationException("exhausted-primary");
+            }
+
+            fallbackEffects.Enqueue(ctx.EffectId);
+            int fb = Interlocked.Increment(ref fallbackAttempts);
+            if (finalFailureMessage is null && fb == 1)
+            {
+                throw new InvalidOperationException("transient-fallback-once");
+            }
+
+            return ValueTask.FromResult(input + 10);
+        }
+
         try
         {
             await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString);
@@ -1057,32 +1089,7 @@ public sealed partial class WorkflowCoordinatorTests
                 tenant,
                 useWorkflowKernel,
                 new FixtureRerunEffectPlan(),
-                (_, input, ctx, _) =>
-                {
-                    CheckTryAdd(executedStepNodes, seenStepEffects, input, ctx);
-
-                    if (input == 21)
-                    {
-                        primaryEffect = ctx.EffectId;
-                        primaryWorkId = ctx.WorkId;
-                        Interlocked.Increment(ref primaryAttempts);
-                        if (finalFailureMessage is not null)
-                        {
-                            throw new NonRetryableJobException(finalFailureMessage);
-                        }
-
-                        throw new InvalidOperationException("exhausted-primary");
-                    }
-
-                    fallbackEffects.Enqueue(ctx.EffectId);
-                    int fb = Interlocked.Increment(ref fallbackAttempts);
-                    if (finalFailureMessage is null && fb == 1)
-                    {
-                        throw new InvalidOperationException("transient-fallback-once");
-                    }
-
-                    return ValueTask.FromResult(input + 10);
-                });
+                ExecuteWithFallbackAsync);
 
             await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
             await host.StartAsync(ct);
@@ -1139,28 +1146,7 @@ public sealed partial class WorkflowCoordinatorTests
                 var attemptHistoryV2 = scope.ServiceProvider.GetRequiredService<IRemoteJobAttemptHistoryV2>();
                 var v1 = (await attemptHistory.FindAttemptHistoryAsync(principal, jobKey, settledWorkId, 0, 20, ct))!;
                 var v2 = (await attemptHistoryV2.FindAttemptHistoryV2Async(principal, jobKey, settledWorkId, 0, 20, ct))!;
-                if (!recoverOnFailure)
-                {
-                    attemptHistoryCountV1 = v1.Entries.Count();
-                    await Assert.That(v2.Entries.Count()).IsEqualTo(attemptHistoryCountV1 + 1);
-                }
-                else
-                {
-                    int expectedFallbackAttempts = finalFailureMessage is null ? 2 : 1;
-                    await Assert.That(v1.Entries.Count()).IsEqualTo(expectedFallbackAttempts);
-                    await Assert.That(v2.Entries.Count()).IsEqualTo(expectedFallbackAttempts + 1);
-                    var persistedPrimaryAttempts = await EmbeddedWorkflowKernelStore.ReadKernelAttemptTimestampsAsync(
-                        source,
-                        tenant,
-                        primaryWorkId,
-                        ct);
-                    if (finalFailureMessage is not null)
-                    {
-                        await Assert.That(persistedPrimaryAttempts.Count).IsEqualTo(0);
-                    }
-
-                    attemptHistoryCountV1 = Math.Max(1, persistedPrimaryAttempts.Count);
-                }
+                attemptHistoryCountV1 = await VerifyKernelAttemptsAsync(source, v1.Entries.Count(), v2.Entries.Count());
             }
             else
             {
@@ -1194,7 +1180,31 @@ public sealed partial class WorkflowCoordinatorTests
             await DropCarrierSchemasAsync(prefix);
         }
 
-        static void CheckTryAdd(
+        async Task<int> VerifyKernelAttemptsAsync(NpgsqlDataSource source, int v1Count, int v2Count)
+        {
+            if (!recoverOnFailure)
+            {
+                await Assert.That(v2Count).IsEqualTo(v1Count + 1);
+                return v1Count;
+            }
+
+            int expectedFallbackAttempts = finalFailureMessage is null ? 2 : 1;
+            await Assert.That(v1Count).IsEqualTo(expectedFallbackAttempts);
+            await Assert.That(v2Count).IsEqualTo(expectedFallbackAttempts + 1);
+            var persistedPrimaryAttempts = await EmbeddedWorkflowKernelStore.ReadKernelAttemptTimestampsAsync(
+                source,
+                tenant,
+                primaryWorkId,
+                ct);
+            if (finalFailureMessage is not null)
+            {
+                await Assert.That(persistedPrimaryAttempts.Count).IsEqualTo(0);
+            }
+
+            return Math.Max(1, persistedPrimaryAttempts.Count);
+        }
+
+        static void RecordDispatchedNode(
             ConcurrentQueue<string> executedStepNodes,
             ConcurrentDictionary<Guid, byte> seenStepEffects,
             int input,
@@ -1256,16 +1266,20 @@ public sealed partial class WorkflowCoordinatorTests
             await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
                 async token =>
                 {
-                    if (Volatile.Read(ref invocations) >= 1)
+                    if (Volatile.Read(ref invocations) < 1)
                     {
-                        Guid lookupWorkId = useWorkflowKernel
-                            ? await TryResolveKernelWorkIdOrEmptyAsync(source, tenant, started.Receipt, token)
-                            : capturedWorkId;
-                        if (lookupWorkId != Guid.Empty)
-                        {
-                            status = await statusByWorkId.FindStatusByWorkIdAsync(principal, jobKey, lookupWorkId, token);
-                        }
+                        return false;
                     }
+
+                    Guid lookupWorkId = useWorkflowKernel
+                        ? await TryResolveKernelWorkIdOrEmptyAsync(source, tenant, started.Receipt, token)
+                        : capturedWorkId;
+                    if (lookupWorkId == Guid.Empty)
+                    {
+                        return false;
+                    }
+
+                    status = await statusByWorkId.FindStatusByWorkIdAsync(principal, jobKey, lookupWorkId, token);
 
                     return status?.State == JobStateV1.ReviewRequired;
                 },
@@ -1546,6 +1560,29 @@ public sealed partial class WorkflowCoordinatorTests
             MaxPoolSize = 160,
         }.ConnectionString;
 
+        var failedOnceEffects = new ConcurrentDictionary<Guid, byte>();
+        long dispatchCounter = 0;
+
+        ValueTask<int> ExecuteWithFailureRateAsync(IServiceProvider _, int input, JobAttemptContext ctx, CancellationToken token)
+        {
+            if (failureRatePercent > 0 && failedOnceEffects.TryAdd(ctx.EffectId, 1))
+            {
+                long ordinal = Interlocked.Increment(ref dispatchCounter) - 1;
+                bool shouldFail = failureRatePercent switch
+                {
+                    5 => ordinal % 20 == 0,
+                    25 => ordinal % 4 == 0,
+                    _ => (ordinal % 100) < failureRatePercent,
+                };
+                if (shouldFail)
+                {
+                    throw new InvalidOperationException("bench-transient-first-attempt");
+                }
+            }
+
+            return ValueTask.FromResult(input + 10);
+        }
+
         try
         {
             await ExecuteAsync(cellConn, "CREATE EXTENSION IF NOT EXISTS pg_stat_statements;");
@@ -1582,16 +1619,13 @@ public sealed partial class WorkflowCoordinatorTests
                     Pending = new() { Pool = 2048, PerTenant = 2048 },
                 })]);
 
-            var failedOnceEffects = new ConcurrentDictionary<Guid, byte>();
-            long dispatchCounter = 0;
-
             await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(cellConn);
             using var host = Host.CreateDefaultBuilder()
                 .ConfigureLogging(logging => logging.ClearProviders())
                 .UseWolverine(options =>
                 {
                     options.Services.AddSingleton<IDurableWorkflowStartPolicy, KernelTestAllowAllStartPolicy>();
-                    ProcessServices(tenant, options);
+                    RegisterBenchPrincipal(tenant, options);
                     options.Services.AddSingleton<IDurableResultReader>(new FixtureBindings(service.Coordinator));
                     options.Services.AddSingleton<IWorkerEffectPlan>(new FixtureRerunEffectPlan());
                     options.Services.AddBifrostJournalWorkerEffectReconciliation();
@@ -1605,25 +1639,7 @@ public sealed partial class WorkflowCoordinatorTests
                             routes,
                             NewSupervisorLimits(),
                             new() { Interval = TimeSpan.FromMilliseconds(20), MaxOwned = slotCount, ScanBatch = slotCount })
-                        .Bind(KernelRetryCatalog.Jobs.ExecuteV1, (_, input, ctx, _) =>
-                        {
-                            if (failureRatePercent > 0 && failedOnceEffects.TryAdd(ctx.EffectId, 1))
-                            {
-                                long ordinal = Interlocked.Increment(ref dispatchCounter) - 1;
-                                bool shouldFail = failureRatePercent switch
-                                {
-                                    5 => ordinal % 20 == 0,
-                                    25 => ordinal % 4 == 0,
-                                    _ => (ordinal % 100) < failureRatePercent,
-                                };
-                                if (shouldFail)
-                                {
-                                    throw new InvalidOperationException("bench-transient-first-attempt");
-                                }
-                            }
-
-                            return ValueTask.FromResult(input + 10);
-                        });
+                        .Bind(KernelRetryCatalog.Jobs.ExecuteV1, ExecuteWithFailureRateAsync);
                 })
                 .Build();
 
@@ -1744,7 +1760,7 @@ public sealed partial class WorkflowCoordinatorTests
             await ExecuteAsync(adminConn, $"DROP DATABASE IF EXISTS {PgIdentifier.Quote(dbName)}");
         }
 
-        static void ProcessServices(string tenant, WolverineOptions options)
+        static void RegisterBenchPrincipal(string tenant, WolverineOptions options)
         {
             options.Services.AddScoped(_ => new RemoteJobPrincipal { TenantId = tenant, ActorId = "author" });
         }
@@ -1762,7 +1778,9 @@ public sealed partial class WorkflowCoordinatorTests
     {
         using var producers = new SemaphoreSlim(producerCount, producerCount);
         int nextIndex = -1;
-        await Task.WhenAll(Enumerable.Range(0, Math.Min(slotCount, runCount)).Select(async _ =>
+        await Task.WhenAll(Enumerable.Range(0, Math.Min(slotCount, runCount)).Select(_ => RunLaneAsync()));
+
+        async Task RunLaneAsync()
         {
             await using var scope = host.Services.CreateAsyncScope();
             var client = scope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
@@ -1791,7 +1809,7 @@ public sealed partial class WorkflowCoordinatorTests
                     throw new InvalidOperationException($"Benchmark run {tag}-{index} did not succeed.");
                 }
             }
-        }));
+        }
     }
 
     internal sealed record KernelRetryBenchCellResult(

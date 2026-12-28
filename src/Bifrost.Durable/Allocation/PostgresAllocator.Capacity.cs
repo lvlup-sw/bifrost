@@ -226,6 +226,7 @@ public sealed partial class PostgresAllocator
             limits,
             includeFacts: false,
             rankBox.AuthorizeCallback,
+            static (authorize, winner, facts, ct) => authorize(winner, facts, ct),
             token,
             poolCeiling: null,
             rankBox.CaptureCallback,

@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
+using Bifrost.Concurrency;
 using Bifrost.Collections;
 using Bifrost.Contracts;
 using Bifrost.Execution.Continuation;
@@ -61,7 +62,7 @@ internal sealed class LocalWorkflowRegistry(
 
     // Each run gets its own runner. A format 4 program takes its compiled functions from this cache, so a run compiles nothing.
     private readonly PortableProgramCache? programs = PortableFunctions.IsPortable(service) ? new PortableProgramCache(PortableProgramCacheLimits.Default) : null;
-    private Task? shutdown;
+    private TaskCompletionSource? shutdown;
 
     internal WorkflowRunIdentity? Identify<TState>(WorkflowHandle<TState> handle, string tenant, string deliveryKey)
     {
@@ -114,8 +115,8 @@ internal sealed class LocalWorkflowRegistry(
                 }
 
                 var runner = new LocalWorkflowRunner(service, bindings, dispatcher, jobs, clock, approvalHandler: null, this.programs);
-                entry = new LocalWorkflowEntry(run, handle, input, runner, signals, capacity);
-                this.deliveries.Add(run, entry);
+                this.deliveries.Add(run, new LocalWorkflowEntry(run, handle, input, runner, signals, capacity));
+                entry = this.deliveries[run];
                 this.runs.Add(entry.Id, entry);
             }
         }
@@ -141,8 +142,9 @@ internal sealed class LocalWorkflowRegistry(
     {
         lock (this.gate)
         {
-            this.shutdown ??= Task.WhenAll(this.runs.Values.Select(entry => entry.Lifetime.CloseAsync()));
-            return this.runs.Values.Any(entry => entry.Lifetime.InOperation) ? Task.CompletedTask : this.shutdown;
+            var drain = TrackedLoopOwner.StopOnceAsync(ref this.shutdown, this.runs.Values,
+                static runs => Task.WhenAll(runs.Select(static entry => entry.DisposeAsync().AsTask())));
+            return this.runs.Values.Any(static entry => entry.Lifetime.InOperation) ? Task.CompletedTask : drain;
         }
     }
 
@@ -234,8 +236,9 @@ internal sealed class LocalWorkflowClient(
 }
 
 /// <summary>Isolates each run's mailbox and execution lifetime from the caller's DI scope and cancellation token.</summary>
-internal sealed class LocalWorkflowEntry
+internal sealed class LocalWorkflowEntry : IAsyncDisposable
 {
+    private readonly TaskCompletionSource<LocalWorkflowJsonResult> execution = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly LocalWorkflowRunner runner;
     private readonly LocalWorkflowScope scope;
     private readonly WorkflowSignalCatalog signals;
@@ -254,7 +257,7 @@ internal sealed class LocalWorkflowEntry
         this.signals = signals;
         this.capacity = capacity;
         this.scope = new() { Tenant = run.Tenant, Scope = run.Scope, Generation = run.Generation };
-        this.Execution = this.ExecuteAsync();
+        TrackedLoopOwner.Publish(this.execution, this.ExecuteAsync());
     }
 
     internal WorkflowRunId Id { get; } = new(Guid.NewGuid().ToString("N"));
@@ -267,7 +270,9 @@ internal sealed class LocalWorkflowEntry
 
     internal LocalWorkflowLifetime Lifetime { get; }
 
-    internal Task<LocalWorkflowJsonResult> Execution { get; }
+    internal Task<LocalWorkflowJsonResult> Execution => this.execution.Task;
+
+    public ValueTask DisposeAsync() => this.Lifetime.DisposeAsync();
 
     internal async ValueTask<WorkflowSignalDisposition> SignalAsync<T>(WorkflowSignal<T> signal, T payload,
         string deliveryKey, CancellationToken cancellationToken)

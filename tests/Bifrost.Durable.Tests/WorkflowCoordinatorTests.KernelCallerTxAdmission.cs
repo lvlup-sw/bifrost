@@ -90,6 +90,16 @@ public sealed partial class WorkflowCoordinatorTests
                     await release.Task.WaitAsync(token);
                     return value + 10;
                 });
+            await ExerciseStartLanesAsync(fixture);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await DropCarrierSchemasAsync(schema);
+        }
+
+        async Task ExerciseStartLanesAsync(Fixture fixture)
+        {
             var client = CallerAdmissionClient(fixture, policy);
             var holder = (WorkflowStartResult.Accepted)await client.StartWorkflowAsync(handle, 1, "holder");
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
@@ -97,7 +107,21 @@ public sealed partial class WorkflowCoordinatorTests
             var accepted = new ConcurrentBag<WorkflowStartReceipt>();
             var refused = new ConcurrentBag<JobStartFailure>();
             using var gate = new Barrier(12);
-            await Task.WhenAll(Enumerable.Range(0, 12).Select(index => Task.Run(async () =>
+            await Task.WhenAll(Enumerable.Range(0, 12).Select(index => Task.Run(() => StartLaneAsync(index))));
+
+            await Assert.That(accepted.Count).IsEqualTo(3);
+            await Assert.That(refused.Count).IsEqualTo(9);
+            await Assert.That(refused.All(static reason => reason == JobStartFailure.Full)).IsTrue();
+            await Assert.That((long)(await fixture.ExecuteEffectFixtureSqlAsync(
+                "SELECT count(*) FROM bifrost_server.workflow_queue WHERE pool = $1 AND queue_kind = 0", fixture.PhysicalPool))!).IsEqualTo(3L);
+
+            release.TrySetResult();
+            foreach (var receipt in accepted.Append(holder.Receipt))
+            {
+                await WaitForCallerAdmissionSuccessAsync(fixture, receipt);
+            }
+
+            async Task StartLaneAsync(int index)
             {
                 gate.SignalAndWait();
                 if (index % 3 == 0)
@@ -134,24 +158,7 @@ public sealed partial class WorkflowCoordinatorTests
                 {
                     refused.Add(((StagedWorkflowStart<int>.Rejected)staged).Reason);
                 }
-            })));
-
-            await Assert.That(accepted.Count).IsEqualTo(3);
-            await Assert.That(refused.Count).IsEqualTo(9);
-            await Assert.That(refused.All(static reason => reason == JobStartFailure.Full)).IsTrue();
-            await Assert.That((long)(await fixture.ExecuteEffectFixtureSqlAsync(
-                "SELECT count(*) FROM bifrost_server.workflow_queue WHERE pool = $1 AND queue_kind = 0", fixture.PhysicalPool))!).IsEqualTo(3L);
-
-            release.TrySetResult();
-            foreach (var receipt in accepted.Append(holder.Receipt))
-            {
-                await WaitForCallerAdmissionSuccessAsync(fixture, receipt);
             }
-        }
-        finally
-        {
-            release.TrySetResult();
-            await DropCarrierSchemasAsync(schema);
         }
     }
 

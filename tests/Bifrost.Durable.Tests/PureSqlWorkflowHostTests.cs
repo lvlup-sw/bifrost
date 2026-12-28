@@ -49,10 +49,10 @@ public sealed partial class WorkflowCoordinatorTests
                 .ConfigureServices(services =>
                 {
                     services.AddSingleton<IDurableWorkflowStartPolicy>(new KernelTestAllowAllStartPolicy());
-                    ProcessServices(tenant, actor, services);
+                    RegisterPrincipal(tenant, actor, services);
                     services.AddSingleton<IDurableResultReader>((FixtureBindings)deployment.Bindings);
                     services.AddSingleton<IWorkerEffectReconciler>(new SupervisorRunner());
-                    ProcessAddAllRoles(service, deployment, schemas, routes, database, started, release, services);
+                    RegisterWorkflowRoles(service, deployment, schemas, routes, database, started, release, services);
                 })
                 .Build();
 
@@ -85,17 +85,15 @@ public sealed partial class WorkflowCoordinatorTests
             await using (var connScope = await WorkflowConnectionScope.OpenAsync(DurableWorkflowRegistration.DataSource(host.Services), ct))
             {
                 var conn = connScope.Connection;
-                await ProcessConnAsync(ct, handle, second, other, conn);
+                await VerifyRolledBackStartAsync(ct, handle, second, other, conn);
 
-                await using (var commitTx = await conn.BeginTransactionAsync(ct))
-                {
-                    var stagedOk = (StagedWorkflowStart<int>.Accepted)await second.ServiceProvider
-                        .GetRequiredService<DurableWorkflowClient>()
-                        .StageStartAsync(handle, 12, "pure-sql-tx-ok", commitTx, ct);
-                    committedTxRunId = stagedOk.Id;
-                    await FencedCommit.CommitOnceAsync(commitTx, ct);
-                    await stagedOk.AfterCommitAsync();
-                }
+                await using var commitTx = await conn.BeginTransactionAsync(ct);
+                var stagedOk = (StagedWorkflowStart<int>.Accepted)await second.ServiceProvider
+                    .GetRequiredService<DurableWorkflowClient>()
+                    .StageStartAsync(handle, 12, "pure-sql-tx-ok", commitTx, ct);
+                committedTxRunId = stagedOk.Id;
+                await FencedCommit.CommitOnceAsync(commitTx, ct);
+                await stagedOk.AfterCommitAsync();
             }
 
             var txRun = (await other.GetRunAsync(handle, committedTxRunId, ct))!;
@@ -117,12 +115,12 @@ public sealed partial class WorkflowCoordinatorTests
             release.TrySetResult();
         }
 
-        static void ProcessServices(string tenant, string actor, IServiceCollection services)
+        static void RegisterPrincipal(string tenant, string actor, IServiceCollection services)
         {
             services.AddScoped(_ => new RemoteJobPrincipal { TenantId = tenant, ActorId = actor });
         }
 
-        static void ProcessAddAllRoles(
+        static void RegisterWorkflowRoles(
             Services.Compilation.CompiledService service,
             WorkflowDeployment deployment,
             DurableWorkflowSchemas schemas,
@@ -151,7 +149,7 @@ public sealed partial class WorkflowCoordinatorTests
                 });
         }
 
-        static async ValueTask ProcessConnAsync(
+        static async ValueTask VerifyRolledBackStartAsync(
             CancellationToken ct,
             WorkflowHandle<int> handle,
             AsyncServiceScope second,

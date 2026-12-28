@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 
 using Bifrost.Durable.RabbitMQ;
+using RabbitMQ.Client;
 
 namespace Bifrost.Durable.Tests;
 
@@ -36,7 +37,7 @@ public sealed partial class ProducerTests
                 await using var publisher = await BrokerAsync();
                 await using var publishing = await publisher.CreateChannelAsync(cancellationToken: token);
                 var paused = clock.Elapsed;
-                var feed = ProduceAsync();
+                var feed = ProduceAsync(publishing, paused);
                 await Task.Delay(TimeSpan.FromSeconds(5), token);
                 var backlog = await broker.MessageCountAsync(queue, token);
                 await Assert.That(backlog).IsGreaterThanOrEqualTo(95u);
@@ -47,7 +48,7 @@ public sealed partial class ProducerTests
                 {
                     await using var read = source.CreateCommand("SELECT id FROM effects");
                     await using var rows = await read.ExecuteReaderAsync(token);
-                    await HandleReadAsync(token, clock, received, rows);
+                    await CollectEffectsAsync(token, clock, received, rows);
                     UpdateFirst(clock, received, restored, ref first);
                     if (feed.IsCompleted && received.Count == 201) break;
                     if (clock.Elapsed - restored > TimeSpan.FromSeconds(15)) throw new TimeoutException("Backlog remained after 15 seconds.");
@@ -71,21 +72,21 @@ public sealed partial class ProducerTests
                     };
                     await File.WriteAllTextAsync(Path.Combine(output, "115.json"), JsonSerializer.Serialize(record), token);
                 }
-
-                async Task ProduceAsync()
-                {
-                    for (int i = 0; i < 200; i++)
-                    {
-                        var remaining = paused + TimeSpan.FromMilliseconds(50 * i) - clock.Elapsed;
-                        if (remaining > TimeSpan.Zero) await Task.Delay(remaining, token);
-                        produced.Add(await SendAsync(publishing, queue, token));
-                    }
-                }
             }
             finally
             {
                 await stop.CancelAsync();
                 await run;
+            }
+
+            async Task ProduceAsync(IChannel publishing, TimeSpan paused)
+            {
+                for (int i = 0; i < 200; i++)
+                {
+                    var remaining = paused + TimeSpan.FromMilliseconds(50 * i) - clock.Elapsed;
+                    if (remaining > TimeSpan.Zero) await Task.Delay(remaining, token);
+                    produced.Add(await SendAsync(publishing, queue, token));
+                }
             }
         });
 
@@ -98,7 +99,7 @@ public sealed partial class ProducerTests
             if (first == TimeSpan.Zero && received.Count > 1) first = clock.Elapsed - restored;
         }
 
-        static async ValueTask HandleReadAsync(
+        static async ValueTask CollectEffectsAsync(
             CancellationToken token,
             Stopwatch clock,
             System.Collections.Concurrent.ConcurrentDictionary<Guid, TimeSpan> received,

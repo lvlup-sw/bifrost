@@ -276,9 +276,9 @@ internal abstract partial class WorkflowKernel
                 : ValueTask.FromResult(new FencedCall(null, null, null, bucketClaim));
         }
 
-        return fence.Match(
-            managed => ValueTask.FromResult(new FencedCall(managed, managed.Claim, permit: null, bucketClaim)),
-            independent => EnterIndependentAsync(independent, bucketClaim, cancellationToken));
+        return fence.Match((bucketClaim, cancellationToken),
+            static (call, managed) => ValueTask.FromResult(new FencedCall(managed, managed.Claim, permit: null, call.bucketClaim)),
+            static (call, independent) => EnterIndependentAsync(independent, call.bucketClaim, call.cancellationToken));
     }
 
     private static async ValueTask<FencedCall> EnterIndependentAsync(
@@ -726,9 +726,7 @@ internal abstract partial class WorkflowKernel
                 return Task.FromResult(new RecoveryGateException("The recovery epoch moved before the kernel call committed."));
             }
 
-            return activeFence.Match(
-                managed => managed.RefuseAsync(observed, cancellationToken),
-                _ => Task.FromResult(new RecoveryGateException("The recovery epoch moved before the kernel call committed.")));
+            return activeFence.RefuseMovedEpochAsync(observed, cancellationToken);
         }
 
         /// <summary>

@@ -103,7 +103,19 @@ internal abstract class KernelRecoveryFence
     }
 
     /// <summary>Selects the case of the fence.</summary>
-    internal abstract TResult Match<TResult>(Func<ManagedFence, TResult> managed, Func<IndependentFence, TResult> independent);
+    internal TResult Match<TResult>(Func<ManagedFence, TResult> managed, Func<IndependentFence, TResult> independent) =>
+        this.Match((managed, independent), static (actions, fence) => actions.managed(fence),
+            static (actions, fence) => actions.independent(fence));
+
+    /// <summary>Selects the enrolled gate with explicit call state.</summary>
+    internal abstract TResult Match<TState, TResult>(TState state,
+        Func<TState, ManagedFence, TResult> managed, Func<TState, IndependentFence, TResult> independent);
+
+    internal Task<RecoveryGateException> RefuseMovedEpochAsync(
+        WorkflowKernel.RecoveryEpochClaim observed, CancellationToken cancellationToken) =>
+        this.Match((observed, cancellationToken),
+            static (call, managed) => managed.RefuseAsync(call.observed, call.cancellationToken),
+            static (_, _) => Task.FromResult(new RecoveryGateException("The recovery epoch moved before the kernel call committed.")));
 
     /// <summary>The fence of the managed gate: each kernel call carries the epoch that the host follows.</summary>
     internal sealed class ManagedFence : KernelRecoveryFence
@@ -133,8 +145,9 @@ internal abstract class KernelRecoveryFence
         internal Task<RecoveryGateException> RefuseAsync(WorkflowKernel.RecoveryEpochClaim observed, CancellationToken cancellationToken) =>
             this.gate.RefuseKernelCallAsync(new RecoveryEpoch(observed.Installation, observed.Epoch), cancellationToken);
 
-        internal override TResult Match<TResult>(Func<ManagedFence, TResult> managed, Func<IndependentFence, TResult> independent) =>
-            managed(this);
+        internal override TResult Match<TState, TResult>(TState state,
+            Func<TState, ManagedFence, TResult> managed, Func<TState, IndependentFence, TResult> independent) =>
+            managed(state, this);
     }
 
     /// <summary>The fence of the independent gate: each kernel batch takes one permit on the control cluster.</summary>
@@ -152,7 +165,8 @@ internal abstract class KernelRecoveryFence
         internal ValueTask<IRecoveryMutationPermit> EnterBatchAsync(Guid batch, CancellationToken cancellationToken) =>
             this.Session.EnterWorkloadAsync(null, RecoveryMutation.WorkflowWrite, batch, cancellationToken);
 
-        internal override TResult Match<TResult>(Func<ManagedFence, TResult> managed, Func<IndependentFence, TResult> independent) =>
-            independent(this);
+        internal override TResult Match<TState, TResult>(TState state,
+            Func<TState, ManagedFence, TResult> managed, Func<TState, IndependentFence, TResult> independent) =>
+            independent(state, this);
     }
 }

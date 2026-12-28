@@ -67,7 +67,7 @@ public sealed partial class PostgresAllocatorTests
         await using var receiver = scenario == "outage" ? await EffectReceiver.StartAsync(ct) : null;
         await using (var seedScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString, ct))
         {
-            await ProcessSeedAsync(scenario, ct, seedScope);
+            await SeedDrainRequestsAsync(scenario, ct, seedScope);
         }
 
         var folder = Directory.CreateTempSubdirectory("bifrost-drain-");
@@ -119,28 +119,13 @@ public sealed partial class PostgresAllocatorTests
             var grants = new Dictionary<Guid, Guid>();
             await using (var command = new NpgsqlCommand("SELECT invocation_id, work_id FROM bifrost_allocation.intent WHERE pool=$1 AND operation_key <> 'warm'", peer))
             {
-                await ProcessForAsync(ct, grants, command);
+                await ReadGrantsAsync(ct, grants, command);
             }
 
             await Assert.That(grants.Count).IsEqualTo(2);
             foreach (var (invocation, work) in grants)
             {
-                async Task<AllocationLease?> ClaimAsync() => await InTransactionAsync(peer,
-                    tx => this.allocator.ClaimAsync(tx, "tenant", work, TimeSpan.FromSeconds(30), ct));
-                if (await AssertPreviouslyResolvedAsync(scenario, ct, receiver, active, peer, invocation, work, ClaimAsync))
-                {
-                    continue;
-                }
-
-                var lease = (await ClaimAsync())!;
-                await Assert.That(lease).IsNotNull();
-                await Assert.That(await ClaimAsync()).IsNull();
-                await SendActiveEffectAsync(ct, receiver, active, invocation);
-
-                var completed = await InTransactionAsync(peer,
-                    tx => this.allocator.CompleteAsync(tx, "tenant", work, lease.LeaseId, Success, ct));
-                await Assert.That(completed.Status).IsEqualTo(OutcomeStatus.Applied);
-                await Assert.That(await ClaimAsync()).IsNull();
+                await VerifyLeaseAsync(peer, active, invocation, work);
             }
         }
         finally
@@ -152,6 +137,26 @@ public sealed partial class PostgresAllocatorTests
             }
 
             folder.Delete(recursive: true);
+        }
+
+        async Task VerifyLeaseAsync(NpgsqlConnection peer, Guid active, Guid invocation, Guid work)
+        {
+            async Task<AllocationLease?> ClaimAsync() => await InTransactionAsync(peer,
+                tx => this.allocator.ClaimAsync(tx, "tenant", work, TimeSpan.FromSeconds(30), ct));
+            if (await AssertPreviouslyResolvedAsync(scenario, ct, receiver, active, peer, invocation, work, ClaimAsync))
+            {
+                return;
+            }
+
+            var lease = (await ClaimAsync())!;
+            await Assert.That(lease).IsNotNull();
+            await Assert.That(await ClaimAsync()).IsNull();
+            await SendActiveEffectAsync(ct, receiver, active, invocation);
+
+            var completed = await InTransactionAsync(peer,
+                tx => this.allocator.CompleteAsync(tx, "tenant", work, lease.LeaseId, Success, ct));
+            await Assert.That(completed.Status).IsEqualTo(OutcomeStatus.Applied);
+            await Assert.That(await ClaimAsync()).IsNull();
         }
 
         async Task MarkerAsync(string name)
@@ -172,14 +177,14 @@ public sealed partial class PostgresAllocatorTests
             await MarkerAsync("stopped");
         }
 
-        static async ValueTask ProcessForAsync(CancellationToken ct, Dictionary<Guid, Guid> grants, NpgsqlCommand command)
+        static async ValueTask ReadGrantsAsync(CancellationToken ct, Dictionary<Guid, Guid> grants, NpgsqlCommand command)
         {
             PgParamBuilder.For(command.Parameters).Text(DrainPool);
             await using var rows = await command.ExecuteReaderAsync(ct);
             while (await rows.ReadAsync(ct)) grants.Add(rows.GetGuid(0), rows.GetGuid(1));
         }
 
-        async ValueTask ProcessSeedAsync(string scenario, CancellationToken ct, WorkflowConnectionScope seedScope)
+        async ValueTask SeedDrainRequestsAsync(string scenario, CancellationToken ct, WorkflowConnectionScope seedScope)
         {
             var seed = seedScope.Connection;
             await using var tx = await seed.BeginTransactionAsync(ct);

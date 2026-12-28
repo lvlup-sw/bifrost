@@ -116,12 +116,8 @@ public sealed partial class ScheduleJournalTests
             var now = ScheduleOccurrenceCalculator.CanonicalUtc(DateTimeOffset.UtcNow);
             var nightly = new ScheduleScope("scheduled-flows", "tenant-a", "nightly");
             var hourly = nightly with { Key = "hourly" };
-            foreach (var scope in new[] { nightly, hourly })
-            {
-                var definition = compiled.Dispatcher.Schedules.Single(schedule => schedule.Key == scope.Key);
-                await Assert.That(await journal.RegisterAsync(new WorkflowSchedule(scope, definition, compiled.Digest, now.AddDays(1),
-                    TimeSpan.Zero, TimeSpan.FromMinutes(5)), ct)).IsEqualTo(ScheduleRegistrationOutcome.Registered);
-            }
+            await RegisterAsync(journal, nightly, now);
+            await RegisterAsync(journal, hourly, now);
 
             var first = await operations.TriggerAsync(nightly, new(1, 0), "run-1", now, ct);
             await Assert.That(first.Outcome).IsEqualTo(ManualScheduleOutcome.Accepted);
@@ -148,6 +144,13 @@ public sealed partial class ScheduleJournalTests
         finally
         {
             await host.StopAsync(CancellationToken.None);
+        }
+
+        async Task RegisterAsync(IWorkflowScheduleJournal journal, ScheduleScope scope, DateTimeOffset now)
+        {
+            var definition = compiled.Dispatcher.Schedules.Single(schedule => schedule.Key == scope.Key);
+            await Assert.That(await journal.RegisterAsync(new WorkflowSchedule(scope, definition, compiled.Digest, now.AddDays(1),
+                TimeSpan.Zero, TimeSpan.FromMinutes(5)), ct)).IsEqualTo(ScheduleRegistrationOutcome.Registered);
         }
     }
 

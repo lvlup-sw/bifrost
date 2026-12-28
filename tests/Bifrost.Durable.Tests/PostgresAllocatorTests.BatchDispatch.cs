@@ -95,7 +95,72 @@ public sealed partial class PostgresAllocatorTests
         var batchIndexById = batchIds.Select((id, idx) => (id, idx)).ToDictionary(x => x.id, x => x.idx);
         var deadline = DateTimeOffset.UtcNow.AddMinutes(10);
 
-        foreach (var (pool, poolIds) in new[] { (controlPool, controlIds), (batchPool, batchIds) })
+        await SeedPoolAsync(controlPool, controlIds);
+        await SeedPoolAsync(batchPool, batchIds);
+
+        if (limits.VirtualPriority is not null)
+        {
+            for (int i = 0; i < controlIds.Length; i++)
+            {
+                await using var syncRanks = new NpgsqlCommand("""
+                    UPDATE bifrost_allocation.workflow_pending AS b
+                    SET virtual_time = c.virtual_time
+                    FROM bifrost_allocation.workflow_pending AS c
+                    WHERE b.pool = $1 AND b.invocation_id = $2
+                      AND c.pool = $3 AND c.invocation_id = $4
+                    """, connection);
+                PgParamBuilder.For(syncRanks.Parameters)
+                    .Text(batchPool)
+                    .Uuid(batchIds[i])
+                    .Text(controlPool)
+                    .Uuid(controlIds[i]);
+                await syncRanks.ExecuteNonQueryAsync();
+            }
+        }
+
+        var controlOrder = new List<int>();
+        while (true)
+        {
+            var wave = new List<(string Tenant, Guid InvocationId, Guid WorkId)>();
+            await GrantControlWaveAsync(wave);
+
+            if (wave.Count == 0)
+            {
+                break;
+            }
+
+            controlOrder.AddRange(wave.Select(w => controlIndexById[w.InvocationId]));
+            await InTransactionAsync(connection, async tx =>
+            {
+                return await CompleteControlWaveAsync(wave, tx);
+            });
+        }
+
+        await Assert.That(controlOrder.Count).IsEqualTo(controlIds.Length);
+
+        var batchOrder = new List<int>();
+        var current = await this.allocator.GrantBatchAsync(connection, batchPool, 4, limits, TimeSpan.FromMinutes(1));
+        while (current.Count > 0)
+        {
+            batchOrder.AddRange(current.Select(g => batchIndexById[g.InvocationId]));
+            var completions = current.Select(g =>
+                new AllocationCompletionItem(g.Tenant, g.WorkId, (g.Lease ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId, Success)).ToArray();
+            var handoff = await this.allocator.HandoffBatchAsync(
+                connection, completions, batchPool, 4, limits, TimeSpan.FromMinutes(1));
+            await Assert.That(handoff.Completed.Count).IsEqualTo(completions.Length);
+            current = handoff.Granted;
+        }
+
+        if (limits.RelaxedPriority is null)
+        {
+            await Assert.That(batchOrder).IsEquivalentTo(controlOrder, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+        }
+        else
+        {
+            await Assert.That(batchOrder.Distinct().Count()).IsEqualTo(batchIds.Length);
+        }
+
+        async Task SeedPoolAsync(string pool, Guid[] poolIds)
         {
             await InTransactionAsync(connection, async tx =>
             {
@@ -132,73 +197,7 @@ public sealed partial class PostgresAllocatorTests
             });
         }
 
-        if (limits.VirtualPriority is not null)
-        {
-            for (int i = 0; i < controlIds.Length; i++)
-            {
-                await using var syncRanks = new NpgsqlCommand("""
-                    UPDATE bifrost_allocation.workflow_pending AS b
-                    SET virtual_time = c.virtual_time
-                    FROM bifrost_allocation.workflow_pending AS c
-                    WHERE b.pool = $1 AND b.invocation_id = $2
-                      AND c.pool = $3 AND c.invocation_id = $4
-                    """, connection);
-                PgParamBuilder.For(syncRanks.Parameters)
-                    .Text(batchPool)
-                    .Uuid(batchIds[i])
-                    .Text(controlPool)
-                    .Uuid(controlIds[i]);
-                await syncRanks.ExecuteNonQueryAsync();
-            }
-        }
-
-        var controlOrder = new List<int>();
-        while (true)
-        {
-            var wave = new List<(string Tenant, Guid InvocationId, Guid WorkId)>();
-            await HandleInTransactionAsync(connection, controlPool, limits, wave);
-
-            if (wave.Count == 0)
-            {
-                break;
-            }
-
-            controlOrder.AddRange(wave.Select(w => controlIndexById[w.InvocationId]));
-            await InTransactionAsync(connection, async tx =>
-            {
-                return await ProcessAllocatorAsync(wave, tx);
-            });
-        }
-
-        await Assert.That(controlOrder.Count).IsEqualTo(controlIds.Length);
-
-        var batchOrder = new List<int>();
-        var current = await this.allocator.GrantBatchAsync(connection, batchPool, 4, limits, TimeSpan.FromMinutes(1));
-        while (current.Count > 0)
-        {
-            batchOrder.AddRange(current.Select(g => batchIndexById[g.InvocationId]));
-            var completions = current.Select(g =>
-                new AllocationCompletionItem(g.Tenant, g.WorkId, (g.Lease ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId, Success)).ToArray();
-            var handoff = await this.allocator.HandoffBatchAsync(
-                connection, completions, batchPool, 4, limits, TimeSpan.FromMinutes(1));
-            await Assert.That(handoff.Completed.Count).IsEqualTo(completions.Length);
-            current = handoff.Granted;
-        }
-
-        if (limits.RelaxedPriority is null)
-        {
-            await Assert.That(batchOrder).IsEquivalentTo(controlOrder, TUnit.Assertions.Enums.CollectionOrdering.Matching);
-        }
-        else
-        {
-            await Assert.That(batchOrder.Distinct().Count()).IsEqualTo(batchIds.Length);
-        }
-
-        async ValueTask HandleInTransactionAsync(
-            NpgsqlConnection connection,
-            string controlPool,
-            AllocationLimits limits,
-            List<(string Tenant, Guid InvocationId, Guid WorkId)> wave)
+        async ValueTask GrantControlWaveAsync(List<(string Tenant, Guid InvocationId, Guid WorkId)> wave)
         {
             for (int slot = 0; slot < 4; slot++)
             {
@@ -213,7 +212,7 @@ public sealed partial class PostgresAllocatorTests
             }
         }
 
-        async ValueTask<bool> ProcessAllocatorAsync(
+        async ValueTask<bool> CompleteControlWaveAsync(
             List<(string Tenant, Guid InvocationId, Guid WorkId)> wave,
             NpgsqlTransaction tx)
         {
@@ -803,7 +802,7 @@ public sealed partial class PostgresAllocatorTests
 
             await using (var seedYTx = await producer.BeginTransactionAsync(timeoutCts.Token))
             {
-                await ProcessAllocatorAsync(pool, scopeName, limits, pendingLimits, deadline, initYIds, timeoutCts, seedYTx);
+                await SeedInitialTenantAsync(seedYTx);
             }
 
             await initYStarted[0].Task.WaitAsync(timeoutCts.Token);
@@ -833,6 +832,44 @@ public sealed partial class PostgresAllocatorTests
             int previousShard = await ReadAssignedShardAsync(producer, "tenant-y", waveIds[0], timeoutCts.Token);
             await Assert.That(previousShard).IsEqualTo(shardA);
 
+            await AlternateShardWavesAsync(producer, shardA, shardB, stripeA, stripeB, previousShard);
+
+            releaseWave[totalWaves - 1].TrySetResult(true);
+            releaseAnchorX.TrySetResult(true);
+            releaseInitY[0].TrySetResult(true);
+            releaseInitY[1].TrySetResult(true);
+            await dispatcher.WaitForCompletedCountAsync(totalWaves + 3, timeoutCts.Token);
+            await runCts.CancelAsync();
+            completed = await runTask;
+        }
+        finally
+        {
+            releaseAnchorX.TrySetResult(true);
+            releaseInitY[0].TrySetResult(true);
+            releaseInitY[1].TrySetResult(true);
+            for (int i = 0; i < totalWaves; i++)
+            {
+                releaseWave[i].TrySetResult(true);
+            }
+
+            await runCts.CancelAsync();
+            try
+            {
+                await runTask;
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        }
+
+        await Assert.That(completed).IsEqualTo(totalWaves + 3);
+        await Assert.That(crossShardTransitions).IsEqualTo(totalWaves - 1);
+        await Assert.That(dispatcher.LowDepthCollapses).IsEqualTo(0L);
+        await Assert.That(dispatcher.LowDepthExpansions).IsEqualTo(0L);
+        await Assert.That(maxWaveLatency).IsLessThan(TimeSpan.FromSeconds(1));
+
+        async Task AlternateShardWavesAsync(NpgsqlConnection producer, int shardA, int shardB, int stripeA, int stripeB, int previousShard)
+        {
             for (int w = 0; w < totalWaves - 1; w++)
             {
                 bool nextOnShardB = (w % 2) == 0;
@@ -883,74 +920,23 @@ public sealed partial class PostgresAllocatorTests
                     sw.Stop();
                 }
 
-                UpdateMaxWaveLatency(ref maxWaveLatency, sw);
+                if (sw.Elapsed > maxWaveLatency)
+                {
+                    maxWaveLatency = sw.Elapsed;
+                }
 
                 int claimedShard = await ReadAssignedShardAsync(producer, nextTenant, waveIds[w + 1], timeoutCts.Token);
                 await Assert.That(claimedShard).IsEqualTo(expectedNextShard);
-                Apply(ref crossShardTransitions, previousShard, claimedShard);
+                if (claimedShard != previousShard)
+                {
+                    crossShardTransitions++;
+                }
 
                 previousShard = claimedShard;
             }
-
-            releaseWave[totalWaves - 1].TrySetResult(true);
-            releaseAnchorX.TrySetResult(true);
-            releaseInitY[0].TrySetResult(true);
-            releaseInitY[1].TrySetResult(true);
-            await dispatcher.WaitForCompletedCountAsync(totalWaves + 3, timeoutCts.Token);
-            await runCts.CancelAsync();
-            completed = await runTask;
-        }
-        finally
-        {
-            releaseAnchorX.TrySetResult(true);
-            releaseInitY[0].TrySetResult(true);
-            releaseInitY[1].TrySetResult(true);
-            for (int i = 0; i < totalWaves; i++)
-            {
-                releaseWave[i].TrySetResult(true);
-            }
-
-            await runCts.CancelAsync();
-            try
-            {
-                await runTask;
-            }
-            catch (OperationCanceledException)
-            {
-            }
         }
 
-        await Assert.That(completed).IsEqualTo(totalWaves + 3);
-        await Assert.That(crossShardTransitions).IsEqualTo(totalWaves - 1);
-        await Assert.That(dispatcher.LowDepthCollapses).IsEqualTo(0L);
-        await Assert.That(dispatcher.LowDepthExpansions).IsEqualTo(0L);
-        await Assert.That(maxWaveLatency).IsLessThan(TimeSpan.FromSeconds(1));
-
-        static void UpdateMaxWaveLatency(ref TimeSpan maxWaveLatency, Stopwatch sw)
-        {
-            if (sw.Elapsed > maxWaveLatency)
-            {
-                maxWaveLatency = sw.Elapsed;
-            }
-        }
-
-        static void Apply(ref int crossShardTransitions, int previousShard, int claimedShard)
-        {
-            if (claimedShard != previousShard)
-            {
-                crossShardTransitions++;
-            }
-        }
-
-        async ValueTask ProcessAllocatorAsync(
-            string pool,
-            string scopeName,
-            AllocationLimits limits,
-            WorkflowPendingLimits pendingLimits,
-            DateTimeOffset deadline,
-            Guid[] initYIds,
-            CancellationTokenSource timeoutCts,
-            NpgsqlTransaction seedYTx)
+        async ValueTask SeedInitialTenantAsync(NpgsqlTransaction seedYTx)
         {
             for (int i = 0; i < 2; i++)
             {

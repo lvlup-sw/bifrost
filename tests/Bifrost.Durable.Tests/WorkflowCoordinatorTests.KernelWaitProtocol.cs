@@ -93,6 +93,18 @@ public sealed partial class WorkflowCoordinatorTests
             return (long)command.ExecuteScalar()!;
         }
 
+        JsonElement ObserveOpenTransactions(BindingReference binding, ImmutableArray<JsonElement> args, WorkflowActivationContext ctx)
+        {
+            Interlocked.Increment(ref calls);
+            long open = CountOpenKernelTransactions();
+            if (open > Interlocked.Read(ref openSeen))
+            {
+                Interlocked.Exchange(ref openSeen, open);
+            }
+
+            return WaitProtocolBinding(binding, args, ctx);
+        }
+
         try
         {
             await using var fixture = await Fixture.StartAsync(
@@ -106,17 +118,7 @@ public sealed partial class WorkflowCoordinatorTests
                 productionFastPath: true,
                 useWorkflowKernel: true,
                 connectionString: baseConnection + ";Application Name=" + application,
-                customBindings: (binding, args, ctx) =>
-                {
-                    Interlocked.Increment(ref calls);
-                    long open = CountOpenKernelTransactions();
-                    if (open > Interlocked.Read(ref openSeen))
-                    {
-                        Interlocked.Exchange(ref openSeen, open);
-                    }
-
-                    return WaitProtocolBinding(binding, args, ctx);
-                },
+                customBindings: ObserveOpenTransactions,
                 inProcessWorker: static (value, _, _) => ValueTask.FromResult(value * 2));
 
             var client = new DurableWorkflowClient(fixture.Coordinator, new WaitProtocolStartPolicy(), principal, JsonSerializerOptions.Web);

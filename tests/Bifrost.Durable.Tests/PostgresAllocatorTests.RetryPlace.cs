@@ -214,24 +214,30 @@ public sealed partial class PostgresAllocatorTests
         NpgsqlConnection connection, string path, AllocationLimits limits, IReadOnlyList<AllocationRequest> requests)
     {
         string pool = requests[0].Pool;
-        switch (path)
+        if (path == "admit")
         {
-            case "admit":
-                foreach (var request in requests)
-                {
-                    var status = (await InTransactionAsync(connection, tx => this.allocator.AdmitWorkflowAsync(tx, request, limits, default))).Status;
-                    if (status == AdmissionStatus.Accepted)
-                        return 1;
-                }
+            return await AdmitFirstAcceptedAsync();
+        }
 
-                return 0;
-            case "next":
-            case "next-relaxed":
-                var next = await InTransactionAsync(connection, tx => this.allocator.GrantNextWorkflowAsync(tx, pool, limits, AuthorizeNative, default));
-                return next.Result.Status == AdmissionStatus.Accepted ? 1 : 0;
-            default:
-                var grants = await InTransactionAsync(connection, tx => this.allocator.GrantBatchAsync(tx, pool, 1, limits));
-                return grants.Count;
+        if (path is "next" or "next-relaxed")
+        {
+            var next = await InTransactionAsync(connection, tx => this.allocator.GrantNextWorkflowAsync(tx, pool, limits, AuthorizeNative, default));
+            return next.Result.Status == AdmissionStatus.Accepted ? 1 : 0;
+        }
+
+        var grants = await InTransactionAsync(connection, tx => this.allocator.GrantBatchAsync(tx, pool, 1, limits));
+        return grants.Count;
+
+        async Task<int> AdmitFirstAcceptedAsync()
+        {
+            foreach (var request in requests)
+            {
+                var status = (await InTransactionAsync(connection, tx => this.allocator.AdmitWorkflowAsync(tx, request, limits, default))).Status;
+                if (status == AdmissionStatus.Accepted)
+                    return 1;
+            }
+
+            return 0;
         }
     }
 

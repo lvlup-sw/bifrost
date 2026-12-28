@@ -73,7 +73,7 @@ public sealed partial class ProducerTests
             await Assert.That(ready.Task.IsCompletedSuccessfully).IsTrue();
             try
             {
-                await ProcessDirectAsync(store, admission);
+                await VerifyAcquisitionCancellationAsync(store, admission);
             }
             finally
             {
@@ -85,12 +85,7 @@ public sealed partial class ProducerTests
             await Assert.That(events.Single(e => e.OperationName == "producer.commit").Duration).IsGreaterThan(TimeSpan.Zero);
             events.Clear();
             await Assert.ThrowsAsync<PostgresException>(() =>
-                store.ExecuteBoundedAsync(admission, "red", Guid.NewGuid(), async session =>
-                {
-                    await using var slow = session.Connection.CreateCommand();
-                    slow.CommandText = "SET LOCAL statement_timeout=100; SELECT pg_sleep(3), 'private-payload'";
-                    await slow.ExecuteNonQueryAsync(token);
-                }, token));
+                store.ExecuteBoundedAsync(admission, "red", Guid.NewGuid(), TriggerStatementTimeoutAsync, token));
             var failure = events.Single(e => e.Status == ActivityStatusCode.Error);
             await Assert.That(failure.OperationName).IsEqualTo("producer.execute");
             await Assert.That(failure.GetTagItem("db.response.status_code")).IsEqualTo("57014");
@@ -103,7 +98,14 @@ public sealed partial class ProducerTests
             }
         }
 
-        static async ValueTask ProcessDirectAsync(ProducerStore store, ProducerAdmission admission)
+        async Task TriggerStatementTimeoutAsync(ProducerSession session)
+        {
+            await using var slow = session.Connection.CreateCommand();
+            slow.CommandText = "SET LOCAL statement_timeout=100; SELECT pg_sleep(3), 'private-payload'";
+            await slow.ExecuteNonQueryAsync(token);
+        }
+
+        static async ValueTask VerifyAcquisitionCancellationAsync(ProducerStore store, ProducerAdmission admission)
         {
             using var expired = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
             await Assert.ThrowsAsync<OperationCanceledException>(() =>

@@ -1,7 +1,7 @@
 namespace Bifrost.Execution;
 
 /// <summary>One dispatcher owns a permit budget shared by its participating pools.</summary>
-internal sealed class LocalDependency(int capacity, Lock gate, TimeProvider clock, LocalOperationQuota? quota)
+internal sealed class LocalDependency(int capacity, Lock gate, TimeProvider clock, LocalOperationQuota? quota) : IDisposable
 {
     private readonly List<LocalPool> pools = [];
     private int reserved;
@@ -87,7 +87,9 @@ internal sealed class LocalDependency(int capacity, Lock gate, TimeProvider cloc
         if (this.active-- == capacity || quota is not null) this.Wake(releasingPool);
     }
 
-    internal void StopTimer()
+    public void Dispose() => this.StopTimer();
+
+    private void StopTimer()
     {
         lock (gate)
         {

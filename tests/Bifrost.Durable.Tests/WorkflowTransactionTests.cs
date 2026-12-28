@@ -57,6 +57,17 @@ public sealed class WorkflowTransactionTests
         await root.StartAsync(shutdown);
         try
         {
+            await VerifyAdmissionAsync();
+        }
+        finally
+        {
+            probe.Release();
+            using var stop = new CancellationTokenSource(Timeout);
+            await root.StopAsync(stop.Token);
+        }
+
+        async Task VerifyAdmissionAsync()
+        {
             await using var scope = root.Services.CreateAsyncScope();
             var transactions = scope.ServiceProvider.GetRequiredService<WorkflowTransactions>();
             var allocator = scope.ServiceProvider.GetRequiredService<PostgresAllocator>();
@@ -206,12 +217,6 @@ public sealed class WorkflowTransactionTests
                 var result = await command.ExecuteScalarAsync(shutdown);
                 return result is T value ? value : default!;
             }
-        }
-        finally
-        {
-            probe.Release();
-            using var stop = new CancellationTokenSource(Timeout);
-            await root.StopAsync(stop.Token);
         }
     }
 

@@ -324,6 +324,11 @@ public sealed class OnDemandHostingTests
         var claim = Claim.Replace("'cold'", "@pool").Replace("'svc'", "@service");
         foreach (var position in Enum.GetValues<WorkflowDurablePosition>())
         {
+            await VerifyPositionAsync(position);
+        }
+
+        async Task VerifyPositionAsync(WorkflowDurablePosition position)
+        {
             var (binding, arrange, expected) = position switch
             {
                 WorkflowDurablePosition.Queued => (DurableWakeSource.Queue, string.Empty, typeof(WorkflowWakePlan.Ready)),

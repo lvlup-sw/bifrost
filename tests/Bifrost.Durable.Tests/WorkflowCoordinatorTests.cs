@@ -636,7 +636,7 @@ public sealed partial class WorkflowCoordinatorTests
                 CompiledService[] graphs = retainedService is null ? [compiled] : [compiled, retainedService];
                 options.Services.AddSingleton(new DurableDispatchRoutes(
                     [.. graphs.Select(DurableDispatchRoutes.ManifestOf)],
-                    [.. graphs.SelectMany(graph => graph.Worker.Jobs.Select(job => (configureRoute ?? (route => route))(new DurableJobRoute(graph.Digest, job.Key, pool, allocationLimits ?? (fork ? new() { Pool = 2, PerTenant = 2 } : new() { Pool = 1, PerTenant = 1 })) { Pending = pending ?? new() { Pool = 64, PerTenant = 16 }, WorkClass = workClass })))],
+                    BuildRoutes(graphs),
                     fairnessKey is null ? [] :
                         [DurableFairnessBinding.Create(compiled.Digest, "logical", "durable.conversation",
                             new Schema<int>(Schema), FixtureFairnessJson.Default.Int32, fairnessKey)],
@@ -647,32 +647,7 @@ public sealed partial class WorkflowCoordinatorTests
                 {
                     if (inProcessWorker is not null || remoteOperations is not null)
                     {
-                        var handle = new JobHandle<int, int>(new(compiled.Worker.Header.ServiceKey, worker.Key.Name, worker.Key.Version), Schema, Schema);
-                        var workers = options.Services.AddBifrostDurableWorker(compiled.Worker, activation, activation.Workers, FixtureFairnessJson.Default.Options);
-                        RegisterRetainedWorkers(retained, retainedService, workers);
-
-                        if (remoteOperations is not null)
-                        {
-                            workers.WithCapabilities(new HashSet<string> { OperationDependency.Capability });
-                            remoteOperations(workers, handle, activation.Identity);
-                        }
-                        else if (operationPolicy is null)
-                        {
-                            foreach (var job in bindEveryJob ? compiled.Worker.Jobs.ToArray() : new[] { worker })
-                            {
-                                workers.Bind(
-                                    new JobHandle<int, int>(new(compiled.Worker.Header.ServiceKey, job.Key.Name, job.Key.Version), Schema, Schema),
-                                    (_, input, attempt, ct) => inProcessWorker!(input, attempt, ct));
-                            }
-                        }
-                        else
-                        {
-                            workers.WithCapabilities(new HashSet<string> { OperationDependency.Capability })
-                                .BindResumable(handle, operationPolicy, (_, input, attempt, ct) => inProcessWorker!(input, attempt, ct),
-                                    (_, input, attempt, ct) => inProcessWorker!(input, attempt, ct));
-                        }
-
-                        options.Services.AddBifrostInProcessWorker();
+                        RegisterInProcessWorkers(options);
                     }
                     else
                     {
@@ -740,7 +715,7 @@ public sealed partial class WorkflowCoordinatorTests
                     }
                     else
                     {
-                        ProcessOptions(compiled, options);
+                        RegisterCoordinator(compiled, options);
                     }
 
                     options.Services.AddScoped<DurableDispatcher>();
@@ -772,7 +747,59 @@ public sealed partial class WorkflowCoordinatorTests
                 throw;
             }
 
-            static void ProcessOptions(CompiledService compiled, WolverineOptions options)
+            DurableJobRoute[] BuildRoutes(CompiledService[] graphs)
+            {
+                var routes = new List<DurableJobRoute>();
+                foreach (var graph in graphs)
+                {
+                    foreach (var job in graph.Worker.Jobs)
+                    {
+                        var route = new DurableJobRoute(graph.Digest, job.Key, pool,
+                            allocationLimits ?? (fork ? new() { Pool = 2, PerTenant = 2 } : new() { Pool = 1, PerTenant = 1 }))
+                        {
+                            Pending = pending ?? new() { Pool = 64, PerTenant = 16 },
+                            WorkClass = workClass,
+                        };
+                        routes.Add(configureRoute is null ? route : configureRoute(route));
+                    }
+                }
+
+                return [.. routes];
+            }
+
+            void RegisterInProcessWorkers(WolverineOptions options)
+            {
+                var handle = new JobHandle<int, int>(new(compiled.Worker.Header.ServiceKey, worker.Key.Name, worker.Key.Version), Schema, Schema);
+                var workers = options.Services.AddBifrostDurableWorker(compiled.Worker, activation, activation.Workers, FixtureFairnessJson.Default.Options);
+                RegisterRetainedWorkers(retained, retainedService, workers);
+
+                if (remoteOperations is not null)
+                {
+                    workers.WithCapabilities(new HashSet<string> { OperationDependency.Capability });
+                    remoteOperations(workers, handle, activation.Identity);
+                }
+                else if (operationPolicy is null)
+                {
+                    foreach (var job in bindEveryJob ? compiled.Worker.Jobs.ToArray() : new[] { worker })
+                    {
+                        workers.Bind(
+                            new JobHandle<int, int>(new(compiled.Worker.Header.ServiceKey, job.Key.Name, job.Key.Version), Schema, Schema),
+                            InvokeWorkerAsync);
+                    }
+                }
+                else
+                {
+                    workers.WithCapabilities(new HashSet<string> { OperationDependency.Capability })
+                        .BindResumable(handle, operationPolicy, InvokeWorkerAsync, InvokeWorkerAsync);
+                }
+
+                options.Services.AddBifrostInProcessWorker();
+            }
+
+            ValueTask<int> InvokeWorkerAsync(IServiceProvider _, int input, JobAttemptContext attempt, CancellationToken token) =>
+                inProcessWorker!(input, attempt, token);
+
+            static void RegisterCoordinator(CompiledService compiled, WolverineOptions options)
             {
                 options.AddBifrostDurableRole(Check(RoleArtifacts.Requirements(compiled.Coordinator)));
                 if (compiled.Coordinator.Header.RoleSchemaVersion != 2)

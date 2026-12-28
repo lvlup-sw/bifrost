@@ -47,31 +47,7 @@ public sealed partial class WorkflowCoordinatorTests
             await CreateLegacyPreviewDatabaseAsync(sqlite, ct);
             await File.WriteAllBytesAsync(requestFile, WireJson.Serialize(request), ct);
             var address = app.Urls.Single();
-            Guid workId;
-            long reviewRevision;
-            long checkNumber;
-            using (var producer = StartProducer("producer-fixture", "approve-invoice", dbFile, address, requestFile, "--foreground"))
-            {
-                var drained = DrainProducerOutputAsync(producer);
-                try
-                {
-                    await WaitForInvoiceAsync(sqlite, ApprovedInvoicePhase.Waiting, 0, ct);
-                    var receipt = (await fixture.FindReceiptAsync(visit)) ?? throw new InvalidOperationException("Expected non-null value.");
-                    workId = receipt.WorkId;
-                    await Assert.That(await ReadProducerSqliteAsync(sqlite, "SELECT WorkId FROM ApprovedInvoices", ct))
-                        .IsEqualTo(workId.ToString("N"));
-                    var lease = (await fixture.ClaimAsync(run.Tenant, workId)) ?? throw new InvalidOperationException("Expected non-null value.");
-                    var review = await fixture.Writer.CompleteAsync(visit.Address, workId, lease.LeaseId,
-                        new(AllocationOutcomeKind.ReviewRequired, Reason: "verify invoice provider evidence"), cancellationToken: ct);
-                    reviewRevision = (review.Receipt ?? throw new InvalidOperationException("Expected non-null value.")).Revision;
-                    checkNumber = await WaitForInvoiceAsync(sqlite, ApprovedInvoicePhase.Review, reviewRevision, ct);
-                }
-                finally
-                {
-                    await KillProducerAsync(producer);
-                    await drained;
-                }
-            }
+            var (workId, reviewRevision, checkNumber) = await StopDuringReviewAsync(address);
 
             var resolved = await fixture.Writer.DecideAsync(visit.Address, workId,
                 new(Guid.NewGuid(), reviewRevision, "operator", "original send confirmed", new(AllocationOutcomeKind.Succeeded)),
@@ -84,12 +60,12 @@ public sealed partial class WorkflowCoordinatorTests
 
             using (var restarted = StartProducer("producer-fixture", "run", dbFile, address))
             {
-                await HandleDrainProducerOutputAsync(prune, ct, sqlite, workId, reviewRevision, checkNumber, resolved, restarted);
+                await VerifyRestartedInvoiceAsync(prune, ct, sqlite, workId, reviewRevision, checkNumber, resolved, restarted);
             }
 
             await WithApprovedInvoiceProducerAsync(sqlite, address, async services =>
             {
-                await ProcessApprovedInvoiceProducerAsync(ct, request, services);
+                await VerifyImmutableInvoiceAsync(ct, request, services);
             }, ct);
             await Assert.That(await ReadProducerSqliteAsync(sqlite, "SELECT count(*) FROM ApprovedInvoices", ct)).IsEqualTo(1L);
             await Assert.That(await ReadProducerSqliteAsync(sqlite, "SELECT count(*) FROM Documents", ct)).IsEqualTo(1L);
@@ -101,7 +77,32 @@ public sealed partial class WorkflowCoordinatorTests
             scratch.Delete(recursive: true);
         }
 
-        static async ValueTask HandleDrainProducerOutputAsync(
+        async Task<(Guid WorkId, long Revision, long CheckNumber)> StopDuringReviewAsync(string address)
+        {
+            using var producer = StartProducer("producer-fixture", "approve-invoice", dbFile, address, requestFile, "--foreground");
+            var drained = DrainProducerOutputAsync(producer);
+            try
+            {
+                await WaitForInvoiceAsync(sqlite, ApprovedInvoicePhase.Waiting, 0, ct);
+                var receipt = (await fixture.FindReceiptAsync(visit)) ?? throw new InvalidOperationException("Expected non-null value.");
+                var workId = receipt.WorkId;
+                await Assert.That(await ReadProducerSqliteAsync(sqlite, "SELECT WorkId FROM ApprovedInvoices", ct))
+                    .IsEqualTo(workId.ToString("N"));
+                var lease = (await fixture.ClaimAsync(run.Tenant, workId)) ?? throw new InvalidOperationException("Expected non-null value.");
+                var review = await fixture.Writer.CompleteAsync(visit.Address, workId, lease.LeaseId,
+                    new(AllocationOutcomeKind.ReviewRequired, Reason: "verify invoice provider evidence"), cancellationToken: ct);
+                var reviewRevision = (review.Receipt ?? throw new InvalidOperationException("Expected non-null value.")).Revision;
+                var checkNumber = await WaitForInvoiceAsync(sqlite, ApprovedInvoicePhase.Review, reviewRevision, ct);
+                return (workId, reviewRevision, checkNumber);
+            }
+            finally
+            {
+                await KillProducerAsync(producer);
+                await drained;
+            }
+        }
+
+        static async ValueTask VerifyRestartedInvoiceAsync(
             bool prune,
             CancellationToken ct,
             string sqlite,
@@ -127,7 +128,7 @@ public sealed partial class WorkflowCoordinatorTests
             }
         }
 
-        static async ValueTask ProcessApprovedInvoiceProducerAsync(
+        static async ValueTask VerifyImmutableInvoiceAsync(
             CancellationToken ct,
             JobRequestV1 request,
             IServiceProvider services)
