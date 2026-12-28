@@ -336,11 +336,9 @@ internal sealed partial class DeclarationInterpreter
         if (Unwrap(target) is IObjectCreationOperation { Type: INamedTypeSymbol { TypeArguments.Length: 2 } created } &&
             this.HasType(created, "WorkflowTarget`2") && created.TypeArguments[0] is INamedTypeSymbol workflow)
         {
-            var identity = this.WorkflowIdentityArguments(workflow);
-            output = identity[2].Value as string ?? throw Invalid(property, "Workflow identity schema argument must be a string.");
-            var workflowName = identity[0].Value as string ?? throw Invalid(property, "Workflow identity name argument must be a string.");
-            var workflowVersion = identity[1].Value is int version ? version : throw Invalid(property, "Workflow identity version argument must be an integer.");
-            schedule = service.ScheduleWorkflow(key, generation, new VersionedKey(workflowName, workflowVersion),
+            var identity = this.WorkflowIdentity(workflow);
+            output = identity.Schema;
+            schedule = service.ScheduleWorkflow(key, generation, new VersionedKey(identity.Name, identity.Version),
                 new Schema<object>(output), cadence);
             emission = new(key, property.Name, request, null, workflow);
         }
