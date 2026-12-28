@@ -111,10 +111,7 @@ public class DesignUnitCorpusTests
                     .Because($"{name}: the Zod and C# arms read different values. Zod {zodData}; C# {output}");
             }
 
-            var arms = typeof(DesignUnitV1).Assembly.GetTypes()
-                .Where(type => type is { IsSealed: true, IsClass: true }
-                    && Roots.Any(root => root.IsAssignableFrom(type)))
-                .ToArray();
+            var arms = typeof(DesignUnitV1).Assembly.GetTypes().Where(IsConcreteArm).ToArray();
             await Assert.That(arms.Length).IsEqualTo(16);
             foreach (var arm in arms)
             {
@@ -125,6 +122,9 @@ public class DesignUnitCorpusTests
         {
             Directory.Delete(Path.GetDirectoryName(zodOutput)!, recursive: true);
         }
+
+        static bool IsConcreteArm(Type type) =>
+            type is { IsSealed: true, IsClass: true } && Roots.Any(root => root.IsAssignableFrom(type));
 
         static void ProcessTest(Type type, string json, ref object? value, ref JsonException? rejection)
         {

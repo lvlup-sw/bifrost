@@ -549,12 +549,24 @@ public class DesignUnitLifecycleGuardTests
                 ActionPredicateScalarKindV1.Integer => integers,
                 _ => throw new NotSupportedException($"{fact.Name} is {fact.ScalarKind}"),
             };
-            partial = partial.SelectMany(assignment => values.Select(value =>
-                (IReadOnlyDictionary<string, object>)new Dictionary<string, object>(assignment, StringComparer.Ordinal) { [fact.Name] = value }))
-                .ToArray();
+            partial = ExtendAssignments(partial, fact.Name, values).ToArray();
         }
 
         return partial;
+    }
+
+    private static IEnumerable<IReadOnlyDictionary<string, object>> ExtendAssignments(
+        IEnumerable<IReadOnlyDictionary<string, object>> assignments,
+        string name,
+        object[] values)
+    {
+        foreach (var assignment in assignments)
+        {
+            foreach (var value in values)
+            {
+                yield return new Dictionary<string, object>(assignment, StringComparer.Ordinal) { [name] = value };
+            }
+        }
     }
 
     private static IEnumerable<ActionPropertyComparisonPredicateV1> Comparisons(ActionPredicateV1 guard) => guard switch
