@@ -392,6 +392,7 @@ internal static class DirectedCycleDetector
         }
     }
 
+    // Follow declaration order even when the first cycle is reached from an acyclic root.
     private static IReadOnlyList<TNode> ExtractCycleWitness<TNode>(
         List<TNode> nodes,
         Adjacency adjacency)
@@ -402,7 +403,6 @@ internal static class DirectedCycleDetector
         using var edgeCursor = PooledArrayLease<int>.RentCleared(count);
         using var stack = PooledArrayLease<int>.Rent(count);
 
-        // Follow declaration order even when the first cycle is reached from an acyclic root.
         for (int start = 0; start < count; start++)
         {
             if (color[start] != 0)

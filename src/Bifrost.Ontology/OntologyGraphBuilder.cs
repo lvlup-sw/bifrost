@@ -760,6 +760,7 @@ public sealed class OntologyGraphBuilder
         return validLattices;
     }
 
+    // The first diagnostic also supplies the composition exception message.
     private static void ValidateDomainAuthorityReferences(
         DomainDescriptor domain,
         AuthorityLattice lattice,
@@ -796,7 +797,6 @@ public sealed class OntologyGraphBuilder
             }
         }
 
-        // The first diagnostic also supplies the composition exception message.
         foreach (var authority in domain.Authorities)
         {
             ValidateExplicitAuthorityImplications(domain.DomainName, authority, authorityNames, lattice, fatal);
@@ -1920,6 +1920,7 @@ public sealed class OntologyGraphBuilder
         return false;
     }
 
+    // A validated acyclic path can never contain more frames than there are properties.
     private static ObjectTypeDescriptor ComputeObjectTypeDerivations(ObjectTypeDescriptor objectType)
     {
         var propCount = objectType.Properties.Count;
@@ -1946,7 +1947,6 @@ public sealed class OntologyGraphBuilder
                 $"Derivation cycle detected involving property '{cyclePath[0]}'.");
         }
 
-        // A validated acyclic path can never contain more frames than there are properties.
         using var path = PooledArrayLease<(PropertyDescriptor Property, int Next)>.Rent(propCount);
         var updatedProperties = new List<PropertyDescriptor>(propCount);
 
@@ -1987,13 +1987,13 @@ public sealed class OntologyGraphBuilder
         return scratch.AsSpan(0, count);
     }
 
+    // GetDerivationChain exposes first-discovery order. Visit each source before its
+    // siblings, resuming the parent at its next edge when a child is exhausted.
     private static List<DerivationSource> CollectTransitiveDerivationSources(
         PropertyDescriptor root,
         Dictionary<string, PropertyDescriptor> properties,
         Span<(PropertyDescriptor Property, int Next)> path)
     {
-        // GetDerivationChain exposes first-discovery order. Visit each source before its
-        // siblings, resuming the parent at its next edge when a child is exhausted.
         var ordered = new List<DerivationSource>(root.DerivedFrom.Count);
         using var walk = BoundedGraphWalk<DerivationSource>.Create();
         path[0] = (root, 0);

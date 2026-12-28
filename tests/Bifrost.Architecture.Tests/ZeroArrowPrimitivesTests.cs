@@ -665,10 +665,10 @@ public sealed class ZeroArrowPrimitivesTests
         StrictSequenceAssert.Equal(["c", "c"], path);
     }
 
+    // A enters the cycle, D hangs off it, and C has two different ways back to itself.
     [Test]
     public async Task CycleWitnessesIncludeOnlyNodesThatCanReturnToThemselves()
     {
-        // A enters the cycle, D hangs off it, and C has two different ways back to itself.
         string[] nodes = ["A", "B", "C", "D", "E"];
         var edges = new Dictionary<string, string[]>
         {

@@ -1741,6 +1741,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         return await ledCmd.ExecuteScalarAsync(cancellationToken) as string;
     }
 
+    // Both the recovery fence and the run lock can wait. Date the receipt at the locked revision.
     private static async Task<DurableCompensationResult> CommitSucceededRunCompensationAsync(
         NpgsqlDataSource dataSource,
         NpgsqlConnection conn,
@@ -1778,7 +1779,6 @@ internal static partial class EmbeddedWorkflowKernelStore
             }
         }
 
-        // Both the recovery fence and the run lock can wait. Date the receipt at the locked revision.
         var recordedAt = clock.GetUtcNow();
         string compStateText = compState.GetRawText();
         await using (var insRec = new NpgsqlCommand(
