@@ -44,19 +44,7 @@ public class PersistentKeyedWorkerTests
         {
             await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
-            bool drainedWhileLocked = false;
-            var owner = new Thread(() =>
-            {
-                lock (gate)
-                {
-                    resume.SetResult();
-                    drainedWhileLocked = finished.Wait(TimeSpan.FromSeconds(10));
-                }
-            });
-            owner.Start();
-            await Task.Run(owner.Join);
-
-            await Assert.That(drainedWhileLocked).IsTrue();
+            await Assert.That(await DrainBehindGateAsync(gate, resume, finished)).IsTrue();
             await Assert.That(await Task.WhenAll(tasks)).IsEquivalentTo(Enumerable.Range(0, jobs).ToArray());
         }
         finally
@@ -114,23 +102,11 @@ public class PersistentKeyedWorkerTests
         try
         {
             await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            bool drainedWhileLocked = false;
-            var owner = new Thread(() =>
-            {
-                lock (gate)
-                {
-                    resume.SetResult();
-                    drainedWhileLocked = finished.Wait(TimeSpan.FromSeconds(10));
-                }
-            });
-            owner.Start();
-            await Task.Run(owner.Join);
-
-            await Assert.That(drainedWhileLocked).IsTrue();
+            await Assert.That(await DrainBehindGateAsync(gate, resume, finished)).IsTrue();
             await Assert.That(await Task.WhenAll(tasks)).IsEquivalentTo(Enumerable.Range(0, jobs).ToArray());
             if (workers == 1)
             {
-                var expectedRotation = ProcessSelect();
+                var expectedRotation = ExpectedRotation();
                 await Assert.That(observedKeys.ToArray().SequenceEqual(expectedRotation)).IsTrue();
             }
         }
@@ -149,11 +125,22 @@ public class PersistentKeyedWorkerTests
             return item;
         }
 
-        static int[]? ProcessSelect()
-        {
-            var expectedRotation = Enumerable.Range(0, jobs).Select(i => i % keys).ToArray();
+        static int[] ExpectedRotation() => Enumerable.Range(0, jobs).Select(i => i % keys).ToArray();
+    }
 
-            return expectedRotation;
-        }
+    private static async Task<bool> DrainBehindGateAsync(Lock gate, TaskCompletionSource resume, ManualResetEventSlim finished)
+    {
+        bool drainedWhileLocked = false;
+        var owner = new Thread(() =>
+        {
+            lock (gate)
+            {
+                resume.SetResult();
+                drainedWhileLocked = finished.Wait(TimeSpan.FromSeconds(10));
+            }
+        });
+        owner.Start();
+        await Task.Run(owner.Join);
+        return drainedWhileLocked;
     }
 }

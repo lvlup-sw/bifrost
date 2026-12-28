@@ -99,7 +99,7 @@ public sealed class SessionStateOnPooledConnectionsTests
             {
                 if (ListenStatement.IsMatch(text))
                 {
-                    CheckEquals(violations, ref seenAllowedListen, relative, text, line);
+                    CheckListen(violations, ref seenAllowedListen, relative, text, line);
                 }
 
                 if (TempTableStatement.IsMatch(text))
@@ -107,36 +107,43 @@ public sealed class SessionStateOnPooledConnectionsTests
                     violations.Add(new Hit(relative, line, "Temporary table on pooled connection: " + TrimSingleLine(text)));
                 }
 
-                if (SessionAdvisoryLock.IsMatch(text))
+                bool advisoryLock = SessionAdvisoryLock.IsMatch(text);
+                if (advisoryLock && IsDedicatedPeerLock(relative, source, text))
                 {
-                    if (string.Equals(relative, PeerMailboxPath, StringComparison.Ordinal)
-                        && text.Trim() == "SELECT pg_try_advisory_lock(hashtextextended($1, 721035)) FROM bifrost_effects.provider_authority WHERE id=$2"
-                        && source.Contains("if (settings.Pooling || settings.Multiplexing || settings.NoResetOnClose)", StringComparison.Ordinal))
-                    {
-                        dedicatedPeerLocks++;
-                        continue;
-                    }
+                    dedicatedPeerLocks++;
+                    continue;
+                }
 
+                if (advisoryLock)
+                {
                     violations.Add(new Hit(relative, line, "Session-scoped advisory lock (use pg_advisory_xact_lock): " + TrimSingleLine(text)));
                 }
 
                 foreach (Match match in SessionSetConfig.Matches(text))
                 {
-                    ProcessMatch(violations, ref seenAllowedTurnLockHigh, ref seenAllowedRelaxedCollapse, relative, line, match);
+                    CheckSetConfig(violations, ref seenAllowedTurnLockHigh, ref seenAllowedRelaxedCollapse, relative, line, match);
                 }
 
                 foreach (Match match in SessionSetCommand.Matches(text))
                 {
-                    if (IsFunctionHeaderGucAttachment(text, match.Index))
-                    {
-                        continue;
-                    }
+                    CheckSetCommand(violations, relative, text, line, match);
+                }
+            }
 
+            static bool IsDedicatedPeerLock(string relative, string source, string text) =>
+                string.Equals(relative, PeerMailboxPath, StringComparison.Ordinal)
+                    && text.Trim() == "SELECT pg_try_advisory_lock(hashtextextended($1, 721035)) FROM bifrost_effects.provider_authority WHERE id=$2"
+                    && source.Contains("if (settings.Pooling || settings.Multiplexing || settings.NoResetOnClose)", StringComparison.Ordinal);
+
+            static void CheckSetCommand(List<Hit> violations, string relative, string text, int line, Match match)
+            {
+                if (!IsFunctionHeaderGucAttachment(text, match.Index))
+                {
                     violations.Add(new Hit(relative, line, "Session SET command (use SET LOCAL): " + TrimSingleLine(match.Value)));
                 }
             }
 
-            static void ProcessMatch(
+            static void CheckSetConfig(
                 List<Hit> violations,
                 ref int seenAllowedTurnLockHigh,
                 ref int seenAllowedRelaxedCollapse,
@@ -160,7 +167,7 @@ public sealed class SessionStateOnPooledConnectionsTests
                 }
             }
 
-            static void CheckEquals(List<Hit> violations, ref int seenAllowedListen, string relative, string text, int line)
+            static void CheckListen(List<Hit> violations, ref int seenAllowedListen, string relative, string text, int line)
             {
                 if (string.Equals(relative, WakeNotifierPath, StringComparison.Ordinal))
                 {
@@ -264,18 +271,18 @@ public sealed class SessionStateOnPooledConnectionsTests
         {
             while (cursor < source.Length)
             {
-                if (source[cursor] == '"')
+                if (source[cursor] != '"')
                 {
-                    if (cursor + 1 < source.Length && source[cursor + 1] == '"')
-                    {
-                        cursor += 2;
-                        continue;
-                    }
+                    cursor++;
+                    continue;
+                }
 
+                if (cursor + 1 == source.Length || source[cursor + 1] != '"')
+                {
                     break;
                 }
 
-                cursor++;
+                cursor += 2;
             }
         }
 

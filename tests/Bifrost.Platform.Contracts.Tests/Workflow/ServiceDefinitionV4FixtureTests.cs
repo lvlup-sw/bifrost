@@ -678,31 +678,41 @@ public sealed partial class ServiceDefinitionV4FixtureTests
     /// <summary>Each string of 64 lowercase hex characters in a document, with its JSON pointer.</summary>
     private static IEnumerable<(string Path, string Digest)> DigestStrings(JsonNode? node, string path)
     {
-        switch (node)
+        if (node is JsonValue value && value.TryGetValue<string>(out var text) && DigestPattern().IsMatch(text))
         {
-            case JsonObject obj:
-                foreach (var (key, child) in obj)
-                {
-                    foreach (var found in DigestStrings(child, $"{path}/{key}"))
-                    {
-                        yield return found;
-                    }
-                }
+            yield return (path, text);
+            yield break;
+        }
 
-                break;
-            case JsonArray array:
-                for (var index = 0; index < array.Count; index++)
-                {
-                    foreach (var found in DigestStrings(array[index], $"{path}/{index.ToString(CultureInfo.InvariantCulture)}"))
-                    {
-                        yield return found;
-                    }
-                }
+        foreach (var (segment, child) in Children(node))
+        {
+            foreach (var found in DigestStrings(child, $"{path}/{segment}"))
+            {
+                yield return found;
+            }
+        }
+    }
 
-                break;
-            case JsonValue value when value.TryGetValue<string>(out var text) && DigestPattern().IsMatch(text):
-                yield return (path, text);
-                break;
+    private static IEnumerable<(string Segment, JsonNode? Child)> Children(JsonNode? node)
+    {
+        if (node is JsonObject obj)
+        {
+            foreach (var (key, child) in obj)
+            {
+                yield return (key, child);
+            }
+
+            yield break;
+        }
+
+        if (node is not JsonArray array)
+        {
+            yield break;
+        }
+
+        for (var index = 0; index < array.Count; index++)
+        {
+            yield return (index.ToString(CultureInfo.InvariantCulture), array[index]);
         }
     }
 

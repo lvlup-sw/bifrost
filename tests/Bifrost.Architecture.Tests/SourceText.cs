@@ -191,18 +191,18 @@ internal static class SourceText
         var i = openQuote + 1;
         while (i < source.Length)
         {
-            if (source[i] == '"')
+            if (source[i] != '"')
             {
-                if (i + 1 < source.Length && source[i + 1] == '"')
-                {
-                    i += 2;
-                    continue;
-                }
+                i++;
+                continue;
+            }
 
+            if (i + 1 == source.Length || source[i + 1] != '"')
+            {
                 return i + 1;
             }
 
-            i++;
+            i += 2;
         }
 
         return source.Length;
