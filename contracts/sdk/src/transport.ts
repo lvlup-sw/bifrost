@@ -1,3 +1,4 @@
+import { releaseWhenSettled } from "./lifecycle.js";
 import {
   connect,
   constants,
@@ -5,27 +6,37 @@ import {
   type OutgoingHttpHeaders,
   type SecureClientSessionOptions,
 } from "node:http2";
-import { BoundedUtf8StreamReader, type TransportReply } from "./wire.js";
+import { bindAbort, BoundedUtf8StreamReader, type TransportReply } from "./wire.js";
 
-/** Binds a session lifecycle listener that detaches cleanly when `signal` aborts or the session closes (BFT003). */
+/**
+ * Binds a session lifecycle listener that detaches when `signal` aborts (BFT003). The function that
+ * it gives detaches the listener at once and also releases the abort subscription, so a signal that
+ * outlives the listener holds nothing of it (BFT006).
+ */
 export function bindSessionListener(
   session: {
     on: (event: string, listener: () => void) => unknown;
-    off?: (event: string, listener: () => void) => unknown;
+    off: (event: string, listener: () => void) => unknown;
   },
   event: string,
   listener: () => void,
   signal?: AbortSignal,
 ): () => void {
-  const detach = (): void => {
-    session.off?.(event, listener);
-  };
   if (signal?.aborted) {
-    return detach;
+    return () => undefined;
   }
   session.on(event, listener);
-  signal?.addEventListener("abort", detach, { once: true });
-  return detach;
+  let attached = true;
+  const off = (): void => {
+    if (!attached) return;
+    attached = false;
+    session.off(event, listener);
+  };
+  const binding = bindAbort(signal, off);
+  return (): void => {
+    binding.dispose();
+    off();
+  };
 }
 
 /**
@@ -79,17 +90,22 @@ export class Http2Peer {
       this.origin.origin,
       body,
     );
-    return settled.finally(() => {
-      this.pending -= 1;
-      if (this.pending === 0) {
-        if (!session.destroyed) {
-          session.unref();
-        }
-        if (this.session !== undefined && this.session !== session && !this.session.destroyed) {
-          this.session.unref();
-        }
-      }
-    });
+    return releaseWhenSettled(settled, () => this.release(session));
+  }
+
+  /** Counts one answered request. The last one lets an idle connection stop keeping the process alive. */
+  private release(session: ClientHttp2Session): void {
+    this.pending -= 1;
+    if (this.pending !== 0) {
+      return;
+    }
+    if (!session.destroyed) {
+      session.unref();
+    }
+    const current = this.session;
+    if (current !== undefined && current !== session && !current.destroyed) {
+      current.unref();
+    }
   }
 
   /** Closes the connection. A later request opens a new one. */

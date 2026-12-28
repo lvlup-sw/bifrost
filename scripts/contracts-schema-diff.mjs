@@ -49,16 +49,19 @@ function parseArguments(argv) {
       if (!value || value.startsWith("--")) return null;
       allowlistPath = value;
       index += 1;
-    } else if (argument.startsWith("--allowlist=")) {
+      continue;
+    }
+    if (argument.startsWith("--allowlist=")) {
       allowlistPath = argument.slice("--allowlist=".length);
       if (!allowlistPath) return null;
-    } else if (argument === "--allow-equal-versions") {
-      allowEqualVersions = true;
-    } else if (argument.startsWith("--")) {
-      return null;
-    } else {
-      positional.push(argument);
+      continue;
     }
+    if (argument === "--allow-equal-versions") {
+      allowEqualVersions = true;
+      continue;
+    }
+    if (argument.startsWith("--")) return null;
+    positional.push(argument);
   }
 
   if (positional.length !== 4 || positional.some((value) => !value)) return null;
@@ -300,18 +303,17 @@ function diffProperties(file, prev, next, at, changes) {
   }
 
   for (const name of Object.keys(nextProperties)) {
-    if (!hasOwn(prevProperties, name)) {
-      const nowRequired = nextRequired.has(name);
-      addChange(
-        changes,
-        nowRequired ? BREAKING : NON_BREAKING,
-        file,
-        at,
-        nowRequired
-          ? `property '${name}' was added as required`
-          : `optional property '${name}' was added`,
-      );
-    }
+    if (hasOwn(prevProperties, name)) continue;
+    const nowRequired = nextRequired.has(name);
+    addChange(
+      changes,
+      nowRequired ? BREAKING : NON_BREAKING,
+      file,
+      at,
+      nowRequired
+        ? `property '${name}' was added as required`
+        : `optional property '${name}' was added`,
+    );
   }
 
   for (const [name, previousProperty] of Object.entries(prevProperties)) {
@@ -496,16 +498,15 @@ function diffUnion(file, prev, next, keyword, at, changes) {
   }
 
   for (const arm of current) {
-    if (!previousKeys.has(canonicalKey(arm))) {
-      const severity = keyword === "anyOf" ? NOTICE : BREAKING;
-      addChange(
-        changes,
-        severity,
-        file,
-        at,
-        `'${keyword}' union arm ${render(arm)} was added`,
-      );
-    }
+    if (previousKeys.has(canonicalKey(arm))) continue;
+    const severity = keyword === "anyOf" ? NOTICE : BREAKING;
+    addChange(
+      changes,
+      severity,
+      file,
+      at,
+      `'${keyword}' union arm ${render(arm)} was added`,
+    );
   }
 }
 
@@ -774,53 +775,7 @@ async function main() {
 
   if (breaking.length > 0) {
     if (permitsBreakingChange(previousVersion, candidateVersion)) {
-      const increment = candidateVersion.major > previousVersion.major
-        ? "major"
-        : "pre-1.0 minor";
-      const unmatched = [];
-      for (const change of breaking) {
-        const entry = applicableEntries.find((candidate) =>
-          !candidate.matched &&
-          candidate.file === change.file &&
-          candidate.path === change.path &&
-          candidate.kind === change.kind);
-        if (entry) {
-          entry.matched = true;
-        } else {
-          unmatched.push(change);
-        }
-      }
-
-      for (const entry of applicableEntries) {
-        if (entry.matched) console.log(`[ALLOWED] ${describeEntry(entry)}`);
-      }
-
-      if (unmatched.length > 0) {
-        console.error(
-          `\nschema-diff: ${unmatched.length} of ${breaking.length} BREAKING change(s) ` +
-            `carry the ${increment} version increment ${previousVersion.text} -> ` +
-            `${candidateVersion.text} but are NOT accepted by the breaking-change ` +
-            "allowlist. For each one, add an entry to " +
-            `${allowlistLabel} and a Contracts CHANGELOG line:`,
-        );
-        for (const change of unmatched) {
-          console.error(
-            `  - {"file": ${JSON.stringify(change.file)}, "path": ${JSON.stringify(change.path)}, ` +
-              `"kind": ${JSON.stringify(change.kind)}, "version": ${JSON.stringify(candidateVersion.text)}, ` +
-              '"reason": "<why this narrowing is correct>"}',
-          );
-        }
-
-        process.exitCode = 1;
-        return;
-      }
-
-      console.log(
-        `\nschema-diff: ${breaking.length} BREAKING change(s) allowed by the ${increment} ` +
-          `version increment ${previousVersion.text} -> ${candidateVersion.text}, each ` +
-          `accepted by an entry in ${allowlistLabel}. OK.`,
-      );
-      return;
+      return checkBreakingChanges(breaking, applicableEntries, previousVersion, candidateVersion, allowlistLabel);
     }
 
     const requiredIncrement = previousVersion.major === 0n ? "MINOR" : "MAJOR";
@@ -843,6 +798,55 @@ async function main() {
   }
 
   console.log(`\nschema-diff: ${changes.length} change(s), all non-breaking. OK.`);
+}
+
+function checkBreakingChanges(breaking, applicableEntries, previousVersion, candidateVersion, allowlistLabel) {
+  const increment = candidateVersion.major > previousVersion.major
+    ? "major"
+    : "pre-1.0 minor";
+  const unmatched = [];
+  for (const change of breaking) {
+    const entry = applicableEntries.find((candidate) =>
+      !candidate.matched &&
+      candidate.file === change.file &&
+      candidate.path === change.path &&
+      candidate.kind === change.kind);
+    if (entry) {
+      entry.matched = true;
+    } else {
+      unmatched.push(change);
+    }
+  }
+
+  for (const entry of applicableEntries) {
+    if (entry.matched) console.log(`[ALLOWED] ${describeEntry(entry)}`);
+  }
+
+  if (unmatched.length > 0) {
+    console.error(
+      `\nschema-diff: ${unmatched.length} of ${breaking.length} BREAKING change(s) ` +
+        `carry the ${increment} version increment ${previousVersion.text} -> ` +
+        `${candidateVersion.text} but are NOT accepted by the breaking-change ` +
+        "allowlist. For each one, add an entry to " +
+        `${allowlistLabel} and a Contracts CHANGELOG line:`,
+    );
+    for (const change of unmatched) {
+      console.error(
+        `  - {"file": ${JSON.stringify(change.file)}, "path": ${JSON.stringify(change.path)}, ` +
+          `"kind": ${JSON.stringify(change.kind)}, "version": ${JSON.stringify(candidateVersion.text)}, ` +
+          '"reason": "<why this narrowing is correct>"}',
+      );
+    }
+
+    process.exitCode = 1;
+    return;
+  }
+
+  console.log(
+    `\nschema-diff: ${breaking.length} BREAKING change(s) allowed by the ${increment} ` +
+      `version increment ${previousVersion.text} -> ${candidateVersion.text}, each ` +
+      `accepted by an entry in ${allowlistLabel}. OK.`,
+  );
 }
 
 try {
