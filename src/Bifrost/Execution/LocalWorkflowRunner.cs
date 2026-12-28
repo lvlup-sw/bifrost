@@ -2278,7 +2278,7 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
                     untimedSignalWaiting?.Invoke();
                 }
 
-                return (false, await completion.Task);
+                return (false, await waiter.WaitAsync());
             }
 
             if (limit <= TimeSpan.Zero && limit != Timeout.InfiniteTimeSpan)
@@ -2291,7 +2291,7 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
                 waiter.ArmDeadline(clock, limit);
             }
 
-            return (false, await completion.Task);
+            return (false, await waiter.WaitAsync());
         }
     }
 
@@ -2312,6 +2312,9 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
         public string ExpectedPayloadSchema { get; } = expectedPayloadSchema;
 
         public TaskCompletionSource<SignalEntry?> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>Joins a mailbox delivery, expiry or cancellation observed by this waiter.</summary>
+        internal ValueTask<SignalEntry?> WaitAsync() => new(this.Completion.Task);
 
         public CancellationToken CancellationToken { get; } = cancellationToken;
 

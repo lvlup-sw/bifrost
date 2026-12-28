@@ -800,7 +800,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             return new PreparedRerun(this, replacement).Admit;
         }
 
-        private (LocalAdmissionOutcome, Guid?) Admit(LocalDispatchRequest<TRequest> replacement, LocalWorkLineage ancestry)
+        private (LocalAdmissionOutcome Outcome, Guid? WorkId) Admit(LocalDispatchRequest<TRequest> replacement, LocalWorkLineage ancestry)
         {
             var admitted = pool.Admit(job, replacement, fairnessKey, handler, CancellationToken.None, restore, ancestry, payload);
             return (admitted.Outcome, admitted.Ticket?.WorkId);
@@ -808,7 +808,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
         private sealed class PreparedRerun(RerunCommand<TRequest, TResult> command, LocalDispatchRequest<TRequest> replacement)
         {
-            internal (LocalAdmissionOutcome, Guid?) Admit(LocalWorkLineage lineage) => command.Admit(replacement, lineage);
+            internal (LocalAdmissionOutcome Outcome, Guid? WorkId) Admit(LocalWorkLineage lineage) => command.Admit(replacement, lineage);
         }
     }
 
@@ -1123,7 +1123,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         {
             if (this.abortCompletion is not null)
             {
-                return this.abortCompletion.Task;
+                return this.JoinAbortAsync();
             }
 
             if (this.drained.Task.IsCompleted)
@@ -1135,12 +1135,15 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             this.stopped = true;
             this.fastEngine?.MarkDrainObserver();
             this.WakeAllCapacityWaiters();
-            var stopping = TrackedLoopOwner.StopOnceAsync(ref this.abortCompletion, this, static pool => pool.FinishAbortAsync());
+            var stopping = this.JoinAbortAsync();
             this.CancelMatchingQueued(null);
             this.SignalDrained();
             return stopping;
         }
     }
+
+    private Task JoinAbortAsync() =>
+        TrackedLoopOwner.StopOnceAsync(ref this.abortCompletion, this, static pool => pool.FinishAbortAsync());
 
     private async Task FinishAbortAsync()
     {

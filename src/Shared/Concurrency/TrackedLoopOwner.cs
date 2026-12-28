@@ -203,12 +203,12 @@ internal sealed class TrackedLoopOwner : IAsyncDisposable
     }
 
     /// <summary>Joins the current snapshot without cancelling the generation or closing admission.</summary>
+    /// <remarks>An empty generation shares the published stop task. A single loop needs no aggregate
+    /// once the previous generation has drained successfully.</remarks>
     internal Task WhenAllAsync()
     {
         lock (this.gate)
         {
-            // An empty generation shares the published stop task. A single active loop needs
-            // no aggregate once the previous generation has drained successfully.
             return this.loops.Count switch
             {
                 0 => this.stopping,
