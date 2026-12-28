@@ -12,6 +12,7 @@ namespace Bifrost.Architecture.Tests;
 /// <summary>
 /// DR-20: closed-world enrollment of every <c>.csproj</c> in the repository into four disjoint rings
 /// with bidirectional exact set equality (<c>missing == 0 &amp;&amp; stale == 0</c>) and broken controls.
+/// Project templates and C# sources without a project are in Ring 4 and have their own exact lists.
 /// </summary>
 public sealed class RepositoryEnrollmentInventoryTests
 {
@@ -39,6 +40,46 @@ public sealed class RepositoryEnrollmentInventoryTests
         "templates/Bifrost.Templates/content/bifrost-pr-delivery/PrDelivery.Worker/PrDelivery.Worker.csproj",
         "benchmarks/engines/postgres-dispatch/ExternalSchedulersBench/ExternalSchedulersBench.csproj",
     };
+
+    /// <summary>Ring 4 project templates. A script copies each one and builds it against packages outside the repository.</summary>
+    private static readonly HashSet<string> ExactProjectTemplates = new(StringComparer.Ordinal)
+    {
+        "tests/bifrost-one-job-smoke/Consumer.csproj.in",
+        "tests/bifrost-one-job-smoke/HttpClient/Client.csproj.in",
+        "tests/bifrost-one-job-smoke/HttpHost/Host.csproj.in",
+        "tests/bifrost-one-job-smoke/Shared.csproj.in",
+        "tests/installed-durable-worker/CalendarOperator.csproj.in",
+        "tests/installed-durable-worker/Consumer.csproj.in",
+        "tests/installed-schema/Archive.csproj.in",
+    };
+
+    /// <summary>
+    /// Ring 4 directories of C# sources with no enclosing project. A script copies the sources into a project that it
+    /// writes, so the analyzer does not see them.
+    /// </summary>
+    private static readonly HashSet<string> ExactProjectlessDirectories = new(StringComparer.Ordinal)
+    {
+        "benchmarks/engines/postgres-grant-next",
+        "benchmarks/probes/WorkloadControls",
+        "samples/operations-capacity",
+        "tests/bifrost-client-smoke",
+        "tests/bifrost-durable-admission-smoke",
+        "tests/bifrost-native-smoke",
+        "tests/bifrost-one-job-smoke",
+        "tests/bifrost-one-job-smoke/HttpClient",
+        "tests/bifrost-one-job-smoke/HttpHost",
+        "tests/bifrost-one-job-smoke/Routes",
+        "tests/installed-durable-worker",
+        "tests/legacy-approval-drain",
+    };
+
+    /// <summary>Source-shared roots. The enrolled projects compile these files, so the analyzer checks them there.</summary>
+    private static readonly string[] LinkedSourceRoots =
+    [
+        "src/Shared/",
+        "tests/Shared/",
+        "benchmarks/engines/postgres-dispatch/Shared/",
+    ];
 
     /// <summary>
     /// The directory build files MSBuild imports on its own. A nested file hides the root one, which loads the
@@ -113,6 +154,38 @@ public sealed class RepositoryEnrollmentInventoryTests
         };
         var staleReport = Classify(tracked, withStaleExclusion);
         await Assert.That(staleReport.StaleExclusions).IsEquivalentTo(["templates/Bifrost.Templates/Deleted.csproj"]);
+    }
+
+    /// <summary>Every tracked project template and every C# source without a project is on an exact Ring 4 list.</summary>
+    [Test]
+    public async Task ProjectTemplatesAndProjectlessSources_AreExactPinned()
+    {
+        var templates = RepoTree.TrackedFiles.Where(IsProjectTemplate).ToList();
+
+        await Assert.That(templates).IsEquivalentTo(ExactProjectTemplates)
+            .Because("a project template builds without the analyzer, so its Ring 4 entry must be explicit");
+        await Assert.That(ProjectlessDirectories(RepoTree.TrackedFiles)).IsEquivalentTo(ExactProjectlessDirectories)
+            .Because("a C# source outside every project builds without the analyzer, so its Ring 4 entry must be explicit");
+    }
+
+    /// <summary>Broken controls: a loose source is found, and a source below a project or a linked root is not.</summary>
+    [Test]
+    public async Task BrokenControls_ALooseSourceIsFoundAndAnEnrolledSourceIsNot()
+    {
+        var found = ProjectlessDirectories(
+        [
+            "tests/Rogue/Program.cs",
+            "tests/Rogue/Nested/Helper.cs",
+            "tests/Enrolled/Enrolled.csproj",
+            "tests/Enrolled/Nested/Case.cs",
+            "tests/EnrolledSibling/Case.cs",
+            "tests/Shared/Helper.cs",
+            "Loose.cs",
+        ]);
+
+        await Assert.That(found).IsEquivalentTo([string.Empty, "tests/EnrolledSibling", "tests/Rogue", "tests/Rogue/Nested"]);
+        await Assert.That(IsProjectTemplate("tests/Rogue/Rogue.csproj.in")).IsTrue();
+        await Assert.That(IsProjectTemplate("tests/Enrolled/Enrolled.csproj")).IsFalse();
     }
 
     /// <summary>No Ring 1, Ring 2, or Ring 3 project opts out of the internal BFI analyzer.</summary>
@@ -205,6 +278,43 @@ public sealed class RepositoryEnrollmentInventoryTests
         var consumers = tracked.Except(report.Ring4).Where(ReferencesNpgsql).Select(AssemblyName);
         await Assert.That(consumers.Except(postgres, StringComparer.Ordinal).ToList()).IsEmpty();
         await Assert.That(postgres.Except(enrolled, StringComparer.Ordinal).ToList()).IsEmpty();
+    }
+
+    private static bool IsProjectTemplate(string path) =>
+        path.Contains(".csproj.", StringComparison.OrdinalIgnoreCase);
+
+    private static List<string> ProjectlessDirectories(IReadOnlyList<string> tracked)
+    {
+        var projects = tracked
+            .Where(path => path.EndsWith(".csproj", StringComparison.Ordinal))
+            .Select(DirectoryOf)
+            .ToHashSet(StringComparer.Ordinal);
+        return tracked
+            .Where(path => path.EndsWith(".cs", StringComparison.Ordinal))
+            .Where(path => !Array.Exists(LinkedSourceRoots, root => path.StartsWith(root, StringComparison.Ordinal)))
+            .Select(DirectoryOf)
+            .Distinct(StringComparer.Ordinal)
+            .Where(directory => !HasEnclosingProject(directory, projects))
+            .ToList();
+    }
+
+    private static bool HasEnclosingProject(string directory, HashSet<string> projects)
+    {
+        for (var current = directory; current.Length != 0; current = DirectoryOf(current))
+        {
+            if (projects.Contains(current))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string DirectoryOf(string path)
+    {
+        var separator = path.LastIndexOf('/');
+        return separator < 0 ? string.Empty : path[..separator];
     }
 
     private static bool OptsOut(string text) =>

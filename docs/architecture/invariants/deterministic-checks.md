@@ -592,7 +592,7 @@ Expected: exit 0 from both. `scripts/ci/conventions.sh` runs them when a JavaScr
 
 Each test compares the tree with the scope in both directions and holds a broken control.
 
-- `RepositoryEnrollmentInventoryTests`: every tracked `.csproj` is in exactly one of the four rings, the Ring 4 list has no stale entry, and no Ring 1, Ring 2 or Ring 3 project disables or replaces the analyzer. The tracked `Directory.Build.*` files are an exact list, because a nested file hides the root import of the analyzer.
+- `RepositoryEnrollmentInventoryTests`: every tracked `.csproj` is in exactly one of the four rings, the Ring 4 list has no stale entry, and no Ring 1, Ring 2 or Ring 3 project disables or replaces the analyzer. The tracked `Directory.Build.*` files are an exact list, because a nested file hides the root import of the analyzer. The project templates (`*.csproj.in`) and the directories of C# sources without a project are two more exact lists; they belong to Ring 4, because a script builds them outside the repository.
 - `ScopeFileTests` and the enrollment tests: every project of a ring is listed under each rule that covers that ring (`BFI019` for Rings 1 to 3, `BFI021` for Rings 1 and 3, `BFI022`, `BFI023`, `BFI024` and `BFI026` for Ring 1), and no rule lists a project that does not exist.
 - `NpgsqlBoundaryInventoryTests`: every project whose restored closure contains Npgsql and whose source names Npgsql is listed under `BFI001` and `BFI020`, and `eng/conventions/exceptions.json` is `{"exceptions": []}`.
 - `TypeScriptEnrollmentInventoryTests`: every tracked JavaScript or TypeScript file is enrolled, is an authored script that the geometry check covers, or is on the exact list of generated and vendored files.
