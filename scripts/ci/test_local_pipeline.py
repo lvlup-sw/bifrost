@@ -220,6 +220,22 @@ class RepositoryPipelineTests(unittest.TestCase):
                     self.assertFalse(step['soft_fail'])
                     self.assertIn(command, step['commands'])
 
+    def test_required_conventions_cover_typescript_inputs_on_every_branch(self):
+        text = (ROOT / '.buildkite/pipeline.yml').read_text(encoding='utf-8')
+        jobs = lp.yaml_document(text)['steps']
+        step, = (s for s in jobs if isinstance(s, dict) and s.get('key') == 'conventions')
+        self.assertEqual(step['command'], 'scripts/ci/conventions.sh')
+        for condition in ('if', 'branches', 'soft_fail', 'skip'):
+            self.assertNotIn(condition, step)
+        extensions = ('ts', 'tsx', 'mts', 'cts', 'js', 'jsx', 'mjs', 'cjs')
+        paths = [f'scripts/解析.{ext}' for ext in extensions] + [f'new.{ext.upper()}' for ext in extensions]
+        paths += [f'{root}/{file}.json' for root in ('contracts', 'contracts/sdk')
+                  for file in ('tsconfig', 'package', 'package-lock')]
+        for path in paths:
+            with self.subTest(path=path):
+                self.assertTrue(lp.changed_matches(step['if_changed'], [path]))
+        self.assertFalse(lp.changed_matches(step['if_changed'], ['docs/new.ts.md']))
+
     def test_typescript_checks_select_one_job_per_branch(self):
         text = (ROOT / '.buildkite/pipeline.yml').read_text(encoding='utf-8')
         doc = lp.parse(text, ['contracts/sdk/src/client.ts'])

@@ -74,32 +74,42 @@ class QueueBaseTests(unittest.TestCase):
         self.queue['BUILDKITE_COMMIT'] = self.git('rev-parse', 'HEAD')
         self.check(fails=True, **self.queue)
 
-    def test_conventions_check_quoted_typescript_paths_and_renames(self):
+    def ran_conventions_scripts(self, *args, **overrides):
         # Exercise the actual file selection with Git's default path quoting, without installing tools.
         tools = self.repo / 'bin'
-        tools.mkdir()
+        tools.mkdir(exist_ok=True)
         for name in ('dotnet', 'python3', 'npm'):
             executable = tools / name
             executable.write_text('#!/bin/sh\necho "$@"\n')
             executable.chmod(0o755)
-        env = dict(self.env, PATH=str(tools) + os.pathsep + self.env['PATH'])
+        env = dict(self.env, PATH=str(tools) + os.pathsep + self.env['PATH'], **overrides)
+        result = subprocess.check_output(['bash', LIB.with_name('conventions.sh'), *args],
+                                         cwd=self.repo, env=env, text=True)
+        return 'conventions:scripts' in result
 
-        def ran_typescript(base):
-            result = subprocess.check_output(['bash', LIB.with_name('conventions.sh'), base],
-                                             cwd=self.repo, env=env, text=True)
-            return 'conventions:scripts' in result
+    def test_conventions_scan_the_pr_or_whole_queue_group(self):
+        parent = self.commit('earlier.MJS')
+        tip = self.commit('later.txt')
+        self.assertFalse(self.ran_conventions_scripts(parent))
+        branch = f'gh-readonly-queue/main/pr-3-{parent}'
+        self.assertTrue(self.ran_conventions_scripts(BUILDKITE_COMMIT=tip, BUILDKITE_BRANCH=branch,
+                                                     BUILDKITE_REFSPEC=f'refs/heads/{branch}'))
+        self.git('checkout', '-q', '--detach', self.main)
+        self.git('merge', '-q', '--no-ff', '-m', 'tested merge', tip)
+        self.assertTrue(self.ran_conventions_scripts(BUILDKITE_REFSPEC='refs/pull/3/merge'))
 
-        self.assertFalse(ran_typescript(self.first))
+    def test_conventions_check_quoted_typescript_paths_and_renames(self):
+        self.assertFalse(self.ran_conventions_scripts(self.first))
         for name in ('解析.ts', 'quoted"path.MJS', 'line\nbreak.cts', 'nested/view.tsx',
                      'contracts/sdk/package-lock.json'):
             with self.subTest(name=name):
                 parent = self.git('rev-parse', 'HEAD')
                 (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
                 added = self.commit(name)
-                self.assertTrue(ran_typescript(parent))
+                self.assertTrue(self.ran_conventions_scripts(parent))
                 self.git('mv', name, name + '.txt')
                 self.git('commit', '-qm', 'rename to text')
-                self.assertTrue(ran_typescript(added))
+                self.assertTrue(self.ran_conventions_scripts(added))
 
     def run_typescript(self, **overrides):
         env = dict(self.env, **self.queue, BUILDKITE_PIPELINE_SLUG='bifrost-pr-run', BASE_SHA=self.main)
