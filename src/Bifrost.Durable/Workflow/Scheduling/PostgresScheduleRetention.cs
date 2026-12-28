@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
+using Bifrost.Execution;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution.Scheduling;
 using Bifrost.Services.Scheduling;
@@ -58,7 +59,7 @@ public static partial class PostgresScheduleRegistration
         Hosting.OnDemandHostingRegistration.RequireResident(services,
             "Automatic schedule retention needs a resident host. Run archive sweeps separately from the on-demand deployment.");
         services.AddSingleton(settings);
-        services.AddHostedService(provider =>
+        services.AddHostedService(ServiceFactory.Bind(settings, static (provider, settings) =>
         {
             var journal = provider.GetRequiredService<PostgresWorkflowScheduleJournal>();
             var session = provider.GetService<RecoveryRuntimeSession>();
@@ -70,7 +71,7 @@ public static partial class PostgresScheduleRegistration
             return new ScheduleRetentionHost(journal, settings,
                 provider.GetService<TimeProvider>() ?? TimeProvider.System,
                 provider.GetRequiredService<ILogger<ScheduleRetentionHost>>());
-        });
+        }));
         return services;
     }
 

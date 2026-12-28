@@ -31,7 +31,7 @@ public static class PostgresAttemptStepMemoizationRegistration
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(dataSource);
-        services.TryAddSingleton<PostgresAttemptStepMemoizer>(_ => new PostgresAttemptStepMemoizer(dataSource));
+        services.TryAddSingleton<PostgresAttemptStepMemoizer>(ServiceFactory.Bind(dataSource, static (_, dataSource) => new PostgresAttemptStepMemoizer(dataSource)));
         services.TryAddSingleton<IAttemptStepMemoizer>(provider => provider.GetRequiredService<PostgresAttemptStepMemoizer>());
         return services;
     }

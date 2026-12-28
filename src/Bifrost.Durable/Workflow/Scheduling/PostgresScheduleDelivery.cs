@@ -322,7 +322,7 @@ public static partial class PostgresScheduleRegistration
         services.AddSingleton(options);
         if (byGraph.Values.Any(binding => binding.NeedsRoutes))
         {
-            services.AddSingleton<IReadOnlyDictionary<string, PostgresScheduleBindings>>(provider => ResolveBoundBindings(provider, byGraph));
+            services.AddSingleton<IReadOnlyDictionary<string, PostgresScheduleBindings>>(ServiceFactory.Bind(byGraph, static (provider, byGraph) => ResolveBoundBindings(provider, byGraph)));
         }
         else
         {

@@ -53,7 +53,7 @@ public static partial class LocalExecutionRegistration
         LocalScheduleBindings? schedules, LocalFairnessBinding[] fairnessBindings, HostConfigurationSource source)
     {
         ArgumentNullException.ThrowIfNull(worker);
-        return AddLocalExecution(services, compiled, worker.Manifest, _ => worker, limits, capabilities, schedules, fairnessBindings, source);
+        return AddLocalExecution(services, compiled, worker.Manifest, ServiceFactory.Bind(worker, static (_, worker) => worker), limits, capabilities, schedules, fairnessBindings, source);
     }
 
     internal static IServiceCollection AddLocalExecution(IServiceCollection services, CompiledService compiled, WorkerManifest manifest,
@@ -103,17 +103,17 @@ public static partial class LocalExecutionRegistration
         });
 
         services.AddSingleton(createWorker);
-        services.AddSingleton(provider => new LocalDispatcher(compiled.Dispatcher, provider.GetRequiredService<BoundWorker>(), compiled.Dispatcher.Header.GraphDigest,
-            configuredLimits, provider.GetService<TimeProvider>(), registeredCapabilities, schedules, fairnessBindings, receiptLifetime));
-        services.AddHostedService(provider => new LocalStartup(provider, compiled.Dispatcher));
+        services.AddSingleton(ServiceFactory.Bind((compiled, schedules, fairnessBindings, receiptLifetime, configuredLimits, registeredCapabilities), static (provider, state) => new LocalDispatcher(state.compiled.Dispatcher, provider.GetRequiredService<BoundWorker>(), state.compiled.Dispatcher.Header.GraphDigest,
+            state.configuredLimits, provider.GetService<TimeProvider>(), state.registeredCapabilities, state.schedules, state.fairnessBindings, state.receiptLifetime)));
+        services.AddHostedService(ServiceFactory.Bind(compiled, static (provider, compiled) => new LocalStartup(provider, compiled.Dispatcher)));
         var autoscaling = configuredLimits.Where(pool => pool.Value.Autoscaling is not null)
             .Select(pool => (pool.Key, pool.Value.Autoscaling!.CheckInterval)).ToArray();
         if (autoscaling.Length != 0)
         {
-            services.AddHostedService(provider => new LocalAutoscalingHost(
+            services.AddHostedService(ServiceFactory.Bind(autoscaling, static (provider, autoscaling) => new LocalAutoscalingHost(
                 provider.GetRequiredService<LocalDispatcher>(), autoscaling,
                 provider.GetService<TimeProvider>() ?? TimeProvider.System,
-                provider.GetRequiredService<ILogger<LocalAutoscalingHost>>()));
+                provider.GetRequiredService<ILogger<LocalAutoscalingHost>>())));
         }
 
         if (schedules is not null)

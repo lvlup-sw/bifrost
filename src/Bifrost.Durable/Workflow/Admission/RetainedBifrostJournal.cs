@@ -28,7 +28,7 @@ public static class RetainedBifrostJournalRegistration
     {
         ArgumentNullException.ThrowIfNull(services);
         services.AddScoped<TAccess>();
-        services.AddScoped(provider => new RetainedBifrostJournal(source, sourceSchema, provider.GetRequiredService<TAccess>()));
+        services.AddScoped(ServiceFactory.Bind((source, sourceSchema), static (provider, state) => new RetainedBifrostJournal(state.source, state.sourceSchema, provider.GetRequiredService<TAccess>())));
         services.AddScoped<IRetainedBifrostJournal>(provider => provider.GetRequiredService<RetainedBifrostJournal>());
         return services.AddScoped<IRetainedBifrostDiscovery>(provider => provider.GetRequiredService<RetainedBifrostJournal>());
     }

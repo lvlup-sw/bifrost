@@ -26,7 +26,7 @@ public static class BifrostRegistration
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(serializers);
         services.TryAddScoped<IJobStartTransport, ScopedJobTransport>();
-        services.TryAddScoped<IJobClient>(provider => new JobClient(provider.GetRequiredService<IJobStartTransport>(), serializers));
+        services.TryAddScoped<IJobClient>(ServiceFactory.Bind(serializers, static (provider, serializers) => new JobClient(provider.GetRequiredService<IJobStartTransport>(), serializers)));
         return services;
     }
 
@@ -178,21 +178,22 @@ public sealed class BifrostServiceBuilder
             this.defaultPrincipal = this.Services.Last(item => !item.IsKeyedService && item.ServiceType == typeof(RemoteJobPrincipal));
         }
 
-        LocalExecutionRegistration.AddLocalExecution(this.Services, this.Service, this.Service.Worker, provider =>
+        LocalExecutionRegistration.AddLocalExecution(this.Services, this.Service, this.Service.Worker, ServiceFactory.Bind((owner: this, capabilities), static (provider, state) =>
         {
-            InProcessJobAccess.Validate(this.Services);
-            var worker = new WorkerBindings(this.Service.Worker, this.Service.Worker.Header.GraphDigest, capabilities);
+            var (owner, capabilities) = state;
+            InProcessJobAccess.Validate(owner.Services);
+            var worker = new WorkerBindings(owner.Service.Worker, owner.Service.Worker.Header.GraphDigest, capabilities);
             var scopes = provider.GetRequiredService<IServiceScopeFactory>();
-            foreach (var binding in this.Freeze().Values)
+            foreach (var binding in owner.Freeze().Values)
             {
                 binding.Bind(worker, scopes);
             }
 
             return worker.Build();
-        }, limitsByPool, capabilities, options.Schedules, [], options.Source ?? HostConfigurationSource.Unspecified, receipts.Lifetime,
+        }), limitsByPool, capabilities, options.Schedules, [], options.Source ?? HostConfigurationSource.Unspecified, receipts.Lifetime,
             this.Serializers);
-        this.Services.AddSingleton(provider => new LocalStartLedger(this.Freeze(), receipts, provider.GetRequiredService<LocalDispatcher>(),
-            provider.GetService<TimeProvider>() ?? TimeProvider.System));
+        this.Services.AddSingleton(ServiceFactory.Bind((owner: this, receipts), static (provider, state) => new LocalStartLedger(state.owner.Freeze(), state.receipts, provider.GetRequiredService<LocalDispatcher>(),
+            provider.GetService<TimeProvider>() ?? TimeProvider.System)));
         this.Services.AddScoped<LocalStandaloneJobs>();
         this.Services.AddScoped<IStandaloneJobStore>(p => p.GetRequiredService<LocalStandaloneJobs>());
         this.Services.AddBifrostJobClient(this.Serializers);
@@ -270,8 +271,8 @@ public sealed class BifrostServiceBuilder
         signals.Validate();
         LocalExecutionRegistration.DrainWorkflowsBeforeDispatcher(this.Services);
         this.Services.AddScoped<IWorkflowRunAccess, TAccess>();
-        this.Services.AddSingleton(provider => new LocalWorkflowRegistry(this.Service, this.Serializers, bindings, signals,
-            this.workflowJobs, provider.GetRequiredService<LocalDispatcher>(), provider.GetService<TimeProvider>() ?? TimeProvider.System, capacity));
+        this.Services.AddSingleton(ServiceFactory.Bind((owner: this, bindings, capacity, signals), static (provider, state) => new LocalWorkflowRegistry(state.owner.Service, state.owner.Serializers, state.bindings, state.signals,
+            state.owner.workflowJobs, provider.GetRequiredService<LocalDispatcher>(), provider.GetService<TimeProvider>() ?? TimeProvider.System, state.capacity)));
         this.Services.AddScoped<IWorkflowRunClient, LocalWorkflowClient>();
         return this;
     }
@@ -401,7 +402,7 @@ public static partial class LocalExecutionRegistration
     }
 
     private static ServiceDescriptor CreateWorkflowStartupDescriptor(Func<IServiceProvider, LocalStartup> create) =>
-        ServiceDescriptor.Singleton<IHostedService>(provider => new WorkflowStartup(create(provider), provider));
+        ServiceDescriptor.Singleton<IHostedService>(ServiceFactory.Bind(create, static (provider, create) => new WorkflowStartup(create(provider), provider)));
 
     private sealed class WorkflowStartup(LocalStartup dispatcher, IServiceProvider services) : IHostedLifecycleService
     {
