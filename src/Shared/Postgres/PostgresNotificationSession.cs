@@ -148,10 +148,20 @@ internal sealed class PostgresNotificationSession : IAsyncDisposable
         await using var owner = this.scope;
         var connection = owner.Connection;
         connection.Notification -= this.Dispatch;
-        if (!await this.TryBoundedUnlistenAsync(connection))
+        try
+        {
+            if (await this.TryBoundedUnlistenAsync(connection))
+            {
+                return;
+            }
+        }
+        catch
         {
             this.listenerPool?.Clear();
+            throw;
         }
+
+        this.listenerPool?.Clear();
     }
 
     private void Dispatch(object sender, NpgsqlNotificationEventArgs args) => this.onNotification(args);
