@@ -167,6 +167,60 @@ public sealed partial class BifrostServerTests
         await page.AssertEachStepRanOnceAsync();
     }
 
+    /// <summary>
+    /// One due wait fails each evaluation. The recovery sweep still ends its pass, so a run whose process died is recovered
+    /// in the same pass, and the sweep then reports the wait that it did not serve.
+    /// </summary>
+    /// <returns>A task that completes when the test ends.</returns>
+    [Test]
+    public async Task ServerRecoversAnExpiredLeaseInASweepWithAPoisonWait()
+    {
+        await using var page = await ServerWaitPage.StartAsync(places: 4);
+        await page.ParkAsync(["lost", "poison"]);
+        page.PoisonScope = "poison";
+        var lost = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        page.HoldNextStep = lost.Task;
+        await Assert.That(await page.MakeDueAsync()).IsEqualTo(2);
+        await Assert.ThrowsAsync<ServerWorkflowRuntime.DueWaitNotServedException>(() => page.Runtime.DrainDueTimedWaitsAsync(page.Limit));
+        await page.StepEntered.WaitAsync(page.Limit);
+
+        await ExecuteSqlAsync(page.ConnectionString, $"""
+            UPDATE bifrost_allocation.intent SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE tenant = '{ServerWaitPage.Tenant}' AND outcome_kind IS NULL;
+            UPDATE bifrost_server.workflow_run SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE tenant = '{ServerWaitPage.Tenant}' AND lease_id IS NOT NULL;
+            """);
+        await Assert.That(await page.MakeDueAsync()).IsEqualTo(1);
+        await Assert.ThrowsAsync<ServerWorkflowRuntime.DueWaitNotServedException>(() => page.Runtime.RecoverInFlightWorkflowsAsync(CancellationToken.None));
+
+        await page.WaitForSuccessAsync("lost");
+        await Assert.That((await page.ReadAsync("poison")).Status).IsEqualTo(ServerWorkflowRunStatus.Waiting);
+        lost.SetResult();
+    }
+
+    /// <summary>The stop waits for the detached work of the kernels and the wake timer, and a stopped host starts no more of it.</summary>
+    /// <returns>A task that completes when the test ends.</returns>
+    [Test]
+    public async Task ServerStopWaitsForTheDetachedWorkOfItsKernels()
+    {
+        await using var page = await ServerWaitPage.StartAsync(places: 4);
+        await page.ParkAsync(["run-1"]);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await Assert.That(page.Runtime.Detached.Run(() =>
+        {
+            entered.SetResult();
+            return release.Task.WaitAsync(page.Limit);
+        })).IsTrue();
+        await entered.Task.WaitAsync(page.Limit);
+
+        page.Runtime.MarkLifecycleStopped();
+        var stopped = page.Runtime.WaitForDetachedTasksAsync(page.Limit);
+        await Assert.That(stopped.IsCompleted).IsFalse();
+        release.SetResult();
+        await stopped;
+        await Assert.That(page.Runtime.Detached.Run(static () => Task.CompletedTask)).IsFalse()
+            .Because("a stopped host starts no new detached work");
+    }
+
     private static void InterlockedMax(ref int target, int value)
     {
         int seen = Volatile.Read(ref target);
@@ -193,6 +247,7 @@ public sealed partial class BifrostServerTests
         private readonly CancellationTokenSource limit = new(TimeSpan.FromSeconds(25)); // Below the 30 seconds of a claim.
         private readonly ConcurrentQueue<string> steps = new();
         private readonly List<string> scopes = [];
+        private readonly TaskCompletionSource stepEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private PrivateDatabase database = null!;
         private RunningApp worker = null!;
         private LoggedHost server = null!;
@@ -212,6 +267,12 @@ public sealed partial class BifrostServerTests
 
         /// <summary>Gets or sets the scope whose sleep fails each request of the worker that carries it.</summary>
         public string? PoisonScope { get; set; }
+
+        /// <summary>Gets or sets a task that the next step waits for. The steps after it do not wait.</summary>
+        public Task? HoldNextStep { get; set; }
+
+        /// <summary>Gets a task that ends when the held step has started.</summary>
+        public Task StepEntered => this.stepEntered.Task;
 
         public static async Task<ServerWaitPage> StartAsync(int places)
         {
@@ -327,6 +388,13 @@ public sealed partial class BifrostServerTests
             {
                 var request = (await JsonSerializer.DeserializeAsync<StepExecuteRequestV1>(http.Request.Body, WireOptions, http.RequestAborted))!;
                 this.steps.Enqueue(JsonSerializer.SerializeToElement(request.Input, WireOptions).GetProperty("scope").GetString()!);
+                if (this.HoldNextStep is { } held)
+                {
+                    this.HoldNextStep = null;
+                    this.stepEntered.TrySetResult();
+                    await held;
+                }
+
                 http.Response.StatusCode = StatusCodes.Status200OK;
                 http.Response.ContentType = "application/x-ndjson";
                 JsonElement result = JsonSerializer.SerializeToElement(new { worked = true });

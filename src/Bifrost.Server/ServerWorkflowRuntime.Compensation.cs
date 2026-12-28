@@ -226,6 +226,7 @@ public sealed partial class ServerWorkflowRuntime
         var loops = LoopsOf(context.LoopIterations);
         var now = this.clock.GetUtcNow();
         var effective = stepOutcome.Outcome;
+        (JsonElement State, WorkflowKernel.KernelSideRecord Mark)? finished = null;
         var step = this.PlanStoredRollbackStep(
             program,
             identity,
@@ -241,14 +242,16 @@ public sealed partial class ServerWorkflowRuntime
             {
                 if (program.PlanCompensationOutcome(
                         identity, context.ExpectedRunRevision, node, state, loops, grant.InvocationId, staged, stepOutcome.Outcome,
-                        stepOutcome.Result, pending, this.options.DefaultPool, now) is not { } planned)
+                        stepOutcome.Result, pending, this.options.DefaultPool, now,
+                        undone: (undoneState, mark) => finished = (undoneState, mark)) is not { } planned)
                 {
                     return null;
                 }
 
                 effective = planned.Outcome;
                 return planned.Step;
-            });
+            },
+            () => finished);
         if (step is null)
         {
             return new AllocationOutcome(AllocationOutcomeKind.None, Reason: "PortableStepUnplanned");
@@ -263,7 +266,8 @@ public sealed partial class ServerWorkflowRuntime
 
     /// <summary>
     /// Plans a rollback step and gives it the stored forms of the server. A function of the program that fails moves the
-    /// run to review with the evidence (DR-5), and the ledger entries stay open.
+    /// run to review with the evidence (DR-5). The entries stay open, except the entry of the undo that ran before the
+    /// failure: <paramref name="finished"/> gives its state and its mark, and they commit with the review.
     /// </summary>
     private EmbeddedWorkflowKernelStore.KernelRollbackStep? PlanStoredRollbackStep(
         ServerProgram program,
@@ -276,7 +280,8 @@ public sealed partial class ServerWorkflowRuntime
         WorkflowKernel.DecisionInputKind kind,
         string input,
         DateTimeOffset now,
-        Func<EmbeddedWorkflowKernelStore.KernelRollbackStep?> plan)
+        Func<EmbeddedWorkflowKernelStore.KernelRollbackStep?> plan,
+        Func<(JsonElement State, WorkflowKernel.KernelSideRecord Mark)?>? finished = null)
     {
         try
         {
@@ -284,16 +289,17 @@ public sealed partial class ServerWorkflowRuntime
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
+            var undone = finished?.Invoke();
             var review = DurableCoordinator.ReviewEmbeddedKernelDecision(
                 expectedRevision,
                 identity,
                 runOriginJson: null,
-                state,
+                undone?.State ?? state,
                 loops,
                 WorkflowKernel.DecisionFailure.Of(error, kind, node, input),
                 now);
             return this.ToStoredRollbackStep(
-                program, envelope, new EmbeddedWorkflowKernelStore.KernelRollbackStep(review, [], Row: null, RetryDelay: null));
+                program, envelope, new EmbeddedWorkflowKernelStore.KernelRollbackStep(review, undone is { } entry ? [entry.Mark] : [], Row: null, RetryDelay: null));
         }
     }
 

@@ -2742,11 +2742,19 @@ public static partial class BifrostServerRegistration
 
         public Task StoppingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
-        /// <summary>Marks the runtime stopped, so that no outcome of a step still in flight commits after the stop (U-18).</summary>
-        public Task StoppedAsync(CancellationToken cancellationToken)
+        /// <summary>
+        /// Marks the runtime stopped, so that no outcome of a step still in flight commits after the stop, and waits for the
+        /// detached work of its kernels (U-18).
+        /// </summary>
+        public async Task StoppedAsync(CancellationToken cancellationToken)
         {
-            provider.GetService<ServerWorkflowRuntime>()?.MarkLifecycleStopped();
-            return Task.CompletedTask;
+            if (provider.GetService<ServerWorkflowRuntime>() is not { } runtime)
+            {
+                return;
+            }
+
+            runtime.MarkLifecycleStopped();
+            await runtime.WaitForDetachedTasksAsync(cancellationToken);
         }
     }
 

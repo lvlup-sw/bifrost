@@ -118,7 +118,8 @@ internal abstract partial class WorkflowKernel
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken)
             ? new ReviewResolution.ReviewRun(
-                reader.GetGuid(0), reader.GetInt64(1), reader.GetInt32(2), reader.GetString(3), reader.GetString(4), reader.GetString(5), reader.GetString(6), reader.GetString(7))
+                reader.GetGuid(0), reader.GetInt64(1), reader.GetInt32(2), reader.GetString(3), reader.GetString(4), reader.GetString(5), reader.GetString(6), reader.GetString(7),
+                reader.GetBoolean(8))
             : null;
     }
 
@@ -168,7 +169,8 @@ internal abstract partial class WorkflowKernel
     private const string ReadReviewRunSql =
         """
         SELECT wr.run_id, wr.generation, wr.revision, wr.status, wr.deployment_id, wr.graph_digest,
-               COALESCE(cp.state_envelope::text, '{}'), COALESCE(cp.loop_iterations::text, '{}')
+               COALESCE(cp.state_envelope::text, '{}'), COALESCE(cp.loop_iterations::text, '{}'),
+               EXISTS (SELECT 1 FROM bifrost_server.workflow_rollback AS rb WHERE rb.run_id = wr.run_id)
         FROM bifrost_server.workflow_run AS wr
         LEFT JOIN LATERAL (
             SELECT wc.state_envelope, wc.loop_iterations
