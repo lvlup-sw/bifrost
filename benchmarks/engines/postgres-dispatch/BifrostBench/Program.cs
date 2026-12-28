@@ -940,10 +940,7 @@ internal static partial class Program
             await flush.ExecuteNonQueryAsync();
         }
 
-        string walSyncExpr = conn.PostgreSqlVersion.Major >= 18
-            ? "(SELECT coalesce(sum(fsyncs), 0)::bigint FROM pg_stat_io WHERE object = 'wal' AND context = 'normal')"
-            : "(SELECT wal_sync::bigint FROM pg_stat_wal)";
-        string sql = $"""
+        const string CountersSql = $"""
             SELECT
                 (SELECT coalesce(sum(calls), 0)::bigint FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid
                  WHERE d.datname = @db AND s.query NOT LIKE '%{HarnessTag}%'),
@@ -952,8 +949,10 @@ internal static partial class Program
                 (SELECT coalesce(sum(total_exec_time + total_plan_time), 0)::float8 FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid
                  WHERE d.datname = @db AND s.query NOT LIKE '%{HarnessTag}%'),
                 (SELECT xact_commit::bigint FROM pg_stat_database WHERE datname = @db),
-                {walSyncExpr}
             """;
+        string sql = conn.PostgreSqlVersion.Major >= 18
+            ? CountersSql + " (SELECT coalesce(sum(fsyncs), 0)::bigint FROM pg_stat_io WHERE object = 'wal' AND context = 'normal')"
+            : CountersSql + " (SELECT wal_sync::bigint FROM pg_stat_wal)";
         await using var cmd = new NpgsqlCommand(sql, conn);
         Bifrost.Postgres.PgParamBuilder.For(cmd.Parameters).Text("db", dbName);
         await using var r = await cmd.ExecuteReaderAsync();

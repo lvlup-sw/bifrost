@@ -1,3 +1,4 @@
+using System.Text;
 using Bifrost.Postgres;
 using Npgsql;
 
@@ -279,15 +280,20 @@ public sealed partial class PostgresAllocatorTests
                 .Replace("v_replica_id", $"${count + 3}", StringComparison.Ordinal);
         }
 
-        string name = $"fifo_body_{Guid.NewGuid():N}";
+        var name = PgIdentifier.Quote($"fifo_body_{Guid.NewGuid():N}");
         await ExecuteAsync(connection, null, $"PREPARE {name}({string.Join(", ", types)}) AS {body}");
 
         var plan = new List<string>();
-        string arguments = string.Join(", ", types.Select(type => $"NULL::{type}"));
+        string explainSql = new StringBuilder("EXPLAIN EXECUTE ")
+            .Append(name.Sql)
+            .Append('(')
+            .AppendJoin(", ", Enumerable.Repeat("NULL", types.Length))
+            .Append(')')
+            .ToString();
         await using var tx = await connection.BeginTransactionAsync();
         await ExecuteAsync(connection, tx, "SET LOCAL plan_cache_mode = force_generic_plan");
         await ExecuteAsync(connection, tx, "SET LOCAL enable_seqscan = off");
-        await using (var explain = new NpgsqlCommand($"EXPLAIN EXECUTE {name}({arguments})", connection, tx))
+        await using (var explain = new NpgsqlCommand(explainSql, connection, tx))
         await using (var reader = await explain.ExecuteReaderAsync())
         {
             while (await reader.ReadAsync())

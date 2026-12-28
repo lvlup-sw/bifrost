@@ -451,16 +451,19 @@ internal sealed class SuiteCounters(
     /// </summary>
     private async Task<Totals> ReadAsync(NpgsqlConnection monitor)
     {
-        string walSyncs = monitor.PostgreSqlVersion.Major >= 18
-            ? "SELECT coalesce(sum(fsyncs), 0) FROM pg_stat_io WHERE object = 'wal' AND context = 'normal'"
-            : "SELECT wal_sync FROM pg_stat_wal";
-        await using var command = new NpgsqlCommand($"""
+        const string CountersSql = """
             SELECT (SELECT sum(xact_commit)::bigint FROM pg_stat_database WHERE datname = ANY($1)),
                    coalesce(sum(s.calls), 0)::bigint, coalesce(sum(s.wal_bytes), 0)::bigint,
                    coalesce(sum(s.total_exec_time + s.total_plan_time), 0)::float8,
-                   ({walSyncs})::bigint, (SELECT dealloc FROM pg_stat_statements_info)
+            """;
+        const string SourceSql = """
+            ::bigint, (SELECT dealloc FROM pg_stat_statements_info)
             FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid WHERE d.datname = ANY($1)
-            """, monitor);
+            """;
+        string sql = monitor.PostgreSqlVersion.Major >= 18
+            ? CountersSql + " (SELECT coalesce(sum(fsyncs), 0) FROM pg_stat_io WHERE object = 'wal' AND context = 'normal')" + SourceSql
+            : CountersSql + " (SELECT wal_sync FROM pg_stat_wal)" + SourceSql;
+        await using var command = new NpgsqlCommand(sql, monitor);
         Bifrost.Postgres.PgParamBuilder.For(command.Parameters).TextArray(_names);
         await using NpgsqlDataReader reader = await command.ExecuteReaderAsync();
         await reader.ReadAsync();

@@ -83,15 +83,17 @@ public sealed class RecoveryInventoryAssemblyTests
         await resetResult.ExecuteNonQueryAsync();
 
         await using var readResult = source.CreateCommand("SELECT payload::text FROM bifrost_allocation.work_result WHERE service_schema = 'fixture_documents'");
+        const string UpdateResult = "UPDATE bifrost_allocation.work_result SET payload = ";
+        const string FixtureScope = " WHERE service_schema = 'fixture_documents'";
         var originalResult = (string)(await readResult.ExecuteScalarAsync())!;
-        await RejectResultAsync("jsonb_set(payload, '{Address,Scope}', '\"wrong-scope\"')", "result-activation-uncovered");
-        await RejectResultAsync("jsonb_set(payload, '{Json}', '\"43\"')", "result-digest-mismatch");
-        await RejectResultAsync("payload || jsonb_build_object('Json', '43', 'Digest', $1)", "result-outcome-uncovered",
+        await RejectResultAsync(UpdateResult + "jsonb_set(payload, '{Address,Scope}', '\"wrong-scope\"')" + FixtureScope, "result-activation-uncovered");
+        await RejectResultAsync(UpdateResult + "jsonb_set(payload, '{Json}', '\"43\"')" + FixtureScope, "result-digest-mismatch");
+        await RejectResultAsync(UpdateResult + "payload || jsonb_build_object('Json', '43', 'Digest', $1)" + FixtureScope, "result-outcome-uncovered",
             Convert.ToHexStringLower(SHA256.HashData("43"u8)));
 
         async Task RejectResultAsync(string update, string diagnostic, string? digest = null)
         {
-            await using var change = source.CreateCommand("UPDATE bifrost_allocation.work_result SET payload = " + update + " WHERE service_schema = 'fixture_documents'");
+            await using var change = source.CreateCommand(update);
             if (digest is not null)
             {
                 PgParamBuilder.For(change.Parameters).Text(digest);

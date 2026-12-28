@@ -48,8 +48,26 @@ public sealed class OperationsPerformanceTests
             new() { Limit = 50, Tags = ["app:region=7"] },
             new() { Limit = 50, Definition = "job-1", Status = "Failure", Tags = ["app:region=1"] },
         ];
-        string[] conditions = ["definition='job-1'", "status='Failure'", "tags @> ARRAY['app:region=7']",
-            "definition='job-1' AND status='Failure' AND tags @> ARRAY['app:region=1']"];
+        const string Expected = "SELECT array_agg(id ORDER BY n ASC,id) FROM seed WHERE ";
+        const string Plan = """
+            EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) SELECT run_id,definition,status,started_at,completed_at,origin,source,tags
+            FROM bifrost_allocation.operations_run WHERE service_schema='public' AND tenant='bench' AND
+            """;
+        const string Order = """
+            AND pg_visible_in_snapshot(born,pg_current_snapshot()) AND (retired IS NULL OR NOT pg_visible_in_snapshot(retired,pg_current_snapshot()))
+            ORDER BY started_at,run_id LIMIT 51
+            """;
+        const string Job = " definition='job-1' ";
+        const string Failure = " status='Failure' ";
+        const string Tagged = " tags @> ARRAY['app:region=7'] ";
+        const string Combined = " definition='job-1' AND status='Failure' AND tags @> ARRAY['app:region=1'] ";
+        (string Truth, string Explain)[] checks =
+        [
+            (Expected + Job, Plan + Job + Order),
+            (Expected + Failure, Plan + Failure + Order),
+            (Expected + Tagged, Plan + Tagged + Order),
+            (Expected + Combined, Plan + Combined + Order),
+        ];
         var latencies = new List<double>();
         for (int index = 0; index < queries.Length; index++)
         {
@@ -63,17 +81,10 @@ public sealed class OperationsPerformanceTests
             }
             while (item.Cursor is not null);
 
-            await using var expected = source.CreateCommand($"""
-                SELECT array_agg(id ORDER BY n ASC,id) FROM seed WHERE {conditions[index]}
-                """);
+            await using var expected = source.CreateCommand(checks[index].Truth);
             var truth = (Guid[])((await expected.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
             await Assert.That(selected.SequenceEqual(truth)).IsTrue();
-            await using var plan = source.CreateCommand($"""
-                EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) SELECT run_id,definition,status,started_at,completed_at,origin,source,tags
-                FROM bifrost_allocation.operations_run WHERE service_schema='public' AND tenant='bench' AND {conditions[index]}
-                AND pg_visible_in_snapshot(born,pg_current_snapshot()) AND (retired IS NULL OR NOT pg_visible_in_snapshot(retired,pg_current_snapshot()))
-                ORDER BY started_at,run_id LIMIT 51
-                """);
+            await using var plan = source.CreateCommand(checks[index].Explain);
             await File.WriteAllTextAsync($"{Prefix}-plan-{index}.json", (string)((await plan.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value.")));
             for (int sample = 0; sample < 40; sample++)
             {
@@ -219,11 +230,11 @@ public sealed class OperationsPerformanceTests
 
         var store = new OperationsStore(database, "public", RandomNumberGenerator.GetBytes(32));
         await store.InstallAsync();
-        await using var seed = database.CreateCommand($$"""
-            CREATE TABLE seed AS SELECT n,md5(n::text)::uuid AS id,'job-'||(n%{{Scale}})::text AS definition,
+        await using var seed = database.CreateCommand("""
+            CREATE TABLE seed AS SELECT n,md5(n::text)::uuid AS id,'job-'||(n%@scale)::text AS definition,
                 CASE WHEN n%3=1 THEN 'Failure' ELSE 'Running' END AS status,
                 ARRAY['app:region='||(n%10)::text] AS tags
-                FROM generate_series(1,{{Scale / 7 * 1000}}) n;
+                FROM generate_series(1,@size) n;
             INSERT INTO bifrost_server.workflow_run(
                 tenant,workflow_name,workflow_version,scope,run_id,deployment_id,graph_digest,generation,revision,
                 status,started_at,service_schema)
@@ -234,6 +245,7 @@ public sealed class OperationsPerformanceTests
                 WHERE r.service_schema='public' AND s.id=r.run_id;
             ANALYZE bifrost_allocation.operations_run;
             """);
+        PgParamBuilder.For(seed.Parameters).Int("scale", Scale).Int("size", Scale / 7 * 1000);
         seed.CommandTimeout = 180;
         await seed.ExecuteNonQueryAsync();
         return store;

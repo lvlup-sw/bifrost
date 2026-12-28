@@ -123,30 +123,37 @@ internal static class RestoredMutationCensus
     private static async Task ReadReceiptsAsync(NpgsqlTransaction restored, RecoveryScopeEvidence evidence,
         IReadOnlyCollection<RecoveryRewindPermit> permits, Dictionary<Guid, RestoredReceipt> receipts, bool ingress, CancellationToken cancellationToken)
     {
-        Guid[] ids = permits.Where(permit => permit.RequiresWorkloadReceipt && (permit.Mutation == RecoveryMutation.Ingress) == ingress)
-            .Select(permit => permit.PermitId).ToArray();
-        if (ids.Length == 0)
+        var relevant = permits.Where(permit => permit.RequiresWorkloadReceipt && (permit.Mutation == RecoveryMutation.Ingress) == ingress);
+        int count = relevant.Count();
+        if (count == 0)
         {
             return;
         }
 
-        string table = ingress ? "bifrost_allocation.ingress_receipt" : "bifrost_allocation.workload_receipt";
+        const string Ingress = "bifrost_allocation.ingress_receipt";
+        const string Workload = "bifrost_allocation.workload_receipt";
         await using (var exists = new NpgsqlCommand("SELECT to_regclass($1) IS NOT NULL", restored.Connection, restored))
         {
-            PgParamBuilder.For(exists.Parameters).Text(table);
+            PgParamBuilder.For(exists.Parameters).Text(ingress ? Ingress : Workload);
             if (await exists.ExecuteScalarAsync(cancellationToken) is not true)
             {
                 return;
             }
         }
 
-        using var permitIds = PooledUnnestColumn<Guid>.CopyFrom(ids.AsSpan());
-        string mutation = ingress ? "0::smallint" : "mutation";
-        await using var command = new NpgsqlCommand($"""
-            SELECT permit_id, epoch, operation_id, (installation = $2 AND tenant = $3 AND scope = $4) IS TRUE, {mutation}
-            FROM {table}
-            WHERE permit_id = ANY($1)
-            """, restored.Connection, restored);
+        using var permitIds = PooledUnnestColumn<Guid>.Rent(count);
+        int index = 0;
+        foreach (var permit in relevant)
+        {
+            permitIds[index++] = permit.PermitId;
+        }
+
+        const string Select = "SELECT permit_id, epoch, operation_id, (installation = $2 AND tenant = $3 AND scope = $4) IS TRUE, ";
+        const string Match = " WHERE permit_id = ANY($1)";
+        string sql = ingress
+            ? Select + "0::smallint FROM " + Ingress + Match
+            : Select + "mutation FROM " + Workload + Match;
+        await using var command = new NpgsqlCommand(sql, restored.Connection, restored);
         PgParamBuilder.For(command.Parameters)
             .Array(NpgsqlDbType.Uuid, permitIds)
             .Text(evidence.Epoch.Installation)

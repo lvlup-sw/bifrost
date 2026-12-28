@@ -177,7 +177,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(output).Contains("Running");
         await Assert.That(await CountJobsAsync(fixture, queue, "outcome_kind=3")).IsEqualTo(1L);
         await Assert.That(await CountJobsAsync(fixture, queue, "operation_key LIKE 'operator-%'")).IsEqualTo(1L);
-        await using var receipts = fixture.Database.CreateCommand($"SELECT count(*) FROM {fixture.Documents.Options.DatabaseSchemaName}.operator_batch WHERE actor='operator' AND complete");
+        await using var receipts = fixture.Database.CreateCommand($"SELECT count(*) FROM {PgIdentifier.Quote(fixture.Documents.Options.DatabaseSchemaName)}.operator_batch WHERE actor='operator' AND complete");
         await Assert.That((long)((await receipts.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."))).IsEqualTo(4L);
         await using var denied = await QueueHostAsync(fixture, queue, true, true);
         var message = await InBrowserAsync(denied.Urls.Single() + "/bifrost", $$"""
