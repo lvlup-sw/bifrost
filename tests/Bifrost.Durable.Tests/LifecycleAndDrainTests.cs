@@ -37,6 +37,60 @@ public sealed class LifecycleAndDrainTests
     }
 
     [Test]
+    public async Task InlineStartPublishesBeforeAReentrantStopAndPreservesAProducerFault()
+    {
+        var owner = new TrackedLoopOwner();
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? stopped = null;
+        bool admitted = owner.TryStartInline(completion, pending =>
+        {
+            stopped = owner.DisposeAsync().AsTask();
+            return pending.Task;
+        }, CancellationToken.None);
+        var stopping = stopped ?? throw new InvalidOperationException("The producer should have started inline.");
+        bool wasWaiting = !stopping.IsCompleted;
+        bool acceptedLate = owner.TryStartInline(0, static _ => Task.CompletedTask, CancellationToken.None);
+        completion.SetException(new ArgumentException("grant failure"));
+        await Assert.That(admitted).IsTrue();
+        await Assert.That(wasWaiting).IsTrue();
+        await Assert.That(acceptedLate).IsFalse();
+        await Assert.That(() => stopping).Throws<ArgumentException>();
+        await Assert.That(() => owner.DisposeAsync().AsTask()).Throws<ArgumentException>();
+    }
+
+    [Test]
+    public async Task CancelledInlineWorkCannotEnterOrCreateAGeneration()
+    {
+        await using var owner = new TrackedLoopOwner();
+        bool admitted = owner.TryStartInline(0, static _ => throw new InvalidOperationException(), new CancellationToken(true));
+        await Assert.That(admitted).IsFalse();
+        await Assert.That(owner.Generation).IsEqualTo(0L);
+        await Assert.That(owner.ActiveLoopCount).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task EveryKernelStopWaitsForTheRetryRegisteredAfterCancellation()
+    {
+        await using var generation = new EmbeddedWorkflowKernelService.KernelGeneration();
+        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var retry = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        generation.Track(first.Task);
+        var stopping = generation.BeginStop();
+        var concurrent = generation.DisposeAsync().AsTask();
+        bool cancelled = generation.Token.IsCancellationRequested;
+        bool rejected = !generation.Run(static () => Task.CompletedTask);
+        generation.Track(retry.Task);
+        first.SetResult();
+        bool allWaiting = !stopping.IsCompleted && !concurrent.IsCompleted && !generation.DrainAsync().IsCompleted;
+        retry.SetResult();
+        await Task.WhenAll(stopping, concurrent, generation.DrainAsync());
+        await Assert.That(allWaiting).IsTrue();
+        await Assert.That(cancelled).IsTrue();
+        await Assert.That(rejected).IsTrue();
+        await Assert.That(generation.DetachedCount).IsEqualTo(0);
+    }
+
+    [Test]
     public async Task ADrainIncludesTheRetryRegisteredByItsLastOperation()
     {
         await using var owner = new TrackedLoopOwner();
