@@ -46,8 +46,22 @@ public sealed partial class LocalDispatcher
         {
             ObjectDisposedException.ThrowIf(this.batchesClosed, this);
             this.scheduleRuns ??= new();
-            return this.scheduleRuns.StartLoop((workflows, workflow, scope, initial), static (run, token) =>
-                run.workflows.RunJsonAsync(run.workflow, run.scope, run.initial, PoolWorkClass.Batch, token));
+            return this.scheduleRuns.StartLoop((workflows, workflow, scope, initial), RunScheduledAsync);
+        }
+    }
+
+    /// <summary>Closing the dispatcher interrupts pending schedule waits. Unrelated cancellations and faults reach the drain.</summary>
+    private static async Task RunScheduledAsync(
+        (LocalWorkflowRunner Runner, VersionedKey Workflow, LocalWorkflowScope Scope, JsonElement Initial) run,
+        CancellationToken shutdown)
+    {
+        try
+        {
+            await run.Runner.RunJsonAsync(run.Workflow, run.Scope, run.Initial, PoolWorkClass.Batch, shutdown);
+        }
+        catch (OperationCanceledException error) when (shutdown.IsCancellationRequested && error.CancellationToken == shutdown)
+        {
+            return;
         }
     }
 
