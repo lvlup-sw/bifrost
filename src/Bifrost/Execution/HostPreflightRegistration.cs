@@ -121,30 +121,60 @@ public static class HostPreflightRegistration
         var source = deployment?.Source ?? activation.Source;
         if (profile.RequiresWorkerDeployment)
         {
-            try
+            var (observedWorker, failureReport) = await ObserveWorkerDeploymentAsync(
+                services,
+                activation,
+                worker,
+                source,
+                cancellationToken);
+            if (failureReport is not null)
             {
-                var observers = services.GetServices<IHostWorkerDeploymentSource>().Take(2).ToArray();
-                if (observers.Length > 1 || (observers.Length == 1 && worker is not null))
-                {
-                    return new([new(activation.Role, "BF215", "worker-deployment", "conflicting sources",
-                        source.At("/workerDeployment"), "Configure one source of worker deployment readiness.")], []);
-                }
+                return failureReport;
+            }
 
-                if (observers.Length == 1)
-                {
-                    worker = await observers[0].GetDeploymentAsync(activation.Requirements.Header.ServiceKey,
-                        activation.WorkerGraphDigest ?? activation.GraphDigest, activation.ActivationId, cancellationToken);
-                }
-            }
-            catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
-            {
-                return new([], [new(activation.Role, "BF216", "worker-deployment", "observation unavailable",
-                    source.At("/workerDeployment"), "The worker deployment readiness observation could not complete.")]);
-            }
+            worker = observedWorker;
         }
 
         cancellationToken.ThrowIfCancellationRequested();
         return HostPreflight.Check(activation, profile, worker, source);
+    }
+
+    private static async Task<(HostWorkerDeployment? Worker, HostPreflightReport? Failure)> ObserveWorkerDeploymentAsync(
+        IServiceProvider services,
+        HostActivationCheck activation,
+        HostWorkerDeployment? configuredWorker,
+        HostConfigurationSource source,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var observers = services.GetServices<IHostWorkerDeploymentSource>().Take(2).ToArray();
+            if (observers.Length > 1 || (observers.Length == 1 && configuredWorker is not null))
+            {
+                HostPreflightReport conflict = new(
+                    [new(activation.Role, "BF215", "worker-deployment", "conflicting sources",
+                        source.At("/workerDeployment"), "Configure one source of worker deployment readiness.")],
+                    []);
+                return (null, conflict);
+            }
+
+            var worker = observers.Length == 1
+                ? await observers[0].GetDeploymentAsync(
+                    activation.Requirements.Header.ServiceKey,
+                    activation.WorkerGraphDigest ?? activation.GraphDigest,
+                    activation.ActivationId,
+                    cancellationToken)
+                : configuredWorker;
+            return (worker, null);
+        }
+        catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            HostPreflightReport unavailable = new(
+                [],
+                [new(activation.Role, "BF216", "worker-deployment", "observation unavailable",
+                    source.At("/workerDeployment"), "The worker deployment readiness observation could not complete.")]);
+            return (null, unavailable);
+        }
     }
 
     private static HostActivationCheck WithConfiguredResources(IServiceProvider services, HostActivationCheck activation)

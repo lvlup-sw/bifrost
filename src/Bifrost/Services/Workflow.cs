@@ -8,6 +8,7 @@
 using System.Collections;
 using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
+using Bifrost.Collections;
 using Bifrost.Definitions;
 
 namespace Bifrost.Services;
@@ -947,13 +948,28 @@ public abstract class Workflow<TState> : IWorkflow<TState>
     {
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(reduce);
+        var actions = new OutcomeReducer<TResult>(reduce);
         return Dispatch(key ?? job.Key, job, request, deadline,
-            (state, result) => reduce(state, new DispatchOutcome<TResult>.Succeeded(result)),
-            (state, failure) => reduce(state, new DispatchOutcome<TResult>.Failed(failure)),
-            (state, cancellation) => reduce(state, new DispatchOutcome<TResult>.Cancelled(cancellation)),
-            (state, supersession) => reduce(state, new DispatchOutcome<TResult>.Superseded(supersession)),
-            (state, review) => reduce(state, new DispatchOutcome<TResult>.ReviewRequired(review)),
+            actions.Succeeded, actions.Failed, actions.Cancelled, actions.Superseded, actions.ReviewRequired,
             ifFailed, ifCancelled, ifSuperseded, ifReviewRequired, successLabel, Retry.Apply(policy, retry));
+    }
+
+    private sealed class OutcomeReducer<TResult>(Func<TState, DispatchOutcome<TResult>, TState> reduce)
+    {
+        internal TState Succeeded(TState state, TResult result) =>
+            reduce(state, new DispatchOutcome<TResult>.Succeeded(result));
+
+        internal TState Failed(TState state, DispatchFailure failure) =>
+            reduce(state, new DispatchOutcome<TResult>.Failed(failure));
+
+        internal TState Cancelled(TState state, DispatchCancellation cancellation) =>
+            reduce(state, new DispatchOutcome<TResult>.Cancelled(cancellation));
+
+        internal TState Superseded(TState state, DispatchSupersession supersession) =>
+            reduce(state, new DispatchOutcome<TResult>.Superseded(supersession));
+
+        internal TState ReviewRequired(TState state, DispatchReviewRequired review) =>
+            reduce(state, new DispatchOutcome<TResult>.ReviewRequired(review));
     }
 
     /// <summary>Dispatches a typed catalog job without an operation key selector.</summary>
@@ -1292,13 +1308,7 @@ public abstract class Workflow<TState> : IWorkflow<TState>
 
             if (guards.Count < cases.Length - 1)
             {
-                guards.Add(new(item.Label, state =>
-                {
-                    var selected = selector(state);
-                    return Enum.IsDefined(selected)
-                        ? EqualityComparer<TRoute>.Default.Equals(selected, item.Route)
-                        : throw new InvalidOperationException("The branch selector returned an undeclared route.");
-                }, item.Flow));
+                guards.Add(new(item.Label, new RouteGuard<TRoute>(selector, item.Route).Matches, item.Flow));
             }
         }
 
@@ -1308,6 +1318,18 @@ public abstract class Workflow<TState> : IWorkflow<TState>
         }
 
         return new(key, guards.MoveToImmutable(), cases[^1].Flow, cases[^1].Label, policy);
+    }
+
+    private sealed class RouteGuard<TRoute>(Func<TState, TRoute> selector, TRoute expectedRoute)
+        where TRoute : struct, Enum
+    {
+        internal bool Matches(TState state)
+        {
+            var selected = selector(state);
+            return Enum.IsDefined(selected)
+                ? EqualityComparer<TRoute>.Default.Equals(selected, expectedRoute)
+                : throw new InvalidOperationException("The branch selector returned an undeclared route.");
+        }
     }
 
     /// <summary>Associates a typed decision with a stable label and its flow.</summary>
@@ -1452,7 +1474,7 @@ public abstract class Workflow<TState> : IWorkflow<TState>
     {
         PortableIdentity.RequireIdentifier(scope);
         ArgumentNullException.ThrowIfNull(fragment);
-        return new(fragment.Items.Select(item => item.InScope(scope)).ToImmutableArray());
+        return new(fragment.Items.Select(scope, static (scope, item) => item.InScope(scope)).ToImmutableArray());
     }
 }
 #endif

@@ -147,21 +147,28 @@ internal static class FixtureExporter
         }
         finally
         {
+            ReleaseResources(destination, temp, moveAside, published);
+        }
+
+        static void ReleaseResources(string destination, string temp, string moveAside, bool published)
+        {
             if (Directory.Exists(temp))
             {
                 Directory.Delete(temp, recursive: true);
             }
 
-            if (!published && Directory.Exists(moveAside))
+            if (published || !Directory.Exists(moveAside))
             {
-                if (!Directory.Exists(destination))
-                {
-                    Directory.Move(moveAside, destination);
-                }
-                else
-                {
-                    Directory.Delete(moveAside, recursive: true);
-                }
+                return;
+            }
+
+            if (!Directory.Exists(destination))
+            {
+                Directory.Move(moveAside, destination);
+            }
+            else
+            {
+                Directory.Delete(moveAside, recursive: true);
             }
         }
     }

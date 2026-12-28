@@ -305,23 +305,7 @@ public sealed class ContinuationPlanner : IWorkflowIdentitySource
         };
         var after = visit with { Phase = phase, LastOutcomeRevision = outcome.Notification.Revision };
         Guid? nextCursor = nextNode is not null ? this.CreateId() : null;
-        DispatchIntent? nextIntent = null;
-        if (nextNode is not null)
-        {
-            if (targetIndex >= 0)
-            {
-                ref readonly var nextSlot = ref this.transitions.SlotAt(targetIndex);
-                if (nextSlot.Definition.Kind == NodeKind.Dispatch)
-                {
-                    this.ValidateVisit(visit.Intent.Run, nextCursor!.Value, state);
-                    nextIntent = this.PrepareSlot(visit.Intent.Run, in nextSlot, nextCursor!.Value, state);
-                }
-            }
-            else if (this.transitions.Nodes[nextNode].Kind == NodeKind.Dispatch)
-            {
-                nextIntent = this.Prepare(visit.Intent.Run, nextNode, nextCursor!.Value, state);
-            }
-        }
+        DispatchIntent? nextIntent = this.TryPrepareNextDispatch(visit.Intent.Run, nextNode, targetIndex, nextCursor, state);
 
         if (nextCursor == visit.Intent.CursorId || nextIntent?.InvocationId == visit.Intent.InvocationId)
         {
@@ -329,6 +313,36 @@ public sealed class ContinuationPlanner : IWorkflowIdentitySource
         }
 
         return new ContinuationDecision(ContinuationDisposition.Selected, new(visit, after, state, nextNode, nextCursor, nextIntent));
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private DispatchIntent? TryPrepareNextDispatch(
+        WorkflowRunIdentity run,
+        string? nextNode,
+        int targetIndex,
+        Guid? nextCursor,
+        JsonElement state)
+    {
+        if (nextNode is null || nextCursor is not { } cursorId)
+        {
+            return null;
+        }
+
+        if (targetIndex >= 0)
+        {
+            ref readonly var nextSlot = ref this.transitions.SlotAt(targetIndex);
+            if (nextSlot.Definition.Kind != NodeKind.Dispatch)
+            {
+                return null;
+            }
+
+            this.ValidateVisit(run, cursorId, state);
+            return this.PrepareSlot(run, in nextSlot, cursorId, state);
+        }
+
+        return this.transitions.Nodes[nextNode].Kind == NodeKind.Dispatch
+            ? this.Prepare(run, nextNode, cursorId, state)
+            : null;
     }
 
     private bool Matches(WorkflowRunIdentity run) => run.Workflow == this.transitions.Key && run.GraphDigest == this.graphDigest
@@ -363,11 +377,13 @@ public sealed class ContinuationPlanner : IWorkflowIdentitySource
 
             foreach (var workflow in manifest.Workflows)
             {
-                if (transitions.Matches(workflow))
+                if (!transitions.Matches(workflow))
                 {
-                    this.verifiedTables.TryAdd(transitions, VerifiedSentinel);
-                    return true;
+                    continue;
                 }
+
+                this.verifiedTables.TryAdd(transitions, VerifiedSentinel);
+                return true;
             }
 
             return false;

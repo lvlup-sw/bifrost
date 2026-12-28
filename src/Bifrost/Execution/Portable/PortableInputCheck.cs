@@ -191,15 +191,9 @@ internal static class PortableInputCheck
                         continue;
                     case JsonTokenType.EndObject:
                         var ended = this.levels[--this.depth];
-                        if (ended.Shape?.Required is { } required)
+                        if (!HasAllRequiredMembers(ended))
                         {
-                            foreach (var member in required)
-                            {
-                                if (!ended.Names.Contains(member))
-                                {
-                                    return this.Fault(PortableInputFaultKind.Schema);
-                                }
-                            }
+                            return this.Fault(PortableInputFaultKind.Schema);
                         }
 
                         continue;
@@ -227,6 +221,24 @@ internal static class PortableInputCheck
             }
 
             return null;
+        }
+
+        private static bool HasAllRequiredMembers(Level ended)
+        {
+            if (ended.Shape?.Required is not { } required)
+            {
+                return true;
+            }
+
+            foreach (var member in required)
+            {
+                if (!ended.Names.Contains(member))
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         /// <summary>Gives the schema of the value that starts now, and counts it in its array.</summary>

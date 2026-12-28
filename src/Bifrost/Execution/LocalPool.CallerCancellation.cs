@@ -1,12 +1,12 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+
+using Bifrost.Conventions;
 
 namespace Bifrost.Execution;
 
 internal sealed partial class LocalPool
 {
-    // Only admission and idle cleanup touch the slot table, under the pool gate. A caller
-    // with many pending jobs shares one relay with sharded reference counts and no per-ticket unwatch locks.
-    // Unique tokens continue to use their own sources directly.
     private const int CallerSlotCount = 4;
     private const int FastCallerProbeCount = 16;
     private CallerSlot[]? callerSlots;
@@ -35,47 +35,17 @@ internal sealed partial class LocalPool
 
         var probes = this.EnsureFastCallerProbes();
         int probeIndex = (int)((uint)(Environment.CurrentManagedThreadId * -1640531527) >> 28);
-        bool seenTwice;
-        using (probes[probeIndex].Gate.EnterScope())
-        {
-            seenTwice = probes[probeIndex].LastCaller == caller;
-            if (!seenTwice)
-            {
-                probes[probeIndex].LastCaller = caller;
-            }
-        }
-
-        if (!seenTwice)
+        if (!ProbeSeenCallerTwice(ref probes[probeIndex], caller))
         {
             relayShard = 0;
             return null;
         }
 
         var relayGate = this.EnsureFastCallerLock();
-        CallerRelay? toRelease = null;
-        using (relayGate.EnterScope())
+        if (this.TryRetainExistingFastRelay(relayGate, caller, candidateShard, out var existing, out var toRelease))
         {
-            var slots = this.fastCallerSlots;
-            if (slots is not null)
-            {
-                for (int i = 0; i < slots.Length; i++)
-                {
-                    ref var slot = ref slots[i];
-                    if (slot.Caller == caller && slot.Relay is { } existing)
-                    {
-                        if (existing.TryRetainShared(candidateShard))
-                        {
-                            Volatile.Write(ref this.fastSharedCaller, new(caller, existing));
-                            relayShard = candidateShard;
-                            return existing;
-                        }
-
-                        toRelease = existing;
-                        slot = default;
-                        break;
-                    }
-                }
-            }
+            relayShard = candidateShard;
+            return existing;
         }
 
         if (toRelease is not null)
@@ -96,45 +66,7 @@ internal sealed partial class LocalPool
             return null;
         }
 
-        CallerRelay? winner = null;
-        bool staleWinner = false;
-        using (relayGate.EnterScope())
-        {
-            var slots = this.fastCallerSlots ??= new CallerSlot[CallerSlotCount];
-            int freeIndex = -1;
-            for (int i = 0; i < slots.Length; i++)
-            {
-                ref var slot = ref slots[i];
-                if (slot.Caller == caller && slot.Relay is { } existing)
-                {
-                    if (existing.TryRetainShared(candidateShard))
-                    {
-                        winner = existing;
-                    }
-                    else
-                    {
-                        toRelease = existing;
-                        slot = default;
-                        staleWinner = true;
-                    }
-
-                    break;
-                }
-
-                if (freeIndex < 0 && slot.Relay is null)
-                {
-                    freeIndex = i;
-                }
-            }
-
-            if (winner is null && !staleWinner)
-            {
-                int target = freeIndex >= 0 ? freeIndex : (this.fastCallerHand++ & (CallerSlotCount - 1));
-                toRelease = slots[target].Relay;
-                slots[target] = new() { Caller = caller, Relay = created };
-            }
-        }
-
+        this.PublishOrJoinFastRelay(relayGate, caller, candidateShard, created, out var winner, out bool staleWinner, out toRelease);
         toRelease?.ReleaseTableReference();
         if (winner is not null)
         {
@@ -160,6 +92,123 @@ internal sealed partial class LocalPool
 
         relayShard = candidateShard;
         return created;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool ProbeSeenCallerTwice(ref FastCallerProbe probe, CancellationToken caller)
+    {
+        using var scope = probe.Gate.EnterScope();
+        if (probe.LastCaller == caller)
+        {
+            return true;
+        }
+
+        probe.LastCaller = caller;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryRetainExistingFastRelay(
+        Lock relayGate,
+        CancellationToken caller,
+        byte candidateShard,
+        out CallerRelay? retained,
+        out CallerRelay? toRelease)
+    {
+        using var scope = relayGate.EnterScope();
+        retained = null;
+        toRelease = null;
+        var slots = this.fastCallerSlots;
+        if (slots is null)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < slots.Length; i++)
+        {
+            ref var slot = ref slots[i];
+            if (slot.Caller != caller || slot.Relay is not { } existing)
+            {
+                continue;
+            }
+
+            if (existing.TryRetainShared(candidateShard))
+            {
+                Volatile.Write(ref this.fastSharedCaller, new(caller, existing));
+                retained = existing;
+                return true;
+            }
+
+            toRelease = existing;
+            slot = default;
+            return false;
+        }
+
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void PublishOrJoinFastRelay(
+        Lock relayGate,
+        CancellationToken caller,
+        byte candidateShard,
+        CallerRelay created,
+        out CallerRelay? winner,
+        out bool staleWinner,
+        out CallerRelay? toRelease)
+    {
+        using var scope = relayGate.EnterScope();
+        winner = null;
+        staleWinner = false;
+        toRelease = null;
+        var slots = this.fastCallerSlots ??= new CallerSlot[CallerSlotCount];
+        int freeIndex = -1;
+        for (int i = 0; i < slots.Length; i++)
+        {
+            ref var slot = ref slots[i];
+            if (slot.Caller == caller && slot.Relay is { } existing)
+            {
+                ResolveExistingFastSlot(ref slot, existing, candidateShard, out winner, out staleWinner, out toRelease);
+                break;
+            }
+
+            if (freeIndex < 0 && slot.Relay is null)
+            {
+                freeIndex = i;
+            }
+        }
+
+        if (winner is not null || staleWinner)
+        {
+            return;
+        }
+
+        int target = freeIndex >= 0 ? freeIndex : (this.fastCallerHand++ & (CallerSlotCount - 1));
+        toRelease = slots[target].Relay;
+        slots[target] = new() { Caller = caller, Relay = created };
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ResolveExistingFastSlot(
+        ref CallerSlot slot,
+        CallerRelay existing,
+        byte candidateShard,
+        out CallerRelay? winner,
+        out bool staleWinner,
+        out CallerRelay? toRelease)
+    {
+        if (existing.TryRetainShared(candidateShard))
+        {
+            winner = existing;
+            staleWinner = false;
+            toRelease = null;
+            return;
+        }
+
+        winner = null;
+        toRelease = existing;
+        slot = default;
+        staleWinner = true;
     }
 
     private FastCallerProbe[] EnsureFastCallerProbes()
@@ -204,26 +253,7 @@ internal sealed partial class LocalPool
             ref var slot = ref slots[i];
             if (slot.Caller == caller)
             {
-                if (slot.Relay is { } existing)
-                {
-                    if (existing.IsCallerCancelled)
-                    {
-                        existing.ReleaseTableReference();
-                        slot = default;
-                        relayShard = 0;
-                        return null;
-                    }
-
-                    relayShard = (byte)(sequence & (CallerRelay.ShardCount - 1));
-                    existing.Retain(relayShard);
-                    return existing;
-                }
-
-                var created = new CallerRelay(this, caller);
-                slot.Relay = created;
-                relayShard = (byte)(sequence & (CallerRelay.ShardCount - 1));
-                created.Retain(relayShard);
-                return created;
+                return this.AcquireMatchedCallerSlot(ref slot, caller, sequence, out relayShard);
             }
 
             if (freeIndex < 0 && !slot.Caller.CanBeCanceled && slot.Relay is null)
@@ -239,6 +269,35 @@ internal sealed partial class LocalPool
         return null;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private CallerRelay? AcquireMatchedCallerSlot(
+        ref CallerSlot slot,
+        CancellationToken caller,
+        long sequence,
+        out byte relayShard)
+    {
+        if (slot.Relay is { } existing)
+        {
+            if (existing.IsCallerCancelled)
+            {
+                existing.ReleaseTableReference();
+                slot = default;
+                relayShard = 0;
+                return null;
+            }
+
+            relayShard = (byte)(sequence & (CallerRelay.ShardCount - 1));
+            existing.Retain(relayShard);
+            return existing;
+        }
+
+        var created = new CallerRelay(this, caller);
+        slot.Relay = created;
+        relayShard = (byte)(sequence & (CallerRelay.ShardCount - 1));
+        created.Retain(relayShard);
+        return created;
+    }
+
     private void ClearCallerRelays()
     {
         Volatile.Write(ref this.fastSharedCaller, null);
@@ -246,23 +305,11 @@ internal sealed partial class LocalPool
         {
             for (int i = 0; i < probes.Length; i++)
             {
-                using (probes[i].Gate.EnterScope())
-                {
-                    probes[i].LastCaller = default;
-                }
+                ClearFastProbe(ref probes[i]);
             }
         }
 
-        CallerSlot[]? fastSlots = null;
-        if (Volatile.Read(ref this.fastCallerLock) is { } fastLock)
-        {
-            using (fastLock.EnterScope())
-            {
-                fastSlots = this.fastCallerSlots;
-                this.fastCallerSlots = null;
-            }
-        }
-
+        var fastSlots = this.DetachFastCallerSlots();
         if (fastSlots is not null)
         {
             for (int i = 0; i < fastSlots.Length; i++)
@@ -271,7 +318,11 @@ internal sealed partial class LocalPool
             }
         }
 
-        if (this.callerSlots is not { } slots) return;
+        if (this.callerSlots is not { } slots)
+        {
+            return;
+        }
+
         this.callerSlots = null;
         for (int i = 0; i < slots.Length; i++)
         {
@@ -279,86 +330,131 @@ internal sealed partial class LocalPool
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ClearFastProbe(ref FastCallerProbe probe)
+    {
+        using var scope = probe.Gate.EnterScope();
+        probe.LastCaller = default;
+    }
+
+    private CallerSlot[]? DetachFastCallerSlots()
+    {
+        if (Volatile.Read(ref this.fastCallerLock) is not { } fastLock)
+        {
+            return null;
+        }
+
+        using var scope = fastLock.EnterScope();
+        var fastSlots = this.fastCallerSlots;
+        this.fastCallerSlots = null;
+        return fastSlots;
+    }
+
     private void CancelMatchingQueued(CallerRelay? relay)
     {
-        using (this.EnterPool())
+        using var poolScope = this.EnterPool();
+        int fastCancelled = this.fastEngine?.CancelMatchingQuiesced(relay) ?? 0;
+        if (fastCancelled > 0)
         {
-            int fastCancelled = this.fastEngine?.CancelMatchingQuiesced(relay) ?? 0;
-            if (fastCancelled > 0)
-            {
-                ExecutionTelemetry.ChangePending(-fastCancelled);
-                for (int i = 0; i < fastCancelled && this.waiterHead is not null; i++)
-                {
-                    this.SignalCapacity();
-                }
-            }
-
-            if (this.pending == 0)
-            {
-                if (fastCancelled > 0)
-                {
-                    this.SignalDrained();
-                }
-
-                return;
-            }
-
-            int totalCancelled = 0;
-            List<string>? emptyTenants = null;
-            List<string>? emptyKeys = null;
-            foreach (var tenant in this.tenants.Values)
-            {
-                emptyKeys?.Clear();
-                foreach (var key in tenant.Keys.Values)
-                {
-                    int keyCancelled = key.CancelMatching(relay, this);
-                    if (keyCancelled == 0) continue;
-                    tenant.Pending -= keyCancelled;
-                    this.pending -= keyCancelled;
-                    totalCancelled += keyCancelled;
-                    this.UpdateTurnCore(tenant, key, removeEmpty: false);
-                    if (key.Active == 0 && key.Count == 0 && key.Parked == 0)
-                    {
-                        (emptyKeys ??= []).Add(key.Name);
-                    }
-                }
-
-                if (emptyKeys is { Count: > 0 })
-                {
-                    foreach (var keyName in emptyKeys)
-                    {
-                        if (tenant.Keys.Remove(keyName, out var removedKey))
-                        {
-                            removedKey.Attached = false;
-                        }
-                    }
-                }
-
-                if (tenant.Active == 0 && tenant.Pending == 0)
-                {
-                    (emptyTenants ??= []).Add(tenant.Name);
-                }
-            }
-
-            if (emptyTenants is { Count: > 0 })
-            {
-                foreach (var tenantName in emptyTenants)
-                {
-                    if (this.tenants.Remove(tenantName, out var removedTenant))
-                    {
-                        removedTenant.Attached = false;
-                    }
-                }
-            }
-
-            if (totalCancelled == 0) return;
-            ExecutionTelemetry.ChangePending(-totalCancelled);
-            for (int i = 0; i < totalCancelled && this.waiterHead is not null; i++)
+            ExecutionTelemetry.ChangePending(-fastCancelled);
+            for (int i = 0; i < fastCancelled && this.waiterHead is not null; i++)
             {
                 this.SignalCapacity();
             }
+        }
 
-            this.SignalDrained();
+        if (this.pending == 0)
+        {
+            if (fastCancelled > 0)
+            {
+                this.SignalDrained();
+            }
+
+            return;
+        }
+
+        int totalCancelled = 0;
+        List<string>? emptyTenants = null;
+        List<string>? emptyKeys = null;
+        foreach (var tenant in this.tenants.Values)
+        {
+            totalCancelled += this.CancelTenantMatchingLocked(tenant, relay, ref emptyKeys);
+            PruneEmptyTenantKeysLocked(tenant, emptyKeys);
+            if (tenant.Active == 0 && tenant.Pending == 0)
+            {
+                (emptyTenants ??= []).Add(tenant.Name);
+            }
+        }
+
+        this.PruneEmptyTenantsLocked(emptyTenants);
+        if (totalCancelled == 0)
+        {
+            return;
+        }
+
+        ExecutionTelemetry.ChangePending(-totalCancelled);
+        for (int i = 0; i < totalCancelled && this.waiterHead is not null; i++)
+        {
+            this.SignalCapacity();
+        }
+
+        this.SignalDrained();
+    }
+
+    private int CancelTenantMatchingLocked(TenantQueue tenant, CallerRelay? relay, ref List<string>? emptyKeys)
+    {
+        emptyKeys?.Clear();
+        int tenantCancelled = 0;
+        foreach (var key in tenant.Keys.Values)
+        {
+            int keyCancelled = key.CancelMatching(relay, this);
+            if (keyCancelled == 0)
+            {
+                continue;
+            }
+
+            tenant.Pending -= keyCancelled;
+            this.pending -= keyCancelled;
+            tenantCancelled += keyCancelled;
+            this.UpdateTurnCore(tenant, key, removeEmpty: false);
+            if (key.Active == 0 && key.Count == 0 && key.Parked == 0)
+            {
+                (emptyKeys ??= []).Add(key.Name);
+            }
+        }
+
+        return tenantCancelled;
+    }
+
+    private static void PruneEmptyTenantKeysLocked(TenantQueue tenant, List<string>? emptyKeys)
+    {
+        if (emptyKeys is not { Count: > 0 })
+        {
+            return;
+        }
+
+        foreach (var keyName in emptyKeys)
+        {
+            if (tenant.Keys.Remove(keyName, out var removedKey))
+            {
+                removedKey.Attached = false;
+            }
+        }
+    }
+
+    private void PruneEmptyTenantsLocked(List<string>? emptyTenants)
+    {
+        if (emptyTenants is not { Count: > 0 })
+        {
+            return;
+        }
+
+        foreach (var tenantName in emptyTenants)
+        {
+            if (this.tenants.Remove(tenantName, out var removedTenant))
+            {
+                removedTenant.Attached = false;
+            }
         }
     }
 
@@ -395,9 +491,7 @@ internal sealed partial class LocalPool
         internal const int ShardCount = 16;
 
         private readonly LocalPool pool;
-        private readonly CancellationTokenSource signal = new();
-        private readonly CancellationTokenRegistration abortUpstream;
-        private CancellationTokenRegistration upstream;
+        private RelaySignal cancellation;
         private readonly PaddedRelayShard[] shards = new PaddedRelayShard[ShardCount];
         private int rootReferences;
         private int callerCancelled;
@@ -406,56 +500,50 @@ internal sealed partial class LocalPool
         {
             this.pool = pool;
             this.rootReferences = 2;
-            this.abortUpstream = pool.abortSignal.Token.UnsafeRegister(
-                static s =>
-                {
-                    if (s is CallerRelay relay)
-                    {
-                        relay.CancelFromAbort();
-                    }
-                },
-                this);
+            this.cancellation.Initialize(pool.abortSignal.Token, this);
         }
 
         internal CallerRelay(LocalPool pool, CancellationToken caller)
         {
             this.pool = pool;
             this.rootReferences = 1;
-            this.abortUpstream = pool.abortSignal.Token.UnsafeRegister(
-                static s =>
-                {
-                    if (s is CallerRelay relay)
-                    {
-                        relay.CancelFromAbort();
-                    }
-                },
-                this);
-            this.upstream = caller.UnsafeRegister(
-                static s =>
-                {
-                    if (s is CallerRelay relay)
-                    {
-                        relay.CancelFromCaller();
-                    }
-                },
-                this);
+            this.cancellation.Initialize(pool.abortSignal.Token, this);
+            this.cancellation.Attach(caller, this);
         }
 
         internal void BindUpstream(CancellationToken caller)
         {
-            this.upstream = caller.UnsafeRegister(
-                static s =>
-                {
-                    if (s is CallerRelay relay)
-                    {
-                        relay.CancelFromCaller();
-                    }
-                },
-                this);
+            this.cancellation.Attach(caller, this);
             this.ReleaseRoot();
         }
 
-        internal CancellationToken Token => this.signal.Token;
+        /// <summary>The relay retains the linked signal until every shard and synchronous callback has exited.</summary>
+        [ResourcePrimitive]
+        private struct RelaySignal : IDisposable
+        {
+            private CancellationTokenRegistration abortUpstream;
+            private CancellationTokenRegistration upstream;
+
+            internal CancellationTokenSource Source { get; private set; }
+
+            internal void Initialize(CancellationToken abort, CallerRelay relay)
+            {
+                this.Source = new();
+                this.abortUpstream = abort.UnsafeRegister(static state => ((CallerRelay)state!).CancelFromAbort(), relay);
+            }
+
+            internal void Attach(CancellationToken caller, CallerRelay relay) =>
+                this.upstream = caller.UnsafeRegister(static state => ((CallerRelay)state!).CancelFromCaller(), relay);
+
+            public void Dispose()
+            {
+                this.upstream.Unregister();
+                this.abortUpstream.Unregister();
+                this.Source.Dispose();
+            }
+        }
+
+        internal CancellationToken Token => this.cancellation.Source.Token;
 
         internal bool IsCallerCancelled => Volatile.Read(ref this.callerCancelled) != 0;
 
@@ -488,8 +576,10 @@ internal sealed partial class LocalPool
             return true;
         }
 
-        // Unregister releases the upstream registrations without waiting for a callback that may need the
-        // pool gate.
+        /// <summary>
+        /// Releases a shard reference; when the last shard drains, unregistering upstream registrations
+        /// does not block waiting for a callback that may need the pool gate.
+        /// </summary>
         internal void Release(byte shard)
         {
             if (Interlocked.Decrement(ref this.shards[shard].LocalReferences) == 0)
@@ -502,10 +592,12 @@ internal sealed partial class LocalPool
 
         private void ReleaseRoot()
         {
-            if (Interlocked.Decrement(ref this.rootReferences) != 0) return;
-            this.upstream.Unregister();
-            this.abortUpstream.Unregister();
-            this.signal.Dispose();
+            if (Interlocked.Decrement(ref this.rootReferences) != 0)
+            {
+                return;
+            }
+
+            this.cancellation.Dispose();
         }
 
         private bool TryRetainForCallback()
@@ -514,47 +606,56 @@ internal sealed partial class LocalPool
             while (count != 0)
             {
                 int previous = Interlocked.CompareExchange(ref this.rootReferences, count + 1, count);
-                if (previous == count) return true;
+                if (previous == count)
+                {
+                    return true;
+                }
+
                 count = previous;
             }
 
             return false;
         }
 
-        // Keep the source alive during synchronous propagation. A callback that has lost its last
-        // consumer can return immediately.
+        /// <summary>
+        /// Keeps the source alive during synchronous propagation. A callback that has lost its last consumer returns immediately.
+        /// </summary>
         private void CancelFromCaller()
         {
-            if (!this.TryRetainForCallback()) return;
-            try
+            if (!this.TryRetainForCallback())
             {
-                Volatile.Write(ref this.callerCancelled, 1);
-                try
-                {
-                    this.pool.CancelMatchingQueued(this);
-                }
-                finally
-                {
-                    this.signal.Cancel();
-                }
+                return;
             }
-            finally
-            {
-                this.ReleaseRoot();
-            }
+
+            using var rootScope = new CallbackRootScope(this);
+            Volatile.Write(ref this.callerCancelled, 1);
+            using var cancelScope = new SignalCancelScope(this.cancellation.Source);
+            this.pool.CancelMatchingQueued(this);
         }
 
         private void CancelFromAbort()
         {
-            if (!this.TryRetainForCallback()) return;
-            try
+            if (!this.TryRetainForCallback())
             {
-                this.signal.Cancel();
+                return;
             }
-            finally
-            {
-                this.ReleaseRoot();
-            }
+
+            using var rootScope = new CallbackRootScope(this);
+            this.cancellation.Source.Cancel();
+        }
+
+        [MustScopeResource]
+        [ResourcePrimitive]
+        private readonly struct CallbackRootScope(CallerRelay relay) : IDisposable
+        {
+            public void Dispose() => relay.ReleaseRoot();
+        }
+
+        [MustScopeResource]
+        [ResourcePrimitive]
+        private readonly struct SignalCancelScope(CancellationTokenSource signal) : IDisposable
+        {
+            public void Dispose() => signal.Cancel();
         }
     }
 }

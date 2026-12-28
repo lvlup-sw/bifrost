@@ -9,6 +9,8 @@ using EffectScope = (string Tenant, string EffectScope);
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
+using Bifrost.Concurrency;
+
 namespace Bifrost.Execution;
 
 /// <summary>Identifies a memoized sub-step scoped to an authorized tenant and stable effect root.</summary>
@@ -216,12 +218,14 @@ public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
     // Under the retention lock, only after the last pin and its sibling callbacks drain.
     private void RemoveEffect(EffectScope key)
     {
-        if (this.effects.TryRemove(key, out var entries))
+        if (!this.effects.TryRemove(key, out var entries))
         {
-            this.effectsCount--;
-            foreach (var pair in entries) pair.Value.Operation?.Gate.Dispose();
-            this.UntrackGuidScopeIfAbsentLocked(key);
+            return;
         }
+
+        this.effectsCount--;
+        foreach (var pair in entries) pair.Value.Operation?.Dispose();
+        this.UntrackGuidScopeIfAbsentLocked(key);
     }
 
     private void TrackGuidScopeLocked(EffectScope scope)
@@ -253,11 +257,13 @@ public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
         for (int i = 0; i < 32; i++)
         {
             char ch = effectScope[i];
-            if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')))
+            if ((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'))
             {
-                effectId = default;
-                return false;
+                continue;
             }
+
+            effectId = default;
+            return false;
         }
 
         return Guid.TryParseExact(effectScope.AsSpan(), "N", out effectId);
@@ -269,12 +275,14 @@ public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
     private void Retain(EffectScope scope)
     {
         this.retained.Add(scope, this.inactive.AddLast(scope));
-        if (this.retained.Count > this.maxEffects && this.inactive.First is { } oldest)
+        if (this.retained.Count <= this.maxEffects || this.inactive.First is not { } oldest)
         {
-            this.inactive.RemoveFirst();
-            this.retained.Remove(oldest.Value);
-            this.RemoveEffect(oldest.Value);
+            return;
         }
+
+        this.inactive.RemoveFirst();
+        this.retained.Remove(oldest.Value);
+        this.RemoveEffect(oldest.Value);
     }
 
     private static void ValidateKey(AttemptStepKey key)
@@ -297,17 +305,27 @@ public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
 
     // Pin the supplier and schema even if the callback throws. A schema-less ordinary
     // memo must never satisfy a metered read or overwrite a pending operation.
-    internal OperationMemo BindOperation(AttemptStepKey key, string dependency, string schemaId)
+    internal ValueTask<AsyncMutex.Lease> AcquireOperationAsync(
+        AttemptStepKey key, string dependency, string schemaId, CancellationToken token, out OperationMemo memo)
     {
         var steps = this.GetSteps((key.Tenant, key.EffectScope));
-        var entry = steps.GetOrAdd(key.StepKey, static (_, binding) =>
-            new Entry(default, binding.Schema, new OperationMemo(binding.Dependency)), (Dependency: dependency, Schema: schemaId));
+        if (!steps.TryGetValue(key.StepKey, out var entry))
+        {
+            using var candidate = ResourceAcquisition.Own(new OperationMemo(dependency));
+            entry = steps.GetOrAdd(key.StepKey, new Entry(default, schemaId, candidate.Value));
+            if (ReferenceEquals(entry.Operation, candidate.Value))
+            {
+                candidate.CommitTo(steps);
+            }
+        }
+
         if (entry.Operation is not { } operation || operation.Dependency != dependency || entry.SchemaId != schemaId)
         {
             throw new InvalidOperationException("The step was bound to a different operation or schema.");
         }
 
-        return operation;
+        memo = operation;
+        return operation.Gate.AcquireAsync(token);
     }
 
     private static void RequireOrdinaryStep(Entry entry)
@@ -316,11 +334,13 @@ public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
             throw new InvalidOperationException("The step is reserved for a metered operation.");
     }
 
-    internal sealed class OperationMemo(string dependency)
+    internal sealed class OperationMemo(string dependency) : IDisposable
     {
         internal string Dependency { get; } = dependency;
-        internal SemaphoreSlim Gate { get; } = new(1, 1);
+        internal AsyncMutex Gate { get; } = new();
         internal JsonElement? Result { get; set; }
+
+        public void Dispose() => this.Gate.Dispose();
     }
 
     private readonly record struct Entry(JsonElement Value, string? SchemaId, OperationMemo? Operation = null);

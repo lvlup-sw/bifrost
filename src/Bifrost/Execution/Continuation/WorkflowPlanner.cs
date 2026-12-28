@@ -161,18 +161,21 @@ internal struct WalkFunctions(IContinuationBindings bindings, PortableWorkflowPl
     /// <param name="cursor">The cursor.</param>
     public void Complete(ref PlanCursor cursor)
     {
-        if (this.frame is { } open)
+        if (this.frame is not { } open)
         {
-            this.frame = null;
-            try
-            {
-                cursor.State = open.State();
-            }
-            finally
-            {
-                open.Return();
-            }
+            return;
         }
+
+        this.frame = null;
+        using var returnScope = new FrameReturnScope(open);
+        cursor.State = open.State();
+    }
+
+    [Bifrost.Conventions.MustScopeResource]
+    [Bifrost.Conventions.ResourcePrimitive]
+    private readonly struct FrameReturnScope(PortableFrame frame) : IDisposable
+    {
+        public void Dispose() => frame.Return();
     }
 }
 
@@ -298,57 +301,51 @@ internal sealed class WorkflowPlanner(WorkflowTransitionTable table, IContinuati
     public bool Walk(ref PlanCursor cursor, int stopAt = -1)
     {
         var functions = new WalkFunctions(bindings, this.plan);
+        using var completion = new WalkCompletionScope(ref functions, ref cursor);
         int visited = 0;
-        try
+        while (visited < SegmentLimit && cursor.Node >= 0 && cursor.Node != stopAt)
         {
-            while (visited < SegmentLimit && cursor.Node >= 0 && cursor.Node != stopAt)
+            ref readonly var slot = ref table.SlotAt(cursor.Node);
+            var definition = slot.Definition;
+            switch (definition.Kind)
             {
-                ref readonly var slot = ref table.SlotAt(cursor.Node);
-                var definition = slot.Definition;
-                switch (definition.Kind)
+                case NodeKind.Step:
                 {
-                    case NodeKind.Step:
-                    {
-                        var next = this.Edge(in slot, EdgeKind.Next, out int target);
-                        functions.Step(definition.Function!, cursor.Node, ref cursor);
-                        cursor.Node = this.Target(next, target);
-                        break;
-                    }
-
-                    case NodeKind.Branch:
-                    {
-                        var selected = table.SelectBranchSlot(in slot, cursor.Node, ref functions, cursor.State, out int target);
-                        cursor.Node = this.Target(selected, target);
-                        break;
-                    }
-
-                    case NodeKind.Loop:
-                    {
-                        int loop = slot.LoopSlotIndex;
-                        int count = cursor.Iterations[loop];
-                        var selected = table.SelectLoopSlot(in slot, cursor.Node, count, ref functions, cursor.State, out int target);
-                        cursor.Iterations[loop] = selected.Kind == EdgeKind.Iterate ? count + 1 : 0;
-                        cursor.Node = this.Target(selected, target);
-                        break;
-                    }
-
-                    default:
-                        return visited != 0;
+                    var next = this.Edge(in slot, EdgeKind.Next, out int target);
+                    functions.Step(definition.Function!, cursor.Node, ref cursor);
+                    cursor.Node = this.Target(next, target);
+                    break;
                 }
 
-                visited++;
-                if (this.plan is not null)
+                case NodeKind.Branch:
                 {
-                    PortableBudget.Current?.ChargeNodes(1);
+                    var selected = table.SelectBranchSlot(in slot, cursor.Node, ref functions, cursor.State, out int target);
+                    cursor.Node = this.Target(selected, target);
+                    break;
                 }
+
+                case NodeKind.Loop:
+                {
+                    int loop = slot.LoopSlotIndex;
+                    int count = cursor.Iterations[loop];
+                    var selected = table.SelectLoopSlot(in slot, cursor.Node, count, ref functions, cursor.State, out int target);
+                    cursor.Iterations[loop] = selected.Kind == EdgeKind.Iterate ? count + 1 : 0;
+                    cursor.Node = this.Target(selected, target);
+                    break;
+                }
+
+                default:
+                    return visited != 0;
             }
 
-            return visited != 0;
+            visited++;
+            if (this.plan is not null)
+            {
+                PortableBudget.Current?.ChargeNodes(1);
+            }
         }
-        finally
-        {
-            functions.Complete(ref cursor);
-        }
+
+        return visited != 0;
     }
 
     /// <summary>Boundary selection. It finds the edge that leaves a node for one outcome kind.</summary>
@@ -579,5 +576,15 @@ internal sealed class WorkflowPlanner(WorkflowTransitionTable table, IContinuati
             ? bindings.Invoke(deadlineFunction, arguments).GetDateTimeOffset().ToUniversalTime()
             : defaultDeadline.ToUniversalTime();
         return new PreparedDispatch(invocationId, request, operation, deadline);
+    }
+
+    [Bifrost.Conventions.MustScopeResource]
+    [Bifrost.Conventions.ResourcePrimitive]
+    private readonly ref struct WalkCompletionScope(ref WalkFunctions functions, ref PlanCursor cursor) : IDisposable
+    {
+        private readonly ref WalkFunctions functions = ref functions;
+        private readonly ref PlanCursor cursor = ref cursor;
+
+        public void Dispose() => this.functions.Complete(ref this.cursor);
     }
 }

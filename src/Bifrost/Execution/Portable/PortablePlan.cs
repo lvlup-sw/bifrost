@@ -10,6 +10,7 @@ using System.Collections.Frozen;
 using System.Collections.Immutable;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using Bifrost.Collections;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -129,15 +130,11 @@ internal sealed class PortableFunctions : IContinuationBindings
 
         var program = this.Program(binding);
         this.Observer?.Invoke(binding);
-        var frame = PortableFrame.Rent(this.Counters, arguments.Length > 0 ? arguments[0] : default, arguments.Length > 1 ? arguments[1] : default);
-        try
-        {
-            return frame.Evaluate(program);
-        }
-        finally
-        {
-            frame.Return();
-        }
+        using var rented = new RentedFrameScope(PortableFrame.Rent(
+            this.Counters,
+            arguments.Length > 0 ? arguments[0] : default,
+            arguments.Length > 1 ? arguments[1] : default));
+        return rented.Frame.Evaluate(program);
     }
 
     /// <summary>Evaluates a function that gives a duration, such as the function of a sleep.</summary>
@@ -148,15 +145,8 @@ internal sealed class PortableFunctions : IContinuationBindings
     {
         var program = this.Program(function);
         this.Observer?.Invoke(function);
-        var frame = PortableFrame.Rent(this.Counters, state);
-        try
-        {
-            return frame.Span(program);
-        }
-        finally
-        {
-            frame.Return();
-        }
+        using var rented = new RentedFrameScope(PortableFrame.Rent(this.Counters, state));
+        return rented.Frame.Span(program);
     }
 
     /// <summary>Evaluates the state function of a run migration.</summary>
@@ -169,15 +159,8 @@ internal sealed class PortableFunctions : IContinuationBindings
         var program = this.migrations.TryGetValue(migration, out var found)
             ? found
             : throw new InvalidOperationException("The migration is not part of this program.");
-        var frame = PortableFrame.Rent(this.Counters, state);
-        try
-        {
-            return frame.Evaluate(program);
-        }
-        finally
-        {
-            frame.Return();
-        }
+        using var rented = new RentedFrameScope(PortableFrame.Rent(this.Counters, state));
+        return rented.Frame.Evaluate(program);
     }
 
     /// <summary>Checks an application input against a schema that the program pins, in one pass.</summary>
@@ -222,7 +205,7 @@ internal sealed class PortableFunctions : IContinuationBindings
     public PortableWorkflowCost CostOf(WorkflowTransitionTable table) =>
         this.costs.GetOrAdd(table, static (key, functions) => PortableCostModel.Analyze(
             functions.service.Graph,
-            functions.service.Graph.Workflows.First(workflow => workflow.Key == key.Key)), this);
+            functions.service.Graph.Workflows.First(key, static (key, workflow) => workflow.Key == key.Key)), this);
 
     /// <summary>Gives the plan of one workflow: the programs of its pure nodes by the integer slot of each node.</summary>
     /// <param name="table">The transition table of a workflow of this program.</param>
@@ -287,14 +270,7 @@ internal sealed class PortableFunctions : IContinuationBindings
 
             if (node.Compensation is { } compensation)
             {
-                this.Compile(compensation.Function, true, null, "state", "compensation");
-                if (compensation.Dispatch is { } undo)
-                {
-                    this.Compile(undo.Request, false, null, "state", "compensation");
-                    this.Compile(undo.Operation, false, null, "state", "compensation");
-                    this.Compile(undo.Deadline, false, null, "state", "compensation");
-                    this.Compile(undo.OnSuccess, true, null, "state", "result");
-                }
+                this.CompileCompensation(compensation);
             }
 
             this.Compile(node.Emit?.Projection, false, null, "state", "receipt");
@@ -312,11 +288,25 @@ internal sealed class PortableFunctions : IContinuationBindings
         }
     }
 
+    private void CompileCompensation(CompensationDefinition compensation)
+    {
+        this.Compile(compensation.Function, true, null, "state", "compensation");
+        if (compensation.Dispatch is not { } undo)
+        {
+            return;
+        }
+
+        this.Compile(undo.Request, false, null, "state", "compensation");
+        this.Compile(undo.Operation, false, null, "state", "compensation");
+        this.Compile(undo.Deadline, false, null, "state", "compensation");
+        this.Compile(undo.OnSuccess, true, null, "state", "result");
+    }
+
     private PortableShape? ResolveMigrationSourceShape(WorkflowMigration migration)
     {
         if (StringComparer.Ordinal.Equals(migration.SourceGraphDigest, this.service.Digest))
         {
-            var sameProgramWorkflow = this.service.Graph.Workflows.FirstOrDefault(candidate => candidate.Key == migration.SourceWorkflow);
+            var sameProgramWorkflow = this.service.Graph.Workflows.FirstOrDefault(migration, static (migration, candidate) => candidate.Key == migration.SourceWorkflow);
             return sameProgramWorkflow is null ? null : this.Shape(sameProgramWorkflow.StateSchema);
         }
 
@@ -326,15 +316,15 @@ internal sealed class PortableFunctions : IContinuationBindings
             return PortableShape.Read(recordedShape.RootElement);
         }
 
-        if (this.sourcePrograms?.Invoke(migration.SourceGraphDigest) is { } sourceProgramJson
+        if (!(this.sourcePrograms?.Invoke(migration.SourceGraphDigest) is { } sourceProgramJson
             && PortableServiceReader.TryExtractWorkflowStateShape(sourceProgramJson, migration.SourceWorkflow, out var extractedShapeJson)
-            && extractedShapeJson is not null)
+            && extractedShapeJson is not null))
         {
-            using var extractedShape = JsonDocument.Parse(extractedShapeJson);
-            return PortableShape.Read(extractedShape.RootElement);
+            return null;
         }
 
-        return null;
+        using var extractedShape = JsonDocument.Parse(extractedShapeJson);
+        return PortableShape.Read(extractedShape.RootElement);
     }
 
     /// <summary>Compiles the expression of one position. A position without an expression belongs to the host.</summary>
@@ -394,6 +384,15 @@ internal sealed class PortableFunctions : IContinuationBindings
             _ => null,
         };
     }
+
+    [Bifrost.Conventions.MustScopeResource]
+    [Bifrost.Conventions.ResourcePrimitive]
+    private readonly struct RentedFrameScope(PortableFrame frame) : IDisposable
+    {
+        public PortableFrame Frame => frame;
+
+        public void Dispose() => frame.Return();
+    }
 }
 
 /// <summary>
@@ -424,7 +423,7 @@ internal sealed class PortableWorkflowPlan
             }
             else if (slot.IsBranchPrevalidated && slot.BranchCaseEdges.All(route => route.Function?.Expression is not null))
             {
-                this.guards[node] = [.. slot.BranchCaseEdges.Select(route => functions.Program(route.Function!))];
+                this.guards[node] = CompileBranchGuards(functions, in slot);
             }
             else if (slot.IsLoopPrevalidated && slot.IterateEdge?.Function?.Expression is not null)
             {
@@ -456,6 +455,9 @@ internal sealed class PortableWorkflowPlan
         this.functions.Observer?.Invoke(function);
         return index >= 0 && this.guards[node] is { } programs ? programs[index] : this.functions.Program(function);
     }
+
+    private static PortableProgram[] CompileBranchGuards(PortableFunctions functions, in WorkflowTransitionTable.NodeSlot slot) =>
+        [.. slot.BranchCaseEdges.Select(functions, static (functions, route) => functions.Program(route.Function!))];
 }
 
 /// <summary>
@@ -464,11 +466,6 @@ internal sealed class PortableWorkflowPlan
 /// </summary>
 internal static class PortableInputs
 {
-    [ThreadStatic]
-    private static ArrayBufferWriter<byte>? reusableBuildBuffer;
-
-    [ThreadStatic]
-    private static Utf8JsonWriter? reusableBuildWriter;
     /// <summary>Makes the input <c>failure</c>: <c>PortableFailureV1</c>.</summary>
     /// <param name="code">The failure code.</param>
     /// <param name="detail">The detail, or null.</param>
@@ -625,47 +622,14 @@ internal static class PortableInputs
 
     private static JsonElement Build<T>(T value, Action<Utf8JsonWriter, T> members)
     {
-        ArrayBufferWriter<byte>? buffer = reusableBuildBuffer;
-        reusableBuildBuffer = null;
-        if (buffer is null)
-        {
-            buffer = new ArrayBufferWriter<byte>(256);
-        }
-        else
-        {
-            buffer.ResetWrittenCount();
-        }
+        using var writerScope = Bifrost.Buffers.PooledJsonWriterScope.Rent(default);
+        var writer = writerScope.Writer;
+        writer.WriteStartObject();
+        members(writer, value);
+        writer.WriteEndObject();
+        writer.Flush();
 
-        Utf8JsonWriter? writer = reusableBuildWriter;
-        reusableBuildWriter = null;
-        if (writer is null)
-        {
-            writer = new Utf8JsonWriter(buffer);
-        }
-        else
-        {
-            writer.Reset(buffer);
-        }
-
-        try
-        {
-            writer.WriteStartObject();
-            members(writer, value);
-            writer.WriteEndObject();
-            writer.Flush();
-
-            var reader = new Utf8JsonReader(buffer.WrittenSpan);
-            return JsonElement.ParseValue(ref reader);
-        }
-        finally
-        {
-            if (buffer.Capacity <= 16_384)
-            {
-                buffer.ResetWrittenCount();
-                reusableBuildBuffer = buffer;
-            }
-
-            reusableBuildWriter = writer;
-        }
+        var reader = new Utf8JsonReader(writerScope.WrittenSpan);
+        return JsonElement.ParseValue(ref reader);
     }
 }

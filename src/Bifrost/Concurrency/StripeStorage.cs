@@ -519,15 +519,9 @@ internal sealed class StripeStorage<TPayload, TPriority>
             return false;
         }
 
-        try
-        {
-            PushHeld(element, priority);
-            return true;
-        }
-        finally
-        {
-            ExitLock();
-        }
+        using var lockScope = new LockScope(this);
+        PushHeld(element, priority);
+        return true;
     }
 
     internal bool TryLockedPushBatch(ReadOnlySpan<(TPayload Element, TPriority Priority)> batch, out int pushedCount)
@@ -538,15 +532,9 @@ internal sealed class StripeStorage<TPayload, TPriority>
             return false;
         }
 
-        try
-        {
-            PushBatchHeld(batch, out pushedCount);
-            return true;
-        }
-        finally
-        {
-            ExitLock();
-        }
+        using var lockScope = new LockScope(this);
+        PushBatchHeld(batch, out pushedCount);
+        return true;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -577,85 +565,7 @@ internal sealed class StripeStorage<TPayload, TPriority>
 
         if (_bufferCapacity > 0)
         {
-            int initialTargetCap = CurrentBufferTarget;
-            int freeWithoutFlush = initialTargetCap - _insertionCount;
-            if (_insertionCount == 0 && _header.HeapSize == 0 && _deletionCount < initialTargetCap)
-            {
-                freeWithoutFlush += initialTargetCap - _deletionCount;
-            }
-
-            if (batch.Length > freeWithoutFlush)
-            {
-                EnsureHeapCapacity(checked(_header.HeapSize + _insertionCount + batch.Length));
-            }
-
-            bool wasEmpty = _deletionCount == 0;
-            bool minChanged = wasEmpty;
-            int startIndex = 0;
-            if (wasEmpty && batch.Length > 1)
-            {
-                int seedLimit = Math.Min(initialTargetCap, batch.Length);
-                int asc = 1;
-                while (asc < seedLimit && Comparer<TPriority>.Default.Compare(batch[asc].Priority, batch[asc - 1].Priority) >= 0)
-                {
-                    asc++;
-                }
-
-                if (asc > 1)
-                {
-                    Span<(TPayload Element, TPriority Priority)> dSeed = DeletionSpan(asc);
-                    for (int r = 0; r < asc; r++)
-                    {
-                        dSeed[r] = batch[asc - 1 - r];
-                    }
-
-                    _deletionCount = asc;
-                    CountDirectToDeletion();
-                    startIndex = asc;
-                }
-            }
-
-            for (int k = startIndex; k < batch.Length; k++)
-            {
-                (TPayload elem, TPriority prio) = batch[k];
-                int targetCap = CurrentBufferTarget;
-                if (_deletionCount > 0)
-                {
-                    int cmpMax = CompareEffective(prio, DeletionMax);
-                    if (cmpMax <= 0)
-                    {
-                        if (SortedInsertIntoDeletion(elem, prio, cmpMax < 0, targetCap))
-                        {
-                            minChanged = true;
-                        }
-                    }
-                    else if (_deletionCount < targetCap && _insertionCount == 0 && _header.HeapSize == 0)
-                    {
-                        SortedInsertIntoDeletion(elem, prio, strictlyBelowMax: false, targetCap);
-                    }
-                    else
-                    {
-                        AppendToInsertion(elem, prio);
-                    }
-                }
-                else
-                {
-                    DirectInsertIntoDeletion(elem, prio);
-                    minChanged = true;
-                }
-            }
-
-            if (minChanged)
-            {
-                PublishTop(DeletionSpan(_deletionCount)[_deletionCount - 1].Priority, empty: false);
-            }
-
-            if (wasEmpty)
-            {
-                SetOccupancyBit();
-            }
-
-            WriteBufferedCount();
+            PushBatchBufferedTrusted(batch);
             return;
         }
 
@@ -686,6 +596,103 @@ internal sealed class StripeStorage<TPayload, TPriority>
         Volatile.Write(ref _header.Count, curSize);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void PushBatchBufferedTrusted(ReadOnlySpan<(TPayload Element, TPriority Priority)> batch)
+    {
+        int initialTargetCap = CurrentBufferTarget;
+        int freeWithoutFlush = initialTargetCap - _insertionCount;
+        if (_insertionCount == 0 && _header.HeapSize == 0 && _deletionCount < initialTargetCap)
+        {
+            freeWithoutFlush += initialTargetCap - _deletionCount;
+        }
+
+        if (batch.Length > freeWithoutFlush)
+        {
+            EnsureHeapCapacity(checked(_header.HeapSize + _insertionCount + batch.Length));
+        }
+
+        bool wasEmpty = _deletionCount == 0;
+        bool minChanged = wasEmpty;
+        int startIndex = wasEmpty && batch.Length > 1
+            ? SeedEmptyDeletionFromAscendingPrefix(batch, initialTargetCap)
+            : 0;
+
+        for (int k = startIndex; k < batch.Length; k++)
+        {
+            (TPayload elem, TPriority prio) = batch[k];
+            if (PushBufferedBatchEntry(elem, prio))
+            {
+                minChanged = true;
+            }
+        }
+
+        if (minChanged)
+        {
+            PublishTop(DeletionSpan(_deletionCount)[_deletionCount - 1].Priority, empty: false);
+        }
+
+        if (wasEmpty)
+        {
+            SetOccupancyBit();
+        }
+
+        WriteBufferedCount();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int SeedEmptyDeletionFromAscendingPrefix(
+        ReadOnlySpan<(TPayload Element, TPriority Priority)> batch,
+        int initialTargetCap)
+    {
+        int seedLimit = Math.Min(initialTargetCap, batch.Length);
+        int asc = 1;
+        while (asc < seedLimit && Comparer<TPriority>.Default.Compare(batch[asc].Priority, batch[asc - 1].Priority) >= 0)
+        {
+            asc++;
+        }
+
+        if (asc <= 1)
+        {
+            return 0;
+        }
+
+        Span<(TPayload Element, TPriority Priority)> dSeed = DeletionSpan(asc);
+        for (int r = 0; r < asc; r++)
+        {
+            dSeed[r] = batch[asc - 1 - r];
+        }
+
+        _deletionCount = asc;
+        CountDirectToDeletion();
+        return asc;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool PushBufferedBatchEntry(TPayload elem, TPriority prio)
+    {
+        if (_deletionCount == 0)
+        {
+            DirectInsertIntoDeletion(elem, prio);
+            return true;
+        }
+
+        int targetCap = CurrentBufferTarget;
+        int cmpMax = CompareEffective(prio, DeletionMax);
+        if (cmpMax <= 0)
+        {
+            return SortedInsertIntoDeletion(elem, prio, cmpMax < 0, targetCap);
+        }
+
+        if (_deletionCount < targetCap && _insertionCount == 0 && _header.HeapSize == 0)
+        {
+            SortedInsertIntoDeletion(elem, prio, strictlyBelowMax: false, targetCap);
+            return false;
+        }
+
+        AppendToInsertion(elem, prio);
+        return false;
+    }
+
     internal SubQueuePopStatus TryLockedPopBatch(
         Span<(TPayload Element, TPriority Priority)> destination,
         bool hasUpperBound,
@@ -697,14 +704,8 @@ internal sealed class StripeStorage<TPayload, TPriority>
             return SubQueuePopStatus.Contended;
         }
 
-        try
-        {
-            return PopBatchHeld(destination, hasUpperBound, upperBound, ref totalPopped);
-        }
-        finally
-        {
-            ExitLock();
-        }
+        using var lockScope = new LockScope(this);
+        return PopBatchHeld(destination, hasUpperBound, upperBound, ref totalPopped);
     }
 
     internal SubQueuePopStatus TryLockedPopBatchPoliteRetry(
@@ -718,14 +719,8 @@ internal sealed class StripeStorage<TPayload, TPriority>
             return SubQueuePopStatus.Contended;
         }
 
-        try
-        {
-            return PopBatchHeld(destination, hasUpperBound, upperBound, ref totalPopped);
-        }
-        finally
-        {
-            ExitLock();
-        }
+        using var lockScope = new LockScope(this);
+        return PopBatchHeld(destination, hasUpperBound, upperBound, ref totalPopped);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -742,62 +737,7 @@ internal sealed class StripeStorage<TPayload, TPriority>
 
         if (HasNonThrowingComparer && _bufferCapacity > 0)
         {
-            int initialCount = _deletionCount;
-            if (initialCount == 0)
-            {
-                return SubQueuePopStatus.Empty;
-            }
-
-            TPriority initialMin = DeletionSpan(initialCount)[initialCount - 1].Priority;
-            int popped = 0;
-            while (popped < destination.Length)
-            {
-                int count = _deletionCount;
-                if (count == 0)
-                {
-                    break;
-                }
-
-                int last = count - 1;
-                Span<(TPayload Element, TPriority Priority)> d = DeletionSpan(count);
-                (TPayload elem, TPriority prio) = d[last];
-                if (popped > 0 && hasUpperBound && CompareEffective(prio, upperBound) > 0)
-                {
-                    break;
-                }
-
-                destination[popped++] = (elem, prio);
-                CountBufferedPopHit();
-                ClearDeletionSlot(last);
-                _deletionCount = last;
-
-                if (last == 0 && (_insertionCount > 0 || _header.HeapSize > 0))
-                {
-                    RefillDeletion();
-                }
-            }
-
-            int remaining = _deletionCount;
-            if (remaining == 0)
-            {
-                PublishTop(initialMin, empty: true);
-                Volatile.Write(ref _header.Count, 0);
-                ClearOccupancyBit();
-            }
-            else
-            {
-                TPriority newMin = DeletionSpan(remaining)[remaining - 1].Priority;
-                if (CompareEffective(newMin, initialMin) != 0)
-                {
-                    PublishTop(newMin, empty: false);
-                }
-
-                WriteBufferedCount();
-            }
-
-            ReleaseBoundedSlotsUnderLock(popped);
-            totalPopped += popped;
-            return SubQueuePopStatus.Success;
+            return PopBatchBufferedTrusted(destination, hasUpperBound, upperBound, ref totalPopped);
         }
 
         if (PopHeldRoot(out TPayload firstElem, out TPriority firstPrio) != SubQueuePopStatus.Success)
@@ -827,6 +767,71 @@ internal sealed class StripeStorage<TPayload, TPriority>
         return SubQueuePopStatus.Success;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private SubQueuePopStatus PopBatchBufferedTrusted(
+        Span<(TPayload Element, TPriority Priority)> destination,
+        bool hasUpperBound,
+        TPriority upperBound,
+        ref int totalPopped)
+    {
+        int initialCount = _deletionCount;
+        if (initialCount == 0)
+        {
+            return SubQueuePopStatus.Empty;
+        }
+
+        TPriority initialMin = DeletionSpan(initialCount)[initialCount - 1].Priority;
+        int popped = 0;
+        while (popped < destination.Length)
+        {
+            int count = _deletionCount;
+            if (count == 0)
+            {
+                break;
+            }
+
+            int last = count - 1;
+            Span<(TPayload Element, TPriority Priority)> d = DeletionSpan(count);
+            (TPayload elem, TPriority prio) = d[last];
+            if (popped > 0 && hasUpperBound && CompareEffective(prio, upperBound) > 0)
+            {
+                break;
+            }
+
+            destination[popped++] = (elem, prio);
+            CountBufferedPopHit();
+            ClearDeletionSlot(last);
+            _deletionCount = last;
+
+            if (last == 0 && (_insertionCount > 0 || _header.HeapSize > 0))
+            {
+                RefillDeletion();
+            }
+        }
+
+        int remaining = _deletionCount;
+        if (remaining == 0)
+        {
+            PublishTop(initialMin, empty: true);
+            Volatile.Write(ref _header.Count, 0);
+            ClearOccupancyBit();
+        }
+        else
+        {
+            TPriority newMin = DeletionSpan(remaining)[remaining - 1].Priority;
+            if (CompareEffective(newMin, initialMin) != 0)
+            {
+                PublishTop(newMin, empty: false);
+            }
+
+            WriteBufferedCount();
+        }
+
+        ReleaseBoundedSlotsUnderLock(popped);
+        totalPopped += popped;
+        return SubQueuePopStatus.Success;
+    }
+
     internal SubQueuePopStatus TryLockedPop(out TPayload element, out TPriority priority)
     {
         if (!TryEnterLock())
@@ -836,14 +841,8 @@ internal sealed class StripeStorage<TPayload, TPriority>
             return SubQueuePopStatus.Contended;
         }
 
-        try
-        {
-            return PopHeldRoot(out element, out priority);
-        }
-        finally
-        {
-            ExitLock();
-        }
+        using var lockScope = new LockScope(this);
+        return PopHeldRoot(out element, out priority);
     }
 
     internal SubQueuePopStatus TryLockedPopPolite(out TPayload element, out TPriority priority)
@@ -855,14 +854,8 @@ internal sealed class StripeStorage<TPayload, TPriority>
             return SubQueuePopStatus.Contended;
         }
 
-        try
-        {
-            return PopHeldRoot(out element, out priority);
-        }
-        finally
-        {
-            ExitLock();
-        }
+        using var lockScope = new LockScope(this);
+        return PopHeldRoot(out element, out priority);
     }
 
     internal SubQueuePopStatus TryLockedPopPoliteRetry(out TPayload element, out TPriority priority)
@@ -874,14 +867,8 @@ internal sealed class StripeStorage<TPayload, TPriority>
             return SubQueuePopStatus.Contended;
         }
 
-        try
-        {
-            return PopHeldRoot(out element, out priority);
-        }
-        finally
-        {
-            ExitLock();
-        }
+        using var lockScope = new LockScope(this);
+        return PopHeldRoot(out element, out priority);
     }
 
     internal SubQueuePopStatus TryLockedPop(out TPayload element, out TPriority priority, out ulong emptyVersion)
@@ -894,16 +881,10 @@ internal sealed class StripeStorage<TPayload, TPriority>
             return SubQueuePopStatus.Contended;
         }
 
-        try
-        {
-            SubQueuePopStatus status = PopHeldRoot(out element, out priority);
-            emptyVersion = status == SubQueuePopStatus.Empty ? _topArena[_topSlotOffset] : 0;
-            return status;
-        }
-        finally
-        {
-            ExitLock();
-        }
+        using var lockScope = new LockScope(this);
+        SubQueuePopStatus status = PopHeldRoot(out element, out priority);
+        emptyVersion = status == SubQueuePopStatus.Empty ? _topArena[_topSlotOffset] : 0;
+        return status;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1134,17 +1115,10 @@ internal sealed class StripeStorage<TPayload, TPriority>
                 return true;
             }
 
-            if ((before & TopWriterBit) == 0UL)
+            if ((before & TopWriterBit) == 0UL && TryReadCachedTopSnapshot(ref slot, before, out top))
             {
-                TPriority candidate = _cachedTop.Get();
-                Volatile.ReadBarrier();
-                ulong after = Volatile.Read(ref slot);
-                if (before == after)
-                {
-                    top = candidate;
-                    empty = false;
-                    return true;
-                }
+                empty = false;
+                return true;
             }
 
             spinner.SpinOnce();
@@ -1152,6 +1126,22 @@ internal sealed class StripeStorage<TPayload, TPriority>
 
         top = default!;
         empty = false;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryReadCachedTopSnapshot(ref ulong slot, ulong before, out TPriority top)
+    {
+        TPriority candidate = _cachedTop.Get();
+        Volatile.ReadBarrier();
+        ulong after = Volatile.Read(ref slot);
+        if (before == after)
+        {
+            top = candidate;
+            return true;
+        }
+
+        top = default!;
         return false;
     }
 
@@ -1172,23 +1162,7 @@ internal sealed class StripeStorage<TPayload, TPriority>
         int last = _header.HeapSize - 1;
         if (last > 0)
         {
-            (TPayload Element, TPriority Priority) moving = Unsafe.Add(ref baseRef, last);
-            if (knownNonThrowing || HasNonThrowingComparer)
-            {
-                FastMoveDownDefaultComparer(0, moving.Element, moving.Priority, last);
-                if (trackRoot)
-                {
-                    _rootChanged = CompareEffective(baseRef.Priority, priority) != 0;
-                }
-            }
-            else if (typeof(TPriority).IsValueType && _comparer is null)
-            {
-                MoveDownDefaultComparer(0, moving.Element, moving.Priority, last, trackRoot);
-            }
-            else
-            {
-                MoveDownCustomComparer(0, moving.Element, moving.Priority, last, trackRoot);
-            }
+            SiftDownPoppedLastNode(ref baseRef, priority, last, knownNonThrowing, trackRoot);
         }
 
         if (RuntimeHelpers.IsReferenceOrContainsReferences<(TPayload, TPriority)>())
@@ -1205,6 +1179,35 @@ internal sealed class StripeStorage<TPayload, TPriority>
 
         _header.HeapSize = last;
         return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void SiftDownPoppedLastNode(
+        ref (TPayload Element, TPriority Priority) baseRef,
+        TPriority previousRootPriority,
+        int last,
+        bool knownNonThrowing,
+        bool trackRoot)
+    {
+        (TPayload Element, TPriority Priority) moving = Unsafe.Add(ref baseRef, last);
+        if (knownNonThrowing || HasNonThrowingComparer)
+        {
+            FastMoveDownDefaultComparer(0, moving.Element, moving.Priority, last);
+            if (trackRoot)
+            {
+                _rootChanged = CompareEffective(baseRef.Priority, previousRootPriority) != 0;
+            }
+
+            return;
+        }
+
+        if (typeof(TPriority).IsValueType && _comparer is null)
+        {
+            MoveDownDefaultComparer(0, moving.Element, moving.Priority, last, trackRoot);
+            return;
+        }
+
+        MoveDownCustomComparer(0, moving.Element, moving.Priority, last, trackRoot);
     }
 
     private void UnbufferedPush(TPayload element, TPriority priority)
@@ -1633,50 +1636,9 @@ internal sealed class StripeStorage<TPayload, TPriority>
         while (index <= ((count - 2) >> 2))
         {
             int firstChild = (index << 2) + 1;
-            int minChild;
-            TPriority minPriority;
-
-            if (firstChild + 3 < count)
-            {
-                ref (TPayload Element, TPriority Priority) c0 = ref Unsafe.Add(ref baseRef, firstChild);
-                minChild = firstChild;
-                minPriority = c0.Priority;
-
-                TPriority p1 = Unsafe.Add(ref c0, 1).Priority;
-                if (Comparer<TPriority>.Default.Compare(p1, minPriority) < 0)
-                {
-                    minChild = firstChild + 1;
-                    minPriority = p1;
-                }
-
-                TPriority p2 = Unsafe.Add(ref c0, 2).Priority;
-                if (Comparer<TPriority>.Default.Compare(p2, minPriority) < 0)
-                {
-                    minChild = firstChild + 2;
-                    minPriority = p2;
-                }
-
-                TPriority p3 = Unsafe.Add(ref c0, 3).Priority;
-                if (Comparer<TPriority>.Default.Compare(p3, minPriority) < 0)
-                {
-                    minChild = firstChild + 3;
-                    minPriority = p3;
-                }
-            }
-            else
-            {
-                minChild = firstChild;
-                minPriority = Unsafe.Add(ref baseRef, firstChild).Priority;
-                for (int child = firstChild + 1; child < count; child++)
-                {
-                    TPriority candidate = Unsafe.Add(ref baseRef, child).Priority;
-                    if (Comparer<TPriority>.Default.Compare(candidate, minPriority) < 0)
-                    {
-                        minChild = child;
-                        minPriority = candidate;
-                    }
-                }
-            }
+            int minChild = firstChild + 3 < count
+                ? SelectMinOfFourChildren(ref baseRef, firstChild, out TPriority minPriority)
+                : SelectMinOfPartialChildren(ref baseRef, firstChild, count, out minPriority);
 
             if (Comparer<TPriority>.Default.Compare(minPriority, priority) >= 0)
             {
@@ -1699,30 +1661,7 @@ internal sealed class StripeStorage<TPayload, TPriority>
         while (index < fullParents)
         {
             int firstChild = (index << 2) + 1;
-            int minChild = firstChild;
-            ref (TPayload Element, TPriority Priority) c0 = ref Unsafe.Add(ref baseRef, firstChild);
-            TPriority minPriority = c0.Priority;
-
-            TPriority p1 = Unsafe.Add(ref c0, 1).Priority;
-            if (Comparer<TPriority>.Default.Compare(p1, minPriority) < 0)
-            {
-                minChild = firstChild + 1;
-                minPriority = p1;
-            }
-
-            TPriority p2 = Unsafe.Add(ref c0, 2).Priority;
-            if (Comparer<TPriority>.Default.Compare(p2, minPriority) < 0)
-            {
-                minChild = firstChild + 2;
-                minPriority = p2;
-            }
-
-            TPriority p3 = Unsafe.Add(ref c0, 3).Priority;
-            if (Comparer<TPriority>.Default.Compare(p3, minPriority) < 0)
-            {
-                minChild = firstChild + 3;
-            }
-
+            int minChild = SelectMinOfFourChildren(ref baseRef, firstChild, out _);
             Unsafe.Add(ref baseRef, index) = Unsafe.Add(ref baseRef, minChild);
             index = minChild;
         }
@@ -1730,18 +1669,7 @@ internal sealed class StripeStorage<TPayload, TPriority>
         if (index == fullParents && ((count - 1) & 3) != 0)
         {
             int firstChild = (index << 2) + 1;
-            int minChild = firstChild;
-            TPriority minPriority = Unsafe.Add(ref baseRef, firstChild).Priority;
-            for (int child = firstChild + 1; child < count; child++)
-            {
-                TPriority candidate = Unsafe.Add(ref baseRef, child).Priority;
-                if (Comparer<TPriority>.Default.Compare(candidate, minPriority) < 0)
-                {
-                    minChild = child;
-                    minPriority = candidate;
-                }
-            }
-
+            int minChild = SelectMinOfPartialChildren(ref baseRef, firstChild, count, out _);
             Unsafe.Add(ref baseRef, index) = Unsafe.Add(ref baseRef, minChild);
             index = minChild;
         }
@@ -1760,6 +1688,64 @@ internal sealed class StripeStorage<TPayload, TPriority>
         }
 
         Unsafe.Add(ref baseRef, index) = (element, priority);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int SelectMinOfFourChildren(
+        ref (TPayload Element, TPriority Priority) baseRef,
+        int firstChild,
+        out TPriority minPriority)
+    {
+        ref (TPayload Element, TPriority Priority) c0 = ref Unsafe.Add(ref baseRef, firstChild);
+        int minChild = firstChild;
+        minPriority = c0.Priority;
+
+        TPriority p1 = Unsafe.Add(ref c0, 1).Priority;
+        if (Comparer<TPriority>.Default.Compare(p1, minPriority) < 0)
+        {
+            minChild = firstChild + 1;
+            minPriority = p1;
+        }
+
+        TPriority p2 = Unsafe.Add(ref c0, 2).Priority;
+        if (Comparer<TPriority>.Default.Compare(p2, minPriority) < 0)
+        {
+            minChild = firstChild + 2;
+            minPriority = p2;
+        }
+
+        TPriority p3 = Unsafe.Add(ref c0, 3).Priority;
+        if (Comparer<TPriority>.Default.Compare(p3, minPriority) < 0)
+        {
+            minChild = firstChild + 3;
+            minPriority = p3;
+        }
+
+        return minChild;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int SelectMinOfPartialChildren(
+        ref (TPayload Element, TPriority Priority) baseRef,
+        int firstChild,
+        int count,
+        out TPriority minPriority)
+    {
+        int minChild = firstChild;
+        minPriority = Unsafe.Add(ref baseRef, firstChild).Priority;
+        for (int child = firstChild + 1; child < count; child++)
+        {
+            TPriority candidate = Unsafe.Add(ref baseRef, child).Priority;
+            if (Comparer<TPriority>.Default.Compare(candidate, minPriority) >= 0)
+            {
+                continue;
+            }
+
+            minChild = child;
+            minPriority = candidate;
+        }
+
+        return minChild;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1797,6 +1783,7 @@ internal sealed class StripeStorage<TPayload, TPriority>
         int deletionCount = _deletionCount;
         int size = _header.HeapSize;
         _journalActive = true;
+        using var journal = new JournalScope(this);
         try
         {
             if (pop)
@@ -1823,15 +1810,21 @@ internal sealed class StripeStorage<TPayload, TPriority>
             _header.HeapSize = size;
             throw;
         }
-        finally
+    }
+
+    [Bifrost.Conventions.MustScopeResource]
+    [Bifrost.Conventions.ResourcePrimitive]
+    private readonly struct JournalScope(StripeStorage<TPayload, TPriority> stripe) : IDisposable
+    {
+        public void Dispose()
         {
-            _journalActive = false;
+            stripe._journalActive = false;
             if (RuntimeHelpers.IsReferenceOrContainsReferences<(TPayload, TPriority)>())
             {
-                Array.Clear(_journal, 0, _journalCount);
+                Array.Clear(stripe._journal, 0, stripe._journalCount);
             }
 
-            _journalCount = 0;
+            stripe._journalCount = 0;
         }
     }
 
@@ -1855,137 +1848,210 @@ internal sealed class StripeStorage<TPayload, TPriority>
 
         if (count >= targetCap)
         {
-            int hole = 0;
-            if (typeof(TPriority).IsValueType && _comparer is null)
-            {
-                if (count == 16)
-                {
-                    ref (TPayload Element, TPriority Priority) dBase = ref MemoryMarshal.GetReference(original);
-                    if (Comparer<TPriority>.Default.Compare(priority, Unsafe.Add(ref dBase, 1).Priority) < 0)
-                    {
-                        int idx = Comparer<TPriority>.Default.Compare(priority, Unsafe.Add(ref dBase, 8).Priority) < 0 ? 8 : 0;
-                        idx += Comparer<TPriority>.Default.Compare(priority, Unsafe.Add(ref dBase, idx + 4).Priority) < 0 ? 4 : 0;
-                        idx += Comparer<TPriority>.Default.Compare(priority, Unsafe.Add(ref dBase, idx + 2).Priority) < 0 ? 2 : 0;
-                        idx += Comparer<TPriority>.Default.Compare(priority, Unsafe.Add(ref dBase, idx + 1).Priority) < 0 ? 1 : 0;
-                        hole = idx;
-                    }
-                }
-                else if (count >= 6)
-                {
-                    ref (TPayload Element, TPriority Priority) dBase = ref MemoryMarshal.GetReference(original);
-                    if (Comparer<TPriority>.Default.Compare(priority, Unsafe.Add(ref dBase, 1).Priority) < 0)
-                    {
-                        int lo = 1;
-                        int hi = count - 1;
-                        while (lo < hi)
-                        {
-                            int mid = (lo + hi + 1) >> 1;
-                            if (Comparer<TPriority>.Default.Compare(priority, Unsafe.Add(ref dBase, mid).Priority) < 0)
-                            {
-                                lo = mid;
-                            }
-                            else
-                            {
-                                hi = mid - 1;
-                            }
-                        }
+            return SortedInsertWithEviction(original, count, element, priority, strictlyBelowMax);
+        }
 
-                        hole = lo;
-                    }
-                }
-                else
-                {
-                    while (hole + 1 < count && Comparer<TPriority>.Default.Compare(priority, original[hole + 1].Priority) < 0)
-                    {
-                        hole++;
-                    }
-                }
+        return SortedInsertExpanding(original, count, element, priority, strictlyBelowMax);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool SortedInsertWithEviction(
+        Span<(TPayload Element, TPriority Priority)> original,
+        int count,
+        TPayload element,
+        TPriority priority,
+        bool strictlyBelowMax)
+    {
+        int hole = FindEvictionInsertionHole(original, count, priority);
+        (TPayload Element, TPriority Priority) evicted = original[0];
+        CountEviction();
+        EvictToInsertion(evicted.Element, evicted.Priority);
+
+        Span<(TPayload Element, TPriority Priority)> full = DeletionSpan(count);
+        for (int s = 0; s < hole; s++)
+        {
+            full[s] = full[s + 1];
+        }
+
+        full[hole] = (element, priority);
+        return count == 1 ? strictlyBelowMax : hole == count - 1;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int FindEvictionInsertionHole(
+        ReadOnlySpan<(TPayload Element, TPriority Priority)> original,
+        int count,
+        TPriority priority)
+    {
+        if (typeof(TPriority).IsValueType && _comparer is null)
+        {
+            return FindDefaultValueTypeEvictionHole(original, count, priority);
+        }
+
+        var comparer = _comparer!;
+        int hole = 0;
+        while (hole + 1 < count && comparer.Compare(priority, original[hole + 1].Priority) < 0)
+        {
+            hole++;
+        }
+
+        return hole;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int FindDefaultValueTypeEvictionHole(
+        ReadOnlySpan<(TPayload Element, TPriority Priority)> original,
+        int count,
+        TPriority priority)
+    {
+        if (count == 16)
+        {
+            ref (TPayload Element, TPriority Priority) dBase = ref MemoryMarshal.GetReference(original);
+            if (Comparer<TPriority>.Default.Compare(priority, Unsafe.Add(ref dBase, 1).Priority) >= 0)
+            {
+                return 0;
+            }
+
+            int idx = Comparer<TPriority>.Default.Compare(priority, Unsafe.Add(ref dBase, 8).Priority) < 0 ? 8 : 0;
+            idx += Comparer<TPriority>.Default.Compare(priority, Unsafe.Add(ref dBase, idx + 4).Priority) < 0 ? 4 : 0;
+            idx += Comparer<TPriority>.Default.Compare(priority, Unsafe.Add(ref dBase, idx + 2).Priority) < 0 ? 2 : 0;
+            idx += Comparer<TPriority>.Default.Compare(priority, Unsafe.Add(ref dBase, idx + 1).Priority) < 0 ? 1 : 0;
+            return idx;
+        }
+
+        if (count >= 6)
+        {
+            return BinarySearchEvictionHole(original, count, priority);
+        }
+
+        int hole = 0;
+        while (hole + 1 < count && Comparer<TPriority>.Default.Compare(priority, original[hole + 1].Priority) < 0)
+        {
+            hole++;
+        }
+
+        return hole;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int BinarySearchEvictionHole(
+        ReadOnlySpan<(TPayload Element, TPriority Priority)> original,
+        int count,
+        TPriority priority)
+    {
+        ref (TPayload Element, TPriority Priority) dBase = ref MemoryMarshal.GetReference(original);
+        if (Comparer<TPriority>.Default.Compare(priority, Unsafe.Add(ref dBase, 1).Priority) >= 0)
+        {
+            return 0;
+        }
+
+        int lo = 1;
+        int hi = count - 1;
+        while (lo < hi)
+        {
+            int mid = (lo + hi + 1) >> 1;
+            if (Comparer<TPriority>.Default.Compare(priority, Unsafe.Add(ref dBase, mid).Priority) < 0)
+            {
+                lo = mid;
             }
             else
             {
-                var comparer = _comparer!;
-                while (hole + 1 < count && comparer.Compare(priority, original[hole + 1].Priority) < 0)
-                {
-                    hole++;
-                }
+                hi = mid - 1;
             }
-
-            (TPayload Element, TPriority Priority) evicted = original[0];
-            CountEviction();
-            EvictToInsertion(evicted.Element, evicted.Priority);
-
-            Span<(TPayload Element, TPriority Priority)> full = DeletionSpan(count);
-            for (int s = 0; s < hole; s++)
-            {
-                full[s] = full[s + 1];
-            }
-
-            full[hole] = (element, priority);
-            return count == 1 ? strictlyBelowMax : hole == count - 1;
         }
-        else
+
+        return lo;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool SortedInsertExpanding(
+        ReadOnlySpan<(TPayload Element, TPriority Priority)> original,
+        int count,
+        TPayload element,
+        TPriority priority,
+        bool strictlyBelowMax)
+    {
+        if (HasNonThrowingComparer && strictlyBelowMax &&
+            Comparer<TPriority>.Default.Compare(priority, original[count - 1].Priority) < 0)
         {
-            if (HasNonThrowingComparer && strictlyBelowMax &&
-                Comparer<TPriority>.Default.Compare(priority, original[count - 1].Priority) < 0)
-            {
-                _deletion[count] = (element, priority);
-                _deletionCount = count + 1;
-                return true;
-            }
-
-            int hole = strictlyBelowMax ? 1 : 0;
-            if (strictlyBelowMax)
-            {
-                if (typeof(TPriority).IsValueType && _comparer is null)
-                {
-                    if (count >= 6)
-                    {
-                        ref (TPayload Element, TPriority Priority) dBase = ref MemoryMarshal.GetReference(original);
-                        int lo = 1;
-                        int hi = count;
-                        while (lo < hi)
-                        {
-                            int mid = (lo + hi) >> 1;
-                            if (Comparer<TPriority>.Default.Compare(priority, Unsafe.Add(ref dBase, mid).Priority) < 0)
-                            {
-                                lo = mid + 1;
-                            }
-                            else
-                            {
-                                hi = mid;
-                            }
-                        }
-
-                        hole = lo;
-                    }
-                    else
-                    {
-                        while (hole < count && Comparer<TPriority>.Default.Compare(priority, original[hole].Priority) < 0)
-                        {
-                            hole++;
-                        }
-                    }
-                }
-                else
-                {
-                    var comparer = _comparer!;
-                    while (hole < count && comparer.Compare(priority, original[hole].Priority) < 0)
-                    {
-                        hole++;
-                    }
-                }
-            }
-
-            Span<(TPayload Element, TPriority Priority)> d = DeletionSpan(count + 1);
-            for (int s = count; s > hole; s--)
-            {
-                d[s] = d[s - 1];
-            }
-
-            d[hole] = (element, priority);
+            _deletion[count] = (element, priority);
             _deletionCount = count + 1;
-            return hole == count;
+            return true;
         }
+
+        int hole = strictlyBelowMax ? FindExpandingInsertionHole(original, count, priority) : 0;
+        Span<(TPayload Element, TPriority Priority)> d = DeletionSpan(count + 1);
+        for (int s = count; s > hole; s--)
+        {
+            d[s] = d[s - 1];
+        }
+
+        d[hole] = (element, priority);
+        _deletionCount = count + 1;
+        return hole == count;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int FindExpandingInsertionHole(
+        ReadOnlySpan<(TPayload Element, TPriority Priority)> original,
+        int count,
+        TPriority priority)
+    {
+        if (typeof(TPriority).IsValueType && _comparer is null)
+        {
+            return count >= 6
+                ? BinarySearchExpandingHole(original, count, priority)
+                : LinearScanExpandingDefaultHole(original, count, priority);
+        }
+
+        var comparer = _comparer!;
+        int hole = 1;
+        while (hole < count && comparer.Compare(priority, original[hole].Priority) < 0)
+        {
+            hole++;
+        }
+
+        return hole;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int BinarySearchExpandingHole(
+        ReadOnlySpan<(TPayload Element, TPriority Priority)> original,
+        int count,
+        TPriority priority)
+    {
+        ref (TPayload Element, TPriority Priority) dBase = ref MemoryMarshal.GetReference(original);
+        int lo = 1;
+        int hi = count;
+        while (lo < hi)
+        {
+            int mid = (lo + hi) >> 1;
+            if (Comparer<TPriority>.Default.Compare(priority, Unsafe.Add(ref dBase, mid).Priority) < 0)
+            {
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid;
+            }
+        }
+
+        return lo;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int LinearScanExpandingDefaultHole(
+        ReadOnlySpan<(TPayload Element, TPriority Priority)> original,
+        int count,
+        TPriority priority)
+    {
+        int hole = 1;
+        while (hole < count && Comparer<TPriority>.Default.Compare(priority, original[hole].Priority) < 0)
+        {
+            hole++;
+        }
+
+        return hole;
     }
 
     private void AppendToInsertion(TPayload element, TPriority priority)
@@ -2059,26 +2125,7 @@ internal sealed class StripeStorage<TPayload, TPriority>
         Span<(TPayload Element, TPriority Priority)> d = DeletionSpan(take);
         if (HasNonThrowingComparer)
         {
-            int curSize = _header.HeapSize;
-            (TPayload Element, TPriority Priority)[] nodes = _nodes;
-            ref (TPayload Element, TPriority Priority) baseRef = ref MemoryMarshal.GetArrayDataReference(nodes);
-            for (int k = take - 1; k >= 0; k--)
-            {
-                d[k] = baseRef;
-                int last = --curSize;
-                if (last > 0)
-                {
-                    (TPayload Element, TPriority Priority) moving = Unsafe.Add(ref baseRef, last);
-                    FastMoveDownDefaultComparer(0, moving.Element, moving.Priority, last);
-                }
-            }
-
-            if (RuntimeHelpers.IsReferenceOrContainsReferences<(TPayload, TPriority)>())
-            {
-                Array.Clear(nodes, curSize, take);
-            }
-
-            _header.HeapSize = curSize;
+            RefillDeletionTrustedHeap(d, take);
         }
         else
         {
@@ -2092,6 +2139,33 @@ internal sealed class StripeStorage<TPayload, TPriority>
 
         _deletionCount = take;
         CountRefill();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void RefillDeletionTrustedHeap(Span<(TPayload Element, TPriority Priority)> d, int take)
+    {
+        int curSize = _header.HeapSize;
+        (TPayload Element, TPriority Priority)[] nodes = _nodes;
+        ref (TPayload Element, TPriority Priority) baseRef = ref MemoryMarshal.GetArrayDataReference(nodes);
+        for (int k = take - 1; k >= 0; k--)
+        {
+            d[k] = baseRef;
+            int last = --curSize;
+            if (last <= 0)
+            {
+                continue;
+            }
+
+            (TPayload Element, TPriority Priority) moving = Unsafe.Add(ref baseRef, last);
+            FastMoveDownDefaultComparer(0, moving.Element, moving.Priority, last);
+        }
+
+        if (RuntimeHelpers.IsReferenceOrContainsReferences<(TPayload, TPriority)>())
+        {
+            Array.Clear(nodes, curSize, take);
+        }
+
+        _header.HeapSize = curSize;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2167,31 +2241,7 @@ internal sealed class StripeStorage<TPayload, TPriority>
         (TPayload Element, TPriority Priority)[] nodes = _nodes;
         for (int k = take - 1; k >= 0; k--)
         {
-            int remI = iSmall - iLarge + 1;
-            if (curHeapSize == 0 ||
-                (remI > 0 && Comparer<TPriority>.Default.Compare(sortedI[iSmall].Priority, MemoryMarshal.GetArrayDataReference(nodes).Priority) <= 0))
-            {
-                d[k] = sortedI[iSmall--];
-            }
-            else
-            {
-                ref (TPayload Element, TPriority Priority) baseRef = ref MemoryMarshal.GetArrayDataReference(nodes);
-                d[k] = baseRef;
-                if (remI > k)
-                {
-                    (TPayload repElem, TPriority repPrio) = sortedI[iLarge++];
-                    FastMoveDownDefaultComparer(0, repElem, repPrio, curHeapSize);
-                }
-                else
-                {
-                    int last = --curHeapSize;
-                    if (last > 0)
-                    {
-                        (TPayload Element, TPriority Priority) moving = Unsafe.Add(ref baseRef, last);
-                        FastMoveDownDefaultComparer(0, moving.Element, moving.Priority, last);
-                    }
-                }
-            }
+            d[k] = TakeNextJointRefillEntry(nodes, sortedI, k, ref curHeapSize, ref iLarge, ref iSmall);
         }
 
         int leftover = iSmall - iLarge + 1;
@@ -2216,6 +2266,41 @@ internal sealed class StripeStorage<TPayload, TPriority>
         _insertionCount = 0;
         _deletionCount = take;
         CountRefill();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private (TPayload Element, TPriority Priority) TakeNextJointRefillEntry(
+        (TPayload Element, TPriority Priority)[] nodes,
+        ReadOnlySpan<(TPayload Element, TPriority Priority)> sortedI,
+        int k,
+        ref int curHeapSize,
+        ref int iLarge,
+        ref int iSmall)
+    {
+        int remI = iSmall - iLarge + 1;
+        if (curHeapSize == 0 ||
+            (remI > 0 && Comparer<TPriority>.Default.Compare(sortedI[iSmall].Priority, MemoryMarshal.GetArrayDataReference(nodes).Priority) <= 0))
+        {
+            return sortedI[iSmall--];
+        }
+
+        ref (TPayload Element, TPriority Priority) baseRef = ref MemoryMarshal.GetArrayDataReference(nodes);
+        (TPayload Element, TPriority Priority) entry = baseRef;
+        if (remI > k)
+        {
+            (TPayload repElem, TPriority repPrio) = sortedI[iLarge++];
+            FastMoveDownDefaultComparer(0, repElem, repPrio, curHeapSize);
+            return entry;
+        }
+
+        int last = --curHeapSize;
+        if (last > 0)
+        {
+            (TPayload Element, TPriority Priority) moving = Unsafe.Add(ref baseRef, last);
+            FastMoveDownDefaultComparer(0, moving.Element, moving.Priority, last);
+        }
+
+        return entry;
     }
 
     private void WriteBufferedCount()
@@ -2331,8 +2416,10 @@ internal sealed class StripeStorage<TPayload, TPriority>
 #endif
     }
 
+    [Bifrost.Conventions.ResourcePrimitive]
     internal readonly ref struct LockScope(StripeStorage<TPayload, TPriority> owner)
     {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void Dispose() => owner.ExitLock();
     }
 }

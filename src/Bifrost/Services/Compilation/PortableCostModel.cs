@@ -354,28 +354,39 @@ internal static class PortableCostModel
 
             foreach (var edge in node.Edges)
             {
-                PortableHopBound bound;
-                try
-                {
-                    bound = walk.Hop(n, edge);
-                }
-                catch (OverLimitException)
-                {
-                    bound = new PortableHopBound(long.MaxValue, long.MaxValue);
-                }
-
-                var key = PortableWorkflowCost.HopKey(node.Key, edge.Kind);
-                hops[key] = hops.TryGetValue(key, out var known)
-                    ? new PortableHopBound(Math.Max(known.Nodes, bound.Nodes), Math.Max(known.Bytes, bound.Bytes))
-                    : bound;
-                if (!bound.Fits && over is null)
-                {
-                    over = (n, bound);
-                }
+                RecordNodeEdgeHop(walk, n, node.Key, edge, hops, ref over);
             }
         }
 
         return new PortableWorkflowCost(entry, hops);
+    }
+
+    private static void RecordNodeEdgeHop(
+        WalkAnalysis walk,
+        int nodeIndex,
+        string nodeKey,
+        EdgeDefinition edge,
+        Dictionary<string, PortableHopBound> hops,
+        ref (int Node, PortableHopBound Bound)? over)
+    {
+        PortableHopBound bound;
+        try
+        {
+            bound = walk.Hop(nodeIndex, edge);
+        }
+        catch (OverLimitException)
+        {
+            bound = new PortableHopBound(long.MaxValue, long.MaxValue);
+        }
+
+        var key = PortableWorkflowCost.HopKey(nodeKey, edge.Kind);
+        hops[key] = hops.TryGetValue(key, out var known)
+            ? new PortableHopBound(Math.Max(known.Nodes, bound.Nodes), Math.Max(known.Bytes, bound.Bytes))
+            : bound;
+        if (!bound.Fits && over is null)
+        {
+            over = (nodeIndex, bound);
+        }
     }
 
     private static bool IsWholeState(JsonElement expression) =>
@@ -554,8 +565,15 @@ internal static class PortableCostModel
 
         public static long Add(long left, long right) => Math.Min(Ceiling, left + right);
 
-        public static long Multiply(long left, long right) =>
-            left == 0 || right == 0 ? 0 : left > Ceiling / right ? Ceiling : Math.Min(Ceiling, left * right);
+        public static long Multiply(long left, long right)
+        {
+            if (left == 0 || right == 0)
+            {
+                return 0;
+            }
+
+            return left > Ceiling / right ? Ceiling : Math.Min(Ceiling, left * right);
+        }
     }
 
     /// <summary>
@@ -683,19 +701,24 @@ internal static class PortableCostModel
             long coverage = 0;
             foreach (var part in aggregated)
             {
-                long copies = 0;
-                foreach (var other in aggregated)
-                {
-                    if (IsPrefix(other.Key, part.Key))
-                    {
-                        copies = Saturate.Add(copies, other.Value);
-                    }
-                }
-
-                coverage = Math.Max(coverage, copies);
+                coverage = Math.Max(coverage, CountPrefixCopies(aggregated, part.Key));
             }
 
             return this.Base.Add(Form.Variable.Times(coverage));
+        }
+
+        private static long CountPrefixCopies(List<KeyValuePair<string[], long>> aggregated, string[] targetPath)
+        {
+            long copies = 0;
+            foreach (var other in aggregated)
+            {
+                if (IsPrefix(other.Key, targetPath))
+                {
+                    copies = Saturate.Add(copies, other.Value);
+                }
+            }
+
+            return copies;
         }
 
         private static List<KeyValuePair<string[], long>> Aggregate(
@@ -970,26 +993,7 @@ internal static class PortableCostModel
                 case "field":
                     return new Change(Form.Zero, Form.Zero, 0);
                 case "update":
-                    var growth = Bound.None;
-                    var written = Form.Zero;
-                    var nested = 0;
-                    long count = 0;
-                    foreach (var assignment in expression.GetProperty("set").EnumerateArray())
-                    {
-                        var path = Path(assignment.GetProperty("path"));
-                        var value = this.Value(assignment.GetProperty("value"));
-                        if (!scalarsCounted || typed?.Bound("state", path) is null)
-                        {
-                            growth = growth.Add(value.Bytes).Add(PathBytes(path));
-                        }
-
-                        written = written.Add(value.Written);
-                        nested += this.UnderAssigned(path) ? 1 : 0;
-                        count++;
-                    }
-
-                    var after = Form.Variable.Add(growth.ToForm());
-                    return new Change(growth.ToForm(), written.Add(after.Times(nested)), count);
+                    return this.StateUpdate(expression);
                 default:
                     var condition = this.Value(expression.GetProperty("condition"));
                     var then = this.State(expression.GetProperty("then"));
@@ -1001,6 +1005,30 @@ internal static class PortableCostModel
             }
         }
 
+        private Change StateUpdate(JsonElement expression)
+        {
+            var growth = Bound.None;
+            var written = Form.Zero;
+            var nested = 0;
+            long count = 0;
+            foreach (var assignment in expression.GetProperty("set").EnumerateArray())
+            {
+                var path = Path(assignment.GetProperty("path"));
+                var value = this.Value(assignment.GetProperty("value"));
+                if (!scalarsCounted || typed?.Bound("state", path) is null)
+                {
+                    growth = growth.Add(value.Bytes).Add(PathBytes(path));
+                }
+
+                written = written.Add(value.Written);
+                nested += this.UnderAssigned(path) ? 1 : 0;
+                count++;
+            }
+
+            var after = Form.Variable.Add(growth.ToForm());
+            return new Change(growth.ToForm(), written.Add(after.Times(nested)), count);
+        }
+
         private static long Name(string name) => (6L * name.Length) + 3;
 
         /// <summary>Tells whether an expression reads the whole of an input that is not the state.</summary>
@@ -1009,7 +1037,7 @@ internal static class PortableCostModel
             && expression.GetProperty("path").GetArrayLength() == 0
             && expression.GetProperty("input").GetString() != "state";
 
-        private static string[] Path(JsonElement path)
+        public static string[] Path(JsonElement path)
         {
             var segments = new string[path.GetArrayLength()];
             var index = 0;
@@ -1134,13 +1162,9 @@ internal static class PortableCostModel
                 var value = this.Value(assignment.GetProperty("value"));
                 size = size.Add(value.Bytes).Add(PathBytes(path));
                 written = written.Add(value.Written);
-                foreach (var earlier in paths)
+                if (HasProperPrefixIn(paths, path))
                 {
-                    if (earlier.Length < path.Length && StartsWith(path, earlier))
-                    {
-                        copies++;
-                        break;
-                    }
+                    copies++;
                 }
 
                 paths.Add(path);
@@ -1148,6 +1172,19 @@ internal static class PortableCostModel
 
             copies += paths.Count / PortableLimits.OverlayEntries;
             return new Value(size, size, written.Add(size.ToForm().Times(copies)));
+        }
+
+        private static bool HasProperPrefixIn(List<string[]> paths, string[] path)
+        {
+            foreach (var earlier in paths)
+            {
+                if (earlier.Length < path.Length && StartsWith(path, earlier))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
     }
 
@@ -1243,23 +1280,7 @@ internal static class PortableCostModel
                 case "update" when IsWholeState(expression.GetProperty("target")):
                     foreach (var assignment in expression.GetProperty("set").EnumerateArray())
                     {
-                        var path = assignment.GetProperty("path");
-                        var segments = new string[path.GetArrayLength()];
-                        var index = 0;
-                        foreach (var segment in path.EnumerateArray())
-                        {
-                            segments[index++] = segment.GetString()!;
-                        }
-
-                        var key = EncodePath(segments);
-                        if (this.distinct.Add(key))
-                        {
-                            this.assigned.Add(segments);
-                            if (typed?.Bound("state", segments) is { } size)
-                            {
-                                this.scalars = Saturate.Add(this.scalars, Saturate.Add(size, Sizes.PathBytes(segments)));
-                            }
-                        }
+                        this.RecordAssignedPath(Sizes.Path(assignment.GetProperty("path")), typed);
                     }
 
                     break;
@@ -1267,6 +1288,21 @@ internal static class PortableCostModel
                     this.CollectState(expression.GetProperty("then"), typed);
                     this.CollectState(expression.GetProperty("else"), typed);
                     break;
+            }
+        }
+
+        private void RecordAssignedPath(string[] segments, Typed? typed)
+        {
+            var key = EncodePath(segments);
+            if (!this.distinct.Add(key))
+            {
+                return;
+            }
+
+            this.assigned.Add(segments);
+            if (typed?.Bound("state", segments) is { } size)
+            {
+                this.scalars = Saturate.Add(this.scalars, Saturate.Add(size, Sizes.PathBytes(segments)));
             }
         }
 
@@ -1329,21 +1365,33 @@ internal static class PortableCostModel
                 return known;
             }
 
-            if (++this.depth > MaximumAnalysisDepth)
+            if (this.depth >= MaximumAnalysisDepth)
             {
                 throw new OverLimitException();
             }
 
-            try
+            using var scope = new DepthScope(this);
+            var result = this.Compute(node, active);
+            this.memo[key] = result;
+            return result;
+        }
+
+#if !BIFROST_ANALYZER
+        [Bifrost.Conventions.ResourcePrimitive]
+#else
+        [Bifrost.Generators.Conventions.ResourcePrimitive]
+#endif
+        private readonly struct DepthScope : IDisposable
+        {
+            private readonly WalkAnalysis owner;
+
+            public DepthScope(WalkAnalysis owner)
             {
-                var result = this.Compute(node, active);
-                this.memo[key] = result;
-                return result;
+                owner.depth++;
+                this.owner = owner;
             }
-            finally
-            {
-                this.depth--;
-            }
+
+            public void Dispose() => this.owner.depth--;
         }
 
         private Dictionary<int, PathCost> Compute(int node, string active)
@@ -1406,11 +1454,13 @@ internal static class PortableCostModel
                 }
 
                 done = tested.Then(returns);
-                if (done.Nodes > PortableLimits.MaximumNodes)
+                if (done.Nodes <= PortableLimits.MaximumNodes)
                 {
-                    Merge(result, new Dictionary<int, PathCost> { [End] = done });
-                    return result;
+                    continue;
                 }
+
+                Merge(result, new Dictionary<int, PathCost> { [End] = done });
+                return result;
             }
 
             Merge(result, Prefix(done.Then(PathCost.Visit), exit));

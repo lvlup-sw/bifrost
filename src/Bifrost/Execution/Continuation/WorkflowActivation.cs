@@ -9,6 +9,7 @@ using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Bifrost.Collections;
 using Bifrost.Execution.Portable;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -73,8 +74,13 @@ public sealed class WorkflowActivation
         Manifest = manifest;
         Coordinator = coordinator;
         binding = bindings;
-        tables = coordinator.Workflows.ToFrozenDictionary(workflow => workflow.Key,
-            workflow => RoleArtifacts.TransitionsFor(coordinator, workflow.Key));
+        var transitions = new Dictionary<VersionedKey, WorkflowTransitionTable>(coordinator.Workflows.Length);
+        foreach (var workflow in coordinator.Workflows)
+        {
+            transitions.Add(workflow.Key, RoleArtifacts.TransitionsFor(coordinator, workflow.Key));
+        }
+
+        tables = transitions.ToFrozenDictionary();
     }
 
     /// <summary>
@@ -129,14 +135,46 @@ public sealed class WorkflowActivation
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static JsonElement ParseFacts(string rawJson)
     {
-        using var facts = JsonDocument.Parse(rawJson, StrictFactsOptions);
-        return facts.RootElement.Clone();
+        var element = Bifrost.Buffers.DetachedJson.ParseElement(rawJson, StrictFactsOptions);
+        RejectDuplicateProperties(element);
+        return element;
     }
 
-    private static JsonElement ParseClonedLiteral(string literal)
+    private static JsonElement ParseClonedLiteral(string literal) =>
+        Bifrost.Buffers.DetachedJson.ParseElement(literal, StrictFactsOptions);
+
+    private static void RejectDuplicateProperties(JsonElement element)
     {
-        using var document = JsonDocument.Parse(literal, StrictFactsOptions);
-        return document.RootElement.Clone();
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            RejectDuplicateObjectProperties(element);
+            return;
+        }
+
+        if (element.ValueKind != JsonValueKind.Array)
+        {
+            return;
+        }
+
+        foreach (var item in element.EnumerateArray())
+        {
+            RejectDuplicateProperties(item);
+        }
+    }
+
+    private static void RejectDuplicateObjectProperties(JsonElement obj)
+    {
+        HashSet<string>? names = null;
+        foreach (var property in obj.EnumerateObject())
+        {
+            names ??= new HashSet<string>(StringComparer.Ordinal);
+            if (!names.Add(property.Name))
+            {
+                throw new JsonException($"Duplicate JSON property '{property.Name}' is not allowed.");
+            }
+
+            RejectDuplicateProperties(property.Value);
+        }
     }
 
     private static bool Matches(ImmutableArray<ActivationComponent> registered, ImmutableArray<ActivationComponent> deployed) =>
@@ -161,7 +199,7 @@ public sealed class WorkflowActivationCatalog
         ArgumentNullException.ThrowIfNull(current);
         Current = current;
         var registrations = (retained ?? []).Append(current).ToArray();
-        if (registrations.Any(entry => entry.Manifest.Service != current.Manifest.Service) ||
+        if (registrations.Any(current, static (current, entry) => entry.Manifest.Service != current.Manifest.Service) ||
             registrations.Select(entry => entry.Manifest.Identity).Distinct(StringComparer.Ordinal).Count() != registrations.Length)
         {
             throw new ArgumentException("The coordinator activation catalog requires unique identities for the same service.", nameof(retained));

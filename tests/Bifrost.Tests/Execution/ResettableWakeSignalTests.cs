@@ -99,14 +99,8 @@ public sealed class ResettableWakeSignalTests
         int consumed = 0;
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
 
-        var producers = Enumerable.Range(0, 6).Select(_ => Task.Run(() =>
-        {
-            for (int i = 0; i < 200; i++)
-            {
-                Interlocked.Increment(ref produced);
-                signal.Pulse();
-            }
-        })).ToArray();
+        var producers = Enumerable.Range(0, 6).Select(_ => Task.Run(Produce)).ToArray();
+        Task allProduced = Task.WhenAll(producers);
 
         while (Volatile.Read(ref consumed) < 1200)
         {
@@ -118,7 +112,7 @@ public sealed class ResettableWakeSignalTests
                 continue;
             }
 
-            if (Task.WhenAll(producers).IsCompleted && Volatile.Read(ref produced) == consumed)
+            if (allProduced.IsCompleted && Volatile.Read(ref produced) == consumed)
             {
                 break;
             }
@@ -127,8 +121,17 @@ public sealed class ResettableWakeSignalTests
             consumed = Volatile.Read(ref produced);
         }
 
-        await Task.WhenAll(producers);
+        await allProduced;
         await Assert.That(Volatile.Read(ref produced)).IsEqualTo(1200);
+
+        void Produce()
+        {
+            for (int i = 0; i < 200; i++)
+            {
+                Interlocked.Increment(ref produced);
+                signal.Pulse();
+            }
+        }
     }
 
     [Test]

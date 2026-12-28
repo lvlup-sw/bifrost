@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Collections;
 using Bifrost.Services;
 
 namespace Bifrost.Execution;
@@ -44,7 +45,7 @@ public interface IWorkflowInspectionSource
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
         var all = await this.ReadWorkflowRunsAsync(workflow, maxRuns, cancellationToken);
-        return all.Where(run => string.Equals(run.Tenant, tenant, StringComparison.Ordinal)).ToArray();
+        return all.Where(tenant, static (tenant, run) => string.Equals(run.Tenant, tenant, StringComparison.Ordinal)).ToArray();
     }
 
     /// <summary>
@@ -84,7 +85,7 @@ public interface IWorkflowInspectionSource
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
         var approvals = await this.ReadApprovalsAsync(includeResolved, maxApprovals, cancellationToken);
-        return approvals.Where(item => string.Equals(item.Tenant, tenant, StringComparison.Ordinal)).ToArray();
+        return approvals.Where(tenant, static (tenant, item) => string.Equals(item.Tenant, tenant, StringComparison.Ordinal)).ToArray();
     }
 
     /// <summary>

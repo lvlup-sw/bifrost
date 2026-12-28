@@ -178,15 +178,19 @@ internal static class HistoryReducer
 
     private static IEnumerable<long> SmallerIntegers(long value)
     {
-        if (value != 0)
+        if (value == 0)
         {
-            yield return 0;
-            if (Magnitude(value) > 1)
-            {
-                yield return Math.Sign(value);
-                yield return value / 2;
-            }
+            yield break;
         }
+
+        yield return 0;
+        if (Magnitude(value) <= 1)
+        {
+            yield break;
+        }
+
+        yield return Math.Sign(value);
+        yield return value / 2;
     }
 
     private static decimal Magnitude(long value) => Math.Abs((decimal)value);

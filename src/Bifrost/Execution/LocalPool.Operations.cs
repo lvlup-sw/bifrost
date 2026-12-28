@@ -24,7 +24,7 @@ internal sealed partial class LocalPool
             if ((poolFull && this.parkingReserve >= limits.Concurrency) ||
                 (tenantFull && tenant.ParkingReserve >= perTenantConcurrency))
                 throw new InvalidOperationException("The operation parking reserve is exhausted.");
-            var wait = new ParkedOperation(tenant, key, resource, ready, poolFull, tenantFull);
+            var wait = new ParkedOperation(this, tenant, key, resource, ready, poolFull, tenantFull);
             this.parkedOperations ??= [];
             if (!this.parkedOperations.TryGetValue(resource, out var queue))
                 this.parkedOperations.Add(resource, queue = []);
@@ -43,7 +43,11 @@ internal sealed partial class LocalPool
             this.SelectWork();
         }
 
-        using var registration = token.UnsafeRegister(_ => this.CancelOperation(node, token), null);
+        using var registration = token.UnsafeRegister(static (state, caller) =>
+        {
+            var parked = (LinkedListNode<ParkedOperation>)state!;
+            parked.Value.Owner.CancelOperation(parked, caller);
+        }, node);
         await ready.Task;
     }
 
@@ -72,33 +76,33 @@ internal sealed partial class LocalPool
         var available = this.stopped ? Math.Max(1, this.concurrencyTarget) : this.concurrencyTarget;
         if (only is not null)
         {
-            if (this.parkedOperations.TryGetValue(only, out var queue)) Resume(only, queue);
+            if (this.parkedOperations.TryGetValue(only, out var queue)) this.Resume(only, queue, available);
             return;
         }
 
         foreach (var pair in this.parkedOperations)
         {
             if (this.active >= available) break;
-            Resume(pair.Key, pair.Value);
+            this.Resume(pair.Key, pair.Value, available);
         }
+    }
 
-        void Resume(LocalDependency resource, LinkedList<ParkedOperation> waiters)
+    private void Resume(LocalDependency resource, LinkedList<ParkedOperation> waiters, int available)
+    {
+        for (var node = waiters.First; node is not null && this.active < available;)
         {
-            for (var node = waiters.First; node is not null && this.active < available;)
+            if (!resource.CanResume) break;
+            var next = node.Next;
+            var wait = node.Value;
+            if (wait.Tenant.Active < perTenantConcurrency &&
+                wait.Key.Active < (limits.FairnessKey?.Concurrency ?? perTenantConcurrency) &&
+                resource.TryReserveOperation())
             {
-                if (!resource.CanResume) break;
-                var next = node.Next;
-                var wait = node.Value;
-                if (wait.Tenant.Active < perTenantConcurrency &&
-                    wait.Key.Active < (limits.FairnessKey?.Concurrency ?? perTenantConcurrency) &&
-                    resource.TryReserveOperation())
-                {
-                    this.RestoreOperation(node);
-                    wait.Ready.TrySetResult();
-                }
-
-                node = next;
+                this.RestoreOperation(node);
+                wait.Ready.TrySetResult();
             }
+
+            node = next;
         }
     }
 
@@ -127,6 +131,6 @@ internal sealed partial class LocalPool
         this.UpdateTurn(wait.Tenant, wait.Key);
     }
 
-    private sealed record ParkedOperation(TenantQueue Tenant, KeyQueue Key, LocalDependency Resource, TaskCompletionSource Ready,
+    private sealed record ParkedOperation(LocalPool Owner, TenantQueue Tenant, KeyQueue Key, LocalDependency Resource, TaskCompletionSource Ready,
         bool PoolReserve, bool TenantReserve);
 }

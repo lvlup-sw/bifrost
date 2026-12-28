@@ -1,3 +1,4 @@
+using Bifrost.Concurrency;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -8,7 +9,7 @@ internal sealed partial class LocalAutoscalingHost(LocalDispatcher dispatcher, I
 {
     private readonly Lock gate = new();
     private readonly List<ITimer> timers = [];
-    private Task? stopped;
+    private TaskCompletionSource? stopped;
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -22,7 +23,7 @@ internal sealed partial class LocalAutoscalingHost(LocalDispatcher dispatcher, I
 
             foreach (var (pool, interval) in plans)
             {
-                this.timers.Add(clock.CreateTimer(_ => this.Evaluate(pool), null, interval, interval));
+                this.timers.Add(clock.CreateTimer(this.OnTimerTick, pool, interval, interval));
             }
         }
 
@@ -32,6 +33,14 @@ internal sealed partial class LocalAutoscalingHost(LocalDispatcher dispatcher, I
     public Task StopAsync(CancellationToken cancellationToken) => this.StopTimers().WaitAsync(cancellationToken);
 
     public ValueTask DisposeAsync() => new(this.StopTimers());
+
+    private void OnTimerTick(object? state)
+    {
+        if (state is string pool)
+        {
+            this.Evaluate(pool);
+        }
+    }
 
     private void Evaluate(string pool)
     {
@@ -52,7 +61,7 @@ internal sealed partial class LocalAutoscalingHost(LocalDispatcher dispatcher, I
     {
         lock (this.gate)
         {
-            return this.stopped ??= Task.WhenAll(this.timers.Select(timer => timer.DisposeAsync().AsTask()));
+            return TrackedLoopOwner.StopOnceAsync(ref this.stopped, this.timers, TrackedLoopOwner.DisposeAllAsync);
         }
     }
 }

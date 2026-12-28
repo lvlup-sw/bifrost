@@ -414,16 +414,7 @@ internal sealed class ThreadHandle
             {
                 probedRemote = true;
                 i = localBase | ((int)r & localMask);
-                if ((opCounter & 7) == 0)
-                {
-                    int offset = (int)(((r >> 32) * (uint)mask) >> 32) + 1;
-                    j = (i + offset) & mask;
-                }
-                else
-                {
-                    j = targetBase | ((int)(r >> 16) & localMask);
-                }
-
+                j = SelectTargetedRemoteSecondChoice(r, i, targetBase, mask, localMask, opCounter);
                 return;
             }
         }
@@ -443,6 +434,18 @@ internal sealed class ThreadHandle
         int localJ = (localI + localOffset) & localMask;
         i = localBase | localI;
         j = localBase | localJ;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int SelectTargetedRemoteSecondChoice(ulong r, int i, int targetBase, int mask, int localMask, int opCounter)
+    {
+        if ((opCounter & 7) == 0)
+        {
+            int offset = (int)(((r >> 32) * (uint)mask) >> 32) + 1;
+            return (i + offset) & mask;
+        }
+
+        return targetBase | ((int)(r >> 16) & localMask);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -562,11 +565,13 @@ internal sealed class ThreadHandle
     {
         stuckRemaining = 0;
         adaptive.EnqCalmPeriods = 0;
-        if (atCeiling && ++adaptive.EnqStreak >= AdaptiveRampStreakThreshold && adaptive.EnqShift < MaxAdaptiveShift)
+        if (!atCeiling || ++adaptive.EnqStreak < AdaptiveRampStreakThreshold || adaptive.EnqShift >= MaxAdaptiveShift)
         {
-            adaptive.EnqShift++;
-            adaptive.EnqStreak = 0;
+            return;
         }
+
+        adaptive.EnqShift++;
+        adaptive.EnqStreak = 0;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -578,12 +583,14 @@ internal sealed class ThreadHandle
         ref int stuckRemaining,
         in AdaptiveStickinessState adaptive)
     {
-        if (adaptive.EnqShift != 0)
+        if (adaptive.EnqShift == 0)
         {
-            stuckIndex = idx;
-            stuckMask = mask;
-            stuckRemaining = (1 << adaptive.EnqShift) - 1;
+            return;
         }
+
+        stuckIndex = idx;
+        stuckMask = mask;
+        stuckRemaining = (1 << adaptive.EnqShift) - 1;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -634,13 +641,15 @@ internal sealed class ThreadHandle
             probedRemote = false;
         }
 
-        if (adaptive.DeqShift != 0)
+        if (adaptive.DeqShift == 0)
         {
-            stuckI = i;
-            stuckJ = j;
-            stuckMask = mask;
-            stuckRemaining = (1 << adaptive.DeqShift) - 1;
+            return;
         }
+
+        stuckI = i;
+        stuckJ = j;
+        stuckMask = mask;
+        stuckRemaining = (1 << adaptive.DeqShift) - 1;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -651,11 +660,13 @@ internal sealed class ThreadHandle
     {
         stuckRemaining = 0;
         adaptive.DeqCalmPeriods = 0;
-        if (atCeiling && ++adaptive.DeqStreak >= AdaptiveRampStreakThreshold && adaptive.DeqShift < MaxAdaptiveShift)
+        if (!atCeiling || ++adaptive.DeqStreak < AdaptiveRampStreakThreshold || adaptive.DeqShift >= MaxAdaptiveShift)
         {
-            adaptive.DeqShift++;
-            adaptive.DeqStreak = 0;
+            return;
         }
+
+        adaptive.DeqShift++;
+        adaptive.DeqStreak = 0;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -669,13 +680,15 @@ internal sealed class ThreadHandle
         ref int stuckRemaining,
         in AdaptiveStickinessState adaptive)
     {
-        if (adaptive.DeqShift != 0)
+        if (adaptive.DeqShift == 0)
         {
-            stuckI = i;
-            stuckJ = j;
-            stuckMask = mask;
-            stuckRemaining = (1 << adaptive.DeqShift) - 1;
+            return;
         }
+
+        stuckI = i;
+        stuckJ = j;
+        stuckMask = mask;
+        stuckRemaining = (1 << adaptive.DeqShift) - 1;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -948,39 +961,8 @@ internal sealed class ThreadHandle
                 return null;
             }
 
-            int maxCpu = 0;
-            for (int i = 0; i < onlineCpus.Count; i++)
-            {
-                if (onlineCpus[i] > maxCpu)
-                {
-                    maxCpu = onlineCpus[i];
-                }
-            }
-
-            int[] cpuToNuma = new int[maxCpu + 1];
-            if (Directory.Exists(nodeRoot))
-            {
-                foreach (string nodeDir in Directory.EnumerateDirectories(nodeRoot, "node*"))
-                {
-                    ReadOnlySpan<char> name = Path.GetFileName(nodeDir.AsSpan());
-                    if (name.Length > 4 && int.TryParse(name.Slice(4), NumberStyles.None, CultureInfo.InvariantCulture, out int nodeId))
-                    {
-                        string cpuListFile = Path.Combine(nodeDir, "cpulist");
-                        if (File.Exists(cpuListFile))
-                        {
-                            List<int> nodeCpus = ParseLinuxCpuList(File.ReadAllText(cpuListFile));
-                            for (int i = 0; i < nodeCpus.Count; i++)
-                            {
-                                int c = nodeCpus[i];
-                                if ((uint)c < (uint)cpuToNuma.Length)
-                                {
-                                    cpuToNuma[c] = nodeId;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            int maxCpu = FindMaxCpuId(onlineCpus);
+            int[] cpuToNuma = BuildLinuxCpuToNumaMap(nodeRoot, maxCpu + 1);
 
             List<CpuDescriptor> descriptors = new(onlineCpus.Count);
             for (int i = 0; i < onlineCpus.Count; i++)
@@ -1002,6 +984,61 @@ internal sealed class ThreadHandle
         catch (UnauthorizedAccessException)
         {
             return null;
+        }
+    }
+
+    private static int FindMaxCpuId(List<int> onlineCpus)
+    {
+        int maxCpu = 0;
+        for (int i = 0; i < onlineCpus.Count; i++)
+        {
+            if (onlineCpus[i] > maxCpu)
+            {
+                maxCpu = onlineCpus[i];
+            }
+        }
+
+        return maxCpu;
+    }
+
+    private static int[] BuildLinuxCpuToNumaMap(string nodeRoot, int length)
+    {
+        int[] cpuToNuma = new int[length];
+        if (!Directory.Exists(nodeRoot))
+        {
+            return cpuToNuma;
+        }
+
+        foreach (string nodeDir in Directory.EnumerateDirectories(nodeRoot, "node*"))
+        {
+            PopulateLinuxNumaNode(nodeDir, cpuToNuma);
+        }
+
+        return cpuToNuma;
+    }
+
+    private static void PopulateLinuxNumaNode(string nodeDir, int[] cpuToNuma)
+    {
+        ReadOnlySpan<char> name = Path.GetFileName(nodeDir.AsSpan());
+        if (name.Length <= 4 || !int.TryParse(name.Slice(4), NumberStyles.None, CultureInfo.InvariantCulture, out int nodeId))
+        {
+            return;
+        }
+
+        string cpuListFile = Path.Combine(nodeDir, "cpulist");
+        if (!File.Exists(cpuListFile))
+        {
+            return;
+        }
+
+        List<int> nodeCpus = ParseLinuxCpuList(File.ReadAllText(cpuListFile));
+        for (int i = 0; i < nodeCpus.Count; i++)
+        {
+            int c = nodeCpus[i];
+            if ((uint)c < (uint)cpuToNuma.Length)
+            {
+                cpuToNuma[c] = nodeId;
+            }
         }
     }
 
@@ -1075,36 +1112,41 @@ internal sealed class ThreadHandle
             ReadOnlySpan<char> token = comma >= 0 ? remaining.Slice(0, comma) : remaining;
             remaining = comma >= 0 ? remaining.Slice(comma + 1) : default;
             token = token.Trim();
-            if (token.IsEmpty)
+            if (!token.IsEmpty)
             {
-                continue;
-            }
-
-            int dash = token.IndexOf('-');
-            if (dash < 0)
-            {
-                if (int.TryParse(token, NumberStyles.None, CultureInfo.InvariantCulture, out int single) && single >= 0)
-                {
-                    cpus.Add(single);
-                }
-            }
-            else
-            {
-                if (int.TryParse(token.Slice(0, dash), NumberStyles.None, CultureInfo.InvariantCulture, out int lo)
-                    && int.TryParse(token.Slice(dash + 1), NumberStyles.None, CultureInfo.InvariantCulture, out int hi)
-                    && lo >= 0
-                    && hi >= lo
-                    && hi - lo <= 4096)
-                {
-                    for (int c = lo; c <= hi; c++)
-                    {
-                        cpus.Add(c);
-                    }
-                }
+                AppendLinuxCpuToken(token, cpus);
             }
         }
 
         return cpus;
+    }
+
+    private static void AppendLinuxCpuToken(ReadOnlySpan<char> token, List<int> cpus)
+    {
+        int dash = token.IndexOf('-');
+        if (dash < 0)
+        {
+            if (int.TryParse(token, NumberStyles.None, CultureInfo.InvariantCulture, out int single) && single >= 0)
+            {
+                cpus.Add(single);
+            }
+
+            return;
+        }
+
+        if (!int.TryParse(token.Slice(0, dash), NumberStyles.None, CultureInfo.InvariantCulture, out int lo)
+            || !int.TryParse(token.Slice(dash + 1), NumberStyles.None, CultureInfo.InvariantCulture, out int hi)
+            || lo < 0
+            || hi < lo
+            || hi - lo > 4096)
+        {
+            return;
+        }
+
+        for (int c = lo; c <= hi; c++)
+        {
+            cpus.Add(c);
+        }
     }
 
     private readonly record struct TopologyTable(ushort[] CpuToTopologicalRank, byte[] CpuToClusterIndex, int LogicalCpuCount, int ClusterCount);

@@ -171,21 +171,7 @@ public static partial class HostPreflight
 
         foreach (var reader in activation.SerializerContracts)
         {
-            try
-            {
-                ValidateSerializerContract(reader);
-                if (activation.PortableProfile)
-                {
-                    ValidatePortableProfile(reader);
-                }
-            }
-            catch (Exception error) when (error is InvalidOperationException or NotSupportedException)
-            {
-                (configuration ??= []).Add(Failure(activation, "BF119", "serializer", "unverified reader",
-                    "/registration/schemaIds", error.Message.Contains("data profile", StringComparison.Ordinal)
-                        ? "Register a serializer that follows the data profile of a portable program: JsonPropertyName or camel case names, integer enums, JSON numbers, and the portable instant and duration converters."
-                        : "Use verifiable JSON metadata and versioned workflow union converters."));
-            }
+            ValidateReaderContract(activation, reader, ref configuration);
         }
 
         var registration = activation.Registration;
@@ -267,24 +253,38 @@ public static partial class HostPreflight
         }
     }
 
+    private static void ValidateReaderContract(
+        HostActivationCheck activation,
+        JsonTypeInfo reader,
+        ref List<HostPreflightDiagnostic>? configuration)
+    {
+        try
+        {
+            ValidateSerializerContract(reader);
+            if (activation.PortableProfile)
+            {
+                ValidatePortableProfile(reader);
+            }
+        }
+        catch (Exception error) when (error is InvalidOperationException or NotSupportedException)
+        {
+            (configuration ??= []).Add(Failure(activation, "BF119", "serializer", "unverified reader",
+                "/registration/schemaIds", error.Message.Contains("data profile", StringComparison.Ordinal)
+                    ? "Register a serializer that follows the data profile of a portable program: JsonPropertyName or camel case names, integer enums, JSON numbers, and the portable instant and duration converters."
+                    : "Use verifiable JSON metadata and versioned workflow union converters."));
+        }
+    }
+
     private static HostPreflightDiagnostic RegistrationFailure(HostActivationCheck activation, CompilerDiagnostic error)
     {
         var slashIndex = error.Path.IndexOf('/');
         string category = slashIndex < 0 ? error.Path : error.Path[..slashIndex];
-        string pointer = error.Code == "BF200" ? "/registration/mode" : $"/registration/{category}";
-        if (error.Code == "BF202")
+        string pointer = error.Code switch
         {
-            var bindings = Items(activation.Registration.Bindings);
-            var expectedId = error.Path.AsSpan("bindings/".Length);
-            for (var i = 0; i < bindings.Length; i++)
-            {
-                if (bindings[i].Id.AsSpan().SequenceEqual(expectedId))
-                {
-                    pointer += FormattableString.Invariant($"/{i}");
-                    break;
-                }
-            }
-        }
+            "BF200" => "/registration/mode",
+            "BF202" => ResolveBindingPointer(activation, error.Path, category),
+            _ => $"/registration/{category}",
+        };
 
         string observed = error.Code switch
         {
@@ -294,6 +294,22 @@ public static partial class HostPreflight
             _ => "missing registration",
         };
         return Failure(activation, error.Code, error.Path, observed, pointer, error.Message);
+    }
+
+    private static string ResolveBindingPointer(HostActivationCheck activation, string errorPath, string category)
+    {
+        string basePointer = $"/registration/{category}";
+        var bindings = Items(activation.Registration.Bindings);
+        var expectedId = errorPath.AsSpan("bindings/".Length);
+        for (var i = 0; i < bindings.Length; i++)
+        {
+            if (bindings[i].Id.AsSpan().SequenceEqual(expectedId))
+            {
+                return FormattableString.Invariant($"{basePointer}/{i}");
+            }
+        }
+
+        return basePointer;
     }
 
     private static string ObservedMode(HostExecutionMode mode) => mode switch

@@ -61,19 +61,24 @@ internal static class PortableServiceWriter
             ids.Add(workflow.StateSchema);
             foreach (var node in workflow.Nodes)
             {
-                if (node.Signal is { } signal)
-                {
-                    ids.Add(signal.PayloadSchema);
-                }
-
-                if (node.Emit is { } emit)
-                {
-                    ids.Add(emit.Projection.OutputSchema);
-                }
+                CollectNodeSchemas(node, ids);
             }
         }
 
         return [.. ids];
+    }
+
+    private static void CollectNodeSchemas(NodeDefinition node, SortedSet<string> ids)
+    {
+        if (node.Signal is { } signal)
+        {
+            ids.Add(signal.PayloadSchema);
+        }
+
+        if (node.Emit is { } emit)
+        {
+            ids.Add(emit.Projection.OutputSchema);
+        }
     }
 
     /// <summary>Writes the canonical format 4 document of a graph.</summary>
@@ -84,13 +89,14 @@ internal static class PortableServiceWriter
     /// <exception cref="InvalidOperationException">A function has no expression, or a schema has no shape.</exception>
     internal static string Write(ServiceDefinition graph, IReadOnlyDictionary<string, string> expressions, IReadOnlyDictionary<string, string> shapes)
     {
-        using var stream = new MemoryStream();
-        using (var json = new Utf8JsonWriter(stream))
-        {
-            new Document(json, expressions).Write(graph, shapes);
-        }
-
-        return CanonicalGraphJson.TryCanonicalize(stream.ToArray(), out var canonical, out _)
+#if !BIFROST_ANALYZER
+        using var scope = Bifrost.Buffers.PooledJsonWriterScope.Rent();
+#else
+        using var scope = Bifrost.Generators.Helpers.PooledJsonWriterScope.Rent();
+#endif
+        new Document(scope.Writer, expressions).Write(graph, shapes);
+        scope.Writer.Flush();
+        return CanonicalGraphJson.TryCanonicalize(scope.WrittenSpan, out var canonical, out _)
             ? Encoding.UTF8.GetString(canonical)
             : throw new InvalidOperationException("The format 4 document is not valid JSON.");
     }
@@ -135,7 +141,14 @@ internal static class PortableServiceWriter
             json.WriteStartObject();
             json.WriteString("serviceKey", graph.ServiceKey);
             json.WriteNumber("formatVersion", FormatVersion);
-            this.Array("schemas", RequiredSchemas(graph), id => this.Schema(id, shapes));
+            json.WritePropertyName("schemas");
+            json.WriteStartArray();
+            foreach (var id in RequiredSchemas(graph))
+            {
+                this.Schema(id, shapes);
+            }
+
+            json.WriteEndArray();
             this.Array("pools", graph.Pools, this.Pool);
             this.Array("jobs", graph.Jobs, this.Job);
             this.Array("workflows", graph.Workflows, this.Workflow);
