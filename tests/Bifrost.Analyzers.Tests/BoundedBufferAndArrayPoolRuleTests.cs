@@ -1484,6 +1484,63 @@ public sealed class BoundedBufferAndArrayPoolRuleTests
     }
 
     [Test]
+    public async Task ByteDigestHelpersRejectFreshUtf8ArraysButPreserveStrictEncodingAndExistingBytes()
+    {
+        const string source = """
+            using System;
+            using System.Text;
+            using Runtime = Bifrost.Services.PortablePlatform;
+            using Generator = Bifrost.Generators.ServiceModel.PortablePlatform;
+            using Bifrost.Buffers;
+            namespace Bifrost.Services
+            {
+                internal static class PortablePlatform { internal static string Sha256Hex(byte[] bytes) => ""; }
+            }
+            namespace Bifrost.Generators.ServiceModel
+            {
+                internal static class PortablePlatform { internal static string Sha256Hex(byte[] bytes) => ""; }
+            }
+            namespace Bifrost.Buffers
+            {
+                internal static class Utf8Sha256
+                {
+                    public static string HexLower(ReadOnlySpan<char> text) => "";
+                    public static string HexLower(ReadOnlySpan<byte> bytes) => "";
+                }
+            }
+            namespace Fixture
+            {
+                public static class Digests
+                {
+                    public static string Direct(string text) => Runtime.Sha256Hex(Encoding.UTF8.GetBytes(text));
+                    public static string FromLocal(string text)
+                    {
+                        var bytes = Encoding.UTF8.GetBytes(text);
+                        return Generator.Sha256Hex(bytes);
+                    }
+                    public static string Span(string text) => Utf8Sha256.HexLower(Encoding.UTF8.GetBytes(text));
+                    public static string Borrowed(byte[] bytes) => Runtime.Sha256Hex(bytes);
+                    public static string Strict(string text) => Runtime.Sha256Hex(new UTF8Encoding(false, true).GetBytes(text));
+                    public static string Text(string text) => Utf8Sha256.HexLower(text);
+                    public static string Written(string text, Span<byte> bytes)
+                    {
+                        int length = Encoding.UTF8.GetBytes(text, bytes);
+                        return Utf8Sha256.HexLower(bytes.Slice(0, length));
+                    }
+                }
+            }
+            """;
+
+        var result = await AnalyzerHarness.RunAsync(source, Scope());
+        await AssertReportedAsync(
+            result,
+            source,
+            new Expected(Buffer, "Direct(string text)", "'PortablePlatform.Sha256Hex over Encoding.GetBytes'", HashDropIn),
+            new Expected(Buffer, "Generator.Sha256Hex(bytes)", "'PortablePlatform.Sha256Hex over Encoding.GetBytes'", HashDropIn),
+            new Expected(Buffer, "Span(string text)", "'Utf8Sha256.HexLower over Encoding.GetBytes'", HashDropIn));
+    }
+
+    [Test]
     public async Task AHashOfBytesOfAStreamAndOfAnotherAlgorithmStaysLegal()
     {
         var result = await AnalyzerHarness.RunAsync(LegalHashes, Scope());

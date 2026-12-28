@@ -115,12 +115,13 @@ internal static class BoundedBufferShapes
 
     /// <summary>Tells whether an operation tree converts text to bytes through an <c>Encoding</c>.</summary>
     /// <param name="root">The operation tree.</param>
+    /// <param name="allocatedUtf8Only">Limit matches to default UTF-8 conversions allocating a byte array.</param>
     /// <returns><see langword="true"/> when the tree calls <c>GetBytes</c> or <c>TryGetBytes</c>.</returns>
-    public static bool ConvertsText(IOperation root)
+    public static bool ConvertsText(IOperation root, bool allocatedUtf8Only = false)
     {
         foreach (var operation in root.DescendantsAndSelf())
         {
-            if (operation is IInvocationOperation invocation && BoundedBufferNames.IsTextConversion(invocation.TargetMethod))
+            if (operation is IInvocationOperation invocation && IsConversion(invocation, allocatedUtf8Only))
             {
                 return true;
             }
@@ -135,21 +136,22 @@ internal static class BoundedBufferShapes
     /// or takes as an argument, which is how a conversion fills a caller's buffer.
     /// </summary>
     /// <param name="source">The input argument of the hash call.</param>
+    /// <param name="allocatedUtf8Only">Limit matches to default UTF-8 conversions allocating a byte array.</param>
     /// <returns><see langword="true"/> for bytes of a text conversion.</returns>
-    public static bool IsTextBytes(IOperation? source)
+    public static bool IsTextBytes(IOperation? source, bool allocatedUtf8Only = false)
     {
         if (source is null)
         {
             return false;
         }
 
-        if (ConvertsText(source))
+        if (ConvertsText(source, allocatedUtf8Only))
         {
             return true;
         }
 
         var variables = VariablesIn(source);
-        return variables is not null && AnyConversionFeeds(Root(source), variables);
+        return variables is not null && AnyConversionFeeds(Root(source), variables, allocatedUtf8Only);
     }
 
     /// <summary>Tells whether an operation tree calls the static <c>SHA256.Create</c>.</summary>
@@ -463,13 +465,27 @@ internal static class BoundedBufferShapes
         _ => null,
     };
 
-    private static bool AnyConversionFeeds(IOperation root, HashSet<ISymbol> variables)
+    // A caller-owned span or a strict encoder may have semantics the text overload cannot reproduce.
+    private static bool IsConversion(IInvocationOperation conversion, bool allocatedUtf8Only)
+    {
+        if (!BoundedBufferNames.IsTextConversion(conversion.TargetMethod))
+        {
+            return false;
+        }
+
+        return !allocatedUtf8Only ||
+            (conversion.Type is IArrayTypeSymbol { ElementType.SpecialType: SpecialType.System_Byte }
+             && RoslynUnwrap.AllConversions(conversion.Instance) is IPropertyReferenceOperation { Property: { Name: "UTF8" } utf8 }
+             && BoundedBufferNames.IsEncoding(utf8.ContainingType));
+    }
+
+    private static bool AnyConversionFeeds(IOperation root, HashSet<ISymbol> variables, bool allocatedUtf8Only)
     {
         foreach (var operation in root.Descendants())
         {
             if (operation is IInvocationOperation conversion
-                && BoundedBufferNames.IsTextConversion(conversion.TargetMethod)
-                && (WritesInto(conversion, variables) || IsStoredIn(conversion, variables)))
+                && IsConversion(conversion, allocatedUtf8Only)
+                && (IsStoredIn(conversion, variables) || (!allocatedUtf8Only && WritesInto(conversion, variables))))
             {
                 return true;
             }

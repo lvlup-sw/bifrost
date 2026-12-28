@@ -16,6 +16,12 @@ namespace Bifrost.Analyzers.Rules;
 /// </summary>
 internal static class BoundedBufferNames
 {
+    private static readonly string[] BifrostBuffers = { "Bifrost", "Buffers" };
+
+    private static readonly string[] BifrostServices = { "Bifrost", "Services" };
+
+    private static readonly string[] GeneratorModel = { "Bifrost", "Generators", "ServiceModel" };
+
     private static readonly string[] SystemBuffers = { "System", "Buffers" };
 
     private static readonly string[] SystemIo = { "System", "IO" };
@@ -96,6 +102,26 @@ internal static class BoundedBufferNames
     /// <returns><see langword="true"/> for <c>GetBytes</c> and <c>TryGetBytes</c>.</returns>
     public static bool IsTextConversion(IMethodSymbol method) =>
         method.Name is "GetBytes" or "TryGetBytes" && IsEncoding(method.ContainingType);
+
+    /// <summary>Recognizes the runtime and generator digest helpers that take an existing byte buffer.</summary>
+    /// <param name="method">The resolved call, including overload resolution.</param>
+    /// <returns>Whether this call accepts bytes instead of UTF-8 text.</returns>
+    public static bool IsByteDigest(IMethodSymbol method)
+    {
+        if (!method.IsStatic || method.Parameters.Length != 1)
+        {
+            return false;
+        }
+
+        var type = method.ContainingType;
+        return method.Name switch
+        {
+            "Sha256Hex" => Is(type, "PortablePlatform", BifrostServices) || Is(type, "PortablePlatform", GeneratorModel),
+            "HexLower" => Is(type, "Utf8Sha256", BifrostBuffers) &&
+                method.Parameters[0].Type is INamedTypeSymbol { TypeArguments: [{ SpecialType: SpecialType.System_Byte }] },
+            _ => false,
+        };
+    }
 
     private static bool DerivesFrom(ITypeSymbol? type, string metadataName, string[] spaces)
     {

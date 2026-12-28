@@ -92,6 +92,10 @@ internal sealed class BoundedBufferChecks
             case "CreateHash":
                 this.CheckIncrementalHash(context, invocation, method);
                 return;
+            case "Sha256Hex":
+            case "HexLower":
+                this.CheckByteDigest(context, invocation, method);
+                return;
             case "HashData":
             case "TryHashData":
             case "HashDataAsync":
@@ -313,6 +317,19 @@ internal sealed class BoundedBufferChecks
         }
 
         this.ReportBuffer(context, invocation.Syntax.GetLocation(), text + OverTextConversion, Utf8HashDropIn);
+    }
+
+    private void CheckByteDigest(OperationAnalysisContext context, IInvocationOperation invocation, IMethodSymbol method)
+    {
+        if (!BoundedBufferNames.IsByteDigest(method)
+            || IsOwner(context, this.utf8HashOwners)
+            || !BoundedBufferShapes.IsTextBytes(FirstArgument(invocation), allocatedUtf8Only: true))
+        {
+            return;
+        }
+
+        var name = method.ContainingType.Name + "." + method.Name;
+        this.ReportBuffer(context, invocation.Syntax.GetLocation(), name + OverTextConversion, Utf8HashDropIn);
     }
 
     private void CheckHashData(OperationAnalysisContext context, IInvocationOperation invocation, IMethodSymbol method)
