@@ -649,7 +649,7 @@ public sealed partial class WorkflowCoordinatorTests
                     {
                         var handle = new JobHandle<int, int>(new(compiled.Worker.Header.ServiceKey, worker.Key.Name, worker.Key.Version), Schema, Schema);
                         var workers = options.Services.AddBifrostDurableWorker(compiled.Worker, activation, activation.Workers, FixtureFairnessJson.Default.Options);
-                        ProcessWorkers(retained, retainedService, workers);
+                        RegisterRetainedWorkers(retained, retainedService, workers);
 
                         if (remoteOperations is not null)
                         {
@@ -783,9 +783,9 @@ public sealed partial class WorkflowCoordinatorTests
                 options.Services.AddScoped<DurableCoordinator>();
             }
 
-            static void ProcessWorkers(
-                WorkflowActivation retained,
-                CompiledService retainedService,
+            static void RegisterRetainedWorkers(
+                WorkflowActivation? retained,
+                CompiledService? retainedService,
                 DurableWorkerHandlerBuilder workers)
             {
                 if (retainedService is not null)
