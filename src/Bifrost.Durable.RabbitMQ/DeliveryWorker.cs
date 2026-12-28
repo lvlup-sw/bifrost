@@ -1,5 +1,6 @@
 using System.Security.Claims;
 
+using Bifrost.Postgres;
 using Npgsql;
 using RabbitMQ.Client.Exceptions;
 
@@ -79,12 +80,13 @@ public sealed class DeliveryWorker
                 eligible_at = clock_timestamp() + $5, lease_id = NULL, lease_until = NULL
             WHERE tenant = $1 AND lease_id = $2 AND state = 'inflight' AND delivery_id = $6
             """);
-        settle.Parameters.AddWithValue(this.tenant);
-        settle.Parameters.AddWithValue(lease);
-        settle.Parameters.AddWithValue(delivered);
-        settle.Parameters.AddWithValue(this.maxAttempts);
-        settle.Parameters.AddWithValue(this.retryDelay);
-        settle.Parameters.AddWithValue(message.DeliveryId);
+        PgParamBuilder.For(settle.Parameters)
+            .Text(this.tenant)
+            .Uuid(lease)
+            .Bool(delivered)
+            .Int(this.maxAttempts)
+            .Interval(this.retryDelay)
+            .Uuid(message.DeliveryId);
         await settle.ExecuteNonQueryAsync(cancellationToken);
         return true;
     }
@@ -104,9 +106,10 @@ public sealed class DeliveryWorker
             DELETE FROM bifrost_producer.delivery d USING expired
             WHERE d.sequence = expired.sequence AND d.tenant = $1 AND d.state = 'delivered'
             """);
-        command.Parameters.AddWithValue(this.tenant);
-        command.Parameters.AddWithValue(retention);
-        command.Parameters.AddWithValue(batchSize);
+        PgParamBuilder.For(command.Parameters)
+            .Text(this.tenant)
+            .Interval(retention)
+            .Int(batchSize);
         return await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -133,10 +136,11 @@ public sealed class DeliveryWorker
             INSERT INTO bifrost_producer.release(tenant, delivery_id, attempts, actor, reason)
             SELECT tenant, delivery_id, attempts, $3, $4 FROM released
             """);
-        command.Parameters.AddWithValue(this.tenant);
-        command.Parameters.AddWithValue(deliveryId);
-        command.Parameters.AddWithValue(name);
-        command.Parameters.AddWithValue(reason);
+        PgParamBuilder.For(command.Parameters)
+            .Text(this.tenant)
+            .Uuid(deliveryId)
+            .Text(name)
+            .Text(reason);
         if (await command.ExecuteNonQueryAsync(cancellationToken) != 1)
         {
             throw new InvalidOperationException("No quarantined delivery was released.");
@@ -163,21 +167,22 @@ public sealed class DeliveryWorker
             FROM candidate WHERE d.sequence = candidate.sequence
             RETURNING delivery_id, command_id, tenant, ordering_key, destination, origin, payload, occurrence, policy_revision, lease_id, partition_sequence
             """);
-        command.Parameters.AddWithValue(this.tenant);
-        command.Parameters.AddWithValue(lease);
-        command.Parameters.AddWithValue(this.leaseDuration);
-        command.Parameters.AddWithValue(this.maxAttempts);
+        PgParamBuilder.For(command.Parameters)
+            .Text(this.tenant)
+            .Uuid(lease)
+            .Interval(this.leaseDuration)
+            .Int(this.maxAttempts);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken) || await reader.IsDBNullAsync(9, cancellationToken))
+        if (!await reader.ReadAsync(cancellationToken) || PgRowReader.Over(reader).IsNull(9))
         {
             return null;
         }
 
         return new ProducerDelivery(reader.GetGuid(0), reader.GetGuid(1), reader.GetString(2), reader.GetString(3),
-            reader.GetString(4), reader.GetString(5), reader.GetString(6), await reader.IsDBNullAsync(7, cancellationToken) ? null : reader.GetString(7),
-            await reader.IsDBNullAsync(8, cancellationToken) ? null : reader.GetInt64(8))
+            reader.GetString(4), reader.GetString(5), reader.GetString(6), PgRowReader.Over(reader).StringOrNull(7),
+            PgRowReader.Over(reader).Int64OrNull(8))
         {
-            PartitionSequence = await reader.IsDBNullAsync(10, cancellationToken) ? null : reader.GetInt64(10),
+            PartitionSequence = PgRowReader.Over(reader).Int64OrNull(10),
         };
     }
 }

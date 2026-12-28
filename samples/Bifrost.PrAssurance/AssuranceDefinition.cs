@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
+using Bifrost.Buffers;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Bifrost.Contracts;
@@ -215,7 +216,7 @@ internal static class AssuranceIdentity
             value.Append(part.Length.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append(':').Append(part);
         }
 
-        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value.ToString())));
+        return Utf8Sha256.HexLower(value.ToString());
     }
 }
 

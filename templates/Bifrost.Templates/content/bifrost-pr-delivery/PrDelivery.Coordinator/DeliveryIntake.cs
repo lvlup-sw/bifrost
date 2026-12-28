@@ -158,13 +158,15 @@ public sealed class DeliveryIntake(NpgsqlDataSource database, IServiceScopeFacto
 
     private async Task<(long Generation, DateTimeOffset Deadline)?> RegisterAsync(DeliveryRequest request, CancellationToken cancellationToken)
     {
-        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await using (var lockCommand = new NpgsqlCommand(
             "SELECT pg_advisory_xact_lock(hashtextextended($1 || '#' || $2::text, 0))", connection, transaction))
         {
-            lockCommand.Parameters.AddWithValue(request.Repository);
-            lockCommand.Parameters.AddWithValue(request.Number);
+            PgParamBuilder.For(lockCommand.Parameters)
+                .Text(request.Repository)
+                .Int(request.Number);
             await lockCommand.ExecuteNonQueryAsync(cancellationToken);
         }
 
@@ -174,11 +176,12 @@ public sealed class DeliveryIntake(NpgsqlDataSource database, IServiceScopeFacto
             ON CONFLICT (repository, number, head) DO NOTHING
             """, connection, transaction))
         {
-            command.Parameters.AddWithValue(request.Repository);
-            command.Parameters.AddWithValue(request.Number);
-            command.Parameters.AddWithValue(request.Head);
-            command.Parameters.AddWithValue(request.Base);
-            command.Parameters.AddWithValue(DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.Add(options.AdmissionWindow).ToUnixTimeSeconds()));
+            PgParamBuilder.For(command.Parameters)
+                .Text(request.Repository)
+                .Int(request.Number)
+                .Text(request.Head)
+                .Text(request.Base)
+                .TimestampTz(DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.Add(options.AdmissionWindow).ToUnixTimeSeconds()));
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
 
@@ -186,9 +189,10 @@ public sealed class DeliveryIntake(NpgsqlDataSource database, IServiceScopeFacto
         await using (var read = new NpgsqlCommand(
             $"SELECT generation, base, deadline FROM {Schema}.revisions WHERE repository = $1 AND number = $2 AND head = $3", connection, transaction))
         {
-            read.Parameters.AddWithValue(request.Repository);
-            read.Parameters.AddWithValue(request.Number);
-            read.Parameters.AddWithValue(request.Head);
+            PgParamBuilder.For(read.Parameters)
+                .Text(request.Repository)
+                .Int(request.Number)
+                .Text(request.Head);
             await using var reader = await read.ExecuteReaderAsync(cancellationToken);
             if (await reader.ReadAsync(cancellationToken) && reader.GetString(1) == request.Base)
             {
@@ -196,7 +200,7 @@ public sealed class DeliveryIntake(NpgsqlDataSource database, IServiceScopeFacto
             }
         }
 
-        await transaction.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
         return registered;
     }
 }

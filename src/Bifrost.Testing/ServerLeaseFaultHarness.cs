@@ -143,10 +143,12 @@ public sealed class ServerLeaseFaultHarness
         }
 
         var point = new ServerLeaseAttemptPoint(checkpoint, credentials.Attempt, credentials);
-        if (!await barrier.WaitForReleaseAsync(point, cancellationToken))
+        if (await barrier.WaitForReleaseAsync(point, cancellationToken))
         {
-            onInterruptAbort?.Invoke();
-            throw new ServerLeaseInterruptedException(checkpoint, credentials.Attempt);
+            return;
         }
+
+        onInterruptAbort?.Invoke();
+        throw new ServerLeaseInterruptedException(checkpoint, credentials.Attempt);
     }
 }

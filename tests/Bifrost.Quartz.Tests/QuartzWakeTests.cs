@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -26,7 +27,7 @@ public sealed partial class QuartzWakeTests
     public async Task ClusteredPollKeepsTheSharedCalendarThroughHostReplacement(bool spring)
     {
         var connectionString = Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
-        await using var source = NpgsqlDataSource.Create(connectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString);
         var firstJournal = new PostgresWorkflowScheduleJournal(source);
         var secondJournal = new PostgresWorkflowScheduleJournal(source);
         await firstJournal.InitializeAsync();
@@ -95,7 +96,7 @@ public sealed partial class QuartzWakeTests
     public async Task ProtectedQuartzRefusesStartupBeforeOpeningAnUnfencedScheduler()
     {
         const string connection = "Host=127.0.0.1;Port=1;Database=unused";
-        await using var source = NpgsqlDataSource.Create(connection);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
         var builder = Host.CreateApplicationBuilder();
         builder.Logging.ClearProviders();
         builder.Services.Configure<HostOptions>(host => host.ServicesStartConcurrently = true);

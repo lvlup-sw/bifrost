@@ -19,4 +19,6 @@
     <EmbeddedResource Include="Viewer/*.html;Viewer/*.css;Viewer/*.js" />
     <None Update="*.bifrost.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+  <Import Project="../../src/Shared/Postgres/Consumer.props" />
+  <Import Project="../../src/Shared/Buffers/Utf8Sha256.props" />
 </Project>

@@ -1,3 +1,4 @@
+using Bifrost.Schema.Postgres;
 using Npgsql;
 
 namespace Bifrost.Schema.Tool;
@@ -14,8 +15,7 @@ internal static class LegacyApprovalDrain
             throw new ArgumentException("Supply the original document schema, run ID, approval cursor ID and SHA-256 graph digest.");
         }
 
-        using var commands = new NpgsqlCommandBuilder();
-        var documents = commands.QuoteIdentifier(schema);
+        var documents = PgIdentifier.Quote(schema);
         await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
         await using var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, transaction);
         await readOnly.ExecuteNonQueryAsync(cancellationToken);
@@ -53,9 +53,10 @@ internal static class LegacyApprovalDrain
               AND NOT EXISTS (SELECT FROM {{documents}}.mt_doc_workflowvisitdocument other
                                WHERE other.data#>'{Visit,Intent,Run}'=r.data->'Run' AND other.id<>v.id)
             """, connection, transaction);
-        query.Parameters.AddWithValue(run);
-        query.Parameters.AddWithValue(cursor);
-        query.Parameters.AddWithValue(graphDigest);
+        PgParamBuilder.For(query.Parameters)
+            .Uuid(run)
+            .Uuid(cursor)
+            .Text(graphDigest);
         await using var reader = await query.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
         {
@@ -72,7 +73,7 @@ internal static class LegacyApprovalDrain
             TerminalOutcome = reader.GetInt32(11),
         };
         await reader.CloseAsync();
-        await transaction.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
         return receipt;
     }
 }

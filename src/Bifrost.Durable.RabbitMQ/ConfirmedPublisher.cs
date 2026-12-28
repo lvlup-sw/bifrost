@@ -1,5 +1,6 @@
 using System.Text.Json;
 
+using Bifrost.Concurrency;
 using Wolverine;
 using Wolverine.Configuration;
 using Wolverine.RabbitMQ;
@@ -58,12 +59,15 @@ public sealed class ConfirmedPublisher : IAsyncDisposable
             throw new InvalidOperationException("Use a dedicated confirmed producer host.");
         }
 
-        var transport = runtime.Options.Transports.GetOrCreate<RabbitMqTransport>(null);
+        var transport = new HostTransport(runtime.Options.Transports.GetOrCreate<RabbitMqTransport>(null));
         foreach (var queue in queues)
         {
-            var endpoint = transport.EndpointForQueue(queue);
-            var sender = transport.BuildSender(endpoint, RoutingMode.Static, runtime);
-            this.routes.Add(queue, new Route(endpoint.Uri, sender));
+            if (this.routes.ContainsKey(queue))
+            {
+                throw new ArgumentException("Duplicate delivery destination.", nameof(queues));
+            }
+
+            this.routes.Add(queue, transport.Bind(queue, runtime));
         }
     }
 
@@ -72,16 +76,7 @@ public sealed class ConfirmedPublisher : IAsyncDisposable
     {
         foreach (var route in this.routes.Values)
         {
-            if (route.Sender is IAsyncDisposable asyncSender)
-            {
-                await asyncSender.DisposeAsync();
-            }
-            else if (route.Sender is IDisposable sender)
-            {
-                sender.Dispose();
-            }
-
-            route.Gate.Dispose();
+            await route.DisposeAsync();
         }
     }
 
@@ -100,19 +95,36 @@ public sealed class ConfirmedPublisher : IAsyncDisposable
             Data = JsonSerializer.SerializeToUtf8Bytes(message),
             ContentType = "application/json",
         };
-        await route.Gate.WaitAsync(cancellationToken);
-        try
-        {
-            await route.Sender.SendAsync(envelope);
-        }
-        finally
-        {
-            route.Gate.Release();
-        }
+        using var lease = await route.Gate.AcquireAsync(cancellationToken);
+        await route.Sender.SendAsync(envelope);
     }
 
-    private sealed record Route(Uri Address, ISender Sender)
+    /// <summary>Wolverine owns the transport and endpoint. Only the sender leaves this view.</summary>
+    private readonly struct HostTransport(RabbitMqTransport transport)
     {
-        internal SemaphoreSlim Gate { get; } = new(1, 1);
+        internal Route Bind(string queue, IWolverineRuntime runtime) =>
+            this.Bind(transport.EndpointForQueue(queue), runtime);
+
+        private Route Bind(RabbitMqQueue endpoint, IWolverineRuntime runtime) =>
+            new(endpoint.Uri, transport.BuildSender(endpoint, RoutingMode.Static, runtime));
+    }
+
+    private sealed class Route(Uri address, ISender sender) : IAsyncDisposable
+    {
+        internal Uri Address { get; } = address;
+        internal ISender Sender { get; } = sender;
+        internal AsyncMutex Gate { get; } = new();
+
+        public async ValueTask DisposeAsync()
+        {
+            using var gate = this.Gate;
+            if (this.Sender is IAsyncDisposable asyncSender)
+            {
+                await asyncSender.DisposeAsync();
+                return;
+            }
+
+            (this.Sender as IDisposable)?.Dispose();
+        }
     }
 }

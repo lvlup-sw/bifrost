@@ -35,7 +35,8 @@ internal sealed class ReferenceProvider
 }
 
 /// <summary>An in-memory backend that meets the isolation contract unless a defect is set.</summary>
-internal sealed class ReferenceBackend(ReferenceProvider provider, BackendDefect defect, TimeProvider time) : IWorkerIsolationBackend
+internal sealed class ReferenceBackend(ReferenceProvider provider, BackendDefect defect, TimeProvider time, bool cancelsStop)
+    : IWorkerIsolationBackend
 {
     public bool EnforcesRecoveryEpoch => false;
 
@@ -76,6 +77,11 @@ internal sealed class ReferenceBackend(ReferenceProvider provider, BackendDefect
     public async ValueTask<IsolatedWorkerObservation> StopAsync(Guid launchId, RecoveryEpoch? epoch,
         Func<CancellationToken, ValueTask<bool>> authorizeAcceptance, CancellationToken cancellationToken)
     {
+        if (cancelsStop)
+        {
+            throw new TaskCanceledException("The backend cancelled the stop.");
+        }
+
         if (provider.Tombstones.TryGetValue(launchId, out var prior))
         {
             return prior;
@@ -125,7 +131,7 @@ internal sealed class ReferenceBackend(ReferenceProvider provider, BackendDefect
 }
 
 /// <summary>A conformance target over one shared reference provider.</summary>
-internal sealed class ReferenceTarget(BackendDefect defect) : WorkerIsolationConformanceTarget
+internal sealed class ReferenceTarget(BackendDefect defect, bool cancelsStop = false) : WorkerIsolationConformanceTarget
 {
     private readonly ReferenceProvider provider = new();
 
@@ -133,7 +139,7 @@ internal sealed class ReferenceTarget(BackendDefect defect) : WorkerIsolationCon
 
     public override TimeSpan PollInterval => TimeSpan.FromMilliseconds(5);
 
-    public override IWorkerIsolationBackend CreateBackend() => new ReferenceBackend(this.provider, defect, this.TimeProvider);
+    public override IWorkerIsolationBackend CreateBackend() => new ReferenceBackend(this.provider, defect, this.TimeProvider, cancelsStop);
 
     public override WorkerIsolationDeployment Deployment(WorkerConformanceBehavior behavior, IsolatedWorkerRequest request) =>
         new(request.Executable.ArtifactDigest, "reference.invalid/worker@sha256:" + new string('0', 64), "reference");

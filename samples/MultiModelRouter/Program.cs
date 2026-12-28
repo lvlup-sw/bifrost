@@ -149,12 +149,14 @@ foreach (var model in models)
     foreach (var category in categories)
     {
         var key = $"{model}:{category}";
-        if (beliefs.TryGetValue(key, out var belief))
+        if (!beliefs.TryGetValue(key, out var belief))
         {
-            var rate = (double)belief.Alpha / (belief.Alpha + belief.Beta) * 100;
-            var observations = belief.Alpha + belief.Beta - 4;
-            Console.WriteLine($"    {category}: {rate:F1}% ({observations} observations)");
+            continue;
         }
+
+        var rate = (double)belief.Alpha / (belief.Alpha + belief.Beta) * 100;
+        var observations = belief.Alpha + belief.Beta - 4;
+        Console.WriteLine($"    {category}: {rate:F1}% ({observations} observations)");
     }
 }
 

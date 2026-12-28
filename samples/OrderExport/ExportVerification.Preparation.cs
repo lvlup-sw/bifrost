@@ -17,6 +17,11 @@ internal static partial class ExportVerification
             [new("c", 3), new("a", 1), new("a", 2), new("b", 4)], ct);
         foreach (var (mode, preview, approve) in new[] { ("approved", true, true), ("rejected", true, false), ("direct", false, false) })
         {
+            await VerifyModeAsync(mode, preview, approve);
+        }
+
+        async Task VerifyModeAsync(string mode, bool preview, bool approve)
+        {
             var run = new WorkflowRunIdentity(Tenant, $"warehouse:{suffix}:{mode}", 1, OrderExportDefinition.Preparation, graph.Digest);
             var initial = new PrepareExportState(new(mode, 1, DateTimeOffset.UtcNow.AddMinutes(2), source.Identity, source.Rows), preview);
             int before = runner.Starts;
@@ -52,15 +57,7 @@ internal static partial class ExportVerification
                     new HashSet<string> { PrepareExport.ApprovalGrant });
                 var gateCursorId = gate.CursorId
                     ?? throw new InvalidOperationException("Approval gate is missing CursorId.");
-                try
-                {
-                    await coordinator.DecideApprovalAsync(gate.Run, gateCursorId,
-                        decision with { Grants = new HashSet<string>() }, ct);
-                    throw new InvalidOperationException("The gate accepted a reviewer without the export grant.");
-                }
-                catch (UnauthorizedAccessException)
-                {
-                }
+                await ProcessCoordinatorAsync(coordinator, ct, gate, decision, gateCursorId);
 
                 var decided = await coordinator.DecideApprovalAsync(gate.Run, gateCursorId, decision, ct);
                 var replay = await coordinator.DecideApprovalAsync(gate.Run, gateCursorId, decision, ct);
@@ -78,7 +75,7 @@ internal static partial class ExportVerification
                         (await publisher.PublishAsync(run, false, false, ct)).Disposition == PublicationDisposition.Waiting &&
                         !Directory.Exists(publishedDirectory) && runner.Starts == before + 1, "Rejection must close without a write visit or publication.");
                     Console.WriteLine("Preview rejected. One preview handler ran. No write job or published CSV.");
-                    continue;
+                    return;
                 }
 
                 write = await WaitForCursorAsync(runtime, run, "write", ct);
@@ -108,6 +105,24 @@ internal static partial class ExportVerification
             Require(launch is { LaunchId: not null, Disposition: SupervisorDisposition.Waiting }, "Expected the selected handler to run.");
             await runner.CompleteAsync(launch.LaunchId.Value, ct);
             Require((await supervisor.AdvanceAsync(claim, ct)).Disposition == SupervisorDisposition.Committed, "Expected a committed worker result.");
+        }
+
+        static async ValueTask ProcessCoordinatorAsync(
+            DurableCoordinator coordinator,
+            CancellationToken ct,
+            WorkflowRunDocument gate,
+            WorkflowApprovalDecision decision,
+            Guid gateCursorId)
+        {
+            try
+            {
+                await coordinator.DecideApprovalAsync(gate.Run, gateCursorId,
+                    decision with { Grants = new HashSet<string>() }, ct);
+                throw new InvalidOperationException("The gate accepted a reviewer without the export grant.");
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
         }
     }
 
