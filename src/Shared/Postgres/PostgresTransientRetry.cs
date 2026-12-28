@@ -163,6 +163,9 @@ internal readonly struct ScopedPgTransaction : IAsyncDisposable
 [ResourcePrimitive]
 internal static class FencedCommit
 {
+    /// <summary>Performs the synchronous commit required by a single-phase transaction participant.</summary>
+    internal static void CommitOnce(NpgsqlTransaction transaction) => transaction.Commit();
+
     /// <summary>
     /// Sends one commit on a caller-owned transaction. Any failure propagates to the caller unchanged.
     /// Repeatable attempts use <see cref="CommitAsync(ScopedPgTransaction, CancellationToken)"/> instead.

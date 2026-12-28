@@ -122,7 +122,8 @@ public sealed partial class ProducerStore
         bool inserted;
         try
         {
-            await using var connection = await this.OpenWriterAsync(cancellationToken);
+            await using var scope = await this.OpenWriterAsync(cancellationToken);
+            var connection = scope.Connection;
             await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
             session = new ProducerSession(this.tenant, commandId, this.owner, connection, transaction);
             using (var execution = ProducerAdmission.Trace.StartActivity("producer.execute"))
@@ -164,12 +165,12 @@ public sealed partial class ProducerStore
         return inserted ? ProducerAdmissionResult.Committed : ProducerAdmissionResult.Duplicate;
     }
 
-    private async Task<NpgsqlConnection> OpenWriterAsync(CancellationToken token)
+    private async Task<WorkflowConnectionScope> OpenWriterAsync(CancellationToken token)
     {
         using var connection = ProducerAdmission.Trace.StartActivity("producer.connect");
         try
         {
-            return await this.source.OpenConnectionAsync(token);
+            return await WorkflowConnectionScope.OpenAsync(this.source, token);
         }
         catch (Exception error)
         {

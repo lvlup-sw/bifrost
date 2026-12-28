@@ -24,6 +24,7 @@ internal sealed class LockWaitFollower(string sql) : IAsyncDisposable
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private readonly CancellationTokenSource stop = new();
+    private WorkflowConnectionScope scope;
     private NpgsqlConnection? connection;
     private NpgsqlTransaction? transaction;
     private Task? reading;
@@ -45,9 +46,8 @@ internal sealed class LockWaitFollower(string sql) : IAsyncDisposable
     /// <returns>The process id of the session.</returns>
     internal async Task<int> StartAsync(string connectionString, CancellationToken cancellationToken, IReadOnlyList<int>? writers = null)
     {
-        NpgsqlConnectionStringBuilder builder = new(connectionString) { Pooling = false };
-        this.connection = new NpgsqlConnection(builder.ConnectionString);
-        await this.connection.OpenAsync(cancellationToken);
+        this.scope = await WorkflowConnectionScope.OpenDedicatedAsync(connectionString, cancellationToken);
+        this.connection = this.scope.Connection;
         this.transaction = await this.connection.BeginTransactionAsync(cancellationToken);
         int processId = this.connection.ProcessID;
         string[] transactions = [];
@@ -72,7 +72,7 @@ internal sealed class LockWaitFollower(string sql) : IAsyncDisposable
     /// <returns>A task that ends when the session is closed.</returns>
     public async ValueTask DisposeAsync()
     {
-        if (this.connection is not { } open)
+        if (this.connection is null)
         {
             this.rows.TrySetCanceled();
             return;
@@ -100,7 +100,7 @@ internal sealed class LockWaitFollower(string sql) : IAsyncDisposable
         {
         }
 
-        await open.DisposeAsync();
+        await this.scope.DisposeAsync();
         this.stop.Dispose();
     }
 

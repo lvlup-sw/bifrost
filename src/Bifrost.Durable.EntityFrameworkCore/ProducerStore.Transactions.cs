@@ -76,7 +76,7 @@ public sealed partial class ProducerStore
         ProducerSession session;
         using (var suppressed = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled))
         {
-            var connection = await this.source.OpenConnectionAsync(cancellationToken);
+            var connection = await WorkflowConnectionScope.OpenRetainedAsync(this.source, cancellationToken);
             try
             {
                 var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
@@ -145,7 +145,7 @@ public sealed partial class ProducerStore
         {
             try
             {
-                transaction.Commit();
+                FencedCommit.CommitOnce(transaction);
             }
             catch (Exception error)
             {

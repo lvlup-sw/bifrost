@@ -12,9 +12,9 @@ namespace Bifrost.Tests.Shared;
 [Bifrost.Conventions.LockWaitTimingControl]
 internal sealed class LockWaitScratchTable : IAsyncDisposable
 {
-    private readonly string schema;
+    private readonly QuotedPgIdentifier schema;
 
-    private LockWaitScratchTable(string connectionString, string schema, DateTimeOffset leaseExpiry)
+    private LockWaitScratchTable(string connectionString, QuotedPgIdentifier schema, DateTimeOffset leaseExpiry)
     {
         this.ConnectionString = connectionString;
         this.schema = schema;
@@ -45,9 +45,9 @@ internal sealed class LockWaitScratchTable : IAsyncDisposable
     /// <returns>The scratch table.</returns>
     public static async Task<LockWaitScratchTable> CreateAsync(string connectionString, TimeSpan lease)
     {
-        string schema = "lockwait_" + Guid.NewGuid().ToString("N");
-        await using NpgsqlConnection connection = new(new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false }.ConnectionString);
-        await connection.OpenAsync();
+        var schema = PgIdentifier.Quote("lockwait_" + Guid.NewGuid().ToString("N"));
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false }.ConnectionString);
+        var connection = connectionScope.Connection;
         await using NpgsqlCommand command = new(
             $"CREATE SCHEMA {schema}; " +
             $"CREATE TABLE {schema}.lease (id int PRIMARY KEY, owner text NOT NULL, expires_at timestamptz NOT NULL, writes int NOT NULL DEFAULT 0); " +
@@ -68,7 +68,8 @@ internal sealed class LockWaitScratchTable : IAsyncDisposable
     /// <returns><c>Written</c> or <c>Stale</c>.</returns>
     public async Task<string> WriteLockingFirstAsync(CancellationToken cancellationToken)
     {
-        await using NpgsqlConnection connection = await this.OpenAsync(cancellationToken);
+        await using var connectionScope = await this.OpenAsync(cancellationToken);
+        var connection = connectionScope.Connection;
         await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
         await using (NpgsqlCommand @lock = new($"SELECT 1 FROM {this.schema}.lease WHERE id = 1 FOR UPDATE", connection, transaction))
         {
@@ -89,8 +90,10 @@ internal sealed class LockWaitScratchTable : IAsyncDisposable
     /// <returns>The outcome of the write after the competing session releases the row.</returns>
     public async Task<string> WriteBehindAnotherWaiterAsync(CancellationToken cancellationToken)
     {
-        await using NpgsqlConnection first = await this.OpenAsync(cancellationToken);
-        await using NpgsqlConnection observer = await this.OpenAsync(cancellationToken);
+        await using var firstScope = await this.OpenAsync(cancellationToken);
+        var first = firstScope.Connection;
+        await using var observerScope = await this.OpenAsync(cancellationToken);
+        var observer = observerScope.Connection;
         await using NpgsqlCommand takeLock = new(this.LockRowAndReadWritesSql, first);
         await using NpgsqlCommand blocked = new("SELECT cardinality(pg_blocking_pids(@pid)) > 0", observer);
         PgParamBuilder.For(blocked.Parameters).Int("pid", first.ProcessID);
@@ -119,7 +122,8 @@ internal sealed class LockWaitScratchTable : IAsyncDisposable
     /// <returns><c>Written</c> or <c>Stale</c>.</returns>
     public async Task<string> WriteDecidingBeforeTheLockAsync(CancellationToken cancellationToken)
     {
-        await using NpgsqlConnection connection = await this.OpenAsync(cancellationToken);
+        await using var connectionScope = await this.OpenAsync(cancellationToken);
+        var connection = connectionScope.Connection;
         await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
         await using NpgsqlCommand check = new($"SELECT expires_at > clock_timestamp() FROM {this.schema}.lease WHERE id = 1", connection, transaction);
         bool live = (bool)(await check.ExecuteScalarAsync(cancellationToken))!;
@@ -139,7 +143,8 @@ internal sealed class LockWaitScratchTable : IAsyncDisposable
     /// <returns><c>Written</c>.</returns>
     public async Task<string> WriteWithoutLockingAsync(CancellationToken cancellationToken)
     {
-        await using NpgsqlConnection connection = await this.OpenAsync(cancellationToken);
+        await using var connectionScope = await this.OpenAsync(cancellationToken);
+        var connection = connectionScope.Connection;
         await using NpgsqlCommand command = new("SELECT 1", connection);
         await command.ExecuteNonQueryAsync(cancellationToken);
         return "Written";
@@ -150,7 +155,8 @@ internal sealed class LockWaitScratchTable : IAsyncDisposable
     /// <returns><c>Written</c>, when the sleep ends.</returns>
     public async Task<string> WriteSleepingAsync(CancellationToken cancellationToken)
     {
-        await using NpgsqlConnection connection = await this.OpenAsync(cancellationToken);
+        await using var connectionScope = await this.OpenAsync(cancellationToken);
+        var connection = connectionScope.Connection;
         await using NpgsqlCommand command = new("SELECT pg_sleep(120)", connection);
         await command.ExecuteNonQueryAsync(cancellationToken);
         return "Written";
@@ -160,7 +166,8 @@ internal sealed class LockWaitScratchTable : IAsyncDisposable
     /// <returns>The write count.</returns>
     public async Task<int> WritesAsync()
     {
-        await using NpgsqlConnection connection = await this.OpenAsync(CancellationToken.None);
+        await using var connectionScope = await this.OpenAsync(CancellationToken.None);
+        var connection = connectionScope.Connection;
         await using NpgsqlCommand command = new($"SELECT writes FROM {this.schema}.lease WHERE id = 1", connection);
         return Convert.ToInt32(await command.ExecuteScalarAsync(), CultureInfo.InvariantCulture);
     }
@@ -168,18 +175,17 @@ internal sealed class LockWaitScratchTable : IAsyncDisposable
     /// <inheritdoc/>
     public async ValueTask DisposeAsync()
     {
-        await using NpgsqlConnection connection = await this.OpenAsync(CancellationToken.None);
+        await using var connectionScope = await this.OpenAsync(CancellationToken.None);
+        var connection = connectionScope.Connection;
         await using NpgsqlCommand command = new($"DROP SCHEMA {this.schema} CASCADE", connection);
         await command.ExecuteNonQueryAsync();
     }
 
-    private async Task<NpgsqlConnection> OpenAsync(CancellationToken cancellationToken)
+    private ValueTask<WorkflowConnectionScope> OpenAsync(CancellationToken cancellationToken)
     {
         int commandTimeoutSeconds = Math.Max(180, (int)Math.Ceiling(TestTiming.Deadline(TimeSpan.FromSeconds(60)).TotalSeconds));
         NpgsqlConnectionStringBuilder builder = new(this.ConnectionString) { Pooling = false };
         builder.CommandTimeout = Math.Max(builder.CommandTimeout, commandTimeoutSeconds);
-        NpgsqlConnection connection = new(builder.ConnectionString);
-        await connection.OpenAsync(cancellationToken);
-        return connection;
+        return WorkflowConnectionScope.OpenDedicatedAsync(builder.ConnectionString, cancellationToken);
     }
 }

@@ -510,7 +510,7 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
     {
         Func<NpgsqlConnection, CancellationToken, ValueTask>? unlistenHandler = hasDedicatedSource
             ? null
-            : this.UnlistenPooledConnectionAsync;
+            : UnlistenPooledConnectionAsync;
         await using var session = await this.OpenListenerSessionBoundedAsync(listenerSource, unlistenHandler, listenerCt);
         using var activeState = new ActiveListenStateScope(this);
         while (!listenerCt.IsCancellationRequested)
@@ -547,43 +547,10 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
         await listen.ExecuteNonQueryAsync(ct);
     }
 
-    private async ValueTask UnlistenPooledConnectionAsync(NpgsqlConnection connection, CancellationToken ct)
+    private static async ValueTask UnlistenPooledConnectionAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        if ((connection.FullState & ConnectionState.Open) == 0 || connection.FullState.HasFlag(ConnectionState.Broken))
-        {
-            return;
-        }
-
-        try
-        {
-            await using var unlisten = new NpgsqlCommand(UnlistenSql, connection);
-            await unlisten.ExecuteNonQueryAsync(ct);
-        }
-        catch
-        {
-            await ForceBreakOrClearPooledListenerAsync(connection, this.dataSource);
-        }
-    }
-
-    private static async ValueTask ForceBreakOrClearPooledListenerAsync(NpgsqlConnection connection, NpgsqlDataSource listenerSource)
-    {
-        using var breakDeadline = DeadlineScope.Start(CancellationToken.None, TimeSpan.FromMilliseconds(1));
-        try
-        {
-            await connection.WaitAsync(breakDeadline.Token);
-        }
-        catch (OperationCanceledException ex)
-        {
-            _ = breakDeadline.Translate(ex);
-        }
-        catch
-        {
-        }
-
-        if (connection.State == ConnectionState.Open && !connection.FullState.HasFlag(ConnectionState.Broken))
-        {
-            listenerSource.Clear();
-        }
+        await using var unlisten = new NpgsqlCommand(UnlistenSql, connection);
+        await unlisten.ExecuteNonQueryAsync(ct);
     }
 
     private async ValueTask<bool> DelayReconnectAsync(CancellationToken listenerCt)
