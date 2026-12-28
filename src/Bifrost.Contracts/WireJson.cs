@@ -43,8 +43,7 @@ public static class WireJson
     internal static int MeasureSerializedByteCount<T>(T value)
     {
         var typeInfo = WireValidators.ValidateAndGetTypeInfo(value);
-        using var scratch = PooledByteBufferWriter.RentScratch();
-        using var json = PooledJsonWriterScope.RentForSerializer(scratch);
+        using var json = PooledJsonWriterScope.RentForMeasurement();
         JsonSerializer.Serialize(json.Writer, value, typeInfo);
         json.Writer.Flush();
         return checked((int)json.Writer.BytesCommitted);

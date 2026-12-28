@@ -275,6 +275,50 @@ public sealed class ZeroArrowPrimitivesTests
     }
 
     [Test]
+    public async Task BoundedJsonChargesCommittedBytesAndRejectsTheNextByte()
+    {
+        using var exact = PooledJsonWriterScope.RentBounded(8);
+        exact.Writer.WriteStringValue("<");
+        exact.Writer.Flush();
+        await Assert.That(Encoding.UTF8.GetString(exact.WrittenSpan)).IsEqualTo("\"\\u003C\"");
+        await Assert.That(Overflow).Throws<InvalidDataException>();
+        await Assert.That(exact.WrittenCount).IsEqualTo(8);
+
+        using var small = PooledJsonWriterScope.RentBounded(1);
+        small.Writer.WriteNumberValue(1);
+        small.Writer.Flush();
+        await Assert.That(small.WrittenSpan[0]).IsEqualTo((byte)'1');
+
+        static void Overflow()
+        {
+            using var overflow = PooledJsonWriterScope.RentBounded(7);
+            overflow.Writer.WriteStringValue("<");
+            overflow.Writer.Flush();
+        }
+    }
+
+    [Test]
+    public async Task MeasurementDoesNotOverwriteTheParentOrReuseItsDepthLimit()
+    {
+        using var outer = PooledJsonWriterScope.RentBounded(32);
+        outer.Writer.WriteStartArray();
+        outer.Writer.WriteNumberValue(1);
+        outer.Writer.Flush();
+        using (var measurement = PooledJsonWriterScope.RentForMeasurement())
+        {
+            measurement.Writer.WriteStringValue(new string('a', 8192));
+            measurement.Writer.Flush();
+            await Assert.That(measurement.Writer.BytesCommitted).IsEqualTo(8194L);
+            await Assert.That(measurement.WrittenCount).IsEqualTo(0);
+            await Assert.That(measurement.Writer.Options.MaxDepth).IsEqualTo(64);
+        }
+
+        outer.Writer.WriteEndArray();
+        outer.Writer.Flush();
+        await Assert.That(Encoding.UTF8.GetString(outer.WrittenSpan)).IsEqualTo("[1]");
+    }
+
+    [Test]
     public async Task DetachedJson_AndUtf8Sha256_ProduceExactDigestsAndElements()
     {
         JsonElement element = DetachedJson.ParseElement("{\"k\":\"v\"}"u8);

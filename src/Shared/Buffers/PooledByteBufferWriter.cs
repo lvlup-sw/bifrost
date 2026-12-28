@@ -33,7 +33,8 @@ internal sealed class PooledByteBufferWriter : IBufferWriter<byte>, IDisposable
     private const int DefaultInitialCapacity = 1024;
     private const int MaxArrayLength = 0x7FFFFFC7;
 
-    private readonly int maxBytes;
+    private int maxBytes;
+    private int payloadLimit;
     private readonly bool clearOnReturn;
     private byte[]? buffer;
     private int index;
@@ -48,17 +49,38 @@ internal sealed class PooledByteBufferWriter : IBufferWriter<byte>, IDisposable
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(initialCapacity);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBytes);
-        this.maxBytes = Math.Min(maxBytes, MaxArrayLength);
+        this.maxBytes = this.payloadLimit = Math.Min(maxBytes, MaxArrayLength);
         this.clearOnReturn = clearOnReturn;
         this.buffer = ArrayPool<byte>.Shared.Rent(Math.Min(initialCapacity, this.maxBytes));
     }
 
     /// <summary>
-    /// Rents scratch space for a producer that measures its own committed bytes. Each advance
-    /// discards the previous segment, so sizing a message never requires a second full copy.
+    /// Rents private storage for one JSON writer. A size hint may include the encoder's worst case
+    /// (six ASCII bytes for a Unicode escape) and the writer's next segment. Enforce the wire limit
+    /// on the actual bytes committed, and a finite reservation limit on hints before renting.
+    /// A measuring writer discards each completed segment after counting it.
     /// </summary>
-    internal static PooledByteBufferWriter RentScratch() =>
-        new(2048, clearOnReturn: true) { discardWrites = true };
+    internal static PooledByteBufferWriter RentForJson(
+        ref PooledByteBufferWriter? idle, int payloadLimit, bool measure)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(payloadLimit);
+        int reservationLimit = (int)Math.Min(MaxArrayLength, 6L * payloadLimit + 4096);
+        var target = idle;
+        idle = null;
+        if (target is null)
+        {
+            target = new PooledByteBufferWriter(2048, reservationLimit, clearOnReturn: true);
+        }
+        else
+        {
+            target.maxBytes = reservationLimit;
+            target.buffer = ArrayPool<byte>.Shared.Rent(2048);
+        }
+
+        target.payloadLimit = payloadLimit;
+        target.discardWrites = measure;
+        return target;
+    }
 
     /// <summary>Gets the number of bytes written so far.</summary>
     public int WrittenCount => this.index;
@@ -92,9 +114,9 @@ internal sealed class PooledByteBufferWriter : IBufferWriter<byte>, IDisposable
         }
 
         int nextIndex = this.index + count;
-        if (nextIndex > this.maxBytes)
+        if (nextIndex > this.payloadLimit)
         {
-            throw new InvalidDataException($"Buffered payload exceeds the {this.maxBytes}-byte limit.");
+            throw new InvalidDataException($"Buffered payload exceeds the {this.payloadLimit}-byte limit.");
         }
 
         this.index = this.discardWrites ? 0 : nextIndex;

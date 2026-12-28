@@ -1,9 +1,9 @@
-using System.Buffers;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
+using Bifrost.Buffers;
 using Bifrost.Contracts;
 using Bifrost.Postgres;
 using Npgsql;
@@ -51,9 +51,6 @@ public sealed partial class DurableStandaloneJobStore(
     private static readonly JsonEncodedText VersionProperty = JsonEncodedText.Encode("Version");
     private static readonly JsonEncodedText DeliveryKeyProperty = JsonEncodedText.Encode("deliveryKey");
 
-    [ThreadStatic]
-    private static DeliveryIdWriterState? threadDeliveryIdState;
-
     private readonly Dictionary<JobKeyV1, RemoteJobInput> inputs = inputs.ToDictionary(input => input.Job);
 
     internal static Guid DeliveryId(string tenant, string kind, JobKeyV1 job, string deliveryKey)
@@ -62,8 +59,8 @@ public sealed partial class DurableStandaloneJobStore(
         string jobName = job.Job;
         long version = job.Version;
 
-        var state = threadDeliveryIdState ??= new DeliveryIdWriterState();
-        var writer = state.Prepare();
+        using var json = PooledJsonWriterScope.Rent();
+        var writer = json.Writer;
         writer.WriteStartObject();
         writer.WriteString(TenantProperty, tenant);
         writer.WriteString(KindProperty, kind);
@@ -75,8 +72,7 @@ public sealed partial class DurableStandaloneJobStore(
         writer.Flush();
 
         Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
-        SHA256.HashData(state.Buffer.WrittenSpan, hash);
-        state.ResetAfterHash();
+        SHA256.HashData(json.WrittenSpan, hash);
         return new Guid(hash[..16]);
     }
 
@@ -106,29 +102,19 @@ public sealed partial class DurableStandaloneJobStore(
             + start.DeliveryKey.Length
             + start.InputSchema.Length;
         int maxInputBytes = MaxWireEnvelopeBytes - envelopeOverhead;
-        var state = threadDeliveryIdState ??= new DeliveryIdWriterState();
-        var bufferWriter = state.BeginBoundedWrite(maxInputBytes, out var writer);
         try
         {
-            start.Input.WriteTo(writer);
-            writer.Flush();
-            if (bufferWriter.Exceeded)
-            {
-                return false;
-            }
-
-            DurableOutcomeWriter.EnsureUniqueJsonProperties(bufferWriter.WrittenSpan, bufferWriter.WrittenMemory);
-            wireByteLength = envelopeOverhead + bufferWriter.WrittenCount;
-            inputBytes = bufferWriter.WrittenSpan.ToArray();
+            using var json = PooledJsonWriterScope.RentBounded(maxInputBytes);
+            start.Input.WriteTo(json.Writer);
+            json.Writer.Flush();
+            DurableOutcomeWriter.EnsureUniqueJsonProperties(json.WrittenSpan, json.WrittenMemory);
+            wireByteLength = envelopeOverhead + json.WrittenCount;
+            inputBytes = json.WrittenSpan.ToArray();
             return true;
         }
-        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or InvalidDataException)
         {
             return false;
-        }
-        finally
-        {
-            bufferWriter.Release();
         }
     }
 
@@ -512,157 +498,6 @@ public sealed partial class DurableStandaloneJobStore(
             JobStartAccess.Forbidden => new(JobStartFailure.Forbidden),
             _ => new(JobStartFailure.NotFound),
         };
-    }
-
-    private sealed class DeliveryIdWriterState
-    {
-        public ArrayBufferWriter<byte> Buffer { get; private set; } = new(256);
-
-        private readonly BoundedPooledBufferWriter bounded = new();
-        private Utf8JsonWriter? deliveryWriter;
-        private Utf8JsonWriter? boundedWriter;
-
-        public Utf8JsonWriter Prepare()
-        {
-            this.Buffer.ResetWrittenCount();
-            if (this.deliveryWriter is null)
-            {
-                this.deliveryWriter = new Utf8JsonWriter(this.Buffer);
-            }
-            else
-            {
-                this.deliveryWriter.Reset();
-            }
-
-            return this.deliveryWriter;
-        }
-
-        public BoundedPooledBufferWriter BeginBoundedWrite(int maxBytes, out Utf8JsonWriter jsonWriter)
-        {
-            this.bounded.Initialize(maxBytes);
-            if (this.boundedWriter is null)
-            {
-                this.boundedWriter = new Utf8JsonWriter(this.bounded);
-            }
-            else
-            {
-                this.boundedWriter.Reset();
-            }
-
-            jsonWriter = this.boundedWriter;
-            return this.bounded;
-        }
-
-        public void ResetAfterHash()
-        {
-            if (this.Buffer.Capacity > 4096)
-            {
-                this.Buffer = new ArrayBufferWriter<byte>(256);
-                this.deliveryWriter?.Reset(this.Buffer);
-            }
-            else
-            {
-                this.Buffer.ResetWrittenCount();
-            }
-        }
-    }
-
-    private sealed class BoundedPooledBufferWriter : IBufferWriter<byte>
-    {
-        private int maxBytes;
-        private byte[]? rented;
-        private int written;
-        private bool exceeded;
-
-        public bool Exceeded => this.exceeded;
-
-        public int WrittenCount => this.written;
-
-        public ReadOnlySpan<byte> WrittenSpan =>
-            this.rented is null ? ReadOnlySpan<byte>.Empty : this.rented.AsSpan(0, this.written);
-
-        public ReadOnlyMemory<byte> WrittenMemory =>
-            this.rented is null ? ReadOnlyMemory<byte>.Empty : this.rented.AsMemory(0, this.written);
-
-        public void Initialize(int maxAllowedBytes)
-        {
-            this.Release();
-            this.maxBytes = maxAllowedBytes;
-            this.written = 0;
-            this.exceeded = maxAllowedBytes < 0;
-            if (maxAllowedBytes >= 0)
-            {
-                this.rented = ArrayPool<byte>.Shared.Rent(4096);
-            }
-        }
-
-        public Span<byte> GetSpan(int sizeHint = 0)
-        {
-            int needed = Math.Max(sizeHint, 256);
-            if (this.exceeded)
-            {
-                if (this.rented is null || this.rented.Length < needed)
-                {
-                    ProcessShared(needed);
-                }
-
-                return this.rented.AsSpan();
-            }
-
-            if (this.rented!.Length - this.written < needed)
-            {
-                int nextSize = Math.Max(this.rented.Length * 2, this.written + needed);
-                byte[] next = ArrayPool<byte>.Shared.Rent(nextSize);
-                this.rented.AsSpan(0, this.written).CopyTo(next);
-                ArrayPool<byte>.Shared.Return(this.rented);
-                this.rented = next;
-            }
-
-            return this.rented.AsSpan(this.written);
-
-            void ProcessShared(int needed)
-            {
-                if (this.rented is not null)
-                {
-                    ArrayPool<byte>.Shared.Return(this.rented);
-                }
-
-                this.rented = ArrayPool<byte>.Shared.Rent(needed);
-            }
-        }
-
-        public Memory<byte> GetMemory(int sizeHint = 0)
-        {
-            _ = this.GetSpan(sizeHint);
-            return this.exceeded ? this.rented.AsMemory() : this.rented.AsMemory(this.written);
-        }
-
-        public void Advance(int count)
-        {
-            if (this.exceeded)
-            {
-                return;
-            }
-
-            if (count < 0 || this.written + count > this.maxBytes)
-            {
-                this.exceeded = true;
-                return;
-            }
-
-            this.written += count;
-        }
-
-        public void Release()
-        {
-            if (this.rented is not { } array)
-            {
-                return;
-            }
-
-            this.rented = null;
-            ArrayPool<byte>.Shared.Return(array);
-        }
     }
 
     private sealed class AdmissionRejected(JobStartResult.Rejected result) : Exception

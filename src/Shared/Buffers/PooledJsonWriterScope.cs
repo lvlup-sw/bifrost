@@ -39,6 +39,8 @@ internal struct PooledJsonWriterScope : IDisposable
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
+    private static readonly ArrayBufferWriter<byte> DetachedTarget = new(1);
+
     private const int InitialBufferCapacity = 512;
     private const int MaxRetainedBufferCapacity = 16_384;
 
@@ -54,7 +56,12 @@ internal struct PooledJsonWriterScope : IDisposable
     [ThreadStatic]
     private static Utf8JsonWriter? cachedSerializerWriter;
 
+    [ThreadStatic]
+    private static PooledByteBufferWriter? idleTarget;
+
     private const int SerializerDepth = 64;
+
+    private PooledByteBufferWriter? ownedTarget;
 
     private ArrayBufferWriter<byte>? buffer;
     private Utf8JsonWriter? writer;
@@ -78,19 +85,15 @@ internal struct PooledJsonWriterScope : IDisposable
         this.writer ?? throw new InvalidOperationException("PooledJsonWriterScope is not active.");
 
     /// <summary>Gets the written UTF-8 bytes when rented in buffered mode.</summary>
-    public readonly ReadOnlySpan<byte> WrittenSpan =>
-        this.buffer is { } active
-            ? active.WrittenSpan
-            : throw new InvalidOperationException("PooledJsonWriterScope was rented over an external target.");
+    public readonly ReadOnlySpan<byte> WrittenSpan => this.WrittenMemory.Span;
 
     /// <summary>Gets the written UTF-8 memory when rented in buffered mode.</summary>
     public readonly ReadOnlyMemory<byte> WrittenMemory =>
-        this.buffer is { } active
-            ? active.WrittenMemory
-            : throw new InvalidOperationException("PooledJsonWriterScope was rented over an external target.");
+        this.buffer?.WrittenMemory ?? this.ownedTarget?.WrittenMemory ??
+        throw new InvalidOperationException("PooledJsonWriterScope was rented over an external target.");
 
     /// <summary>Gets the number of written UTF-8 bytes when rented in buffered mode.</summary>
-    public readonly int WrittenCount => this.buffer?.WrittenCount ?? 0;
+    public readonly int WrittenCount => this.buffer?.WrittenCount ?? this.ownedTarget?.WrittenCount ?? 0;
 
     /// <summary>Rents an in-memory buffered <see cref="PooledJsonWriterScope"/> using default validated options.</summary>
     /// <returns>A scoped writer handle.</returns>
@@ -114,12 +117,36 @@ internal struct PooledJsonWriterScope : IDisposable
             return RentRelaxed();
         }
 
-        bool isDefault = options.Equals(default);
+        bool isDefault = IsDefault(options);
         return RentCore(options, useRelaxedSlot: false, cacheable: isDefault);
     }
 
+    /// <summary>Buffers at most the requested number of committed bytes with the default JSON encoding.</summary>
+    internal static PooledJsonWriterScope RentBounded(int maxBytes) =>
+        RentOwned(maxBytes, measure: false);
+
+    /// <summary>Counts serialized bytes without retaining a second copy of the message.</summary>
+    internal static PooledJsonWriterScope RentForMeasurement() =>
+        RentOwned(int.MaxValue, measure: true);
+
+    private static PooledJsonWriterScope RentOwned(int maxBytes, bool measure)
+    {
+        var target = PooledByteBufferWriter.RentForJson(ref idleTarget, maxBytes, measure);
+        try
+        {
+            var scope = measure ? RentForSerializer(target) : RentForTarget(target);
+            scope.ownedTarget = target;
+            return scope;
+        }
+        catch
+        {
+            target.Dispose();
+            throw;
+        }
+    }
+
     /// <summary>Rents a writer with the same maximum depth as a default JsonSerializer invocation.</summary>
-    internal static PooledJsonWriterScope RentForSerializer(IBufferWriter<byte> target)
+    private static PooledJsonWriterScope RentForSerializer(IBufferWriter<byte> target)
     {
         ArgumentNullException.ThrowIfNull(target);
         var active = cachedSerializerWriter;
@@ -143,7 +170,7 @@ internal struct PooledJsonWriterScope : IDisposable
     public static PooledJsonWriterScope RentForTarget(IBufferWriter<byte> target, JsonWriterOptions options = default)
     {
         ArgumentNullException.ThrowIfNull(target);
-        bool isDefault = options.Equals(default);
+        bool isDefault = IsDefault(options);
         Utf8JsonWriter? rentedWriter = isDefault ? DetachDefaultWriter() : null;
         if (rentedWriter is null)
         {
@@ -164,7 +191,7 @@ internal struct PooledJsonWriterScope : IDisposable
     public static PooledJsonWriterScope RentForStream(Stream stream, JsonWriterOptions options = default)
     {
         ArgumentNullException.ThrowIfNull(stream);
-        bool isDefault = options.Equals(default);
+        bool isDefault = IsDefault(options);
         Utf8JsonWriter? rentedWriter = isDefault ? DetachDefaultWriter() : null;
         if (rentedWriter is null)
         {
@@ -189,6 +216,13 @@ internal struct PooledJsonWriterScope : IDisposable
         if (activeWriter is not null)
         {
             ReturnWriter(activeWriter, this.isRelaxedSlot, this.cacheableWriter);
+        }
+
+        if (this.ownedTarget is { } target)
+        {
+            this.ownedTarget = null;
+            target.Dispose();
+            idleTarget ??= target;
         }
 
         if (activeBuffer is null || activeBuffer.Capacity > MaxRetainedBufferCapacity || cachedBuffer is not null)
@@ -231,6 +265,9 @@ internal struct PooledJsonWriterScope : IDisposable
         return new PooledJsonWriterScope(rentedBuffer, rentedWriter, useRelaxedSlot, cacheable);
     }
 
+    private static bool IsDefault(JsonWriterOptions options) =>
+        options is { Encoder: null, MaxDepth: 0, SkipValidation: false, Indented: false };
+
     private static Utf8JsonWriter? DetachRelaxedWriter()
     {
         var w = cachedRelaxedWriter;
@@ -264,7 +301,7 @@ internal struct PooledJsonWriterScope : IDisposable
             return;
         }
 
-        activeWriter.Reset(Stream.Null);
+        activeWriter.Reset(DetachedTarget);
         if (activeWriter.Options.MaxDepth == SerializerDepth)
         {
             ReturnSerializerWriter(activeWriter);

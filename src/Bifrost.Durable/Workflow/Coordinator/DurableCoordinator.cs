@@ -306,14 +306,7 @@ public sealed partial class DurableCoordinator(
 
     private sealed record Cursor(string? Node, JsonElement State, ImmutableDictionary<string, int> Iterations, string? End = null);
 
-    private const int MaxPooledJoinBufferCapacity = 64 * 1024;
     private static readonly ConditionalWeakTable<WorkflowTransitionTable, System.Collections.Concurrent.ConcurrentDictionary<string, WorkflowForkPlan?>> ForkPlans = new();
-
-    [ThreadStatic]
-    private static System.Buffers.ArrayBufferWriter<byte>? joinMergeBuffer;
-
-    [ThreadStatic]
-    private static Utf8JsonWriter? joinMergeWriter;
 
     internal static WorkflowForkPlan? FindCachedFork(WorkflowTransitionTable table, string node)
     {
@@ -329,61 +322,28 @@ public sealed partial class DurableCoordinator(
         JsonElement seed,
         ImmutableArray<KernelForkArmOutcome> arms)
     {
-        var buffer = joinMergeBuffer;
-        if (buffer is null)
+        using var json = PooledJsonWriterScope.Rent();
+        var writer = json.Writer;
+        writer.WriteStartArray();
+        foreach (var arm in arms)
         {
-            buffer = new System.Buffers.ArrayBufferWriter<byte>(512);
-        }
-        else
-        {
-            joinMergeBuffer = null;
-            buffer.Clear();
-        }
-
-        var writer = joinMergeWriter;
-        if (writer is null)
-        {
-            writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { SkipValidation = true });
-        }
-        else
-        {
-            joinMergeWriter = null;
-            writer.Reset(buffer);
+            writer.WriteStartObject();
+            writer.WriteString("arm"u8, arm.Label);
+            writer.WriteString(
+                "outcome"u8,
+                arm.Terminal is not null && bindings is Execution.Portable.PortableFunctions
+                    ? Execution.Portable.PortableInputs.ArmOutcome(arm.Terminal)
+                    : arm.Terminal);
+            writer.WritePropertyName("state"u8);
+            writer.WriteRawValue(JsonMarshal.GetRawUtf8Value(arm.State), skipInputValidation: true);
+            writer.WriteEndObject();
         }
 
-        try
-        {
-            writer.WriteStartArray();
-            foreach (var arm in arms)
-            {
-                writer.WriteStartObject();
-                writer.WriteString("arm"u8, arm.Label);
-                writer.WriteString(
-                    "outcome"u8,
-                    arm.Terminal is not null && bindings is Execution.Portable.PortableFunctions
-                        ? Execution.Portable.PortableInputs.ArmOutcome(arm.Terminal)
-                        : arm.Terminal);
-                writer.WritePropertyName("state"u8);
-                writer.WriteRawValue(JsonMarshal.GetRawUtf8Value(arm.State), skipInputValidation: true);
-                writer.WriteEndObject();
-            }
+        writer.WriteEndArray();
+        writer.Flush();
 
-            writer.WriteEndArray();
-            writer.Flush();
-
-            using var valuesDoc = JsonDocument.Parse(buffer.WrittenMemory);
-            return bindings.Invoke(merge, [seed, valuesDoc.RootElement]).Clone();
-        }
-        finally
-        {
-            writer.Reset(Stream.Null);
-            joinMergeWriter = writer;
-            if (buffer.Capacity <= MaxPooledJoinBufferCapacity)
-            {
-                buffer.Clear();
-                joinMergeBuffer = buffer;
-            }
-        }
+        using var valuesDoc = JsonDocument.Parse(json.WrittenMemory);
+        return bindings.Invoke(merge, [seed, valuesDoc.RootElement]).Clone();
     }
 
     internal static string OutcomeName(EdgeKind outcome) => outcome switch
