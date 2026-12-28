@@ -12,22 +12,60 @@ namespace Bifrost.Caching.Fusion.Tests;
 public sealed class SharedRedisConnectionLifecycleTests
 {
     [Test]
-    public async Task CancelledFollowerDoesNotCancelOrRestartTheOwner()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task CancelledWaiterDoesNotCancelOrRestartTheOwner(bool cancelFirst)
     {
         var result = new TaskCompletionSource<IConnectionMultiplexer>(TaskCreationOptions.RunContinuationsAsynchronously);
         var multiplexer = Substitute.For<IConnectionMultiplexer>();
-        await using var owner = new SharedRedisConnection(() => result.Task, owned: false);
+        await using var owner = new SharedRedisConnection(() => result.Task.WaitAsync(TimeSpan.FromSeconds(30)), owned: false);
         using var cancellation = new CancellationTokenSource();
 
-        var leader = owner.GetAsync();
-        var follower = owner.GetAsync(cancellation.Token);
+        var first = owner.GetAsync(cancelFirst ? cancellation.Token : CancellationToken.None);
+        var second = owner.GetAsync(cancelFirst ? CancellationToken.None : cancellation.Token);
         await cancellation.CancelAsync();
         result.SetResult(multiplexer);
 
-        await Assert.That(async () => { await follower; }).Throws<OperationCanceledException>();
-        await Assert.That(await leader).IsSameReferenceAs(multiplexer);
+        var canceled = cancelFirst ? first : second;
+        var survivor = cancelFirst ? second : first;
+        await ((Task)canceled).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        await Assert.That(canceled.IsCanceled).IsTrue();
+        await Assert.That(await survivor).IsSameReferenceAs(multiplexer);
         await Assert.That(await owner.GetAsync()).IsSameReferenceAs(multiplexer);
         await Assert.That(owner.FactoryCalls).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task FactoryCanTriggerShutdownBeforeReturningItsTask()
+    {
+        var multiplexer = Substitute.For<IConnectionMultiplexer>();
+        SharedRedisConnection? connection = null;
+        connection = new SharedRedisConnection(() =>
+        {
+            ArgumentNullException.ThrowIfNull(connection);
+            connection.Dispose();
+            return Task.FromResult(multiplexer);
+        }, owned: true);
+
+        await connection.GetAsync();
+        await connection.DisposeAsync();
+
+        multiplexer.Received(1).Dispose();
+        await multiplexer.DidNotReceive().DisposeAsync();
+    }
+
+    [Test]
+    public async Task SynchronousFactoryFailureIsPublishedAndCanBeRetried()
+    {
+        var multiplexer = Substitute.For<IConnectionMultiplexer>();
+        var calls = 0;
+        await using var connection = new SharedRedisConnection(
+            () => ++calls == 1 ? throw new IOException("opening") : Task.FromResult(multiplexer),
+            owned: false);
+
+        await Assert.That(() => connection.GetAsync()).Throws<IOException>();
+        await Assert.That(await connection.GetAsync()).IsSameReferenceAs(multiplexer);
+        await Assert.That(connection.FactoryCalls).IsEqualTo(2);
     }
 
     [Test]
@@ -35,7 +73,7 @@ public sealed class SharedRedisConnectionLifecycleTests
     {
         var result = new TaskCompletionSource<IConnectionMultiplexer>(TaskCreationOptions.RunContinuationsAsynchronously);
         var multiplexer = Substitute.For<IConnectionMultiplexer>();
-        var owner = new SharedRedisConnection(() => result.Task, owned: true);
+        var owner = new SharedRedisConnection(() => result.Task.WaitAsync(TimeSpan.FromSeconds(30)), owned: true);
         var leader = owner.GetAsync();
         var follower = owner.GetAsync();
 

@@ -96,10 +96,11 @@ internal sealed class SharedRedisConnection : IAsyncDisposable, IDisposable
         }
     }
 
-    // A caller joining an existing open can abandon its own wait without cancelling the owner.
+    // Cancellation abandons only the caller's wait. The shared open still belongs to this owner.
     internal Task<IConnectionMultiplexer> GetAsync(CancellationToken waitCancellation = default)
     {
         waitCancellation.ThrowIfCancellationRequested();
+        TaskCompletionSource<IConnectionMultiplexer> completion;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -109,17 +110,29 @@ internal sealed class SharedRedisConnection : IAsyncDisposable, IDisposable
             }
 
             Interlocked.Increment(ref _factoryCalls);
-            return OpenAsync();
+            completion = new TaskCompletionSource<IConnectionMultiplexer>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _connection = completion;
         }
+
+        // Publish the in-flight operation before calling host code. The factory can trigger
+        // disposal synchronously or join the same open from a different thread.
+        return OpenAsync(completion, waitCancellation).WaitAsync(waitCancellation);
     }
 
-    // The first caller awaits the actual open. Concurrent callers share only its result.
-    // Publish completion under the disposal lock so a late success has exactly one owner.
-    private async Task<IConnectionMultiplexer> OpenAsync()
+    private async Task<IConnectionMultiplexer> OpenAsync(
+        TaskCompletionSource<IConnectionMultiplexer> completion,
+        CancellationToken waitCancellation)
     {
-        var opening = _factory();
-        var completion = new TaskCompletionSource<IConnectionMultiplexer>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _connection = completion;
+        Task<IConnectionMultiplexer> opening;
+        try
+        {
+            opening = _factory() ?? throw new InvalidOperationException("The Redis connection factory returned no task.");
+        }
+        catch (Exception error)
+        {
+            opening = Task.FromException<IConnectionMultiplexer>(error);
+        }
+
         await ((Task)opening).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         bool dispose;
         lock (_gate)
@@ -133,7 +146,10 @@ internal sealed class SharedRedisConnection : IAsyncDisposable, IDisposable
             opening.Result.Dispose();
         }
 
-        return await completion.Task;
+        // A failure on the published result must also be observed when no caller joined.
+        _ = completion.Task.Exception;
+        waitCancellation.ThrowIfCancellationRequested();
+        return await opening;
     }
 
     /// <inheritdoc/>
