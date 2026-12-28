@@ -4,6 +4,7 @@ using System.Globalization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
+using Bifrost.Buffers;
 using Bifrost.Collections;
 using Bifrost.Ontology.ActionLogic;
 using Bifrost.Ontology.Builder;
@@ -1920,16 +1921,20 @@ public sealed class OntologyGraphBuilder
         var propCount = objectType.Properties.Count;
         var propertyLookup = new Dictionary<string, PropertyDescriptor>(propCount, StringComparer.Ordinal);
         var propertyNames = new string[propCount];
+        var maxDegree = 0;
         for (var i = 0; i < propCount; i++)
         {
             var p = objectType.Properties[i];
             propertyLookup[p.Name] = p;
             propertyNames[i] = p.Name;
+            maxDegree = Math.Max(maxDegree, p.DerivedFrom.Count);
         }
 
+        using var buffer = PooledArrayLease<string>.Rent(maxDegree);
+        var scratch = buffer.RawArray;
         if (DirectedCycleDetector.TryFindCycle(
                 propertyNames,
-                name => EnumerateLocalDerivedTargets(name, propertyLookup),
+                name => LocalDerivedTargets(propertyLookup[name], scratch),
                 out var cyclePath,
                 StringComparer.Ordinal))
         {
@@ -1962,23 +1967,19 @@ public sealed class OntologyGraphBuilder
         };
     }
 
-    private static IEnumerable<string> EnumerateLocalDerivedTargets(
-        string propertyName,
-        Dictionary<string, PropertyDescriptor> propertyLookup)
+    private static ReadOnlySpan<string> LocalDerivedTargets(PropertyDescriptor prop, string[] scratch)
     {
-        if (!propertyLookup.TryGetValue(propertyName, out var prop))
-        {
-            yield break;
-        }
-
+        var count = 0;
         for (var i = 0; i < prop.DerivedFrom.Count; i++)
         {
             var source = prop.DerivedFrom[i];
             if (source.Kind == DerivationSourceKind.Local && source.PropertyName is not null)
             {
-                yield return source.PropertyName;
+                scratch[count++] = source.PropertyName;
             }
         }
+
+        return scratch.AsSpan(0, count);
     }
 
     private static HashSet<DerivationSource> CollectTransitiveDerivationSources(

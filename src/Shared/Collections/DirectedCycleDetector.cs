@@ -9,7 +9,11 @@
 using System;
 using System.Collections.Generic;
 using Bifrost.Buffers;
+#if NETSTANDARD2_0
+using Bifrost.Generators.Conventions;
+#else
 using Bifrost.Conventions;
+#endif
 
 namespace Bifrost.Collections;
 
@@ -21,6 +25,12 @@ namespace Bifrost.Collections;
 [ResourcePrimitive]
 internal static class DirectedCycleDetector
 {
+    /// <summary>Provides adjacent nodes. The span is consumed before the next call, so a caller may reuse storage.</summary>
+    /// <typeparam name="TNode">The node identifier type.</typeparam>
+    /// <param name="node">A node to expand.</param>
+    /// <returns>The ordered neighbors of the node.</returns>
+    public delegate ReadOnlySpan<TNode> Outgoing<TNode>(TNode node);
+
     /// <summary>
     /// Determines whether the directed graph over <paramref name="nodes"/> contains any cycle using
     /// iterative Kahn in-degree peeling.
@@ -32,12 +42,11 @@ internal static class DirectedCycleDetector
     /// <returns><see langword="true"/> when at least one cycle exists; otherwise <see langword="false"/>.</returns>
     public static bool HasCycle<TNode>(
         IReadOnlyList<TNode> nodes,
-        Func<TNode, IEnumerable<TNode>> getOutgoing,
+        Outgoing<TNode> getOutgoing,
         IEqualityComparer<TNode>? comparer = null)
         where TNode : notnull
     {
-        ArgumentNullException.ThrowIfNull(nodes);
-        ArgumentNullException.ThrowIfNull(getOutgoing);
+        ValidateArguments(nodes, getOutgoing);
         if (nodes.Count == 0)
         {
             return false;
@@ -67,13 +76,12 @@ internal static class DirectedCycleDetector
     /// <returns><see langword="true"/> when a cycle was found; otherwise <see langword="false"/>.</returns>
     public static bool TryFindCycle<TNode>(
         IReadOnlyList<TNode> nodes,
-        Func<TNode, IEnumerable<TNode>> getOutgoing,
+        Outgoing<TNode> getOutgoing,
         out IReadOnlyList<TNode> cyclePath,
         IEqualityComparer<TNode>? comparer = null)
         where TNode : notnull
     {
-        ArgumentNullException.ThrowIfNull(nodes);
-        ArgumentNullException.ThrowIfNull(getOutgoing);
+        ValidateArguments(nodes, getOutgoing);
         cyclePath = Array.Empty<TNode>();
         if (nodes.Count == 0)
         {
@@ -106,12 +114,11 @@ internal static class DirectedCycleDetector
     /// <returns>A map from each node to the set of nodes reachable via one or more directed edges.</returns>
     public static Dictionary<TNode, HashSet<TNode>> ComputeTransitiveClosure<TNode>(
         IReadOnlyList<TNode> nodes,
-        Func<TNode, IEnumerable<TNode>> getOutgoing,
+        Outgoing<TNode> getOutgoing,
         IEqualityComparer<TNode>? comparer = null)
         where TNode : notnull
     {
-        ArgumentNullException.ThrowIfNull(nodes);
-        ArgumentNullException.ThrowIfNull(getOutgoing);
+        ValidateArguments(nodes, getOutgoing);
         var result = new Dictionary<TNode, HashSet<TNode>>(nodes.Count, comparer);
         for (int i = 0; i < nodes.Count; i++)
         {
@@ -127,9 +134,27 @@ internal static class DirectedCycleDetector
         return result;
     }
 
+    private static void ValidateArguments<TNode>(IReadOnlyList<TNode> nodes, Outgoing<TNode> getOutgoing)
+    {
+#if NETSTANDARD2_0
+        if (nodes is null)
+        {
+            throw new ArgumentNullException(nameof(nodes));
+        }
+
+        if (getOutgoing is null)
+        {
+            throw new ArgumentNullException(nameof(getOutgoing));
+        }
+#else
+        ArgumentNullException.ThrowIfNull(nodes);
+        ArgumentNullException.ThrowIfNull(getOutgoing);
+#endif
+    }
+
     private static HashSet<TNode> CollectReachableFrom<TNode>(
         TNode start,
-        Func<TNode, IEnumerable<TNode>> getOutgoing,
+        Outgoing<TNode> getOutgoing,
         Dictionary<TNode, HashSet<TNode>> memo,
         IEqualityComparer<TNode>? comparer)
         where TNode : notnull
@@ -148,7 +173,7 @@ internal static class DirectedCycleDetector
 
     private static void EnqueueNeighborsOrMemo<TNode>(
         TNode source,
-        Func<TNode, IEnumerable<TNode>> getOutgoing,
+        Outgoing<TNode> getOutgoing,
         Dictionary<TNode, HashSet<TNode>> memo,
         HashSet<TNode> reachable,
         BoundedGraphWalk<TNode> walk)
@@ -175,7 +200,14 @@ internal static class DirectedCycleDetector
         var map = new Dictionary<TNode, int>(nodes.Count, comparer);
         for (int i = 0; i < nodes.Count; i++)
         {
+#if NETSTANDARD2_0
+            if (!map.ContainsKey(nodes[i]))
+            {
+                map.Add(nodes[i], map.Count);
+            }
+#else
             map.TryAdd(nodes[i], map.Count);
+#endif
         }
 
         return map;
@@ -198,7 +230,7 @@ internal static class DirectedCycleDetector
     private static List<int>[] BuildIndexedAdjacency<TNode>(
         IReadOnlyList<TNode> nodes,
         Dictionary<TNode, int> indexMap,
-        Func<TNode, IEnumerable<TNode>> getOutgoing,
+        Outgoing<TNode> getOutgoing,
         Span<int> inDegrees,
         out bool hasSelfLoop)
         where TNode : notnull
@@ -226,7 +258,7 @@ internal static class DirectedCycleDetector
 
     private static void PopulateNodeEdges<TNode>(
         int fromIndex,
-        IEnumerable<TNode> targets,
+        ReadOnlySpan<TNode> targets,
         Dictionary<TNode, int> indexMap,
         List<int> edges,
         Span<int> inDegrees,

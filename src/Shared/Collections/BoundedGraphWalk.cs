@@ -184,26 +184,6 @@ internal sealed class BoundedGraphWalk<TNode> : IDisposable
         return added;
     }
 
-    /// <summary>Enqueues every undiscovered neighbor in <paramref name="neighbors"/> at <paramref name="depth"/>.</summary>
-    /// <typeparam name="TEnumerable">The neighbor collection type.</typeparam>
-    /// <param name="neighbors">The neighbor collection.</param>
-    /// <param name="depth">The traversal depth for the neighbors.</param>
-    /// <returns>The number of newly enqueued nodes.</returns>
-    public int EnqueueAll<TEnumerable>(TEnumerable neighbors, int depth = 0)
-        where TEnumerable : IEnumerable<TNode>
-    {
-        int added = 0;
-        foreach (TNode neighbor in neighbors)
-        {
-            if (this.TryEnqueue(neighbor, depth))
-            {
-                added++;
-            }
-        }
-
-        return added;
-    }
-
     /// <summary>Dequeues the next node in FIFO (breadth-first) order.</summary>
     /// <param name="node">Receives the dequeued node.</param>
     /// <param name="depth">Receives the node's depth.</param>
@@ -317,5 +297,10 @@ internal sealed class BoundedGraphWalk<TNode> : IDisposable
         this.head = 0;
     }
 
-    private readonly record struct FrontierEntry(TNode Node, int Depth);
+    private readonly struct FrontierEntry(TNode node, int depth)
+    {
+        public TNode Node { get; } = node;
+
+        public int Depth { get; } = depth;
+    }
 }

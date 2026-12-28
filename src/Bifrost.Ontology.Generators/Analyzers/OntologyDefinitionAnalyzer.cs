@@ -7,6 +7,8 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Bifrost.Buffers;
+using Bifrost.Collections;
 using Bifrost.Ontology.Generators.Diagnostics;
 
 namespace Bifrost.Ontology.Generators.Analyzers;
@@ -2545,94 +2547,44 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         }
     }
 
-    // Build adjacency list: property -> properties it derives from
-    //
-    // DFS cycle detection
-    //
-    // Find the cycle portion of the path
-    //
-    // Report only first cycle found
+    // Declaration order determines the first cycle reported when several derivations are cyclic.
     private static void DetectDerivationCycles(ActionCompositionAnalyzer.NodeAnalysisContext context, ObjectTypeInfo ot)
     {
-        var graph = new Dictionary<string, List<string>>();
+        var graph = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var maxDegree = 0;
         foreach (var (propName, sourceProp, _) in ot.DerivedFromReferences)
         {
-            if (!graph.ContainsKey(propName))
+            if (!graph.TryGetValue(propName, out var outgoing))
             {
-                graph[propName] = new List<string>();
+                outgoing = new List<string>();
+                graph.Add(propName, outgoing);
             }
 
-            graph[propName].Add(sourceProp);
+            outgoing.Add(sourceProp);
+            maxDegree = Math.Max(maxDegree, outgoing.Count);
         }
 
-        var visited = new HashSet<string>();
-        var inStack = new HashSet<string>();
-
-        foreach (var node in graph.Keys)
+        if (graph.Count == 0)
         {
-            if (visited.Contains(node))
-            {
-                continue;
-            }
-
-            var path = new List<string>();
-            if (HasCycle(node, graph, visited, inStack, path))
-            {
-                var cycleStart = path.Last();
-                var cycleStartIndex = path.IndexOf(cycleStart);
-                var cyclePath = string.Join(" -> ", path.Skip(cycleStartIndex));
-
-                context.ReportDiagnostic(Diagnostic.Create(
-                    OntologyDiagnostics.DerivationCycle, ot.Location, ot.Name, cyclePath));
-                return;
-            }
+            return;
         }
+
+        using var buffer = PooledArrayLease<string>.Rent(maxDegree);
+        var scratch = buffer.RawArray;
+        if (!DirectedCycleDetector.TryFindCycle(
+                graph.Keys.ToArray(), name => ReadDerivations(graph[name], scratch), out var cycle, StringComparer.Ordinal))
+        {
+            return;
+        }
+
+        context.ReportDiagnostic(Diagnostic.Create(
+            OntologyDiagnostics.DerivationCycle, ot.Location, ot.Name, string.Join(" -> ", cycle)));
     }
 
-    private static bool HasCycle(
-        string node,
-        Dictionary<string, List<string>> graph,
-        HashSet<string> visited,
-        HashSet<string> inStack,
-        List<string> path)
+    private static ReadOnlySpan<string> ReadDerivations(List<string> outgoing, string[] scratch)
     {
-        visited.Add(node);
-        inStack.Add(node);
-        path.Add(node);
-
-        if (graph.TryGetValue(node, out var neighbors)
-            && HasNeighborCycle(neighbors, graph, visited, inStack, path))
-        {
-            return true;
-        }
-
-        inStack.Remove(node);
-        path.RemoveAt(path.Count - 1);
-        return false;
-    }
-
-    private static bool HasNeighborCycle(
-        List<string> neighbors,
-        Dictionary<string, List<string>> graph,
-        HashSet<string> visited,
-        HashSet<string> inStack,
-        List<string> path)
-    {
-        foreach (var neighbor in neighbors)
-        {
-            if (inStack.Contains(neighbor))
-            {
-                path.Add(neighbor);
-                return true;
-            }
-
-            if (!visited.Contains(neighbor) && HasCycle(neighbor, graph, visited, inStack, path))
-            {
-                return true;
-            }
-        }
-
-        return false;
+        outgoing.CopyTo(scratch);
+        return scratch.AsSpan(0, outgoing.Count);
     }
 
     // INV-8 (polyglot identity): an interface is identifiable by EITHER its
@@ -2644,11 +2596,13 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
     {
         foreach (var kvp in interfaces)
         {
-            if (kvp.Key == typeName || kvp.Value.Name == typeName || kvp.Value.ClrTypeName == typeName)
+            if (kvp.Key != typeName && kvp.Value.Name != typeName && kvp.Value.ClrTypeName != typeName)
             {
-                result = kvp.Value;
-                return true;
+                continue;
             }
+
+            result = kvp.Value;
+            return true;
         }
 
         result = null!;
