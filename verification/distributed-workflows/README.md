@@ -153,7 +153,7 @@ python3 -B compact_report.py
 For fresh data use the .NET 10 SDK, available NuGet dependencies and PostgreSQL as above. Build the non-publishable fixture. Run serially on an otherwise idle host. Set `CORES` to four available physical cores. The original comparison used `4,6,8,10`. Isolation used the default affinity.
 
 ```sh
-dotnet build ../benchmarks/postgres-dispatch/CombinerBench -c Release
+dotnet build CombinerBench -c Release
 python3 -B sustained_probe.py --pg-bin "$PG_BIN" --mode sweep --smoke --output /tmp/bifrost-smoke.csv
 python3 -B sustained_probe.py --pg-bin "$PG_BIN" --mode compare --cursor-only
 python3 -B sustained_probe.py --pg-bin "$PG_BIN" --mode compare --warning-only

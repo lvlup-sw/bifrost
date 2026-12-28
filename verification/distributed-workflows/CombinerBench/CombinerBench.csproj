@@ -1,14 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <!-- One garbage collector mode for all .NET drivers: see "Garbage collector" in README.md. -->
+    <!-- One garbage collector mode for all .NET drivers: see "Garbage collector" in the README.md of postgres-dispatch. -->
     <ServerGarbageCollection>true</ServerGarbageCollection>
     <IsPackable>false</IsPackable>
     <IsPublishable>false</IsPublishable>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../Shared/BenchCpu.cs" Link="Shared/BenchCpu.cs" />
+    <Compile Include="../../benchmarks/postgres-dispatch/Shared/BenchCpu.cs" Link="Shared/BenchCpu.cs" />
     <PackageReference Include="Npgsql" />
   </ItemGroup>
 </Project>

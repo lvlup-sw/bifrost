@@ -9,7 +9,7 @@ import tempfile
 from cells_probe import Cells, check
 from shared_probe import wait_until
 
-PROJECT = Path(__file__).resolve().parents[1] / "benchmarks/postgres-dispatch/CombinerBench"
+PROJECT = Path(__file__).resolve().parent / "CombinerBench"
 CASES = [(1200, 128, "none"), (4000, 32, "none"), (2400, 32, "lost"), (2400, 32, "ack")]
 DLL = PROJECT / "bin/Release/net10.0/CombinerBench.dll"
 

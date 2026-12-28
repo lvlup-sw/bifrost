@@ -25,7 +25,7 @@ public sealed class SuiteDriverSourceTests
     [Test]
     public async Task NoDriverHasALiteralPlaceholderInAText()
     {
-        string[] files = [.. Directory.EnumerateFiles(Harness.PathOf("."), "*.cs", SearchOption.AllDirectories)
+        string[] files = [.. DriverFiles("*.cs")
             .Where(file => !file.Split(Path.DirectorySeparatorChar).Any(part => part is "bin" or "obj"))];
         await Assert.That(files.Length).IsGreaterThan(40);
         await Assert.That(files.SelectMany(file => LiteralPlaceholders(CSharpSyntaxTree.ParseText(File.ReadAllText(file), path: file)))).IsEmpty();
@@ -34,10 +34,15 @@ public sealed class SuiteDriverSourceTests
     [Test]
     public async Task EachDriverSetsTheServerGarbageCollector()
     {
-        string[] projects = [.. Directory.EnumerateFiles(Harness.PathOf("."), "*.csproj", SearchOption.AllDirectories)];
+        string[] projects = [.. DriverFiles("*.csproj")];
         await Assert.That(projects.Length).IsEqualTo(7);
         await Assert.That(projects.Where(project => XDocument.Load(project).Descendants("ServerGarbageCollection").Select(mode => mode.Value).ToArray() is not ["true"])).IsEmpty();
     }
+
+    /// <summary>Files of the harness and of CombinerBench, which is beside the probe that runs it.</summary>
+    private static IEnumerable<string> DriverFiles(string pattern) =>
+        new[] { ".", "../../../verification/distributed-workflows/CombinerBench" }
+            .SelectMany(folder => Directory.EnumerateFiles(Harness.PathOf(folder), pattern, SearchOption.AllDirectories));
 
     /// <summary>Strings without a <c>$</c> that hold a name in braces and belong to an evidence or to a sum with an interpolated string.</summary>
     private static IEnumerable<string> LiteralPlaceholders(SyntaxTree tree) => tree.GetRoot().DescendantNodes().OfType<LiteralExpressionSyntax>()
