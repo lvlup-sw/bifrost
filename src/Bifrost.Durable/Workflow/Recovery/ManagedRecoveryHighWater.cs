@@ -2,7 +2,7 @@ using System.Globalization;
 using System.Text;
 using Bifrost.Buffers;
 using Bifrost.Concurrency;
-using Bifrost.Conventions;
+using Bifrost.Transport;
 
 namespace Bifrost.Durable.Workflow.Recovery;
 
@@ -26,6 +26,8 @@ public sealed class FileManagedRecoveryHighWater : IManagedRecoveryHighWater
     private static readonly KeyedAsyncMutex<string> Writers =
         ProcessLifetime.Own(new KeyedAsyncMutex<string>(StringComparer.Ordinal)).Value;
 
+    private static readonly TimeSpan LockRetryDelay = TimeSpan.FromMilliseconds(20);
+
     private readonly string directory;
 
     /// <summary>Stores the files in the directory, which is created when missing.</summary>
@@ -34,6 +36,8 @@ public sealed class FileManagedRecoveryHighWater : IManagedRecoveryHighWater
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
         this.directory = directory;
     }
+
+    internal TimeProvider RetryClock { get; init; } = TimeProvider.System;
 
     /// <inheritdoc />
     public async ValueTask<long?> ReadAsync(string installation, CancellationToken cancellationToken = default) =>
@@ -59,7 +63,7 @@ public sealed class FileManagedRecoveryHighWater : IManagedRecoveryHighWater
         var path = this.PathOf(epoch.Installation);
         using var lease = await Writers.AcquireAsync(path, cancellationToken);
         Directory.CreateDirectory(this.directory);
-        await using var exclusive = await LockAsync(path + ".lock", cancellationToken);
+        await using var exclusive = await this.LockAsync(path + ".lock", cancellationToken);
         if (await ReadFileAsync(path, cancellationToken) is { } recorded && recorded >= epoch.Value)
         {
             return;
@@ -76,18 +80,18 @@ public sealed class FileManagedRecoveryHighWater : IManagedRecoveryHighWater
     }
 
     /// <summary>Opens the lock file without sharing. Waits while another process holds it.</summary>
-    [RetryPolicy]
-    private static async Task<FileStream> LockAsync(string path, CancellationToken cancellationToken)
+    private async Task<FileStream> LockAsync(string path, CancellationToken cancellationToken)
     {
+        var retry = BackoffRetry.Start(this.RetryClock, LockRetryDelay);
         while (true)
         {
             try
             {
                 return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             }
-            catch (IOException) when (File.Exists(path))
+            catch (IOException error) when (File.Exists(path) && retry.ShouldRetry(error))
             {
-                await Task.Delay(TimeSpan.FromMilliseconds(20), cancellationToken);
+                await retry.DelayNextAsync(cancellationToken);
             }
         }
     }

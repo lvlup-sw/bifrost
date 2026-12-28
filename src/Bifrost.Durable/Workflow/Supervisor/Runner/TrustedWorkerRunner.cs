@@ -2,6 +2,7 @@ using Npgsql;
 
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Transport;
 
 namespace Bifrost.Durable.Workflow.Supervisor.Runner;
 
@@ -70,7 +71,6 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
 
     // A managed epoch lives in the workload database, and the coordinator can renew it before this host notices.
     // Refresh once from the epoch row, then compare.
-    [Bifrost.Conventions.RetryPolicy]
     private async ValueTask<bool> IsCurrentEpochAsync(RecoveryEpoch? epoch, CancellationToken cancellationToken)
     {
         if (this.recovery is not { Gate: ManagedRecoveryRuntimeGate managed })
@@ -78,20 +78,21 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
             return epoch == this.recovery?.Epoch;
         }
 
-        for (int attempt = 0; attempt < 2 && epoch is not null; attempt++)
+        var retry = BackoffRetry.Immediate(maxAttempts: 2);
+        while (epoch is not null && managed.CurrentEpoch is { } current)
         {
-            if (managed.CurrentEpoch is not { } current)
-            {
-                return false;
-            }
-
             try
             {
                 await managed.VerifySendAsync(current, cancellationToken);
                 return current == epoch;
             }
+            catch (RecoveryGateException error) when (retry.ShouldRetry(error))
+            {
+                await retry.DelayNextAsync(cancellationToken);
+            }
             catch (RecoveryGateException)
             {
+                return false;
             }
         }
 

@@ -7,8 +7,8 @@ using System.Text.Json;
 using Bifrost.Buffers;
 using Bifrost.Concurrency;
 using Bifrost.Contracts;
-using Bifrost.Conventions;
 using Bifrost.Postgres;
+using Bifrost.Transport;
 
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -397,13 +397,13 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
     /// Retries recording a completed output until it is stored or the launch's lifetime ends, so a transient storage failure
     /// never discards a result the handler already produced and never runs the handler again.
     /// </summary>
-    internal static Task PersistAsync(Func<Task> record, CancellationToken lifetime) =>
-        PersistAsync(record, static invoke => invoke(), lifetime);
+    internal static Task PersistAsync(Func<Task> record, TimeProvider clock, CancellationToken lifetime) =>
+        PersistAsync(record, static invoke => invoke(), clock, lifetime);
 
-    [RetryPolicy]
-    private static async Task PersistAsync<TState>(TState state, Func<TState, Task> record, CancellationToken lifetime)
+    private static async Task PersistAsync<TState>(
+        TState state, Func<TState, Task> record, TimeProvider clock, CancellationToken lifetime)
     {
-        var delay = InitialPersistRetry;
+        var retry = BackoffRetry.Start(clock, InitialPersistRetry, MaxPersistRetry);
         while (true)
         {
             lifetime.ThrowIfCancellationRequested();
@@ -412,11 +412,10 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
                 await record(state);
                 return;
             }
-            catch (Exception exception) when (exception is not OperationCanceledException)
+            catch (Exception exception) when (exception is not OperationCanceledException && retry.ShouldRetry(exception))
             {
                 lifetime.ThrowIfCancellationRequested();
-                await Task.Delay(delay, lifetime);
-                delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, MaxPersistRetry.Ticks));
+                await retry.DelayNextAsync(lifetime);
             }
         }
     }
@@ -551,7 +550,8 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
                 throw;
             }
 
-            await PersistAsync((owner, this.Request, output), static args => args.owner.RecordAsync(args.Request, args.output), token);
+            await PersistAsync((owner, this.Request, output), static args => args.owner.RecordAsync(args.Request, args.output),
+                clock, token);
             Volatile.Write(ref this.completed, new(this.Request.LaunchId, this.Request.EffectId, this.Request.ActivationId,
                 this.Request.Executable.ArtifactDigest, output));
             return true;
