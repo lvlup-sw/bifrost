@@ -512,10 +512,8 @@ static class SaturationTrial
 
         dispatcher.SetPoolConcurrencyTarget(pool.Key, 4);
         var admissions = await Task.WhenAll(waitingTasks);
-#pragma warning disable VSTHRD003
         await Task.WhenAll(initialTickets);
-        await Task.WhenAll(admissions.Select(a => a.Ticket!.Completion));
-#pragma warning restore VSTHRD003
+        await Task.WhenAll(admissions.Select(a => a.Ticket!.Completion.WaitAsync(CancellationToken.None)));
         double elapsedMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
         long alloc = GC.GetTotalAllocatedBytes(precise: true) - allocBefore;
         long workItems = ThreadPool.CompletedWorkItemCount - workBefore;
@@ -616,9 +614,7 @@ static class ContendedTrial
     {
         for (int i = 0; i < valBuf.Length; i++)
         {
-#pragma warning disable VSTHRD003
             int res = useValue ? await valBuf[i] : await taskBuf[i];
-#pragma warning restore VSTHRD003
             if (res != i + 17) throw new InvalidOperationException(mismatchMessage);
         }
     }
@@ -708,9 +704,7 @@ static class ContendedTrial
             }
 
             var warmTask = dispatcher.TryDispatch(job, requests[w]);
-#pragma warning disable VSTHRD003
-            if (await warmTask.Ticket!.Completion != w + 17)
-#pragma warning restore VSTHRD003
+            if (await warmTask.Ticket!.Completion.WaitAsync(CancellationToken.None) != w + 17)
                 throw new InvalidOperationException("Warmup mismatch.");
         }
     }
@@ -739,9 +733,7 @@ static class ContendedTrial
         {
             var a = dispatcher.TryDispatch(job, requests[i]);
             if (a.Outcome != LocalAdmissionOutcome.Accepted) throw new InvalidOperationException($"Rejected: {a.Outcome}");
-#pragma warning disable VSTHRD003
-            if (await a.Ticket!.Completion != i + 17) throw new InvalidOperationException("Result mismatch.");
-#pragma warning restore VSTHRD003
+            if (await a.Ticket!.Completion.WaitAsync(CancellationToken.None) != i + 17) throw new InvalidOperationException("Result mismatch.");
         }
     }
 
@@ -831,9 +823,7 @@ static class ContendedTrial
             if (countInWindow == windowSize)
             {
                 var oldest = taskWindow[head];
-#pragma warning disable VSTHRD003
-                if (await oldest.Task != oldest.Expected)
-#pragma warning restore VSTHRD003
+                if (await oldest.Task.WaitAsync(CancellationToken.None) != oldest.Expected)
                     throw new InvalidOperationException("Window task mismatch.");
                 head = (head + 1) & wMask;
                 --countInWindow;
@@ -848,9 +838,7 @@ static class ContendedTrial
         for (int k = 0; k < countInWindow; k++)
         {
             var item = taskWindow[(head + k) & wMask];
-#pragma warning disable VSTHRD003
-            if (await item.Task != item.Expected)
-#pragma warning restore VSTHRD003
+            if (await item.Task.WaitAsync(CancellationToken.None) != item.Expected)
                 throw new InvalidOperationException("Window drain mismatch.");
         }
     }
@@ -918,9 +906,7 @@ static class ContendedTrial
         var taskTarget = tickets ?? throw new InvalidOperationException("Missing task tickets.");
         for (int i = 0; i < ops; i++)
         {
-#pragma warning disable VSTHRD003
             if (await taskTarget[i] != i + 17)
-#pragma warning restore VSTHRD003
                 throw new InvalidOperationException("Burst result mismatch.");
         }
     }

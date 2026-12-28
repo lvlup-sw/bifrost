@@ -270,10 +270,7 @@ static async Task<ActiveTiming> MeasureActiveCancelCoreAsync(
     long cancelStart = Stopwatch.GetTimestamp();
     if (mode == "cancel-shared")
     {
-#pragma warning disable VSTHRD103
-        caller.Cancel();
-#pragma warning restore VSTHRD103
-        long cancelEnd = Stopwatch.GetTimestamp();
+        long cancelEnd = ActiveTiming.CancelSynchronously(caller);
         var cancelFinish = GcSnapshot.Capture(detailed: true);
         AssertAllCanceled(tickets, "Expected cancelled ticket.");
         dispatcher.SetPoolConcurrencyTarget(poolKey, workers);
@@ -290,14 +287,7 @@ static async Task<ActiveTiming> MeasureActiveCancelCoreAsync(
     }
 
     var half = halfCallers ?? throw new InvalidOperationException("Missing half callers.");
-    for (int i = 0; i < half.Length; ++i)
-    {
-#pragma warning disable VSTHRD103
-        half[i].Cancel();
-#pragma warning restore VSTHRD103
-    }
-
-    long halfCancelEnd = Stopwatch.GetTimestamp();
+    long halfCancelEnd = ActiveTiming.CancelSynchronously(half);
     var halfCancelFinish = GcSnapshot.Capture(detailed: true);
     var survivorTasks = PartitionHalfCanceledSurvivors(tickets);
     var allSurvivors = Task.WhenAll(survivorTasks);
@@ -440,14 +430,10 @@ static async Task FinishContendedPhaseAsync(
     }
 
     var activeSources = sources ?? throw new InvalidOperationException("Missing contended sources.");
-#pragma warning disable VSTHRD103
     Parallel.For(0, activeSources.Length, idx => activeSources[idx].Cancel());
-#pragma warning restore VSTHRD103
     dispatcher.SetPoolConcurrencyTarget(poolKey, workers);
     var survivors = CollectContendedSurvivors(tickets, ops);
-#pragma warning disable VSTHRD003
     await Task.WhenAll(survivors);
-#pragma warning restore VSTHRD003
 }
 
 static async Task<ContendedCancelTiming> ContendedCancel(string scenario, PoolOrdering ordering, int threads, int workers)
@@ -534,6 +520,24 @@ sealed record ActiveTiming(
     double DrainMs,
     long DrainBytes)
 {
+    /// <summary>Measure callbacks on the cancelling thread and stop the clock before checking the tickets.</summary>
+    internal static long CancelSynchronously(CancellationTokenSource caller)
+    {
+        caller.Cancel();
+        return Stopwatch.GetTimestamp();
+    }
+
+    /// <summary>Cancel the even tickets in submission order, with a single end timestamp for the batch.</summary>
+    internal static long CancelSynchronously(CancellationTokenSource[] callers)
+    {
+        for (int i = 0; i < callers.Length; ++i)
+        {
+            callers[i].Cancel();
+        }
+
+        return Stopwatch.GetTimestamp();
+    }
+
     internal static ActiveTiming Create(
         long cancelStart,
         long cancelEnd,
