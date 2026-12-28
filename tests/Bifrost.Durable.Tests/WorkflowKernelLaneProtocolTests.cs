@@ -570,6 +570,72 @@ public sealed class WorkflowKernelLaneProtocolTests
     }
 
     /// <summary>
+    /// A lease renewal commits while the continuation lane waits for the run, so the lock takes a version of the row that
+    /// the statement does not see. The claim still matches, so the item is busy, is sent again and is applied. Detects: the
+    /// lane reports a valid continuation as stale because its run moved.
+    /// </summary>
+    [Test]
+    public async Task ARunThatARenewalMovesDuringTheContinuationIsSentAgainAndNotStale()
+    {
+        await using var db = await LaneDatabase.CreateAsync();
+        await db.ExecuteAsync("SELECT kt.start('a', 100)");
+        var kernel = new LaneKernel(db.Lanes, "p1", Wide, new LanePool(8, releaseTwice: false)) { WaitForHeldRuns = true };
+        LeasedRun run = (await db.ReadLeasedRunsAsync("a")).Single();
+
+        bool applied = await db.RunBehindRenewalAsync(() => kernel.ContinueAsync("t", run, claimed: false));
+
+        await Assert.That(applied).IsTrue();
+        await Assert.That(kernel.BusyRetryCount).IsEqualTo(1L);
+        await Assert.That(await db.TextAsync("SELECT status || '/' || revision FROM bifrost_server.workflow_run")).IsEqualTo("Completed/2");
+    }
+
+    /// <summary>
+    /// A renewal of the same lease commits while the yield or the release waits for the run. The claim is still current, so
+    /// the write must find the new version of the run. Detects: an update by the tuple id of the old version changes nothing.
+    /// </summary>
+    [Test]
+    [Arguments(true, "true:true")]
+    [Arguments(false, "false:false")]
+    public async Task AYieldOrAReleaseFindsTheRunThatARenewalMoved(bool yields, string facts)
+    {
+        await using var db = await LaneDatabase.CreateAsync();
+        await db.ExecuteAsync("SELECT kt.start('a', 100)");
+        var kernel = new LaneKernel(db.Lanes, "p1", Wide, new LanePool(8, releaseTwice: false));
+        LeasedRun run = (await db.ReadLeasedRunsAsync("a")).Single();
+
+        bool result = await db.RunBehindRenewalAsync(() => kernel.EndLeaseEarlyAsync(run, yields));
+
+        await Assert.That(result).IsTrue();
+        await Assert.That(await db.TextAsync(
+            "SELECT (lease_id IS NULL) || ':' || (lease_expires_at > clock_timestamp()) FROM bifrost_server.workflow_run")).IsEqualTo(facts);
+    }
+
+    /// <summary>
+    /// The lease expired and the sweeper did not take the run yet, or another owner has it. A yield and a release of the old
+    /// claim write nothing (U-10).
+    /// </summary>
+    [Test]
+    [Arguments(true, "lease_expires_at = clock_timestamp() - interval '1 minute'")]
+    [Arguments(false, "lease_expires_at = clock_timestamp() - interval '1 minute'")]
+    [Arguments(true, "lease_id = kt.u(999)")]
+    [Arguments(false, "lease_id = kt.u(999)")]
+    public async Task AYieldOrAReleaseOfAnEndedLeaseWritesNothing(bool yields, string change)
+    {
+        const string Facts = "SELECT concat_ws('|', ctid, lease_id, lease_expires_at) FROM bifrost_server.workflow_run";
+        await using var db = await LaneDatabase.CreateAsync();
+        await db.ExecuteAsync("SELECT kt.start('a', 100)");
+        var kernel = new LaneKernel(db.Lanes, "p1", Wide, new LanePool(8, releaseTwice: false));
+        LeasedRun run = (await db.ReadLeasedRunsAsync("a")).Single();
+        await db.ExecuteAsync("UPDATE bifrost_server.workflow_run SET " + change);
+        string before = await db.TextAsync(Facts);
+
+        bool result = await kernel.EndLeaseEarlyAsync(run, yields);
+
+        await Assert.That(result).IsEqualTo(!yields);
+        await Assert.That(await db.TextAsync(Facts)).IsEqualTo(before);
+    }
+
+    /// <summary>
     /// The carrier calls of the step lane and the slot lane. Run <c>a</c> holds a carrier lease (an intent row) and
     /// another session holds its run. A kernel hand-off of run <c>b</c> in the same flush commits while the run is held,
     /// the carrier hand-off is busy and is sent again alone, and it is applied after the release. The same happens for a
@@ -1949,15 +2015,30 @@ public sealed class WorkflowKernelLaneProtocolTests
                 CancellationToken.None);
         }
 
-        internal Task<bool> ContinueAsync(string tenant, LeasedRun run) =>
+        internal Task<bool> ContinueAsync(string tenant, LeasedRun run, bool claimed = true) =>
             this.EnqueueContinuationCasCommitAsync(
                 tenant,
                 new Run(Workflow, 1, run.Scope, "dep", "digest", run.Generation),
                 run.Revision,
                 new LaneTransition(run.Revision, nextNode: null, "Completed", sideRecords: null),
-                run.WorkId,
-                run.LeaseId,
+                claimed ? run.WorkId : null,
+                claimed ? run.LeaseId : null,
                 CancellationToken.None);
+
+        /// <summary>Yields the kernel lease of <paramref name="run"/> for an hour, or releases it as unused. A release gives no result, so it returns true.</summary>
+        internal async Task<bool> EndLeaseEarlyAsync(LeasedRun run, bool yields)
+        {
+            var lease = new AllocationLease(run.WorkId, run.LeaseId, DateTimeOffset.UtcNow, "{}");
+            var grant = new AllocatedWorkGrant(Tenant, Guid.CreateVersion7(), run.WorkId, DateTimeOffset.UtcNow, lease) { KernelLease = true };
+            if (!yields)
+            {
+                await this.ReleaseUnusedKernelLeaseAsync(grant);
+                return true;
+            }
+
+            return await this.TryYieldKernelLeaseAsync(
+                grant, lease, new Run(Workflow, 1, run.Scope, "dep", "digest", run.Generation), DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+        }
 
         /// <summary>
         /// Commits a step of <paramref name="run"/> toward <paramref name="target"/>. With <paramref name="carrierInvocation"/>
@@ -2214,6 +2295,34 @@ public sealed class WorkflowKernelLaneProtocolTests
             }
 
             return runs;
+        }
+
+        /// <summary>
+        /// Renews the lease of every run in an open transaction, starts <paramref name="write"/>, and commits the renewal when
+        /// the write waits for it. A write that ends before it waits is a failure, because the case then proves nothing.
+        /// </summary>
+        public async Task<bool> RunBehindRenewalAsync(Func<Task<bool>> write)
+        {
+            using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(60)));
+            await using var holder = await this.Direct.OpenConnectionAsync(timeout.Token);
+            await using var renewal = await holder.BeginTransactionAsync(timeout.Token);
+            await using (var renew = new NpgsqlCommand(
+                "UPDATE bifrost_server.workflow_run SET lease_expires_at = clock_timestamp() + interval '2 minutes'", holder, renewal))
+            {
+                await renew.ExecuteNonQueryAsync(timeout.Token);
+            }
+
+            Task<bool> pending = write();
+            while (!await this.IsBlockingAsync(holder.ProcessID, timeout.Token))
+            {
+                if (pending.IsCompleted)
+                {
+                    throw new InvalidOperationException("The write ended before it waited for the renewal, so the case proves nothing.");
+                }
+            }
+
+            await renewal.CommitAsync(timeout.Token);
+            return await pending.WaitAsync(timeout.Token);
         }
 
         /// <summary>Returns true when a session waits for a lock that the session <paramref name="holderProcess"/> holds.</summary>

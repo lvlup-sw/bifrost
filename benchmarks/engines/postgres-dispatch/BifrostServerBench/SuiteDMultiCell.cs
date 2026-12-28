@@ -75,7 +75,12 @@ internal sealed class SuiteMultiCell(SuiteContext context, SuiteProbe? probe)
 
         await Task.WhenAll(StartAsync(a, b), StartAsync(b, a));
         await DeployAsync([SuiteClient.Tenant]);
-        await using SuiteCounters counters = _counters = new SuiteCounters(_profile, [databaseA, databaseB], () => a.WorkerCpuNs() + b.WorkerCpuNs(), () => Task.FromResult(a.ServerCpuNs() + b.ServerCpuNs()));
+        await using SuiteCounters counters = _counters = new SuiteCounters(
+            _profile,
+            [databaseA, databaseB],
+            () => a.WorkerCpuNs() + b.WorkerCpuNs(),
+            () => Task.FromResult(a.ServerCpuNs() + b.ServerCpuNs()),
+            () => Task.WhenAll(a.FlushServerPoolAsync(), b.FlushServerPoolAsync()));
         SuiteRow row = await (_cell.Entry switch
         {
             "forward-reply" => ForwardReplyAsync(),

@@ -173,6 +173,11 @@ public sealed partial class DurableCoordinator
                 return new WorkflowStartResult.Rejected(JobStartFailure.NotFound);
         }
 
+        if (transactions.EmbeddedKernel is { } deferredKernel)
+        {
+            await deferredKernel.EnsureReadyAsync(cancellationToken);
+        }
+
         if (transactions.EmbeddedKernel is not { IsReady: true } kernelService || !transactions.KernelPathEnabled)
         {
             return new WorkflowStartResult.Rejected(JobStartFailure.InvalidRequest);
@@ -325,6 +330,11 @@ public sealed partial class DurableCoordinator
         if (this.PrepareRequest(principal, job, key, stateSchema, state, deliveryKey, grant) is not { } request)
         {
             return (new WorkflowStartResult.Rejected(JobStartFailure.InvalidRequest), CallerTransactionCommit.None);
+        }
+
+        if (transactions.EmbeddedKernel is { } deferredKernel)
+        {
+            await deferredKernel.EnsureReadyAsync(cancellationToken);
         }
 
         if (transactions.EmbeddedKernel is not { IsReady: true } kernelService || !transactions.KernelPathEnabled)

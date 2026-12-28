@@ -249,6 +249,8 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
 
     internal AllocationLimits Limits => this.limits;
 
+    internal Func<AllocatedWorkGrant, ValueTask>? ReleaseUnusedKernelLeaseAsync { get; set; }
+
     /// <summary>Gets how many times a live sharded Relaxed run collapsed to one shard pump after it fanned out.</summary>
     internal long LowDepthCollapses => Interlocked.Read(ref this.lowDepthCollapses);
 
@@ -4565,7 +4567,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
 
                 fastWakeSucceeded = new PlannerPinnedCommand(PostgresAllocator.FinalizeWakeFifoSucceededSql, connection, alreadyPinnedInFunction: true);
                 fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = [] });
-                fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = [] });
+                fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Uuid | NpgsqlDbType.Array, TypedValue = [] });
                 fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = [] });
                 fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = [] });
                 fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<DateTimeOffset[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.TimestampTz, TypedValue = [] });

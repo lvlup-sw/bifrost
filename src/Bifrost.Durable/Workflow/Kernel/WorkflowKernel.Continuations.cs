@@ -20,17 +20,31 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     /// shares the intent rows of their carriers. A held run is not taken here, so the item is busy.
     /// </summary>
     private const string ContinuationRunLockSql = """
-        WITH locked AS MATERIALIZED (
-            SELECT q.tenant COLLATE "C" AS tenant, q.work_id
+        WITH requested AS MATERIALIZED (
+            SELECT tenant COLLATE "C" AS tenant,
+                   name COLLATE "C" AS name,
+                   version,
+                   scope COLLATE "C" AS scope,
+                   work_id
             FROM unnest($1::text[], $2::text[], $3::int[], $4::text[], $5::uuid[])
                 AS q(tenant, name, version, scope, work_id)
-            JOIN bifrost_server.workflow_run AS wr
-              ON wr.tenant = q.tenant COLLATE "C"
-             AND wr.workflow_name = q.name COLLATE "C"
-             AND wr.workflow_version = q.version
-             AND wr.scope = q.scope COLLATE "C"
-            ORDER BY wr.tenant COLLATE "C", wr.workflow_name COLLATE "C", wr.workflow_version, wr.scope COLLATE "C"
-            FOR NO KEY UPDATE OF wr SKIP LOCKED
+            ORDER BY tenant COLLATE "C", name COLLATE "C", version, scope COLLATE "C"
+        ),
+        locked AS MATERIALIZED (
+            SELECT r.tenant, r.work_id
+            FROM requested AS r
+            CROSS JOIN LATERAL (
+                SELECT 1
+                FROM bifrost_server.workflow_run AS wr
+                WHERE wr.tenant = r.tenant
+                  AND wr.workflow_name = r.name
+                  AND wr.workflow_version = r.version
+                  AND wr.scope >= r.scope
+                  AND wr.scope <= r.scope
+                ORDER BY wr.tenant COLLATE "C", wr.workflow_name COLLATE "C", wr.workflow_version, wr.scope COLLATE "C"
+                LIMIT 1
+                FOR NO KEY UPDATE OF wr SKIP LOCKED
+            ) AS held
         )
         SELECT 1 FROM locked AS l
         JOIN bifrost_allocation.intent AS i ON i.tenant = l.tenant AND i.work_id = l.work_id

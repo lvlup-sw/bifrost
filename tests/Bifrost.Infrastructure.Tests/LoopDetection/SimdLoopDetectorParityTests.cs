@@ -38,6 +38,28 @@ public sealed class SimdLoopDetectorParityTests
     }
 
     /// <summary>
+    /// The squares of a component near 3e-23 round to the smallest subnormal float, so a float sum of squares is wrong by half.
+    /// The norms must not carry that error, against the vector itself and against a vector of normal size.
+    /// </summary>
+    /// <param name="component">The value of each component of the small vector.</param>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    [Arguments(3e-23f)]
+    [Arguments(1e-22f)]
+    [Arguments(1e-19f)]
+    public async Task Similarity_SquaresThatRoundInFloat_KeepsTheAngle(float component)
+    {
+        float[] small = [.. Enumerable.Repeat(component, 8)];
+        float[] ones = [.. Enumerable.Repeat(1f, 8)];
+
+        foreach (float[] other in new[] { small, ones })
+        {
+            await Assert.That(SimdCosineSimilarity.CosineSimilarity(small, other)).IsEqualTo(1.0).Within(1e-6);
+            await Assert.That(SimdCosineSimilarity.MaxPairwiseCosineSimilarity(new float[][] { small, other })).IsEqualTo(1.0).Within(1e-6);
+        }
+    }
+
+    /// <summary>
     /// Verifies that SimdCosineSimilarity matches double-precision scalar cosine similarity
     /// across tail, Vector128, Vector256, and 2x-unrolled FMA vector lengths with 0 B allocated.
     /// </summary>
@@ -164,6 +186,18 @@ public sealed class SimdLoopDetectorParityTests
             var orthoLarge = SimdCosineSimilarity.CosineSimilarity(large, alternating);
             await Assert.That(orthoLarge).IsEqualTo(0.0).Within(1e-12);
         }
+
+        var nearUnderflow = Enumerable.Repeat(1e-23f, dimension).ToArray();
+        var nearUnderflowArray = SimdCosineSimilarity.MaxPairwiseCosineSimilarity(new float[][] { nearUnderflow, nearUnderflow });
+        var nearUnderflowMemory = SimdCosineSimilarity.MaxPairwiseCosineSimilarity(new ReadOnlyMemory<float>[] { nearUnderflow, nearUnderflow });
+        await Assert.That(nearUnderflowArray).IsEqualTo(1.0).Within(1e-12);
+        await Assert.That(nearUnderflowMemory).IsEqualTo(1.0).Within(1e-12);
+
+        var nanVec = Enumerable.Repeat(float.NaN, dimension).ToArray();
+        await Assert.That(double.IsNaN(SimdCosineSimilarity.MaxPairwiseCosineSimilarity(new float[][] { ones, ones, nanVec }))).IsTrue();
+        await Assert.That(double.IsNaN(SimdCosineSimilarity.MaxPairwiseCosineSimilarity(new float[][] { nanVec, ones, ones }))).IsTrue();
+        await Assert.That(double.IsNaN(SimdCosineSimilarity.MaxPairwiseCosineSimilarity(new ReadOnlyMemory<float>[] { ones, ones, nanVec }))).IsTrue();
+        await Assert.That(double.IsNaN(SimdCosineSimilarity.MaxPairwiseCosineSimilarity(new ReadOnlyMemory<float>[] { nanVec, ones, ones }))).IsTrue();
     }
 
     /// <summary>

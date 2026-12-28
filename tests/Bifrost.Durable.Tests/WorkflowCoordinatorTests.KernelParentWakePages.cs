@@ -158,6 +158,8 @@ public sealed partial class WorkflowCoordinatorTests
     /// <remarks>
     /// The step locks the queue row of the parent and then the pool. When one call takes a place and settles the child, it takes
     /// these locks in the other order, and PostgreSQL stops the commit of the step. The test holds the pool row until both wait.
+    /// A concurrent poll can reserve up to 128 local slots. Leave two more for the held sibling and the wake so the latter
+    /// takes the pool lock in the wait input, even while the poll is running.
     /// </remarks>
     /// <param name="waker">The workflow of the run that goes on with a reserved place.</param>
     /// <param name="set">The workflow whose child ends in the page.</param>
@@ -167,7 +169,9 @@ public sealed partial class WorkflowCoordinatorTests
     [Arguments("child-then-work", "call-set")]
     public async Task AChildThatEndsInAPageDoesNotStopTheStepOfItsSibling(string waker, string set)
     {
-        await using var page = await TimedPage.StartAsync(ownDatabase: true);
+        const int places = 128 + 2;
+        await using var page = await TimedPage.StartAsync(places, ownDatabase: true, maxOwned: places);
+        await Assert.That(page.Kernel().SlotTracker.MaxInFlight).IsEqualTo(places);
         var runs = await page.ParkAsync(1, waker, set);
         await page.WaitForOpenSetsAsync(timers: 2, sets: 1);
         List<WorkflowKernel.DueSleepCursor> due;

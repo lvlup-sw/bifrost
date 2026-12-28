@@ -46,7 +46,7 @@ internal sealed record SearchSettings(int TopK, string IterativeScan, int MaxSca
         $"SET LOCAL hnsw.ef_search = {EfSearch}",
         "WITH ann AS (SELECT id, data, (embedding <=> @query) AS distance FROM \"public\".\"document\""
             + (filtered ? " WHERE data->>'Category' = @p0" : string.Empty)
-            + " ORDER BY distance LIMIT @topK) SELECT id, data, distance FROM ann ORDER BY distance",
+            + " ORDER BY distance LIMIT @topK) SELECT id, data, distance FROM ann ORDER BY +distance",
     ];
 }
 

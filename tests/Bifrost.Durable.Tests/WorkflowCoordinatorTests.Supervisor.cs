@@ -751,19 +751,25 @@ public sealed partial class WorkflowCoordinatorTests
     private static Task<SupervisedClaim> ClaimSupervisedAsync(Fixture fixture, DispatchIntent intent, CancellationToken token = default) =>
         ClaimSupervisedAddressAsync(fixture, intent.Address, token);
 
+    /// <summary>
+    /// A kernel visit can become current before its grant is available. Poll for that grant on each attempt because a
+    /// kernel visit has no visit document. A visit admitted through the document path already has a work id to claim.
+    /// </summary>
     private static async Task<SupervisedClaim> ClaimSupervisedAddressAsync(Fixture fixture, DispatchAddress address, CancellationToken token = default)
     {
         var roles = fixture.Services.GetServices<Bifrost.Services.Compilation.HostActivationCheck>().ToArray();
         var limits = fixture.Services.GetRequiredService<SupervisorLimits>();
-        var claim = await fixture.Dispatcher.GrantAndClaimAsync(fixture.PhysicalPool, roles, limits.HeartbeatLease, token);
-        if (claim is not null)
+        SupervisedClaim? claim = null;
+        var work = await fixture.WaitForAsync("supervised visit admission", async () =>
         {
-            await Assert.That(claim.Address).IsEqualTo(address);
-            return claim;
-        }
+            claim = await fixture.Dispatcher.GrantAndClaimAsync(fixture.PhysicalPool, roles, limits.HeartbeatLease, token);
+            return claim?.WorkId ?? (await fixture.ReadVisitAsync(address.InvocationId))?.Visit.WorkId;
+        }, token);
 
-        var work = await fixture.WaitForAsync("supervised visit admission", async () => (await fixture.ReadVisitAsync(address.InvocationId))?.Visit.WorkId, token);
-        return (await fixture.Supervisor.ClaimAsync(address, work, token)) ?? throw new InvalidOperationException("Expected non-null value.");
+        claim ??= await fixture.Supervisor.ClaimAsync(address, work, token)
+            ?? throw new InvalidOperationException("The admitted visit could not be claimed.");
+        await Assert.That(claim.Address).IsEqualTo(address);
+        return claim;
     }
 
     private sealed partial class SupervisorRunner : IIsolatedWorkerLauncher, IWorkerArtifactVerifier, IWorkerEffectReconciler, IIsolatedInferenceArtifactStore

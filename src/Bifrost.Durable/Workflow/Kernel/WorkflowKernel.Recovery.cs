@@ -104,17 +104,105 @@ internal abstract partial class WorkflowKernel
         RETURNING wr.lease_expires_at
         """;
 
+    /// <summary>
+    /// Locks the run of a kernel claim in a statement of its own. The update that follows in the same transaction takes its
+    /// snapshot after the lock, so the tuple id that it looks up names the current version of the run. In one statement a
+    /// renewal that commits during the call moves the run, and an update by tuple id finds nothing.
+    /// </summary>
+    private const string LockYieldedRunSql = """
+        SELECT 1
+        FROM bifrost_server.workflow_run AS wr
+        WHERE wr.tenant = $1
+          AND wr.workflow_name = $2
+          AND wr.workflow_version = $3
+          AND wr.scope >= $4
+          AND wr.scope <= $4
+          AND wr.active_work_id = $5
+          AND wr.lease_id = $6
+          AND wr.status = 'Running'
+        ORDER BY wr.tenant COLLATE "C", wr.workflow_name COLLATE "C", wr.workflow_version, wr.scope COLLATE "C"
+        LIMIT 1
+        FOR NO KEY UPDATE
+        """;
+
     private const string YieldKernelLeaseSql = """
-        UPDATE bifrost_server.workflow_run
+        WITH timing AS MATERIALIZED (
+            SELECT clock_timestamp() AS now
+        )
+        UPDATE bifrost_server.workflow_run AS wr
         SET lease_id = NULL,
             lease_expires_at = $7
-        WHERE tenant = $1
-          AND workflow_name = $2
-          AND workflow_version = $3
-          AND scope = $4
-          AND active_work_id = $5
-          AND lease_id = $6
-          AND status = 'Running'
+        FROM timing AS t
+        WHERE wr.ctid = (
+            SELECT k.ctid
+            FROM bifrost_server.workflow_run AS k
+            WHERE k.tenant = $1
+              AND k.workflow_name = $2
+              AND k.workflow_version = $3
+              AND k.scope >= $4
+              AND k.scope <= $4
+            ORDER BY k.tenant COLLATE "C", k.workflow_name COLLATE "C", k.workflow_version, k.scope COLLATE "C"
+            LIMIT 1
+        )
+          AND wr.active_work_id = $5
+          AND wr.lease_id = $6
+          AND wr.status = 'Running'
+          AND wr.lease_expires_at > t.now
+        RETURNING 1
+        """;
+
+    /// <summary>Locks the run of an unused kernel lease, as <see cref="LockYieldedRunSql"/> does, through the slot of its work.</summary>
+    private const string LockUnusedRunSql = """
+        SELECT 1
+        FROM bifrost_server.workflow_slot AS s
+        CROSS JOIN LATERAL (
+            SELECT 1
+            FROM bifrost_server.workflow_run AS wr
+            WHERE wr.tenant = s.tenant
+              AND wr.workflow_name = s.workflow_name
+              AND wr.workflow_version = s.workflow_version
+              AND wr.scope >= s.scope
+              AND wr.scope <= s.scope
+              AND wr.active_work_id = $2
+              AND wr.lease_id = $3
+              AND wr.status = 'Running'
+            ORDER BY wr.tenant COLLATE "C", wr.workflow_name COLLATE "C", wr.workflow_version, wr.scope COLLATE "C"
+            LIMIT 1
+            FOR NO KEY UPDATE OF wr
+        ) AS held
+        WHERE s.tenant = $1
+          AND s.work_id = $2
+        """;
+
+    private const string ReleaseUnusedKernelLeaseSql = """
+        WITH timing AS MATERIALIZED (
+            SELECT clock_timestamp() AS now
+        )
+        UPDATE bifrost_server.workflow_run AS wr
+        SET lease_expires_at = t.now - interval '1 millisecond'
+        FROM timing AS t
+        WHERE wr.ctid = (
+            SELECT held.tid
+            FROM bifrost_server.workflow_slot AS s
+            CROSS JOIN LATERAL (
+                SELECT k.ctid AS tid
+                FROM bifrost_server.workflow_run AS k
+                WHERE k.tenant = s.tenant
+                  AND k.workflow_name = s.workflow_name
+                  AND k.workflow_version = s.workflow_version
+                  AND k.scope >= s.scope
+                  AND k.scope <= s.scope
+                ORDER BY k.tenant COLLATE "C", k.workflow_name COLLATE "C", k.workflow_version, k.scope COLLATE "C"
+                LIMIT 1
+            ) AS held
+            WHERE s.tenant = $1
+              AND s.work_id = $2
+        )
+          AND wr.active_work_id = $2
+          AND wr.lease_id = $3
+          AND wr.status = 'Running'
+          AND wr.lease_expires_at > t.now
+        RETURNING 1
         """;
 
     internal sealed record RecoveredStep(
@@ -389,7 +477,10 @@ internal abstract partial class WorkflowKernel
         };
     }
 
-    /// <summary>Marks a kernel lease as yielded: no holder, and the sweeper takes the run at <paramref name="recheckAt"/>.</summary>
+    /// <summary>
+    /// Marks a live kernel lease as yielded: no holder, and the sweeper takes the run at <paramref name="recheckAt"/>. An
+    /// expired or replaced lease writes nothing.
+    /// </summary>
     internal async ValueTask<bool> TryYieldKernelLeaseAsync(
         AllocatedWorkGrant grant,
         AllocationLease lease,
@@ -397,17 +488,61 @@ internal abstract partial class WorkflowKernel
         DateTimeOffset recheckAt,
         CancellationToken cancellationToken)
     {
-        await using var conn = await this.DataSource.OpenConnectionAsync(cancellationToken);
-        await using var cmd = new NpgsqlCommand(YieldKernelLeaseSql, conn);
-        cmd.Parameters.AddWithValue(grant.Tenant);
-        cmd.Parameters.AddWithValue(run.WorkflowName);
-        cmd.Parameters.AddWithValue(run.WorkflowVersion);
-        cmd.Parameters.AddWithValue(run.Scope);
-        cmd.Parameters.AddWithValue(grant.WorkId);
-        cmd.Parameters.AddWithValue(lease.LeaseId);
-        cmd.Parameters.AddWithValue(recheckAt);
+        object[] claim = [grant.Tenant, run.WorkflowName, run.WorkflowVersion, run.Scope, grant.WorkId, lease.LeaseId];
         await using var call = await this.EnterFenceAsync(cancellationToken, grant.Tenant, run.Scope);
-        return await call.ExecuteStatementAsync(cmd, cancellationToken) > 0;
+        return await this.LockThenWriteAsync(call, LockYieldedRunSql, claim, YieldKernelLeaseSql, [.. claim, recheckAt], cancellationToken);
+    }
+
+    /// <summary>Expires a direct kernel lease immediately when the worker drain refuses admission before execution starts.</summary>
+    internal async ValueTask ReleaseUnusedKernelLeaseAsync(AllocatedWorkGrant grant)
+    {
+        if (grant.Lease is not { } lease)
+        {
+            return;
+        }
+
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            object[] claim = [grant.Tenant, grant.WorkId, lease.LeaseId];
+            await using var call = await this.EnterFenceAsync(timeout.Token);
+            _ = await this.LockThenWriteAsync(call, LockUnusedRunSql, claim, ReleaseUnusedKernelLeaseSql, claim, timeout.Token);
+        }
+        catch (Exception error) when (error is NpgsqlException or TimeoutException or OperationCanceledException or InvalidOperationException)
+        {
+        }
+    }
+
+    /// <summary>
+    /// Runs one lease write as a lock and an update in one fenced transaction. A lock that finds no current claim, and a
+    /// write that changes no row, roll the transaction back.
+    /// </summary>
+    private async ValueTask<bool> LockThenWriteAsync(
+        FencedCall call, string lockSql, object[] claim, string writeSql, object[] arguments, CancellationToken cancellationToken)
+    {
+        await using var conn = await this.DataSource.OpenConnectionAsync(cancellationToken);
+        await using var tx = await conn.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
+        await call.StageAsync(tx, cancellationToken);
+        if (await RunAsync(lockSql, claim) is null || await RunAsync(writeSql, arguments) is null)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            await call.NoMutationAsync();
+            return false;
+        }
+
+        await call.CommitAsync(tx, cancellationToken);
+        return true;
+
+        async ValueTask<object?> RunAsync(string sql, object[] values)
+        {
+            await using var command = new NpgsqlCommand(sql, conn, tx);
+            foreach (object value in values)
+            {
+                command.Parameters.AddWithValue(value);
+            }
+
+            return await call.ScalarInTransactionAsync(command, cancellationToken);
+        }
     }
 
     internal sealed record DueSleepCursor(

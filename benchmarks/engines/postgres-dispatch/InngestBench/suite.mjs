@@ -56,7 +56,7 @@ class Stack {
     await stack.db.connect();
     await stack.sql("CREATE EXTENSION IF NOT EXISTS pg_stat_statements");
     const [{ version }] = await stack.sql("SELECT current_setting('server_version_num')::int AS version");
-    stack.walSyncs = version >= 180000 ? "sum(fsyncs) FROM pg_stat_io WHERE object = 'wal' AND context = 'normal'" : "wal_sync FROM pg_stat_wal";
+    stack.walSyncs = version >= 180000 ? "coalesce(sum(fsyncs), 0) FROM pg_stat_io WHERE object = 'wal' AND context = 'normal'" : "wal_sync FROM pg_stat_wal";
     stack.cpuFiles = await Promise.all(Object.values(stack.containers).map(async id => {
       const { stdout } = await stack.container("inspect", "--format", "{{.State.Pid}}", id);
       const groups = await readFile(`/proc/${stdout.trim()}/cgroup`, "utf8");

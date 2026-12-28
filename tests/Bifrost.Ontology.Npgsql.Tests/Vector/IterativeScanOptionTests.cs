@@ -54,7 +54,7 @@ public class IterativeScanOptionTests
 
         await Assert.That(sql).Contains("WITH ann AS (");
         await Assert.That(sql).Contains("embedding <=> @query");
-        await Assert.That(sql).Contains("ORDER BY");
+        await Assert.That(sql).Contains("ORDER BY +distance");
         await Assert.That(sql).Contains("LIMIT @topK");
 
         await Assert.That(sql).DoesNotContain("Marten");

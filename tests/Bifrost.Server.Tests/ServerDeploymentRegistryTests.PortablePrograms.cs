@@ -118,7 +118,7 @@ public sealed partial class ServerDeploymentRegistryTests
             .AddJobContract(PortableContract())
             .AddRawJobHandler("add", 1, (_, input, _) => ValueTask.FromResult(
                 JsonSerializer.SerializeToElement(new { count = input.GetProperty("count").GetInt32() + 1, tags = Array.Empty<int>() })), PortableSchema, PortableSchema));
-        await using var server = await StartPortableHostAsync(db.ConnectionString, counter);
+        await using var server = await StartPortableHostAsync(db.ConnectionString, counter, configure: static opts => opts.EnableBackgroundRecovery = false);
         var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
         var registry = server.App.Services.GetRequiredService<ServerDeploymentRegistry>();
         await registry.RegisterDeploymentAsync(PortableTenant, new ServerRegisterDeploymentRequest { DeploymentId = "dep-portable-chain", BaseUri = worker.BaseUri });

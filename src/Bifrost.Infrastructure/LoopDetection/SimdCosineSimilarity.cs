@@ -22,6 +22,12 @@ public static class SimdCosineSimilarity
     private const int StackNormThreshold = 64;
 
     /// <summary>
+    /// The smallest sum of squares that the float kernels may report. Below it, the squares are near or under the smallest
+    /// normal float (about 1.2e-38) and lose their digits, so the double-precision scalar path computes the sum.
+    /// </summary>
+    private const double MinPreciseSumOfSquares = 1e-30;
+
+    /// <summary>
     /// Computes the cosine similarity between two equal-length embedding spans in a single pass.
     /// </summary>
     /// <param name="left">The first embedding vector.</param>
@@ -69,7 +75,8 @@ public static class SimdCosineSimilarity
         }
 
         var denomProduct = normLeft * normRight;
-        if (usedSimd && (denomProduct <= 0.0 || !double.IsFinite(denomProduct) || !double.IsFinite(dot) || dot == 0.0))
+        if (usedSimd && (normLeft < MinPreciseSumOfSquares || normRight < MinPreciseSumOfSquares
+            || !double.IsFinite(denomProduct) || !double.IsFinite(dot) || dot == 0.0))
         {
             ComputeScalar(ref leftRef, ref rightRef, 0, length, out dot, out normLeft, out normRight);
             denomProduct = normLeft * normRight;
@@ -128,6 +135,11 @@ public static class SimdCosineSimilarity
                     }
 
                     var similarity = PairwiseSimilarityWithNorms(left, invLeft, right, invNorms[j]);
+                    if (double.IsNaN(similarity))
+                    {
+                        return double.NaN;
+                    }
+
                     if (!anyCompared || similarity > maxSimilarity)
                     {
                         maxSimilarity = similarity;
@@ -195,6 +207,11 @@ public static class SimdCosineSimilarity
                     }
 
                     var similarity = PairwiseSimilarityWithNorms(leftSpan, invLeft, right, invNorms[j]);
+                    if (double.IsNaN(similarity))
+                    {
+                        return double.NaN;
+                    }
+
                     if (!anyCompared || similarity > maxSimilarity)
                     {
                         maxSimilarity = similarity;
@@ -223,7 +240,7 @@ public static class SimdCosineSimilarity
         }
 
         double sumSq = ComputeSumOfSquaresSimd(span);
-        if (double.IsFinite(sumSq) && sumSq > 0.0)
+        if (double.IsFinite(sumSq) && sumSq >= MinPreciseSumOfSquares)
         {
             return 1.0 / Math.Sqrt(sumSq);
         }
@@ -267,7 +284,7 @@ public static class SimdCosineSimilarity
         }
 
         double dot = ComputeDotSimd(left, right);
-        if (!double.IsFinite(dot) || dot == 0.0)
+        if (!double.IsFinite(dot) || dot == 0.0 || invProduct > 1e30)
         {
             dot = ComputeScalarDotDouble(left, right);
             if (!double.IsFinite(dot))

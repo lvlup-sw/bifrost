@@ -112,7 +112,7 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(deploymentId);
         ArgumentException.ThrowIfNullOrWhiteSpace(bindingId);
         ArgumentNullException.ThrowIfNull(jsonPointer);
-        _ = Rfc6901JsonPointer.TryEvaluate(default, jsonPointer, out _);
+        Rfc6901JsonPointer.ValidateSyntax(jsonPointer);
         this.pointerHints[(tenant, deploymentId, bindingId)] = jsonPointer;
     }
 
@@ -127,12 +127,12 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
 
         if (descriptor.InputJsonPointer is not null)
         {
-            _ = Rfc6901JsonPointer.TryEvaluate(default, descriptor.InputJsonPointer, out _);
+            Rfc6901JsonPointer.ValidateSyntax(descriptor.InputJsonPointer);
         }
 
         if (descriptor.FairnessKeyJsonPointer is not null)
         {
-            _ = Rfc6901JsonPointer.TryEvaluate(default, descriptor.FairnessKeyJsonPointer, out _);
+            Rfc6901JsonPointer.ValidateSyntax(descriptor.FairnessKeyJsonPointer);
         }
 
         JsonElement? preSerializedConstantInput = descriptor.ConstantInput switch

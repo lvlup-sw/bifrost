@@ -4057,7 +4057,6 @@ internal sealed partial class LocalPool
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private void ReturnWorker(FastWorker worker)
         {
-            worker.OnReturnToPool(this.TenantRetirementEpoch);
             int shard = (int)((uint)(Environment.CurrentManagedThreadId * -1640531527) >> 28);
             ref var slot = ref this.workerPool[shard];
             if (Volatile.Read(ref slot.Count) >= WorkerPoolCapPerShard)
@@ -4071,6 +4070,7 @@ internal sealed partial class LocalPool
                 int c = slot.Count;
                 if (c < WorkerPoolCapPerShard)
                 {
+                    worker.OnReturnToPool(this.TenantRetirementEpoch);
                     slot.Items[c] = worker;
                     slot.Count = c + 1;
                     return;

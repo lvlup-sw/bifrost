@@ -60,7 +60,7 @@ internal sealed class SuiteCrash(SuiteContext context, SuiteProbe? probe)
 
             address.MoveTo(workers[0]);
             await client.DeployAsync(SuiteClient.Tenant, workload.Program, address.Uri);
-            await using var counters = new SuiteCounters(_profile, [database], () => workers.Sum(worker => worker.CpuNs()), () => Task.FromResult(server.CpuNs()));
+            await using var counters = new SuiteCounters(_profile, [database], () => workers.Sum(worker => worker.CpuNs()), () => Task.FromResult(server.CpuNs()), server.FlushPoolAsync);
             int warmUps = _load.WarmUpRuns;
             int firstWarm = 0;
             _load.Finished = async warmUp => warmUp

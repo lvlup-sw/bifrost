@@ -4456,7 +4456,10 @@ internal sealed class PinnedRunLookups : Microsoft.EntityFrameworkCore.Migration
                        WHERE i.tenant = r.tenant
                          AND i.scope = ('wf:' || r.workflow_name || '@' || r.workflow_version::text || ':' || r.scope) COLLATE "C"
                          AND i.generation = r.generation AND i.pool = ANY(pools)
-                         AND i.work_id IS NOT NULL AND i.pruned_at IS NULL
+                         AND i.pruned_at IS NULL
+                         AND (i.work_id IS NOT NULL
+                           OR EXISTS (SELECT FROM bifrost_allocation.workflow_pending wp
+                                      WHERE wp.tenant = i.tenant AND wp.invocation_id = i.invocation_id AND wp.pool = i.pool))
                        ORDER BY (i.work_id = r.active_work_id) DESC NULLS LAST, i.admitted_at DESC
                        LIMIT 1) IS NOT TRUE;
             END IF;
@@ -5783,6 +5786,85 @@ internal sealed class PinnedRunLookups : Microsoft.EntityFrameworkCore.Migration
         $kernel$;
         """;
 
+    /// <summary>
+    /// Locks the parents of a shared composition flush in strict key order (<c>runs</c> with <c>SKIP LOCKED</c>, then
+    /// <c>slots</c>, then <c>pools</c>) and records the locked ordinals in transaction-local <c>bifrost.children_locked</c>.
+    /// </summary>
+    private const string LockChildrenParents = """
+        CREATE OR REPLACE FUNCTION bifrost_server.lock_children_parents_v1(
+            p_ord integer[],
+            p_tenant text[],
+            p_wf_name text[],
+            p_wf_ver integer[],
+            p_scope text[],
+            p_work_id uuid[])
+        RETURNS bigint
+        LANGUAGE plpgsql
+        VOLATILE
+        SET enable_seqscan = off
+        SET jit = off
+        SET plan_cache_mode = force_generic_plan
+        AS $kernel$
+        #variable_conflict use_column
+        DECLARE
+            v_pools bigint;
+        BEGIN
+            WITH requested AS MATERIALIZED (
+                SELECT ord,
+                       tenant COLLATE "C" AS tenant,
+                       name COLLATE "C" AS name,
+                       version,
+                       scope COLLATE "C" AS scope,
+                       work_id
+                FROM unnest(p_ord, p_tenant, p_wf_name, p_wf_ver, p_scope, p_work_id)
+                    AS q(ord, tenant, name, version, scope, work_id)
+                ORDER BY tenant COLLATE "C", name COLLATE "C", version, scope COLLATE "C"
+            ),
+            locked AS MATERIALIZED (
+                SELECT r.ord, r.tenant, r.work_id
+                FROM requested AS r
+                CROSS JOIN LATERAL (
+                    SELECT 1
+                    FROM bifrost_server.workflow_run AS wr
+                    WHERE wr.tenant = r.tenant
+                      AND wr.workflow_name = r.name
+                      AND wr.workflow_version = r.version
+                      AND wr.scope >= r.scope
+                      AND wr.scope <= r.scope
+                    ORDER BY wr.tenant COLLATE "C", wr.workflow_name COLLATE "C", wr.workflow_version, wr.scope COLLATE "C"
+                    LIMIT 1
+                    FOR NO KEY UPDATE OF wr SKIP LOCKED
+                ) AS held
+            ),
+            slots AS MATERIALIZED (
+                SELECT s.pool
+                FROM locked AS l
+                JOIN bifrost_server.workflow_slot AS s ON s.tenant = l.tenant AND s.work_id = l.work_id
+                ORDER BY s.tenant COLLATE "C", s.work_id
+                FOR UPDATE OF s
+            ),
+            pools AS MATERIALIZED (
+                SELECT 1
+                FROM bifrost_allocation.pool AS p
+                WHERE p.pool = ANY(ARRAY(SELECT s.pool FROM slots AS s))
+                ORDER BY p.pool COLLATE "C"
+                FOR NO KEY UPDATE OF p
+            ),
+            marked AS MATERIALIZED (
+                SELECT set_config(
+                    'bifrost.children_locked',
+                    ',' || COALESCE((SELECT string_agg(l.ord::text, ',') FROM locked AS l), '') || ',',
+                    true)
+            )
+            SELECT (SELECT count(*) FROM pools)
+            INTO v_pools
+            FROM marked;
+
+            RETURN v_pools;
+        END
+        $kernel$;
+        """;
+
     protected override void Up(MigrationBuilder migrationBuilder)
     {
         migrationBuilder.Sql(AdmitQueuedCarrier);
@@ -5795,6 +5877,7 @@ internal sealed class PinnedRunLookups : Microsoft.EntityFrameworkCore.Migration
         migrationBuilder.Sql(KernelLeaveStep);
         migrationBuilder.Sql(KernelLockForOperator);
         migrationBuilder.Sql(KernelSideRecords);
+        migrationBuilder.Sql(LockChildrenParents);
         migrationBuilder.Sql(MaterializeCarrier);
         migrationBuilder.Sql(ParkCarrier);
         migrationBuilder.Sql(ReadWakePlan);

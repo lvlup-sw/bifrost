@@ -4,7 +4,6 @@
 // </copyright>
 // =============================================================================
 
-using Bifrost.Durable.Allocation;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -49,35 +48,10 @@ internal abstract partial class WorkflowKernel
 
     /// <summary>
     /// Locks the parents of a shared flush in one order: the runs in key order with <c>SKIP LOCKED</c>, the slots of the
-    /// locked runs in key order, then the pools of those slots in name order. Each set is complete before the next one
-    /// starts, because the pools are read through an array that the statement computes first.
+    /// locked runs in key order, then the pools of those slots in name order, recording the locked ordinals in
+    /// transaction-local <c>bifrost.children_locked</c>.
     /// </summary>
-    private const string ChildrenLockSql = """
-        WITH locked AS MATERIALIZED (
-            SELECT q.tenant COLLATE "C" AS tenant, q.work_id
-            FROM unnest($1::text[], $2::text[], $3::int[], $4::text[], $5::uuid[])
-                AS q(tenant, name, version, scope, work_id)
-            JOIN bifrost_server.workflow_run AS wr
-              ON wr.tenant = q.tenant COLLATE "C"
-             AND wr.workflow_name = q.name COLLATE "C"
-             AND wr.workflow_version = q.version
-             AND wr.scope = q.scope COLLATE "C"
-            ORDER BY wr.tenant COLLATE "C", wr.workflow_name COLLATE "C", wr.workflow_version, wr.scope COLLATE "C"
-            FOR NO KEY UPDATE OF wr SKIP LOCKED
-        ),
-        slots AS MATERIALIZED (
-            SELECT s.pool
-            FROM locked AS l
-            JOIN bifrost_server.workflow_slot AS s ON s.tenant = l.tenant AND s.work_id = l.work_id
-            ORDER BY s.tenant COLLATE "C", s.work_id
-            FOR UPDATE OF s
-        )
-        SELECT 1
-        FROM bifrost_allocation.pool AS p
-        WHERE p.pool = ANY(ARRAY(SELECT s.pool FROM slots AS s))
-        ORDER BY p.pool COLLATE "C"
-        FOR NO KEY UPDATE OF p
-        """;
+    private const string ChildrenLockSql = "SELECT * FROM bifrost_server.lock_children_parents_v1($1, $2, $3, $4, $5, $6)";
 
     private readonly Lock childrenGate = new();
     private readonly Queue<PendingChildrenStart> childrenQueue = new();
@@ -206,10 +180,42 @@ internal abstract partial class WorkflowKernel
             }
         }
 
+        if (results is null)
+        {
+            for (int index = 0; index < batch.Count; index++)
+            {
+                PendingChildrenStart item = batch[index];
+                using var stop = CancellationTokenSource.CreateLinkedTokenSource(item.Cancellation, this.LifetimeToken);
+                try
+                {
+                    ChildrenStartResult single = await this.SendChildrenStartAsync(item.Start with { WaitForLock = false }, stop.Token);
+                    if (single.Code == WaitInputCode.Busy && item.Start.WaitForLock)
+                    {
+                        this.TrackDetached(this.SendChildrenStartAloneAsync(item));
+                    }
+                    else
+                    {
+                        item.Result.TrySetResult(single);
+                    }
+                }
+                catch (OperationCanceledException) when (stop.IsCancellationRequested)
+                {
+                    item.Result.TrySetCanceled(item.Cancellation.IsCancellationRequested ? item.Cancellation : this.LifetimeToken);
+                }
+                catch (Exception error)
+                {
+                    item.Result.TrySetException(error);
+                }
+            }
+
+            return;
+        }
+
         for (int index = 0; index < batch.Count; index++)
         {
             PendingChildrenStart item = batch[index];
-            if (results?[index] is { } settled && (settled.Code != WaitInputCode.Busy || !item.Start.WaitForLock))
+            ChildrenStartResult settled = results[index];
+            if (settled.Code != WaitInputCode.Busy || !item.Start.WaitForLock)
             {
                 item.Result.TrySetResult(settled);
             }
@@ -262,31 +268,49 @@ internal abstract partial class WorkflowKernel
             batch.BatchCommands.Add(FencedCall.BucketEpochCommand(buckets));
         }
 
-        if (this.ChildrenLaneLocksFirst)
+        bool locksFirst = this.ChildrenLaneLocksFirst;
+        if (locksFirst)
         {
-            PlannerPinnedCommand.AddPin(batch);
             batch.BatchCommands.Add(ChildrenLockCommand(items));
         }
 
         int prefix = batch.BatchCommands.Count;
-        foreach (PendingChildrenStart item in items)
+        RecoveryEpochClaim? carriedEpoch = null;
+        for (int index = 0; index < items.Count; index++)
         {
+            PendingChildrenStart item = items[index];
             await using var call = this.CreateChildrenStartCommand(item.Start with { WaitForLock = false });
-            _ = fence.BindEpochArguments(call);
+            carriedEpoch = fence.BindEpochArguments(call) ?? carriedEpoch;
+            if (locksFirst)
+            {
+                string token = $",{index.ToString(System.Globalization.CultureInfo.InvariantCulture)},";
+                call.CommandText =
+                    $"{call.CommandText} WHERE strpos(current_setting('bifrost.children_locked', true), '{token}') > 0 " +
+                    $"UNION ALL SELECT 7::smallint, NULL::integer, NULL::timestamptz, 0 " +
+                    $"WHERE strpos(current_setting('bifrost.children_locked', true), '{token}') = 0";
+            }
+
             batch.BatchCommands.Add(FencedCall.MoveToBatch(call));
         }
 
         var results = new ChildrenStartResult[items.Count];
-        await using var reader = await batch.ExecuteReaderAsync(CancellationToken.None);
-        for (int skipped = 0; skipped < prefix; skipped++)
+        try
         {
-            await reader.NextResultAsync(CancellationToken.None);
-        }
+            await using var reader = await batch.ExecuteReaderAsync(CancellationToken.None);
+            for (int skipped = 0; skipped < prefix; skipped++)
+            {
+                await reader.NextResultAsync(CancellationToken.None);
+            }
 
-        for (int index = 0; index < results.Length; index++)
+            for (int index = 0; index < results.Length; index++)
+            {
+                results[index] = await ReadChildrenStartAsync(reader, CancellationToken.None);
+                await reader.NextResultAsync(CancellationToken.None);
+            }
+        }
+        catch (PostgresException error) when (error.SqlState == RecoveryEpochMovedSqlState && carriedEpoch is { } moved)
         {
-            results[index] = await ReadChildrenStartAsync(reader, CancellationToken.None);
-            await reader.NextResultAsync(CancellationToken.None);
+            throw await fence.RefuseAsync(moved, CancellationToken.None);
         }
 
         return results;
@@ -294,12 +318,32 @@ internal abstract partial class WorkflowKernel
 
     private static NpgsqlBatchCommand ChildrenLockCommand(List<PendingChildrenStart> items)
     {
+        int count = items.Count;
+        var ords = new int[count];
+        var tenants = new string[count];
+        var wfNames = new string[count];
+        var wfVers = new int[count];
+        var scopes = new string[count];
+        var workIds = new Guid[count];
+        for (int index = 0; index < count; index++)
+        {
+            ChildrenStart start = items[index].Start;
+            ords[index] = index;
+            tenants[index] = start.Parent.Tenant;
+            wfNames[index] = start.Parent.WorkflowName;
+            wfVers[index] = start.Parent.WorkflowVersion;
+            scopes[index] = start.Parent.Scope;
+            var claim = start.Claim ?? throw new InvalidOperationException("Shared children start requires a kernel step claim.");
+            workIds[index] = claim.Work.Value;
+        }
+
         var command = new NpgsqlBatchCommand(ChildrenLockSql);
-        Add(NpgsqlDbType.Text, items.Select(static item => item.Start.Parent.Tenant).ToArray());
-        Add(NpgsqlDbType.Text, items.Select(static item => item.Start.Parent.WorkflowName).ToArray());
-        Add(NpgsqlDbType.Integer, items.Select(static item => item.Start.Parent.WorkflowVersion).ToArray());
-        Add(NpgsqlDbType.Text, items.Select(static item => item.Start.Parent.Scope).ToArray());
-        Add(NpgsqlDbType.Uuid, items.Select(static item => item.Start.Claim!.Value.Work.Value).ToArray());
+        Add(NpgsqlDbType.Integer, ords);
+        Add(NpgsqlDbType.Text, tenants);
+        Add(NpgsqlDbType.Text, wfNames);
+        Add(NpgsqlDbType.Integer, wfVers);
+        Add(NpgsqlDbType.Text, scopes);
+        Add(NpgsqlDbType.Uuid, workIds);
         return command;
 
         void Add<T>(NpgsqlDbType type, T[] values) =>

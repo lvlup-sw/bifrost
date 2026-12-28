@@ -48,6 +48,9 @@ internal sealed class SuiteDatabase : IAsyncDisposable
     /// <summary>The connection string for the measured engine, with <c>contract.worker_db_connections</c> as the pool size.</summary>
     public string Worker(string applicationName) => Engine(applicationName, _workerConnections);
 
+    /// <summary>The connection string for an application outbox table written by worker handlers beside a server process.</summary>
+    public string WorkerOutbox(string applicationName) => Engine(applicationName, SuitePool.EntryConnections);
+
     /// <summary>
     /// The connection string for clients that open transactions of their own beside an engine with a pool of its own. It has
     /// <c>contract.producers</c> connections, and a client waits for one without a time limit.
@@ -140,7 +143,13 @@ internal class SuiteGate(int connections)
 /// <param name="databases">The databases of the cell, all on one server.</param>
 /// <param name="workerCpuNs">CPU of all worker processes, for example <see cref="BenchCpu.ProcessCpuNs()"/> when the driver hosts the worker.</param>
 /// <param name="otherStoresCpuNs">CPU of the other store containers of the cell, or null when PostgreSQL is the only one.</param>
-internal sealed class SuiteCounters(BenchProfile profile, IReadOnlyList<SuiteDatabase> databases, Func<long> workerCpuNs, Func<Task<long>>? otherStoresCpuNs = null) : IAsyncDisposable
+/// <param name="flushOtherPools">Optional callback asking child engine processes to flush statistics on their idle PostgreSQL pools.</param>
+internal sealed class SuiteCounters(
+    BenchProfile profile,
+    IReadOnlyList<SuiteDatabase> databases,
+    Func<long> workerCpuNs,
+    Func<Task<long>>? otherStoresCpuNs = null,
+    Func<Task>? flushOtherPools = null) : IAsyncDisposable
 {
     private const int BackendTimeoutS = 30;
     private const int PoolTimeoutS = 1;
@@ -239,6 +248,13 @@ internal sealed class SuiteCounters(BenchProfile profile, IReadOnlyList<SuiteDat
         }
 
         Dictionary<int, string> stale = await BackendsAsync(monitor, StaleSql, warmUpEnd);
+        if (stale.Count > 0 && flushOtherPools is not null)
+        {
+            await flushOtherPools();
+            Dictionary<int, string> afterOther = await BackendsAsync(monitor, StaleSql, warmUpEnd);
+            stale = stale.Where(backend => afterOther.ContainsKey(backend.Key)).ToDictionary();
+        }
+
         foreach (NpgsqlDataSource pool in workerPools)
         {
             await ReportPoolAsync(pool, stale);
@@ -255,6 +271,36 @@ internal sealed class SuiteCounters(BenchProfile profile, IReadOnlyList<SuiteDat
         _walStart = await BenchWal.PositionAsync(_monitor);
         _polls = 0;
         _cpuBefore = await CpuAsync();
+    }
+
+    /// <summary>
+    /// Flushes pending backend statistics across all available idle connections of <paramref name="pool"/>. It ends when the pool
+    /// gives no more connections. Each other error fails the cell, because its counters would then be incomplete.
+    /// </summary>
+    public static async Task FlushPoolAsync(NpgsqlDataSource pool)
+    {
+        int size = new NpgsqlConnectionStringBuilder(pool.ConnectionString).MaxPoolSize;
+        using var full = new CancellationTokenSource(TimeSpan.FromSeconds(PoolTimeoutS));
+        List<NpgsqlConnection> held = [];
+        try
+        {
+            while (held.Count < size)
+            {
+                NpgsqlConnection connection = await pool.OpenConnectionAsync(full.Token);
+                held.Add(connection);
+                await ScalarAsync(connection, Flush);
+            }
+        }
+        catch (OperationCanceledException) when (full.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            foreach (NpgsqlConnection connection in held)
+            {
+                await connection.DisposeAsync();
+            }
+        }
     }
 
     /// <summary>
@@ -397,7 +443,7 @@ internal sealed class SuiteCounters(BenchProfile profile, IReadOnlyList<SuiteDat
     private async Task<Totals> ReadAsync(NpgsqlConnection monitor)
     {
         string walSyncs = monitor.PostgreSqlVersion.Major >= 18
-            ? "SELECT sum(fsyncs) FROM pg_stat_io WHERE object = 'wal' AND context = 'normal'"
+            ? "SELECT coalesce(sum(fsyncs), 0) FROM pg_stat_io WHERE object = 'wal' AND context = 'normal'"
             : "SELECT wal_sync FROM pg_stat_wal";
         await using var command = new NpgsqlCommand($"""
             SELECT (SELECT sum(xact_commit)::bigint FROM pg_stat_database WHERE datname = ANY($1)),

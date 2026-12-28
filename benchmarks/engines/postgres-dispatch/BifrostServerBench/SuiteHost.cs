@@ -263,7 +263,12 @@ internal sealed class SuiteClient(Uri server, BenchProfile profile, SuiteClients
     public Task<SuiteAnswer> PostAsync<T>(string tenant, string route, T body, string actor = "client", params (string Name, string Value)[] headers) =>
         connections.CallAsync(() => SendAsync(tenant, route, body, actor, headers));
 
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string Tenant, string Actor), AuthenticationHeaderValue> _authHeaders = new();
+
     public void Dispose() => _http.Dispose();
+
+    private AuthenticationHeaderValue AuthHeader(string tenant, string actor) =>
+        _authHeaders.GetOrAdd((tenant, actor), static key => new AuthenticationHeaderValue("Bearer", $"{key.Tenant}|{key.Actor}|{PublishGrant},{SuiteProgram.Grant}"));
 
     private async Task<SuiteAnswer> SendAsync<T>(string tenant, string route, T body, string actor, (string Name, string Value)[] headers)
     {
@@ -273,7 +278,7 @@ internal sealed class SuiteClient(Uri server, BenchProfile profile, SuiteClients
             VersionPolicy = HttpVersionPolicy.RequestVersionExact,
             Content = Program.JsonContent(body),
         };
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", $"{tenant}|{actor}|{PublishGrant},{SuiteProgram.Grant}");
+        request.Headers.Authorization = AuthHeader(tenant, actor);
         foreach ((string name, string value) in headers)
         {
             request.Headers.Add(name, value);
@@ -283,12 +288,24 @@ internal sealed class SuiteClient(Uri server, BenchProfile profile, SuiteClients
         return new SuiteAnswer(response.StatusCode, await response.Content.ReadAsStringAsync(), response.Headers.Location);
     }
 
-    private async Task ExpectAsync<T>(string tenant, string route, T body, string actor = "client")
-    {
-        (HttpStatusCode status, string answer, _) = await PostAsync(tenant, route, body, actor);
-        if ((int)status is < 200 or > 299)
+    private Task ExpectAsync<T>(string tenant, string route, T body, string actor = "client") =>
+        connections.CallAsync(async () =>
         {
-            throw new InvalidOperationException($"{route} was refused with {(int)status}: {answer}");
-        }
-    }
+            using var request = new HttpRequestMessage(HttpMethod.Post, "/bifrost/v1/" + route)
+            {
+                Version = HttpVersion.Version20,
+                VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+                Content = Program.JsonContent(body),
+            };
+            request.Headers.Authorization = AuthHeader(tenant, actor);
+            using HttpResponseMessage response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+            int status = (int)response.StatusCode;
+            if (status is < 200 or > 299)
+            {
+                string answer = await response.Content.ReadAsStringAsync();
+                throw new InvalidOperationException($"{route} was refused with {status}: {answer}");
+            }
+
+            return true;
+        });
 }

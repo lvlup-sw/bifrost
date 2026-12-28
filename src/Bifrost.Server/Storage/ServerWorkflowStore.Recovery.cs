@@ -266,7 +266,7 @@ internal sealed partial class ServerWorkflowStore
                i.admitted_at,
                i.payload,
                FALSE AS lease_recoverable,
-               (i.work_id IS NOT NULL AND i.outcome_kind IS NULL) AS has_open_intent,
+               (i.invocation_id IS NOT NULL AND i.outcome_kind IS NULL) AS has_open_intent,
                COALESCE(r.current_node, cp.node_key),
                COALESCE(r.current_effect_scope, cp.effect_scope),
                cp.state_envelope::text,
@@ -287,8 +287,14 @@ internal sealed partial class ServerWorkflowStore
               AND li.scope = ('wf:' || r.workflow_name || '@' || r.workflow_version::text || ':' || r.scope)
               AND li.generation = r.generation
               AND li.pool = ANY($1::text[])
-              AND li.work_id IS NOT NULL
               AND li.pruned_at IS NULL
+              AND (li.work_id IS NOT NULL
+                OR EXISTS (
+                    SELECT 1
+                    FROM bifrost_allocation.workflow_pending AS wp
+                    WHERE wp.tenant = li.tenant
+                      AND wp.invocation_id = li.invocation_id
+                      AND wp.pool = li.pool))
             ORDER BY (li.work_id = r.active_work_id) DESC NULLS LAST, li.admitted_at DESC
             LIMIT 1
         ) AS i ON TRUE
@@ -323,14 +329,20 @@ internal sealed partial class ServerWorkflowStore
     private const string RotateLeaseForRetrySql = """
         WITH locked_run AS MATERIALIZED (
             SELECT 1 AS ok
-            FROM bifrost_server.workflow_run
-            WHERE $6::text IS NOT NULL
-              AND tenant = $1
-              AND workflow_name = $6
-              AND workflow_version = $7
-              AND scope = $8
-              AND generation = $9
-              AND status = 'Running'
+            FROM (
+                SELECT k.*
+                FROM bifrost_server.workflow_run AS k
+                WHERE $6::text IS NOT NULL
+                  AND k.tenant = $1
+                  AND k.workflow_name = $6
+                  AND k.workflow_version = $7
+                  AND k.scope >= $8
+                  AND k.scope <= $8
+                ORDER BY k.tenant COLLATE "C", k.workflow_name COLLATE "C", k.workflow_version, k.scope COLLATE "C"
+                LIMIT 1
+            ) AS wr
+            WHERE wr.generation = $9
+              AND wr.status = 'Running'
             FOR NO KEY UPDATE
         ),
         rotated AS (
@@ -629,9 +641,15 @@ internal sealed partial class ServerWorkflowStore
         await using (var lockRun = new NpgsqlCommand(
             """
             SELECT 1
-            FROM bifrost_server.workflow_run
-            WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
-              AND generation = $5 AND status = 'Running'
+            FROM (
+                SELECT k.*
+                FROM bifrost_server.workflow_run AS k
+                WHERE k.tenant = $1 AND k.workflow_name = $2 AND k.workflow_version = $3
+                  AND k.scope >= $4 AND k.scope <= $4
+                ORDER BY k.tenant COLLATE "C", k.workflow_name COLLATE "C", k.workflow_version, k.scope COLLATE "C"
+                LIMIT 1
+            ) AS wr
+            WHERE wr.generation = $5 AND wr.status = 'Running'
             FOR NO KEY UPDATE
             """,
             conn,
