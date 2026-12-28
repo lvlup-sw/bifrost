@@ -9,9 +9,10 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- The compilation benchmarks load these assemblies from their Release directories. -->
+    <!-- The benchmarks load these assemblies from their Release directories at runtime. -->
     <ProjectReference Include="../../src/Bifrost.Generators/Bifrost.Generators.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="../../src/Bifrost.Ontology.Generators/Bifrost.Ontology.Generators.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../../src/Bifrost.Ontology.MCP/Bifrost.Ontology.MCP.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
   <ItemGroup>
@@ -26,6 +27,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\Bifrost.Durable\Bifrost.Durable.csproj" />
     <ProjectReference Include="..\..\src\Bifrost.Infrastructure\Bifrost.Infrastructure.csproj" />
     <ProjectReference Include="..\..\src\Bifrost.Ontology\Bifrost.Ontology.csproj" />
     <ProjectReference Include="..\..\src\Bifrost\Bifrost.csproj" />
