@@ -4,13 +4,14 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Concurrency;
 using Bifrost.Durable.Workflow;
 using TUnit.Core;
 
 namespace Bifrost.Durable.Tests;
 
 /// <summary>
-/// Verifies Layer 4 <see cref="TrackedLoopOwner"/> generation-fenced lifecycle management
+/// Verifies <see cref="TrackedLoopOwner"/> generation-fenced lifecycle management
 /// and <see cref="BatchDrainRunner.ForEachIsolatedAsync{T}"/> per-item poison isolation.
 /// </summary>
 public sealed class LifecycleAndDrainTests

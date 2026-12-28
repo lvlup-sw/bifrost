@@ -1426,14 +1426,14 @@ public sealed partial class CancellationAndDeadlineScopeRuleTests
         await Assert.That(problems).IsEmpty();
         var rule = scope?.Rules[BfiCatalog.Bfi023] ?? throw new InvalidOperationException("The repository scope file has no block for the rule.");
         await Assert.That(rule.Projects.Order(StringComparer.Ordinal).ToList()).IsEquivalentTo(productProjects);
-        await Assert.That(rule.Owners).IsEquivalentTo(["Bifrost.Concurrency.DeadlineScope", "Bifrost.Durable.Workflow.TrackedLoopOwner"]);
+        await Assert.That(rule.Owners).IsEquivalentTo(["Bifrost.Concurrency.DeadlineScope", "Bifrost.Concurrency.TrackedLoopOwner"]);
         await Assert.That(rule.List(CancellationAndDeadlineScopeRule.SemaphoreOwnersList)).IsEquivalentTo(
         [
             "Bifrost.Concurrency.AsyncMonotonicWakeSignal",
             "Bifrost.Concurrency.AsyncMutex",
             "Bifrost.Concurrency.KeyedAsyncMutex`1",
         ]);
-        await Assert.That(rule.List(CancellationAndDeadlineScopeRule.TaskOwnersList)).IsEquivalentTo(["Bifrost.Durable.Workflow.TrackedLoopOwner"]);
+        await Assert.That(rule.List(CancellationAndDeadlineScopeRule.TaskOwnersList)).IsEquivalentTo(["Bifrost.Concurrency.TrackedLoopOwner"]);
         await Assert.That(rule.Symbols).IsEmpty();
         await Assert.That(rule.Restrictions).IsEmpty();
     }
