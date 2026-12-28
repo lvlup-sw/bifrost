@@ -17,6 +17,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 
+using Bifrost.Concurrency;
 using Bifrost.Buffers;
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
@@ -58,6 +59,8 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
     private readonly ConcurrentDictionary<Uri, EndpointSessionPool> sessionPools = new();
     private readonly ConcurrentDictionary<(string Name, int Version), string> jobKeys = new();
     private readonly Lock heartbeatGate = new();
+    private readonly Lock runtimeGate = new();
+    private readonly List<IDisposable> runtimeResources = [];
     private readonly Dictionary<Guid, Dictionary<ActiveStreamHandle, DateTimeOffset>> latestHeartbeats = new();
     private readonly ConcurrentDictionary<ActiveStreamHandle, byte> activeStreams = new(concurrencyLevel: 64, capacity: 256);
     private readonly ConcurrentQueue<ActiveStreamHandle> streamHandlePool = new();
@@ -2283,10 +2286,35 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
     /// <summary>Gets a value indicating whether the executor is disposed, so that its transport errors are not step outcomes.</summary>
     internal bool IsDisposed => Volatile.Read(ref this.executorDisposed) != 0;
 
+    /// <summary>
+    /// Keeps a runtime's synchronization resources alive for as long as its executor can service work.
+    /// A runtime must stop its timers and background workers before the executor is disposed.
+    /// </summary>
+    internal void AttachRuntimeResources<T>(T resources, out T borrowed)
+        where T : class, IDisposable
+    {
+        using var acquisition = ResourceAcquisition.Own(resources);
+        lock (this.runtimeGate)
+        {
+            ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+            this.runtimeResources.Add(acquisition.Value);
+            borrowed = acquisition.Transfer();
+        }
+    }
+
     /// <inheritdoc/>
     public void Dispose()
     {
-        Volatile.Write(ref this.executorDisposed, 1);
+        lock (this.runtimeGate)
+        {
+            if (this.IsDisposed)
+            {
+                return;
+            }
+
+            Volatile.Write(ref this.executorDisposed, 1);
+        }
+
         foreach (var pair in this.sessionPools)
         {
             pair.Value.DrainAndDisposeAll();
@@ -2298,12 +2326,33 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             pooled.Cts.Dispose();
         }
 
+        this.DisposeRuntimeResources();
+    }
+
+    private void DisposeRuntimeResources()
+    {
         if (this.ownsHttpClient)
         {
-            for (int i = 0; i < this.httpClients.Length; i++)
+            this.runtimeResources.AddRange(this.httpClients);
+        }
+
+        List<Exception>? errors = null;
+        foreach (var resource in this.runtimeResources)
+        {
+            try
             {
-                this.httpClients[i].Dispose();
+                resource.Dispose();
             }
+            catch (Exception error)
+            {
+                (errors ??= []).Add(error);
+            }
+        }
+
+        this.runtimeResources.Clear();
+        if (errors is not null)
+        {
+            throw new AggregateException("The step executor could not release all runtime resources.", errors);
         }
     }
 
