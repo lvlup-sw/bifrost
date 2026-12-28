@@ -79,6 +79,10 @@ public class ManagedAllocatorProbe : IDisposable
     private Guid sampleDecisionId;
     private AllocationOutcome sampleSucceeded = null!;
 
+    private LoopbackPgServer Server => this.server ?? throw new InvalidOperationException("Run GlobalSetupAsync before measuring.");
+    private NpgsqlDataSource PooledDataSource => this.pooledDataSource ?? throw new InvalidOperationException("Run GlobalSetupAsync before measuring.");
+    private NpgsqlConnection Connection => this.connection ?? throw new InvalidOperationException("Run GlobalSetupAsync before measuring.");
+
     public static async Task<int> Main(string[] args)
     {
         if (args is ["--summary", ..])
@@ -328,9 +332,9 @@ public class ManagedAllocatorProbe : IDisposable
     [Benchmark]
     public async Task<long> WorkDispatcher_Exact_Drain256_Batch32()
     {
-        this.server!.RemainingBatchGrants = 256;
+        this.Server.RemainingBatchGrants = 256;
         await using var dispatcher = new PostgresWorkDispatcher(
-            this.pooledDataSource!,
+            this.PooledDataSource,
             Pool,
             this.keyedExactLimits,
             (_, _) => ValueTask.FromResult(this.sampleSucceeded),
@@ -349,9 +353,9 @@ public class ManagedAllocatorProbe : IDisposable
     [Benchmark]
     public async Task<long> WorkDispatcher_ShardedRelaxed_Drain256_Shards2()
     {
-        this.server!.RemainingBatchGrants = 256;
+        this.Server.RemainingBatchGrants = 256;
         await using var dispatcher = new PostgresWorkDispatcher(
-            this.pooledDataSource!,
+            this.PooledDataSource,
             Pool,
             this.keyedRelaxedLimits,
             (_, _) => ValueTask.FromResult(this.sampleSucceeded),
@@ -371,9 +375,9 @@ public class ManagedAllocatorProbe : IDisposable
     [Benchmark]
     public async Task<long> WorkDispatcher_ShardedRelaxed_Drain1024_Shards2()
     {
-        this.server!.RemainingBatchGrants = 1024;
+        this.Server.RemainingBatchGrants = 1024;
         await using var dispatcher = new PostgresWorkDispatcher(
-            this.pooledDataSource!,
+            this.PooledDataSource,
             Pool,
             this.keyedRelaxedLimits,
             (_, _) => ValueTask.FromResult(this.sampleSucceeded),
@@ -393,27 +397,27 @@ public class ManagedAllocatorProbe : IDisposable
     [Benchmark]
     public Task<IReadOnlyList<AllocatedWorkGrant>> GrantBatch_32()
     {
-        this.server!.RemainingBatchGrants = 32;
-        return this.allocator.GrantBatchAsync(this.connection!, Pool, 32, this.keyedRelaxedLimits, TimeSpan.FromMinutes(5));
+        this.Server.RemainingBatchGrants = 32;
+        return this.allocator.GrantBatchAsync(this.Connection, Pool, 32, this.keyedRelaxedLimits, TimeSpan.FromMinutes(5));
     }
 
     [Benchmark]
     public Task<IReadOnlyList<AppliedOutcomeItem>> CompleteBatch_32() =>
-        this.allocator.CompleteBatchAsync(this.connection!, this.completions32);
+        this.allocator.CompleteBatchAsync(this.Connection, this.completions32);
 
     [Benchmark]
     public Task<AllocationHandoffResult> HandoffBatch_32()
     {
-        this.server!.RemainingBatchGrants = 32;
+        this.Server.RemainingBatchGrants = 32;
         return this.allocator.HandoffBatchAsync(
-            this.connection!, this.completions32, Pool, 32, this.keyedRelaxedLimits, TimeSpan.FromMinutes(5));
+            this.Connection, this.completions32, Pool, 32, this.keyedRelaxedLimits, TimeSpan.FromMinutes(5));
     }
 
     [Benchmark]
     public async Task<OutcomeResult> OutcomeWriter_DecideInTx_4KiB()
     {
-        this.server!.OutcomeResultIs4KiB = true;
-        await using var tx = await this.connection!.BeginTransactionAsync();
+        this.Server.OutcomeResultIs4KiB = true;
+        await using var tx = await this.Connection.BeginTransactionAsync();
         await using var ctx = new WorkflowTransactionContext(
             tx,
             this.visitDocumentSession,
@@ -434,14 +438,14 @@ public class ManagedAllocatorProbe : IDisposable
     [Benchmark]
     public async Task<GenerationAdvanceResult> AdvanceGeneration_Gen1()
     {
-        await using var tx = await this.connection!.BeginTransactionAsync();
+        await using var tx = await this.Connection.BeginTransactionAsync();
         return await this.allocator.AdvanceGenerationAsync(tx, Tenant, Scope, 1);
     }
 
     [Benchmark]
     public async Task<IntentStatus> RecordWorkflowIntent_WarmPool()
     {
-        await using var tx = await this.connection!.BeginTransactionAsync();
+        await using var tx = await this.Connection.BeginTransactionAsync();
         return await this.allocator.RecordWorkflowIntentAsync(
             tx,
             this.request103B,
@@ -454,8 +458,8 @@ public class ManagedAllocatorProbe : IDisposable
     [Benchmark]
     public async Task<AdmissionResult> GrantNext_Accepted()
     {
-        this.server!.Saturated = false;
-        await using var tx = await this.connection!.BeginTransactionAsync();
+        this.Server.Saturated = false;
+        await using var tx = await this.Connection.BeginTransactionAsync();
         var (_, result) = await this.allocator.GrantNextWorkflowAsync(
             tx,
             Pool,
@@ -468,8 +472,8 @@ public class ManagedAllocatorProbe : IDisposable
     [Benchmark]
     public async Task<AdmissionResult> GrantNext_Saturated_Full()
     {
-        this.server!.Saturated = true;
-        await using var tx = await this.connection!.BeginTransactionAsync();
+        this.Server.Saturated = true;
+        await using var tx = await this.Connection.BeginTransactionAsync();
         var (_, result) = await this.allocator.GrantNextWorkflowAsync(
             tx,
             Pool,
@@ -482,8 +486,8 @@ public class ManagedAllocatorProbe : IDisposable
     [Benchmark]
     public async Task<AdmissionResult> AdmitWorkflow_Deferred_Full()
     {
-        this.server!.Saturated = true;
-        await using var tx = await this.connection!.BeginTransactionAsync();
+        this.Server.Saturated = true;
+        await using var tx = await this.Connection.BeginTransactionAsync();
         return await this.allocator.AdmitWorkflowAsync(
             tx,
             this.request103B,
@@ -495,8 +499,8 @@ public class ManagedAllocatorProbe : IDisposable
     [Benchmark]
     public async Task<OutcomeResult> CompleteAsync_Applied()
     {
-        this.server!.OutcomeResultIs4KiB = false;
-        await using var tx = await this.connection!.BeginTransactionAsync();
+        this.Server.OutcomeResultIs4KiB = false;
+        await using var tx = await this.Connection.BeginTransactionAsync();
         return await this.allocator.CompleteAsync(
             tx,
             Tenant,
@@ -508,7 +512,7 @@ public class ManagedAllocatorProbe : IDisposable
     [Benchmark]
     public async Task<OutcomeResult> RequestStopAsync_Unleased()
     {
-        await using var tx = await this.connection!.BeginTransactionAsync();
+        await using var tx = await this.Connection.BeginTransactionAsync();
         return await this.allocator.RequestStopAsync(
             tx,
             Tenant,
@@ -522,7 +526,7 @@ public class ManagedAllocatorProbe : IDisposable
     [Benchmark]
     public async Task CloseScheduledPending_Count16()
     {
-        await using var tx = await this.connection!.BeginTransactionAsync();
+        await using var tx = await this.Connection.BeginTransactionAsync();
         await PostgresAllocator.CloseScheduledPendingAsync(tx, this.scheduled16, CancellationToken.None);
     }
 
@@ -746,10 +750,11 @@ public class ManagedAllocatorProbe : IDisposable
         GC.WaitForPendingFinalizers();
         GC.Collect();
 
-        this.server!.ResetCounters();
+        var loopback = this.Server;
+        loopback.ResetCounters();
         await action();
-        long rtsSingle = Math.Max(0, this.server.QueryRoundTrips - txOverheadRts);
-        long wireTxSingle = this.server.BytesReceivedFromClient;
+        long rtsSingle = Math.Max(0, loopback.QueryRoundTrips - txOverheadRts);
+        long wireTxSingle = loopback.BytesReceivedFromClient;
 
         var samples = new double[iterations];
         long allocStart = GC.GetTotalAllocatedBytes(precise: true);
@@ -861,6 +866,7 @@ public class ManagedAllocatorProbe : IDisposable
         private readonly CancellationTokenSource cts = new();
         private readonly Task acceptLoop;
         private readonly AllocationRequest sampleRequest;
+        private readonly string sampleFairnessKey;
         private readonly byte[] sampleFingerprint;
         private readonly Guid sampleWorkId;
         private readonly string digest103B;
@@ -886,6 +892,7 @@ public class ManagedAllocatorProbe : IDisposable
             string digest4KiB)
         {
             this.sampleRequest = sampleRequest;
+            this.sampleFairnessKey = sampleRequest.FairnessKey ?? throw new ArgumentException("The keyed probe needs a fairness key.", nameof(sampleRequest));
             this.sampleFingerprint = sampleFingerprint;
             this.sampleWorkId = sampleWorkId;
             this.digest103B = digest103B;
@@ -1572,7 +1579,7 @@ public class ManagedAllocatorProbe : IDisposable
                     [OidText, OidText, OidText, OidInt8, OidUuid],
                     [[
                         EncodeText(this.sampleRequest.Tenant),
-                        EncodeText(this.sampleRequest.FairnessKey!),
+                        EncodeText(this.sampleFairnessKey),
                         EncodeText(this.sampleRequest.Scope),
                         EncodeInt8(this.sampleRequest.Generation),
                         EncodeUuid(this.sampleRequest.InvocationId),
@@ -1587,7 +1594,7 @@ public class ManagedAllocatorProbe : IDisposable
                     [OidTimestampTz, OidText, OidText, OidText, OidBytea, OidTimestampTz, OidBool],
                     [[
                         EncodeTimestamp(this.sampleRequest.Deadline.UtcDateTime),
-                        EncodeText(this.sampleRequest.FairnessKey!),
+                        EncodeText(this.sampleFairnessKey),
                         EncodeText(this.sampleRequest.Pool),
                         EncodeText(this.sampleRequest.OperationKey),
                         this.sampleFingerprint,
@@ -1602,7 +1609,7 @@ public class ManagedAllocatorProbe : IDisposable
                 this.IsRecordIntentLookup = false;
                 return new RowSpec(
                     [OidTimestampTz, OidText],
-                    [[EncodeTimestamp(this.sampleRequest.Deadline.UtcDateTime), EncodeText(this.sampleRequest.FairnessKey!)]],
+                    [[EncodeTimestamp(this.sampleRequest.Deadline.UtcDateTime), EncodeText(this.sampleFairnessKey)]],
                     "SELECT 1");
             }
 
