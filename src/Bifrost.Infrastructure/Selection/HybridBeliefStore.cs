@@ -65,8 +65,8 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
 
     private readonly HybridCache _hybridCache;
     private readonly ILogger<HybridBeliefStore> _logger;
-    private readonly AsyncMutex[] _updateLocks = CreateStripeLocks();
-    private readonly AsyncMutex _indexLock = new();
+    private readonly AsyncMutex[] _updateLocks = new AsyncMutex[StripeCount];
+    private readonly AsyncMutex _indexLock;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="HybridBeliefStore"/> class.
@@ -83,6 +83,11 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
 
         _hybridCache = hybridCache;
         _logger = logger;
+        _indexLock = new AsyncMutex();
+        for (var i = 0; i < _updateLocks.Length; i++)
+        {
+            _updateLocks[i] = new AsyncMutex();
+        }
     }
 
     /// <inheritdoc/>
@@ -120,7 +125,7 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
         ArgumentNullException.ThrowIfNull(taskCategory);
         cancellationToken.ThrowIfCancellationRequested();
 
-        using var lease = await GetStripeLock(agentId, taskCategory).AcquireAsync(cancellationToken);
+        using var lease = await _updateLocks[StripeIndex(agentId, taskCategory)].AcquireAsync(cancellationToken);
         var key = FormatBeliefKey(agentId, taskCategory);
         var existing = await _hybridCache.GetOrCreateAsync<AgentBelief?>(
             key,
@@ -235,7 +240,7 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
         ThrowIfInvalidShape(belief.Beta, "belief.Beta");
         cancellationToken.ThrowIfCancellationRequested();
 
-        using var lease = await GetStripeLock(belief.AgentId, belief.TaskCategory).AcquireAsync(cancellationToken);
+        using var lease = await _updateLocks[StripeIndex(belief.AgentId, belief.TaskCategory)].AcquireAsync(cancellationToken);
         await EnsureIndexedAsync(belief.AgentId, belief.TaskCategory, cancellationToken);
         await _hybridCache.SetAsync(
             FormatBeliefKey(belief.AgentId, belief.TaskCategory),
@@ -266,17 +271,6 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
     private static string FormatCategoryIndexKey(string taskCategory) =>
         $"belief:idx:cat:{taskCategory.Length}:{taskCategory}";
 
-    private static AsyncMutex[] CreateStripeLocks()
-    {
-        var locks = new AsyncMutex[StripeCount];
-        for (var i = 0; i < locks.Length; i++)
-        {
-            locks[i] = new AsyncMutex();
-        }
-
-        return locks;
-    }
-
     private static void ThrowIfInvalidShape(double value, string paramName)
     {
         if (!double.IsFinite(value) || value <= 0.0)
@@ -288,12 +282,11 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
         }
     }
 
-    private AsyncMutex GetStripeLock(string agentId, string taskCategory)
+    private static uint StripeIndex(string agentId, string taskCategory)
     {
         var hash = unchecked((agentId.GetHashCode(StringComparison.Ordinal) * 397)
             ^ taskCategory.GetHashCode(StringComparison.Ordinal));
-        var index = (uint)hash % StripeCount;
-        return _updateLocks[index];
+        return (uint)hash % StripeCount;
     }
 
     private async ValueTask EnsureIndexedAsync(
@@ -335,11 +328,13 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
 
         for (var i = 0; i < existing.Length; i++)
         {
-            if (string.Equals(existing[i], item, StringComparison.Ordinal))
+            if (!string.Equals(existing[i], item, StringComparison.Ordinal))
             {
-                await _hybridCache.SetAsync(indexKey, existing, WriteOptions, cancellationToken: cancellationToken);
-                return;
+                continue;
             }
+
+            await _hybridCache.SetAsync(indexKey, existing, WriteOptions, cancellationToken: cancellationToken);
+            return;
         }
 
         var updated = new string[existing.Length + 1];

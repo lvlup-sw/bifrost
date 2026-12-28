@@ -4,7 +4,6 @@
 // </copyright>
 // =============================================================================
 
-using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 
 using Bifrost.Abstractions;
@@ -407,97 +406,38 @@ public sealed class ContextualAgentSelector : IAgentSelector
         CancellationToken cancellationToken)
     {
         var maxRemaining = available.Count - firstPendingIndex;
-        using var tasksLease = PooledArrayLease<ValueTask<Result<AgentBelief>>>.Rent(maxRemaining);
+        using var tasksLease = PooledArrayLease<Task<Result<AgentBelief>>>.Rent(maxRemaining);
         using var agentsLease = PooledArrayLease<string>.Rent(maxRemaining);
         var rentedTasks = tasksLease.RawArray;
         var rentedAgents = agentsLease.RawArray;
 
-        rentedAgents[0] = firstPendingAgentId;
-        rentedTasks[0] = firstPendingTask;
-        var pendingCount = 1;
-        var firstFailure = StartRemainingBeliefQueries(
+        var pendingCount = await BeliefQueryBatch.DrainAsync(
+            _beliefStore,
             available,
-            firstPendingIndex + 1,
+            firstPendingIndex,
+            firstPendingAgentId,
+            firstPendingTask,
             smallExcluded,
             excludedSet,
             categoryName,
             rentedAgents,
-            rentedTasks,
-            ref pendingCount,
+            tasksLease,
             cancellationToken);
 
         for (var p = 0; p < pendingCount; p++)
         {
-            var (beliefResult, failure) = await AwaitPendingBeliefSafeAsync(rentedTasks[p]);
-            if (failure is not null)
-            {
-                firstFailure ??= failure;
-                continue;
-            }
-
-            if (firstFailure is null)
-            {
-                SampleGenericCandidate(
-                    rentedAgents[p],
-                    beliefResult,
-                    features,
-                    ref bestAgentId,
-                    ref bestTheta,
-                    ref bestObservationCount);
-            }
+            var beliefResult = await rentedTasks[p];
+            SampleGenericCandidate(
+                rentedAgents[p],
+                beliefResult,
+                features,
+                ref bestAgentId,
+                ref bestTheta,
+                ref bestObservationCount);
         }
 
-        firstFailure?.Throw();
         var selectedAgentId = bestAgentId ?? throw new InvalidOperationException("Expected at least one sampled candidate.");
         return BuildSelectionResult(selectedAgentId, features, bestTheta, bestObservationCount);
-    }
-
-    private ExceptionDispatchInfo? StartRemainingBeliefQueries(
-        IReadOnlyList<string> available,
-        int startIndex,
-        IReadOnlyList<string>? smallExcluded,
-        IReadOnlySet<string>? excludedSet,
-        string categoryName,
-        string[] rentedAgents,
-        ValueTask<Result<AgentBelief>>[] rentedTasks,
-        ref int pendingCount,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            for (var i = startIndex; i < available.Count; i++)
-            {
-                var agentId = available[i];
-                if (BetaSampler.IsExcluded(agentId, smallExcluded, excludedSet))
-                {
-                    continue;
-                }
-
-                var pendingTask = _beliefStore.GetBeliefAsync(agentId, categoryName, cancellationToken);
-                rentedAgents[pendingCount] = agentId;
-                rentedTasks[pendingCount] = pendingTask;
-                pendingCount++;
-            }
-
-            return null;
-        }
-        catch (Exception ex)
-        {
-            return ExceptionDispatchInfo.Capture(ex);
-        }
-    }
-
-    private static async ValueTask<(Result<AgentBelief> Belief, ExceptionDispatchInfo? Failure)> AwaitPendingBeliefSafeAsync(
-        ValueTask<Result<AgentBelief>> pendingTask)
-    {
-        try
-        {
-            return (await pendingTask, null);
-        }
-        catch (Exception ex)
-        {
-            return (default, ExceptionDispatchInfo.Capture(ex));
-        }
     }
 
     private void SampleGenericCandidate(
