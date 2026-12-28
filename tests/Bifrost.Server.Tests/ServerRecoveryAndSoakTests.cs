@@ -2471,6 +2471,8 @@ public sealed class ServerRecoveryAndSoakTests
     /// <summary>
     /// Verifies T-03 queued kernel runs across two hosts on a constrained pool: pool and per-tenant caps hold at every
     /// sample, <c>workflow_pending</c> rows run ahead of queued kernel runs, and every queued run completes cleanly.
+    /// Free one tenant-a slot first so the allocator must choose between both kinds of work. Releasing all four
+    /// together would compare the arrival times of concurrent HTTP requests rather than the order of grants.
     /// </summary>
     [Test]
     public async Task TwoHostsWithQueuedKernelRunsHoldPoolAndTenantCapsAndServeWorkflowPendingFirst()
@@ -2479,9 +2481,10 @@ public sealed class ServerRecoveryAndSoakTests
         string baseConn = GetBaseConnectionString()!;
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
-        long pendingJobStartedTick = 0;
-        var queuedRunFirstStepTicks = new ConcurrentDictionary<string, long>(StringComparer.Ordinal);
-        var stepOneHold = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstGrant = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var queuedRunsStarted = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseRest = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         int initialRunningCount = 0;
         var fourInitialRunning = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -2496,7 +2499,7 @@ public sealed class ServerRecoveryAndSoakTests
                         1,
                         async (_, input, ct) =>
                         {
-                            Interlocked.CompareExchange(ref pendingJobStartedTick, Stopwatch.GetTimestamp(), 0);
+                            firstGrant.TrySetResult("pending-job");
                             await Task.Delay(TimeSpan.FromMilliseconds(15), ct);
                             return input;
                         })
@@ -2655,7 +2658,10 @@ public sealed class ServerRecoveryAndSoakTests
                 }));
             await Assert.That(pendingResp.IsSuccessStatusCode).IsTrue();
 
-            stepOneHold.TrySetResult(true);
+            releaseFirst.TrySetResult();
+            string first = await firstGrant.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await Assert.That(first).IsEqualTo("pending-job");
+            releaseRest.TrySetResult();
 
             var allScopes = new List<(string Tenant, string Scope)>
             {
@@ -2675,17 +2681,14 @@ public sealed class ServerRecoveryAndSoakTests
         }
         finally
         {
-            stepOneHold.TrySetResult(true);
+            releaseFirst.TrySetResult();
+            releaseRest.TrySetResult();
             await stopSampling.CancelAsync();
             await sampler;
         }
 
         await Assert.That(capViolations.Count).IsEqualTo(0).Because(string.Join("; ", capViolations.Take(10)));
-        long firstPending = Interlocked.Read(ref pendingJobStartedTick);
-        await Assert.That(firstPending).IsGreaterThan(0L);
-        await Assert.That(queuedRunFirstStepTicks.Count).IsEqualTo(12);
-        long earliestQueued = queuedRunFirstStepTicks.Values.Min();
-        await Assert.That(firstPending).IsLessThan(earliestQueued);
+        await Assert.That(queuedRunsStarted.Count).IsEqualTo(12);
 
         await using (var endConnScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString))
         {
@@ -2704,7 +2707,8 @@ public sealed class ServerRecoveryAndSoakTests
         {
             if (!scope.StartsWith("hold-", StringComparison.Ordinal))
             {
-                queuedRunFirstStepTicks.TryAdd(scope, Stopwatch.GetTimestamp());
+                firstGrant.TrySetResult(scope);
+                queuedRunsStarted.TryAdd(scope, 0);
                 await Task.Delay(TimeSpan.FromMilliseconds(8), cancellationToken);
                 return;
             }
@@ -2714,7 +2718,8 @@ public sealed class ServerRecoveryAndSoakTests
                 fourInitialRunning.TrySetResult(true);
             }
 
-            await stepOneHold.Task.WaitAsync(cancellationToken);
+            var gate = string.Equals(scope, "hold-a1", StringComparison.Ordinal) ? releaseFirst : releaseRest;
+            await gate.Task.WaitAsync(cancellationToken);
         }
 
         static async ValueTask RecordCapViolationsAsync(List<string> capViolations, NpgsqlDataReader reader)
