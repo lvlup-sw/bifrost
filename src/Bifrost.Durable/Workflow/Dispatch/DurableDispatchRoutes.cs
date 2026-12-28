@@ -190,214 +190,23 @@ public sealed class DurableDispatchRoutes
         this.externalWork = externalWork.ToDictionary(binding => (binding.GraphDigest, binding.Job)).ToFrozenDictionary();
         var bindings = fairness.ToFrozenDictionary(binding => (binding.GraphDigest, binding.Pool));
         var resolved = new Dictionary<(string Graph, VersionedKey Job), DurableFairnessBinding>();
-        var jobs = manifests.ToFrozenDictionary(manifest =>
+        var jobs = manifests.ToFrozenDictionary(
+            static manifest => ValidateManifest(manifest, nameof(manifests)),
+            static manifest => new RegisteredGraph(
+                manifest.Header.ServiceKey,
+                manifest.Jobs.ToFrozenDictionary(static job => job.Key),
+                manifest.Pools.ToFrozenDictionary(static pool => pool.Key, StringComparer.Ordinal)),
+            StringComparer.Ordinal);
+
+        var deployed = new Dictionary<(string Graph, VersionedKey Job), DurableJobRoute>();
+        foreach (var route in routes)
         {
-            ArgumentNullException.ThrowIfNull(manifest);
-            var digest = manifest.Header.GraphDigest;
-            if (RoleArtifacts.CheckCompatibility(manifest.Header, ServiceRole.Dispatcher, ServiceCompiler.FormatVersion, digest) is { } mismatch)
-            {
-                throw new ArgumentException(mismatch.Message, nameof(manifests));
-            }
-
-            if (manifest.Jobs.Any(job => job.Batch?.FlushBeforeDeadline > TimeSpan.Zero) &&
-                !manifest.Header.RequiredCapabilities.Contains(BatchPolicy.DeadlineCapability))
-                throw new ArgumentException("The dispatcher must advertise deadline sealing.", nameof(manifests));
-            if (manifest.Jobs.Any(job => job.Batch is not null) && !manifest.Header.RequiredCapabilities.Contains(BatchPolicy.Capability))
-                throw new ArgumentException("The dispatcher must advertise keyed batches.", nameof(manifests));
-            if (manifest.Jobs.Any(job => !job.OperationDependencies.IsDefaultOrEmpty) &&
-                !manifest.Header.RequiredCapabilities.Contains(OperationDependency.Capability))
-                throw new ArgumentException("The dispatcher must advertise operation metering.", nameof(manifests));
-            return digest;
-        }, manifest => (Service: manifest.Header.ServiceKey, Jobs: manifest.Jobs.ToFrozenDictionary(job => job.Key),
-            Pools: manifest.Pools.ToFrozenDictionary(pool => pool.Key, StringComparer.Ordinal)), StringComparer.Ordinal);
-
-        this.routes = routes.ToFrozenDictionary(route =>
-        {
-            ArgumentNullException.ThrowIfNull(route);
-            ArgumentNullException.ThrowIfNull(route.Job);
-            if (route.GraphDigest is not { Length: 64 } || route.GraphDigest.Any(ch => !char.IsAsciiHexDigitLower(ch)))
-            {
-                throw new ArgumentException("A route needs a valid graph digest.", nameof(routes));
-            }
-
-            if (!jobs.TryGetValue(route.GraphDigest, out var graph) || !graph.Jobs.TryGetValue(route.Job, out var job) ||
-                !graph.Pools.TryGetValue(job.Pool, out var pool))
-            {
-                throw new ArgumentException("A route must identify a versioned job from a registered dispatcher manifest.", nameof(routes));
-            }
-
-            if ((job.Batch is null) != (route.Batch is null))
-                throw new ArgumentException("Bind every declared batch route exactly once.", nameof(routes));
-            if (job.Batch is { } batch)
-            {
-                if (this.externalWork.ContainsKey((route.GraphDigest, route.Job)) || route.Limits.MaximumAdmissionWindow is not null ||
-                    (job.StandaloneRetry is { MaxAttempts: > 1 } && job.Recovery != JobRecovery.Idempotent))
-                    throw new ArgumentException("Batch jobs use per-member deadlines. External parking and a group admission window are unsupported. Whole-batch retries require idempotency.", nameof(routes));
-                route.Batch!.Validate(batch, graph.Service, route.Job, job.InputSchema);
-            }
-
-            var operations = route.OperationBindings;
-            if (route.Operations is not null || operations is null ||
-                (job.OperationDependencies.IsDefault ? operations.Count != 0 :
-                    operations.Count == 0 || job.OperationDependencies.Length != operations.Count ||
-                    !job.OperationDependencies.ToHashSet(StringComparer.Ordinal).SetEquals(operations.Keys)))
-                throw new ArgumentException("Bind every declared operation exactly once.", nameof(routes));
-            if (operations.Count > 0 && (route.HandlerReentryPolicy is null || this.externalWork.ContainsKey((route.GraphDigest, route.Job))))
-                throw new ArgumentException("Operations require replay-safe supervised handlers without external parking.", nameof(routes));
-            foreach (var selector in operations.Values)
-            {
-                if (selector is null || selector.GraphDigest != route.GraphDigest || selector.Job != route.Job ||
-                    !selector.Matches(graph.Service, job.InputSchema) || !selector.RequiresResource)
-                    throw new ArgumentException("An operation selector must bind this job and require an enrolled resource.", nameof(routes));
-            }
-
-            if (route.WorkClass is { } workClass && !Enum.IsDefined(workClass))
-            {
-                throw new ArgumentOutOfRangeException(nameof(routes), "A route has an unknown work class.");
-            }
-
-            if (route.Limits.FirstInFirstOut != (pool.Ordering == PoolOrdering.FirstInFirstOut) ||
-                (route.Limits.FirstInFirstOut && (route.Priority != 0 || route.Limits.VirtualPriority is not null)))
-            {
-                throw new ArgumentException("FIFO must match the compiled pool and use reservation order without a priority.", nameof(routes));
-            }
-
-            if ((route.DependencyQuota is not null && job.Dependency is null) ||
-                ((route.ReleaseDependencyWhileParked || route.SerializeRenewalWithDependency) && route.DependencyQuota is null && !this.dependencies.ContainsKey((route.GraphDigest, route.Job))))
-            {
-                throw new ArgumentException("A named quota requires a declared dependency and the configured parking and renewal modes require its quota.", nameof(routes));
-            }
-
-            if (route.HandlerReentryPolicy is { } policy) _ = new OperationKey(policy);
-            if (route.LaunchSpend is <= 0)
-            {
-                throw new ArgumentOutOfRangeException(nameof(routes), "A route's launch spend must be positive when specified.");
-            }
-
-            route.DependencyQuota?.Validate();
-            var rank = route.Limits.VirtualPriority;
-            if ((rank?.PoolWide == true) != (pool.Ordering == PoolOrdering.PoolWidePriority) || (rank is not null && route.Priority != 0))
-            {
-                throw new ArgumentException("Match the compiled priority scope and choose either absolute or virtual ranking.", nameof(routes));
-            }
-
-            _ = rank?.Offset(PoolWorkClass.Default);
-            bool relaxed = pool.Ordering == PoolOrdering.TenantRotationRelaxedPriority;
-            if (relaxed != (route.Limits.RelaxedPriority is not null))
-            {
-                throw new ArgumentException("A relaxed priority pool requires its deployment-wide stripe topology.", nameof(routes));
-            }
-
-            _ = route.Limits.RelaxedPriority?.Bind();
-
-            _ = new OperationKey(route.Pool);
-            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(route.Limits.Pool);
-            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(route.Limits.PerTenant);
-            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(route.Pending.Pool);
-            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(route.Pending.PerTenant);
-            if (route.Pending.RoutePerTenant is <= 0 || route.Pending.RoutePerTenant > route.Pending.PerTenant)
-            {
-                throw new ArgumentException("A route-specific pending limit must be positive and within the shared tenant limit.", nameof(routes));
-            }
-
-            route.Pending.ClassWatermarks?.Validate();
-            route.Pending.TenantClassWatermarks?.Validate();
-
-            var binding = bindings.GetValueOrDefault((route.GraphDigest, job.Pool));
-            if ((pool.FairnessKey is null) != (route.Limits.FairnessKey is null) ||
-                (pool.FairnessKey is null) != (binding is null))
-            {
-                throw new ArgumentException("A keyed durable route requires its compiled projection and deployed fairness limits.", nameof(routes));
-            }
-
-            if (binding is not null && pool.FairnessKey is { } compiledKey && route.Limits.FairnessKey is { } limits)
-            {
-                if (!binding.Matches(compiledKey, job.InputSchema) || limits.Pending <= 0 || limits.Concurrency <= 0 ||
-                    limits.Pending > route.Pending.PerTenant || limits.Concurrency > route.Limits.PerTenant)
-                {
-                    throw new ArgumentException("A keyed durable route requires its exact compiled input and valid fairness limits.", nameof(routes));
-                }
-
-                resolved.Add((route.GraphDigest, route.Job), binding);
-            }
-
-            if (route.Limits.MaximumAdmissionWindow is { } window && (window < TimeSpan.FromMicroseconds(1) ||
-                (route.Limits.ReceiptRetention is { } retained && window > retained)))
-                throw new ArgumentException("A bounded admission window must be positive and covered by receipt retention.", nameof(routes));
-
-            if (route.Limits.ReceiptRetention is { } retention)
-            {
-                ArgumentOutOfRangeException.ThrowIfLessThan(retention, TimeSpan.FromMicroseconds(1));
-                long storedTicks = retention.Ticks - retention.Ticks % TimeSpan.TicksPerMicrosecond;
-                if (job.ReceiptRetention is { } minimum && storedTicks < minimum.Ticks)
-                {
-                    throw new ArgumentException("A route's receipt retention must meet the compiled job minimum.", nameof(routes));
-                }
-            }
-
-            return (route.GraphDigest, route.Job);
-        }, route =>
-        {
-            var job = jobs[route.GraphDigest].Jobs[route.Job];
-            return route with { LogicalDependency = null, Dependency = job.Dependency, StandaloneRetry = job.StandaloneRetry };
-        });
-
-        var quotas = new Dictionary<string, DurableDependencyQuota?>(StringComparer.Ordinal);
-        var acquisitions = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
-        foreach (var ((graph, job), route) in this.routes)
-        {
-            if (this.dependencies.TryGetValue((graph, job), out var binding))
-            {
-                if (route.Dependency is null || route.DependencyQuota is not null ||
-                    !binding.Matches(jobs[graph].Service, jobs[graph].Jobs[job].InputSchema))
-                    throw new ArgumentException("A resource binding requires its declared job dependency and supplies its own quotas.", nameof(dependencies));
-                foreach (var (key, quota) in binding.Resources) AddQuota(key, quota);
-            }
-            else if (route.Dependency is { } dependency)
-            {
-                AddQuota(dependency, route.DependencyQuota);
-            }
-
-            foreach (var selector in route.OperationBindings.Values)
-            {
-                foreach (var (key, quota) in selector.Resources)
-                {
-                    AddQuota(key, quota);
-                    IEnumerable<string> held = binding is not null ? binding.Resources.Keys :
-                        route.Dependency is { } resource ? [resource] : [];
-                    foreach (var parent in held)
-                    {
-                        if (!acquisitions.TryGetValue(parent, out var children))
-                            acquisitions[parent] = children = new(StringComparer.Ordinal);
-                        children.Add(key);
-                    }
-                }
-            }
+            var configured = this.ValidateRoute(route, jobs, bindings, resolved);
+            deployed.Add((configured.GraphDigest, configured.Job), configured);
         }
 
-        var visiting = new HashSet<string>(StringComparer.Ordinal);
-        var visited = new HashSet<string>(StringComparer.Ordinal);
-        foreach (string key in acquisitions.Keys) ValidateOrder(key);
-
-        void ValidateOrder(string key)
-        {
-            if (visited.Contains(key) || !acquisitions.TryGetValue(key, out var children)) return;
-            if (!visiting.Add(key))
-                throw new ArgumentException("A launch-to-operation resource cycle can deadlock.", nameof(routes));
-            foreach (string child in children) ValidateOrder(child);
-            visiting.Remove(key);
-            visited.Add(key);
-        }
-
-        if (this.dependencies.Keys.Any(key => !this.routes.ContainsKey(key)))
-            throw new ArgumentException("A resource binding requires its deployed job route.", nameof(dependencies));
-        NamedDependencies = quotas.Where(pair => pair.Value is not null).ToFrozenDictionary(pair => pair.Key, pair => pair.Value!, StringComparer.Ordinal);
-
-        void AddQuota(string key, DurableDependencyQuota? quota)
-        {
-            if (!quotas.TryAdd(key, quota) && quotas[key] != quota)
-                throw new ArgumentException("Routes sharing a dependency must use the same capacity, burst and refill rate.", nameof(routes));
-        }
+        this.routes = deployed.ToFrozenDictionary();
+        this.NamedDependencies = this.ResolveQuotas(jobs);
 
         foreach (var physical in this.routes.Values.GroupBy(route => route.Pool, StringComparer.Ordinal))
         {
@@ -408,7 +217,12 @@ public sealed class DurableDispatchRoutes
             if (physical.Select(route => route.Limits.MaximumAdmissionWindow).Distinct().Skip(1).Any())
                 throw new ArgumentException("Routes sharing a physical pool must agree on the maximum admission window.", nameof(routes));
 
-            var policies = physical.Select(resolved, static (resolved, route) => (route.Limits.FairnessKey, route.Limits.RelaxedPriority, route.Limits.VirtualPriority, route.Limits.FirstInFirstOut, resolved.GetValueOrDefault((route.GraphDigest, route.Job))?.BindingId)).Distinct();
+            var policies = physical.Select(resolved, static (resolved, route) => (
+                route.Limits.FairnessKey,
+                route.Limits.RelaxedPriority,
+                route.Limits.VirtualPriority,
+                route.Limits.FirstInFirstOut,
+                resolved.GetValueOrDefault((route.GraphDigest, route.Job))?.BindingId)).Distinct();
             if (policies.Skip(1).Any())
             {
                 throw new ArgumentException("Routes in the same physical pool must agree on fairness policy.", nameof(routes));
@@ -444,6 +258,278 @@ public sealed class DurableDispatchRoutes
         this.poolCeilings = this.routes.Values
             .GroupBy(route => route.Pool, StringComparer.Ordinal)
             .ToFrozenDictionary(group => group.Key, group => group.Max(route => route.Limits.Pool), StringComparer.Ordinal);
+    }
+
+    private sealed record RegisteredGraph(
+        string Service,
+        FrozenDictionary<VersionedKey, DispatchJobContract> Jobs,
+        FrozenDictionary<string, PoolDefinition> Pools);
+
+    private static string ValidateManifest(DispatcherManifest manifest, string parameter)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        var digest = manifest.Header.GraphDigest;
+        if (RoleArtifacts.CheckCompatibility(manifest.Header, ServiceRole.Dispatcher, ServiceCompiler.FormatVersion, digest) is { } mismatch)
+        {
+            throw new ArgumentException(mismatch.Message, parameter);
+        }
+
+        if (manifest.Jobs.Any(job => job.Batch?.FlushBeforeDeadline > TimeSpan.Zero) &&
+            !manifest.Header.RequiredCapabilities.Contains(BatchPolicy.DeadlineCapability))
+            throw new ArgumentException("The dispatcher must advertise deadline sealing.", parameter);
+        if (manifest.Jobs.Any(job => job.Batch is not null) && !manifest.Header.RequiredCapabilities.Contains(BatchPolicy.Capability))
+            throw new ArgumentException("The dispatcher must advertise keyed batches.", parameter);
+        if (manifest.Jobs.Any(job => !job.OperationDependencies.IsDefaultOrEmpty) &&
+            !manifest.Header.RequiredCapabilities.Contains(OperationDependency.Capability))
+            throw new ArgumentException("The dispatcher must advertise operation metering.", parameter);
+        return digest;
+    }
+
+    private DurableJobRoute ValidateRoute(
+        DurableJobRoute route,
+        FrozenDictionary<string, RegisteredGraph> jobs,
+        FrozenDictionary<(string GraphDigest, string Pool), DurableFairnessBinding> bindings,
+        Dictionary<(string Graph, VersionedKey Job), DurableFairnessBinding> resolved)
+    {
+        ArgumentNullException.ThrowIfNull(route);
+        ArgumentNullException.ThrowIfNull(route.Job);
+        if (route.GraphDigest is not { Length: 64 } || route.GraphDigest.Any(ch => !char.IsAsciiHexDigitLower(ch)))
+        {
+            throw new ArgumentException("A route needs a valid graph digest.", nameof(routes));
+        }
+
+        if (!jobs.TryGetValue(route.GraphDigest, out var graph) || !graph.Jobs.TryGetValue(route.Job, out var job) ||
+            !graph.Pools.TryGetValue(job.Pool, out var pool))
+        {
+            throw new ArgumentException("A route must identify a versioned job from a registered dispatcher manifest.", nameof(routes));
+        }
+
+        this.ValidateSelectors(route, graph, job);
+        this.ValidateOrdering(route, job, pool);
+        ResolveFairness(route, job, pool, bindings, resolved);
+        ValidateRetention(route, job);
+        return route with { LogicalDependency = null, Dependency = job.Dependency, StandaloneRetry = job.StandaloneRetry };
+    }
+
+    private void ValidateSelectors(DurableJobRoute route, RegisteredGraph graph, DispatchJobContract job)
+    {
+        if ((job.Batch is null) != (route.Batch is null))
+            throw new ArgumentException("Bind every declared batch route exactly once.", nameof(routes));
+        if (job.Batch is { } batch)
+        {
+            if (this.externalWork.ContainsKey((route.GraphDigest, route.Job)) || route.Limits.MaximumAdmissionWindow is not null ||
+                (job.StandaloneRetry is { MaxAttempts: > 1 } && job.Recovery != JobRecovery.Idempotent))
+                throw new ArgumentException("Batch jobs use per-member deadlines. External parking and a group admission window are unsupported. Whole-batch retries require idempotency.", nameof(routes));
+            route.Batch!.Validate(batch, graph.Service, route.Job, job.InputSchema);
+        }
+
+        var operations = route.OperationBindings;
+        if (route.Operations is not null || operations is null ||
+            (job.OperationDependencies.IsDefault ? operations.Count != 0 :
+                operations.Count == 0 || job.OperationDependencies.Length != operations.Count ||
+                !job.OperationDependencies.ToHashSet(StringComparer.Ordinal).SetEquals(operations.Keys)))
+            throw new ArgumentException("Bind every declared operation exactly once.", nameof(routes));
+        if (operations.Count > 0 && (route.HandlerReentryPolicy is null || this.externalWork.ContainsKey((route.GraphDigest, route.Job))))
+            throw new ArgumentException("Operations require replay-safe supervised handlers without external parking.", nameof(routes));
+        foreach (var selector in operations.Values)
+        {
+            if (selector is null || selector.GraphDigest != route.GraphDigest || selector.Job != route.Job ||
+                !selector.Matches(graph.Service, job.InputSchema) || !selector.RequiresResource)
+                throw new ArgumentException("An operation selector must bind this job and require an enrolled resource.", nameof(routes));
+        }
+    }
+
+    private void ValidateOrdering(DurableJobRoute route, DispatchJobContract job, PoolDefinition pool)
+    {
+        if (route.WorkClass is { } workClass && !Enum.IsDefined(workClass))
+        {
+            throw new ArgumentOutOfRangeException(nameof(routes), "A route has an unknown work class.");
+        }
+
+        if (route.Limits.FirstInFirstOut != (pool.Ordering == PoolOrdering.FirstInFirstOut) ||
+            (route.Limits.FirstInFirstOut && (route.Priority != 0 || route.Limits.VirtualPriority is not null)))
+        {
+            throw new ArgumentException("FIFO must match the compiled pool and use reservation order without a priority.", nameof(routes));
+        }
+
+        if ((route.DependencyQuota is not null && job.Dependency is null) ||
+            ((route.ReleaseDependencyWhileParked || route.SerializeRenewalWithDependency) && route.DependencyQuota is null && !this.dependencies.ContainsKey((route.GraphDigest, route.Job))))
+        {
+            throw new ArgumentException("A named quota requires a declared dependency and the configured parking and renewal modes require its quota.", nameof(routes));
+        }
+
+        if (route.HandlerReentryPolicy is { } policy) _ = new OperationKey(policy);
+        if (route.LaunchSpend is <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(routes), "A route's launch spend must be positive when specified.");
+        }
+
+        route.DependencyQuota?.Validate();
+        var rank = route.Limits.VirtualPriority;
+        if ((rank?.PoolWide == true) != (pool.Ordering == PoolOrdering.PoolWidePriority) || (rank is not null && route.Priority != 0))
+        {
+            throw new ArgumentException("Match the compiled priority scope and choose either absolute or virtual ranking.", nameof(routes));
+        }
+
+        _ = rank?.Offset(PoolWorkClass.Default);
+        bool relaxed = pool.Ordering == PoolOrdering.TenantRotationRelaxedPriority;
+        if (relaxed != (route.Limits.RelaxedPriority is not null))
+        {
+            throw new ArgumentException("A relaxed priority pool requires its deployment-wide stripe topology.", nameof(routes));
+        }
+
+        _ = route.Limits.RelaxedPriority?.Bind();
+
+        _ = new OperationKey(route.Pool);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(route.Limits.Pool);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(route.Limits.PerTenant);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(route.Pending.Pool);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(route.Pending.PerTenant);
+        if (route.Pending.RoutePerTenant is <= 0 || route.Pending.RoutePerTenant > route.Pending.PerTenant)
+        {
+            throw new ArgumentException("A route-specific pending limit must be positive and within the shared tenant limit.", nameof(routes));
+        }
+
+        route.Pending.ClassWatermarks?.Validate();
+        route.Pending.TenantClassWatermarks?.Validate();
+    }
+
+    private static void ResolveFairness(
+        DurableJobRoute route, DispatchJobContract job, PoolDefinition pool,
+        FrozenDictionary<(string GraphDigest, string Pool), DurableFairnessBinding> bindings,
+        Dictionary<(string Graph, VersionedKey Job), DurableFairnessBinding> resolved)
+    {
+        var binding = bindings.GetValueOrDefault((route.GraphDigest, job.Pool));
+        if ((pool.FairnessKey is null) != (route.Limits.FairnessKey is null) ||
+            (pool.FairnessKey is null) != (binding is null))
+        {
+            throw new ArgumentException("A keyed durable route requires its compiled projection and deployed fairness limits.", nameof(routes));
+        }
+
+        if (binding is null || pool.FairnessKey is not { } compiledKey || route.Limits.FairnessKey is not { } limits)
+        {
+            return;
+        }
+
+        if (!binding.Matches(compiledKey, job.InputSchema) || limits.Pending <= 0 || limits.Concurrency <= 0 ||
+            limits.Pending > route.Pending.PerTenant || limits.Concurrency > route.Limits.PerTenant)
+        {
+            throw new ArgumentException("A keyed durable route requires its exact compiled input and valid fairness limits.", nameof(routes));
+        }
+
+        resolved.Add((route.GraphDigest, route.Job), binding);
+    }
+
+    private static void ValidateRetention(DurableJobRoute route, DispatchJobContract job)
+    {
+        if (route.Limits.MaximumAdmissionWindow is { } window && (window < TimeSpan.FromMicroseconds(1) ||
+            (route.Limits.ReceiptRetention is { } retained && window > retained)))
+            throw new ArgumentException("A bounded admission window must be positive and covered by receipt retention.", nameof(routes));
+
+        if (route.Limits.ReceiptRetention is { } retention)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(retention, TimeSpan.FromMicroseconds(1));
+            long storedTicks = retention.Ticks - retention.Ticks % TimeSpan.TicksPerMicrosecond;
+            if (job.ReceiptRetention is { } minimum && storedTicks < minimum.Ticks)
+            {
+                throw new ArgumentException("A route's receipt retention must meet the compiled job minimum.", nameof(routes));
+            }
+        }
+    }
+
+    private FrozenDictionary<string, DurableDependencyQuota> ResolveQuotas(FrozenDictionary<string, RegisteredGraph> jobs)
+    {
+        var quotas = new RouteQuotas();
+        foreach (var ((graph, job), route) in this.routes)
+        {
+            var binding = this.dependencies.GetValueOrDefault((graph, job));
+            if (binding is not null && (route.Dependency is null || route.DependencyQuota is not null ||
+                !binding.Matches(jobs[graph].Service, jobs[graph].Jobs[job].InputSchema)))
+            {
+                throw new ArgumentException(
+                    "A resource binding requires its declared job dependency and supplies its own quotas.", nameof(dependencies));
+            }
+
+            quotas.Include(route, binding);
+        }
+
+        quotas.ValidateOrder();
+        if (this.dependencies.Keys.Any(key => !this.routes.ContainsKey(key)))
+        {
+            throw new ArgumentException("A resource binding requires its deployed job route.", nameof(dependencies));
+        }
+
+        return quotas.Freeze();
+    }
+
+    /// <summary>Collects shared launch and operation limits and checks their acquisition order before any work starts.</summary>
+    private sealed class RouteQuotas
+    {
+        private readonly Dictionary<string, DurableDependencyQuota?> quotas = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, List<string>> acquisitions = new(StringComparer.Ordinal);
+
+        internal void Include(DurableJobRoute route, DurableDependencyBinding? binding)
+        {
+            if (binding is not null)
+            {
+                foreach (var (key, quota) in binding.Resources)
+                {
+                    this.Add(key, quota);
+                }
+            }
+            else if (route.Dependency is { } dependency)
+            {
+                this.Add(dependency, route.DependencyQuota);
+            }
+
+            IEnumerable<string> held = binding is not null ? binding.Resources.Keys :
+                route.Dependency is { } resource ? [resource] : [];
+            foreach (var selector in route.OperationBindings.Values)
+            {
+                foreach (var (key, quota) in selector.Resources)
+                {
+                    this.Add(key, quota);
+                    this.RecordOrder(held, key);
+                }
+            }
+        }
+
+        internal void ValidateOrder()
+        {
+            if (DirectedCycleDetector.HasCycle<string>([.. this.acquisitions.Keys], this.Outgoing, StringComparer.Ordinal))
+            {
+                throw new ArgumentException("A launch-to-operation resource cycle can deadlock.", nameof(routes));
+            }
+        }
+
+        internal FrozenDictionary<string, DurableDependencyQuota> Freeze() =>
+            this.quotas.Where(static pair => pair.Value is not null)
+                .ToFrozenDictionary(static pair => pair.Key, static pair => pair.Value!, StringComparer.Ordinal);
+
+        private void Add(string key, DurableDependencyQuota? quota)
+        {
+            if (!this.quotas.TryAdd(key, quota) && this.quotas[key] != quota)
+            {
+                throw new ArgumentException(
+                    "Routes sharing a dependency must use the same capacity, burst and refill rate.", nameof(routes));
+            }
+        }
+
+        private void RecordOrder(IEnumerable<string> held, string key)
+        {
+            foreach (var parent in held)
+            {
+                if (!this.acquisitions.TryGetValue(parent, out var children))
+                {
+                    children = [];
+                    this.acquisitions.Add(parent, children);
+                }
+
+                children.Add(key);
+            }
+        }
+
+        private ReadOnlySpan<string> Outgoing(string key) => CollectionsMarshal.AsSpan(this.acquisitions[key]);
     }
 
     internal IEnumerable<AllocationLimits> LimitsInPool(string physicalPool) =>
