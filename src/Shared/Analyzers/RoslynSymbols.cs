@@ -72,15 +72,34 @@ internal static class RoslynSymbols
         ImmutableArray<SyntaxReference> references = symbol.DeclaringSyntaxReferences;
         for (int i = 0; i < references.Length; i++)
         {
-            if (references[i].GetSyntax(cancellationToken) is TSyntax matched)
+            if (references[i].GetSyntax(cancellationToken) is not TSyntax matched)
             {
-                syntax = matched;
-                return true;
+                continue;
             }
+
+            syntax = matched;
+            return true;
         }
 
         return false;
     }
+
+    /// <summary>Gets a unique source declaration. Metadata and ambiguous partial declarations have none.</summary>
+    /// <param name="symbol">The symbol to inspect.</param>
+    /// <param name="cancellationToken">The current compilation cancellation token.</param>
+    /// <returns>The declaration, or <see langword="null"/> if it is absent or ambiguous.</returns>
+    public static SyntaxNode? SingleDeclaration(ISymbol? symbol, CancellationToken cancellationToken = default) =>
+        symbol is { DeclaringSyntaxReferences.Length: 1 }
+            ? symbol.DeclaringSyntaxReferences[0].GetSyntax(cancellationToken)
+            : null;
+
+    /// <summary>Gets the underlying type only for a constructed nullable value type.</summary>
+    /// <param name="type">The type to inspect.</param>
+    /// <returns>The type argument, or <see langword="null"/> for any other type.</returns>
+    public static ITypeSymbol? NullableValueType(ITypeSymbol? type) =>
+        type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T, TypeArguments.Length: 1 } nullable
+            ? nullable.TypeArguments[0]
+            : null;
 
     /// <summary>
     /// Unwraps <see cref="Nullable{T}"/> value types and clears reference-type nullable annotations
@@ -90,17 +109,7 @@ internal static class RoslynSymbols
     /// <returns>The unwrapped underlying type symbol, or <see langword="null"/>.</returns>
     public static ITypeSymbol? UnwrapNullable(ITypeSymbol? type)
     {
-        if (type is null)
-        {
-            return null;
-        }
-
-        if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T, TypeArguments.Length: 1 } nullableValue)
-        {
-            return nullableValue.TypeArguments[0];
-        }
-
-        return type.WithNullableAnnotation(NullableAnnotation.NotAnnotated);
+        return NullableValueType(type) ?? type?.WithNullableAnnotation(NullableAnnotation.NotAnnotated);
     }
 
     /// <summary>Determines whether <paramref name="type"/> matches <paramref name="fullMetadataName"/> (without generic arity suffix).</summary>
@@ -141,15 +150,24 @@ internal static class RoslynSymbols
         for (int i = 0; i < attributes.Length; i++)
         {
             AttributeData candidate = attributes[i];
-            if (HasFullName(candidate.AttributeClass, attributeFullName))
+            if (!HasFullName(candidate.AttributeClass, attributeFullName))
             {
-                attribute = candidate;
-                return true;
+                continue;
             }
+
+            attribute = candidate;
+            return true;
         }
 
         return false;
     }
+
+    /// <summary>Reads a scalar constructor argument without accessing <see cref="TypedConstant.Value"/> on an array.</summary>
+    /// <param name="attribute">The attribute data.</param>
+    /// <param name="index">The argument index.</param>
+    /// <returns>The value, or <see langword="null"/> for a missing, erroneous or non-scalar argument.</returns>
+    public static object? ConstructorValue(AttributeData? attribute, int index) =>
+        TryGetConstructorArg(attribute, index, out var value) && value.Kind != TypedConstantKind.Array ? value.Value : null;
 
     /// <summary>
     /// Safely reads constructor argument <paramref name="index"/> from <paramref name="attribute"/>,
