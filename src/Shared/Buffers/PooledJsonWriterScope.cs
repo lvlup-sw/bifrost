@@ -123,44 +123,53 @@ internal struct PooledJsonWriterScope : IDisposable
 
     /// <summary>Buffers at most the requested number of committed bytes with the default JSON encoding.</summary>
     internal static PooledJsonWriterScope RentBounded(int maxBytes) =>
-        RentOwned(maxBytes, measure: false);
+        new(maxBytes, measure: false);
 
     /// <summary>Counts serialized bytes without retaining a second copy of the message.</summary>
     internal static PooledJsonWriterScope RentForMeasurement() =>
-        RentOwned(int.MaxValue, measure: true);
+        new(int.MaxValue, measure: true);
 
-    private static PooledJsonWriterScope RentOwned(int maxBytes, bool measure)
+    private PooledJsonWriterScope(int maxBytes, bool measure)
     {
-        var target = PooledByteBufferWriter.RentForJson(ref idleTarget, maxBytes, measure);
+        this.ownedTarget = PooledByteBufferWriter.RentForJson(ref idleTarget, maxBytes, measure);
+        this.cacheableWriter = true;
         try
         {
-            var scope = measure ? RentForSerializer(target) : RentForTarget(target);
-            scope.ownedTarget = target;
-            return scope;
+            this.writer = measure
+                ? RentForSerializer(this.ownedTarget)
+                : RentWriter(this.ownedTarget, default, true);
         }
         catch
         {
-            target.Dispose();
+            this.ownedTarget.Dispose();
             throw;
         }
     }
 
     /// <summary>Rents a writer with the same maximum depth as a default JsonSerializer invocation.</summary>
-    private static PooledJsonWriterScope RentForSerializer(IBufferWriter<byte> target)
+    private static Utf8JsonWriter RentForSerializer(IBufferWriter<byte> target)
     {
-        ArgumentNullException.ThrowIfNull(target);
         var active = cachedSerializerWriter;
         cachedSerializerWriter = null;
         if (active is null)
         {
-            active = new Utf8JsonWriter(target, new JsonWriterOptions { MaxDepth = SerializerDepth });
-        }
-        else
-        {
-            active.Reset(target);
+            return new Utf8JsonWriter(target, new JsonWriterOptions { MaxDepth = SerializerDepth });
         }
 
-        return new PooledJsonWriterScope(buffer: null, active, isRelaxedSlot: false, cacheableWriter: true);
+        active.Reset(target);
+        return active;
+    }
+
+    private static Utf8JsonWriter RentWriter(IBufferWriter<byte> target, JsonWriterOptions options, bool cacheable)
+    {
+        var writer = cacheable ? DetachDefaultWriter() : null;
+        if (writer is null)
+        {
+            return new Utf8JsonWriter(target, options);
+        }
+
+        writer.Reset(target);
+        return writer;
     }
 
     /// <summary>Rents a pooled <see cref="Utf8JsonWriter"/> bound directly to <paramref name="target"/> without intermediate RAM buffering.</summary>
@@ -171,17 +180,8 @@ internal struct PooledJsonWriterScope : IDisposable
     {
         ArgumentNullException.ThrowIfNull(target);
         bool isDefault = IsDefault(options);
-        Utf8JsonWriter? rentedWriter = isDefault ? DetachDefaultWriter() : null;
-        if (rentedWriter is null)
-        {
-            rentedWriter = new Utf8JsonWriter(target, options);
-        }
-        else
-        {
-            rentedWriter.Reset(target);
-        }
-
-        return new PooledJsonWriterScope(buffer: null, rentedWriter, isRelaxedSlot: false, cacheableWriter: isDefault);
+        return new PooledJsonWriterScope(buffer: null, RentWriter(target, options, isDefault),
+            isRelaxedSlot: false, cacheableWriter: isDefault);
     }
 
     /// <summary>Rents a pooled <see cref="Utf8JsonWriter"/> bound directly to <paramref name="stream"/> without intermediate RAM buffering.</summary>
