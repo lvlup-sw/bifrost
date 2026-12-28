@@ -128,14 +128,7 @@ public sealed class PortableSampleTests
         var declared = new Dictionary<string, bool>(StringComparer.Ordinal);
         foreach (var directory in Directory.EnumerateDirectories(Path.Combine(TestRepository.Root, "samples")))
         {
-            var sources = Directory.EnumerateFiles(directory, "*.cs", SearchOption.AllDirectories)
-                .Where(path => !path.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar, StringComparison.Ordinal))
-                .Select(File.ReadAllText).ToArray();
-            var catalogs = sources.SelectMany(text => System.Text.RegularExpressions.Regex.Matches(text, @"^\[Service\([^\]\r\n]*\)\]", System.Text.RegularExpressions.RegexOptions.Multiline).Select(m => m.Value)).ToArray();
-            if (catalogs.Length > 0 || directory.EndsWith("OrderExport", StringComparison.Ordinal))
-            {
-                declared[Path.GetFileName(directory)] = catalogs.Length > 0 && catalogs.All(text => text.Contains("Portable = true", StringComparison.Ordinal));
-            }
+            ProcessDirectory(declared, directory);
         }
 
         foreach (var (sample, portable) in declared)
@@ -146,6 +139,18 @@ public sealed class PortableSampleTests
 
         await Assert.That(NotConverted.Keys.Except(declared.Where(pair => !pair.Value).Select(pair => pair.Key))).IsEmpty();
         await Assert.That(NotConverted.Values.All(reason => reason.Length > 20)).IsTrue();
+
+        static void ProcessDirectory(Dictionary<string, bool> declared, string directory)
+        {
+            var sources = Directory.EnumerateFiles(directory, "*.cs", SearchOption.AllDirectories)
+                .Where(path => !path.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+                .Select(File.ReadAllText).ToArray();
+            var catalogs = sources.SelectMany(text => System.Text.RegularExpressions.Regex.Matches(text, @"^\[Service\([^\]\r\n]*\)\]", System.Text.RegularExpressions.RegexOptions.Multiline).Select(m => m.Value)).ToArray();
+            if (catalogs.Length > 0 || directory.EndsWith("OrderExport", StringComparison.Ordinal))
+            {
+                declared[Path.GetFileName(directory)] = catalogs.Length > 0 && catalogs.All(text => text.Contains("Portable = true", StringComparison.Ordinal));
+            }
+        }
     }
 
     /// <summary>The names of the converted samples, for the data source.</summary>

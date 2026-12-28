@@ -159,12 +159,18 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(copies.All(c => c.CommandId == identity && c.Attempts == Math.Min(round, 3))).IsTrue();
             if (round == 4)
             {
-                await Assert.That(copies.All(c => c.Status == SharedCommandStatus.Failed && !c.Owner.HasValue)).IsTrue();
+                await ProcessCopiesAsync(copies);
                 return;
             }
 
             var owner = copies.Single(r => r.Owner.HasValue);
             await journal.FailSharedAsync(actor, key.Queue, owner, SharedCommandFailure.ConfirmedNotApplied, TimeSpan.Zero);
+        }
+
+        static async ValueTask ProcessCopiesAsync(SharedCommandReceipt[] copies)
+        {
+            await Assert.That(copies.All(c => c.Status == SharedCommandStatus.Failed && !c.Owner.HasValue)).IsTrue();
+            return;
         }
     }
 

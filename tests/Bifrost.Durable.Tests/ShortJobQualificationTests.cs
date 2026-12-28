@@ -28,7 +28,7 @@ public sealed class ShortJobQualificationTests
         {
             foreach (var delay in new[] { 5, 20, 50 })
             {
-                var cell = cells.Single(c => c.GetProperty("jobs").GetInt32() == jobs && c.GetProperty("delay").GetInt32() == delay);
+                var cell = ProcessDelay(cells, jobs, delay);
                 var pairs = cell.GetProperty("pairs").EnumerateArray().ToArray();
                 await Assert.That(pairs.Length).IsEqualTo(6);
                 var rates = new double[6];
@@ -73,15 +73,27 @@ public sealed class ShortJobQualificationTests
 
                 await Assert.That(Median(rates)).IsGreaterThanOrEqualTo(0.95);
                 await Assert.That(Median(latencies)).IsLessThanOrEqualTo(1.10);
-                foreach (var order in new[] { 0, 1 })
-                {
-                    await Assert.That(Median(rates.Where((_, i) => i % 2 == order))).IsGreaterThanOrEqualTo(0.95);
-                    await Assert.That(Median(latencies.Where((_, i) => i % 2 == order))).IsLessThanOrEqualTo(1.10);
-                }
+                await ProcessOrderAsync(rates, latencies);
             }
         }
 
         File.Copy(report, Path.Combine(evidence, "415.json"));
+
+        static JsonElement ProcessDelay(JsonElement[] cells, int jobs, int delay)
+        {
+            var cell = cells.Single(c => c.GetProperty("jobs").GetInt32() == jobs && c.GetProperty("delay").GetInt32() == delay);
+
+            return cell;
+        }
+
+        static async ValueTask ProcessOrderAsync(double[] rates, double[] latencies)
+        {
+            foreach (var order in new[] { 0, 1 })
+            {
+                await Assert.That(Median(rates.Where((_, i) => i % 2 == order))).IsGreaterThanOrEqualTo(0.95);
+                await Assert.That(Median(latencies.Where((_, i) => i % 2 == order))).IsLessThanOrEqualTo(1.10);
+            }
+        }
     }
 
     private static double Median(IEnumerable<double> data)

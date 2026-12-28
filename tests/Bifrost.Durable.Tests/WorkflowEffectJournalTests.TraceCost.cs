@@ -41,22 +41,7 @@ public sealed partial class WorkflowCoordinatorTests
             var cell = new PairedStudy.Cell<ResultCost>(size.ToString(), []);
             for (int pair = 0; pair < 6; pair++)
             {
-                await using var reset = host.Database.CreateCommand("TRUNCATE bifrost_effects.shared_command CASCADE");
-                await reset.ExecuteNonQueryAsync(ct);
-                var start = Stopwatch.GetTimestamp();
-                var wall = DateTimeOffset.UtcNow;
-                var off = new List<ResultCost>();
-                var on = new List<ResultCost>();
-                for (int block = 0; block < 32; block++)
-                {
-                    bool first = (pair + block) % 2 != 0;
-                    (first ? on : off).Add(await MeasureAsync(first));
-                    (first ? off : on).Add(await MeasureAsync(!first));
-                }
-
-                if (Math.Abs((DateTimeOffset.UtcNow - wall - Stopwatch.GetElapsedTime(start)).TotalSeconds) > 1)
-                    throw new InvalidOperationException("Clock changed during trace measurement.");
-                cell.Pairs.Add(new(pair % 2 == 0 ? "AB" : "BA", Combine(off), Combine(on)));
+                await CreateCommandAsync(ct, host, actor, journal, size, payload, cell, pair);
             }
 
             cells.Add(cell);
@@ -128,6 +113,34 @@ public sealed partial class WorkflowCoordinatorTests
             await PairedStudy.BoundAsync(cell, t => t.Cost.Sql, 1.1);
             await PairedStudy.BoundAsync(cell, t => 1 / t.Rate, 1 / .95);
             await PairedStudy.BoundAsync(cell, t => t.P95, 1.1);
+        }
+
+        async ValueTask CreateCommandAsync(
+            CancellationToken ct,
+            Fixture host,
+            System.Security.Claims.ClaimsPrincipal? actor,
+            WorkflowEffectJournal? journal,
+            int size,
+            byte[]? payload,
+            PairedStudy.Cell<ResultCost> cell,
+            int pair)
+        {
+            await using var reset = host.Database.CreateCommand("TRUNCATE bifrost_effects.shared_command CASCADE");
+            await reset.ExecuteNonQueryAsync(ct);
+            var start = Stopwatch.GetTimestamp();
+            var wall = DateTimeOffset.UtcNow;
+            var off = new List<ResultCost>();
+            var on = new List<ResultCost>();
+            for (int block = 0; block < 32; block++)
+            {
+                bool first = (pair + block) % 2 != 0;
+                (first ? on : off).Add(await MeasureAsync(first));
+                (first ? off : on).Add(await MeasureAsync(!first));
+            }
+
+            if (Math.Abs((DateTimeOffset.UtcNow - wall - Stopwatch.GetElapsedTime(start)).TotalSeconds) > 1)
+                throw new InvalidOperationException("Clock changed during trace measurement.");
+            cell.Pairs.Add(new(pair % 2 == 0 ? "AB" : "BA", Combine(off), Combine(on)));
         }
     }
 

@@ -42,12 +42,20 @@ public class FixtureSchemaValidationTests
             var errors = schema.Validate(json);
             if (errors.Count > 0)
             {
-                failures.Add($"{entry.Name}: {string.Join("; ", errors.Select(e => e.ToString()))}");
+                ProcessEntry(failures, entry, errors);
             }
         }
 
         await Assert.That(failures.Count).IsEqualTo(0)
             .Because("every projected fixture must validate against the wire schema:\n"
                 + string.Join("\n", failures.Take(10)));
+
+        static void ProcessEntry(
+            List<string> failures,
+            FixtureExporter.ManifestEntry entry,
+            ICollection<NJsonSchema.Validation.ValidationError> errors)
+        {
+            failures.Add($"{entry.Name}: {string.Join("; ", errors.Select(e => e.ToString()))}");
+        }
     }
 }

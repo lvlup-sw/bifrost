@@ -382,9 +382,14 @@ public sealed partial class LocalExecutionTests
                 await Assert.That(listener.Started).IsFalse();
                 if (profile == HostProfile.Production && error is HostPreflightException failure)
                 {
-                    await Assert.That(failure.Report.ConfigurationErrors.Any(item => item.Requirement == "durable-continuation"))
-                        .IsTrue();
+                    await ProcessConfigurationErrorsAsync(failure);
                 }
+            }
+
+            static async ValueTask ProcessConfigurationErrorsAsync(HostPreflightException failure)
+            {
+                await Assert.That(failure.Report.ConfigurationErrors.Any(item => item.Requirement == "durable-continuation"))
+                    .IsTrue();
             }
         }
     }

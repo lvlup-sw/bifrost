@@ -61,11 +61,7 @@ public sealed partial class ProducerTests
         {
             if (stage is null)
             {
-                var writer = Start("writer");
-                await WaitForAsync(writer, async () => await CountsAsync(source) == "1/1/1", token);
-                writer.Kill(entireProcessTree: true);
-                await writer.WaitForExitAsync(token);
-                await Assert.That(writer.ExitCode).IsNotEqualTo(0);
+                await HandleStartAsync(database, source, token, queue, children);
             }
             else
             {
@@ -99,25 +95,14 @@ public sealed partial class ProducerTests
             var inbox = new DeliveryReceiver(source, "red", true);
             for (var i = 0; i < 2; i++)
             {
-                var message = await receiver.BasicGetAsync(queue, false, token);
-                var delivery = JsonSerializer.Deserialize<ProducerDelivery>((message ?? throw new InvalidOperationException("Expected non-null value.")).Body.Span) ?? throw new InvalidOperationException("Expected non-null value.");
-                await Assert.That(delivery.DeliveryId).IsEqualTo(id);
-                var applied = await inbox.ApplyAsync(delivery, async transaction =>
-                {
-                    await apply(transaction, delivery);
-                }, token);
-                await Assert.That(applied).IsEqualTo(i == 0);
-                await receiver.BasicAckAsync(message.DeliveryTag, false, token);
+                await ProcessReceiverAsync(apply, token, queue, receiver, id, inbox, i);
             }
         }
         finally
         {
             foreach (var process in children)
             {
-                if (!process.HasExited)
-                {
-                    process.Kill(entireProcessTree: true);
-                }
+                ProcessProcess(process);
 
                 await process.WaitForExitAsync();
                 process.Dispose();
@@ -142,6 +127,48 @@ public sealed partial class ProducerTests
             children.Add(process);
             return process;
         }
+
+        static void ProcessProcess(Process process)
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+            }
+        }
+
+        async ValueTask HandleStartAsync(
+            string database,
+            NpgsqlDataSource source,
+            CancellationToken token,
+            string? queue,
+            List<Process>? children)
+        {
+            var writer = Start("writer");
+            await WaitForAsync(writer, async () => await CountsAsync(source) == "1/1/1", token);
+            writer.Kill(entireProcessTree: true);
+            await writer.WaitForExitAsync(token);
+            await Assert.That(writer.ExitCode).IsNotEqualTo(0);
+        }
+
+        static async ValueTask ProcessReceiverAsync(
+            Func<NpgsqlTransaction, ProducerDelivery, Task> apply,
+            CancellationToken token,
+            string queue,
+            IChannel receiver,
+            Guid id,
+            DeliveryReceiver inbox,
+            int i)
+        {
+            var message = await receiver.BasicGetAsync(queue, false, token);
+            var delivery = JsonSerializer.Deserialize<ProducerDelivery>((message ?? throw new InvalidOperationException("Expected non-null value.")).Body.Span) ?? throw new InvalidOperationException("Expected non-null value.");
+            await Assert.That(delivery.DeliveryId).IsEqualTo(id);
+            var applied = await inbox.ApplyAsync(delivery, async transaction =>
+            {
+                await apply(transaction, delivery);
+            }, token);
+            await Assert.That(applied).IsEqualTo(i == 0);
+            await receiver.BasicAckAsync(message.DeliveryTag, false, token);
+        }
     }
 
     // Stop at the broker's AMQP basic.ack frame. No confirmation or settlement command can reach the publishing child.
@@ -154,6 +181,26 @@ public sealed partial class ProducerTests
         var broker = upstream.GetStream();
         var requests = client.CopyToAsync(broker, token);
         try
+        {
+            await HandleReadExactlyAsync(confirm, token, client, broker, requests);
+        }
+        catch (Exception error) when (error is IOException or OperationCanceledException)
+        {
+            if (confirm.Task.IsCompletedSuccessfully)
+            {
+                return;
+            }
+
+            confirm.TrySetException(error);
+            throw;
+        }
+
+        static async ValueTask HandleReadExactlyAsync(
+            TaskCompletionSource confirm,
+            CancellationToken token,
+            NetworkStream client,
+            NetworkStream broker,
+            Task requests)
         {
             var header = new byte[7];
             while (true)
@@ -174,14 +221,6 @@ public sealed partial class ProducerTests
             }
 
             await requests;
-        }
-        catch (Exception error) when (error is IOException or OperationCanceledException)
-        {
-            if (!confirm.Task.IsCompletedSuccessfully)
-            {
-                confirm.TrySetException(error);
-                throw;
-            }
         }
     }
 

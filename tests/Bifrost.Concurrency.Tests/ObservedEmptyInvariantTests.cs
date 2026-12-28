@@ -39,53 +39,73 @@ public class ObservedEmptyInvariantTests
     {
         foreach (int stripes in new[] { 1, 4, 128 })
         {
+            await ProcessBufferAsync(stripes);
+        }
+
+        static async ValueTask ProcessBufferAsync(int stripes)
+        {
             foreach (int buffer in new[] { 0, 1, 16 })
             {
                 for (int seed = 0; seed < InvariantRun.SeedCount(4); seed++)
                 {
-                    const int attempts = 48;
-                    var queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = stripes, BufferCapacity = buffer, Stickiness = 4 });
-                    var history = new History();
-                    var expected = Enumerable.Range(0, attempts + 1).ToDictionary(x => x, x => x % 3);
-                    foreach (var item in expected) queue.Enqueue(item.Key, item.Value);
-                    using var barrier = new Barrier(4);
-                    var actors = Enumerable.Range(0, 4).Select(actor => Task.Factory.StartNew(() =>
-                    {
-                        var random = new Random(seed * 17 + actor);
-                        for (int step = 0; step < 16; step++)
-                        {
-                            if (!barrier.SignalAndWait(TimeSpan.FromSeconds(10))) throw new TimeoutException("actor barrier");
-                            Thread.SpinWait(random.Next(128));
-                            long start = history.Tick();
-                            if (actor == 0)
-                            {
-                                int id = attempts + 1 + step;
-                                queue.Enqueue(id, id % 3);
-                                history.Operations.Enqueue(new(actor, step, "enqueue", start, history.Tick(), true, id, id % 3));
-                            }
-                            else
-                            {
-                                bool success = queue.TryDequeue(out int id, out int priority);
-                                history.Operations.Enqueue(new(actor, step, "dequeue", start, history.Tick(), success, id, priority));
-                            }
-                        }
-                    }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
-                    await Task.WhenAll(actors).WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
-                    string context = $"Q5 seed={seed} stripes={stripes} buffer={buffer}";
-                    foreach (var operation in history.Operations.Where(x => x.Kind == "enqueue")) expected.Add(operation.Id, operation.Priority);
-                    foreach (var operation in history.Operations.Where(x => x.Kind == "dequeue"))
-                    {
-                        Check(operation.Success, context + " false despite an unremovable prefill survivor", history);
-                        Check(expected.Remove(operation.Id, out int priority) && priority == operation.Priority, context + " duplicate, invented, or mismatched removal", history);
-                    }
+                    await ProcessSeedCountAsync(stripes, buffer, seed);
+                }
+            }
 
-                    var snapshot = queue.ToArray();
-                    Check(snapshot.Length == expected.Count && queue.Count == expected.Count, context + " quiescent count", history);
-                    Check(snapshot.All(x => expected.Remove(x.Element, out int p) && p == x.Priority) && expected.Count == 0, context + " quiescent contents", history);
-                    foreach (var actor in history.Operations.GroupBy(x => x.Actor))
+            static async ValueTask ProcessSeedCountAsync(int stripes, int buffer, int seed)
+            {
+                const int attempts = 48;
+                var queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = stripes, BufferCapacity = buffer, Stickiness = 4 });
+                var history = new History();
+                var expected = Enumerable.Range(0, attempts + 1).ToDictionary(x => x, x => x % 3);
+                foreach (var item in expected) queue.Enqueue(item.Key, item.Value);
+                using var barrier = new Barrier(4);
+                var actors = Enumerable.Range(0, 4).Select(actor => Task.Factory.StartNew(() =>
+                {
+                    ProcessBarrier(seed, queue, history, barrier, actor);
+                }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
+                await Task.WhenAll(actors).WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
+                string context = $"Q5 seed={seed} stripes={stripes} buffer={buffer}";
+                foreach (var operation in history.Operations.Where(x => x.Kind == "enqueue")) expected.Add(operation.Id, operation.Priority);
+                foreach (var operation in history.Operations.Where(x => x.Kind == "dequeue"))
+                {
+                    Check(operation.Success, context + " false despite an unremovable prefill survivor", history);
+                    Check(expected.Remove(operation.Id, out int priority) && priority == operation.Priority, context + " duplicate, invented, or mismatched removal", history);
+                }
+
+                var snapshot = queue.ToArray();
+                Check(snapshot.Length == expected.Count && queue.Count == expected.Count, context + " quiescent count", history);
+                Check(snapshot.All(x => expected.Remove(x.Element, out int p) && p == x.Priority) && expected.Count == 0, context + " quiescent contents", history);
+                foreach (var actor in history.Operations.GroupBy(x => x.Actor))
+                {
+                    var ordered = actor.OrderBy(x => x.Step).ToArray();
+                    Check(Enumerable.Range(0, Math.Max(0, ordered.Length - 1)).All(i => ordered[i].End < ordered[i + 1].Start), context + " actor order", history);
+                }
+
+                static void ProcessBarrier(
+                    int seed,
+                    ConcurrentPriorityQueue<int, int> queue,
+                    History history,
+                    Barrier barrier,
+                    int actor)
+                {
+                    var random = new Random(seed * 17 + actor);
+                    for (int step = 0; step < 16; step++)
                     {
-                        var ordered = actor.OrderBy(x => x.Step).ToArray();
-                        Check(Enumerable.Range(0, Math.Max(0, ordered.Length - 1)).All(i => ordered[i].End < ordered[i + 1].Start), context + " actor order", history);
+                        if (!barrier.SignalAndWait(TimeSpan.FromSeconds(10))) throw new TimeoutException("actor barrier");
+                        Thread.SpinWait(random.Next(128));
+                        long start = history.Tick();
+                        if (actor == 0)
+                        {
+                            int id = attempts + 1 + step;
+                            queue.Enqueue(id, id % 3);
+                            history.Operations.Enqueue(new(actor, step, "enqueue", start, history.Tick(), true, id, id % 3));
+                        }
+                        else
+                        {
+                            bool success = queue.TryDequeue(out int id, out int priority);
+                            history.Operations.Enqueue(new(actor, step, "dequeue", start, history.Tick(), success, id, priority));
+                        }
                     }
                 }
             }
@@ -97,6 +117,24 @@ public class ObservedEmptyInvariantTests
     {
         foreach (int stripes in new[] { 1, 4, 128 })
         {
+            await ProcessStripesAsync(stripes);
+        }
+
+        static void ProcessStripes(
+            int stripes,
+            ConcurrentPriorityQueue<int, int> queue,
+            ManualResetEventSlim held,
+            ManualResetEventSlim release)
+        {
+            using (queue.SubQueuesForTest[stripes - 1].EnterLockScope())
+            {
+                held.Set();
+                if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("lock release");
+            }
+        }
+
+        static async ValueTask ProcessStripesAsync(int stripes)
+        {
             var queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = stripes });
             var history = new History();
             Check(queue.SubQueuesForTest[stripes - 1].TryLockedPush(73, 7), "prefill", history);
@@ -104,11 +142,7 @@ public class ObservedEmptyInvariantTests
             using var release = new ManualResetEventSlim();
             var holder = Task.Factory.StartNew(() =>
             {
-                using (queue.SubQueuesForTest[stripes - 1].EnterLockScope())
-                {
-                    held.Set();
-                    if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("lock release");
-                }
+                ProcessStripes(stripes, queue, held, release);
             }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
             Task<Operation>? consumer = null;
             try

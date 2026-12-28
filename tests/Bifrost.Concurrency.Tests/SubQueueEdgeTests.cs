@@ -164,11 +164,13 @@ public class SubQueueEdgeTests
         bool nonDecreasing = true;
         for (int i = 1; i < drained.Count; i++)
         {
-            if (drained[i] < drained[i - 1])
+            if (!(drained[i] < drained[i - 1]))
             {
-                nonDecreasing = false;
-                break;
+                continue;
             }
+
+            nonDecreasing = false;
+            break;
         }
 
         await Assert.That(nonDecreasing).IsTrue().Because(
@@ -368,11 +370,13 @@ public class SubQueueEdgeTests
         bool sorted = true;
         for (int i = 1; i < drained.Count; i++)
         {
-            if (string.CompareOrdinal(drained[i], drained[i - 1]) < 0)
+            if (!(string.CompareOrdinal(drained[i], drained[i - 1]) < 0))
             {
-                sorted = false;
-                break;
+                continue;
             }
+
+            sorted = false;
+            break;
         }
 
         await Assert.That(sorted).IsTrue().Because("the reference-type custom-comparer heap drains in exact ascending order");

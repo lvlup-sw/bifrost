@@ -177,12 +177,14 @@ public sealed class BucketOwnershipMoveTests
             frames.Add([2, 0, 0, 1, 3, 0]);
 
             string? captureDir = Environment.GetEnvironmentVariable("BIFROST_MODEL_CAPTURE");
-            if (!string.IsNullOrWhiteSpace(captureDir))
+            if (string.IsNullOrWhiteSpace(captureDir))
             {
-                Directory.CreateDirectory(captureDir);
-                string json = JsonSerializer.Serialize(new { kind = "bucket_move_r14", frames });
-                await File.WriteAllTextAsync(Path.Combine(captureDir, "bucket_move_r14.json"), json, ct);
+                return;
             }
+
+            Directory.CreateDirectory(captureDir);
+            string json = JsonSerializer.Serialize(new { kind = "bucket_move_r14", frames });
+            await File.WriteAllTextAsync(Path.Combine(captureDir, "bucket_move_r14.json"), json, ct);
         }
         finally
         {
@@ -231,6 +233,37 @@ public sealed class BucketOwnershipMoveTests
         Exception? primaryFailure = null;
 
         try
+        {
+            await HandleRunDockerAsync(ct, netName, primaryName, standbyName, primaryPort, standbyPort);
+        }
+        catch (Exception ex)
+        {
+            primaryFailure = ex;
+            throw;
+        }
+        finally
+        {
+            var cleanupFailures = new List<string>();
+            await CleanupDockerResourceAsync($"rm -f -v {standbyName} {primaryName}", cleanupFailures);
+            await CleanupDockerResourceAsync($"network rm {netName}", cleanupFailures);
+            if (cleanupFailures.Count > 0)
+            {
+                string summary = string.Join("; ", cleanupFailures);
+                await Console.Error.WriteLineAsync($"Docker cleanup diagnostics: {summary}");
+                if (primaryFailure is null)
+                {
+                    throw new InvalidOperationException($"Docker cleanup failed: {summary}");
+                }
+            }
+        }
+
+        static async ValueTask HandleRunDockerAsync(
+            CancellationToken ct,
+            string netName,
+            string primaryName,
+            string standbyName,
+            int primaryPort,
+            int standbyPort)
         {
             await RunDockerAsync($"network create {netName}", ct);
             await RunDockerAsync(
@@ -361,26 +394,6 @@ public sealed class BucketOwnershipMoveTests
                 BucketFencedWriteResult freshNew = await WorkflowKernel.BucketFencedWriteAsync(tx, "cell-standby", "repl-bucket", 2, Guid.CreateVersion7(), "post-promote", ct);
                 await Assert.That(freshNew.Accepted).IsTrue();
                 await FencedCommit.CommitOnceAsync(tx, ct);
-            }
-        }
-        catch (Exception ex)
-        {
-            primaryFailure = ex;
-            throw;
-        }
-        finally
-        {
-            var cleanupFailures = new List<string>();
-            await CleanupDockerResourceAsync($"rm -f -v {standbyName} {primaryName}", cleanupFailures);
-            await CleanupDockerResourceAsync($"network rm {netName}", cleanupFailures);
-            if (cleanupFailures.Count > 0)
-            {
-                string summary = string.Join("; ", cleanupFailures);
-                await Console.Error.WriteLineAsync($"Docker cleanup diagnostics: {summary}");
-                if (primaryFailure is null)
-                {
-                    throw new InvalidOperationException($"Docker cleanup failed: {summary}");
-                }
             }
         }
     }
@@ -535,23 +548,7 @@ public sealed class BucketOwnershipMoveTests
             await using (var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct))
             await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
-                var conn = connScope.Connection;
-                await SchemaMigrator.ApplyAsync("control", SchemaMigrator.CurrentTarget("control"), tx, ct);
-                await WorkflowKernel.InitializeBucketAsync(tx, bucketId, "cell-a", """{"seq":7}""", uncertainWorkCharges: 2, ct);
-                await using (var seedStale = new NpgsqlCommand(
-                    """
-                    INSERT INTO bifrost_recovery_control.local_bucket_gate
-                        (cell_id, bucket_id, epoch, accepting_writes, state_payload, uncertain_work_charges)
-                    VALUES ('cell-b', $1, 1, false, '{"seq":1}'::jsonb, 9)
-                    """,
-                    conn,
-                    tx))
-                {
-                    PgParamBuilder.For(seedStale.Parameters).Text(bucketId);
-                    await seedStale.ExecuteNonQueryAsync(ct);
-                }
-
-                await FencedCommit.CommitOnceAsync(tx, ct);
+                await ProcessSchemaMigratorAsync(ct, connScope, tx);
             }
 
             await using (var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct))
@@ -609,6 +606,30 @@ public sealed class BucketOwnershipMoveTests
             {
                 await DropDatabaseAsync(baseConn, dbName);
             }
+        }
+
+        static async ValueTask ProcessSchemaMigratorAsync(
+            CancellationToken ct,
+            WorkflowConnectionScope connScope,
+            NpgsqlTransaction tx)
+        {
+            var conn = connScope.Connection;
+            await SchemaMigrator.ApplyAsync("control", SchemaMigrator.CurrentTarget("control"), tx, ct);
+            await WorkflowKernel.InitializeBucketAsync(tx, bucketId, "cell-a", """{"seq":7}""", uncertainWorkCharges: 2, ct);
+            await using (var seedStale = new NpgsqlCommand(
+                """
+                INSERT INTO bifrost_recovery_control.local_bucket_gate
+                    (cell_id, bucket_id, epoch, accepting_writes, state_payload, uncertain_work_charges)
+                VALUES ('cell-b', $1, 1, false, '{"seq":1}'::jsonb, 9)
+                """,
+                conn,
+                tx))
+            {
+                PgParamBuilder.For(seedStale.Parameters).Text(bucketId);
+                await seedStale.ExecuteNonQueryAsync(ct);
+            }
+
+            await FencedCommit.CommitOnceAsync(tx, ct);
         }
     }
 

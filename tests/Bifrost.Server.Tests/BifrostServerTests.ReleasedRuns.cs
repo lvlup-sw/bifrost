@@ -923,6 +923,17 @@ public sealed partial class BifrostServerTests
                 int reviews = 0;
                 if (state is IEnumerable<KeyValuePair<string, object?>> pairs)
                 {
+                    UpdateVisits(pairs, ref visits, ref sleeps, ref reviews);
+                }
+
+                sink.Enqueue(new AdoptionLogEvent(category, eventId, visits, sleeps, reviews));
+
+                static void UpdateVisits(
+                    IEnumerable<KeyValuePair<string, object?>> pairs,
+                    ref int visits,
+                    ref int sleeps,
+                    ref int reviews)
+                {
                     foreach (var (key, val) in pairs)
                     {
                         if (key == "Visits" && val is int v)
@@ -939,8 +950,6 @@ public sealed partial class BifrostServerTests
                         }
                     }
                 }
-
-                sink.Enqueue(new AdoptionLogEvent(category, eventId, visits, sleeps, reviews));
             }
         }
     }

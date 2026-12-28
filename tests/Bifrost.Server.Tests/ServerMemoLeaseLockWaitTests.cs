@@ -459,12 +459,14 @@ public sealed class ServerMemoLeaseLockWaitTests
         var outcome = await running.WaitAsync(ct);
         await Assert.That(outcome.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.ReviewRequired);
         await Assert.That(outcome.Outcome.Reason).IsEqualTo("UnconfirmedExternalEffectPermit");
-        if (Environment.GetEnvironmentVariable("BIFROST_MODEL_CAPTURE") is { } folder)
+        if (Environment.GetEnvironmentVariable("BIFROST_MODEL_CAPTURE") is not { } folder)
         {
-            int[][] frames = [[committed ? 1 : 0, returned ? 1 : 0, late.Status == LeaseFenceStatus.Forbidden ? 1 : 0,
-                permit == EffectPermitDispositionV1.Granted ? 1 : 0, outcome.Outcome.Kind == AllocationOutcomeKind.ReviewRequired ? 1 : 0]];
-            await File.WriteAllTextAsync(Path.Combine(folder, $"callback_{ending}.json"), JsonSerializer.Serialize(frames), ct);
+            return;
         }
+
+        int[][] frames = [[committed ? 1 : 0, returned ? 1 : 0, late.Status == LeaseFenceStatus.Forbidden ? 1 : 0,
+            permit == EffectPermitDispositionV1.Granted ? 1 : 0, outcome.Outcome.Kind == AllocationOutcomeKind.ReviewRequired ? 1 : 0]];
+        await File.WriteAllTextAsync(Path.Combine(folder, $"callback_{ending}.json"), JsonSerializer.Serialize(frames), ct);
     }
 
     private sealed class PermitDuringFetch(MemoBench bench, string ending, CancellationToken callbackToken) : HttpMessageHandler

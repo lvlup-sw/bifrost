@@ -273,13 +273,15 @@ public sealed partial class WorkflowCoordinatorTests
 
                 options.PublishMessage<ProbeRepairClosed>().ToPostgresqlQueue("repair_closed").UseDurableOutbox();
                 options.PublishMessage<ProbePublishPatch>().ToPostgresqlQueue("publisher").UseDurableOutbox();
-                if (consume)
+                if (!consume)
                 {
-                    options.Discovery.IncludeType(typeof(TerminalProbeCaseHandler));
-                    options.Discovery.IncludeType(typeof(TerminalProbePublisherHandler));
-                    options.ListenToPostgresqlQueue("patch_case").UseDurableInbox();
-                    options.ListenToPostgresqlQueue("publisher").UseDurableInbox();
+                    return;
                 }
+
+                options.Discovery.IncludeType(typeof(TerminalProbeCaseHandler));
+                options.Discovery.IncludeType(typeof(TerminalProbePublisherHandler));
+                options.ListenToPostgresqlQueue("patch_case").UseDurableInbox();
+                options.ListenToPostgresqlQueue("publisher").UseDurableInbox();
             });
         await using var connScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
         var conn = connScope.Connection;

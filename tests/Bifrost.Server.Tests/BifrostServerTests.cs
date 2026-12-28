@@ -145,25 +145,27 @@ public sealed partial class BifrostServerTests
                     Value = memoVal,
                 }, http.RequestAborted);
 
-                if (string.Equals(req.JobName, "enrich-order", StringComparison.Ordinal))
+                if (!string.Equals(req.JobName, "enrich-order", StringComparison.Ordinal))
                 {
-                    JsonElement resVal = JsonSerializer.SerializeToElement(new { enriched = true });
-                    JsonElement state2 = JsonSerializer.SerializeToElement(new { stage = "awaiting-webhook", count = 2 });
-                    await WriteNdjsonFrameAsync(http.Response, new StepCompletedFrameV1
-                    {
-                        Outcome = StepAttemptOutcomeKindV1.Succeeded,
-                        Result = resVal,
-                        ResultSchemaId = "orders.enrich-result",
-                        ResultDigest = ServerStepStore.ComputePrefixedSha256(resVal),
-                        SpeculativeContinuation = new SpeculativeContinuationV1
-                        {
-                            ExpectedRunRevision = (req.ContinuationContext ?? throw new InvalidOperationException("Expected non-null value.")).ExpectedRunRevision,
-                            NextState = MakeStateEnvelope(state2),
-                            NextNode = "await-webhook",
-                            LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
-                        },
-                    }, http.RequestAborted);
+                    return;
                 }
+
+                JsonElement resVal = JsonSerializer.SerializeToElement(new { enriched = true });
+                JsonElement state2 = JsonSerializer.SerializeToElement(new { stage = "awaiting-webhook", count = 2 });
+                await WriteNdjsonFrameAsync(http.Response, new StepCompletedFrameV1
+                {
+                    Outcome = StepAttemptOutcomeKindV1.Succeeded,
+                    Result = resVal,
+                    ResultSchemaId = "orders.enrich-result",
+                    ResultDigest = ServerStepStore.ComputePrefixedSha256(resVal),
+                    SpeculativeContinuation = new SpeculativeContinuationV1
+                    {
+                        ExpectedRunRevision = (req.ContinuationContext ?? throw new InvalidOperationException("Expected non-null value.")).ExpectedRunRevision,
+                        NextState = MakeStateEnvelope(state2),
+                        NextNode = "await-webhook",
+                        LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                    },
+                }, http.RequestAborted);
             });
         });
 
@@ -861,11 +863,13 @@ public sealed partial class BifrostServerTests
             for (int i = 0; i < receipts.Length; i++)
             {
                 var status = await runtime.GetJobStatusAsync("tenant-lanes", receipts[i].InvocationId);
-                if (status is not { Status: "Succeeded" })
+                if (status is { Status: "Succeeded" })
                 {
-                    allDone = false;
-                    break;
+                    continue;
                 }
+
+                allDone = false;
+                break;
             }
 
             if (allDone)
@@ -967,51 +971,7 @@ public sealed partial class BifrostServerTests
 
             await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString))
             {
-                var conn = connScope.Connection;
-                await using var inspectCmd = new NpgsqlCommand(
-                    """
-                    SELECT (SELECT count(*)::int
-                            FROM bifrost_allocation.intent
-                            WHERE tenant = $1 AND work_id IS NOT NULL AND outcome_kind IS NULL),
-                           (SELECT count(*)::int
-                            FROM bifrost_allocation.workflow_pending
-                            WHERE tenant = $1)
-                    """,
-                    conn);
-                PgParamBuilder.For(inspectCmd.Parameters).Text(tenant);
-                await using (var reader = await inspectCmd.ExecuteReaderAsync())
-                {
-                    await reader.ReadAsync();
-                    await Assert.That(reader.GetInt32(0)).IsEqualTo(expectedDirect);
-                    await Assert.That(reader.GetInt32(1)).IsEqualTo(expectedPending);
-                }
-
-                if (expectedPending > 0)
-                {
-                    await using var orderCmd = new NpgsqlCommand(
-                        """
-                        SELECT invocation_id
-                        FROM bifrost_allocation.workflow_pending
-                        WHERE tenant = $1
-                        ORDER BY position
-                        """,
-                        conn);
-                    PgParamBuilder.For(orderCmd.Parameters).Text(tenant);
-                    var pendingIds = new List<Guid>(expectedPending);
-                    await using (var orderReader = await orderCmd.ExecuteReaderAsync())
-                    {
-                        while (await orderReader.ReadAsync())
-                        {
-                            pendingIds.Add(orderReader.GetGuid(0));
-                        }
-                    }
-
-                    await Assert.That(pendingIds.Count).IsEqualTo(expectedPending);
-                    for (int p = 0; p < expectedPending; p++)
-                    {
-                        await Assert.That(pendingIds[p]).IsEqualTo(ids[expectedDirect + p]);
-                    }
-                }
+                await ProcessForAsync(expectedDirect, expectedPending, tenant, ids, connScope);
             }
 
             Volatile.Read(ref releaseWorkers).TrySetResult(true);
@@ -1042,6 +1002,62 @@ public sealed partial class BifrostServerTests
                 PgParamBuilder.For(verifyDone.Parameters).Text(tenant);
                 int finalCompleted = (int)(await verifyDone.ExecuteScalarAsync())!;
                 await Assert.That(finalCompleted).IsEqualTo(submitted);
+            }
+        }
+
+        static async ValueTask ProcessForAsync(
+            int expectedDirect,
+            int expectedPending,
+            string tenant,
+            IReadOnlyList<Guid> ids,
+            WorkflowConnectionScope connScope)
+        {
+            var conn = connScope.Connection;
+            await using var inspectCmd = new NpgsqlCommand(
+                """
+                SELECT (SELECT count(*)::int
+                        FROM bifrost_allocation.intent
+                        WHERE tenant = $1 AND work_id IS NOT NULL AND outcome_kind IS NULL),
+                       (SELECT count(*)::int
+                        FROM bifrost_allocation.workflow_pending
+                        WHERE tenant = $1)
+                """,
+                conn);
+            PgParamBuilder.For(inspectCmd.Parameters).Text(tenant);
+            await using (var reader = await inspectCmd.ExecuteReaderAsync())
+            {
+                await reader.ReadAsync();
+                await Assert.That(reader.GetInt32(0)).IsEqualTo(expectedDirect);
+                await Assert.That(reader.GetInt32(1)).IsEqualTo(expectedPending);
+            }
+
+            if (!(expectedPending > 0))
+            {
+                return;
+            }
+
+            await using var orderCmd = new NpgsqlCommand(
+                """
+                SELECT invocation_id
+                FROM bifrost_allocation.workflow_pending
+                WHERE tenant = $1
+                ORDER BY position
+                """,
+                conn);
+            PgParamBuilder.For(orderCmd.Parameters).Text(tenant);
+            var pendingIds = new List<Guid>(expectedPending);
+            await using (var orderReader = await orderCmd.ExecuteReaderAsync())
+            {
+                while (await orderReader.ReadAsync())
+                {
+                    pendingIds.Add(orderReader.GetGuid(0));
+                }
+            }
+
+            await Assert.That(pendingIds.Count).IsEqualTo(expectedPending);
+            for (int p = 0; p < expectedPending; p++)
+            {
+                await Assert.That(pendingIds[p]).IsEqualTo(ids[expectedDirect + p]);
             }
         }
     }
@@ -1262,10 +1278,7 @@ public sealed partial class BifrostServerTests
                     samplesWithCarriers += carriers > 0 ? 1 : 0;
                     samplesWithQueuedStarts += reader.GetBoolean(5) ? 1 : 0;
                     samplesAtTheCap += active + openWork == poolCapacity ? 1 : 0;
-                    if (active != carriers + slots || tenantActive != active || active + openWork > poolCapacity)
-                    {
-                        violations.Add($"active={active} tenantActive={tenantActive} carriers={carriers} slots={slots} openWork={openWork}");
-                    }
+                    CollectViolations(violations, active, tenantActive, carriers, slots, openWork);
                 }
 
                 await Task.Delay(2);
@@ -1331,6 +1344,14 @@ public sealed partial class BifrostServerTests
         await Assert.That(final.GetInt32(3)).IsEqualTo(0);
         await Assert.That(final.GetInt32(4)).IsEqualTo(runsPerHost * 2);
         await Assert.That(final.GetInt32(5)).IsEqualTo(0);
+
+        static void CollectViolations(List<string> violations, int active, int tenantActive, int carriers, int slots, int openWork)
+        {
+            if (active != carriers + slots || tenantActive != active || active + openWork > poolCapacity)
+            {
+                violations.Add($"active={active} tenantActive={tenantActive} carriers={carriers} slots={slots} openWork={openWork}");
+            }
+        }
     }
 
     [Test]
@@ -1485,22 +1506,24 @@ public sealed partial class BifrostServerTests
                     return;
                 }
 
-                if (activity.GetTagItem("db.namespace") is string ns &&
-                    string.Equals(ns, databaseName, StringComparison.Ordinal))
+                if (!(activity.GetTagItem("db.namespace") is string ns &&
+                    string.Equals(ns, databaseName, StringComparison.Ordinal)))
                 {
-                    string? stmt = (activity.GetTagItem("db.query.text") ?? activity.GetTagItem("db.statement")) as string;
-                    if (stmt is not null &&
-                        (stmt.Contains("bifrost_server.workflow_run", StringComparison.Ordinal) ||
-                         stmt.Contains("recover_", StringComparison.Ordinal)))
-                    {
-                        return;
-                    }
+                    return;
+                }
 
-                    Interlocked.Increment(ref serverStatements);
-                    if (stmt is not null && stmt.Contains("FROM bifrost_effects.review_case", StringComparison.Ordinal))
-                    {
-                        Interlocked.Increment(ref perJobReviewCaseProbes);
-                    }
+                string? stmt = (activity.GetTagItem("db.query.text") ?? activity.GetTagItem("db.statement")) as string;
+                if (stmt is not null &&
+                    (stmt.Contains("bifrost_server.workflow_run", StringComparison.Ordinal) ||
+                     stmt.Contains("recover_", StringComparison.Ordinal)))
+                {
+                    return;
+                }
+
+                Interlocked.Increment(ref serverStatements);
+                if (stmt is not null && stmt.Contains("FROM bifrost_effects.review_case", StringComparison.Ordinal))
+                {
+                    Interlocked.Increment(ref perJobReviewCaseProbes);
                 }
             },
         };
@@ -1644,76 +1667,7 @@ public sealed partial class BifrostServerTests
         {
             endpoints.MapPost("/bifrost/v1/steps:execute", async (HttpContext http) =>
             {
-                var req = (await JsonSerializer.DeserializeAsync<StepExecuteRequestV1>(http.Request.Body, WireOptions, http.RequestAborted)) ?? throw new InvalidOperationException("Expected non-null value.");
-                if (string.Equals(req.JobName, "permit-job", StringComparison.Ordinal))
-                {
-                    JsonElement inputElement = req.Input is JsonElement el
-                        ? el
-                        : JsonSerializer.SerializeToElement(req.Input, WireOptions);
-                    string mode = inputElement.GetProperty("mode").GetString()!;
-                    Uri serverUri = Volatile.Read(ref callbackBaseUri) ?? throw new InvalidOperationException("Expected non-null value.");
-
-                    if (!string.Equals(mode, "none", StringComparison.Ordinal))
-                    {
-                        JsonElement effectPayload = JsonSerializer.SerializeToElement(new { op = req.OperationKey }, WireOptions);
-                        string digest = ServerStepStore.ComputePrefixedSha256(effectPayload);
-                        using var authResp = await callbackClient.PostAsync(
-                            new Uri(serverUri, "/bifrost/v1/effects:authorize"),
-                            JsonContent(new EffectAuthorizeRequestV1
-                            {
-                                ProtocolVersion = "1.0",
-                                Tenant = req.Tenant,
-                                InvocationId = req.InvocationId,
-                                WorkId = req.WorkId,
-                                EffectScope = req.EffectScope,
-                                LeaseToken = req.LeaseToken,
-                                EffectKey = "permit:" + req.OperationKey,
-                                Resource = "billing.charges",
-                                PayloadDigest = digest,
-                            }),
-                            http.RequestAborted);
-                        authResp.EnsureSuccessStatusCode();
-                        var authBody = (await JsonSerializer.DeserializeAsync<EffectAuthorizeResponseV1>(
-                            await authResp.Content.ReadAsStreamAsync(http.RequestAborted),
-                            WireOptions,
-                            http.RequestAborted)) ?? throw new InvalidOperationException("Expected non-null value.");
-
-                        if (string.Equals(mode, "confirmed", StringComparison.Ordinal))
-                        {
-                            using var obsResp = await callbackClient.PostAsync(
-                                new Uri(serverUri, "/bifrost/v1/effects:observe"),
-                                JsonContent(new EffectObserveRequestV1
-                                {
-                                    ProtocolVersion = "1.0",
-                                    Tenant = req.Tenant,
-                                    InvocationId = req.InvocationId,
-                                    WorkId = req.WorkId,
-                                    EffectScope = req.EffectScope,
-                                    LeaseToken = req.LeaseToken,
-                                    PermitId = authBody.PermitId ?? throw new InvalidOperationException("Expected non-null value."),
-                                    EffectKey = "permit:" + req.OperationKey,
-                                    Outcome = EffectObservationDispositionV1.Applied,
-                                    Observation = new { confirmed = true },
-                                }),
-                                http.RequestAborted);
-                            obsResp.EnsureSuccessStatusCode();
-                        }
-                    }
-                }
-
-                http.Response.StatusCode = StatusCodes.Status200OK;
-                http.Response.ContentType = "application/x-ndjson";
-                JsonElement emptyObj = JsonSerializer.SerializeToElement(new { });
-                await WriteNdjsonFrameAsync(
-                    http.Response,
-                    new StepCompletedFrameV1
-                    {
-                        Outcome = StepAttemptOutcomeKindV1.Succeeded,
-                        Result = emptyObj,
-                        ResultSchemaId = "jobs.permit",
-                        ResultDigest = ServerStepStore.ComputePrefixedSha256(emptyObj),
-                    },
-                    http.RequestAborted);
+                await ProcessJsonSerializerAsync(callbackBaseUri, callbackClient, http);
             });
         });
 
@@ -1829,22 +1783,24 @@ public sealed partial class BifrostServerTests
                     return;
                 }
 
-                if (activity.GetTagItem("db.namespace") is string ns &&
-                    string.Equals(ns, databaseName, StringComparison.Ordinal))
+                if (!(activity.GetTagItem("db.namespace") is string ns &&
+                    string.Equals(ns, databaseName, StringComparison.Ordinal)))
                 {
-                    string? stmt = (activity.GetTagItem("db.query.text") ?? activity.GetTagItem("db.statement")) as string;
-                    if (stmt is not null &&
-                        (stmt.Contains("bifrost_server.workflow_run", StringComparison.Ordinal) ||
-                         stmt.Contains("recover_", StringComparison.Ordinal)))
-                    {
-                        return;
-                    }
+                    return;
+                }
 
-                    Interlocked.Increment(ref totalDrainStatements);
-                    if (stmt is not null && stmt.Contains("FROM bifrost_effects.review_case", StringComparison.Ordinal))
-                    {
-                        Interlocked.Increment(ref reviewCaseProbes);
-                    }
+                string? stmt = (activity.GetTagItem("db.query.text") ?? activity.GetTagItem("db.statement")) as string;
+                if (stmt is not null &&
+                    (stmt.Contains("bifrost_server.workflow_run", StringComparison.Ordinal) ||
+                     stmt.Contains("recover_", StringComparison.Ordinal)))
+                {
+                    return;
+                }
+
+                Interlocked.Increment(ref totalDrainStatements);
+                if (stmt is not null && stmt.Contains("FROM bifrost_effects.review_case", StringComparison.Ordinal))
+                {
+                    Interlocked.Increment(ref reviewCaseProbes);
                 }
             },
         };
@@ -1950,6 +1906,93 @@ public sealed partial class BifrostServerTests
         await Assert.That(clean2048.PgStatReviewCalls).IsEqualTo(0L);
         await Assert.That(clean2048.StmtsPerJob).IsLessThanOrEqualTo(0.15);
         await Assert.That(clean2048.WalPerJob).IsLessThan(900.0);
+
+        static async ValueTask ProcessJsonSerializerAsync(Uri? callbackBaseUri, HttpClient callbackClient, HttpContext http)
+        {
+            var req = (await JsonSerializer.DeserializeAsync<StepExecuteRequestV1>(http.Request.Body, WireOptions, http.RequestAborted)) ?? throw new InvalidOperationException("Expected non-null value.");
+            if (string.Equals(req.JobName, "permit-job", StringComparison.Ordinal))
+            {
+                await HandleProcessJsonSerializerAsync(callbackBaseUri, callbackClient, http, req);
+            }
+
+            http.Response.StatusCode = StatusCodes.Status200OK;
+            http.Response.ContentType = "application/x-ndjson";
+            JsonElement emptyObj = JsonSerializer.SerializeToElement(new { });
+            await WriteNdjsonFrameAsync(
+                http.Response,
+                new StepCompletedFrameV1
+                {
+                    Outcome = StepAttemptOutcomeKindV1.Succeeded,
+                    Result = emptyObj,
+                    ResultSchemaId = "jobs.permit",
+                    ResultDigest = ServerStepStore.ComputePrefixedSha256(emptyObj),
+                },
+                http.RequestAborted);
+
+            static async ValueTask HandleProcessJsonSerializerAsync(
+                Uri? callbackBaseUri,
+                HttpClient callbackClient,
+                HttpContext http,
+                StepExecuteRequestV1 req)
+            {
+                JsonElement inputElement = req.Input is JsonElement el
+                    ? el
+                    : JsonSerializer.SerializeToElement(req.Input, WireOptions);
+                string mode = inputElement.GetProperty("mode").GetString()!;
+                Uri serverUri = Volatile.Read(ref callbackBaseUri) ?? throw new InvalidOperationException("Expected non-null value.");
+
+                if (string.Equals(mode, "none", StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                JsonElement effectPayload = JsonSerializer.SerializeToElement(new { op = req.OperationKey }, WireOptions);
+                string digest = ServerStepStore.ComputePrefixedSha256(effectPayload);
+                using var authResp = await callbackClient.PostAsync(
+                    new Uri(serverUri, "/bifrost/v1/effects:authorize"),
+                    JsonContent(new EffectAuthorizeRequestV1
+                    {
+                        ProtocolVersion = "1.0",
+                        Tenant = req.Tenant,
+                        InvocationId = req.InvocationId,
+                        WorkId = req.WorkId,
+                        EffectScope = req.EffectScope,
+                        LeaseToken = req.LeaseToken,
+                        EffectKey = "permit:" + req.OperationKey,
+                        Resource = "billing.charges",
+                        PayloadDigest = digest,
+                    }),
+                    http.RequestAborted);
+                authResp.EnsureSuccessStatusCode();
+                var authBody = (await JsonSerializer.DeserializeAsync<EffectAuthorizeResponseV1>(
+                    await authResp.Content.ReadAsStreamAsync(http.RequestAborted),
+                    WireOptions,
+                    http.RequestAborted)) ?? throw new InvalidOperationException("Expected non-null value.");
+
+                if (!string.Equals(mode, "confirmed", StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                using var obsResp = await callbackClient.PostAsync(
+                    new Uri(serverUri, "/bifrost/v1/effects:observe"),
+                    JsonContent(new EffectObserveRequestV1
+                    {
+                        ProtocolVersion = "1.0",
+                        Tenant = req.Tenant,
+                        InvocationId = req.InvocationId,
+                        WorkId = req.WorkId,
+                        EffectScope = req.EffectScope,
+                        LeaseToken = req.LeaseToken,
+                        PermitId = authBody.PermitId ?? throw new InvalidOperationException("Expected non-null value."),
+                        EffectKey = "permit:" + req.OperationKey,
+                        Outcome = EffectObservationDispositionV1.Applied,
+                        Observation = new { confirmed = true },
+                    }),
+                    http.RequestAborted);
+                obsResp.EnsureSuccessStatusCode();
+            }
+        }
     }
 
     [Test]
@@ -2133,15 +2176,19 @@ public sealed partial class BifrostServerTests
                         return;
                     }
 
-                    if (activity.GetTagItem("db.namespace") is string ns &&
-                        string.Equals(ns, databaseName, StringComparison.Ordinal))
+                    if (!(activity.GetTagItem("db.namespace") is string ns &&
+                        string.Equals(ns, databaseName, StringComparison.Ordinal)))
                     {
-                        string? stmt = (activity.GetTagItem("db.query.text") ?? activity.GetTagItem("db.statement")) as string;
-                        if (stmt is not null && stmt.Contains("hashtextextended(deployment_id", StringComparison.Ordinal))
-                        {
-                            Interlocked.Increment(ref fingerprintActivityCalls);
-                        }
+                        return;
                     }
+
+                    string? stmt = (activity.GetTagItem("db.query.text") ?? activity.GetTagItem("db.statement")) as string;
+                    if (!(stmt is not null && stmt.Contains("hashtextextended(deployment_id", StringComparison.Ordinal)))
+                    {
+                        return;
+                    }
+
+                    Interlocked.Increment(ref fingerprintActivityCalls);
                 },
             };
             ActivitySource.AddActivityListener(listener);

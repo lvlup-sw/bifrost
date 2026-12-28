@@ -432,24 +432,12 @@ public sealed class AgentSessionLeaseLockWaitTests
             {
                 if (workloadSource is not null)
                 {
-                    try
-                    {
-                        await workloadSource.DisposeAsync();
-                    }
-                    catch
-                    {
-                    }
+                    await ProcessWorkloadSourceAsync(workloadSource);
                 }
 
                 if (role is not null)
                 {
-                    try
-                    {
-                        await role.DisposeAsync();
-                    }
-                    catch
-                    {
-                    }
+                    await ProcessRoleAsync(role);
                 }
 
                 try
@@ -461,6 +449,28 @@ public sealed class AgentSessionLeaseLockWaitTests
                 }
 
                 throw;
+            }
+
+            static async ValueTask ProcessWorkloadSourceAsync(NpgsqlDataSource workloadSource)
+            {
+                try
+                {
+                    await workloadSource.DisposeAsync();
+                }
+                catch
+                {
+                }
+            }
+
+            static async ValueTask ProcessRoleAsync(LockWaitWorkloadRole role)
+            {
+                try
+                {
+                    await role.DisposeAsync();
+                }
+                catch
+                {
+                }
             }
         }
 

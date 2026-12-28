@@ -314,6 +314,11 @@ public sealed partial class ServiceDefinitionV4FixtureTests
 
         for (int index = 0; index < verdicts.Count; index++)
         {
+            await ProcessVerdictsAsync(verdicts, entries, index);
+        }
+
+        static async ValueTask ProcessVerdictsAsync(JsonArray verdicts, JsonArray entries, int index)
+        {
             var verdict = verdicts[index];
             var entry = entries[index];
             var name = (string)entry!["name"]!;
@@ -441,15 +446,17 @@ public sealed partial class ServiceDefinitionV4FixtureTests
             var pattern = new Regex((string)expressions[scalar]!["pattern"]!, RegexOptions.CultureInvariant);
             var valid = (bool)entry["valid"]!;
             await Assert.That(pattern.IsMatch(value)).IsEqualTo(valid).Because($"{name}: .NET reads the pattern of {scalar} as JSON Schema does.");
-            if (type == "instant")
+            if (type != "instant")
             {
-                var parsed = DateTimeOffset.TryParseExact(
-                    value, "yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var instant);
-                await Assert.That(parsed).IsEqualTo(valid).Because($"{name}: .NET reads exactly the instants that the pattern accepts.");
-                if (parsed)
-                {
-                    await Assert.That(instant.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture)).IsEqualTo(value);
-                }
+                continue;
+            }
+
+            var parsed = DateTimeOffset.TryParseExact(
+                value, "yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var instant);
+            await Assert.That(parsed).IsEqualTo(valid).Because($"{name}: .NET reads exactly the instants that the pattern accepts.");
+            if (parsed)
+            {
+                await Assert.That(instant.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture)).IsEqualTo(value);
             }
         }
 
@@ -576,6 +583,43 @@ public sealed partial class ServiceDefinitionV4FixtureTests
 
         foreach (var entry in entries)
         {
+            ProcessEntry(faults, pinned, programs, covered, entry);
+        }
+
+        foreach (var entry in entries.Where(e => (string)e!["root"]! == "ServiceSchemaAdapterV4"))
+        {
+            var name = (string)entry!["name"]!;
+            foreach (var side in new[] { "source", "target" })
+            {
+                var reference = entry["document"]![side]!;
+                var id = (string)reference["id"]!;
+                covered[name].Add($"/{side}/digest");
+                if (!(!pinned.TryGetValue(id, out var digest) || digest != (string)reference["digest"]!))
+                {
+                    continue;
+                }
+
+                faults.Add($"{name}: the {side} schema {id} is not pinned with that digest in a fixture program.");
+            }
+        }
+
+        foreach (var entry in entries)
+        {
+            var name = (string)entry!["name"]!;
+            faults.AddRange(DigestStrings(entry["document"], string.Empty)
+                .Where(d => !covered[name].Contains(d.Path))
+                .Select(d => $"{name}: the digest {d.Digest} at {d.Path} is covered by no rule."));
+        }
+
+        return faults;
+
+        static void ProcessEntry(
+            List<string> faults,
+            Dictionary<string, string> pinned,
+            (string Digest, JsonNode Document)[] programs,
+            Dictionary<string, HashSet<string>> covered,
+            JsonNode entry)
+        {
             var name = (string)entry!["name"]!;
             var paths = covered[name] = new HashSet<string>(StringComparer.Ordinal);
             var document = entry["document"]!;
@@ -602,41 +646,30 @@ public sealed partial class ServiceDefinitionV4FixtureTests
                 var migrations = workflows[w]!["migrations"]?.AsArray() ?? [];
                 for (var m = 0; m < migrations.Count; m++)
                 {
-                    var source = migrations[m]!["source"]!;
-                    var digest = (string)source["graphDigest"]!;
-                    paths.Add($"/workflows/{w}/migrations/{m}/source/graphDigest");
-                    if (!programs.Any(p => p.Digest == digest && DeclaresWorkflow(p.Document, source["workflow"]!)))
-                    {
-                        faults.Add($"{name}: the run migration names {digest}, which is no fixture program that declares its source workflow.");
-                    }
+                    ProcessMigrations(faults, programs, name, paths, w, migrations, m);
                 }
             }
-        }
 
-        foreach (var entry in entries.Where(e => (string)e!["root"]! == "ServiceSchemaAdapterV4"))
-        {
-            var name = (string)entry!["name"]!;
-            foreach (var side in new[] { "source", "target" })
+            static void ProcessMigrations(
+                List<string> faults,
+                (string Digest, JsonNode Document)[] programs,
+                string name,
+                HashSet<string> paths,
+                int w,
+                JsonArray migrations,
+                int m)
             {
-                var reference = entry["document"]![side]!;
-                var id = (string)reference["id"]!;
-                covered[name].Add($"/{side}/digest");
-                if (!pinned.TryGetValue(id, out var digest) || digest != (string)reference["digest"]!)
+                var source = migrations[m]!["source"]!;
+                var digest = (string)source["graphDigest"]!;
+                paths.Add($"/workflows/{w}/migrations/{m}/source/graphDigest");
+                if (programs.Any(p => p.Digest == digest && DeclaresWorkflow(p.Document, source["workflow"]!)))
                 {
-                    faults.Add($"{name}: the {side} schema {id} is not pinned with that digest in a fixture program.");
+                    return;
                 }
+
+                faults.Add($"{name}: the run migration names {digest}, which is no fixture program that declares its source workflow.");
             }
         }
-
-        foreach (var entry in entries)
-        {
-            var name = (string)entry!["name"]!;
-            faults.AddRange(DigestStrings(entry["document"], string.Empty)
-                .Where(d => !covered[name].Contains(d.Path))
-                .Select(d => $"{name}: the digest {d.Digest} at {d.Path} is covered by no rule."));
-        }
-
-        return faults;
     }
 
     private static bool DeclaresWorkflow(JsonNode program, JsonNode key) =>

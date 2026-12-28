@@ -205,10 +205,12 @@ public static class TracePortableProgram
                     throw new InvalidOperationException("The portable form of '" + document.Name + "' does not have the function positions of the legacy form.");
                 }
 
-                if (was is not null)
+                if (was is null)
                 {
-                    ids[now!.Id] = was.Id;
+                    continue;
                 }
+
+                ids[now!.Id] = was.Id;
             }
         }
 

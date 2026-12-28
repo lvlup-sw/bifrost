@@ -56,10 +56,12 @@ public sealed class AgwfSingleSourceTests
                 }
 
                 var text = await File.ReadAllTextAsync(file);
-                if (AgwfLiteral.IsMatch(text))
+                if (!AgwfLiteral.IsMatch(text))
                 {
-                    offenders.Add(Path.GetRelativePath(srcRoot, file));
+                    continue;
                 }
+
+                offenders.Add(Path.GetRelativePath(srcRoot, file));
             }
         }
 

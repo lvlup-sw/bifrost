@@ -191,102 +191,111 @@ public sealed partial class ServiceDeclarationTests
             await Assert.That(legacy.Text).Contains(" approved ").And.Contains(" refused ").And.Contains(" manual ");
             var sdk = await RunPaymentProbe(root.FullName, "--version");
             await Assert.That(sdk.Exit).IsEqualTo(0).Because(sdk.Text);
-            if (!sdk.Text.Trim().StartsWith("10.", StringComparison.Ordinal))
+            if (sdk.Text.Trim().StartsWith("10.", StringComparison.Ordinal))
             {
-                await VerifyPaymentReferences(Binary("net11.0"), ".NETCoreApp,Version=v11.0");
-                var checkpoints = Path.Combine(temp.FullName, "orders.txt");
-                await File.WriteAllTextAsync(checkpoints, legacy.Text);
-                var native = await RunPaymentProbe(root.FullName, Binary("net11.0"), fixture, checkpoints);
-                await Assert.That(native.Exit).IsEqualTo(0).Because(native.Text);
-                await Assert.That(native.Text).IsEqualTo(legacy.Text);
-                await File.WriteAllTextAsync(checkpoints, native.Text);
-                var replay = await RunPaymentProbe(root.FullName, Binary("net10.0"), fixture, checkpoints);
-                await Assert.That(replay.Exit).IsEqualTo(0).Because(replay.Text);
-                await Assert.That(replay.Text).IsEqualTo(native.Text);
-                await File.AppendAllTextAsync(program, """
+                return;
+            }
 
-                    public union FieldOnly(Authorized, Declined);
-                    public sealed record FieldReceipt
-                    {
-                        [JsonInclude] public FieldOnly Decision;
-                    }
+            await VerifyPaymentReferences(Binary("net11.0"), ".NETCoreApp,Version=v11.0");
+            var checkpoints = Path.Combine(temp.FullName, "orders.txt");
+            await File.WriteAllTextAsync(checkpoints, legacy.Text);
+            var native = await RunPaymentProbe(root.FullName, Binary("net11.0"), fixture, checkpoints);
+            await Assert.That(native.Exit).IsEqualTo(0).Because(native.Text);
+            await Assert.That(native.Text).IsEqualTo(legacy.Text);
+            await File.WriteAllTextAsync(checkpoints, native.Text);
+            var replay = await RunPaymentProbe(root.FullName, Binary("net10.0"), fixture, checkpoints);
+            await Assert.That(replay.Exit).IsEqualTo(0).Because(replay.Text);
+            await Assert.That(replay.Text).IsEqualTo(native.Text);
+            await File.AppendAllTextAsync(program, """
 
-                    public union Conditional(Authorized, Declined);
-                    public union DeepDecision(Authorized, Declined);
-                    public union SequenceDecision(Authorized, Declined);
-                    public union MemoryDecision(Authorized, Declined);
-                    public union NullableDecision(Authorized, Declined);
-                    public sealed class Expanding<T>
-                    {
-                        public Expanding<List<T>>? More { get; init; }
-                    }
-                    public record Link<T>(T Value, Link<T>? Next);
-                    public union Unversioned(Authorized, Declined);
-                    public union InheritedDecision(Authorized, Declined);
-                    [JsonConverter(typeof(string))]
-                    public union InvalidConverter(Authorized, Declined);
-                    [JsonConverter(typeof(PaymentConverter))]
-                    public union WrongTarget(Authorized, Declined);
-                    public union IgnoredDecision(Authorized, Declined);
-
-                    public record BaseOrder
-                    {
-                        public InheritedDecision Inherited { get; init; }
-                    }
-
-                    public sealed record DerivedOrder : BaseOrder;
-                    [Workflow("audit", 1, "audit.v1")]
-                    public sealed class Audit : Workflow<DerivedOrder>
-                    {
-                        public override WorkflowPlan<DerivedOrder> Flow => [Delay("wait", TimeSpan.FromDays(1)), Finish("done")];
-                    }
-
-                    public sealed class Receipt
-                    {
-                        public Unversioned Decision { get; init; }
-                        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-                        public Conditional Optional { get; init; }
-                        public Link<Dictionary<string, DeepDecision[]>>? Chain { get; init; }
-                        public IEnumerable<SequenceDecision>? Decisions { get; init; }
-                        public ReadOnlyMemory<MemoryDecision> Buffer { get; init; }
-                        public NullableDecision? OptionalDecision { get; init; }
-                        public Expanding<string>? Unsupported { get; init; }
-                        [JsonIgnore, JsonInclude] public IgnoredDecision IgnoredField;
-                        public InvalidConverter Invalid { get; init; }
-                        public WrongTarget Other { get; init; }
-                        [JsonIgnore] public IgnoredDecision Ignored { get; init; }
-                        public Receipt? Previous { get; init; }
-                    }
-                    """);
-                await File.WriteAllTextAsync(program, (await File.ReadAllTextAsync(program))
-                    .Replace("IncludesWorkflow<Pay>", "IncludesWorkflow<Pay>, IncludesWorkflow<Audit>", StringComparison.Ordinal)
-                    .Replace("public static Job<string, PaymentDecision> Charge", """
-                        public static Job<FieldReceipt, string> Field { get; } = new("field", 1)
-                            { Pool = Billing, InputSchema = "field", ResultSchema = "id", HandlerKey = "field" };
-                        public static Job<string, Receipt> Bad { get; } = new("bad", 1)
-                            { Pool = Billing, InputSchema = "id", ResultSchema = "bad", HandlerKey = "bad" };
-                        public static Job<string, PaymentDecision> Charge
-                        """, StringComparison.Ordinal));
-                foreach (var role in new[] { "Coordinator", "Dispatcher", "Worker" })
+                public union FieldOnly(Authorized, Declined);
+                public sealed record FieldReceipt
                 {
-                    var rejected = await RunPaymentProbe(root.FullName, "build", project, repo, artifacts, "-c", configuration,
-                        "--no-restore", "-f", "net11.0", "-p:BifrostServiceRole=" + role);
-                    await Assert.That(rejected.Exit).IsNotEqualTo(0);
-                    await Assert.That(rejected.Text).Contains("BF119").Because(rejected.Text);
-                    var diagnostics = rejected.Text.Split('\n').Where(line => line.Contains("BF119", StringComparison.Ordinal));
-                    var messages = string.Join("\n", diagnostics);
-                    await Assert.That(messages).Contains("'Unversioned'").And.Contains("'InheritedDecision'");
-                    await Assert.That(messages).Contains("'InvalidConverter'").And.Contains("'WrongTarget'");
-                    await Assert.That(messages).Contains("'FieldOnly'").And.Contains("'Conditional'").And.Contains("'DeepDecision'");
-                    await Assert.That(messages).Contains("'SequenceDecision'").And.Contains("'Expanding'");
-                    await Assert.That(messages).Contains("'MemoryDecision'").And.Contains("'NullableDecision'");
-                    await Assert.That(messages).DoesNotContain("'IgnoredDecision'");
+                    [JsonInclude] public FieldOnly Decision;
                 }
+
+                public union Conditional(Authorized, Declined);
+                public union DeepDecision(Authorized, Declined);
+                public union SequenceDecision(Authorized, Declined);
+                public union MemoryDecision(Authorized, Declined);
+                public union NullableDecision(Authorized, Declined);
+                public sealed class Expanding<T>
+                {
+                    public Expanding<List<T>>? More { get; init; }
+                }
+                public record Link<T>(T Value, Link<T>? Next);
+                public union Unversioned(Authorized, Declined);
+                public union InheritedDecision(Authorized, Declined);
+                [JsonConverter(typeof(string))]
+                public union InvalidConverter(Authorized, Declined);
+                [JsonConverter(typeof(PaymentConverter))]
+                public union WrongTarget(Authorized, Declined);
+                public union IgnoredDecision(Authorized, Declined);
+
+                public record BaseOrder
+                {
+                    public InheritedDecision Inherited { get; init; }
+                }
+
+                public sealed record DerivedOrder : BaseOrder;
+                [Workflow("audit", 1, "audit.v1")]
+                public sealed class Audit : Workflow<DerivedOrder>
+                {
+                    public override WorkflowPlan<DerivedOrder> Flow => [Delay("wait", TimeSpan.FromDays(1)), Finish("done")];
+                }
+
+                public sealed class Receipt
+                {
+                    public Unversioned Decision { get; init; }
+                    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+                    public Conditional Optional { get; init; }
+                    public Link<Dictionary<string, DeepDecision[]>>? Chain { get; init; }
+                    public IEnumerable<SequenceDecision>? Decisions { get; init; }
+                    public ReadOnlyMemory<MemoryDecision> Buffer { get; init; }
+                    public NullableDecision? OptionalDecision { get; init; }
+                    public Expanding<string>? Unsupported { get; init; }
+                    [JsonIgnore, JsonInclude] public IgnoredDecision IgnoredField;
+                    public InvalidConverter Invalid { get; init; }
+                    public WrongTarget Other { get; init; }
+                    [JsonIgnore] public IgnoredDecision Ignored { get; init; }
+                    public Receipt? Previous { get; init; }
+                }
+                """);
+            await File.WriteAllTextAsync(program, (await File.ReadAllTextAsync(program))
+                .Replace("IncludesWorkflow<Pay>", "IncludesWorkflow<Pay>, IncludesWorkflow<Audit>", StringComparison.Ordinal)
+                .Replace("public static Job<string, PaymentDecision> Charge", """
+                    public static Job<FieldReceipt, string> Field { get; } = new("field", 1)
+                        { Pool = Billing, InputSchema = "field", ResultSchema = "id", HandlerKey = "field" };
+                    public static Job<string, Receipt> Bad { get; } = new("bad", 1)
+                        { Pool = Billing, InputSchema = "id", ResultSchema = "bad", HandlerKey = "bad" };
+                    public static Job<string, PaymentDecision> Charge
+                    """, StringComparison.Ordinal));
+            foreach (var role in new[] { "Coordinator", "Dispatcher", "Worker" })
+            {
+                var rejected = await RunPaymentProbe(root.FullName, "build", project, repo, artifacts, "-c", configuration,
+                    "--no-restore", "-f", "net11.0", "-p:BifrostServiceRole=" + role);
+                await Assert.That(rejected.Exit).IsNotEqualTo(0);
+                await Assert.That(rejected.Text).Contains("BF119").Because(rejected.Text);
+                var diagnostics = ProcessRole(rejected);
+                var messages = string.Join("\n", diagnostics);
+                await Assert.That(messages).Contains("'Unversioned'").And.Contains("'InheritedDecision'");
+                await Assert.That(messages).Contains("'InvalidConverter'").And.Contains("'WrongTarget'");
+                await Assert.That(messages).Contains("'FieldOnly'").And.Contains("'Conditional'").And.Contains("'DeepDecision'");
+                await Assert.That(messages).Contains("'SequenceDecision'").And.Contains("'Expanding'");
+                await Assert.That(messages).Contains("'MemoryDecision'").And.Contains("'NullableDecision'");
+                await Assert.That(messages).DoesNotContain("'IgnoredDecision'");
             }
         }
         finally
         {
             temp.Delete(true);
+        }
+
+        static IEnumerable<string>? ProcessRole((int Exit, string Text) rejected)
+        {
+            var diagnostics = rejected.Text.Split('\n').Where(line => line.Contains("BF119", StringComparison.Ordinal));
+
+            return diagnostics;
         }
     }
 

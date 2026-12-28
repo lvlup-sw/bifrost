@@ -243,18 +243,7 @@ internal static class SurvivorChecks
                 var path = uri.Segments.Select(s => s.Trim('/')).ToArray();
                 if (uri.Query.StartsWith("?include", StringComparison.Ordinal))
                 {
-                    var jobs = Steps.Select((s, i) => (JsonNode)new JsonObject { ["id"] = Id(i), ["step_key"] = s, ["type"] = "script", ["state"] = "passed", ["exit_status"] = 0, ["soft_failed"] = SoftFail && i == 2 }).ToArray();
-                    return Json(new JsonObject
-                    {
-                        ["id"] = Id(8),
-                        ["number"] = 1,
-                        ["commit"] = Commit,
-                        ["branch"] = tag,
-                        ["source"] = "webhook",
-                        ["state"] = "passed",
-                        ["pipeline"] = new JsonObject { ["id"] = Id(9), ["slug"] = Release.ReleaseContract.Pipeline },
-                        ["jobs"] = new JsonArray(jobs)
-                    });
+                    return ProcessSelect(tag);
                 }
 
                 var job = path[Array.IndexOf(path, "jobs") + 1];
@@ -267,13 +256,15 @@ internal static class SurvivorChecks
 
                 for (var i = 0; i < names.Length; i++)
                 {
-                    if (Id(100 + i) == path[^2])
-                {
+                    if (!(Id(100 + i) == path[^2]))
+                    {
+                        continue;
+                    }
+
                     var name = names[i];
                     var data = name == Manifest ? ManifestBytes() : File.ReadAllBytes(Path.Combine(source.FullName, name));
-                    if (Corrupt && name.EndsWith(".nupkg", StringComparison.Ordinal)) data = [1, 2, 3];
+                    ProcessNames(name, ref data);
                     return data;
-                }
                 }
             }
 
@@ -313,6 +304,27 @@ internal static class SurvivorChecks
             }
 
             throw new InvalidDataException("Unexpected fixture URI " + uri.AbsolutePath);
+
+            byte[]? ProcessSelect(string tag)
+            {
+                var jobs = Steps.Select((s, i) => (JsonNode)new JsonObject { ["id"] = Id(i), ["step_key"] = s, ["type"] = "script", ["state"] = "passed", ["exit_status"] = 0, ["soft_failed"] = SoftFail && i == 2 }).ToArray();
+                return Json(new JsonObject
+                {
+                    ["id"] = Id(8),
+                    ["number"] = 1,
+                    ["commit"] = Commit,
+                    ["branch"] = tag,
+                    ["source"] = "webhook",
+                    ["state"] = "passed",
+                    ["pipeline"] = new JsonObject { ["id"] = Id(9), ["slug"] = Release.ReleaseContract.Pipeline },
+                    ["jobs"] = new JsonArray(jobs)
+                });
+            }
+
+            void ProcessNames(string name, ref byte[]? data)
+            {
+                if (Corrupt && name.EndsWith(".nupkg", StringComparison.Ordinal)) data = [1, 2, 3];
+            }
         }
     }
 }

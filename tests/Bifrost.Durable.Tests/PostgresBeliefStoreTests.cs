@@ -37,12 +37,7 @@ public sealed class PostgresBeliefStoreTests
 
         var workers = Enumerable.Range(0, Workers).Select(worker => Task.Run(async () =>
         {
-            var store = stores[worker % stores.Length];
-            for (var i = 0; i < UpdatesPerWorker; i++)
-            {
-                var result = await store.UpdateBeliefAsync(agent, "reasoning", success: i % 4 != 0);
-                await Assert.That(result.IsSuccess).IsTrue();
-            }
+            await ProcessStoreAsync(stores, agent, worker);
         }));
         await Task.WhenAll(workers);
 
@@ -52,6 +47,16 @@ public sealed class PostgresBeliefStoreTests
         await Assert.That(belief.Alpha).IsEqualTo(AgentBelief.DefaultPriorAlpha + successes);
         await Assert.That(belief.Beta).IsEqualTo(AgentBelief.DefaultPriorBeta + failures);
         await Assert.That(belief.ObservationCount).IsEqualTo(Workers * UpdatesPerWorker);
+
+        static async ValueTask ProcessStoreAsync(PostgresBeliefStore[] stores, string agent, int worker)
+        {
+            var store = stores[worker % stores.Length];
+            for (var i = 0; i < UpdatesPerWorker; i++)
+            {
+                var result = await store.UpdateBeliefAsync(agent, "reasoning", success: i % 4 != 0);
+                await Assert.That(result.IsSuccess).IsTrue();
+            }
+        }
     }
 
     /// <remarks>The credits 0.25 and 0.75 are exact in binary, so the sums compare exactly.</remarks>
@@ -68,12 +73,7 @@ public sealed class PostgresBeliefStoreTests
 
         await Task.WhenAll(Enumerable.Range(0, Workers).Select(worker => Task.Run(async () =>
         {
-            var store = stores[worker % 2];
-            for (var i = 0; i < OutcomesPerWorker; i++)
-            {
-                var credit = (worker + i) % 2 == 0 ? 0.25 : 0.75;
-                await store.ApplyOutcomeAsync(agent, "review", new AgentOutcome { Success = true, Confidence = credit });
-            }
+            await ProcessStoreAsync(stores, agent, worker);
         })));
 
         var belief = (await stores[0].GetBeliefAsync(agent, "review")).Value;
@@ -82,6 +82,16 @@ public sealed class PostgresBeliefStoreTests
         await Assert.That(belief.ObservationCount).IsEqualTo(Outcomes);
         await Assert.That(async () => await stores[0].ApplyOutcomeAsync(agent, "review", new AgentOutcome { Success = true, Confidence = 1.5 }))
             .Throws<ArgumentOutOfRangeException>();
+
+        static async ValueTask ProcessStoreAsync(IBeliefStore[] stores, string agent, int worker)
+        {
+            var store = stores[worker % 2];
+            for (var i = 0; i < OutcomesPerWorker; i++)
+            {
+                var credit = (worker + i) % 2 == 0 ? 0.25 : 0.75;
+                await store.ApplyOutcomeAsync(agent, "review", new AgentOutcome { Success = true, Confidence = credit });
+            }
+        }
     }
 
     [Test]

@@ -328,10 +328,7 @@ public sealed partial class WorkflowCoordinatorTests
                     kernelRun.Workflow.Version,
                     kernelRun.Scope,
                     ct);
-                string[] kernelNodes = checkpoints
-                    .OrderBy(c => c.Revision)
-                    .Select(c => c.NodeKey)
-                    .ToArray();
+                var kernelNodes = ProcessCases(checkpoints);
 
                 await Assert.That(kernelNodes.SequenceEqual(expectedNodes)).IsTrue()
                     .Because($"case '{tag}' kernel step sequence must be [{string.Join(",", expectedNodes)}] (got [{string.Join(",", kernelNodes)}])");
@@ -340,6 +337,16 @@ public sealed partial class WorkflowCoordinatorTests
         finally
         {
             await DropCarrierSchemasAsync(kernelSchema);
+        }
+
+        static string[] ProcessCases(IReadOnlyList<StoredKernelCheckpointRow> checkpoints)
+        {
+            string[] kernelNodes = checkpoints
+                .OrderBy(c => c.Revision)
+                .Select(c => c.NodeKey)
+                .ToArray();
+
+            return kernelNodes;
         }
     }
 
@@ -353,6 +360,19 @@ public sealed partial class WorkflowCoordinatorTests
         var compiled = CompileThreeStepWorkflow();
 
         try
+        {
+            await HandleStartKernelClientHostAsync(ct, schema, baseConn, compiled);
+        }
+        finally
+        {
+            await DropCarrierSchemasAsync(schema);
+        }
+
+        static async ValueTask HandleStartKernelClientHostAsync(
+            CancellationToken ct,
+            string schema,
+            string baseConn,
+            CompiledService compiled)
         {
             await using var docHost = await StartKernelClientHostAsync(
                 compiled,
@@ -441,10 +461,6 @@ public sealed partial class WorkflowCoordinatorTests
                 await Assert.ThrowsAsync<WorkflowStartConflictException>(() =>
                     kernelHost.Coordinator.StartAsync(sharedRun, Json(9999), raceInputs, ct));
             }
-        }
-        finally
-        {
-            await DropCarrierSchemasAsync(schema);
         }
     }
 

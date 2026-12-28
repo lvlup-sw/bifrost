@@ -67,6 +67,13 @@ public class InvariantGuardTests
 
         foreach (var type in IdentityPublicTypes())
         {
+            ProcessType(offenders, type);
+        }
+
+        await Assert.That(offenders).IsEmpty();
+
+        static void ProcessType(List<string> offenders, Type type)
+        {
             const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static;
 
             foreach (var method in type.GetMethods(flags))
@@ -83,34 +90,38 @@ public class InvariantGuardTests
 
                 foreach (var p in method.GetParameters())
                 {
-                    if (p.ParameterType == typeof(Type))
+                    if (!(p.ParameterType == typeof(Type)))
                     {
-                        offenders.Add($"{type.FullName}.{method.Name}({p.Name}) takes System.Type");
+                        continue;
                     }
+
+                    offenders.Add($"{type.FullName}.{method.Name}({p.Name}) takes System.Type");
                 }
             }
 
             foreach (var prop in type.GetProperties(flags).Where(p => p.DeclaringType == type))
             {
-                if (prop.PropertyType == typeof(Type))
+                if (!(prop.PropertyType == typeof(Type)))
                 {
-                    offenders.Add($"{type.FullName}.{prop.Name} is System.Type");
+                    continue;
                 }
+
+                offenders.Add($"{type.FullName}.{prop.Name} is System.Type");
             }
 
             foreach (var ctor in type.GetConstructors(flags))
             {
                 foreach (var p in ctor.GetParameters())
                 {
-                    if (p.ParameterType == typeof(Type))
+                    if (!(p.ParameterType == typeof(Type)))
                     {
-                        offenders.Add($"{type.FullName} ctor({p.Name}) takes System.Type");
+                        continue;
                     }
+
+                    offenders.Add($"{type.FullName} ctor({p.Name}) takes System.Type");
                 }
             }
         }
-
-        await Assert.That(offenders).IsEmpty();
     }
 
     // Resolved by name so the internal AssociationBuilder<> is covered too —

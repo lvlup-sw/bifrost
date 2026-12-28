@@ -23,6 +23,17 @@ internal static partial class Program
     {
         try
         {
+            return HandleProbe(args);
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException
+            or KeyNotFoundException or InvalidOperationException or JsonException or XmlException or FormatException)
+        {
+            Console.Error.WriteLine(error.Message);
+            return 1;
+        }
+
+        static int HandleProbe(string[] args)
+        {
             switch (args)
             {
                 case ["probe", var probeProfile]:
@@ -50,7 +61,7 @@ internal static partial class Program
                     }
                     finally
                     {
-                        if (Directory.Exists(scratch)) Directory.Delete(scratch, recursive: true);
+                        CheckExists(scratch);
                     }
 
                     Console.WriteLine("Offline handoff verified: " + Path.GetFullPath(bundle));
@@ -94,12 +105,11 @@ internal static partial class Program
                     Console.Error.WriteLine("Usage: bifrost-release record|verify --profile PROFILE --tag TAG --commit SHA --directory DIR | verify-offline PROFILE DIR | verify-sdk TAG CONTRACTS_VERSION DIR");
                     return 2;
             }
-        }
-        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException
-            or KeyNotFoundException or InvalidOperationException or JsonException or XmlException or FormatException)
-        {
-            Console.Error.WriteLine(error.Message);
-            return 1;
+
+            static void CheckExists(string scratch)
+            {
+                if (Directory.Exists(scratch)) Directory.Delete(scratch, recursive: true);
+            }
         }
     }
 
@@ -186,10 +196,7 @@ internal static partial class Program
             else
             {
                 CheckNuget(input, identity.Id, identity.Kind, version, commit, paired && identity.Kind == "nuget" ? wire : null);
-                if (identity.Kind == "nuget")
-                {
-                    CheckFrameworks(bytes, name);
-                }
+                HandleCheckFrameworks(name, identity, bytes);
             }
 
             if (paired && identity.Kind != "symbols")
@@ -210,6 +217,14 @@ internal static partial class Program
 
         var manifest = new { commit, packages, profile, schema = ReleaseContract.PackagesSchema, tag, version };
         return Encoding.UTF8.GetBytes(JsonSerializer.Serialize(manifest, Canonical) + "\n");
+
+        static void HandleCheckFrameworks(string name, (string Id, string Kind) identity, byte[] bytes)
+        {
+            if (identity.Kind == "nuget")
+            {
+                CheckFrameworks(bytes, name);
+            }
+        }
     }
 
     /// <summary>
@@ -323,19 +338,7 @@ internal static partial class Program
             Require(entry.EntryType is TarEntryType.RegularFile or TarEntryType.V7RegularFile && entry.Length <= MetadataLimit, "Invalid TAR metadata.");
             if (entry.Name == "package/package.json")
             {
-                Require(!found, "Duplicate package.json.");
-                using var doc = JsonDocument.Parse(entry.DataStream!, new JsonDocumentOptions { AllowDuplicateProperties = false });
-                var pkg = doc.RootElement;
-                var repo = pkg.GetProperty("repository").GetProperty("url").GetString();
-                Require(pkg.GetProperty("name").GetString() == id && pkg.GetProperty("version").GetString() == version
-                    && pkg.GetProperty("license").GetString() == "Apache-2.0" && ValidRepository(repo?.StartsWith("git+", StringComparison.Ordinal) == true ? repo[4..] : repo),
-                    "Wrong embedded npm identity.");
-                if (id == SdkPackage)
-                {
-                    CheckSdkManifest(pkg, expectedContracts);
-                }
-
-                found = true;
+                HandleRequire(id, version, expectedContracts, ref found, entry);
             }
             else
             {
@@ -344,6 +347,23 @@ internal static partial class Program
         }
 
         Require(found, "Missing package.json.");
+
+        static void HandleRequire(string id, string version, string? expectedContracts, ref bool found, TarEntry entry)
+        {
+            Require(!found, "Duplicate package.json.");
+            using var doc = JsonDocument.Parse(entry.DataStream!, new JsonDocumentOptions { AllowDuplicateProperties = false });
+            var pkg = doc.RootElement;
+            var repo = pkg.GetProperty("repository").GetProperty("url").GetString();
+            Require(pkg.GetProperty("name").GetString() == id && pkg.GetProperty("version").GetString() == version
+                && pkg.GetProperty("license").GetString() == "Apache-2.0" && ValidRepository(repo?.StartsWith("git+", StringComparison.Ordinal) == true ? repo[4..] : repo),
+                "Wrong embedded npm identity.");
+            if (id == SdkPackage)
+            {
+                CheckSdkManifest(pkg, expectedContracts);
+            }
+
+            found = true;
+        }
     }
 
     internal const string SdkPackage = "@lvlup-sw/bifrost";

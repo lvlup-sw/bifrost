@@ -650,12 +650,14 @@ public sealed partial class ServerDeploymentRegistryTests
         var held = new DeterministicLatch();
         runtime.BeforeStepCommitProbe = async ct =>
         {
-            if (!held.IsReleased)
+            if (held.IsReleased)
             {
-                await using var lockRuns = new NpgsqlCommand("LOCK TABLE bifrost_server.workflow_run IN ACCESS EXCLUSIVE MODE", holder, hold);
-                await lockRuns.ExecuteNonQueryAsync(ct);
-                held.Release();
+                return;
             }
+
+            await using var lockRuns = new NpgsqlCommand("LOCK TABLE bifrost_server.workflow_run IN ACCESS EXCLUSIVE MODE", holder, hold);
+            await lockRuns.ExecuteNonQueryAsync(ct);
+            held.Release();
         };
 
         await runtime.StartWorkflowAsync(PortableTenant, PortableStart("late-flow", "passed", count: 5));

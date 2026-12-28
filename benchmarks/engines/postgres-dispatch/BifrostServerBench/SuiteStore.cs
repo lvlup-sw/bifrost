@@ -273,11 +273,13 @@ internal sealed class SuiteBarrier(string connectionString)
         }
 
         string have = await command.ExecuteScalarAsync() as string ?? "nothing";
-        if (have != want)
+        if (!(have != want))
         {
-            string problem = $"When {moment}, the store had '{have}' and not '{want}'.";
-            _broken.Enqueue(problem);
-            throw new InvalidOperationException(problem);
+            return;
         }
+
+        string problem = $"When {moment}, the store had '{have}' and not '{want}'.";
+        _broken.Enqueue(problem);
+        throw new InvalidOperationException(problem);
     }
 }

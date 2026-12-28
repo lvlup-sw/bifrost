@@ -164,30 +164,7 @@ public sealed partial class BifrostServerTests
                 {
                     if (item.EvaluateKind == BindingEvaluateKindV1.WorkflowStart)
                     {
-                        bool shortTimeout = false;
-                        if (item.CurrentState is not null)
-                        {
-                            var payloadElem = JsonSerializer.SerializeToElement(item.CurrentState.Payload, WireOptions);
-                            if (payloadElem.ValueKind == JsonValueKind.Object &&
-                                payloadElem.TryGetProperty("shortTimeout", out var st) &&
-                                st.ValueKind == JsonValueKind.True)
-                            {
-                                shortTimeout = true;
-                            }
-                        }
-
-                        results.Add(new BindingEvaluateResultV1
-                        {
-                            ItemId = item.ItemId,
-                            Succeeded = true,
-                            Continuation = new SpeculativeContinuationV1
-                            {
-                                ExpectedRunRevision = 0,
-                                NextState = TestValue.Required(item.CurrentState),
-                                NextNode = shortTimeout ? "fast-expiring-approval" : "manager-approval",
-                                LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
-                            },
-                        });
+                        ProcessItem(results, item);
                     }
                     else if (item.EvaluateKind == BindingEvaluateKindV1.SignalDelivered)
                     {
@@ -202,13 +179,7 @@ public sealed partial class BifrostServerTests
                         }
 
                         string outcome = "Rejected";
-                        if (item.Arguments is { Count: > 0 } &&
-                            JsonSerializer.SerializeToElement(item.Arguments[0], WireOptions) is { ValueKind: JsonValueKind.Object } argObj &&
-                            argObj.TryGetProperty("outcome", out var outProp) &&
-                            outProp.GetString() is { } parsed)
-                        {
-                            outcome = parsed;
-                        }
+                        HandleProcessItem(item, ref outcome);
 
                         var settled = MakeStateEnvelope(JsonSerializer.SerializeToElement(
                             new { stage = "decided", decisionOutcome = outcome },
@@ -331,6 +302,45 @@ public sealed partial class BifrostServerTests
         await Assert.That(timeoutAttached!.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
         var timeoutPayload = JsonSerializer.SerializeToElement(timeoutAttached.State.Payload, WireOptions);
         await Assert.That(timeoutPayload.GetProperty("decisionOutcome").GetString()).IsEqualTo("TimedOut");
+
+        static void ProcessItem(List<BindingEvaluateResultV1> results, BindingEvaluateItemV1 item)
+        {
+            bool shortTimeout = false;
+            if (item.CurrentState is not null)
+            {
+                var payloadElem = JsonSerializer.SerializeToElement(item.CurrentState.Payload, WireOptions);
+                if (payloadElem.ValueKind == JsonValueKind.Object &&
+                    payloadElem.TryGetProperty("shortTimeout", out var st) &&
+                    st.ValueKind == JsonValueKind.True)
+                {
+                    shortTimeout = true;
+                }
+            }
+
+            results.Add(new BindingEvaluateResultV1
+            {
+                ItemId = item.ItemId,
+                Succeeded = true,
+                Continuation = new SpeculativeContinuationV1
+                {
+                    ExpectedRunRevision = 0,
+                    NextState = TestValue.Required(item.CurrentState),
+                    NextNode = shortTimeout ? "fast-expiring-approval" : "manager-approval",
+                    LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                },
+            });
+        }
+
+        static void HandleProcessItem(BindingEvaluateItemV1 item, ref string outcome)
+        {
+            if (item.Arguments is { Count: > 0 } &&
+                JsonSerializer.SerializeToElement(item.Arguments[0], WireOptions) is { ValueKind: JsonValueKind.Object } argObj &&
+                argObj.TryGetProperty("outcome", out var outProp) &&
+                outProp.GetString() is { } parsed)
+            {
+                outcome = parsed;
+            }
+        }
     }
 
     private static CompiledService CompileServerApprovalCatalog()

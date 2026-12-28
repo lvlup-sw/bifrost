@@ -287,25 +287,7 @@ public sealed partial class WorkflowCoordinatorTests
 
             if (keepFaultPermanent)
             {
-                var reentered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                await using (var stillOut = await StartCarrierHostAsync(compiled, schema, async (input, _, token) =>
-                {
-                    if (input == 15)
-                    {
-                        reentered.TrySetResult();
-                        await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
-                    }
-
-                    return input + 10;
-                }, useWorkflowKernel: true))
-                {
-                    await reentered.Task.WaitAsync(ct);
-                    var mid = await stillOut.ReadRunAsync(run);
-                    await Assert.That(mid).IsNotNull();
-                    await Assert.That(mid!.TerminalOutcome).IsNull();
-                    await Assert.That(mid!.CurrentInvocation).IsNotNull();
-                }
-
+                await HandleStartCarrierHostAsync(ct, schema, compiled, run);
                 return;
             }
 
@@ -333,6 +315,34 @@ public sealed partial class WorkflowCoordinatorTests
         finally
         {
             await DropCarrierSchemasAsync(schema);
+        }
+
+        static async ValueTask HandleStartCarrierHostAsync(
+            CancellationToken ct,
+            string schema,
+            CompiledService compiled,
+            WorkflowRunIdentity run)
+        {
+            var reentered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            await using (var stillOut = await StartCarrierHostAsync(compiled, schema, async (input, _, token) =>
+            {
+                if (input == 15)
+                {
+                    reentered.TrySetResult();
+                    await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
+                }
+
+                return input + 10;
+            }, useWorkflowKernel: true))
+            {
+                await reentered.Task.WaitAsync(ct);
+                var mid = await stillOut.ReadRunAsync(run);
+                await Assert.That(mid).IsNotNull();
+                await Assert.That(mid!.TerminalOutcome).IsNull();
+                await Assert.That(mid!.CurrentInvocation).IsNotNull();
+            }
+
+            return;
         }
     }
 

@@ -151,10 +151,7 @@ public sealed class ServerRecoveryAndSoakTests
             }
             else
             {
-                while (runtime.KernelLaneBusyRetryCount == 0)
-                {
-                    await Task.Delay(10, token);
-                }
+                await ApplyPermitCommittingDuringSuccessQuaranAsync(token, runtime);
             }
         }
 
@@ -191,6 +188,16 @@ public sealed class ServerRecoveryAndSoakTests
                 """, observer);
             PgParamBuilder.For(blocked.Parameters).Text(fragment);
             while (await blocked.ExecuteScalarAsync(token) is not true)
+            {
+                await Task.Delay(10, token);
+            }
+        }
+
+        static async ValueTask ApplyPermitCommittingDuringSuccessQuaranAsync(
+            CancellationToken token,
+            ServerWorkflowRuntime runtime)
+        {
+            while (runtime.KernelLaneBusyRetryCount == 0)
             {
                 await Task.Delay(10, token);
             }
@@ -1579,19 +1586,7 @@ public sealed class ServerRecoveryAndSoakTests
 
             for (int i = 0; i < jobIds.Count; i++)
             {
-                ServerJobStatusReceipt? receipt = null;
-                for (int spin = 0; spin < 100; spin++)
-                {
-                    receipt = await runtime.GetJobStatusAsync("tenant-zow", jobIds[i]);
-                    if (receipt?.Status == "Succeeded")
-                    {
-                        break;
-                    }
-
-                    await Task.Delay(15);
-                }
-
-                await Assert.That(receipt?.Status).IsEqualTo("Succeeded");
+                await ProcessJobIdsAsync(runtime, jobIds, i);
             }
 
             using var client = CreateHttp2Client(serverApp.BaseUri, "tenant-zow");
@@ -1678,6 +1673,23 @@ public sealed class ServerRecoveryAndSoakTests
         finally
         {
             releaseCancelStep.TrySetResult(true);
+        }
+
+        static async ValueTask ProcessJobIdsAsync(ServerWorkflowRuntime runtime, IReadOnlyList<Guid> jobIds, int i)
+        {
+            ServerJobStatusReceipt? receipt = null;
+            for (int spin = 0; spin < 100; spin++)
+            {
+                receipt = await runtime.GetJobStatusAsync("tenant-zow", jobIds[i]);
+                if (receipt?.Status == "Succeeded")
+                {
+                    break;
+                }
+
+                await Task.Delay(15);
+            }
+
+            await Assert.That(receipt?.Status).IsEqualTo("Succeeded");
         }
     }
 
@@ -2246,11 +2258,7 @@ public sealed class ServerRecoveryAndSoakTests
                     {
                         if (Interlocked.Increment(ref failures) == 1)
                         {
-                            await using var live = source.CreateCommand("SELECT EXISTS (SELECT 1 FROM bifrost_server.workflow_run WHERE lease_expires_at > clock_timestamp())");
-                            while (await live.ExecuteScalarAsync(ct) is true)
-                            {
-                                await Task.Delay(1, ct);
-                            }
+                            await CreateCommandAsync(source, ct);
                         }
 
                         return new BindingEvaluateResultV1 { ItemId = item.ItemId, Succeeded = false };
@@ -2293,6 +2301,15 @@ public sealed class ServerRecoveryAndSoakTests
 
         await Assert.That(finished?.Status).IsEqualTo(ServerWorkflowRunStatus.Failed);
         await Assert.That(attempts.ToArray()).IsEquivalentTo([1, 2]);
+
+        static async ValueTask CreateCommandAsync(NpgsqlDataSource source, CancellationToken ct)
+        {
+            await using var live = source.CreateCommand("SELECT EXISTS (SELECT 1 FROM bifrost_server.workflow_run WHERE lease_expires_at > clock_timestamp())");
+            while (await live.ExecuteScalarAsync(ct) is true)
+            {
+                await Task.Delay(1, ct);
+            }
+        }
     }
 
     private static async Task<RunningApp> StartSdkWorkerAsync(
@@ -2574,16 +2591,7 @@ public sealed class ServerRecoveryAndSoakTests
             {
                 await using (var reader = await cmd.ExecuteReaderAsync())
                 {
-                    await reader.ReadAsync();
-                    int active = reader.GetInt32(0);
-                    int maxTenant = reader.GetInt32(1);
-                    int carriers = reader.GetInt32(2);
-                    int slots = reader.GetInt32(3);
-                    int openWork = reader.GetInt32(4);
-                    if (active != carriers + slots || active + openWork > poolCap || maxTenant > tenantCap)
-                    {
-                        capViolations.Add($"active={active} maxTenant={maxTenant} carriers={carriers} slots={slots} openWork={openWork}");
-                    }
+                    await HandleReadAsync(capViolations, reader);
                 }
 
                 await Task.Delay(2);
@@ -2697,6 +2705,20 @@ public sealed class ServerRecoveryAndSoakTests
             await Assert.That(rdr.GetInt32(0)).IsEqualTo(0);
             await Assert.That(rdr.GetInt32(1)).IsEqualTo(0);
             await Assert.That(rdr.GetInt32(2)).IsEqualTo(0);
+        }
+
+        static async ValueTask HandleReadAsync(List<string> capViolations, NpgsqlDataReader reader)
+        {
+            await reader.ReadAsync();
+            int active = reader.GetInt32(0);
+            int maxTenant = reader.GetInt32(1);
+            int carriers = reader.GetInt32(2);
+            int slots = reader.GetInt32(3);
+            int openWork = reader.GetInt32(4);
+            if (active != carriers + slots || active + openWork > poolCap || maxTenant > tenantCap)
+            {
+                capViolations.Add($"active={active} maxTenant={maxTenant} carriers={carriers} slots={slots} openWork={openWork}");
+            }
         }
     }
 

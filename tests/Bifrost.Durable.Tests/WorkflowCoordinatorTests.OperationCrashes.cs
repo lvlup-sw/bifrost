@@ -184,7 +184,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             foreach (var child in children)
             {
-                if (!child.HasExited) child.Kill(entireProcessTree: true);
+                ProcessChild(child);
                 await child.WaitForExitAsync();
                 child.Dispose();
             }
@@ -204,6 +204,11 @@ public sealed partial class WorkflowCoordinatorTests
             }
 
             return (child, await registered);
+        }
+
+        static void ProcessChild(Process child)
+        {
+            if (!child.HasExited) child.Kill(entireProcessTree: true);
         }
     }
 }

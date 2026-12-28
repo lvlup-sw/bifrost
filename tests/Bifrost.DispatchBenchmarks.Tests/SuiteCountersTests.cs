@@ -285,11 +285,13 @@ public sealed class SuiteCountersTests
 
             string[] rows = await File.ReadAllLinesAsync(FileOf("rows"));
             await Assert.That((code, rows.Length)).IsEqualTo(wrongResult ? (1, 1) : (0, 2));
-            if (!wrongResult)
+            if (wrongResult)
             {
-                Dictionary<string, string> cells = SuiteRow.Columns.Zip(rows[1].Split(',')).ToDictionary(cell => cell.First, cell => cell.Second);
-                await Assert.That((cells["stmts_per_unit"], cells["work_verified"], cells["census_verified"])).IsEqualTo(("2", "true", "true"));
+                return;
             }
+
+            Dictionary<string, string> cells = SuiteRow.Columns.Zip(rows[1].Split(',')).ToDictionary(cell => cell.First, cell => cell.Second);
+            await Assert.That((cells["stmts_per_unit"], cells["work_verified"], cells["census_verified"])).IsEqualTo(("2", "true", "true"));
         }
         finally
         {

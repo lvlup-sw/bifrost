@@ -80,11 +80,13 @@ public sealed class CodegenGuardTests
         string? committed = null;
         foreach (var file in Directory.GetFiles(generatedDir, "*.g.cs").OrderBy(f => f, StringComparer.Ordinal))
         {
-            if ((await File.ReadAllTextAsync(file)).Contains("{ get; init; }", StringComparison.Ordinal))
+            if (!(await File.ReadAllTextAsync(file)).Contains("{ get; init; }", StringComparison.Ordinal))
             {
-                committed = file;
-                break;
+                continue;
             }
+
+            committed = file;
+            break;
         }
 
         await Assert.That(committed).IsNotNull()

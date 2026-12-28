@@ -409,15 +409,17 @@ public static class GeneratorTestHelper
 
         foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
         {
-            if (!assembly.IsDynamic && !string.IsNullOrEmpty(assembly.Location))
+            if (!(!assembly.IsDynamic && !string.IsNullOrEmpty(assembly.Location)))
             {
-                try
-                {
-                    AddReference(assembly.Location);
-                }
-                catch
-                {
-                }
+                continue;
+            }
+
+            try
+            {
+                AddReference(assembly.Location);
+            }
+            catch
+            {
             }
         }
 

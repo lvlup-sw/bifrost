@@ -170,17 +170,22 @@ public sealed partial class ServerRemediationClustersTests
                 this.Committed++;
                 if (this.StallResponse || this.Lost-- > 0)
                 {
-                    response.Dispose();
-                    if (this.StallResponse)
-                    {
-                        await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(cancellationToken);
-                    }
-
-                    throw new HttpRequestException(HttpRequestError.ResponseEnded, "Simulated reply loss.");
+                    await HandleWaitUntilCanceledAsync(cancellationToken, response);
                 }
             }
 
             return response;
+
+            async ValueTask HandleWaitUntilCanceledAsync(CancellationToken cancellationToken, HttpResponseMessage response)
+            {
+                response.Dispose();
+                if (this.StallResponse)
+                {
+                    await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(cancellationToken);
+                }
+
+                throw new HttpRequestException(HttpRequestError.ResponseEnded, "Simulated reply loss.");
+            }
         }
     }
 }

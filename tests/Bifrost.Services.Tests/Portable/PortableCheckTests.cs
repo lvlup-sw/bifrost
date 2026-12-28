@@ -280,6 +280,13 @@ public sealed class PortableCheckTests
 
         for (int seed = 1; seed <= Programs; seed++)
         {
+            ProcessPrograms(useFits, outcome, states, seed);
+        }
+
+        return outcome;
+
+        static void ProcessPrograms(bool useFits, PropertyOutcome outcome, Dictionary<string, JsonElement> states, int seed)
+        {
             var compilation = ServiceCompiler.CompileJson(Generated(seed).ToJsonString());
             if (compilation.Service is not { } service)
             {
@@ -289,7 +296,7 @@ public sealed class PortableCheckTests
                 }
 
                 outcome.Refused++;
-                continue;
+                return;
             }
 
             outcome.Accepted++;
@@ -301,8 +308,6 @@ public sealed class PortableCheckTests
                 RunOne(seed, id, planner, workflow, cost, states[id], useFits, outcome);
             }
         }
-
-        return outcome;
     }
 
     private static void RunOne(
@@ -323,9 +328,8 @@ public sealed class PortableCheckTests
             Within(where + ", entry", budget.Nodes, budget.Bytes, cost.Entry, outcome);
             for (int hop = 0; hop < PortableLimits.MaximumFoldHops && cursor.Node == dispatchSlot; hop++)
             {
-                if (useFits && !budget.Fits(hopBound))
+                if (ProcessBudget(useFits, outcome, hopBound, budget))
                 {
-                    outcome.Stopped++;
                     break;
                 }
 
@@ -353,6 +357,17 @@ public sealed class PortableCheckTests
         if (budget.Nodes > PortableLimits.MaximumNodes || budget.Bytes > PortableLimits.MaximumBytes)
         {
             outcome.Violations.Add($"{where}: the transition used {budget.Nodes} nodes and {budget.Bytes} bytes.");
+        }
+
+        static bool ProcessBudget(bool useFits, PropertyOutcome outcome, PortableHopBound hopBound, PortableBudget budget)
+        {
+            if (!(useFits && !budget.Fits(hopBound)))
+            {
+                return false;
+            }
+
+            outcome.Stopped++;
+            return true;
         }
     }
 
@@ -478,10 +493,7 @@ public sealed class PortableCheckTests
                 case < 8:
                     var routes = new JsonArray();
                     int cases = random.Next(1, 3);
-                    for (int item = 0; item < cases; item++)
-                    {
-                        routes.Add(Route("Case", "c" + item.ToString(CultureInfo.InvariantCulture), next, expressions.Truth(2)));
-                    }
+                    ProcessCases(expressions, next, routes, cases);
 
                     routes.Add(Route("Otherwise", "otherwise", next, null));
                     steps.Add(new JsonObject { ["kind"] = "Branch", ["key"] = key, ["routes"] = routes });
@@ -535,6 +547,14 @@ public sealed class PortableCheckTests
             ["steps"] = steps,
         });
         return document;
+
+        static void ProcessCases(Expressions expressions, string next, JsonArray routes, int cases)
+        {
+            for (int item = 0; item < cases; item++)
+            {
+                routes.Add(Route("Case", "c" + item.ToString(CultureInfo.InvariantCulture), next, expressions.Truth(2)));
+            }
+        }
     }
 
     private static JsonObject Step(string key, string next, string expression) => new()

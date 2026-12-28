@@ -168,12 +168,7 @@ internal static class ProviderRegistration
                     options => options.AddAIAgent(OfflineAgent.Create()),
                     workerBuilder: worker =>
                     {
-                        worker.UseDurableTaskScheduler(scheduler);
-                        worker.AddTasks(tasks =>
-                        {
-                            tasks.AddOrchestrator<AgentOrchestration>();
-                            tasks.AddActivity<AgentActivity>();
-                        });
+                        ProcessWorker(scheduler, worker);
                     },
                     clientBuilder: client => client.UseDurableTaskScheduler(scheduler));
             }
@@ -182,5 +177,15 @@ internal static class ProviderRegistration
                 services.AddDurableTaskClient(client => client.UseDurableTaskScheduler(scheduler));
             }
         });
+
+        static void ProcessWorker(string scheduler, IDurableTaskWorkerBuilder worker)
+        {
+            worker.UseDurableTaskScheduler(scheduler);
+            worker.AddTasks(tasks =>
+            {
+                tasks.AddOrchestrator<AgentOrchestration>();
+                tasks.AddActivity<AgentActivity>();
+            });
+        }
     }
 }

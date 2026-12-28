@@ -76,20 +76,8 @@ public sealed partial class ProviderBoundDispatchTests
             var (client, disposables, _) = await ConnectAsync(services);
             try
             {
-                await Assert.That((await client.ListToolsAsync()).Select(tool => tool.Name)).IsEquivalentTo(new[] { "ontology_action" });
-                domain.AfterStaging = async () =>
-                {
-                    await using var revokeConnectionScope = await WorkflowConnectionScope.OpenAsync(source);
-                    var revokeConnection = revokeConnectionScope.Connection;
-                    await using var revokeTransaction = await revokeConnection.BeginTransactionAsync();
-                    await using var revoke = new NpgsqlCommand("""
-                        SET LOCAL lock_timeout = '100ms';
-                        UPDATE grant_state SET active = false
-                        WHERE tenant = 'north' AND actor = 'reviewer' AND grant_id = 'act'
-                        """, revokeConnection, revokeTransaction);
-                    var error = await Assert.ThrowsAsync<PostgresException>(() => revoke.ExecuteNonQueryAsync());
-                    await Assert.That(error!.SqlState).IsEqualTo(PostgresErrorCodes.LockNotAvailable);
-                };
+                await VerifyScopedMcpActionRechecksLiveGrantAndAsync(client);
+                UpdateAfterStaging(source, domain);
                 await Assert.That((await client.CallToolAsync("ontology_action", ActionArgs("P-1"))).StructuredContent!.Value.GetRawText())
                     .Contains("P-1");
                 domain.AfterStaging = null;
@@ -111,24 +99,14 @@ public sealed partial class ProviderBoundDispatchTests
                 domain.FailAfterWrite = false;
                 await Assert.That(await CountTransactionsAsync()).IsEqualTo(1);
 
-                domain.BeforeBinding = async () =>
-                {
-                    await using var revoke = source.CreateCommand("""
-                        UPDATE grant_state SET active = false
-                        WHERE tenant = 'north' AND actor = 'reviewer' AND grant_id = 'act'
-                        """);
-                    await revoke.ExecuteNonQueryAsync();
-                };
+                UpdateBeforeBinding(source, domain);
                 await Assert.That((await client.CallToolAsync("ontology_action", ActionArgs("P-1"))).StructuredContent!.Value.GetRawText())
                     .Contains("Action target unavailable.");
                 await Assert.That(await CountTransactionsAsync()).IsEqualTo(1);
             }
             finally
             {
-                foreach (var disposable in disposables)
-                {
-                    await disposable.DisposeAsync();
-                }
+                await ProcessDisposablesAsync(disposables);
             }
 
             async Task<int> CountTransactionsAsync()
@@ -141,6 +119,48 @@ public sealed partial class ProviderBoundDispatchTests
         {
             await using var drop = admin.CreateCommand($"DROP SCHEMA \"{schema}\" CASCADE");
             await drop.ExecuteNonQueryAsync();
+        }
+
+        static void UpdateBeforeBinding(NpgsqlDataSource? source, TransactionalTradingFixture domain)
+        {
+            domain.BeforeBinding = async () =>
+            {
+                await using var revoke = source.CreateCommand("""
+                    UPDATE grant_state SET active = false
+                    WHERE tenant = 'north' AND actor = 'reviewer' AND grant_id = 'act'
+                    """);
+                await revoke.ExecuteNonQueryAsync();
+            };
+        }
+
+        static void UpdateAfterStaging(NpgsqlDataSource source, TransactionalTradingFixture domain)
+        {
+            domain.AfterStaging = async () =>
+            {
+                await using var revokeConnectionScope = await WorkflowConnectionScope.OpenAsync(source);
+                var revokeConnection = revokeConnectionScope.Connection;
+                await using var revokeTransaction = await revokeConnection.BeginTransactionAsync();
+                await using var revoke = new NpgsqlCommand("""
+                    SET LOCAL lock_timeout = '100ms';
+                    UPDATE grant_state SET active = false
+                    WHERE tenant = 'north' AND actor = 'reviewer' AND grant_id = 'act'
+                    """, revokeConnection, revokeTransaction);
+                var error = await Assert.ThrowsAsync<PostgresException>(() => revoke.ExecuteNonQueryAsync());
+                await Assert.That(error!.SqlState).IsEqualTo(PostgresErrorCodes.LockNotAvailable);
+            };
+        }
+
+        static async ValueTask VerifyScopedMcpActionRechecksLiveGrantAndAsync(ModelContextProtocol.Client.McpClient client)
+        {
+            await Assert.That((await client.ListToolsAsync()).Select(tool => tool.Name)).IsEquivalentTo(new[] { "ontology_action" });
+        }
+
+        static async ValueTask ProcessDisposablesAsync(IAsyncDisposable[] disposables)
+        {
+            foreach (var disposable in disposables)
+            {
+                await disposable.DisposeAsync();
+            }
         }
     }
 

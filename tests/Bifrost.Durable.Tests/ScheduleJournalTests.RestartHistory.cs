@@ -21,6 +21,35 @@ public sealed partial class ScheduleJournalTests
         bool committed = fault != 1 && cut != "before-checkpoint";
         await using (var source = DataSource())
         {
+            await ProcessFirstAsync(fault, now, spec, attempts, committed, source);
+        }
+
+        await using var reopened = DataSource();
+        var second = new PostgresWorkflowScheduleJournal(reopened);
+        var record = (await second.ReadOccurrenceAsync(spec.Scope, attempts[0]))!;
+        await Assert.That(record.Status == WorkflowOccurrenceStatus.Delivered).IsEqualTo(committed);
+        var retried = await second.ClaimAsync(spec.Scope.Service, now.Add(Lease).AddSeconds(1), Lease);
+        await Assert.That(retried is null).IsEqualTo(committed);
+        if (retried is not null)
+        {
+            attempts.Add(retried.Occurrence.Id);
+            await Assert.That(await second.SettleAsync(retried, ScheduleSettlement.Delivered,
+                now.Add(Lease).AddSeconds(1))).IsTrue();
+        }
+
+        await Assert.That(attempts.Count).IsEqualTo(committed ? 1 : 2);
+        await Assert.That(attempts.Distinct().Count()).IsEqualTo(1);
+        await Assert.That((await second.ReadOccurrenceAsync(spec.Scope, attempts[0]))!.Status)
+            .IsEqualTo(WorkflowOccurrenceStatus.Delivered);
+
+        static async ValueTask ProcessFirstAsync(
+            int fault,
+            DateTimeOffset now,
+            WorkflowSchedule spec,
+            List<string> attempts,
+            bool committed,
+            Npgsql.NpgsqlDataSource source)
+        {
             var first = new PostgresWorkflowScheduleJournal(source);
             await first.InitializeAsync();
             await first.RegisterAsync(spec);
@@ -42,23 +71,5 @@ public sealed partial class ScheduleJournalTests
                 if (fault != 2) await Assert.That(result).IsTrue();
             }
         }
-
-        await using var reopened = DataSource();
-        var second = new PostgresWorkflowScheduleJournal(reopened);
-        var record = (await second.ReadOccurrenceAsync(spec.Scope, attempts[0]))!;
-        await Assert.That(record.Status == WorkflowOccurrenceStatus.Delivered).IsEqualTo(committed);
-        var retried = await second.ClaimAsync(spec.Scope.Service, now.Add(Lease).AddSeconds(1), Lease);
-        await Assert.That(retried is null).IsEqualTo(committed);
-        if (retried is not null)
-        {
-            attempts.Add(retried.Occurrence.Id);
-            await Assert.That(await second.SettleAsync(retried, ScheduleSettlement.Delivered,
-                now.Add(Lease).AddSeconds(1))).IsTrue();
-        }
-
-        await Assert.That(attempts.Count).IsEqualTo(committed ? 1 : 2);
-        await Assert.That(attempts.Distinct().Count()).IsEqualTo(1);
-        await Assert.That((await second.ReadOccurrenceAsync(spec.Scope, attempts[0]))!.Status)
-            .IsEqualTo(WorkflowOccurrenceStatus.Delivered);
     }
 }

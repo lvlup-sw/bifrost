@@ -586,19 +586,7 @@ public sealed class ProgramRegistryTests
             {
                 await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(bench.observer))
                 {
-                    var connection = connectionScope.Connection;
-                    await using (var transaction = await connection.BeginTransactionAsync())
-                    {
-                        await new PostgresAllocator().InitializeAsync(transaction, CancellationToken.None);
-                        await FencedCommit.CommitOnceAsync(transaction);
-                    }
-
-                    foreach (string store in (string[])["effects", "workflow"])
-                    {
-                        await using var transaction = await connection.BeginTransactionAsync();
-                        await SchemaMigrator.ApplyAsync(store, SchemaMigrator.CurrentTarget(store), transaction, CancellationToken.None);
-                        await FencedCommit.CommitOnceAsync(transaction);
-                    }
+                    await ProcessConnectionAsync(connectionScope);
                 }
 
                 await bench.ExecuteAsync(Fixture);
@@ -608,6 +596,23 @@ public sealed class ProgramRegistryTests
             {
                 await bench.DisposeAsync();
                 throw;
+            }
+
+            static async ValueTask ProcessConnectionAsync(WorkflowConnectionScope connectionScope)
+            {
+                var connection = connectionScope.Connection;
+                await using (var transaction = await connection.BeginTransactionAsync())
+                {
+                    await new PostgresAllocator().InitializeAsync(transaction, CancellationToken.None);
+                    await FencedCommit.CommitOnceAsync(transaction);
+                }
+
+                foreach (string store in (string[])["effects", "workflow"])
+                {
+                    await using var transaction = await connection.BeginTransactionAsync();
+                    await SchemaMigrator.ApplyAsync(store, SchemaMigrator.CurrentTarget(store), transaction, CancellationToken.None);
+                    await FencedCommit.CommitOnceAsync(transaction);
+                }
             }
         }
 

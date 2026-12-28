@@ -288,10 +288,18 @@ public sealed class PortableServiceDefinitionTests
         var seen = new HashSet<Type>();
         while (pending.Count > 0)
         {
+            ProcessPending(found, pending, seen);
+        }
+
+        return [.. found.Where(name => !table.ContainsKey(name)).Select(name => "missing " + name),
+            .. table.Keys.Where(name => !found.Contains(name)).Order(StringComparer.Ordinal).Select(name => "stale " + name)];
+
+        static void ProcessPending(SortedSet<string> found, Queue<Type> pending, HashSet<Type> seen)
+        {
             var type = pending.Dequeue();
             if (!seen.Add(type))
             {
-                continue;
+                return;
             }
 
             if (type.IsEnum)
@@ -301,22 +309,21 @@ public sealed class PortableServiceDefinitionTests
                     found.Add($"{type.Name}.{value}");
                 }
 
-                continue;
+                return;
             }
 
             foreach (var property in type.GetProperties(BindingFlags.Public | BindingFlags.Instance).Where(property => property.Name != "EqualityContract"))
             {
                 found.Add($"{type.Name}.{property.Name}");
                 var member = Unwrap(property.PropertyType);
-                if (member.Namespace is { } space && ModelNamespaces.Contains(space))
+                if (!(member.Namespace is { } space && ModelNamespaces.Contains(space)))
                 {
-                    pending.Enqueue(member);
+                    continue;
                 }
+
+                pending.Enqueue(member);
             }
         }
-
-        return [.. found.Where(name => !table.ContainsKey(name)).Select(name => "missing " + name),
-            .. table.Keys.Where(name => !found.Contains(name)).Order(StringComparer.Ordinal).Select(name => "stale " + name)];
     }
 
     private static Type Unwrap(Type type) =>

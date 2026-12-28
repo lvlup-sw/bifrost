@@ -783,25 +783,7 @@ public sealed partial class ServerRemediationClustersTests
             srvBuilder.Services.Remove(existing);
             srvBuilder.Services.AddKeyedSingleton("default", (provider, _) =>
             {
-                var scopeFactory = provider.GetRequiredService<IServiceScopeFactory>();
-                return ServerWorkflowRuntime.CreateCommittedPoolDispatcher(
-                    provider.GetRequiredService<NpgsqlDataSource>(),
-                    "default",
-                    limits,
-                    async (grant, ct) =>
-                    {
-                        await using var scope = scopeFactory.CreateAsyncScope();
-                        return await scope.ServiceProvider.GetRequiredService<ServerWorkflowRuntime>().ExecuteDispatchedGrantAsync(grant, ct);
-                    },
-                    new PostgresWorkDispatcherOptions
-                    {
-                        WorkerCount = 8,
-                        PrefetchPerWorker = 1,
-                        MaxShardSessions = 2,
-                        CompletionBatchSize = 8,
-                        LeaseDuration = TimeSpan.FromSeconds(30),
-                        WakeNotifier = provider.GetRequiredService<IPoolWakeNotifier>(),
-                    });
+                return ResolveCreateCommittedPoolDispatcher(limits, provider);
             });
         }
 
@@ -872,7 +854,7 @@ public sealed partial class ServerRemediationClustersTests
             {
                 await Assert.That(batchResp.StatusCode).IsEqualTo(HttpStatusCode.Accepted);
                 using var batchDoc = await JsonDocument.ParseAsync(await batchResp.Content.ReadAsStreamAsync());
-                batchIds = batchDoc.RootElement.GetProperty("workIds").EnumerateArray().Select(e => e.GetGuid()).ToArray();
+                ProcessSelect(batchDoc, out batchIds);
                 await Assert.That(batchIds.Length).IsEqualTo(batchCount);
             }
 
@@ -880,32 +862,7 @@ public sealed partial class ServerRemediationClustersTests
 
             for (int i = 0; i < batchCount; i++)
             {
-                using var stResp = await http.GetAsync($"/bifrost/v1/jobs/{batchIds[i]:D}");
-                await Assert.That(stResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
-                var st = (await JsonSerializer.DeserializeAsync<ServerJobStatusReceipt>(
-                    await stResp.Content.ReadAsStreamAsync(),
-                    WireOptions)) ?? throw new InvalidOperationException("Expected non-null value.");
-                int kindMod = i % 3;
-                if (kindMod == 2)
-                {
-                    await Assert.That(st.Status).IsEqualTo("ReviewRequired");
-                    await Assert.That(st.Reason).IsEqualTo("UnconfirmedExternalEffectPermit");
-                    await Assert.That(st.Result).IsNull();
-                }
-                else if (kindMod == 0)
-                {
-                    await Assert.That(st.Status).IsEqualTo("Succeeded");
-                    await Assert.That(st.Reason).IsNull();
-                    await Assert.That(st.Result is JsonElement { ValueKind: JsonValueKind.Object } noneEl && !noneEl.EnumerateObject().MoveNext()).IsTrue();
-                }
-                else
-                {
-                    await Assert.That(st.Status).IsEqualTo("Succeeded");
-                    await Assert.That(st.Reason).IsNull();
-                    await Assert.That(st.Result is JsonElement { ValueKind: JsonValueKind.Object } confEl &&
-                        confEl.TryGetProperty("settledMode", out var sm) &&
-                        string.Equals(sm.GetString(), "confirmed", StringComparison.Ordinal)).IsTrue();
-                }
+                await ProcessBatchCountAsync(http, batchIds, i);
             }
 
             await using var verifyConnScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString);
@@ -943,6 +900,64 @@ public sealed partial class ServerRemediationClustersTests
         {
             await serverApp.StopAsync();
             await workerApp.StopAsync();
+        }
+
+        static PostgresWorkDispatcher ResolveCreateCommittedPoolDispatcher(AllocationLimits limits, IServiceProvider provider)
+        {
+            var scopeFactory = provider.GetRequiredService<IServiceScopeFactory>();
+            return ServerWorkflowRuntime.CreateCommittedPoolDispatcher(
+                provider.GetRequiredService<NpgsqlDataSource>(),
+                "default",
+                limits,
+                async (grant, ct) =>
+                {
+                    await using var scope = scopeFactory.CreateAsyncScope();
+                    return await scope.ServiceProvider.GetRequiredService<ServerWorkflowRuntime>().ExecuteDispatchedGrantAsync(grant, ct);
+                },
+                new PostgresWorkDispatcherOptions
+                {
+                    WorkerCount = 8,
+                    PrefetchPerWorker = 1,
+                    MaxShardSessions = 2,
+                    CompletionBatchSize = 8,
+                    LeaseDuration = TimeSpan.FromSeconds(30),
+                    WakeNotifier = provider.GetRequiredService<IPoolWakeNotifier>(),
+                });
+        }
+
+        static void ProcessSelect(JsonDocument batchDoc, out Guid[] batchIds)
+        {
+            batchIds = batchDoc.RootElement.GetProperty("workIds").EnumerateArray().Select(e => e.GetGuid()).ToArray();
+        }
+
+        static async ValueTask ProcessBatchCountAsync(HttpClient http, Guid[] batchIds, int i)
+        {
+            using var stResp = await http.GetAsync($"/bifrost/v1/jobs/{batchIds[i]:D}");
+            await Assert.That(stResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+            var st = (await JsonSerializer.DeserializeAsync<ServerJobStatusReceipt>(
+                await stResp.Content.ReadAsStreamAsync(),
+                WireOptions)) ?? throw new InvalidOperationException("Expected non-null value.");
+            int kindMod = i % 3;
+            if (kindMod == 2)
+            {
+                await Assert.That(st.Status).IsEqualTo("ReviewRequired");
+                await Assert.That(st.Reason).IsEqualTo("UnconfirmedExternalEffectPermit");
+                await Assert.That(st.Result).IsNull();
+            }
+            else if (kindMod == 0)
+            {
+                await Assert.That(st.Status).IsEqualTo("Succeeded");
+                await Assert.That(st.Reason).IsNull();
+                await Assert.That(st.Result is JsonElement { ValueKind: JsonValueKind.Object } noneEl && !noneEl.EnumerateObject().MoveNext()).IsTrue();
+            }
+            else
+            {
+                await Assert.That(st.Status).IsEqualTo("Succeeded");
+                await Assert.That(st.Reason).IsNull();
+                await Assert.That(st.Result is JsonElement { ValueKind: JsonValueKind.Object } confEl &&
+                    confEl.TryGetProperty("settledMode", out var sm) &&
+                    string.Equals(sm.GetString(), "confirmed", StringComparison.Ordinal)).IsTrue();
+            }
         }
     }
 

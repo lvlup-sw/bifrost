@@ -432,10 +432,12 @@ public sealed class WorkflowKernelLaneProtocolTests
             while (!freeHandOff.IsCompleted && !blocked)
             {
                 blocked = await db.IsBlockingAsync(holder.ProcessID, timeout.Token);
-                if (!blocked)
+                if (blocked)
                 {
-                    await Task.Delay(10, timeout.Token);
+                    continue;
                 }
+
+                await Task.Delay(10, timeout.Token);
             }
 
             if (brokenStore)
@@ -1834,11 +1836,13 @@ public sealed class WorkflowKernelLaneProtocolTests
 
         public void RecordInlineDispatcherCompletion(object? directRunToken, bool fromDispatcherWorker)
         {
-            if (directRunToken is not null || fromDispatcherWorker)
+            if (!(directRunToken is not null || fromDispatcherWorker))
             {
-                this.ReleaseHeldPlace();
-                Interlocked.Increment(ref this.completed);
+                return;
             }
+
+            this.ReleaseHeldPlace();
+            Interlocked.Increment(ref this.completed);
         }
 
         public void RecordFusedCompletions(long count) => Interlocked.Add(ref this.completed, count);
@@ -2201,19 +2205,7 @@ public sealed class WorkflowKernelLaneProtocolTests
                 database = new LaneDatabase(baseConnection, name, direct, lanes, relay);
                 await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(direct))
                 {
-                    var connection = connectionScope.Connection;
-                    await using (var allocatorTransaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
-                    {
-                        await new PostgresAllocator().InitializeAsync(allocatorTransaction, CancellationToken.None);
-                        await FencedCommit.CommitOnceAsync(allocatorTransaction);
-                    }
-
-                    foreach (string store in new[] { "effects", "workflow" })
-                    {
-                        await using var storeTransaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
-                        await SchemaMigrator.ApplyAsync(store, SchemaMigrator.CurrentTarget(store), storeTransaction, CancellationToken.None);
-                        await FencedCommit.CommitOnceAsync(storeTransaction);
-                    }
+                    await ProcessConnectionAsync(connectionScope);
                 }
 
                 await database.ExecuteAsync(Fixture);
@@ -2234,28 +2226,55 @@ public sealed class WorkflowKernelLaneProtocolTests
                 }
                 else
                 {
-                    if (lanes is not null)
-                    {
-                        await lanes.DisposeAsync();
-                    }
-
-                    if (direct is not null)
-                    {
-                        await direct.DisposeAsync();
-                    }
-
-                    if (relay is not null)
-                    {
-                        await relay.DisposeAsync();
-                    }
-
-                    await using var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConnection);
-                    var admin = adminScope.Connection;
-                    await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)", admin);
-                    await drop.ExecuteNonQueryAsync();
+                    await ProcessWorkflowConnectionScopeAsync(baseConnection, name, direct, relay, lanes);
                 }
 
                 throw;
+            }
+
+            static async ValueTask ProcessWorkflowConnectionScopeAsync(
+                string baseConnection,
+                string name,
+                NpgsqlDataSource? direct,
+                DatabaseRoundTrips? relay,
+                NpgsqlDataSource? lanes)
+            {
+                if (lanes is not null)
+                {
+                    await lanes.DisposeAsync();
+                }
+
+                if (direct is not null)
+                {
+                    await direct.DisposeAsync();
+                }
+
+                if (relay is not null)
+                {
+                    await relay.DisposeAsync();
+                }
+
+                await using var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConnection);
+                var admin = adminScope.Connection;
+                await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)", admin);
+                await drop.ExecuteNonQueryAsync();
+            }
+
+            static async ValueTask ProcessConnectionAsync(WorkflowConnectionScope connectionScope)
+            {
+                var connection = connectionScope.Connection;
+                await using (var allocatorTransaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+                {
+                    await new PostgresAllocator().InitializeAsync(allocatorTransaction, CancellationToken.None);
+                    await FencedCommit.CommitOnceAsync(allocatorTransaction);
+                }
+
+                foreach (string store in new[] { "effects", "workflow" })
+                {
+                    await using var storeTransaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+                    await SchemaMigrator.ApplyAsync(store, SchemaMigrator.CurrentTarget(store), storeTransaction, CancellationToken.None);
+                    await FencedCommit.CommitOnceAsync(storeTransaction);
+                }
             }
         }
 

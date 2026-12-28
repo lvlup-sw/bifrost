@@ -130,7 +130,7 @@ public class PersistentKeyedWorkerTests
             await Assert.That(await Task.WhenAll(tasks)).IsEquivalentTo(Enumerable.Range(0, jobs).ToArray());
             if (workers == 1)
             {
-                var expectedRotation = Enumerable.Range(0, jobs).Select(i => i % keys).ToArray();
+                var expectedRotation = ProcessSelect();
                 await Assert.That(observedKeys.ToArray().SequenceEqual(expectedRotation)).IsTrue();
             }
         }
@@ -147,6 +147,13 @@ public class PersistentKeyedWorkerTests
             await resume.Task.WaitAsync(token);
             if (Interlocked.Increment(ref exits) == jobs) finished.Set();
             return item;
+        }
+
+        static int[]? ProcessSelect()
+        {
+            var expectedRotation = Enumerable.Range(0, jobs).Select(i => i % keys).ToArray();
+
+            return expectedRotation;
         }
     }
 }

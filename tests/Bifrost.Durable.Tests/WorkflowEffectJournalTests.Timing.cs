@@ -83,6 +83,20 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(fresh.PolicyRevision).IsEqualTo(3L);
         foreach (var run in new[] { original, other, fresh })
         {
+            await ProcessRunAsync(actor, job, journal, run);
+        }
+
+        var overridden = first.Resolve(job, new RetryPolicy(3, TimeSpan.FromMilliseconds(1)));
+        await Assert.That(overridden.AttemptLimit).IsEqualTo(3);
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => journal.SubmitSharedAsync(actor,
+            first.Resolve(job, new RetryPolicy(4, TimeSpan.FromMilliseconds(1))), payload));
+
+        static async ValueTask ProcessRunAsync(
+            System.Security.Claims.ClaimsPrincipal actor,
+            SharedCommand job,
+            WorkflowEffectJournal journal,
+            SharedCommandReceipt run)
+        {
             var receipt = run;
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             while (receipt.Status == SharedCommandStatus.Ready)
@@ -101,11 +115,6 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(receipt.StopReason).IsEqualTo("exhausted");
             await Assert.That(receipt.Attempts).IsEqualTo(run.AttemptLimit);
         }
-
-        var overridden = first.Resolve(job, new RetryPolicy(3, TimeSpan.FromMilliseconds(1)));
-        await Assert.That(overridden.AttemptLimit).IsEqualTo(3);
-        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => journal.SubmitSharedAsync(actor,
-            first.Resolve(job, new RetryPolicy(4, TimeSpan.FromMilliseconds(1))), payload));
     }
 
     [Test]

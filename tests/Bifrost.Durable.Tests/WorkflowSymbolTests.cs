@@ -72,17 +72,19 @@ public sealed class WorkflowSymbolTests
     {
         foreach (var member in parent.GetMembers())
         {
-            if (member is INamespaceSymbol || member.DeclaredAccessibility is
-                Accessibility.Public or Accessibility.Protected or Accessibility.ProtectedOrInternal)
+            if (!(member is INamespaceSymbol || member.DeclaredAccessibility is
+                Accessibility.Public or Accessibility.Protected or Accessibility.ProtectedOrInternal))
             {
-                if (member is INamespaceOrTypeSymbol child)
-                {
-                    foreach (var method in Methods(child)) yield return method;
-                }
-                else if (member is IMethodSymbol { MethodKind: MethodKind.Ordinary } method)
-                {
-                    yield return method;
-                }
+                continue;
+            }
+
+            if (member is INamespaceOrTypeSymbol child)
+            {
+                foreach (var method in Methods(child)) yield return method;
+            }
+            else if (member is IMethodSymbol { MethodKind: MethodKind.Ordinary } method)
+            {
+                yield return method;
             }
         }
     }

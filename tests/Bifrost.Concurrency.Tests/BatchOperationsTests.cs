@@ -61,6 +61,19 @@ public sealed class BatchOperationsTests
             var seen = new int[total];
             int drained = 0;
             var outBuf = new (int Element, int Priority)[24];
+            ProcessBuffer(q, seen, ref drained, outBuf);
+
+            await Assert.That(drained).IsEqualTo(total);
+            await Assert.That(q.IsEmpty).IsTrue();
+            await Assert.That(seen.All(c => c == 1)).IsTrue();
+        }
+
+        static void ProcessBuffer(
+            ConcurrentPriorityQueue<int, int> q,
+            int[] seen,
+            ref int drained,
+            (int Element, int Priority)[] outBuf)
+        {
             while (true)
             {
                 int got = q.TryDequeueRange(outBuf);
@@ -76,10 +89,6 @@ public sealed class BatchOperationsTests
 
                 drained += got;
             }
-
-            await Assert.That(drained).IsEqualTo(total);
-            await Assert.That(q.IsEmpty).IsTrue();
-            await Assert.That(seen.All(c => c == 1)).IsTrue();
         }
     }
 

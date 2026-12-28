@@ -174,13 +174,15 @@ internal sealed class ExchangeCounter : ILoggerProvider
             }
 
             string text = formatter(state, exception);
-            if (Volatile.Read(ref owner.muted) == 0 && text.Contains("execution completed", StringComparison.Ordinal))
+            if (!(Volatile.Read(ref owner.muted) == 0 && text.Contains("execution completed", StringComparison.Ordinal)))
             {
-                Interlocked.Increment(ref owner.exchanges);
-                owner.scoped.RecordExchange();
-                owner.completed.Enqueue(text);
-                Volatile.Read(ref owner.afterExchange)?.Invoke(text);
+                return;
             }
+
+            Interlocked.Increment(ref owner.exchanges);
+            owner.scoped.RecordExchange();
+            owner.completed.Enqueue(text);
+            Volatile.Read(ref owner.afterExchange)?.Invoke(text);
         }
     }
 }

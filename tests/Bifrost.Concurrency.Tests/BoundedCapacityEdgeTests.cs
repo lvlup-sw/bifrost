@@ -347,6 +347,16 @@ public class BoundedCapacityEdgeTests
 
         var workers = Enumerable.Range(0, 8).Select(worker => Task.Run(() =>
         {
+            HandleTryDequeue(queue, worker);
+        }));
+
+        await Task.WhenAll(workers).WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(15)));
+        await Assert.That(queue.DebugBoundedCountForTest).IsEqualTo(capacity);
+        await Assert.That(queue.TryEnqueue(-1, -1)).IsFalse();
+        await Assert.That(queue.ToArray().Select(entry => entry.Element).Order().SequenceEqual(Enumerable.Range(0, capacity))).IsTrue();
+
+        static void HandleTryDequeue(ConcurrentPriorityQueue<int, int> queue, int worker)
+        {
             var batch = new (int Element, int Priority)[3];
             for (int round = 0; round < 512; round++)
             {
@@ -367,12 +377,7 @@ public class BoundedCapacityEdgeTests
                     throw new InvalidOperationException("Each worker removes its entire batch before readmission.");
                 }
             }
-        }));
-
-        await Task.WhenAll(workers).WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(15)));
-        await Assert.That(queue.DebugBoundedCountForTest).IsEqualTo(capacity);
-        await Assert.That(queue.TryEnqueue(-1, -1)).IsFalse();
-        await Assert.That(queue.ToArray().Select(entry => entry.Element).Order().SequenceEqual(Enumerable.Range(0, capacity))).IsTrue();
+        }
     }
 
     [Test]
@@ -384,13 +389,7 @@ public class BoundedCapacityEdgeTests
 
         var consumers = Enumerable.Range(0, 8).Select(worker => Task.Factory.StartNew(() =>
         {
-            for (int i = 0; i < 4; i++)
-            {
-                if (!queue.TryDequeue(out _, out _))
-                {
-                    throw new InvalidOperationException($"Worker {worker} failed to remove item {i}.");
-                }
-            }
+            HandleTryDequeue(queue, worker);
         }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default));
         await Task.WhenAll(consumers).WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(5)));
 
@@ -401,6 +400,17 @@ public class BoundedCapacityEdgeTests
         await Assert.That(queue.TryEnqueue(100, 100)).IsFalse();
         await Assert.That(queue.Count).IsEqualTo(64);
         await Assert.That(queue.DebugBoundedCountForTest).IsEqualTo(64);
+
+        static void HandleTryDequeue(ConcurrentPriorityQueue<int, int> queue, int worker)
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                if (!queue.TryDequeue(out _, out _))
+                {
+                    throw new InvalidOperationException($"Worker {worker} failed to remove item {i}.");
+                }
+            }
+        }
     }
 
     [Test]

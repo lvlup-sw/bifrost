@@ -641,10 +641,7 @@ public sealed partial class WorkflowCoordinatorTests
                 }
 
                 chainLen++;
-                if (chainLen == 1 && sel.Winner is { } winId)
-                {
-                    firstWinnerKey = sel.Children.FirstOrDefault(c => c.CallId == winId)?.Key;
-                }
+                ProcessChildren(chainLen, sel, ref firstWinnerKey);
 
                 cursorWalk = sel.Successor;
             }
@@ -666,6 +663,14 @@ public sealed partial class WorkflowCoordinatorTests
         finally
         {
             await DropMultiPoolRowsAndSchemasAsync(baseConn, prefix, [poolName]);
+        }
+
+        static void ProcessChildren(int chainLen, WorkflowChildSelection sel, ref string? firstWinnerKey)
+        {
+            if (chainLen == 1 && sel.Winner is { } winId)
+            {
+                firstWinnerKey = sel.Children.FirstOrDefault(c => c.CallId == winId)?.Key;
+            }
         }
     }
 
@@ -1643,13 +1648,13 @@ public sealed partial class WorkflowCoordinatorTests
             async token =>
             {
                 var sel = await history.ReadChildSelectionAsync(parentIdentity, null, token);
-                if (sel is not null && sel.Children.Length >= 2)
+                if (!(sel is not null && sel.Children.Length >= 2))
                 {
-                    found = sel;
-                    return true;
+                    return false;
                 }
 
-                return false;
+                found = sel;
+                return true;
             },
             TimeSpan.FromMinutes(1),
             ct);

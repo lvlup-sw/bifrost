@@ -67,22 +67,7 @@ public sealed partial class PostgresAllocatorTests
         await using var receiver = scenario == "outage" ? await EffectReceiver.StartAsync(ct) : null;
         await using (var seedScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString, ct))
         {
-            var seed = seedScope.Connection;
-            await using var tx = await seed.BeginTransactionAsync(ct);
-            await this.allocator.InitializeAsync(tx, ct);
-            await this.allocator.SetGenerationAsync(tx, "tenant", DrainPool, 1, ct);
-            if (scenario == "direct")
-            {
-                var warm = new AllocationRequest("tenant", DrainPool, 1, Guid.NewGuid(), DrainPool, "warm", "{\"warm\":true}", DateTimeOffset.UtcNow.AddMinutes(5));
-                await this.allocator.RecordWorkflowIntentAsync(tx, warm, DrainPending, 0, DrainLimits, ct);
-            }
-            else
-            {
-                foreach (var item in DrainRequests(2))
-                    await this.allocator.RecordWorkflowIntentAsync(tx, item, DrainPending, 0, DrainLimits, ct);
-            }
-
-            await FencedCommit.CommitOnceAsync(tx, ct);
+            await ProcessSeedAsync(scenario, ct, seedScope);
         }
 
         var folder = Directory.CreateTempSubdirectory("bifrost-drain-");
@@ -124,11 +109,7 @@ public sealed partial class PostgresAllocatorTests
             }
             else
             {
-                if (scenario == "long") await Task.Delay(2400, ct);
-                if (scenario != "short") await File.WriteAllTextAsync(Path.Combine(folder.FullName, "release"), "go", ct);
-                await process.WaitForExitAsync(ct);
-                await Assert.That(process.ExitCode is 0 or 10).IsTrue();
-                await MarkerAsync("stopped");
+                await VerifyEvictAsync(scenario, ct, folder, process);
             }
 
             await Assert.That(File.Exists(Path.Combine(folder.FullName, "extra"))).IsFalse();
@@ -138,9 +119,7 @@ public sealed partial class PostgresAllocatorTests
             var grants = new Dictionary<Guid, Guid>();
             await using (var command = new NpgsqlCommand("SELECT invocation_id, work_id FROM bifrost_allocation.intent WHERE pool=$1 AND operation_key <> 'warm'", peer))
             {
-                PgParamBuilder.For(command.Parameters).Text(DrainPool);
-                await using var rows = await command.ExecuteReaderAsync(ct);
-                while (await rows.ReadAsync(ct)) grants.Add(rows.GetGuid(0), rows.GetGuid(1));
+                await ProcessForAsync(ct, grants, command);
             }
 
             await Assert.That(grants.Count).IsEqualTo(2);
@@ -148,23 +127,15 @@ public sealed partial class PostgresAllocatorTests
             {
                 async Task<AllocationLease?> ClaimAsync() => await InTransactionAsync(peer,
                     tx => this.allocator.ClaimAsync(tx, "tenant", work, TimeSpan.FromSeconds(30), ct));
-                if (invocation == active && receiver is null)
+                if (await HandleProcessGrantsAsync(scenario, ct, receiver, active, peer, invocation, work))
                 {
-                    var outcome = await InTransactionAsync(peer, tx => this.allocator.FindOutcomeAsync(tx, "tenant", work, 1, ct));
-                    await Assert.That(outcome!.Outcome.Kind).IsEqualTo(scenario == "short"
-                        ? AllocationOutcomeKind.ReviewRequired : AllocationOutcomeKind.Succeeded);
-                    await Assert.That(await ClaimAsync()).IsNull();
                     continue;
                 }
 
                 var lease = (await ClaimAsync())!;
                 await Assert.That(lease).IsNotNull();
                 await Assert.That(await ClaimAsync()).IsNull();
-                if (invocation == active)
-                {
-                    await receiver!.SendAsync(invocation, ct);
-                    await Assert.That(await receiver.CountAsync(ct)).IsEqualTo(1L);
-                }
+                await ProcessGrantsAsync(ct, receiver, active, invocation);
 
                 var completed = await InTransactionAsync(peer,
                     tx => this.allocator.CompleteAsync(tx, "tenant", work, lease.LeaseId, Success, ct));
@@ -190,6 +161,74 @@ public sealed partial class PostgresAllocatorTests
                 if (process.HasExited) throw new InvalidOperationException($"Host exited before {name} with {process.ExitCode}.");
                 await Task.Delay(15, ct);
             }
+        }
+
+        async ValueTask VerifyEvictAsync(string scenario, CancellationToken ct, DirectoryInfo folder, Process process)
+        {
+            if (scenario == "long") await Task.Delay(2400, ct);
+            if (scenario != "short") await File.WriteAllTextAsync(Path.Combine(folder.FullName, "release"), "go", ct);
+            await process.WaitForExitAsync(ct);
+            await Assert.That(process.ExitCode is 0 or 10).IsTrue();
+            await MarkerAsync("stopped");
+        }
+
+        static async ValueTask ProcessForAsync(CancellationToken ct, Dictionary<Guid, Guid> grants, NpgsqlCommand command)
+        {
+            PgParamBuilder.For(command.Parameters).Text(DrainPool);
+            await using var rows = await command.ExecuteReaderAsync(ct);
+            while (await rows.ReadAsync(ct)) grants.Add(rows.GetGuid(0), rows.GetGuid(1));
+        }
+
+        async ValueTask ProcessSeedAsync(string scenario, CancellationToken ct, WorkflowConnectionScope seedScope)
+        {
+            var seed = seedScope.Connection;
+            await using var tx = await seed.BeginTransactionAsync(ct);
+            await this.allocator.InitializeAsync(tx, ct);
+            await this.allocator.SetGenerationAsync(tx, "tenant", DrainPool, 1, ct);
+            if (scenario == "direct")
+            {
+                var warm = new AllocationRequest("tenant", DrainPool, 1, Guid.NewGuid(), DrainPool, "warm", "{\"warm\":true}", DateTimeOffset.UtcNow.AddMinutes(5));
+                await this.allocator.RecordWorkflowIntentAsync(tx, warm, DrainPending, 0, DrainLimits, ct);
+            }
+            else
+            {
+                foreach (var item in DrainRequests(2))
+                    await this.allocator.RecordWorkflowIntentAsync(tx, item, DrainPending, 0, DrainLimits, ct);
+            }
+
+            await FencedCommit.CommitOnceAsync(tx, ct);
+        }
+
+        static async ValueTask ProcessGrantsAsync(CancellationToken ct, EffectReceiver receiver, Guid active, Guid invocation)
+        {
+            if (!(invocation == active))
+            {
+                return;
+            }
+
+            await receiver!.SendAsync(invocation, ct);
+            await Assert.That(await receiver.CountAsync(ct)).IsEqualTo(1L);
+        }
+
+        async ValueTask<bool> HandleProcessGrantsAsync(
+            string scenario,
+            CancellationToken ct,
+            EffectReceiver? receiver,
+            Guid active,
+            NpgsqlConnection peer,
+            Guid invocation,
+            Guid work)
+        {
+            if (!(invocation == active && receiver is null))
+            {
+                return false;
+            }
+
+            var outcome = await InTransactionAsync(peer, tx => this.allocator.FindOutcomeAsync(tx, "tenant", work, 1, ct));
+            await Assert.That(outcome!.Outcome.Kind).IsEqualTo(scenario == "short"
+                ? AllocationOutcomeKind.ReviewRequired : AllocationOutcomeKind.Succeeded);
+            await Assert.That(await ClaimAsync()).IsNull();
+            return true;
         }
     }
 
@@ -285,11 +324,13 @@ public sealed partial class PostgresAllocatorTests
         var admin = adminScope.Connection;
         await using var alter = new NpgsqlCommand($"ALTER DATABASE {new NpgsqlCommandBuilder().QuoteIdentifier(db)} ALLOW_CONNECTIONS {(allow ? "true" : "false")}", admin);
         await alter.ExecuteNonQueryAsync(token);
-        if (!allow)
+        if (allow)
         {
-            await using var cut = new NpgsqlCommand("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=$1", admin);
-            PgParamBuilder.For(cut.Parameters).Text(db);
-            await cut.ExecuteNonQueryAsync(token);
+            return;
         }
+
+        await using var cut = new NpgsqlCommand("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=$1", admin);
+        PgParamBuilder.For(cut.Parameters).Text(db);
+        await cut.ExecuteNonQueryAsync(token);
     }
 }

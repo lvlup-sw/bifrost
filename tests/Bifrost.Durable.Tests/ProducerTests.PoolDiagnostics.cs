@@ -73,9 +73,7 @@ public sealed partial class ProducerTests
             await Assert.That(ready.Task.IsCompletedSuccessfully).IsTrue();
             try
             {
-                using var expired = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
-                await Assert.ThrowsAsync<OperationCanceledException>(() =>
-                    store.ExecuteBoundedAsync(admission, "red", Guid.NewGuid(), _ => Task.CompletedTask, expired.Token));
+                await ProcessDirectAsync(store, admission);
             }
             finally
             {
@@ -103,6 +101,13 @@ public sealed partial class ProducerTests
             {
                 await Assert.That(relay.Count).IsGreaterThan(0);
             }
+        }
+
+        static async ValueTask ProcessDirectAsync(ProducerStore? store, ProducerAdmission? admission)
+        {
+            using var expired = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+            await Assert.ThrowsAsync<OperationCanceledException>(() =>
+                store.ExecuteBoundedAsync(admission, "red", Guid.NewGuid(), _ => Task.CompletedTask, expired.Token));
         }
     }
 }

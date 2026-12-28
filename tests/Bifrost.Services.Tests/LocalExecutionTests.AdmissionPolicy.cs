@@ -29,21 +29,7 @@ public sealed partial class LocalExecutionTests
         {
             for (int n = 0; n < 100; ++n)
             {
-                var cls = n switch { 89 or 90 => PoolWorkClass.Batch, 94 or 95 => PoolWorkClass.Default, _ => PoolWorkClass.Interactive };
-                var request = Request(n % 2 == 0 ? "a" : "b", "job", clock) with { Class = cls };
-                var result = local.TryDispatch(job, request);
-                if (n is 90 or 95)
-                {
-                    await Assert.That(result.Outcome).IsEqualTo(LocalAdmissionOutcome.WatermarkExceeded);
-                    var asyncResult = local.DispatchAsync(job, request);
-                    await Assert.That(asyncResult.IsCompletedSuccessfully).IsTrue();
-                    await Assert.That((await asyncResult).Outcome).IsEqualTo(LocalAdmissionOutcome.WatermarkExceeded);
-                    await Assert.That(local.TryDispatchRetained(job, request, LocalCommandJson.Default.String).Outcome)
-                        .IsEqualTo(LocalAdmissionOutcome.WatermarkExceeded);
-                    result = local.TryDispatch(job, request with { Class = PoolWorkClass.Interactive });
-                }
-
-                await Assert.That(result.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
+                await HandleRequestAsync(job, clock, local, n);
             }
 
             foreach (var cls in Enum.GetValues<PoolWorkClass>())
@@ -61,6 +47,29 @@ public sealed partial class LocalExecutionTests
         {
             await local.AbortAsync();
         }
+
+        static async ValueTask HandleRequestAsync(
+            TypedJob<string, string> job,
+            FakeTimeProvider clock,
+            LocalDispatcher local,
+            int n)
+        {
+            var cls = n switch { 89 or 90 => PoolWorkClass.Batch, 94 or 95 => PoolWorkClass.Default, _ => PoolWorkClass.Interactive };
+            var request = Request(n % 2 == 0 ? "a" : "b", "job", clock) with { Class = cls };
+            var result = local.TryDispatch(job, request);
+            if (n is 90 or 95)
+            {
+                await Assert.That(result.Outcome).IsEqualTo(LocalAdmissionOutcome.WatermarkExceeded);
+                var asyncResult = local.DispatchAsync(job, request);
+                await Assert.That(asyncResult.IsCompletedSuccessfully).IsTrue();
+                await Assert.That((await asyncResult).Outcome).IsEqualTo(LocalAdmissionOutcome.WatermarkExceeded);
+                await Assert.That(local.TryDispatchRetained(job, request, LocalCommandJson.Default.String).Outcome)
+                    .IsEqualTo(LocalAdmissionOutcome.WatermarkExceeded);
+                result = local.TryDispatch(job, request with { Class = PoolWorkClass.Interactive });
+            }
+
+            await Assert.That(result.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
+        }
     }
 
     [Test]
@@ -73,12 +82,11 @@ public sealed partial class LocalExecutionTests
                 var service = Service.Create("setup");
                 var pool = service.Pool("shared").OrderBy(ordering);
                 static string Key(string value) => value;
-                if (withKey) pool.FairnessKey("key", ValueSchema, Key);
+                ProcessWithKey(withKey, pool);
                 var declaration = service.Job("one", 1, ValueSchema, ValueSchema).In(pool).Handler("one");
                 var compiled = ServiceCompiler.Compile(service.Build()).Service;
-                if (compiled is null)
+                if (await ProcessWithKeyAsync(withKey, compiled))
                 {
-                    await Assert.That(withKey).IsTrue();
                     continue;
                 }
 
@@ -88,16 +96,42 @@ public sealed partial class LocalExecutionTests
                 limits["shared"] = limits["shared"] with { PriorityAdmission = new(), FairnessKey = withKey ? new() { Pending = 1, Concurrency = 1 } : null };
                 LocalDispatcher Open() => new(compiled.Dispatcher, worker, compiled.Digest, limits, null, null, null,
                     withKey ? [LocalFairnessBinding.Create("shared", "key", ValueSchema, Key)] : []);
-                if (withKey || ordering is PoolOrdering.FirstInFirstOut or PoolOrdering.TenantRotation)
-                {
-                    Assert.Throws<ArgumentException>(() => Open());
-                }
-                else
-                {
-                    limits["shared"] = limits["shared"] with { PriorityAdmission = new() { Batch = 0.96, Default = 0.95, Interactive = 1 } };
-                    Assert.Throws<ArgumentException>(() => Open());
-                }
+                HandleProcessWithKey(ordering, withKey, compiled, worker, limits);
             }
+        }
+
+        static void ProcessWithKey(bool withKey, PoolBuilder pool)
+        {
+            if (withKey) pool.FairnessKey("key", ValueSchema, Key);
+        }
+
+        static void HandleProcessWithKey(
+            PoolOrdering ordering,
+            bool withKey,
+            CompiledService? compiled,
+            BoundWorker? worker,
+            Dictionary<string, LocalPoolLimits> limits)
+        {
+            if (withKey || ordering is PoolOrdering.FirstInFirstOut or PoolOrdering.TenantRotation)
+            {
+                Assert.Throws<ArgumentException>(() => Open());
+            }
+            else
+            {
+                limits["shared"] = limits["shared"] with { PriorityAdmission = new() { Batch = 0.96, Default = 0.95, Interactive = 1 } };
+                Assert.Throws<ArgumentException>(() => Open());
+            }
+        }
+
+        static async ValueTask<bool> ProcessWithKeyAsync(bool withKey, CompiledService? compiled)
+        {
+            if (compiled is not null)
+            {
+                return false;
+            }
+
+            await Assert.That(withKey).IsTrue();
+            return true;
         }
     }
 
@@ -181,14 +215,7 @@ public sealed partial class LocalExecutionTests
             var stopping = mode == "abort" ? local.AbortAsync() : host.StopAsync(stop.Token);
             if (mode == "deadline")
             {
-                await stop.CancelAsync();
-                try
-                {
-                    await stopping.WaitAsync(Timeout);
-                }
-                catch (OperationCanceledException)
-                {
-                }
+                await ProcessStopAsync(stop, stopping);
             }
 
             release.TrySetResult();
@@ -207,6 +234,18 @@ public sealed partial class LocalExecutionTests
         finally
         {
             release.TrySetResult();
+        }
+
+        static async ValueTask ProcessStopAsync(CancellationTokenSource stop, Task stopping)
+        {
+            await stop.CancelAsync();
+            try
+            {
+                await stopping.WaitAsync(Timeout);
+            }
+            catch (OperationCanceledException)
+            {
+            }
         }
     }
 }

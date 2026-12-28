@@ -259,11 +259,13 @@ public class BufferedSubQueueTests
         bool nonDecreasing = true;
         for (int i = 1; i < drained.Count; i++)
         {
-            if (drained[i] < drained[i - 1])
+            if (!(drained[i] < drained[i - 1]))
             {
-                nonDecreasing = false;
-                break;
+                continue;
             }
+
+            nonDecreasing = false;
+            break;
         }
 
         await Assert.That(nonDecreasing).IsTrue().Because(
@@ -353,18 +355,7 @@ public class BufferedSubQueueTests
             }
             else
             {
-                using (buffered.EnterLockScope())
-                {
-                    buffered.PopHeldRoot(out _, out _);
-                }
-
-                using (unbuffered.EnterLockScope())
-                {
-                    unbuffered.PopHeldRoot(out _, out _);
-                }
-
-                residentBuffered--;
-                residentUnbuffered--;
+                ProcessBuffered(buffered, unbuffered, ref residentBuffered, ref residentUnbuffered);
             }
         }
 
@@ -378,6 +369,26 @@ public class BufferedSubQueueTests
             "the eviction cascade conserves every element (no loss, no duplication)");
         await Assert.That(bufferedDrain.SequenceEqual(unbufferedDrain)).IsTrue().Because(
             "the full eviction cascade preserves the exact global dequeue order vs. the unbuffered heap");
+
+        static void ProcessBuffered(
+            SubQueue<int, int> buffered,
+            SubQueue<int, int> unbuffered,
+            ref int residentBuffered,
+            ref int residentUnbuffered)
+        {
+            using (buffered.EnterLockScope())
+            {
+                buffered.PopHeldRoot(out _, out _);
+            }
+
+            using (unbuffered.EnterLockScope())
+            {
+                unbuffered.PopHeldRoot(out _, out _);
+            }
+
+            residentBuffered--;
+            residentUnbuffered--;
+        }
     }
 
     /// <summary>
@@ -405,6 +416,14 @@ public class BufferedSubQueueTests
 
         for (int step = 0; step < 10_000 && invariantHeld; step++)
         {
+            ProcessInvariantHeld(buffered, rng, ref resident, ref invariantHeld);
+        }
+
+        await Assert.That(invariantHeld).IsTrue().Because(
+            "after every buffered operation, an empty D implies an empty I and heap (the ESA 2021 §4 refill invariant)");
+
+        static void ProcessInvariantHeld(SubQueue<int, int> buffered, Random rng, ref int resident, ref bool invariantHeld)
+        {
             bool push = resident == 0 || rng.Next(2) == 0;
             if (push)
             {
@@ -414,13 +433,7 @@ public class BufferedSubQueueTests
             }
             else
             {
-                using (buffered.EnterLockScope())
-                {
-                    if (buffered.PopHeldRoot(out _, out _) == SubQueuePopStatus.Success)
-                    {
-                        resident--;
-                    }
-                }
+                ProcessBuffered(buffered, ref resident);
             }
 
             int d = buffered.DeletionCountForTest;
@@ -432,10 +445,18 @@ public class BufferedSubQueueTests
             {
                 invariantHeld = false;
             }
-        }
 
-        await Assert.That(invariantHeld).IsTrue().Because(
-            "after every buffered operation, an empty D implies an empty I and heap (the ESA 2021 §4 refill invariant)");
+            static void ProcessBuffered(SubQueue<int, int> buffered, ref int resident)
+            {
+                using (buffered.EnterLockScope())
+                {
+                    if (buffered.PopHeldRoot(out _, out _) == SubQueuePopStatus.Success)
+                    {
+                        resident--;
+                    }
+                }
+            }
+        }
     }
 
     /// <summary>
@@ -501,6 +522,18 @@ public class BufferedSubQueueTests
 
         for (int step = 0; step < 8_000 && conserved; step++)
         {
+            ProcessConserved(buffered, rng, ref expected, ref conserved);
+        }
+
+        await Assert.That(conserved).IsTrue().Because(
+            "the published Count equals I + D + heap and tracks enqueued-minus-dequeued at every step");
+        var snapshot = new List<(int Element, int Priority)>();
+        buffered.SnapshotTo(snapshot);
+        await Assert.That(snapshot.Count).IsEqualTo(expected).Because(
+            "SnapshotTo copies every resident entry across I, D, and the heap (the collection surface is buffer-correct)");
+
+        static void ProcessConserved(SubQueue<int, int> buffered, Random rng, ref int expected, ref bool conserved)
+        {
             bool push = expected == 0 || rng.Next(2) == 0;
             if (push)
             {
@@ -510,13 +543,7 @@ public class BufferedSubQueueTests
             }
             else
             {
-                using (buffered.EnterLockScope())
-                {
-                    if (buffered.PopHeldRoot(out _, out _) == SubQueuePopStatus.Success)
-                    {
-                        expected--;
-                    }
-                }
+                ProcessBuffered(buffered, ref expected);
             }
 
             if (buffered.VolatileCount != expected)
@@ -529,14 +556,18 @@ public class BufferedSubQueueTests
             {
                 conserved = false;
             }
-        }
 
-        await Assert.That(conserved).IsTrue().Because(
-            "the published Count equals I + D + heap and tracks enqueued-minus-dequeued at every step");
-        var snapshot = new List<(int Element, int Priority)>();
-        buffered.SnapshotTo(snapshot);
-        await Assert.That(snapshot.Count).IsEqualTo(expected).Because(
-            "SnapshotTo copies every resident entry across I, D, and the heap (the collection surface is buffer-correct)");
+            static void ProcessBuffered(SubQueue<int, int> buffered, ref int expected)
+            {
+                using (buffered.EnterLockScope())
+                {
+                    if (buffered.PopHeldRoot(out _, out _) == SubQueuePopStatus.Success)
+                    {
+                        expected--;
+                    }
+                }
+            }
+        }
     }
 
     /// <summary>
@@ -647,17 +678,19 @@ public class BufferedSubQueueTests
                 countsMatch = false;
             }
 
-            if (step % 3 == 0)
+            if (step % 3 != 0)
             {
-                using (off.EnterLockScope())
-                {
-                    off.PopHeldRoot(out _, out _);
-                }
+                continue;
+            }
 
-                using (baseline.EnterLockScope())
-                {
-                    baseline.PopHeldRoot(out _, out _);
-                }
+            using (off.EnterLockScope())
+            {
+                off.PopHeldRoot(out _, out _);
+            }
+
+            using (baseline.EnterLockScope())
+            {
+                baseline.PopHeldRoot(out _, out _);
             }
         }
 
@@ -870,6 +903,16 @@ public class BufferedSubQueueTests
         int nextKey = 1_000_000;
         for (int step = 0; step < 2_000; step++)
         {
+            ProcessRng(sub, rng, ref resident, ref nextKey);
+        }
+
+        await Assert.That(sub.HeapSize).IsEqualTo(0).Because("a sub-queue that stays below the cap keeps everything in the buffers");
+        await Assert.That(sub.DebugBufferFlushCountForTest).IsEqualTo(0L).Because("nothing ever flushed to the heap");
+        await Assert.That(sub.DebugBufferRefillCountForTest).IsEqualTo(0L).Because("the heap was never refilled because it stayed empty");
+        await Assert.That(sub.DebugBufferEvictionCountForTest).IsEqualTo(0L).Because("D never filled, so no max(D) was ever evicted");
+
+        static void ProcessRng(SubQueue<int, int> sub, Random rng, ref int resident, ref int nextKey)
+        {
             bool canPush = resident < cap - 1;
             bool push = resident == 0 || (canPush && rng.Next(2) == 0);
             if (push)
@@ -880,6 +923,11 @@ public class BufferedSubQueueTests
             }
             else
             {
+                ProcessSub(sub, ref resident);
+            }
+
+            static void ProcessSub(SubQueue<int, int> sub, ref int resident)
+            {
                 using (sub.EnterLockScope())
                 {
                     if (sub.PopHeldRoot(out _, out _) == SubQueuePopStatus.Success)
@@ -889,11 +937,6 @@ public class BufferedSubQueueTests
                 }
             }
         }
-
-        await Assert.That(sub.HeapSize).IsEqualTo(0).Because("a sub-queue that stays below the cap keeps everything in the buffers");
-        await Assert.That(sub.DebugBufferFlushCountForTest).IsEqualTo(0L).Because("nothing ever flushed to the heap");
-        await Assert.That(sub.DebugBufferRefillCountForTest).IsEqualTo(0L).Because("the heap was never refilled because it stayed empty");
-        await Assert.That(sub.DebugBufferEvictionCountForTest).IsEqualTo(0L).Because("D never filled, so no max(D) was ever evicted");
     }
 
     /// <summary>
@@ -976,11 +1019,13 @@ public class BufferedSubQueueTests
         bool nonDecreasing = true;
         for (int i = 1; i < drained.Count; i++)
         {
-            if (drained[i] < drained[i - 1])
+            if (!(drained[i] < drained[i - 1]))
             {
-                nonDecreasing = false;
-                break;
+                continue;
             }
+
+            nonDecreasing = false;
+            break;
         }
 
         await Assert.That(nonDecreasing).IsTrue().Because(

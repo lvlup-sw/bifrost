@@ -150,13 +150,15 @@ internal static partial class AssuranceVerification
             this.events?.Dispose();
             this.stream?.Dispose();
             this.client?.Dispose();
-            if (this.process is { } child)
+            if (this.process is not { } child)
             {
-                if (!child.HasExited) child.Kill(entireProcessTree: true);
-                await child.WaitForExitAsync();
-                child.Dispose();
-                this.process = null;
+                return;
             }
+
+            if (!child.HasExited) child.Kill(entireProcessTree: true);
+            await child.WaitForExitAsync();
+            child.Dispose();
+            this.process = null;
         }
     }
 }

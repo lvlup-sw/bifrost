@@ -142,6 +142,22 @@ public sealed partial class WorkflowCoordinatorTests
 
         try
         {
+            await HandleRestingFixtureAsync(schema, tenant, principal, policy, approving, working, application);
+        }
+        finally
+        {
+            await DropCarrierSchemasAsync(schema);
+        }
+
+        static async ValueTask HandleRestingFixtureAsync(
+            string schema,
+            string tenant,
+            RemoteJobPrincipal principal,
+            PerDeliveryTransactionPolicy policy,
+            WorkflowHandle<int> approving,
+            WorkflowHandle<int> working,
+            string application)
+        {
             await using var fixture = await RestingFixtureAsync(
                 RestingService(), schema, policy, Environment.GetEnvironmentVariable(ConnectionVariable)! + ";Application Name=" + application);
             var client = new DurableWorkflowClient(fixture.Coordinator, policy, principal, JsonSerializerOptions.Web);
@@ -200,10 +216,6 @@ public sealed partial class WorkflowCoordinatorTests
             await fixture.WaitForAsync("the run of the caller finishes after the decision", async () =>
                 (await fixture.ReadRunOrKernelAsync(run))?.TerminalOutcome == EdgeKind.Success ? Guid.Empty : null);
             await Assert.That((await fixture.ReadRunOrKernelAsync(run))!.State.GetInt32()).IsEqualTo(10);
-        }
-        finally
-        {
-            await DropCarrierSchemasAsync(schema);
         }
     }
 
@@ -324,6 +336,21 @@ public sealed partial class WorkflowCoordinatorTests
 
         try
         {
+            await CreatePooledAsync(schema, tenant, principal, policy, handle, service);
+        }
+        finally
+        {
+            await DropCarrierSchemasAsync(schema);
+        }
+
+        static async ValueTask CreatePooledAsync(
+            string schema,
+            string tenant,
+            RemoteJobPrincipal principal,
+            PerDeliveryTransactionPolicy policy,
+            WorkflowHandle<int> handle,
+            CompiledService service)
+        {
             await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable)!);
             await using (var callerScope = await WorkflowConnectionScope.OpenAsync(source))
             await using (var callerTx = await callerScope.Connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
@@ -363,10 +390,6 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(await FinishedParentStateAsync(source, tenant)).IsEqualTo(4 + ((4 + 1) * 2 * 1000));
             await Assert.That(await RunStatusAsync(source, tenant, dropped)).IsNotEqualTo("Succeeded");
             await Assert.That(await ParentsWithStatusAsync(source, tenant, "Waiting")).IsEqualTo(1L);
-        }
-        finally
-        {
-            await DropCarrierSchemasAsync(schema);
         }
     }
 
@@ -413,13 +436,7 @@ public sealed partial class WorkflowCoordinatorTests
             var duties = new List<(string Position, DurableDuty Duty)>();
             foreach (var field in typeof(WorkflowDurablePosition).GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static))
             {
-                var declared = field.GetCustomAttributes(typeof(Bifrost.Conventions.DurablePositionAttribute), false)
-                    .Cast<Bifrost.Conventions.DurablePositionAttribute>().Single();
-                foreach (string binding in new[] { declared.Discovery!, declared.Recovery! })
-                {
-                    var method = typeof(WorkflowPositionBindings).GetMethod(binding, System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)!;
-                    duties.Add((field.Name, (DurableDuty)method.Invoke(null, null)!));
-                }
+                ProcessField(duties, field);
             }
 
             await Assert.That(duties.Count).IsEqualTo(2 * Enum.GetValues<WorkflowDurablePosition>().Length);
@@ -430,6 +447,17 @@ public sealed partial class WorkflowCoordinatorTests
         finally
         {
             await DropCarrierSchemasAsync(schema);
+        }
+
+        static void ProcessField(List<(string Position, DurableDuty Duty)> duties, System.Reflection.FieldInfo field)
+        {
+            var declared = field.GetCustomAttributes(typeof(Bifrost.Conventions.DurablePositionAttribute), false)
+                .Cast<Bifrost.Conventions.DurablePositionAttribute>().Single();
+            foreach (string binding in new[] { declared.Discovery!, declared.Recovery! })
+            {
+                var method = typeof(WorkflowPositionBindings).GetMethod(binding, System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)!;
+                duties.Add((field.Name, (DurableDuty)method.Invoke(null, null)!));
+            }
         }
     }
 
@@ -445,18 +473,20 @@ public sealed partial class WorkflowCoordinatorTests
                 problems.Add(position + ": " + duty.Owner.Name + "." + duty.Entry);
             }
 
-            if (duty.Function is { } function)
+            if (duty.Function is not { } function)
             {
-                string[] parts = function.Split('.');
-                await using var command = source.CreateCommand(
-                    "SELECT count(*) FROM pg_proc AS p JOIN pg_namespace AS n ON n.oid = p.pronamespace WHERE n.nspname = $1 AND p.proname = $2");
-                PgParamBuilder.For(command.Parameters)
-                    .Text(parts[0])
-                    .Text(parts[^1]);
-                if ((long)(await command.ExecuteScalarAsync())! == 0)
-                {
-                    problems.Add(position + ": " + function);
-                }
+                continue;
+            }
+
+            string[] parts = function.Split('.');
+            await using var command = source.CreateCommand(
+                "SELECT count(*) FROM pg_proc AS p JOIN pg_namespace AS n ON n.oid = p.pronamespace WHERE n.nspname = $1 AND p.proname = $2");
+            PgParamBuilder.For(command.Parameters)
+                .Text(parts[0])
+                .Text(parts[^1]);
+            if ((long)(await command.ExecuteScalarAsync())! == 0)
+            {
+                problems.Add(position + ": " + function);
             }
         }
 

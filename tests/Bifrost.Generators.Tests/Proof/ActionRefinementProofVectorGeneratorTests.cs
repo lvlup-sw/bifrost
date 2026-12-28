@@ -22,6 +22,13 @@ public sealed class ActionRefinementProofVectorGeneratorTests
         var failures = new List<string>();
         foreach (var vector in ActionRefinementProofVectors.All)
         {
+            ProcessVector(failures, vector);
+        }
+
+        await Assert.That(failures).IsEmpty();
+
+        static void ProcessVector(List<string> failures, ActionRefinementProofVector vector)
+        {
             var source = Source(vector);
             var run = GeneratorTestHelper.RunGeneratorWithValidInput(
                 source,
@@ -54,7 +61,7 @@ public sealed class ActionRefinementProofVectorGeneratorTests
                         + Describe(diagnostics));
                 }
 
-                continue;
+                return;
             }
 
             if (diagnostics.Length != 1
@@ -69,8 +76,6 @@ public sealed class ActionRefinementProofVectorGeneratorTests
                     + $"'{vector.ExpectedGeneratorMessageFragment}', got {Describe(diagnostics)}");
             }
         }
-
-        await Assert.That(failures).IsEmpty();
     }
 
     private static string Describe(IEnumerable<Diagnostic> diagnostics) => string.Join(

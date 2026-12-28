@@ -65,18 +65,20 @@ public class ComparerExceptionSafetyTests
         Check(comparer.Remaining == 1, "comparison-free insertion refill");
         Check(stripe.VolatileCount == 1 && stripe.TryLockedPop(out value, out _) == SubQueuePopStatus.Success && value == "second", "drain after refill");
 
-        if (bufferCapacity == 1)
+        if (bufferCapacity != 1)
         {
-            comparer.Remaining = int.MaxValue;
-            stripe.TryLockedPush("first", 0);
-            stripe.TryLockedPush("second", 1);
-            stripe.TryLockedPush("third", 2);
-            stripe.TryLockedPop(out _, out _);
-            Check(stripe.HeapSize == 1 && stripe.InsertionCountForTest == 0, "sole remaining heap entry");
-            comparer.Remaining = 1;
-            Check(stripe.TryLockedPop(out value, out _) == SubQueuePopStatus.Success && value == "second", "single heap refill");
-            Check(comparer.Remaining == 1, "comparison-free heap refill");
+            return;
         }
+
+        comparer.Remaining = int.MaxValue;
+        stripe.TryLockedPush("first", 0);
+        stripe.TryLockedPush("second", 1);
+        stripe.TryLockedPush("third", 2);
+        stripe.TryLockedPop(out _, out _);
+        Check(stripe.HeapSize == 1 && stripe.InsertionCountForTest == 0, "sole remaining heap entry");
+        comparer.Remaining = 1;
+        Check(stripe.TryLockedPop(out value, out _) == SubQueuePopStatus.Success && value == "second", "single heap refill");
+        Check(comparer.Remaining == 1, "comparison-free heap refill");
     }
 
     /// <summary>Two remaining entries still require rollback if refill compares them.</summary>
@@ -127,6 +129,21 @@ public class ComparerExceptionSafetyTests
         int failures = 0;
         for (int prefix = 0; prefix < operations.Length; prefix++)
         {
+            HandleCreate(bufferCapacity, bounded, createComparer, createPriority, createElement, operations, ref failures, prefix);
+        }
+
+        Check(failures > 100, "failure injection coverage");
+
+        static void HandleCreate(
+            int bufferCapacity,
+            bool bounded,
+            Func<InjectedComparer, IComparer<TPriority>>? createComparer,
+            Func<int, InjectedComparer, TPriority> createPriority,
+            Func<int, TElement> createElement,
+            (bool Push, int Key)[] operations,
+            ref int failures,
+            int prefix)
+        {
             for (int position = 1; position < 2048; position++)
             {
                 var comparer = new InjectedComparer();
@@ -134,7 +151,7 @@ public class ComparerExceptionSafetyTests
                 {
                     Capacity = bounded ? 160 : null, StripeCount = 1, BufferCapacity = bufferCapacity, Comparer = createComparer?.Invoke(comparer),
                 });
-                for (int i = 0; i < prefix; i++) Apply(queue, operations[i], i, key => createPriority(key, comparer), createElement);
+                ProcessPrefix(createPriority, createElement, operations, prefix, comparer, queue);
                 var before = queue.ToArray().OrderBy(x => x.Priority).ToArray();
                 var stripe = queue.SubQueuesForTest[0];
                 uint version = stripe.DebugTopVersionForTest;
@@ -143,7 +160,7 @@ public class ComparerExceptionSafetyTests
                 bool threw = false;
                 try
                 {
-                    Apply(queue, operations[prefix], prefix, key => createPriority(key, comparer), createElement);
+                    HandleApply(createPriority, createElement, operations, prefix, comparer, queue);
                 }
                 catch (ComparisonFailure)
                 {
@@ -169,9 +186,29 @@ public class ComparerExceptionSafetyTests
                 if (bounded) Check(!queue.TryEnqueue(createElement(161), createPriority(161, comparer)), "hard bound");
                 else Check(queue.TryEnqueue(createElement(161), createPriority(161, comparer)), "unbounded admission");
             }
-        }
 
-        Check(failures > 100, "failure injection coverage");
+            static void ProcessPrefix(
+                Func<int, InjectedComparer, TPriority> createPriority,
+                Func<int, TElement> createElement,
+                (bool Push, int Key)[] operations,
+                int prefix,
+                InjectedComparer? comparer,
+                ConcurrentPriorityQueue<TElement, TPriority> queue)
+            {
+                for (int i = 0; i < prefix; i++) Apply(queue, operations[i], i, key => createPriority(key, comparer), createElement);
+            }
+
+            static void HandleApply(
+                Func<int, InjectedComparer, TPriority> createPriority,
+                Func<int, TElement> createElement,
+                (bool Push, int Key)[] operations,
+                int prefix,
+                InjectedComparer? comparer,
+                ConcurrentPriorityQueue<TElement, TPriority> queue)
+            {
+                Apply(queue, operations[prefix], prefix, key => createPriority(key, comparer), createElement);
+            }
+        }
     }
 
     private static void Apply<TElement, TPriority>(ConcurrentPriorityQueue<TElement, TPriority> queue, (bool Push, int Key) operation, int id, Func<int, TPriority> priority, Func<int, TElement> element)

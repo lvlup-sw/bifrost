@@ -735,11 +735,13 @@ public sealed partial class BifrostServerTests
         Guid winner = stored.Status == "Approved" ? approveId : rejectId;
         foreach (var decision in decisions)
         {
-            if (decision is not null)
+            if (decision is null)
             {
-                await Assert.That(decision.Status).IsEqualTo(stored.Status);
-                await Assert.That(decision.DecisionId).IsEqualTo(winner);
+                continue;
             }
+
+            await Assert.That(decision.Status).IsEqualTo(stored.Status);
+            await Assert.That(decision.DecisionId).IsEqualTo(winner);
         }
 
         var run = (await runtime.QueryWorkflowStateAsync(tenant, "server-approval-flow", 1, "run-1", deadline.Token))!;

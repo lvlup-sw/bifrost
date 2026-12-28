@@ -311,49 +311,7 @@ public sealed partial class ServerDeploymentRegistryTests
             await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
             try
             {
-                if (embedded)
-                {
-                    await Assert.That(app.Services.GetService<ServerWorkflowRuntime>()).IsNull();
-                }
-                else
-                {
-                    var registry = app.Services.GetRequiredService<ServerDeploymentRegistry>();
-                    var deployed = await registry.RegisterDeploymentAsync(tenant, new() { BaseUri = worker.Url });
-                    await Assert.That(deployed.Tenant).IsEqualTo(tenant);
-                    await Assert.That(async () => await registry.RegisterDeploymentAsync("other", new() { BaseUri = worker.Url }))
-                        .Throws<DeploymentPreflightException>();
-                }
-
-                var executor = app.Services.GetRequiredService<IStepExecutor>();
-                string digest = new('d', 64);
-                var request = new StepExecutionRequest
-                {
-                    Address = new(tenant, "attempt", 1, Guid.CreateVersion7()),
-                    WorkId = Guid.CreateVersion7(),
-                    LeaseId = Guid.CreateVersion7(),
-                    AttemptId = Guid.CreateVersion7(),
-                    EffectId = Guid.CreateVersion7(),
-                    ActivationId = "fetch-tests",
-                    GraphDigest = digest,
-                    Executable = new ActivatedJobExecutable(new VersionedKey("echo", 1), "echo", digest, digest, digest, digest),
-                    OperationKey = "same",
-                    InputSchema = "echo.request",
-                    InputUtf8 = """{"id":42}"""u8.ToArray(),
-                    ResultSchema = "echo.result",
-                    ExecutionDeadline = DateTimeOffset.UtcNow.AddMinutes(1),
-                };
-                var first = await executor.ExecuteAsync(request);
-                await Assert.That(first.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Succeeded);
-                var result = first.Result ?? throw new InvalidOperationException("Missing Fetch result.");
-                await Assert.That(result.Value.GetProperty("id").GetInt32()).IsEqualTo(42);
-                var duplicate = await executor.ExecuteAsync(request);
-                await Assert.That(duplicate.Outcome.Kind).IsNotEqualTo(AllocationOutcomeKind.Succeeded);
-                var reclaimed = await executor.ExecuteAsync(request with { LeaseId = Guid.CreateVersion7(), AttemptId = Guid.CreateVersion7() });
-                await Assert.That(reclaimed.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Succeeded);
-                await Assert.That(async () => await executor.ExecuteAsync(request with { InputSchema = "wrong" }))
-                    .Throws<DeploymentPreflightException>();
-                await Assert.That(async () => await executor.ExecuteAsync(request with { ResultSchema = "wrong" }))
-                    .Throws<DeploymentPreflightException>();
+                await ProcessEmbeddedAsync(worker, embedded, app);
             }
             finally
             {
@@ -369,6 +327,53 @@ public sealed partial class ServerDeploymentRegistryTests
             options.HandlerTransportSigningKey = Enumerable.Repeat((byte)34, 32).ToArray();
             options.HandlerTransportSigningKeyId = "current";
             options.AllowedHandlerAddresses.Add(worker.Url.GetLeftPart(UriPartial.Authority));
+        }
+
+        static async ValueTask ProcessEmbeddedAsync(NodeProcess worker, bool embedded, WebApplication app)
+        {
+            if (embedded)
+            {
+                await Assert.That(app.Services.GetService<ServerWorkflowRuntime>()).IsNull();
+            }
+            else
+            {
+                var registry = app.Services.GetRequiredService<ServerDeploymentRegistry>();
+                var deployed = await registry.RegisterDeploymentAsync(tenant, new() { BaseUri = worker.Url });
+                await Assert.That(deployed.Tenant).IsEqualTo(tenant);
+                await Assert.That(async () => await registry.RegisterDeploymentAsync("other", new() { BaseUri = worker.Url }))
+                    .Throws<DeploymentPreflightException>();
+            }
+
+            var executor = app.Services.GetRequiredService<IStepExecutor>();
+            string digest = new('d', 64);
+            var request = new StepExecutionRequest
+            {
+                Address = new(tenant, "attempt", 1, Guid.CreateVersion7()),
+                WorkId = Guid.CreateVersion7(),
+                LeaseId = Guid.CreateVersion7(),
+                AttemptId = Guid.CreateVersion7(),
+                EffectId = Guid.CreateVersion7(),
+                ActivationId = "fetch-tests",
+                GraphDigest = digest,
+                Executable = new ActivatedJobExecutable(new VersionedKey("echo", 1), "echo", digest, digest, digest, digest),
+                OperationKey = "same",
+                InputSchema = "echo.request",
+                InputUtf8 = """{"id":42}"""u8.ToArray(),
+                ResultSchema = "echo.result",
+                ExecutionDeadline = DateTimeOffset.UtcNow.AddMinutes(1),
+            };
+            var first = await executor.ExecuteAsync(request);
+            await Assert.That(first.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Succeeded);
+            var result = first.Result ?? throw new InvalidOperationException("Missing Fetch result.");
+            await Assert.That(result.Value.GetProperty("id").GetInt32()).IsEqualTo(42);
+            var duplicate = await executor.ExecuteAsync(request);
+            await Assert.That(duplicate.Outcome.Kind).IsNotEqualTo(AllocationOutcomeKind.Succeeded);
+            var reclaimed = await executor.ExecuteAsync(request with { LeaseId = Guid.CreateVersion7(), AttemptId = Guid.CreateVersion7() });
+            await Assert.That(reclaimed.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Succeeded);
+            await Assert.That(async () => await executor.ExecuteAsync(request with { InputSchema = "wrong" }))
+                .Throws<DeploymentPreflightException>();
+            await Assert.That(async () => await executor.ExecuteAsync(request with { ResultSchema = "wrong" }))
+                .Throws<DeploymentPreflightException>();
         }
     }
 

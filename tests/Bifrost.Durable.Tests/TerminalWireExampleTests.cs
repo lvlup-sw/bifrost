@@ -78,23 +78,7 @@ public sealed class TerminalWireExampleTests
             await Assert.That((int?)(workflow ?? throw new InvalidOperationException("Expected non-null value."))["key"]!["version"]).IsEqualTo(1);
             foreach (var node in workflow["nodes"]!.AsArray().Select(item => (item ?? throw new InvalidOperationException("Expected non-null value.")).AsObject()))
             {
-                if ((string?)node["kind"] != "End")
-                {
-                    await Assert.That(node.ContainsKey("emit")).IsFalse();
-                    continue;
-                }
-
-                var emit = node["emit"]!;
-                var projection = emit["projection"]!;
-                var key = (string)node["key"]!;
-                string message = expected[key];
-                expected.Remove(key);
-                await Assert.That((int?)emit["messageVersion"]).IsEqualTo(1);
-                await Assert.That((string?)projection["id"]).IsEqualTo("assurance.emit-" + message);
-                await Assert.That((string?)projection["outputSchema"]).IsEqualTo("assurance." + message + ".v1");
-                await Assert.That(projection["inputSchemas"]!.AsArray().Select(schema => (string?)schema)
-                    .SequenceEqual([(string?)workflow["stateSchema"], "bifrost.terminal-receipt.v1"])).IsTrue();
-                node.Remove("emit");
+                await ProcessNodeAsync(expected, workflow, node);
             }
         }
 
@@ -121,5 +105,26 @@ public sealed class TerminalWireExampleTests
         ])).IsTrue();
         var original = RoleArtifacts.Write(plain.Coordinator);
         await Assert.That(RoleArtifacts.Write(RoleArtifacts.ReadCoordinator(original, 1, plain.Digest))).IsEqualTo(original);
+
+        static async ValueTask ProcessNodeAsync(Dictionary<string, string> expected, JsonNode workflow, JsonObject node)
+        {
+            if ((string?)node["kind"] != "End")
+            {
+                await Assert.That(node.ContainsKey("emit")).IsFalse();
+                return;
+            }
+
+            var emit = node["emit"]!;
+            var projection = emit["projection"]!;
+            var key = (string)node["key"]!;
+            string message = expected[key];
+            expected.Remove(key);
+            await Assert.That((int?)emit["messageVersion"]).IsEqualTo(1);
+            await Assert.That((string?)projection["id"]).IsEqualTo("assurance.emit-" + message);
+            await Assert.That((string?)projection["outputSchema"]).IsEqualTo("assurance." + message + ".v1");
+            await Assert.That(projection["inputSchemas"]!.AsArray().Select(schema => (string?)schema)
+                .SequenceEqual([(string?)workflow["stateSchema"], "bifrost.terminal-receipt.v1"])).IsTrue();
+            node.Remove("emit");
+        }
     }
 }

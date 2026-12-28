@@ -48,6 +48,16 @@ public sealed partial class PostgresAllocatorTests
             await MigrateAsync("20261204000039_NewShardRecoveryRows");
             await MigrateAsync("20261204000040_ReuseHandoffScopes");
             await MigrateAsync("20261217000050_OperatorQueues");
+            await HandleWarmLimitsAsync(source, connection);
+        }
+        finally
+        {
+            await using var drop = admin.CreateCommand($"DROP DATABASE {database}");
+            await drop.ExecuteNonQueryAsync();
+        }
+
+        static async ValueTask HandleWarmLimitsAsync(NpgsqlDataSource source, NpgsqlConnection connection)
+        {
             foreach (var (pool, policy, expected) in new[] { ("fifo34", "Fifo", 9), ("relaxed35", "Relaxed", 17) })
             {
                 await using var dispatcher = new PostgresWorkDispatcher(
@@ -56,11 +66,6 @@ public sealed partial class PostgresAllocatorTests
                 await Assert.That(await dispatcher.DrainAsync()).IsEqualTo((long)expected);
                 await AssertPoolSettledAsync(connection, pool, expected);
             }
-        }
-        finally
-        {
-            await using var drop = admin.CreateCommand($"DROP DATABASE {database}");
-            await drop.ExecuteNonQueryAsync();
         }
     }
 

@@ -1214,8 +1214,13 @@ internal sealed class DescriptorNameTestDomain : DomainOntology
 
             builder.Object<QueryDescriptorFoo>(name, obj =>
             {
-                obj.Key(f => f.Id);
+                ProcessObj(obj);
             });
+        }
+
+        static void ProcessObj(IObjectTypeBuilder<QueryDescriptorFoo> obj)
+        {
+            obj.Key(f => f.Id);
         }
     }
 }

@@ -318,12 +318,14 @@ public sealed partial class QuartzWakeTests
             await Assert.That((bool)(await exists.ExecuteScalarAsync(time.Token))!).IsEqualTo(provision);
         }
 
-        if (provision)
+        if (!provision)
         {
-            await host.StartAsync(time.Token);
-            var scheduler = await host.Services.GetRequiredService<ISchedulerFactory>().GetScheduler(time.Token);
-            await Assert.That(await scheduler.GetJobDetail(WakeJob, time.Token)).IsNotNull();
-            await host.StopAsync(time.Token);
+            return;
         }
+
+        await host.StartAsync(time.Token);
+        var scheduler = await host.Services.GetRequiredService<ISchedulerFactory>().GetScheduler(time.Token);
+        await Assert.That(await scheduler.GetJobDetail(WakeJob, time.Token)).IsNotNull();
+        await host.StopAsync(time.Token);
     }
 }

@@ -47,18 +47,31 @@ public sealed partial class WorkflowCoordinatorTests
         {
             foreach (int depth in depths)
             {
-                foreach (string mode in modes)
-                {
-                    var cell = await RunDrainCellAsync(admin, mode, depth, slots, workers, batch);
-                    double perStep = cell.Steps == 0 ? 0 : 1.0 / cell.Steps;
-                    await output.WriteLineAsync(string.Join(',', mode, depth, cell.Steps, slots, workers, batch, repeat,
-                        cell.Elapsed.TotalMilliseconds.ToString("F1", CultureInfo.InvariantCulture),
-                        (cell.Steps / cell.Elapsed.TotalSeconds).ToString("F1", CultureInfo.InvariantCulture),
-                        cell.Commits, cell.WalBytes,
-                        (cell.Commits * perStep).ToString("F3", CultureInfo.InvariantCulture),
-                        (cell.WalBytes * perStep).ToString("F0", CultureInfo.InvariantCulture), cell.IdlePolls));
-                    await output.FlushAsync();
-                }
+                await ProcessModesAsync(modes, slots, workers, batch, admin, output, repeat, depth);
+            }
+        }
+
+        static async ValueTask ProcessModesAsync(
+            string[] modes,
+            int slots,
+            int workers,
+            int batch,
+            string admin,
+            StreamWriter output,
+            int repeat,
+            int depth)
+        {
+            foreach (string mode in modes)
+            {
+                var cell = await RunDrainCellAsync(admin, mode, depth, slots, workers, batch);
+                double perStep = cell.Steps == 0 ? 0 : 1.0 / cell.Steps;
+                await output.WriteLineAsync(string.Join(',', mode, depth, cell.Steps, slots, workers, batch, repeat,
+                    cell.Elapsed.TotalMilliseconds.ToString("F1", CultureInfo.InvariantCulture),
+                    (cell.Steps / cell.Elapsed.TotalSeconds).ToString("F1", CultureInfo.InvariantCulture),
+                    cell.Commits, cell.WalBytes,
+                    (cell.Commits * perStep).ToString("F3", CultureInfo.InvariantCulture),
+                    (cell.WalBytes * perStep).ToString("F0", CultureInfo.InvariantCulture), cell.IdlePolls));
+                await output.FlushAsync();
             }
         }
     }
@@ -280,11 +293,13 @@ public sealed partial class WorkflowCoordinatorTests
                             queue.Writer.TryWrite(claim);
                         }
 
-                        if (claims.Count == 0)
+                        if (claims.Count != 0)
                         {
-                            Interlocked.Increment(ref this.idlePolls);
-                            await notifier.WaitForWakeAsync(fixture.PhysicalPool, epoch, TimeSpan.FromMilliseconds(5), failed.Token);
+                            continue;
                         }
+
+                        Interlocked.Increment(ref this.idlePolls);
+                        await notifier.WaitForWakeAsync(fixture.PhysicalPool, epoch, TimeSpan.FromMilliseconds(5), failed.Token);
                     }
                 }
             }

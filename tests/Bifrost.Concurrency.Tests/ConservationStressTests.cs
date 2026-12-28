@@ -162,10 +162,7 @@ public class ConservationStressTests
             int endExclusive = start + perProducer;
             producers[k] = new Thread(() =>
             {
-                for (int value = start; value < endExclusive; value++)
-                {
-                    queue.Enqueue(value, value);
-                }
+                ProcessEndExclusive(queue, start, endExclusive);
             })
             { IsBackground = true, Name = $"conservation-producer-{k}" };
         }
@@ -245,6 +242,14 @@ public class ConservationStressTests
             "the consumed multiset must equal the produced set exactly (order is irrelevant)");
         await Assert.That(queue.Count).IsEqualTo(0);
         await Assert.That(queue.IsEmpty).IsTrue();
+
+        static void ProcessEndExclusive(ConcurrentPriorityQueue<int, int> queue, int start, int endExclusive)
+        {
+            for (int value = start; value < endExclusive; value++)
+            {
+                queue.Enqueue(value, value);
+            }
+        }
     }
 
     /// <summary>
@@ -300,27 +305,9 @@ public class ConservationStressTests
 
             threads[t] = new Thread(() =>
             {
-                var rng = new Random(1000 + threadId);
-                long tag = (long)threadId << 40;
-                long localCounter = 0;
-
-                for (int op = 0; op < Test2OpsPerThread; op++)
+                if (ProcessRng(queue, watchdog, threadId, enqueued, dequeued))
                 {
-                    if (watchdog.IsCancellationRequested)
-                    {
-                        return;
-                    }
-
-                    if (rng.Next(2) == 0)
-                    {
-                        long value = tag | localCounter++;
-                        queue.Enqueue(value, value);
-                        enqueued.Add(value);
-                    }
-                    else if (queue.TryDequeue(out long element, out _))
-                    {
-                        dequeued.Add(element);
-                    }
+                    return;
                 }
             })
             { IsBackground = true, Name = $"mixed-workload-{t}" };
@@ -378,6 +365,39 @@ public class ConservationStressTests
         await Assert.That(allRemoved.SequenceEqual(allEnqueued)).IsTrue().Because(
             "the removed multiset must equal the enqueued multiset exactly — no element lost or duplicated");
         await Assert.That(queue.IsEmpty).IsTrue();
+
+        static bool ProcessRng(
+            ConcurrentPriorityQueue<long, long> queue,
+            CancellationTokenSource watchdog,
+            int threadId,
+            List<long> enqueued,
+            List<long> dequeued)
+        {
+            var rng = new Random(1000 + threadId);
+            long tag = (long)threadId << 40;
+            long localCounter = 0;
+
+            for (int op = 0; op < Test2OpsPerThread; op++)
+            {
+                if (watchdog.IsCancellationRequested)
+                {
+                    return true;
+                }
+
+                if (rng.Next(2) == 0)
+                {
+                    long value = tag | localCounter++;
+                    queue.Enqueue(value, value);
+                    enqueued.Add(value);
+                }
+                else if (queue.TryDequeue(out long element, out _))
+                {
+                    dequeued.Add(element);
+                }
+            }
+
+            return false;
+        }
     }
 
     /// <summary>
@@ -629,15 +649,17 @@ public class ConservationStressTests
             _ =>
             {
                 long now = progress();
-                if (Interlocked.Exchange(ref last, now) == now)
+                if (!(Interlocked.Exchange(ref last, now) == now))
                 {
-                    try
-                    {
-                        watchdog.Cancel();
-                    }
-                    catch (ObjectDisposedException)
-                    {
-                    }
+                    return;
+                }
+
+                try
+                {
+                    watchdog.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
                 }
             },
             null,

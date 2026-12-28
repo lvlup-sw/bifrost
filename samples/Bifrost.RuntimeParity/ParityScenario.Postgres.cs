@@ -75,11 +75,7 @@ internal sealed partial class ParityScenario
             }
             finally
             {
-                if (held is not null)
-                {
-                    var receipt = await FindScheduledReceiptAsync(held);
-                    await CompleteAsync(receipt, held.Occurrence.Id);
-                }
+                await ReleaseResourcesAsync(ct, source, allocator, job, worker, route, held);
             }
         }
         finally
@@ -140,6 +136,24 @@ internal sealed partial class ParityScenario
             var result = await action(tx);
             await FencedCommit.CommitOnceAsync(tx, ct);
             return result;
+        }
+
+        async ValueTask ReleaseResourcesAsync(
+            CancellationToken ct,
+            NpgsqlDataSource? source,
+            PostgresAllocator? allocator,
+            TypedJob<string, string>? job,
+            BoundWorker? worker,
+            DurableJobRoute? route,
+            WorkflowOccurrenceReceipt? held)
+        {
+            if (held is null)
+            {
+                return;
+            }
+
+            var receipt = await FindScheduledReceiptAsync(held);
+            await CompleteAsync(receipt, held.Occurrence.Id);
         }
     }
 }

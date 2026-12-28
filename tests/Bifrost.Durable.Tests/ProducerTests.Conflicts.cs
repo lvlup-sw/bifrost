@@ -88,6 +88,13 @@ public sealed partial class ProducerTests
         await seed.ExecuteNonQueryAsync(ct);
         foreach (int limit in new[] { 1, 2 })
         {
+            await ProcessLimitAsync(ct, source, store, limit);
+        }
+
+        await Assert.That(await CountsAsync(source)).IsEqualTo("1/3/2");
+
+        static async ValueTask ProcessLimitAsync(CancellationToken ct, NpgsqlDataSource source, ProducerStore store, int limit)
+        {
             var scanId = Guid.NewGuid();
             int scans = 0;
             var read = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -134,7 +141,5 @@ public sealed partial class ProducerTests
             PgParamBuilder.For(check.Parameters).BigInt((long)limit);
             await Assert.That((bool)((await check.ExecuteScalarAsync(ct)) ?? throw new InvalidOperationException("Expected non-null value."))).IsTrue();
         }
-
-        await Assert.That(await CountsAsync(source)).IsEqualTo("1/3/2");
     }
 }

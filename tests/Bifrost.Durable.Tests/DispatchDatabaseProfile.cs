@@ -79,16 +79,21 @@ internal sealed class DispatchDatabaseProfile : IAsyncDisposable
         {
             while (await timer.WaitForNextTickAsync(this.stop.Token))
             {
-                await using var rows = await command.ExecuteReaderAsync(this.ct);
-                while (await rows.ReadAsync(this.ct))
-                {
-                    var key = (rows.GetString(0), rows.GetString(1));
-                    this.samples[key] = this.samples.GetValueOrDefault(key) + rows.GetInt64(2);
-                }
+                await ExecuteCommandAsync(command);
             }
         }
         catch (OperationCanceledException) when (this.stop.IsCancellationRequested)
         {
+        }
+
+        async ValueTask ExecuteCommandAsync(NpgsqlCommand command)
+        {
+            await using var rows = await command.ExecuteReaderAsync(this.ct);
+            while (await rows.ReadAsync(this.ct))
+            {
+                var key = (rows.GetString(0), rows.GetString(1));
+                this.samples[key] = this.samples.GetValueOrDefault(key) + rows.GetInt64(2);
+            }
         }
     }
 

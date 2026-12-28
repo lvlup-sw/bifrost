@@ -75,23 +75,7 @@ internal static class RevisionTwoFeed
                 artifacts.Add(name, new { bytes = file.Length, sha256 = digest });
             }
 
-            foreach (var (id, version) in versions)
-            {
-                foreach (var kind in new[] { "nupkg", "snupkg" })
-                {
-                    var name = $"{id}.{version}.{kind}";
-                    using var zip = ZipFile.OpenRead(Path.Combine(packed, name));
-                    InspectIdentity(zip, id, version, revision);
-                    VerifyEntries(zip);
-                    var suffix = kind == "nupkg" ? ".dll" : ".pdb";
-                    if (!zip.Entries.Any(e => e.FullName.StartsWith("lib/" + target + "/", StringComparison.Ordinal) && e.FullName.EndsWith(suffix, StringComparison.Ordinal)))
-                    {
-                        throw new InvalidDataException($"{name} has no {target} {suffix}.");
-                    }
-
-                    Record(name, id, kind, version);
-                }
-            }
+            ProcessZipFile(revision, target, packed, versions, rows, artifacts);
 
             Record($"lvlup-sw-bifrost-contracts-{wireVersion}.tgz", "@lvlup-sw/bifrost-contracts", "tgz", wireVersion);
             if (!rows.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(Directory.EnumerateFiles(packed).Select(path => Path.GetFileName(path)!)))
@@ -108,10 +92,7 @@ internal static class RevisionTwoFeed
                 JsonSerializer.Serialize(indexFile, handoffDocument);
                 indexFile.WriteByte((byte)'\n');
                 indexFile.Flush();
-                if (Directory.Exists(feed))
-                {
-                    Directory.Delete(feed);
-                }
+                CheckExists(feed);
 
                 Directory.Move(packed, feed);
             }
@@ -128,6 +109,46 @@ internal static class RevisionTwoFeed
             if (Directory.Exists(packed))
             {
                 Directory.Delete(packed, recursive: true);
+            }
+        }
+
+        static void CheckExists(string feed)
+        {
+            if (Directory.Exists(feed))
+            {
+                Directory.Delete(feed);
+            }
+        }
+
+        void ProcessZipFile(
+            string revision,
+            string target,
+            string packed,
+            Dictionary<string, string> versions,
+            SortedDictionary<string, object>? rows,
+            SortedDictionary<string, object>? artifacts)
+        {
+            foreach (var (id, version) in versions)
+            {
+                foreach (var kind in new[] { "nupkg", "snupkg" })
+                {
+                    ProcessKind(revision, target, packed, id, version, kind);
+                }
+            }
+
+            static void ProcessKind(string revision, string target, string packed, string id, string version, string kind)
+            {
+                var name = $"{id}.{version}.{kind}";
+                using var zip = ZipFile.OpenRead(Path.Combine(packed, name));
+                InspectIdentity(zip, id, version, revision);
+                VerifyEntries(zip);
+                var suffix = kind == "nupkg" ? ".dll" : ".pdb";
+                if (!zip.Entries.Any(e => e.FullName.StartsWith("lib/" + target + "/", StringComparison.Ordinal) && e.FullName.EndsWith(suffix, StringComparison.Ordinal)))
+                {
+                    throw new InvalidDataException($"{name} has no {target} {suffix}.");
+                }
+
+                Record(name, id, kind, version);
             }
         }
     }
@@ -167,6 +188,11 @@ internal static class RevisionTwoFeed
     {
         var buffer = new byte[64 * 1024];
         foreach (var entry in archive.Entries)
+        {
+            ProcessEntry(buffer, entry);
+        }
+
+        static void ProcessEntry(byte[] buffer, ZipArchiveEntry entry)
         {
             using var stream = entry.Open();
             uint crc = uint.MaxValue;
@@ -235,10 +261,12 @@ internal static class RevisionTwoFeed
             foreach (var ext in new[] { ".dll", ".pdb", ".xml" })
             {
                 var file = Binary(component, ext);
-                if (ext != ".xml" || File.Exists(file))
+                if (!(ext != ".xml" || File.Exists(file)))
                 {
-                    Add(file, "lib/" + target);
+                    continue;
                 }
+
+                Add(file, "lib/" + target);
             }
         }
 
@@ -254,16 +282,21 @@ internal static class RevisionTwoFeed
             var assets = Read(Path.Combine(root, Path.GetDirectoryName(projects[0]!.GetValue<string>())!, "obj/project.assets.json"));
             foreach (var (name, asset) in analyzer["assets"]!.AsObject())
             {
-                var package = assets["targets"]![target]!.AsObject().Single(p => p.Key.Split('/')[0] == name && (string?)p.Value!["type"] == "package").Key;
-                var relative = Path.Combine((string)assets["libraries"]![package]!["path"]!, (string)asset!);
-                var installed = assets["packageFolders"]!.AsObject().Select(p => Path.Combine(p.Key, relative)).First(File.Exists);
-                Add(installed, "analyzers/dotnet/cs");
+                ProcessAsObject(target, files, assets, name, asset);
             }
 
             Add(Path.Combine(root, (string)analyzer["buildProps"]!), "buildTransitive/" + id + ".props");
         }
 
         new XDocument(new XElement(Spec + "package", metadata, files)).Save(path);
+
+        void ProcessAsObject(string target, XElement? files, JsonNode assets, string? name, JsonNode asset)
+        {
+            var package = assets["targets"]![target]!.AsObject().Single(p => p.Key.Split('/')[0] == name && (string?)p.Value!["type"] == "package").Key;
+            var relative = Path.Combine((string)assets["libraries"]![package]!["path"]!, (string)asset!);
+            var installed = assets["packageFolders"]!.AsObject().Select(p => Path.Combine(p.Key, relative)).First(File.Exists);
+            Add(installed, "analyzers/dotnet/cs");
+        }
     }
 
     private static JsonNode Read(string path) => JsonNode.Parse(File.ReadAllBytes(path)) ?? throw new InvalidDataException($"Empty JSON at {path}.");

@@ -63,6 +63,11 @@ public class EmitterShapeTests
 
         foreach (var type in records)
         {
+            await ProcessTypeAsync(type);
+        }
+
+        static async ValueTask ProcessTypeAsync(Type type)
+        {
             await Assert.That(type.IsSealed || type.IsAbstract).IsTrue()
                 .Because($"{type.Name} must be sealed (INV-6), or abstract for a polymorphic base.");
 
@@ -86,19 +91,28 @@ public class EmitterShapeTests
                 var setter = prop.SetMethod;
                 if (setter is not null)
                 {
-                    var isInitOnly = setter.ReturnParameter
-                        .GetRequiredCustomModifiers()
-                        .Any(m => m == typeof(IsExternalInit));
+                    var isInitOnly = ProcessProp(setter);
                     await Assert.That(isInitOnly).IsTrue()
                         .Because($"{type.Name}.{prop.Name} must be init-only, not a mutable set (INV-7).");
                 }
 
-                if (IsCollectionProperty(prop.PropertyType))
+                if (!IsCollectionProperty(prop.PropertyType))
                 {
-                    await Assert.That(IsReadOnlyCollection(prop.PropertyType)).IsTrue()
-                        .Because($"{type.Name}.{prop.Name} ({prop.PropertyType.Name}) must be " +
-                            "IReadOnlyList<T> or IReadOnlyDictionary<,> (INV-7).");
+                    continue;
                 }
+
+                await Assert.That(IsReadOnlyCollection(prop.PropertyType)).IsTrue()
+                    .Because($"{type.Name}.{prop.Name} ({prop.PropertyType.Name}) must be " +
+                        "IReadOnlyList<T> or IReadOnlyDictionary<,> (INV-7).");
+            }
+
+            static bool ProcessProp(MethodInfo setter)
+            {
+                var isInitOnly = setter.ReturnParameter
+                    .GetRequiredCustomModifiers()
+                    .Any(m => m == typeof(IsExternalInit));
+
+                return isInitOnly;
             }
         }
     }

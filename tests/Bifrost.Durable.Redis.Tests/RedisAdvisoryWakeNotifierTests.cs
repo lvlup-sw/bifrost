@@ -293,12 +293,7 @@ public sealed class RedisAdvisoryWakeNotifierTests
 
             await using (notifier.AcquireScope())
             {
-                long subscribesBefore = bus.SubscribeCount;
-                long epoch = notifier.ReadEpoch("pool-dispose");
-                var waitTask = notifier.WaitForWakeAsync("pool-dispose", epoch, TimeSpan.FromSeconds(30)).AsTask();
-                await Assert.That(await WaitUntilAsync(() => bus.SubscribeCount > subscribesBefore)).IsTrue();
-                notifier.PulseLocal("pool-dispose");
-                await waitTask;
+                await ReadEpochAsync(bus, notifier);
             }
 
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -318,6 +313,16 @@ public sealed class RedisAdvisoryWakeNotifierTests
             await Assert.That(bus.PublishStartedCount).IsEqualTo(startedBeforeDispose);
             await Assert.That(() => notifier.NotifyAsync("pool-dispose").AsTask()).Throws<ObjectDisposedException>();
             notifier.ScheduleNotify("pool-dispose");
+        }
+
+        static async ValueTask ReadEpochAsync(InMemoryRedisBus bus, RedisAdvisoryWakeNotifier notifier)
+        {
+            long subscribesBefore = bus.SubscribeCount;
+            long epoch = notifier.ReadEpoch("pool-dispose");
+            var waitTask = notifier.WaitForWakeAsync("pool-dispose", epoch, TimeSpan.FromSeconds(30)).AsTask();
+            await Assert.That(await WaitUntilAsync(() => bus.SubscribeCount > subscribesBefore)).IsTrue();
+            notifier.PulseLocal("pool-dispose");
+            await waitTask;
         }
     }
 

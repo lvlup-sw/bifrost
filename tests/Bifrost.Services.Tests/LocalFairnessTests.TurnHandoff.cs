@@ -37,6 +37,17 @@ public sealed partial class LocalFairnessTests
         var tasks = new List<Task<int>>();
         foreach (var tenant in new[] { "one", "two" })
         {
+            ProcessRounds(job, dispatcher, tasks, tenant);
+        }
+
+        dispatcher.SetPoolConcurrencyTarget("documents", 1);
+        var results = await Task.WhenAll(tasks).WaitAsync(Timeout);
+        await Assert.That(results.SequenceEqual(Enumerable.Range(0, count))).IsTrue();
+        var expected = Enumerable.Range(0, count).Select(i => (i % 2 == 0 ? "one" : "two", $"k{i / 2 % 8}"));
+        await Assert.That(starts.SequenceEqual(expected)).IsTrue();
+
+        static void ProcessRounds(TypedJob<Turn, int> job, LocalDispatcher dispatcher, List<Task<int>> tasks, string tenant)
+        {
             for (int round = 0; round < rounds; ++round)
             {
                 for (int key = 0; key < 8; ++key)
@@ -48,12 +59,6 @@ public sealed partial class LocalFairnessTests
                 }
             }
         }
-
-        dispatcher.SetPoolConcurrencyTarget("documents", 1);
-        var results = await Task.WhenAll(tasks).WaitAsync(Timeout);
-        await Assert.That(results.SequenceEqual(Enumerable.Range(0, count))).IsTrue();
-        var expected = Enumerable.Range(0, count).Select(i => (i % 2 == 0 ? "one" : "two", $"k{i / 2 % 8}"));
-        await Assert.That(starts.SequenceEqual(expected)).IsTrue();
     }
 
     [Test]
@@ -98,7 +103,7 @@ public sealed partial class LocalFairnessTests
             {
                 holds[running[i].Turn.Number].SetResult();
                 int target = 3 - i;
-                await Assert.That(SpinWait.SpinUntil(() => dispatcher.ReadPoolConcurrency("documents").Active == target, Timeout)).IsTrue();
+                await ProcessSpinWaitAsync(dispatcher, target);
                 await Assert.That(starts.Reader.TryPeek(out _)).IsFalse();
             }
 
@@ -117,5 +122,10 @@ public sealed partial class LocalFairnessTests
 
         Task<int> Submit(string tenant, string key, int id) => (dispatcher.TryDispatch(job, new(tenant, Guid.NewGuid(),
             new($"op-{id}"), DateTimeOffset.UtcNow.AddMinutes(1), new Turn(key, id, false))).Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion;
+
+        static async ValueTask ProcessSpinWaitAsync(LocalDispatcher? dispatcher, int target)
+        {
+            await Assert.That(SpinWait.SpinUntil(() => dispatcher.ReadPoolConcurrency("documents").Active == target, Timeout)).IsTrue();
+        }
     }
 }

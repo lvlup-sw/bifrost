@@ -218,11 +218,13 @@ public sealed class WorkflowTransactionTests
     private static async Task WaitAtAsync(CheckpointBarrier barrier, Task transaction, CancellationToken cancellationToken)
     {
         var first = await Task.WhenAny(barrier.Reached, transaction).WaitAsync(Timeout, cancellationToken);
-        if (ReferenceEquals(first, transaction))
+        if (!ReferenceEquals(first, transaction))
         {
-            await transaction.WaitAsync(Timeout, cancellationToken);
-            throw new InvalidOperationException("The transaction ended before reaching the test checkpoint.");
+            return;
         }
+
+        await transaction.WaitAsync(Timeout, cancellationToken);
+        throw new InvalidOperationException("The transaction ended before reaching the test checkpoint.");
     }
 
     internal sealed class OwnedDatabase(string bootstrap, string name) : IAsyncDisposable

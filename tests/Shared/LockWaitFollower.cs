@@ -108,6 +108,15 @@ internal sealed class LockWaitFollower(string sql) : IAsyncDisposable
     {
         try
         {
+            await ProcessForAsync(transactions, sql);
+        }
+        catch (Exception exception)
+        {
+            this.rows.TrySetException(exception);
+        }
+
+        async ValueTask ProcessForAsync(string[] transactions, string sql)
+        {
             if (transactions.Length > 0)
             {
                 await using NpgsqlCommand pending = new(
@@ -126,21 +135,22 @@ internal sealed class LockWaitFollower(string sql) : IAsyncDisposable
             {
                 while (await reader.ReadAsync(this.stop.Token))
                 {
-                    object?[] row = new object?[reader.FieldCount];
-                    for (int field = 0; field < row.Length; field++)
-                    {
-                        row[field] = PgRowReader.Over(reader).IsNull(field) ? null : reader.GetValue(field);
-                    }
-
-                    read.Add(row);
+                    ProcessOver(read, reader);
                 }
             }
 
             this.rows.TrySetResult(read);
-        }
-        catch (Exception exception)
-        {
-            this.rows.TrySetException(exception);
+
+            static void ProcessOver(List<IReadOnlyList<object?>> read, NpgsqlDataReader reader)
+            {
+                object?[] row = new object?[reader.FieldCount];
+                for (int field = 0; field < row.Length; field++)
+                {
+                    row[field] = PgRowReader.Over(reader).IsNull(field) ? null : reader.GetValue(field);
+                }
+
+                read.Add(row);
+            }
         }
     }
 }

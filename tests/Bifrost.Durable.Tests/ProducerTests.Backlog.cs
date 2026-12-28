@@ -47,8 +47,8 @@ public sealed partial class ProducerTests
                 {
                     await using var read = source.CreateCommand("SELECT id FROM effects");
                     await using var rows = await read.ExecuteReaderAsync(token);
-                    while (await rows.ReadAsync(token)) received.TryAdd(rows.GetGuid(0), clock.Elapsed);
-                    if (first == TimeSpan.Zero && received.Count > 1) first = clock.Elapsed - restored;
+                    await HandleReadAsync(token, clock, received, rows);
+                    UpdateFirst(clock, received, restored, ref first);
                     if (feed.IsCompleted && received.Count == 201) break;
                     if (clock.Elapsed - restored > TimeSpan.FromSeconds(15)) throw new TimeoutException("Backlog remained after 15 seconds.");
                     await Task.Delay(40, token);
@@ -88,5 +88,23 @@ public sealed partial class ProducerTests
                 await run;
             }
         });
+
+        static void UpdateFirst(
+            Stopwatch clock,
+            System.Collections.Concurrent.ConcurrentDictionary<Guid, TimeSpan> received,
+            TimeSpan restored,
+            ref TimeSpan first)
+        {
+            if (first == TimeSpan.Zero && received.Count > 1) first = clock.Elapsed - restored;
+        }
+
+        static async ValueTask HandleReadAsync(
+            CancellationToken token,
+            Stopwatch clock,
+            System.Collections.Concurrent.ConcurrentDictionary<Guid, TimeSpan> received,
+            Npgsql.NpgsqlDataReader rows)
+        {
+            while (await rows.ReadAsync(token)) received.TryAdd(rows.GetGuid(0), clock.Elapsed);
+        }
     }
 }

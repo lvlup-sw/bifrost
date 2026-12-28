@@ -141,6 +141,11 @@ public sealed class QueueReplayTests
 
         foreach (var buffer in new[] { 0, 1, 16 })
         {
+            ProcessConcat(buffer);
+        }
+
+        static void ProcessConcat(int buffer)
+        {
             for (var position = 1; position <= 32; position++)
             {
                 var commands = Enumerable.Range(0, 33).Select(i => new HistoryCommand("offer", $"main:{i}", 33 - i)).Concat([new("fault", "main:fault", position), new("offer", "main:after", -1)]).Concat(Enumerable.Range(0, 34).Select(i => new HistoryCommand("take", $"main:drain{i}"))).ToArray();

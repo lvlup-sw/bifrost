@@ -51,8 +51,7 @@ public sealed class RankFusionDistributionBasedPropertyTests
             var translated = new List<IReadOnlyList<ScoredCandidate>>(lists.Count);
             for (int li = 0; li < lists.Count; li++)
             {
-                double off = li == 0 ? offset0 : (li == 1 ? offset1 : offset2);
-                translated.Add(lists[li].Select(c => new ScoredCandidate(c.DocumentId, c.Score + off)).ToList());
+                ProcessLists(lists, translated, li);
             }
 
             var actual = RankFusion.DistributionBased(translated, weights: null, topK: 1000);
@@ -65,6 +64,15 @@ public sealed class RankFusionDistributionBasedPropertyTests
                 await Assert.That(Math.Abs(actual[i].FusedScore - baseline[i].FusedScore))
                     .IsLessThanOrEqualTo(Tolerance);
             }
+        }
+
+        static void ProcessLists(
+            IReadOnlyList<IReadOnlyList<ScoredCandidate>> lists,
+            List<IReadOnlyList<ScoredCandidate>> translated,
+            int li)
+        {
+            double off = li == 0 ? offset0 : (li == 1 ? offset1 : offset2);
+            translated.Add(lists[li].Select(c => new ScoredCandidate(c.DocumentId, c.Score + off)).ToList());
         }
     }
 
@@ -82,8 +90,7 @@ public sealed class RankFusionDistributionBasedPropertyTests
             var scaled = new List<IReadOnlyList<ScoredCandidate>>(lists.Count);
             for (int li = 0; li < lists.Count; li++)
             {
-                double s = li == 0 ? scale0 : (li == 1 ? scale1 : scale2);
-                scaled.Add(lists[li].Select(c => new ScoredCandidate(c.DocumentId, c.Score * s)).ToList());
+                ProcessLists(lists, scaled, li);
             }
 
             var actual = RankFusion.DistributionBased(scaled, weights: null, topK: 1000);
@@ -95,6 +102,15 @@ public sealed class RankFusionDistributionBasedPropertyTests
                 await Assert.That(Math.Abs(actual[i].FusedScore - baseline[i].FusedScore))
                     .IsLessThanOrEqualTo(Tolerance);
             }
+        }
+
+        static void ProcessLists(
+            IReadOnlyList<IReadOnlyList<ScoredCandidate>> lists,
+            List<IReadOnlyList<ScoredCandidate>> scaled,
+            int li)
+        {
+            double s = li == 0 ? scale0 : (li == 1 ? scale1 : scale2);
+            scaled.Add(lists[li].Select(c => new ScoredCandidate(c.DocumentId, c.Score * s)).ToList());
         }
     }
 

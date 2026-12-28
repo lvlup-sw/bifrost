@@ -131,16 +131,18 @@ public class SentenceBoundaryChunkerTests
 
         for (var i = 0; i < text.Length; i++)
         {
-            if ((text[i] == '.' || text[i] == '!' || text[i] == '?') &&
-                (i + 1 >= text.Length || char.IsWhiteSpace(text[i + 1])))
+            if (!((text[i] == '.' || text[i] == '!' || text[i] == '?') &&
+                (i + 1 >= text.Length || char.IsWhiteSpace(text[i + 1]))))
             {
-                sentences.Add(text[start..(i + 1)]);
-                start = i + 1;
+                continue;
+            }
 
-                while (start < text.Length && char.IsWhiteSpace(text[start]))
-                {
-                    start++;
-                }
+            sentences.Add(text[start..(i + 1)]);
+            start = i + 1;
+
+            while (start < text.Length && char.IsWhiteSpace(text[start]))
+            {
+                start++;
             }
         }
 

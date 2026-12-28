@@ -71,13 +71,7 @@ public sealed partial class ProducerTests
                 """, observer);
             await using (var reader = await census.ExecuteReaderAsync(token))
             {
-                var seen = new HashSet<Guid>();
-                while (await reader.ReadAsync(token))
-                {
-                    if (!seen.Add(reader.GetGuid(0))) throw new InvalidOperationException("Duplicate durable receipt.");
-                }
-
-                await Assert.That(seen.SetEquals(accepted)).IsTrue();
+                await ProcessSizeAsync(token, accepted, reader);
             }
 
             await Assert.That(await store.ExecuteBoundedAsync(admission, "red", accepted.First(),
@@ -105,6 +99,17 @@ public sealed partial class ProducerTests
                 }, token);
                 return (id, result);
             }
+        }
+
+        static async ValueTask ProcessSizeAsync(CancellationToken token, HashSet<Guid> accepted, NpgsqlDataReader reader)
+        {
+            var seen = new HashSet<Guid>();
+            while (await reader.ReadAsync(token))
+            {
+                if (!seen.Add(reader.GetGuid(0))) throw new InvalidOperationException("Duplicate durable receipt.");
+            }
+
+            await Assert.That(seen.SetEquals(accepted)).IsTrue();
         }
     }
 }

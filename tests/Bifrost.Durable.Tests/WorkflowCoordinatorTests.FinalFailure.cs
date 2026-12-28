@@ -142,13 +142,13 @@ public sealed partial class WorkflowCoordinatorTests
                 await fixture.Supervisor.AdvanceAsync(claim, token);
                 var launch = (await SqlSupervisorAndBatchStore.LoadLaunchAsync(fixture.Documents, launchId, token))
                     ?? throw new InvalidOperationException("Expected non-null value.");
-                if (launch.Phase == SupervisorLaunchPhase.Closed)
+                if (!(launch.Phase == SupervisorLaunchPhase.Closed))
                 {
-                    closed = launch;
-                    return true;
+                    return false;
                 }
 
-                return false;
+                closed = launch;
+                return true;
             },
             TimeSpan.FromMinutes(1),
             ct);

@@ -138,7 +138,7 @@ public sealed partial class WorkflowCoordinatorTests
 
                             var live = Interlocked.Increment(ref active);
                             if (live > 2) Interlocked.Increment(ref violations);
-                            if (live == 2) overlap.TrySetResult();
+                            HandleTrySetResult(overlap, live);
                             try
                             {
                                 if (i == 0)
@@ -206,6 +206,11 @@ public sealed partial class WorkflowCoordinatorTests
                 current = await supervisor.ClaimAsync(current.Address, current.WorkId, token)
                     ?? throw new InvalidOperationException("Expected a due deferred claim.");
             }
+        }
+
+        static void HandleTrySetResult(TaskCompletionSource overlap, int live)
+        {
+            if (live == 2) overlap.TrySetResult();
         }
     }
 

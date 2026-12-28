@@ -70,7 +70,7 @@ public sealed partial class WorkflowCoordinatorTests
                 attempt with { EffectId = Guid.NewGuid() },
             })
             {
-                Assert.Throws<InvalidOperationException>(() => WorkflowEffectClaim.FromAttempt(other));
+                ProcessOther(other);
             }
 
             var intent = SupervisorEffectPlan.Create(attempt.EffectId, "first") with { ReplayWindow = TimeSpan.Zero };
@@ -127,6 +127,11 @@ public sealed partial class WorkflowCoordinatorTests
         finally
         {
             finish.TrySetResult(27);
+        }
+
+        static void ProcessOther(JobAttemptContext? other)
+        {
+            Assert.Throws<InvalidOperationException>(() => WorkflowEffectClaim.FromAttempt(other));
         }
     }
 
@@ -322,11 +327,13 @@ public sealed partial class WorkflowCoordinatorTests
             Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
             ActivityStopped = activity =>
             {
-                if (activity.OperationName == "bifrost.durable.in_process.execute" && activity.StatusDescription == nameof(InvalidOperationException))
+                if (!(activity.OperationName == "bifrost.durable.in_process.execute" && activity.StatusDescription == nameof(InvalidOperationException)))
                 {
-                    spans.Enqueue(activity);
-                    faulted.TrySetResult();
+                    return;
                 }
+
+                spans.Enqueue(activity);
+                faulted.TrySetResult();
             },
         };
         ActivitySource.AddActivityListener(listener);

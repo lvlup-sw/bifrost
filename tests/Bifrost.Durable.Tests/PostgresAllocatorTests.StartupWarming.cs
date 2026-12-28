@@ -86,26 +86,7 @@ public sealed partial class PostgresAllocatorTests
             await using (var tx = await setupConnection.BeginTransactionAsync())
             {
                 await this.allocator.SetGenerationAsync(tx, "tenant-warm", scopeName, 1);
-                for (int i = 0; i < totalJobs; i++)
-                {
-                    var req = new AllocationRequest(
-                        "tenant-warm",
-                        scopeName,
-                        1,
-                        Guid.CreateVersion7(),
-                        pool,
-                        $"op-{i}",
-                        "{}",
-                        deadline);
-                    var recorded = await this.allocator.RecordWorkflowIntentAsync(
-                        tx,
-                        req,
-                        new WorkflowPendingLimits { Pool = 256, PerTenant = 256 },
-                        i % 4,
-                        limits,
-                        CancellationToken.None);
-                    await Assert.That(recorded).IsEqualTo(IntentStatus.Recorded);
-                }
+                await ProcessTotalJobsAsync(pool, limits, scopeName, deadline, tx);
 
                 await PostgresWakeNotifier.NotifyInTransactionAsync(tx, pool);
                 Volatile.Write(ref firstHandlerTick, 0);
@@ -123,6 +104,35 @@ public sealed partial class PostgresAllocatorTests
         {
             await host.StopAsync();
             await PostgresWakeNotifier.SharedFor(coldDataSource).DisposeAsync();
+        }
+
+        async ValueTask ProcessTotalJobsAsync(
+            string pool,
+            AllocationLimits limits,
+            string scopeName,
+            DateTimeOffset deadline,
+            NpgsqlTransaction tx)
+        {
+            for (int i = 0; i < totalJobs; i++)
+            {
+                var req = new AllocationRequest(
+                    "tenant-warm",
+                    scopeName,
+                    1,
+                    Guid.CreateVersion7(),
+                    pool,
+                    $"op-{i}",
+                    "{}",
+                    deadline);
+                var recorded = await this.allocator.RecordWorkflowIntentAsync(
+                    tx,
+                    req,
+                    new WorkflowPendingLimits { Pool = 256, PerTenant = 256 },
+                    i % 4,
+                    limits,
+                    CancellationToken.None);
+                await Assert.That(recorded).IsEqualTo(IntentStatus.Recorded);
+            }
         }
     }
 }

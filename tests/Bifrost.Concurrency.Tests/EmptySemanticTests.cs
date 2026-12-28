@@ -194,19 +194,21 @@ public class EmptySemanticTests
                     }
 
                     int observedCount = PersistentNonEmptyCount(queue, inFlightTolerance: ConsumerCount);
-                    if (observedCount > 0)
+                    if (!(observedCount > 0))
                     {
-                        lock (violationGate)
-                        {
-                            if (firstViolationCount < 0)
-                            {
-                                firstViolationCount = observedCount;
-                            }
-                        }
-
-                        Interlocked.Increment(ref violations);
-                        break;
+                        continue;
                     }
+
+                    lock (violationGate)
+                    {
+                        if (firstViolationCount < 0)
+                        {
+                            firstViolationCount = observedCount;
+                        }
+                    }
+
+                    Interlocked.Increment(ref violations);
+                    break;
                 }
 
                 Interlocked.Add(ref totalPopped, localPopped);

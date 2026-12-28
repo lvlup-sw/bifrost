@@ -35,16 +35,7 @@ internal static class HistoricalAot
         var owners = new Dictionary<string, string>(StringComparer.Ordinal);
         if (revisionTwo)
         {
-            var manifest = RevisionTwoConsumers.VerifyManifest(root, feed);
-            if ((string?)manifest["runtimeVersion"] != version) throw new InvalidDataException("Runtime version differs from the verified candidate.");
-            var catalog = JsonNode.Parse(File.ReadAllBytes(Path.Combine(root, "packages/runtime-components.json")))!;
-            foreach (var (id, members) in catalog["runtime"]!.AsObject())
-            {
-                versions.Add(id, version);
-                foreach (var path in members!.AsArray()) owners.Add(Path.GetFullPath((string)path!, root), id);
-            }
-
-            versions.Add((string)catalog["contracts"]!["id"]!, (string)manifest["contractsVersion"]!);
+            ProcessRevisionTwoConsumers(version, root, feed, versions, owners);
         }
         else
         {
@@ -62,6 +53,25 @@ internal static class HistoricalAot
         finally
         {
             work.Delete(true);
+        }
+
+        static void ProcessRevisionTwoConsumers(
+            string version,
+            string root,
+            string feed,
+            Dictionary<string, string> versions,
+            Dictionary<string, string> owners)
+        {
+            var manifest = RevisionTwoConsumers.VerifyManifest(root, feed);
+            if ((string?)manifest["runtimeVersion"] != version) throw new InvalidDataException("Runtime version differs from the verified candidate.");
+            var catalog = JsonNode.Parse(File.ReadAllBytes(Path.Combine(root, "packages/runtime-components.json")))!;
+            foreach (var (id, members) in catalog["runtime"]!.AsObject())
+            {
+                versions.Add(id, version);
+                foreach (var path in members!.AsArray()) owners.Add(Path.GetFullPath((string)path!, root), id);
+            }
+
+            versions.Add((string)catalog["contracts"]!["id"]!, (string)manifest["contractsVersion"]!);
         }
     }
 
@@ -92,19 +102,7 @@ internal static class HistoricalAot
             var project = RevisionTwoConsumers.CopyProject(source, Path.Combine(work, "samples", sample));
             if (sample != "Bifrost.PortableSchedule.AotSmoke")
             {
-                var document = XDocument.Load(project);
-                var added = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var reference in document.Descendants("ProjectReference").ToArray())
-                {
-                    var path = ((string)reference.Attribute("Include")!).Replace('\\', '/');
-                    var id = revisionTwo ? owners[Path.GetFullPath(path, source)] : "LevelUp." + Path.GetFileNameWithoutExtension(path);
-                    if (!versions.ContainsKey(id)) throw new InvalidDataException($"Unknown project reference: {id}");
-                    if (added.Add(id)) reference.AddAfterSelf(new XElement("PackageReference", new XAttribute("Include", id), new XAttribute("VersionOverride", "[" + version + "]")));
-                    reference.Remove();
-                }
-
-                if (added.Count == 0) throw new InvalidDataException($"{sample} must reference packed libraries.");
-                document.Save(project);
+                HandleProcessSample(version, revisionTwo, owners, versions, sample, source, project);
             }
 
             RevisionTwoFeed.Run(work, "dotnet", ["restore", project, "--configfile", config, .. common]);
@@ -121,14 +119,7 @@ internal static class HistoricalAot
 
             if (revisionTwo)
             {
-                string[] forbidden = ["Npgsql", "Marten", "Wolverine", "Quartz"];
-                if (!own.Any(p => p.Key.StartsWith("LevelUp.Bifrost/", StringComparison.OrdinalIgnoreCase)) ||
-                    graph["libraries"]!.AsObject().Any(p => forbidden.Any(prefix => p.Key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))))
-                    throw new InvalidDataException($"{sample} must install the root Bifrost package without unrelated providers.");
-                var catalog = JsonNode.Parse(File.ReadAllBytes(Path.Combine(root, "packages/runtime-components.json")))!;
-                var analyzers = RevisionTwoConsumers.AnalyzerAssets(catalog);
-                using var zip = ZipFile.OpenRead(Path.Combine(feed, "LevelUp.Bifrost." + version + ".nupkg"));
-                if (analyzers.Any(asset => zip.GetEntry(asset) is null)) throw new InvalidDataException("Missing root analyzer assets.");
+                ProcessSample(root, feed, version, sample, graph, own);
             }
 
             var output = Path.Combine(work, "native", sample);
@@ -136,6 +127,48 @@ internal static class HistoricalAot
             if (File.Exists(Path.Combine(output, sample + ".dll"))) throw new InvalidDataException($"{sample} output contains a managed entry assembly.");
             RevisionTwoFeed.Run(output, Path.Combine(output, sample + (OperatingSystem.IsWindows() ? ".exe" : "")));
             Console.WriteLine($"{sample}: {own.Length} candidate archives verified and native executable passed.");
+        }
+
+        static void ProcessSample(
+            string root,
+            string feed,
+            string version,
+            string sample,
+            JsonNode graph,
+            KeyValuePair<string, JsonNode?>[] own)
+        {
+            string[] forbidden = ["Npgsql", "Marten", "Wolverine", "Quartz"];
+            if (!own.Any(p => p.Key.StartsWith("LevelUp.Bifrost/", StringComparison.OrdinalIgnoreCase)) ||
+                graph["libraries"]!.AsObject().Any(p => forbidden.Any(prefix => p.Key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))))
+                throw new InvalidDataException($"{sample} must install the root Bifrost package without unrelated providers.");
+            var catalog = JsonNode.Parse(File.ReadAllBytes(Path.Combine(root, "packages/runtime-components.json")))!;
+            var analyzers = RevisionTwoConsumers.AnalyzerAssets(catalog);
+            using var zip = ZipFile.OpenRead(Path.Combine(feed, "LevelUp.Bifrost." + version + ".nupkg"));
+            if (analyzers.Any(asset => zip.GetEntry(asset) is null)) throw new InvalidDataException("Missing root analyzer assets.");
+        }
+
+        static void HandleProcessSample(
+            string version,
+            bool revisionTwo,
+            Dictionary<string, string> owners,
+            Dictionary<string, string> versions,
+            string sample,
+            string source,
+            string project)
+        {
+            var document = XDocument.Load(project);
+            var added = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var reference in document.Descendants("ProjectReference").ToArray())
+            {
+                var path = ((string)reference.Attribute("Include")!).Replace('\\', '/');
+                var id = revisionTwo ? owners[Path.GetFullPath(path, source)] : "LevelUp." + Path.GetFileNameWithoutExtension(path);
+                if (!versions.ContainsKey(id)) throw new InvalidDataException($"Unknown project reference: {id}");
+                if (added.Add(id)) reference.AddAfterSelf(new XElement("PackageReference", new XAttribute("Include", id), new XAttribute("VersionOverride", "[" + version + "]")));
+                reference.Remove();
+            }
+
+            if (added.Count == 0) throw new InvalidDataException($"{sample} must reference packed libraries.");
+            document.Save(project);
         }
     }
 

@@ -51,15 +51,7 @@ public sealed partial class WorkflowCoordinatorTests
             WorkflowRunIdentity run;
             await using (var host1 = await StartCarrierHostAsync(compiled, schema, async (input, context, token) =>
             {
-                effects.Enqueue((input, context.EffectId, "host1"));
-                if (input == heldInput)
-                {
-                    entered.TrySetResult(true);
-                    await never.Task.WaitAsync(token);
-                }
-
-                completed.AddOrUpdate(input, 1, (_, n) => n + 1);
-                return input + 10;
+                return await ProcessEffectsAsync(heldInput, completed, effects, entered, never, input, context, token);
             }, useWorkflowKernel: useWorkflowKernel))
             {
                 run = host1.NewRun();
@@ -69,9 +61,7 @@ public sealed partial class WorkflowCoordinatorTests
 
             await using (var host2 = await StartCarrierHostAsync(compiled, schema, (input, context, _) =>
             {
-                effects.Enqueue((input, context.EffectId, "host2"));
-                completed.AddOrUpdate(input, 1, (_, n) => n + 1);
-                return ValueTask.FromResult(input + 10);
+                return ProcessEffects(completed, effects, input, context);
             }, useWorkflowKernel: useWorkflowKernel))
             {
                 var settled = await WaitForSettledRunAsync(host2, run, useWorkflowKernel, ct);
@@ -92,6 +82,38 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await DropCarrierSchemasAsync(schema);
         }
+
+        static async ValueTask<int> ProcessEffectsAsync(
+            int heldInput,
+            ConcurrentDictionary<int, int> completed,
+            ConcurrentQueue<(int Input, Guid EffectId, string Host)> effects,
+            TaskCompletionSource<bool> entered,
+            TaskCompletionSource<bool> never,
+            int input,
+            JobAttemptContext context,
+            CancellationToken token)
+        {
+            effects.Enqueue((input, context.EffectId, "host1"));
+            if (input == heldInput)
+            {
+                entered.TrySetResult(true);
+                await never.Task.WaitAsync(token);
+            }
+
+            completed.AddOrUpdate(input, 1, (_, n) => n + 1);
+            return input + 10;
+        }
+
+        static ValueTask<int> ProcessEffects(
+            ConcurrentDictionary<int, int> completed,
+            ConcurrentQueue<(int Input, Guid EffectId, string Host)> effects,
+            int input,
+            JobAttemptContext context)
+        {
+            effects.Enqueue((input, context.EffectId, "host2"));
+            completed.AddOrUpdate(input, 1, (_, n) => n + 1);
+            return ValueTask.FromResult(input + 10);
+        }
     }
 
     /// <summary>The direct pool pump can still request a sweep between kernel shutdown and host stop.</summary>
@@ -106,13 +128,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await using var host = await StartCarrierHostAsync(CompileThreeStepWorkflow(), schema, async (input, _, token) =>
             {
-                if (input == 15)
-                {
-                    entered.TrySetResult();
-                    await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
-                }
-
-                return input + 10;
+                return await TrySetResultAsync(entered, input, token);
             }, useWorkflowKernel: true);
             var run = host.NewRun();
             var kernel = host.Services.GetRequiredService<EmbeddedWorkflowKernelService>();
@@ -135,6 +151,17 @@ public sealed partial class WorkflowCoordinatorTests
         finally
         {
             await DropCarrierSchemasAsync(schema);
+        }
+
+        static async ValueTask<int> TrySetResultAsync(TaskCompletionSource entered, int input, CancellationToken token)
+        {
+            if (input == 15)
+            {
+                entered.TrySetResult();
+                await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
+            }
+
+            return input + 10;
         }
     }
 
@@ -476,8 +503,7 @@ public sealed partial class WorkflowCoordinatorTests
                 connectionString: baseConn,
                 useWorkflowKernel: true))
             {
-                await host2.WaitForAsync("kernel slot cleanup after lost release", async () =>
-                    await OpenKernelSlotCountAsync(baseConn, run) == 0 ? Guid.NewGuid() : (Guid?)null);
+                await HandleWaitForAsync(baseConn, run, host2);
             }
 
             await Assert.That(await WorkflowWakePlan.ReadAsync(wake, null, ct)).IsTypeOf<WorkflowWakePlan.Idle>();
@@ -502,6 +528,12 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await ExecuteAsync(sharedConn, $"DROP DATABASE IF EXISTS \"{database}\" WITH (FORCE)");
         }
+
+        static async ValueTask HandleWaitForAsync(string baseConn, WorkflowRunIdentity run, Fixture host2)
+        {
+            await host2.WaitForAsync("kernel slot cleanup after lost release", async () =>
+                await OpenKernelSlotCountAsync(baseConn, run) == 0 ? Guid.NewGuid() : (Guid?)null);
+        }
     }
 
     [Test]
@@ -521,17 +553,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await using var host = await StartCarrierHostAsync(CompileThreeStepWorkflow(), schema, async (input, context, token) =>
             {
-                if (input == 15)
-                {
-                    step2Effects.Add(context.EffectId);
-                    if (entered.TrySetResult(true))
-                    {
-                        await release.Task.WaitAsync(token);
-                    }
-                }
-
-                completed.AddOrUpdate(input, 1, (_, n) => n + 1);
-                return input + 10;
+                return await CollectStep2EffectsAsync(completed, step2Effects, entered, release, input, context, token);
             }, useWorkflowKernel: useWorkflowKernel);
             var run = host.NewRun();
             await host.Coordinator.StartAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);
@@ -571,6 +593,28 @@ public sealed partial class WorkflowCoordinatorTests
         finally
         {
             await DropCarrierSchemasAsync(schema);
+        }
+
+        static async ValueTask<int> CollectStep2EffectsAsync(
+            ConcurrentDictionary<int, int> completed,
+            ConcurrentBag<Guid> step2Effects,
+            TaskCompletionSource<bool> entered,
+            TaskCompletionSource<bool> release,
+            int input,
+            JobAttemptContext context,
+            CancellationToken token)
+        {
+            if (input == 15)
+            {
+                step2Effects.Add(context.EffectId);
+                if (entered.TrySetResult(true))
+                {
+                    await release.Task.WaitAsync(token);
+                }
+            }
+
+            completed.AddOrUpdate(input, 1, (_, n) => n + 1);
+            return input + 10;
         }
     }
 
@@ -628,9 +672,7 @@ public sealed partial class WorkflowCoordinatorTests
             await step2Done.Task.WaitAsync(ct);
             if (useWorkflowKernel)
             {
-                await host.WaitForAsync(
-                    "fenced kernel slot release",
-                    async () => await OpenKernelSlotCountAsync(baseConn, run) == 0 ? Guid.NewGuid() : (Guid?)null);
+                await HandleWaitForAsync(baseConn, host, run);
             }
             else
             {
@@ -652,6 +694,13 @@ public sealed partial class WorkflowCoordinatorTests
         finally
         {
             await DropCarrierSchemasAsync(schema);
+        }
+
+        static async ValueTask HandleWaitForAsync(string baseConn, Fixture host, WorkflowRunIdentity? run)
+        {
+            await host.WaitForAsync(
+                "fenced kernel slot release",
+                async () => await OpenKernelSlotCountAsync(baseConn, run) == 0 ? Guid.NewGuid() : (Guid?)null);
         }
     }
 

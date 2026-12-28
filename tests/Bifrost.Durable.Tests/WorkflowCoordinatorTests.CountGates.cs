@@ -260,38 +260,40 @@ public sealed partial class WorkflowCoordinatorTests
         int won = 0;
         bench.Operations.AfterEachExchange(text =>
         {
-            if (text.Contains("apply_wait_inputs_v1(", StringComparison.Ordinal) && Interlocked.Exchange(ref won, 1) == 0)
+            if (!(text.Contains("apply_wait_inputs_v1(", StringComparison.Ordinal) && Interlocked.Exchange(ref won, 1) == 0))
             {
-                using var done = new ManualResetEventSlim();
-                Exception? raceFault = null;
-                _ = Task.Run(async () =>
-                {
-                    try
-                    {
-                        var result = await winner.DeliverSignalAsync(raced.Identity, bench.Signal("winner"), JsonSerializer.SerializeToElement(1), "caller");
-                        if (result.Status != DurableSignalDeliveryStatus.Consumed)
-                        {
-                            raceFault = new InvalidOperationException("The winner of the race did not consume its signal: " + result.Status);
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        raceFault = ex;
-                    }
-                    finally
-                    {
-                        done.Set();
-                    }
-                });
-                if (!done.Wait(TestTiming.Deadline(TimeSpan.FromSeconds(30))))
-                {
-                    throw new TimeoutException("The competing signal delivery did not finish within the deadline.");
-                }
+                return;
+            }
 
-                if (raceFault is not null)
+            using var done = new ManualResetEventSlim();
+            Exception? raceFault = null;
+            _ = Task.Run(async () =>
+            {
+                try
                 {
-                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(raceFault).Throw();
+                    var result = await winner.DeliverSignalAsync(raced.Identity, bench.Signal("winner"), JsonSerializer.SerializeToElement(1), "caller");
+                    if (result.Status != DurableSignalDeliveryStatus.Consumed)
+                    {
+                        raceFault = new InvalidOperationException("The winner of the race did not consume its signal: " + result.Status);
+                    }
                 }
+                catch (Exception ex)
+                {
+                    raceFault = ex;
+                }
+                finally
+                {
+                    done.Set();
+                }
+            });
+            if (!done.Wait(TestTiming.Deadline(TimeSpan.FromSeconds(30))))
+            {
+                throw new TimeoutException("The competing signal delivery did not finish within the deadline.");
+            }
+
+            if (raceFault is not null)
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(raceFault).Throw();
             }
         });
         long mark = bench.OperationCalls;
@@ -670,6 +672,14 @@ public sealed partial class WorkflowCoordinatorTests
             .End("done");
         foreach (int width in (int[])[2, 8, 32])
         {
+            ProcessWidth(definition, number, work, width);
+        }
+
+        var compiled = ServiceCompiler.Compile(definition.Build());
+        return compiled.Service ?? throw new InvalidOperationException(string.Join(Environment.NewLine, compiled.Diagnostics));
+
+        static void ProcessWidth(ServiceBuilder definition, Schema<int> number, JobBuilder<int, int> work, int width)
+        {
             string[] arms = [.. Enumerable.Range(0, width).Select(static index => $"arm-{index:D2}")];
             var fork = definition.Workflow("fork" + width, 1, number).Fork("split", arms);
             foreach (string arm in arms)
@@ -679,9 +689,6 @@ public sealed partial class WorkflowCoordinatorTests
 
             fork.JoinAll("join", "done", "kcp.merge.sum", KcpSum, arms).End("done");
         }
-
-        var compiled = ServiceCompiler.Compile(definition.Build());
-        return compiled.Service ?? throw new InvalidOperationException(string.Join(Environment.NewLine, compiled.Diagnostics));
     }
 
     private static readonly System.Text.RegularExpressions.Regex KernelCall =
@@ -876,13 +883,7 @@ public sealed partial class WorkflowCoordinatorTests
                         ("work", work),
                         ("other", async (_, input, _, token) =>
                         {
-                            if (input == HeldOtherInput && self is { } held)
-                            {
-                                held.enteredOther.TrySetResult();
-                                await held.releaseOther.Task.WaitAsync(token);
-                            }
-
-                            return input + 1;
+                            return await TrySetResultAsync(self, input, token);
                         }),
                     ],
                     maxInFlight,
@@ -918,20 +919,39 @@ public sealed partial class WorkflowCoordinatorTests
                 }
                 else
                 {
-                    if (observer is not null)
-                    {
-                        await observer.DisposeAsync();
-                    }
-
-                    if (counted is not null)
-                    {
-                        await counted.DisposeAsync();
-                    }
-
-                    await database.DisposeAsync();
+                    await ProcessObserverAsync(database, counted, observer);
                 }
 
                 throw;
+            }
+
+            static async ValueTask<int> TrySetResultAsync(CountBench? self, int input, CancellationToken token)
+            {
+                if (input == HeldOtherInput && self is { } held)
+                {
+                    held.enteredOther.TrySetResult();
+                    await held.releaseOther.Task.WaitAsync(token);
+                }
+
+                return input + 1;
+            }
+
+            static async ValueTask ProcessObserverAsync(
+                CountDatabase database,
+                ExchangeCounter.CountedSource? counted,
+                NpgsqlDataSource? observer)
+            {
+                if (observer is not null)
+                {
+                    await observer.DisposeAsync();
+                }
+
+                if (counted is not null)
+                {
+                    await counted.DisposeAsync();
+                }
+
+                await database.DisposeAsync();
             }
         }
 

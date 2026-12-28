@@ -75,12 +75,7 @@ public static class TraceProgramBuilder
             case "branch":
                 wf.Branch(key, branch =>
                 {
-                    for (int i = 0; i < node.Cases.Length; i++)
-                    {
-                        branch.When("case" + i, Binding(wfName, key, "case" + i), Unbound.Guard, node.Cases[i].Next!);
-                    }
-
-                    branch.Otherwise(node.Otherwise!);
+                    ProcessBranch(wfName, node, key, branch);
                 });
                 break;
 
@@ -147,6 +142,16 @@ public static class TraceProgramBuilder
 
             default:
                 throw new InvalidOperationException($"Unknown trace node kind '{node.Kind}'.");
+        }
+
+        static void ProcessBranch(string wfName, TraceNode node, string key, BranchBuilder<int> branch)
+        {
+            for (int i = 0; i < node.Cases.Length; i++)
+            {
+                branch.When("case" + i, Binding(wfName, key, "case" + i), Unbound.Guard, node.Cases[i].Next!);
+            }
+
+            branch.Otherwise(node.Otherwise!);
         }
     }
 

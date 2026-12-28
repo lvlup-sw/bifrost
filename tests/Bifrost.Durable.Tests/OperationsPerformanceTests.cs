@@ -58,7 +58,7 @@ public sealed class OperationsPerformanceTests
             do
             {
                 var page = await client.SearchRunsAsync(item);
-                selected.AddRange(page.Runs.Select(x => Guid.Parse(x.RunId)));
+                CollectSelected(selected, page);
                 item = item with { Cursor = page.Cursor };
             }
             while (item.Cursor is not null);
@@ -86,6 +86,11 @@ public sealed class OperationsPerformanceTests
 
         await File.WriteAllTextAsync(Prefix + "-search.json", JsonSerializer.Serialize(latencies));
         await Assert.That(latencies.Order().ElementAt(151)).IsLessThan(250d);
+
+        static void CollectSelected(List<Guid> selected, RunSearchPageV1 page)
+        {
+            selected.AddRange(page.Runs.Select(x => Guid.Parse(x.RunId)));
+        }
     }
 
     [Test]
@@ -114,7 +119,12 @@ public sealed class OperationsPerformanceTests
             for (var i = 0; i < 50; i++)
             {
                 await DispatchAsync();
-                if (i % 10 == 0) await client.SearchRunsAsync(query);
+                if (i % 10 != 0)
+                {
+                    continue;
+                }
+
+                await client.SearchRunsAsync(query);
             }
 
             await using var stats = source.CreateCommand("""
@@ -148,7 +158,7 @@ public sealed class OperationsPerformanceTests
             await Assert.That(samples.Count).IsEqualTo(600);
             if (enabled)
             {
-                await Assert.That(samples.Select(x => x.Milliseconds).Order().ElementAt(569)).IsLessThan(250d);
+                await ProcessEnabledAsync(samples);
             }
 
             async Task MonitorAsync()
@@ -183,6 +193,11 @@ public sealed class OperationsPerformanceTests
                 if (outcome.Status != OutcomeStatus.Applied) throw new InvalidOperationException("Unexpected allocation disposition.");
                 await FencedCommit.CommitOnceAsync(tx);
             }
+        }
+
+        static async ValueTask ProcessEnabledAsync(List<Sample> samples)
+        {
+            await Assert.That(samples.Select(x => x.Milliseconds).Order().ElementAt(569)).IsLessThan(250d);
         }
     }
 

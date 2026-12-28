@@ -138,11 +138,13 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(oldCursor.Changes?.Single().Kind).IsEqualTo("Registered");
         }
 
-        if (durable)
+        if (!durable)
         {
-            var retained = (await again.OperateScheduleAsync(Command(ScheduleOperatorActionV1.Occurrence) with { OccurrenceId = original }, ct)) ?? throw new InvalidOperationException("Expected non-null value.");
-            await Assert.That(retained.Disposition).IsEqualTo("Superseded");
+            return;
         }
+
+        var retained = (await again.OperateScheduleAsync(Command(ScheduleOperatorActionV1.Occurrence) with { OccurrenceId = original }, ct)) ?? throw new InvalidOperationException("Expected non-null value.");
+        await Assert.That(retained.Disposition).IsEqualTo("Superseded");
     }
 
     private static async Task<WebApplication> StartCalendar(IWorkflowScheduleAdministration store, IScheduleOperatorAccess access, CancellationToken ct)

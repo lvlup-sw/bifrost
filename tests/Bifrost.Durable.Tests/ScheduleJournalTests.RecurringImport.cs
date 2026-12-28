@@ -91,7 +91,12 @@ public sealed partial class ScheduleJournalTests
                         Input = JsonSerializer.Serialize(payload),
                     };
                     await session.ScheduleAsync(journal, fixture.Bindings, Operator(fixture with { Tenant = tenant }), request, now, token);
-                    if (tenant == "red") await session.PublishAsync(context, new ProducerEvent(queue, "import", "created", payload), token);
+                    if (tenant != "red")
+                    {
+                        return;
+                    }
+
+                    await session.PublishAsync(context, new ProducerEvent(queue, "import", "created", payload), token);
                 }, token);
             }
 

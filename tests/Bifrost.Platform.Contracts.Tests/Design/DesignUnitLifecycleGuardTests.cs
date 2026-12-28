@@ -139,6 +139,16 @@ public class DesignUnitLifecycleGuardTests
 
         foreach (var transition in table.Transitions)
         {
+            await ProcessTransitionAsync(declared, read, transition);
+        }
+
+        await Assert.That(read).IsEquivalentTo(declared.Keys).Because("each declared fact is read by a guard, and no other");
+
+        static async ValueTask ProcessTransitionAsync(
+            Dictionary<string, ActionPredicateScalarKindV1> declared,
+            HashSet<string> read,
+            DesignUnitLifecycleTransitionV1 transition)
+        {
             var name = Name(transition);
             await Assert.That(transition.Guard).IsNotNull().Because(name);
             IReadOnlyList<ActionPredicateV1> comparisons = transition.Guard switch
@@ -185,8 +195,6 @@ public class DesignUnitLifecycleGuardTests
                 }
             }
         }
-
-        await Assert.That(read).IsEquivalentTo(declared.Keys).Because("each declared fact is read by a guard, and no other");
     }
 
     /// <summary>
@@ -303,6 +311,13 @@ public class DesignUnitLifecycleGuardTests
 
         foreach (var (transition, index) in table["transitions"]!.AsArray().Select((transition, index) => (transition!, index)))
         {
+            ProcessSelect(extra, transition, index);
+        }
+
+        return extra;
+
+        void ProcessSelect(List<string>? extra, JsonNode transition, int index)
+        {
             var guard = transition["guard"]!.AsObject();
             var where = $"transition {index}";
             if ((string?)guard["kind"] == "all")
@@ -318,8 +333,6 @@ public class DesignUnitLifecycleGuardTests
                 Comparison(guard, where);
             }
         }
-
-        return extra;
     }
 
     private static async Task<CliResult> RunNodeRulesAsync(JsonNode table, string file)
@@ -371,22 +384,32 @@ public class DesignUnitLifecycleGuardTests
         {
             foreach (var trigger in triggers)
             {
-                var candidates = table.Transitions
-                    .Where(transition => transition.From == from
-                        && string.Equals(transition.Trigger.EventType, trigger, StringComparison.Ordinal))
-                    .ToArray();
-                foreach (var facts in assignments)
-                {
-                    var holding = candidates.Where(transition => LifecycleGuardEvaluator.Holds(transition.Guard, facts)).ToArray();
-                    if (holding.Length > 1)
-                    {
-                        conflicts.Add($"{string.Join(" and ", holding.Select(Name))} at {Describe(facts)}");
-                    }
-                }
+                ProcessTrigger(table, assignments, conflicts, from, trigger);
             }
         }
 
         await Assert.That(conflicts).IsEmpty();
+
+        static void ProcessTrigger(
+            DesignUnitLifecycleV1 table,
+            IReadOnlyDictionary<string, object>[] assignments,
+            List<string> conflicts,
+            DesignUnitLifecycleStateV1? from,
+            string? trigger)
+        {
+            var candidates = table.Transitions
+                .Where(transition => transition.From == from
+                    && string.Equals(transition.Trigger.EventType, trigger, StringComparison.Ordinal))
+                .ToArray();
+            foreach (var facts in assignments)
+            {
+                var holding = candidates.Where(transition => LifecycleGuardEvaluator.Holds(transition.Guard, facts)).ToArray();
+                if (holding.Length > 1)
+                {
+                    conflicts.Add($"{string.Join(" and ", holding.Select(Name))} at {Describe(facts)}");
+                }
+            }
+        }
     }
 
     /// <summary>Each transition can occur: some combination of the facts makes its guard hold.</summary>
@@ -417,10 +440,17 @@ public class DesignUnitLifecycleGuardTests
             var holding = assignments.First(facts => LifecycleGuardEvaluator.Holds(transition.Guard, facts));
             foreach (var fact in FactsRead(transition.Guard))
             {
-                var without = holding.Where(entry => entry.Key != fact).ToDictionary(entry => entry.Key, entry => entry.Value, StringComparer.Ordinal);
+                var without = ProcessFact(holding, fact);
                 await Assert.That(LifecycleGuardEvaluator.Holds(transition.Guard, without)).IsFalse()
                     .Because($"{Name(transition)} holds without {fact}");
             }
+        }
+
+        static Dictionary<string, object>? ProcessFact(IReadOnlyDictionary<string, object> holding, string? fact)
+        {
+            var without = holding.Where(entry => entry.Key != fact).ToDictionary(entry => entry.Key, entry => entry.Value, StringComparer.Ordinal);
+
+            return without;
         }
     }
 

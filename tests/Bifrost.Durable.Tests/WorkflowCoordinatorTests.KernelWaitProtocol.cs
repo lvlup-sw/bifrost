@@ -442,9 +442,7 @@ public sealed partial class WorkflowCoordinatorTests
                 int pid = (int)(await lockTimer.ExecuteScalarAsync())!;
                 var applying = page.ApplyAsync(due, failures.Enqueue, stop.Token);
 
-                _ = await page.Host.WaitForAsync("the call that waits for the held timer", async () =>
-                    tracker.InFlight > 0 && (bool)(await page.Host.ExecuteEffectFixtureSqlAsync(
-                        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid)))", pid))! ? Guid.NewGuid() : null);
+                await HandleWaitForAsync(page, tracker, pid);
                 await stop.CancelAsync();
                 await applying.WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(10))).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
                 await Assert.That(applying.IsCanceled).IsTrue();
@@ -461,6 +459,13 @@ public sealed partial class WorkflowCoordinatorTests
         await page.SweepAsync();
         await page.WaitForEndAsync(runs);
         await page.AssertEachRunWorkedOnceAsync(runs);
+
+        static async ValueTask HandleWaitForAsync(TimedPage page, DirectPoolSlotTracker? tracker, int pid)
+        {
+            _ = await page.Host.WaitForAsync("the call that waits for the held timer", async () =>
+                tracker.InFlight > 0 && (bool)(await page.Host.ExecuteEffectFixtureSqlAsync(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid)))", pid))! ? Guid.NewGuid() : null);
+        }
     }
 
     /// <summary>
@@ -484,6 +489,22 @@ public sealed partial class WorkflowCoordinatorTests
         string application = "wait-protocol-" + schema;
 
         try
+        {
+            await ProcessFixtureAsync(schema, tenant, principal, waiting, working, signal, application);
+        }
+        finally
+        {
+            await DropCarrierSchemasAsync(schema);
+        }
+
+        static async ValueTask ProcessFixtureAsync(
+            string schema,
+            string tenant,
+            RemoteJobPrincipal principal,
+            WorkflowHandle<int> waiting,
+            WorkflowHandle<int> working,
+            WorkflowSignal? signal,
+            string application)
         {
             await using var fixture = await Fixture.StartAsync(
                 service: WaitProtocolService(),
@@ -624,10 +645,6 @@ public sealed partial class WorkflowCoordinatorTests
                 await Assert.That(await delayed is WorkflowStartResult.Accepted).IsTrue();
             }
         }
-        finally
-        {
-            await DropCarrierSchemasAsync(schema);
-        }
     }
 
     /// <summary>
@@ -666,11 +683,13 @@ public sealed partial class WorkflowCoordinatorTests
             foreach (var handle in metadata.MemberReferences)
             {
                 var member = metadata.GetMemberReference(handle);
-                if (member.Parent.Kind == System.Reflection.Metadata.HandleKind.TypeReference)
+                if (!(member.Parent.Kind == System.Reflection.Metadata.HandleKind.TypeReference))
                 {
-                    var parent = metadata.GetTypeReference((System.Reflection.Metadata.TypeReferenceHandle)member.Parent);
-                    names.Add(metadata.GetString(parent.Name) + "." + metadata.GetString(member.Name));
+                    continue;
                 }
+
+                var parent = metadata.GetTypeReference((System.Reflection.Metadata.TypeReferenceHandle)member.Parent);
+                names.Add(metadata.GetString(parent.Name) + "." + metadata.GetString(member.Name));
             }
 
             foreach (var handle in metadata.MethodDefinitions)

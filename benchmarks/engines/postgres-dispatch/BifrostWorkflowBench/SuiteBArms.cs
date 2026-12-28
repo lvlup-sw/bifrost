@@ -74,13 +74,15 @@ internal sealed class SignalWork(bool early) : SuiteBWork
     public override async Task StartAsync(SuiteHost host, string scope, int run, DateTimeOffset due)
     {
         await host.StartRunAsync(SuiteBService.Workflows.SignalV1, new SignalState(run, host.Deadline, 0, 0), scope);
-        if (early)
+        if (!early)
         {
-            while (await SendAsync(host, scope, run) is DurableSignalDeliveryStatus.Ignored)
-            {
-                Interlocked.Add(ref _resends, scope.StartsWith(SuiteDriver.Run, StringComparison.Ordinal) ? 1 : 0);
-                await Task.Delay(host.Cell.Load.ClientPollMs);
-            }
+            return;
+        }
+
+        while (await SendAsync(host, scope, run) is DurableSignalDeliveryStatus.Ignored)
+        {
+            Interlocked.Add(ref _resends, scope.StartsWith(SuiteDriver.Run, StringComparison.Ordinal) ? 1 : 0);
+            await Task.Delay(host.Cell.Load.ClientPollMs);
         }
     }
 

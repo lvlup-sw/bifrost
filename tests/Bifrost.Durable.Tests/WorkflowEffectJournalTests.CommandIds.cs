@@ -40,7 +40,7 @@ public sealed partial class WorkflowCoordinatorTests
             foreach (var replica in replicas)
             {
                 await Assert.That(replica.Length).IsEqualTo(count * 16);
-                for (int i = 0; i < replica.Length; i += 16) unique.Add(new Guid(replica.AsSpan(i, 16)));
+                ProcessReplica(unique, replica);
             }
         }
 
@@ -80,13 +80,23 @@ public sealed partial class WorkflowCoordinatorTests
                 }
                 finally
                 {
-                    if (!child.HasExited) child.Kill(entireProcessTree: true);
+                    ReleaseResources(child);
                 }
             }
             finally
             {
                 File.Delete(path);
             }
+
+            static void ReleaseResources(Process child)
+            {
+                if (!child.HasExited) child.Kill(entireProcessTree: true);
+            }
+        }
+
+        static void ProcessReplica(HashSet<Guid> unique, byte[] replica)
+        {
+            for (int i = 0; i < replica.Length; i += 16) unique.Add(new Guid(replica.AsSpan(i, 16)));
         }
     }
 }

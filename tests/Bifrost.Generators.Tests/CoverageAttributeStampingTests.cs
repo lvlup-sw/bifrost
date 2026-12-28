@@ -200,18 +200,7 @@ public sealed class CoverageAttributeStampingTests
                 var supportsExclude = member is ClassDeclarationSyntax
                     or StructDeclarationSyntax
                     or RecordDeclarationSyntax;
-                if (supportsExclude)
-                {
-                    await Assert.That(attributes)
-                        .Contains(ExcludeFromCoverageAttribute)
-                        .Because($"class/struct/record {typeId} must carry [ExcludeFromCodeCoverage]");
-                }
-                else
-                {
-                    await Assert.That(attributes)
-                        .DoesNotContain(ExcludeFromCoverageAttribute)
-                        .Because($"enum/interface {typeId} must NOT carry [ExcludeFromCodeCoverage] (CS0592)");
-                }
+                await ProcessMemberAsync(attributes, typeId, supportsExclude);
 
                 await Assert.That(tree.ToString())
                     .Contains($"\"{ExpectedToolName}\"")
@@ -220,6 +209,22 @@ public sealed class CoverageAttributeStampingTests
         }
 
         return sawType;
+
+        static async ValueTask ProcessMemberAsync(IReadOnlyList<string> attributes, string typeId, bool supportsExclude)
+        {
+            if (supportsExclude)
+            {
+                await Assert.That(attributes)
+                    .Contains(ExcludeFromCoverageAttribute)
+                    .Because($"class/struct/record {typeId} must carry [ExcludeFromCodeCoverage]");
+            }
+            else
+            {
+                await Assert.That(attributes)
+                    .DoesNotContain(ExcludeFromCoverageAttribute)
+                    .Because($"enum/interface {typeId} must NOT carry [ExcludeFromCodeCoverage] (CS0592)");
+            }
+        }
     }
 
     private static IEnumerable<MemberDeclarationSyntax> EnumerateTopLevelStampTargets(SyntaxNode root)
