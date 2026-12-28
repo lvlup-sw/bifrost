@@ -136,15 +136,9 @@ public static class ServiceCompiler
             return null;
         }
 
-#if !BIFROST_ANALYZER
         using var lease = Bifrost.Buffers.PooledArrayLease<byte>.Rent(length);
         StrictUtf8.GetBytes(json, 0, json.Length, lease.RawArray, 0);
         return ProbeHeaderBytes(lease.Span, programs, out diagnostic);
-#else
-        var buffer = new byte[length];
-        StrictUtf8.GetBytes(json, 0, json.Length, buffer, 0);
-        return ProbeHeaderBytes(buffer.AsSpan(), programs, out diagnostic);
-#endif
     }
 
     private static ServiceDefinition? ProbeHeaderBytes(ReadOnlySpan<byte> bytes, Func<string, string?>? programs, out CompilerDiagnostic? diagnostic)
