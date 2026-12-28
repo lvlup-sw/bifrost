@@ -411,6 +411,15 @@ internal struct PostgresTransientRetry
         return IsTransientFault(exception);
     }
 
+    /// <summary>
+    /// A single statement can include an implicit commit. After dispatch, a connection fault
+    /// cannot distinguish an aborted write from a lost acknowledgement. Only PostgreSQL's
+    /// explicit rollback response makes that statement safe to send again.
+    /// </summary>
+    public readonly bool ShouldRetry(Exception exception, bool autocommit) =>
+        this.ShouldRetry(exception) && (!autocommit ||
+            exception is PostgresException error && IsDefiniteServerRollbackSqlState(error.SqlState));
+
     /// <summary>Advances the attempt counter and awaits jittered exponential backoff on the configured <see cref="TimeProvider"/>.</summary>
     /// <param name="cancellationToken">The caller cancellation token.</param>
     /// <returns>A task that completes after the retry backoff window.</returns>

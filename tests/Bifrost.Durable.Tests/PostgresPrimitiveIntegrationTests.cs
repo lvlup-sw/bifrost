@@ -6,6 +6,7 @@
 
 using Bifrost.Conventions.Shared;
 using Bifrost.Postgres;
+using Microsoft.Extensions.Time.Testing;
 using Npgsql;
 using NpgsqlTypes;
 using TUnit.Core;
@@ -47,6 +48,22 @@ public sealed class PostgresPrimitiveIntegrationTests
         await Assert.That(settings.NoResetOnClose).IsFalse();
         await Assert.That(settings.MaxAutoPrepare).IsZero();
         await DedicatedCheckoutAsync(source);
+    }
+
+    [Test]
+    public async Task AutocommitRequiresPositiveRollbackEvidenceAfterDispatch()
+    {
+        var retry = PostgresTransientRetry.Start();
+        var saturated = new PostgresException("busy", "FATAL", "FATAL", PostgresErrorCodes.TooManyConnections);
+        var deadlock = new PostgresException("deadlock", "ERROR", "ERROR", PostgresErrorCodes.DeadlockDetected);
+        var conflict = new PostgresException("conflict", "ERROR", "ERROR", PostgresErrorCodes.SerializationFailure);
+        var transport = new NpgsqlException("The connection was lost.", new IOException());
+        await Assert.That(retry.ShouldRetry(saturated)).IsTrue();
+        await Assert.That(retry.ShouldRetry(transport)).IsTrue();
+        await Assert.That(retry.ShouldRetry(saturated, autocommit: true)).IsFalse();
+        await Assert.That(retry.ShouldRetry(transport, autocommit: true)).IsFalse();
+        await Assert.That(retry.ShouldRetry(deadlock, autocommit: true)).IsTrue();
+        await Assert.That(retry.ShouldRetry(conflict, autocommit: true)).IsTrue();
     }
 
     [Test]
@@ -279,6 +296,45 @@ public sealed class PostgresPrimitiveIntegrationTests
     }
 
     [Test]
+    public async Task StalledUnlistenRetiresThePhysicalSessionBeforeItsCallbackReturns(CancellationToken token)
+    {
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(token);
+        await using var source = CreatePool(database.ConnectionString);
+        var clock = new FakeTimeProvider();
+        using var stalled = new StalledUnlisten();
+        var timeout = TimeSpan.FromSeconds(2);
+        await using var session = await PostgresNotificationSession.ConnectAsync(
+            source, ListenAsync, static _ => { }, stalled.ExecuteAsync,
+            unlistenTimeout: timeout, timeProvider: clock, cancellationToken: token);
+        int previousBackend = session.Connection.ProcessID;
+        var closing = session.DisposeAsync().AsTask();
+        var deadline = await stalled.Started.WaitAsync(TimeSpan.FromSeconds(10), token);
+        await Assert.That(closing.IsCompleted).IsFalse();
+        clock.Advance(timeout);
+        await closing.WaitAsync(TimeSpan.FromSeconds(10), token);
+
+        await Assert.That(deadline.IsCancellationRequested).IsTrue();
+        await Assert.That(stalled.IsPending).IsTrue();
+        await using var fresh = await WorkflowConnectionScope.OpenAsync(source, token);
+        await Assert.That(fresh.Connection.ProcessID).IsNotEqualTo(previousBackend);
+        await using var check = new NpgsqlCommand("SELECT count(*) FROM pg_listening_channels()", fresh.Connection);
+        await Assert.That(await check.ExecuteScalarAsync(token)).IsEqualTo(0L);
+    }
+
+    [Test]
+    public async Task InfiniteUnlistenTimeoutIsRejectedBeforeOpeningTheSession()
+    {
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled("Host=localhost;Database=unused");
+        await Assert.That(() => SubscribeAsync(source)).Throws<ArgumentOutOfRangeException>();
+
+        static async Task SubscribeAsync(NpgsqlDataSource source)
+        {
+            await using var session = await PostgresNotificationSession.ConnectAsync(
+                source, ListenAsync, static _ => { }, unlistenTimeout: Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    [Test]
     public async Task FailedUnlistenRetiresTheSubscribedPooledSession()
     {
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
@@ -337,6 +393,24 @@ public sealed class PostgresPrimitiveIntegrationTests
     {
         await using var command = new NpgsqlCommand("LISTEN primitive_test", connection);
         await command.ExecuteNonQueryAsync(token);
+    }
+
+    private sealed class StalledUnlisten : IDisposable
+    {
+        private readonly TaskCompletionSource<CancellationToken> started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal Task<CancellationToken> Started => this.started.Task;
+
+        internal bool IsPending => !this.released.Task.IsCompleted;
+
+        internal ValueTask ExecuteAsync(NpgsqlConnection connection, CancellationToken token)
+        {
+            this.started.TrySetResult(token);
+            return new ValueTask(this.released.Task);
+        }
+
+        public void Dispose() => this.released.TrySetResult();
     }
 
     private readonly struct PoolDetection : IDisposable

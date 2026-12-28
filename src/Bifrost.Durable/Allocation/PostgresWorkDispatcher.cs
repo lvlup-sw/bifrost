@@ -951,7 +951,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
                 this.ApplyAutocommitDirectLeases(leased, candidates, indices, requests.Count, context);
                 return;
             }
-            catch (PostgresException ex) when (retry.ShouldRetry(ex))
+            catch (PostgresException ex) when (retry.ShouldRetry(ex, autocommit: true))
             {
                 await retry.DelayNextAsync(cancellationToken);
             }
@@ -5317,7 +5317,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
                 {
                     return await command.ExecuteReaderAsync(cancellationToken);
                 }
-                catch (PostgresException ex) when (retry.ShouldRetry(ex))
+                catch (PostgresException ex) when (retry.ShouldRetry(ex, autocommit: true))
                 {
                     await retry.DelayNextAsync(cancellationToken);
                 }
