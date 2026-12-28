@@ -11,6 +11,8 @@ using System.Threading;
 
 #if BIFROST_WIRE_CONTRACTS
 namespace Bifrost.Contracts.Buffers;
+#elif BIFROST_SCHEMA_LOCAL
+namespace Bifrost.Schema.Buffers;
 #else
 namespace Bifrost.Buffers;
 #endif
