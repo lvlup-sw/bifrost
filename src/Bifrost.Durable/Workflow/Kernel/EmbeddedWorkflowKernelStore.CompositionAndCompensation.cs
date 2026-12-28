@@ -1245,7 +1245,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         DurableTypedResult? typedResult,
         IReadOnlyList<KernelLedgerItem> pending,
         DateTimeOffset nowUtc,
-        Action<JsonElement, WorkflowKernel.KernelSideRecord>? undone = null)
+        ref (JsonElement State, WorkflowKernel.KernelSideRecord Mark)? undone)
     {
         var run = payload.RunIdentity;
         int expectedRevision = payload.ExpectedRunRevision;
@@ -1280,7 +1280,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             WorkflowKernel.KernelSideRecord? mark = entryStep is { } done ? WorkflowKernel.KernelSideRecord.LedgerRolledBack(done, entryRun) : null;
             if (mark is { } entry)
             {
-                undone?.Invoke(nextState, entry);
+                undone = (nextState, entry);
             }
 
             return PlanKernelRollbackStep(
@@ -1374,8 +1374,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         try
         {
             return PlanKernelCompensationOutcome(
-                activations, routes, defaultPool, payload, compStaged, outcome, typedResult, pending, nowUtc,
-                undone: (state, mark) => finished = (state, mark));
+                activations, routes, defaultPool, payload, compStaged, outcome, typedResult, pending, nowUtc, ref finished);
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {

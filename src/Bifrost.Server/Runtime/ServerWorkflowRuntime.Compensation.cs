@@ -217,13 +217,13 @@ public sealed partial class ServerWorkflowRuntime
         var loops = LoopsOf(context.LoopIterations);
         var now = this.clock.GetUtcNow();
         var effective = stepOutcome.Outcome;
-        var undo = new CompensationUndo();
+        (JsonElement State, WorkflowKernel.KernelSideRecord Mark)? undo = null;
         EmbeddedWorkflowKernelStore.KernelRollbackStep? step;
         try
         {
             var planned = program.PlanCompensationOutcome(
                 identity, context.ExpectedRunRevision, node, state, loops, grant.InvocationId, staged, stepOutcome.Outcome,
-                stepOutcome.Result, pending, this.options.DefaultPool, now, undone: undo.Record);
+                stepOutcome.Result, pending, this.options.DefaultPool, now, ref undo);
             effective = planned?.Outcome ?? stepOutcome.Outcome;
             step = planned is null ? null : this.ToStoredRollbackStep(program, envelope, planned.Value.Step);
         }
@@ -231,7 +231,7 @@ public sealed partial class ServerWorkflowRuntime
         {
             step = this.ReviewRollbackFailure(
                 program, identity, envelope, state, loops, context.ExpectedRunRevision, node, WorkflowKernel.DecisionInputKind.Job,
-                grant.InvocationId.ToString("D"), now, error, undo.Finished);
+                grant.InvocationId.ToString("D"), now, error, undo);
         }
 
         if (step is null)
@@ -244,13 +244,6 @@ public sealed partial class ServerWorkflowRuntime
             ResultReference: effective.Kind == AllocationOutcomeKind.Succeeded ? stepOutcome.Result?.Value.GetRawText() : null,
             Reason: effective.Reason);
         return await this.CommitStepOfRollbackAsync(lane, run, grant, lease, step, outcome, cancellationToken);
-    }
-
-    private sealed class CompensationUndo
-    {
-        public (JsonElement State, WorkflowKernel.KernelSideRecord Mark)? Finished { get; private set; }
-
-        public void Record(JsonElement state, WorkflowKernel.KernelSideRecord mark) => this.Finished = (state, mark);
     }
 
     /// <summary>

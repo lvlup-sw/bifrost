@@ -48,9 +48,38 @@ internal sealed class TrackedLoopOwner : IAsyncDisposable
             return published.Task;
         }
 
+        return InvokeAndPublish(signal, state, stop);
+    }
+
+    /// <summary>
+    /// Registers an inline operation before the producer runs. Shutdown sees the reservation even
+    /// when the producer calls back into the owner before returning its task.
+    /// </summary>
+    internal bool TryStartInline<TState>(TState state, Func<TState, Task> start, CancellationToken lifetime)
+    {
+        ArgumentNullException.ThrowIfNull(start);
+        TaskCompletionSource signal;
+        lock (this.gate)
+        {
+            if (this.disposed || lifetime.IsCancellationRequested)
+            {
+                return false;
+            }
+
+            _ = this.GetGenerationToken(default);
+            signal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            this.AddTask(signal.Task);
+        }
+
+        _ = InvokeAndPublish(signal, state, start);
+        return true;
+    }
+
+    private static Task InvokeAndPublish<TState>(TaskCompletionSource signal, TState state, Func<TState, Task> start)
+    {
         try
         {
-            var pending = stop(state);
+            var pending = start(state);
             if (pending.IsCompleted)
             {
                 signal.SetFromTask(pending);

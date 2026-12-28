@@ -190,7 +190,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                 TerminalMessages = transactions.TerminalMessages,
                 Observer = transactions.Observer,
                 CallerTransaction = callerTransaction,
-                ReportWakeFailure = error => transactions.ReportOutboxFlushFailure(ExecutionTransaction.Outcome, Guid.Empty, error),
+                ReportWakeFailure = transactions.ReportRelayWakeFailure,
             };
         }
 
@@ -397,7 +397,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         string? runOriginJson,
         DurableCoordinator.EmbeddedKernelTransition transition,
         CancellationToken cancellationToken,
-        Func<bool, Task>? staged = null,
+        string? observedInvocation = null,
         bool waitForLock = true)
     {
         if (PlanKernelInput(host, tenant, run, input, expectedRevision, runOriginJson, transition) is not { } plan)
@@ -407,10 +407,10 @@ internal static partial class EmbeddedWorkflowKernelStore
 
         using var slotScope = new InputPlanSlotScope(plan);
         plan = await PlanRollbackAfterInputAsync(host, plan, runOriginJson, cancellationToken);
-        if (staged is not null)
+        if (observedInvocation is not null)
         {
-            var stagedProposal = plan.Input.Proposal ?? throw new InvalidOperationException("Planned input is missing its wait proposal.");
-            await staged(stagedProposal.SideRecords.Count > 0);
+            _ = plan.Input.Proposal ?? throw new InvalidOperationException("Planned input is missing its wait proposal.");
+            await ObserveFlushAsync(host, observedInvocation, cancellationToken);
         }
 
         if (plan.FollowsInput)

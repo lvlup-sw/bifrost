@@ -473,7 +473,7 @@ internal sealed class ServerProgram
         IReadOnlyList<EmbeddedWorkflowKernelStore.KernelLedgerItem> pending,
         string defaultPool,
         DateTimeOffset now,
-        Action<JsonElement, WorkflowKernel.KernelSideRecord>? undone = null)
+        ref (JsonElement State, WorkflowKernel.KernelSideRecord Mark)? undone)
     {
         if (this.Activation.FindWorkflow(run.Workflow) is not { } table
             || !table.Nodes.TryGetValue(node, out var definition)
@@ -489,7 +489,7 @@ internal sealed class ServerProgram
         var payload = new EmbeddedKernelStepPayload(
             run, new WorkflowActivationInputs(now, "{}"), null, null, expectedRevision, state, loops, intent, Guid.Empty, string.Empty, Attempt: 1);
         if (EmbeddedWorkflowKernelStore.PlanKernelCompensationOutcome(
-            this.Catalog, routes: null, defaultPool, payload, staged, outcome, result, pending, now, undone) is not { } step)
+            this.Catalog, routes: null, defaultPool, payload, staged, outcome, result, pending, now, ref undone) is not { } step)
         {
             return null;
         }

@@ -799,7 +799,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                 view.OriginJson,
                 transition,
                 cancellationToken,
-                _ => ObserveFlushAsync(host, invocationHex, cancellationToken));
+                observedInvocation: invocationHex);
             return (applied, staged, false);
         }
         catch (NpgsqlException exception) when (exception is not PostgresException server
@@ -1194,7 +1194,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             host.Options(pool, waitForLock: false),
             reportFailure,
             cancellationToken,
-            (index, result) => RecordGrantedGroupResult(group, index, result, applied, reportFailure));
+            (group, applied, reportFailure),
+            static (state, index, result) => RecordGrantedGroupResult(state.group, index, result, state.applied, state.reportFailure));
         foreach (var (_, plan) in group)
         {
             plan.ReleaseSlot();

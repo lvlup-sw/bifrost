@@ -320,18 +320,29 @@ internal abstract partial class WorkflowKernel
     /// the lease ends by itself at its expiry.
     /// </para>
     /// </remarks>
-    internal async Task<WaitInputResult?[]> ApplyWaitInputPageAsync(
+    internal Task<WaitInputResult?[]> ApplyWaitInputPageAsync(
         IReadOnlyList<WaitInput> inputs,
         WaitInputBatchOptions options,
         Action<Exception>? reportFailure,
         CancellationToken cancellationToken,
-        Action<int, WaitInputResult>? onAnswer = null)
+        Action<int, WaitInputResult>? onAnswer = null) =>
+        this.ApplyWaitInputPageAsync(inputs, options, reportFailure, cancellationToken, onAnswer,
+            static (callback, index, result) => callback?.Invoke(index, result));
+
+    /// <summary>Publishes each answer before sending the next batch, using the caller's explicit state.</summary>
+    internal async Task<WaitInputResult?[]> ApplyWaitInputPageAsync<TState>(
+        IReadOnlyList<WaitInput> inputs,
+        WaitInputBatchOptions options,
+        Action<Exception>? reportFailure,
+        CancellationToken cancellationToken,
+        TState state,
+        Action<TState, int, WaitInputResult> onAnswer)
     {
         ArgumentNullException.ThrowIfNull(inputs);
         ArgumentNullException.ThrowIfNull(options);
         var results = new WaitInputResult?[inputs.Count];
         int[] order = OrderWaitInputs(inputs);
-        var page = new WaitInputPage(this, options, order, results, reportFailure, onAnswer, cancellationToken);
+        var page = new WaitInputPage<TState>(this, options, order, results, reportFailure, state, onAnswer, cancellationToken);
         var part = new List<WaitInput>(Math.Min(inputs.Count, WaitInputBatchLimit));
         for (int start = 0; start < inputs.Count && !cancellationToken.IsCancellationRequested; start += part.Count)
         {
@@ -381,13 +392,14 @@ internal abstract partial class WorkflowKernel
         return order;
     }
 
-    private readonly struct WaitInputPage(
+    private readonly struct WaitInputPage<TState>(
         WorkflowKernel kernel,
         WaitInputBatchOptions options,
         int[] order,
         WaitInputResult?[] results,
         Action<Exception>? reportFailure,
-        Action<int, WaitInputResult>? onAnswer,
+        TState state,
+        Action<TState, int, WaitInputResult> onAnswer,
         CancellationToken cancellationToken)
     {
         internal void Publish(int position, WaitInputResult? answer)
@@ -398,7 +410,7 @@ internal abstract partial class WorkflowKernel
             }
 
             results[order[position]] = answer;
-            onAnswer?.Invoke(order[position], answer);
+            onAnswer(state, order[position], answer);
         }
 
         internal async Task<bool> TrySendAsync(IReadOnlyList<WaitInput> items, WaitInputResult?[] answers)
