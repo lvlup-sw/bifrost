@@ -20,7 +20,10 @@ namespace Bifrost.Analyzers.Rules;
 /// optional wait handle. Awaiting a task never transfers ownership of the task itself. Its result is checked
 /// independently, including after ConfigureAwait. A service resolved from a dependency injection container
 /// remains owned by the container. An argument transfers ownership, including the receiver of an extension method.
-/// The request of an HTTP send is the exception, because the client only borrows it.
+/// The request of an HTTP send is the exception, because the client only borrows it. This is a known limit: a callee that
+/// only borrows its argument hides a leak. A rule that treats arguments as borrowed by default was measured on 2026-12-28
+/// and rejected. It gave 317 reports in 88 Ring 1 files and no confirmed product leak. Most reports were calls to the
+/// canonical owners: ResourceAcquisition, ProcessLifetime.Own, and PgParamBuilder.Array over WrapBorrowed.
 /// </summary>
 internal sealed class ResourceOwnership
 {

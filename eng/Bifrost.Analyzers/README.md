@@ -113,7 +113,7 @@ The two generators and the internal analyzer share `RoslynUnwrap` for syntax and
 
 ### BFI026, `UniversalLifecycleAndRetryCeremonyRule`
 
-In product code, keep teardown inside disposal or a `[ResourcePrimitive]` type. Move retry loops into a `[RetryPolicy]` driver or guard the catch with its `ShouldRetry` method. BFI011 also checks disposable acquisitions, including awaited factory results. Use `using var`, `await using var`, a disposable owner's member or an immediate ownership transfer.
+In product code, keep teardown inside disposal or a `[ResourcePrimitive]` type. Move retry loops into a `[RetryPolicy]` driver or guard the catch with its `ShouldRetry` method. BFI011 also checks disposable acquisitions, including awaited factory results. Use `using var`, `await using var`, a disposable owner's member or an immediate ownership transfer. An argument counts as an ownership transfer, except the request of an HTTP send. This is a known limit: BFI011 does not see a leak when the callee only borrows the argument. A rule that treats arguments as borrowed by default was measured on 2026-12-28 and rejected, because it gave 317 reports in 88 Ring 1 files and no confirmed product leak. Most of those reports were calls to the canonical owners (`ResourceAcquisition`, `ProcessLifetime.Own`, and `PgParamBuilder.Array` over `WrapBorrowed`).
 
 ## Build cost
 
