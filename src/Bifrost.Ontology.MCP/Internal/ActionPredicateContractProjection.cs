@@ -72,55 +72,69 @@ internal static class ActionPredicateContractProjection
     // A negated relation is not a positive authorization requirement.
     // Non-relation atoms and opaque predicates add no safe flat facade.
     private static IReadOnlyDictionary<string, ActionAuthorizationRequirement> MandatoryRelations(
-        ActionPredicate predicate)
+        ActionPredicate predicate) => predicate switch
     {
-        switch (predicate)
+        RelationHoldsPredicate relation => new Dictionary<string, ActionAuthorizationRequirement>(StringComparer.Ordinal)
         {
-            case RelationHoldsPredicate relation:
-                return new Dictionary<string, ActionAuthorizationRequirement>(StringComparer.Ordinal)
-                {
-                    [relation.CanonicalToken] = new(
-                        relation.RelationName,
-                        relation.LinkPath),
-                };
+            [relation.CanonicalToken] = new(relation.RelationName, relation.LinkPath),
+        },
+        AllPredicate all => UnionMandatoryRelations(all),
+        AnyPredicate any => IntersectMandatoryRelations(any),
+        _ => ImmutableDictionary<string, ActionAuthorizationRequirement>.Empty,
+    };
 
-            case AllPredicate all:
+    private static Dictionary<string, ActionAuthorizationRequirement> UnionMandatoryRelations(AllPredicate all)
+    {
+        var union = new Dictionary<string, ActionAuthorizationRequirement>(StringComparer.Ordinal);
+        foreach (var operand in all.Operands)
+        {
+            foreach (var pair in MandatoryRelations(operand))
             {
-                var union = new Dictionary<string, ActionAuthorizationRequirement>(StringComparer.Ordinal);
-                foreach (var operand in all.Operands)
-                {
-                    foreach (var pair in MandatoryRelations(operand))
-                    {
-                        union[pair.Key] = pair.Value;
-                    }
-                }
-
-                return union;
+                union[pair.Key] = pair.Value;
             }
+        }
 
-            case AnyPredicate any:
+        return union;
+    }
+
+    private static IReadOnlyDictionary<string, ActionAuthorizationRequirement> IntersectMandatoryRelations(AnyPredicate any)
+    {
+        if (any.Operands.IsEmpty)
+        {
+            return ImmutableDictionary<string, ActionAuthorizationRequirement>.Empty;
+        }
+
+        var intersection = MandatoryRelations(any.Operands[0])
+            .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+        foreach (var operand in any.Operands.Skip(1))
+        {
+            RemoveMissingKeys(intersection, MandatoryRelations(operand));
+        }
+
+        return intersection;
+    }
+
+    private static void RemoveMissingKeys(
+        Dictionary<string, ActionAuthorizationRequirement> intersection,
+        IReadOnlyDictionary<string, ActionAuthorizationRequirement> branch)
+    {
+        List<string>? toRemove = null;
+        foreach (var key in intersection.Keys)
+        {
+            if (!branch.ContainsKey(key))
             {
-                if (any.Operands.IsEmpty)
-                {
-                    return ImmutableDictionary<string, ActionAuthorizationRequirement>.Empty;
-                }
-
-                var intersection = MandatoryRelations(any.Operands[0])
-                    .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
-                foreach (var operand in any.Operands.Skip(1))
-                {
-                    var branch = MandatoryRelations(operand);
-                    foreach (var key in intersection.Keys.Where(key => !branch.ContainsKey(key)).ToArray())
-                    {
-                        intersection.Remove(key);
-                    }
-                }
-
-                return intersection;
+                (toRemove ??= new List<string>()).Add(key);
             }
+        }
 
-            default:
-                return ImmutableDictionary<string, ActionAuthorizationRequirement>.Empty;
+        if (toRemove is null)
+        {
+            return;
+        }
+
+        for (var i = 0; i < toRemove.Count; i++)
+        {
+            intersection.Remove(toRemove[i]);
         }
     }
 

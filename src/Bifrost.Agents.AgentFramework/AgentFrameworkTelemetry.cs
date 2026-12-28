@@ -6,6 +6,7 @@
 
 using System.Diagnostics;
 
+using Bifrost.Concurrency;
 using Bifrost.Execution;
 
 namespace Bifrost.Agents.AgentFramework;
@@ -27,7 +28,7 @@ public static class AgentFrameworkTelemetry
     /// <summary>Span name emitted for each tool call routed through <see cref="MemoizingAIFunction"/> or <see cref="BifrostAgentToolBridge"/>.</summary>
     public const string ToolActivityName = "bifrost.agent_framework.tool";
 
-    internal static readonly ActivitySource Source = new(ActivitySourceName);
+    internal static readonly ActivitySource Source = ProcessLifetime.Own(new ActivitySource(ActivitySourceName)).Value;
 
     internal static Activity? StartTurn(JobAttemptContext context, string sessionId, string? agentName)
     {
@@ -58,13 +59,14 @@ public static class AgentFrameworkTelemetry
         }
 
         activity.SetTag("bifrost.agent.chat_ordinal", ordinal);
-        if (scope is not null)
+        if (scope is null)
         {
-            activity.SetTag("bifrost.tenant", scope.Context.Tenant);
-            activity.SetTag("bifrost.effect.id", scope.Context.EffectId.ToString("D"));
-            activity.SetTag("bifrost.agent.session_id", scope.SessionId);
+            return activity;
         }
 
+        activity.SetTag("bifrost.tenant", scope.Context.Tenant);
+        activity.SetTag("bifrost.effect.id", scope.Context.EffectId.ToString("D"));
+        activity.SetTag("bifrost.agent.session_id", scope.SessionId);
         return activity;
     }
 
@@ -78,13 +80,14 @@ public static class AgentFrameworkTelemetry
 
         activity.SetTag("bifrost.tool.name", toolName);
         activity.SetTag("bifrost.tool.ordinal", ordinal);
-        if (scope is not null)
+        if (scope is null)
         {
-            activity.SetTag("bifrost.tenant", scope.Context.Tenant);
-            activity.SetTag("bifrost.effect.id", scope.Context.EffectId.ToString("D"));
-            activity.SetTag("bifrost.agent.session_id", scope.SessionId);
+            return activity;
         }
 
+        activity.SetTag("bifrost.tenant", scope.Context.Tenant);
+        activity.SetTag("bifrost.effect.id", scope.Context.EffectId.ToString("D"));
+        activity.SetTag("bifrost.agent.session_id", scope.SessionId);
         return activity;
     }
 }

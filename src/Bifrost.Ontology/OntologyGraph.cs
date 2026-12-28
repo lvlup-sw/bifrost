@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Collections.ObjectModel;
+using Bifrost.Collections;
 using Bifrost.Ontology.Descriptors;
 using Bifrost.Ontology.Diagnostics;
 using Bifrost.Ontology.Internal;
@@ -101,26 +102,24 @@ public sealed class OntologyGraph
     public IReadOnlyList<LinkTraversalResult> TraverseLinks(
         string domain, string objectTypeName, int maxDepth = 2)
     {
-        var startType = GetObjectType(domain, objectTypeName);
-        if (startType is null)
+        var start = (domain, objectTypeName);
+        if (maxDepth <= 0 || !_objectTypeLookup.ContainsKey(start))
         {
             return [];
         }
 
         var results = new List<LinkTraversalResult>();
-        var visited = new HashSet<(string Domain, string Name)> { (domain, objectTypeName) };
-        var queue = new Queue<(ObjectTypeDescriptor ObjectType, int Depth)>();
-        queue.Enqueue((startType, 0));
+        using var queue = BoundedGraphWalk<(string Domain, string Name)>.Create(maxDepth: maxDepth);
+        queue.TryEnqueue(start);
 
-        while (queue.Count > 0)
+        while (queue.TryDequeueBfs(out var current, out var currentDepth))
         {
-            var (currentType, currentDepth) = queue.Dequeue();
-
             if (currentDepth >= maxDepth)
             {
                 continue;
             }
 
+            var currentType = _objectTypeLookup[current];
             foreach (var link in currentType.Links)
             {
                 var targetType = FindObjectTypeByName(currentType.DomainName, link.TargetTypeName);
@@ -130,14 +129,12 @@ public sealed class OntologyGraph
                 }
 
                 var targetKey = (targetType.DomainName, targetType.Name);
-                if (visited.Contains(targetKey))
+                if (!queue.TryEnqueue(targetKey, currentDepth + 1))
                 {
                     continue;
                 }
 
-                visited.Add(targetKey);
                 results.Add(new LinkTraversalResult(targetType, link.Name, currentDepth + 1, link.Description));
-                queue.Enqueue((targetType, currentDepth + 1));
             }
         }
 
@@ -252,17 +249,25 @@ public sealed class OntologyGraph
         {
             foreach (var implementedInterface in objectType.ImplementedInterfaces)
             {
-                if (!lookup.TryGetValue(implementedInterface.Name, out var list))
-                {
-                    list = [];
-                    lookup[implementedInterface.Name] = list;
-                }
-
-                list.Add(objectType);
+                AddImplementor(lookup, implementedInterface.Name, objectType);
             }
         }
 
         return lookup;
+    }
+
+    private static void AddImplementor(
+        Dictionary<string, List<ObjectTypeDescriptor>> lookup,
+        string interfaceName,
+        ObjectTypeDescriptor objectType)
+    {
+        if (!lookup.TryGetValue(interfaceName, out var list))
+        {
+            list = [];
+            lookup[interfaceName] = list;
+        }
+
+        list.Add(objectType);
     }
 
     private static Dictionary<string, List<WorkflowChain>> BuildWorkflowChainLookup(

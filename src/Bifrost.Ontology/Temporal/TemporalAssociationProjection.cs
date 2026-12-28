@@ -59,42 +59,7 @@ public sealed record TemporalAssociationProjection
 
         foreach (var evt in events)
         {
-            switch (evt.Kind)
-            {
-                case AssociationTemporalEventKind.Assert:
-                    if (byAssociation.TryGetValue(evt.AssociationId, out var existing)
-                        && existing.SystemTo is null)
-                    {
-                        break;
-                    }
-
-                    byAssociation[evt.AssociationId] = new TemporalRow
-                    {
-                        AssociationId = evt.AssociationId,
-                        SourceId = evt.SourceId!,
-                        TargetId = evt.TargetId!,
-                        ValidFrom = evt.ValidFrom!.Value,
-                        ValidTo = evt.ValidTo,
-                        SystemFrom = evt.OccurredAt,
-                        SystemTo = null,
-                    };
-                    break;
-
-                case AssociationTemporalEventKind.Retract:
-                    if (byAssociation.TryGetValue(evt.AssociationId, out var open)
-                        && open.SystemTo is null)
-                    {
-                        byAssociation[evt.AssociationId] = open with { SystemTo = evt.OccurredAt };
-                    }
-
-                    break;
-
-                default:
-                    throw new ArgumentOutOfRangeException(
-                        $"{nameof(events)}.{nameof(AssociationTemporalEvent.Kind)}",
-                        evt.Kind,
-                        "Unsupported association temporal event kind.");
-            }
+            ApplyTemporalEvent(byAssociation, evt);
         }
 
         var ordered = byAssociation.Values
@@ -103,5 +68,47 @@ public sealed record TemporalAssociationProjection
             .ToList();
 
         return new TemporalAssociationProjection(ordered);
+    }
+
+    private static void ApplyTemporalEvent(
+        Dictionary<string, TemporalRow> byAssociation,
+        AssociationTemporalEvent evt)
+    {
+        switch (evt.Kind)
+        {
+            case AssociationTemporalEventKind.Assert:
+                if (byAssociation.TryGetValue(evt.AssociationId, out var existing)
+                    && existing.SystemTo is null)
+                {
+                    return;
+                }
+
+                byAssociation[evt.AssociationId] = new TemporalRow
+                {
+                    AssociationId = evt.AssociationId,
+                    SourceId = evt.SourceId ?? throw new InvalidOperationException("Assert event requires SourceId."),
+                    TargetId = evt.TargetId ?? throw new InvalidOperationException("Assert event requires TargetId."),
+                    ValidFrom = evt.ValidFrom ?? throw new InvalidOperationException("Assert event requires ValidFrom."),
+                    ValidTo = evt.ValidTo,
+                    SystemFrom = evt.OccurredAt,
+                    SystemTo = null,
+                };
+                return;
+
+            case AssociationTemporalEventKind.Retract:
+                if (byAssociation.TryGetValue(evt.AssociationId, out var open)
+                    && open.SystemTo is null)
+                {
+                    byAssociation[evt.AssociationId] = open with { SystemTo = evt.OccurredAt };
+                }
+
+                return;
+
+            default:
+                throw new ArgumentOutOfRangeException(
+                    nameof(evt),
+                    evt.Kind,
+                    "Unsupported association temporal event kind.");
+        }
     }
 }

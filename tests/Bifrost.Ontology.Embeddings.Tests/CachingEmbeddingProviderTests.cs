@@ -32,6 +32,27 @@ public class CachingEmbeddingProviderTests
     }
 
     [Test]
+    public async Task AProviderTimeoutFaultsSingleAndBatchRequestsWithoutPoisoningTheCache()
+    {
+        int singles = 0;
+        var provider = new DelegateEmbeddingProvider(
+            1,
+            (_, _) => Interlocked.Increment(ref singles) == 1
+                ? Task.FromException<float[]>(ProviderTimeout())
+                : Task.FromResult(new[] { 0.5f }),
+            static (_, _) => Task.FromException<IReadOnlyList<float[]>>(ProviderTimeout()));
+        var cache = new CachingEmbeddingProvider(provider);
+        await Assert.That(() => cache.EmbedAsync("first")).Throws<TimeoutException>();
+        await Assert.That(() => cache.EmbedBatchAsync(["first", "second"])).Throws<TimeoutException>();
+        await Assert.That(await cache.EmbedAsync("first")).IsEquivalentTo(new[] { 0.5f });
+        await Assert.That(await cache.EmbedAsync("second")).IsEquivalentTo(new[] { 0.5f });
+        await Assert.That(singles).IsEqualTo(3);
+
+        static TaskCanceledException ProviderTimeout() =>
+            new("HTTP operation timed out.", new TimeoutException("Provider deadline."), new CancellationToken(canceled: true));
+    }
+
+    [Test]
     public async Task EmbedAsync_UnicodeNfcEquivalentInputs_ShareCacheEntry()
     {
         var inner = Substitute.For<IEmbeddingProvider>();
@@ -457,8 +478,7 @@ public class CachingEmbeddingProviderTests
                     var call = Interlocked.Increment(ref bBatchCalls);
                     if (call == 1)
                     {
-                        bStarted.Release();
-                        await WaitForCancellationAsync(ct, () => bCancelled.Release());
+                        await SignalStartAndAwaitCancellationAsync(bStarted, bCancelled, ct);
                     }
 
                     return [[0.25f, 0.75f]];
@@ -504,6 +524,12 @@ public class CachingEmbeddingProviderTests
 
         var retryB = await sut.EmbedAsync("B");
         await Assert.That(retryB).IsEquivalentTo(new[] { 0.25f, 0.75f });
+
+        static async ValueTask SignalStartAndAwaitCancellationAsync(SemaphoreSlim bStarted, SemaphoreSlim bCancelled, CancellationToken ct)
+        {
+            bStarted.Release();
+            await WaitForCancellationAsync(ct, () => bCancelled.Release());
+        }
     }
 
     [Test]

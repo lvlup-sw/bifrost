@@ -130,6 +130,19 @@ public sealed class ActionCalculusP15Tests
 
         for (int a = 0; a < 4; a++)
         {
+            CollectClauses(clauses, a);
+        }
+
+        var unsatAction = new ActionDescriptor(Subject, "php-4-3", "php-4-3")
+        {
+            Preconditions = [new ActionPrecondition(ActionPredicate.All([.. clauses]), "unsat-php")],
+        };
+
+        var analysis = ActionCalculus.AnalyzeInverse(unsatAction, EmptyLattice);
+        await Assert.That(analysis.Status).IsEqualTo(ActionInverseAnalysisStatus.Invalid);
+
+        static void CollectClauses(List<ActionPredicate> clauses, int a)
+        {
             var aRef = new PredicatePropertyReference($"P{a}", PredicateScalarKind.Integer);
             for (int b = a + 1; b < 4; b++)
             {
@@ -142,13 +155,5 @@ public sealed class ActionCalculusP15Tests
                 }
             }
         }
-
-        var unsatAction = new ActionDescriptor(Subject, "php-4-3", "php-4-3")
-        {
-            Preconditions = [new ActionPrecondition(ActionPredicate.All([.. clauses]), "unsat-php")],
-        };
-
-        var analysis = ActionCalculus.AnalyzeInverse(unsatAction, EmptyLattice);
-        await Assert.That(analysis.Status).IsEqualTo(ActionInverseAnalysisStatus.Invalid);
     }
 }

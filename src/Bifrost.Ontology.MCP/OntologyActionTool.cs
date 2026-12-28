@@ -127,11 +127,13 @@ public sealed class OntologyActionTool
         ActionDescriptor? actionDescriptor = null;
         for (var i = 0; i < objectTypeDescriptor.Actions.Count; i++)
         {
-            if (string.Equals(objectTypeDescriptor.Actions[i].Name, action, StringComparison.Ordinal))
+            if (!string.Equals(objectTypeDescriptor.Actions[i].Name, action, StringComparison.Ordinal))
             {
-                actionDescriptor = objectTypeDescriptor.Actions[i];
-                break;
+                continue;
             }
+
+            actionDescriptor = objectTypeDescriptor.Actions[i];
+            break;
         }
 
         if (actionDescriptor is null)
@@ -249,23 +251,10 @@ public sealed class OntologyActionTool
                 CurrentMeta());
         }
 
-        string[] objectIds;
-        if (this.RequireDescriptorIdentity)
+        var descriptor = _graph.GetObjectType(domain, objectType);
+        if (!TryResolveBatchObjectIds(descriptor, queryResult.Items, out var objectIds))
         {
-            var descriptor = _graph.GetObjectType(domain, objectType)!;
-            var projector = new ObjectIdentityProjector();
-            try
-            {
-                objectIds = queryResult.Items.Select(item => projector.ProjectId(descriptor, item)).ToArray();
-            }
-            catch (Exception error) when (error is MissingIdAccessorException or NullKeyValueException)
-            {
-                return new ActionToolResult([new ActionResult(false, Error: "Action target identity unavailable.")], CurrentMeta());
-            }
-        }
-        else
-        {
-            objectIds = queryResult.Items.Select(item => item?.ToString() ?? string.Empty).ToArray();
+            return new ActionToolResult([new ActionResult(false, Error: "Action target identity unavailable.")], CurrentMeta());
         }
 
         var contexts = new List<ActionContext>(objectIds.Length);
@@ -300,6 +289,55 @@ public sealed class OntologyActionTool
         }
 
         return new ActionToolResult(results, CurrentMeta());
+    }
+
+    private bool TryResolveBatchObjectIds(
+        ObjectTypeDescriptor? descriptor,
+        IReadOnlyList<object> items,
+        out string[] objectIds)
+    {
+        if (!this.RequireDescriptorIdentity)
+        {
+            objectIds = new string[items.Count];
+            for (var i = 0; i < items.Count; i++)
+            {
+                objectIds[i] = items[i]?.ToString() ?? string.Empty;
+            }
+
+            return true;
+        }
+
+        if (descriptor is null)
+        {
+            objectIds = [];
+            return false;
+        }
+
+        return TryProjectDescriptorIds(descriptor, items, out objectIds);
+    }
+
+    private static bool TryProjectDescriptorIds(
+        ObjectTypeDescriptor descriptor,
+        IReadOnlyList<object> items,
+        out string[] objectIds)
+    {
+        var projector = new ObjectIdentityProjector();
+        var projected = new string[items.Count];
+        try
+        {
+            for (var i = 0; i < items.Count; i++)
+            {
+                projected[i] = projector.ProjectId(descriptor, items[i]);
+            }
+
+            objectIds = projected;
+            return true;
+        }
+        catch (Exception error) when (error is MissingIdAccessorException or NullKeyValueException)
+        {
+            objectIds = [];
+            return false;
+        }
     }
 
     private string? ResolveDomain(string objectType) =>

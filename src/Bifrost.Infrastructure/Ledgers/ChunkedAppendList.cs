@@ -275,71 +275,40 @@ internal sealed class ChunkedAppendList<T> : IReadOnlyList<T>, IList<T>
 
         for (var c = 0; c < _chunks.Length; c++)
         {
-            var chunk = _chunks[c];
-            T[]? clonedChunk = null;
-            for (var i = 0; i < ChunkSize; i++)
+            var clonedChunk = ReplaceMatchingInChunk(
+                _chunks[c],
+                state,
+                predicate,
+                replacement,
+                preservesInvariant,
+                ref replacedAny,
+                ref allPreservedInvariant);
+            if (clonedChunk is null)
             {
-                var existing = chunk[i];
-                if (predicate(existing, state))
-                {
-                    if (clonedChunk is null)
-                    {
-                        clonedChunk = new T[ChunkSize];
-                        Array.Copy(chunk, 0, clonedChunk, 0, ChunkSize);
-                    }
-
-                    if (allPreservedInvariant && preservesInvariant is not null && !preservesInvariant(existing, replacement))
-                    {
-                        allPreservedInvariant = false;
-                    }
-
-                    clonedChunk[i] = replacement;
-                    replacedAny = true;
-                }
+                continue;
             }
 
-            if (clonedChunk is not null)
+            if (newChunks is null)
             {
-                if (newChunks is null)
-                {
-                    newChunks = new T[_chunks.Length][];
-                    Array.Copy(_chunks, 0, newChunks, 0, _chunks.Length);
-                }
-
-                newChunks[c] = clonedChunk;
+                newChunks = new T[_chunks.Length][];
+                Array.Copy(_chunks, 0, newChunks, 0, _chunks.Length);
             }
+
+            newChunks[c] = clonedChunk;
         }
 
         TailChunk? newTail = _tail;
         if (_tail is not null && _tailCount > 0)
         {
-            TailChunk? clonedTail = null;
-            var items = _tail.Items;
-            for (var i = 0; i < _tailCount; i++)
-            {
-                var existing = items[i];
-                if (predicate(existing, state))
-                {
-                    if (clonedTail is null)
-                    {
-                        clonedTail = new TailChunk(_tailCount);
-                        Array.Copy(items, 0, clonedTail.Items, 0, _tailCount);
-                    }
-
-                    if (allPreservedInvariant && preservesInvariant is not null && !preservesInvariant(existing, replacement))
-                    {
-                        allPreservedInvariant = false;
-                    }
-
-                    clonedTail.Items[i] = replacement;
-                    replacedAny = true;
-                }
-            }
-
-            if (clonedTail is not null)
-            {
-                newTail = clonedTail;
-            }
+            newTail = ReplaceMatchingInTail(
+                _tail,
+                _tailCount,
+                state,
+                predicate,
+                replacement,
+                preservesInvariant,
+                ref replacedAny,
+                ref allPreservedInvariant);
         }
 
         var newOverflow = _overflowItem;
@@ -365,6 +334,80 @@ internal sealed class ChunkedAppendList<T> : IReadOnlyList<T>, IList<T>
             _tailCount,
             newOverflow,
             _count);
+    }
+
+    private static T[]? ReplaceMatchingInChunk<TState>(
+        T[] chunk,
+        TState state,
+        Func<T, TState, bool> predicate,
+        T replacement,
+        Func<T, T, bool>? preservesInvariant,
+        ref bool replacedAny,
+        ref bool allPreservedInvariant)
+    {
+        T[]? clonedChunk = null;
+        for (var i = 0; i < ChunkSize; i++)
+        {
+            var existing = chunk[i];
+            if (!predicate(existing, state))
+            {
+                continue;
+            }
+
+            if (clonedChunk is null)
+            {
+                clonedChunk = new T[ChunkSize];
+                Array.Copy(chunk, 0, clonedChunk, 0, ChunkSize);
+            }
+
+            if (allPreservedInvariant && preservesInvariant is not null && !preservesInvariant(existing, replacement))
+            {
+                allPreservedInvariant = false;
+            }
+
+            clonedChunk[i] = replacement;
+            replacedAny = true;
+        }
+
+        return clonedChunk;
+    }
+
+    private static TailChunk ReplaceMatchingInTail<TState>(
+        TailChunk tail,
+        int tailCount,
+        TState state,
+        Func<T, TState, bool> predicate,
+        T replacement,
+        Func<T, T, bool>? preservesInvariant,
+        ref bool replacedAny,
+        ref bool allPreservedInvariant)
+    {
+        TailChunk? clonedTail = null;
+        var items = tail.Items;
+        for (var i = 0; i < tailCount; i++)
+        {
+            var existing = items[i];
+            if (!predicate(existing, state))
+            {
+                continue;
+            }
+
+            if (clonedTail is null)
+            {
+                clonedTail = new TailChunk(tailCount);
+                Array.Copy(items, 0, clonedTail.Items, 0, tailCount);
+            }
+
+            if (allPreservedInvariant && preservesInvariant is not null && !preservesInvariant(existing, replacement))
+            {
+                allPreservedInvariant = false;
+            }
+
+            clonedTail.Items[i] = replacement;
+            replacedAny = true;
+        }
+
+        return clonedTail ?? tail;
     }
 
     /// <inheritdoc/>

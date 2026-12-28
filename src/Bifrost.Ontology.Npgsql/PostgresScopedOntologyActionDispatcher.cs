@@ -4,6 +4,7 @@ using Npgsql;
 
 using Bifrost.Ontology.Actions;
 using Bifrost.Ontology.Knowledge;
+using Bifrost.Postgres;
 
 namespace Bifrost.Ontology.Npgsql;
 
@@ -44,8 +45,8 @@ public sealed class PostgresScopedOntologyActionDispatcher(
             return new(false, Error: "Action target unavailable.");
         }
 
-        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        await using var transaction = await connectionScope.Connection.BeginTransactionAsync(cancellationToken);
         var binding = await binder.BindAsync(transaction, scope, grant, context with { Principal = scope.Actor }, cancellationToken);
         if (binding is null || (binding.Principal.PrincipalType, binding.Principal.PrincipalId) != (scope.Actor.PrincipalType, scope.Actor.PrincipalId)
             || !binding.Principal.GrantedAuthorities.Contains(grant, StringComparer.Ordinal))
@@ -62,7 +63,7 @@ public sealed class PostgresScopedOntologyActionDispatcher(
         if (result.IsSuccess)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            await transaction.CommitAsync(CancellationToken.None);
+            await FencedCommit.CommitOnceAsync(transaction, CancellationToken.None);
         }
 
         return result;

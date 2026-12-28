@@ -6,6 +6,7 @@
 
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
+using Bifrost.Concurrency;
 
 namespace Bifrost.Agents.Telemetry;
 
@@ -47,12 +48,12 @@ public static class WorkflowTelemetry
     /// <summary>
     /// ActivitySource for workflow step operations.
     /// </summary>
-    public static readonly ActivitySource StepSource = new(SourceName, Version);
+    public static readonly ActivitySource StepSource = ProcessLifetime.Own(new ActivitySource(SourceName, Version)).Value;
 
     /// <summary>
     /// Meter for workflow step metrics.
     /// </summary>
-    public static readonly Meter StepMeter = new(MeterName, Version);
+    public static readonly Meter StepMeter = ProcessLifetime.Own(new Meter(MeterName, Version)).Value;
 
     #region Metrics Instruments
 

@@ -239,73 +239,22 @@ internal sealed class HybridQueryCoordinator
         var sparseCount = sparse.Count;
         var denseByDocId = new Dictionary<string, (object Item, double Score)>(denseCount, StringComparer.Ordinal);
 
-        IReadOnlyList<FusedResult> fused;
-        if (hybridOptions.FusionMethod == FusionMethod.Reciprocal)
-        {
-            var denseRanked = new List<RankedCandidate>(denseCount);
-            for (int i = 0; i < denseCount; i++)
-            {
-                var item = dense.Items[i];
-                var id = ExtractDocumentId(item);
-                if (id is not null && denseByDocId.TryAdd(id, (item, dense.Scores[i])))
-                {
-                    denseRanked.Add(new RankedCandidate(id, i + 1));
-                }
-            }
-
-            var sparseRanked = new RankedCandidate[sparseCount];
-            for (int i = 0; i < sparseCount; i++)
-            {
-                var r = sparse[i];
-                sparseRanked[i] = new RankedCandidate(r.DocumentId, r.Rank);
-            }
-
-            fused = RankFusion.Reciprocal(
-                [denseRanked, sparseRanked],
-                weights: hybridOptions.SourceWeights,
-                k: hybridOptions.RrfK,
-                topK: request.TopK);
-        }
-        else
-        {
-            var denseScored = new List<ScoredCandidate>(denseCount);
-            for (int i = 0; i < denseCount; i++)
-            {
-                var item = dense.Items[i];
-                var id = ExtractDocumentId(item);
-                if (id is not null)
-                {
-                    var score = dense.Scores[i];
-                    if (denseByDocId.TryAdd(id, (item, score)))
-                    {
-                        denseScored.Add(new ScoredCandidate(id, score));
-                    }
-                }
-            }
-
-            var sparseScored = new ScoredCandidate[sparseCount];
-            for (int i = 0; i < sparseCount; i++)
-            {
-                var r = sparse[i];
-                sparseScored[i] = new ScoredCandidate(r.DocumentId, r.Score);
-            }
-
-            fused = RankFusion.DistributionBased(
-                [denseScored, sparseScored],
-                weights: hybridOptions.SourceWeights,
-                topK: request.TopK);
-        }
+        IReadOnlyList<FusedResult> fused = hybridOptions.FusionMethod == FusionMethod.Reciprocal
+            ? FuseReciprocal(dense, sparse, hybridOptions, request.TopK, denseByDocId)
+            : FuseDistributionBased(dense, sparse, hybridOptions, request.TopK, denseByDocId);
 
         var fusedCount = fused.Count;
         var projectedItems = new List<object>(fusedCount);
         var projectedScores = new List<double>(fusedCount);
         for (int i = 0; i < fusedCount; i++)
         {
-            if (denseByDocId.TryGetValue(fused[i].DocumentId, out var hit))
+            if (!denseByDocId.TryGetValue(fused[i].DocumentId, out var hit))
             {
-                projectedItems.Add(hit.Item);
-                projectedScores.Add(hit.Score);
+                continue;
             }
+
+            projectedItems.Add(hit.Item);
+            projectedScores.Add(hit.Score);
         }
 
         var sparseTopScore = sparseCount > 0 ? sparse[0].Score : (double?)null;
@@ -327,6 +276,78 @@ internal sealed class HybridQueryCoordinator
 
         return SemanticQueryResult.FromRequest(
             request, projectedItems, projectedScores, hybridMeta, ResponseMeta.ForGraph(_graph));
+    }
+
+    private static IReadOnlyList<FusedResult> FuseReciprocal(
+        ScoredObjectSetResult<object> dense,
+        IReadOnlyList<KeywordSearchResult> sparse,
+        HybridQueryOptions hybridOptions,
+        int topK,
+        Dictionary<string, (object Item, double Score)> denseByDocId)
+    {
+        var denseCount = dense.Items.Count;
+        var denseRanked = new List<RankedCandidate>(denseCount);
+        for (int i = 0; i < denseCount; i++)
+        {
+            var item = dense.Items[i];
+            var id = ExtractDocumentId(item);
+            if (id is null || !denseByDocId.TryAdd(id, (item, dense.Scores[i])))
+            {
+                continue;
+            }
+
+            denseRanked.Add(new RankedCandidate(id, i + 1));
+        }
+
+        var sparseCount = sparse.Count;
+        var sparseRanked = new RankedCandidate[sparseCount];
+        for (int i = 0; i < sparseCount; i++)
+        {
+            var r = sparse[i];
+            sparseRanked[i] = new RankedCandidate(r.DocumentId, r.Rank);
+        }
+
+        return RankFusion.Reciprocal(
+            [denseRanked, sparseRanked],
+            weights: hybridOptions.SourceWeights,
+            k: hybridOptions.RrfK,
+            topK: topK);
+    }
+
+    private static IReadOnlyList<FusedResult> FuseDistributionBased(
+        ScoredObjectSetResult<object> dense,
+        IReadOnlyList<KeywordSearchResult> sparse,
+        HybridQueryOptions hybridOptions,
+        int topK,
+        Dictionary<string, (object Item, double Score)> denseByDocId)
+    {
+        var denseCount = dense.Items.Count;
+        var denseScored = new List<ScoredCandidate>(denseCount);
+        for (int i = 0; i < denseCount; i++)
+        {
+            var item = dense.Items[i];
+            var id = ExtractDocumentId(item);
+            var score = dense.Scores[i];
+            if (id is null || !denseByDocId.TryAdd(id, (item, score)))
+            {
+                continue;
+            }
+
+            denseScored.Add(new ScoredCandidate(id, score));
+        }
+
+        var sparseCount = sparse.Count;
+        var sparseScored = new ScoredCandidate[sparseCount];
+        for (int i = 0; i < sparseCount; i++)
+        {
+            var r = sparse[i];
+            sparseScored[i] = new ScoredCandidate(r.DocumentId, r.Score);
+        }
+
+        return RankFusion.DistributionBased(
+            [denseScored, sparseScored],
+            weights: hybridOptions.SourceWeights,
+            topK: topK);
     }
 
     private static string? ExtractDocumentId(object item) =>

@@ -4,18 +4,19 @@
 // </copyright>
 // =============================================================================
 
-using System.Buffers;
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
+
+using Bifrost.Abstractions;
+using Bifrost.Buffers;
+using Bifrost.Concurrency;
+using Bifrost.Primitives;
+using Bifrost.Selection;
 
 using BitFaster.Caching;
 using BitFaster.Caching.Lru;
 
 using Microsoft.Extensions.Caching.Hybrid;
-
-using Bifrost.Abstractions;
-using Bifrost.Primitives;
-using Bifrost.Selection;
 
 namespace Bifrost.Infrastructure.Selection;
 
@@ -49,6 +50,11 @@ public sealed class InMemoryBeliefStore : IBeliefStore
 {
     private const int StripeCount = 64;
 
+    // The opaque token isolates each store without retaining it or its cache in the
+    // shared map. The last lease or canceled waiter removes the gate and its key.
+    private static readonly KeyedAsyncMutex<(object StoreId, string AgentId, string TaskCategory)> SharedUpdates =
+        ProcessLifetime.Own(new KeyedAsyncMutex<(object, string, string)>()).Value;
+
     private static readonly HybridCacheEntryOptions ReadOnlyProbeOptions = new()
     {
         Flags = HybridCacheEntryFlags.DisableUnderlyingData
@@ -59,8 +65,8 @@ public sealed class InMemoryBeliefStore : IBeliefStore
     private readonly ILogger<InMemoryBeliefStore> _logger;
     private readonly IBeliefCache _beliefs;
     private readonly Lock[] _updateLocks = CreateStripeLocks();
-    private readonly SemaphoreSlim[]? _sharedUpdateLocks;
     private readonly HybridCache? _hybridCache;
+    private readonly object _storeId = new();
 
     /// <summary>
     /// Secondary index mapping agent ID to the set of task categories stored for that agent.
@@ -124,14 +130,6 @@ public sealed class InMemoryBeliefStore : IBeliefStore
         ArgumentNullException.ThrowIfNull(logger, nameof(logger));
         _logger = logger;
         _hybridCache = hybridCache;
-        if (hybridCache is not null)
-        {
-            _sharedUpdateLocks = new SemaphoreSlim[StripeCount];
-            for (var i = 0; i < _sharedUpdateLocks.Length; i++)
-            {
-                _sharedUpdateLocks[i] = new SemaphoreSlim(1, 1);
-            }
-        }
 
         var storeOptions = options?.Value ?? new InMemoryBeliefStoreOptions();
         _beliefs = storeOptions.UseBoundedCache
@@ -199,40 +197,25 @@ public sealed class InMemoryBeliefStore : IBeliefStore
                 Result<IReadOnlyList<AgentBelief>>.Success(Array.Empty<AgentBelief>()));
         }
 
-        string[] rentedCategories;
-        int count;
-        lock (GetAgentIndexLock(agentId))
+        using var categoriesLease = RentSetSnapshot(categorySet, GetAgentIndexLock(agentId));
+        if (categoriesLease.IsEmpty)
         {
-            count = categorySet.Count;
-            if (count == 0)
-            {
-                return new ValueTask<Result<IReadOnlyList<AgentBelief>>>(
-                    Result<IReadOnlyList<AgentBelief>>.Success(Array.Empty<AgentBelief>()));
-            }
-
-            rentedCategories = ArrayPool<string>.Shared.Rent(count);
-            categorySet.CopyTo(rentedCategories, 0);
-        }
-
-        try
-        {
-            var beliefs = new List<AgentBelief>(count);
-            for (var i = 0; i < count; i++)
-            {
-                if (_beliefs.TryGet((agentId, rentedCategories[i]), out var belief))
-                {
-                    beliefs.Add(belief);
-                }
-            }
-
             return new ValueTask<Result<IReadOnlyList<AgentBelief>>>(
-                Result<IReadOnlyList<AgentBelief>>.Success(beliefs));
+                Result<IReadOnlyList<AgentBelief>>.Success(Array.Empty<AgentBelief>()));
         }
-        finally
+
+        var categories = categoriesLease.Span;
+        var beliefs = new List<AgentBelief>(categories.Length);
+        for (var i = 0; i < categories.Length; i++)
         {
-            Array.Clear(rentedCategories, 0, count);
-            ArrayPool<string>.Shared.Return(rentedCategories);
+            if (_beliefs.TryGet((agentId, categories[i]), out var belief))
+            {
+                beliefs.Add(belief);
+            }
         }
+
+        return new ValueTask<Result<IReadOnlyList<AgentBelief>>>(
+            Result<IReadOnlyList<AgentBelief>>.Success(beliefs));
     }
 
     /// <inheritdoc/>
@@ -248,40 +231,25 @@ public sealed class InMemoryBeliefStore : IBeliefStore
                 Result<IReadOnlyList<AgentBelief>>.Success(Array.Empty<AgentBelief>()));
         }
 
-        string[] rentedAgents;
-        int count;
-        lock (GetCategoryIndexLock(taskCategory))
+        using var agentsLease = RentSetSnapshot(agentSet, GetCategoryIndexLock(taskCategory));
+        if (agentsLease.IsEmpty)
         {
-            count = agentSet.Count;
-            if (count == 0)
-            {
-                return new ValueTask<Result<IReadOnlyList<AgentBelief>>>(
-                    Result<IReadOnlyList<AgentBelief>>.Success(Array.Empty<AgentBelief>()));
-            }
-
-            rentedAgents = ArrayPool<string>.Shared.Rent(count);
-            agentSet.CopyTo(rentedAgents, 0);
-        }
-
-        try
-        {
-            var beliefs = new List<AgentBelief>(count);
-            for (var i = 0; i < count; i++)
-            {
-                if (_beliefs.TryGet((rentedAgents[i], taskCategory), out var belief))
-                {
-                    beliefs.Add(belief);
-                }
-            }
-
             return new ValueTask<Result<IReadOnlyList<AgentBelief>>>(
-                Result<IReadOnlyList<AgentBelief>>.Success(beliefs));
+                Result<IReadOnlyList<AgentBelief>>.Success(Array.Empty<AgentBelief>()));
         }
-        finally
+
+        var agents = agentsLease.Span;
+        var beliefs = new List<AgentBelief>(agents.Length);
+        for (var i = 0; i < agents.Length; i++)
         {
-            Array.Clear(rentedAgents, 0, count);
-            ArrayPool<string>.Shared.Return(rentedAgents);
+            if (_beliefs.TryGet((agents[i], taskCategory), out var belief))
+            {
+                beliefs.Add(belief);
+            }
         }
+
+        return new ValueTask<Result<IReadOnlyList<AgentBelief>>>(
+            Result<IReadOnlyList<AgentBelief>>.Success(beliefs));
     }
 
     /// <inheritdoc/>
@@ -314,6 +282,22 @@ public sealed class InMemoryBeliefStore : IBeliefStore
     internal bool TryGetBelief(string agentId, string taskCategory, out AgentBelief belief)
     {
         return _beliefs.TryGet((agentId, taskCategory), out belief);
+    }
+
+    private static PooledArrayLease<string> RentSetSnapshot(HashSet<string> set, Lock indexLock)
+    {
+        lock (indexLock)
+        {
+            int count = set.Count;
+            if (count == 0)
+            {
+                return default;
+            }
+
+            using var snapshot = ResourceAcquisition.Own(PooledArrayLease<string>.Rent(count));
+            set.CopyTo(snapshot.Value.RawArray, 0);
+            return snapshot.Transfer();
+        }
     }
 
     private static string FormatHybridKey(string agentId, string taskCategory) =>
@@ -353,11 +337,25 @@ public sealed class InMemoryBeliefStore : IBeliefStore
         };
     }
 
+    private static AgentBelief ComputeUpdatedBelief(
+        (string AgentId, string TaskCategory) key,
+        AgentBelief? current,
+        bool success)
+    {
+        if (current is null)
+        {
+            return CreateUpdatedPrior(key.AgentId, key.TaskCategory, success);
+        }
+
+        return success ? current.WithSuccess() : current.WithFailure();
+    }
+
     private async ValueTask<Result<AgentBelief>> GetBeliefFromHybridOrCreatePriorAsync(
         (string AgentId, string TaskCategory) key,
         CancellationToken cancellationToken)
     {
-        var l2Belief = await _hybridCache!.GetOrCreateAsync<AgentBelief?>(
+        var cache = _hybridCache ?? throw new InvalidOperationException("HybridCache is not configured.");
+        var l2Belief = await cache.GetOrCreateAsync<AgentBelief?>(
             FormatHybridKey(key.AgentId, key.TaskCategory),
             static _ => ValueTask.FromResult<AgentBelief?>(null),
             ReadOnlyProbeOptions,
@@ -377,34 +375,24 @@ public sealed class InMemoryBeliefStore : IBeliefStore
         bool success,
         CancellationToken cancellationToken)
     {
-        var gate = GetSharedStripeLock(key);
-        await gate.WaitAsync(cancellationToken);
-        try
+        var cache = _hybridCache ?? throw new InvalidOperationException("HybridCache is not configured.");
+        using var lease = await SharedUpdates.AcquireAsync((_storeId, key.AgentId, key.TaskCategory), cancellationToken);
+        var hybridKey = FormatHybridKey(key.AgentId, key.TaskCategory);
+
+        var current = await cache.GetOrCreateAsync<AgentBelief?>(
+            hybridKey,
+            static _ => ValueTask.FromResult<AgentBelief?>(null),
+            ReadOnlyProbeOptions,
+            cancellationToken: cancellationToken);
+
+        if (current is null)
         {
-            var hybridKey = FormatHybridKey(key.AgentId, key.TaskCategory);
-
-            var current = await _hybridCache!.GetOrCreateAsync<AgentBelief?>(
-                hybridKey,
-                static _ => ValueTask.FromResult<AgentBelief?>(null),
-                ReadOnlyProbeOptions,
-                cancellationToken: cancellationToken);
-
-            if (current is null)
-            {
-                _beliefs.TryGet(key, out current);
-            }
-
-            var updated = current is null
-                ? CreateUpdatedPrior(key.AgentId, key.TaskCategory, success)
-                : success ? current.WithSuccess() : current.WithFailure();
-
-            await _hybridCache.SetAsync(hybridKey, updated, cancellationToken: cancellationToken);
-            SaveInMemory(key, updated);
+            _beliefs.TryGet(key, out current);
         }
-        finally
-        {
-            gate.Release();
-        }
+
+        var updated = ComputeUpdatedBelief(key, current, success);
+        await cache.SetAsync(hybridKey, updated, cancellationToken: cancellationToken);
+        SaveInMemory(key, updated);
 
         return Result<Unit>.Success(Unit.Value);
     }
@@ -414,20 +402,13 @@ public sealed class InMemoryBeliefStore : IBeliefStore
         AgentBelief belief,
         CancellationToken cancellationToken)
     {
-        var gate = GetSharedStripeLock(key);
-        await gate.WaitAsync(cancellationToken);
-        try
-        {
-            await _hybridCache!.SetAsync(
-                FormatHybridKey(belief.AgentId, belief.TaskCategory),
-                belief,
-                cancellationToken: cancellationToken);
-            SaveInMemory(key, belief);
-        }
-        finally
-        {
-            gate.Release();
-        }
+        var cache = _hybridCache ?? throw new InvalidOperationException("HybridCache is not configured.");
+        using var lease = await SharedUpdates.AcquireAsync((_storeId, key.AgentId, key.TaskCategory), cancellationToken);
+        await cache.SetAsync(
+            FormatHybridKey(belief.AgentId, belief.TaskCategory),
+            belief,
+            cancellationToken: cancellationToken);
+        SaveInMemory(key, belief);
 
         return Result<Unit>.Success(Unit.Value);
     }
@@ -437,32 +418,12 @@ public sealed class InMemoryBeliefStore : IBeliefStore
         AgentBelief? seedBelief,
         bool success)
     {
-        var added = false;
+        bool added;
         AgentBelief updated;
 
         lock (GetStripeLock(key))
         {
-            if (_beliefs.TryGet(key, out var existing))
-            {
-                updated = success ? existing.WithSuccess() : existing.WithFailure();
-                if (!_beliefs.TryUpdate(key, updated))
-                {
-                    _beliefs.AddOrUpdate(key, updated);
-                    added = true;
-                }
-            }
-            else if (seedBelief is not null)
-            {
-                updated = success ? seedBelief.WithSuccess() : seedBelief.WithFailure();
-                _beliefs.AddOrUpdate(key, updated);
-                added = true;
-            }
-            else
-            {
-                updated = CreateUpdatedPrior(key.AgentId, key.TaskCategory, success);
-                _beliefs.AddOrUpdate(key, updated);
-                added = true;
-            }
+            updated = UpsertBeliefLocked(key, seedBelief, success, out added);
         }
 
         if (added)
@@ -471,6 +432,32 @@ public sealed class InMemoryBeliefStore : IBeliefStore
         }
 
         return updated;
+    }
+
+    private AgentBelief UpsertBeliefLocked(
+        (string AgentId, string TaskCategory) key,
+        AgentBelief? seedBelief,
+        bool success,
+        out bool added)
+    {
+        if (_beliefs.TryGet(key, out var existing))
+        {
+            var next = success ? existing.WithSuccess() : existing.WithFailure();
+            if (_beliefs.TryUpdate(key, next))
+            {
+                added = false;
+                return next;
+            }
+
+            _beliefs.AddOrUpdate(key, next);
+            added = true;
+            return next;
+        }
+
+        var created = ComputeUpdatedBelief(key, seedBelief, success);
+        _beliefs.AddOrUpdate(key, created);
+        added = true;
+        return created;
     }
 
     private void SaveInMemory((string AgentId, string TaskCategory) key, AgentBelief belief)
@@ -550,12 +537,6 @@ public sealed class InMemoryBeliefStore : IBeliefStore
         return belief;
     }
 
-    private SemaphoreSlim GetSharedStripeLock((string AgentId, string TaskCategory) key)
-    {
-        var index = (uint)AgentCategoryKeyComparer.Instance.GetHashCode(key) % StripeCount;
-        return _sharedUpdateLocks![index];
-    }
-
     /// <summary>
     /// Adds index entries for a newly cached belief, then prunes them again if the bounded cache
     /// evicted the key before the entries were added (the eviction callback found nothing to remove),
@@ -607,29 +588,28 @@ public sealed class InMemoryBeliefStore : IBeliefStore
                 key.TaskCategory);
         }
 
-        lock (GetAgentIndexLock(key.AgentId))
-        {
-            if (!_beliefs.TryGet(key, out _)
-                && _byAgent.TryGetValue(key.AgentId, out var agentCategories))
-            {
-                agentCategories.Remove(key.TaskCategory);
-                if (agentCategories.Count == 0)
-                {
-                    _byAgent.TryRemove(key.AgentId, out _);
-                }
-            }
-        }
+        PruneIndexUnderLock(GetAgentIndexLock(key.AgentId), key, _byAgent, key.AgentId, key.TaskCategory);
+        PruneIndexUnderLock(GetCategoryIndexLock(key.TaskCategory), key, _byCategory, key.TaskCategory, key.AgentId);
+    }
 
-        lock (GetCategoryIndexLock(key.TaskCategory))
+    private void PruneIndexUnderLock(
+        Lock indexLock,
+        (string AgentId, string TaskCategory) beliefKey,
+        ConcurrentDictionary<string, HashSet<string>> index,
+        string outerKey,
+        string memberToRemove)
+    {
+        lock (indexLock)
         {
-            if (!_beliefs.TryGet(key, out _)
-                && _byCategory.TryGetValue(key.TaskCategory, out var categoryAgents))
+            if (_beliefs.TryGet(beliefKey, out _) || !index.TryGetValue(outerKey, out var members))
             {
-                categoryAgents.Remove(key.AgentId);
-                if (categoryAgents.Count == 0)
-                {
-                    _byCategory.TryRemove(key.TaskCategory, out _);
-                }
+                return;
+            }
+
+            members.Remove(memberToRemove);
+            if (members.Count == 0)
+            {
+                index.TryRemove(outerKey, out _);
             }
         }
     }
@@ -660,13 +640,13 @@ public sealed class InMemoryBeliefStore : IBeliefStore
 
         public bool TryUpdate((string AgentId, string TaskCategory) key, AgentBelief belief)
         {
-            if (_cache.ContainsKey(key))
+            if (!_cache.ContainsKey(key))
             {
-                _cache[key] = belief;
-                return true;
+                return false;
             }
 
-            return false;
+            _cache[key] = belief;
+            return true;
         }
 
         public void AddOrUpdate((string AgentId, string TaskCategory) key, AgentBelief belief)

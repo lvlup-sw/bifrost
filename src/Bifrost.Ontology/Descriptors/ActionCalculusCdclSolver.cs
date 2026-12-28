@@ -1,9 +1,6 @@
-using System.Buffers;
 using System.Numerics;
-#if NET11_0_OR_GREATER
 using System.Runtime.CompilerServices;
-#endif
-
+using Bifrost.Buffers;
 using Bifrost.Ontology.ActionLogic;
 
 namespace Bifrost.Ontology.Descriptors;
@@ -87,8 +84,7 @@ internal static partial class ActionCalculusProofKernel
             var estimatedVars = 8;
             for (var d = 0; d < domains.Length; d++)
             {
-                var c = domains[d].CellCount;
-                estimatedVars += c == 2 ? 1 : c >= 3 ? c : 0;
+                estimatedVars += EstimateDomainVariables(domains[d].CellCount);
             }
 
             assigns = new sbyte[estimatedVars];
@@ -128,6 +124,17 @@ internal static partial class ActionCalculusProofKernel
 
         internal CompiledDomain[] Domains => domains;
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int EstimateDomainVariables(int cellCount)
+        {
+            if (cellCount == 2)
+            {
+                return 1;
+            }
+
+            return cellCount >= 3 ? cellCount : 0;
+        }
+
         internal bool Solve(
             ref SolverBudget budget,
             CancellationToken cancellationToken,
@@ -139,7 +146,6 @@ internal static partial class ActionCalculusProofKernel
                 return false;
             }
 
-            var conflictsTotal = 0;
             var lubyIndex = 1;
             var conflictsUntilRestart = ComputeLuby(lubyIndex) * 64;
 
@@ -148,26 +154,9 @@ internal static partial class ActionCalculusProofKernel
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!Propagate(ref budget, out var conflict))
                 {
-                    conflictsTotal++;
-                    if (decisionLevel == 0)
+                    if (!HandleSearchConflict(conflict, ref lubyIndex, ref conflictsUntilRestart, ref budget, out witnessCells))
                     {
-                        unsatAtZero = true;
-                        witnessCells = null;
                         return false;
-                    }
-
-                    AnalyzeConflictAndBackjump(conflict, ref budget);
-                    DecayVarActivity();
-
-                    if (--conflictsUntilRestart <= 0)
-                    {
-                        lubyIndex++;
-                        conflictsUntilRestart = ComputeLuby(lubyIndex) * 64;
-                        BacktrackTo(0);
-                        if (learnedCrefs.Count >= maxLearnedClauses)
-                        {
-                            ReduceLearnedDatabase();
-                        }
                     }
 
                     continue;
@@ -183,6 +172,40 @@ internal static partial class ActionCalculusProofKernel
                 PushDecisionLevel();
                 Enqueue(nextLit, ReasonDecision, ref budget);
             }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool HandleSearchConflict(
+            SolverConflict conflict,
+            ref int lubyIndex,
+            ref int conflictsUntilRestart,
+            ref SolverBudget budget,
+            out int[]? witnessCells)
+        {
+            witnessCells = null;
+            if (decisionLevel == 0)
+            {
+                unsatAtZero = true;
+                return false;
+            }
+
+            AnalyzeConflictAndBackjump(conflict, ref budget);
+            DecayVarActivity();
+
+            if (--conflictsUntilRestart > 0)
+            {
+                return true;
+            }
+
+            lubyIndex++;
+            conflictsUntilRestart = ComputeLuby(lubyIndex) * 64;
+            BacktrackTo(0);
+            if (learnedCrefs.Count >= maxLearnedClauses)
+            {
+                ReduceLearnedDatabase();
+            }
+
+            return true;
         }
 
         internal bool SolveWithDomainAssumptions(
@@ -206,77 +229,96 @@ internal static partial class ActionCalculusProofKernel
                 return false;
             }
 
-            var assumptionLits = ArrayPool<int>.Shared.Rent(domains.Length);
+            using var assumptionLitsLease = PooledArrayLease<int>.Rent(domains.Length);
+            var assumptionLits = assumptionLitsLease.RawArray;
             var assumptionCount = 0;
-            try
+            for (var d = 0; d < domains.Length; d++)
             {
-                for (var d = 0; d < domains.Length; d++)
+                var cell = partialAssignment[d];
+                if (cell < 0 || domainModes[d] == 1)
                 {
-                    var cell = partialAssignment[d];
-                    if (cell < 0 || domainModes[d] == 1)
-                    {
-                        continue;
-                    }
-
-                    assumptionLits[assumptionCount++] = GetCellLiteral(d, cell);
+                    continue;
                 }
 
-                while (true)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    if (!Propagate(ref budget, out var conflict))
-                    {
-                        if (decisionLevel == 0)
-                        {
-                            unsatAtZero = true;
-                            return false;
-                        }
-
-                        AnalyzeConflictAndBackjump(conflict, ref budget);
-                        DecayVarActivity();
-                        continue;
-                    }
-
-                    int nextLit = -1;
-                    var hasPendingAssumption = false;
-                    for (var a = 0; a < assumptionCount; a++)
-                    {
-                        var assumeLit = assumptionLits[a];
-                        var val = LitValue(assumeLit);
-                        if (val == 1)
-                        {
-                            continue;
-                        }
-
-                        if (val == -1)
-                        {
-                            BacktrackTo(0);
-                            return false;
-                        }
-
-                        nextLit = assumeLit;
-                        hasPendingAssumption = true;
-                        break;
-                    }
-
-                    if (!hasPendingAssumption)
-                    {
-                        nextLit = PickBranchLiteral();
-                        if (nextLit < 0)
-                        {
-                            BacktrackTo(0);
-                            return true;
-                        }
-                    }
-
-                    PushDecisionLevel();
-                    Enqueue(nextLit, ReasonDecision, ref budget);
-                }
+                assumptionLits[assumptionCount++] = GetCellLiteral(d, cell);
             }
-            finally
+
+            while (true)
             {
-                ArrayPool<int>.Shared.Return(assumptionLits);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!Propagate(ref budget, out var conflict))
+                {
+                    if (!HandleAssumptionConflict(conflict, ref budget))
+                    {
+                        return false;
+                    }
+
+                    continue;
+                }
+
+                if (!TrySelectAssumptionOrBranchLiteral(assumptionLits, assumptionCount, out var nextLit, out var satisfied))
+                {
+                    return satisfied;
+                }
+
+                PushDecisionLevel();
+                Enqueue(nextLit, ReasonDecision, ref budget);
             }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool HandleAssumptionConflict(SolverConflict conflict, ref SolverBudget budget)
+        {
+            if (decisionLevel == 0)
+            {
+                unsatAtZero = true;
+                return false;
+            }
+
+            AnalyzeConflictAndBackjump(conflict, ref budget);
+            DecayVarActivity();
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool TrySelectAssumptionOrBranchLiteral(
+            int[] assumptionLits,
+            int assumptionCount,
+            out int nextLit,
+            out bool satisfied)
+        {
+            for (var a = 0; a < assumptionCount; a++)
+            {
+                var assumeLit = assumptionLits[a];
+                var val = LitValue(assumeLit);
+                if (val == 1)
+                {
+                    continue;
+                }
+
+                if (val == -1)
+                {
+                    BacktrackTo(0);
+                    nextLit = -1;
+                    satisfied = false;
+                    return false;
+                }
+
+                nextLit = assumeLit;
+                satisfied = false;
+                return true;
+            }
+
+            nextLit = PickBranchLiteral();
+            if (nextLit < 0)
+            {
+                BacktrackTo(0);
+                satisfied = true;
+                return false;
+            }
+
+            satisfied = false;
+            return true;
         }
 
         private static int PosLit(int v) => v << 1;
@@ -378,30 +420,29 @@ internal static partial class ActionCalculusProofKernel
                 }
                 else
                 {
-                    domainModes[d] = 3;
-                    var first = varCount;
-                    domainFirstVars[d] = first;
-                    var aloBuffer = ArrayPool<int>.Shared.Rent(cellCount);
-                    try
+                    InitializeMultiCellDomain(d, cellCount, ref budget);
+                    if (unsatAtZero)
                     {
-                        for (var c = 0; c < cellCount; c++)
-                        {
-                            var v = NewVar(d, c, initialPhase: 1);
-                            aloBuffer[c] = PosLit(v);
-                        }
-
-                        AddProblemClause(aloBuffer.AsSpan(0, cellCount), ref budget);
-                        if (unsatAtZero)
-                        {
-                            return;
-                        }
-                    }
-                    finally
-                    {
-                        ArrayPool<int>.Shared.Return(aloBuffer);
+                        return;
                     }
                 }
             }
+        }
+
+        private void InitializeMultiCellDomain(int d, int cellCount, ref SolverBudget budget)
+        {
+            domainModes[d] = 3;
+            var first = varCount;
+            domainFirstVars[d] = first;
+            using var aloLease = PooledArrayLease<int>.Rent(cellCount);
+            var aloSpan = aloLease.Span;
+            for (var c = 0; c < cellCount; c++)
+            {
+                var v = NewVar(d, c, initialPhase: 1);
+                aloSpan[c] = PosLit(v);
+            }
+
+            AddProblemClause(aloSpan, ref budget);
         }
 
         private int GetCellLiteral(int domainSlot, int cellIndex)
@@ -470,17 +511,9 @@ internal static partial class ActionCalculusProofKernel
                         return;
                     }
 
-                    var rented = ArrayPool<int>.Shared.Rent(buf.Count);
-                    try
-                    {
-                        buf.CopyTo(rented);
-                        AddProblemClause(rented.AsSpan(0, buf.Count), ref budget);
-                    }
-                    finally
-                    {
-                        ArrayPool<int>.Shared.Return(rented);
-                    }
-
+                    using var rentedLease = PooledArrayLease<int>.Rent(buf.Count);
+                    buf.CopyTo(rentedLease.RawArray);
+                    AddProblemClause(rentedLease.Span, ref budget);
                     return;
                 }
             }
@@ -535,17 +568,9 @@ internal static partial class ActionCalculusProofKernel
                         return;
                     }
 
-                    var rented = ArrayPool<int>.Shared.Rent(buf.Count);
-                    try
-                    {
-                        buf.CopyTo(rented);
-                        AddProblemClause(rented.AsSpan(0, buf.Count), ref budget);
-                    }
-                    finally
-                    {
-                        ArrayPool<int>.Shared.Return(rented);
-                    }
-
+                    using var rentedLease = PooledArrayLease<int>.Rent(buf.Count);
+                    buf.CopyTo(rentedLease.RawArray);
+                    AddProblemClause(rentedLease.Span, ref budget);
                     return;
                 }
             }
@@ -662,92 +687,88 @@ internal static partial class ActionCalculusProofKernel
 
             budget.Charge(12 + (node.OperandCount * 4L));
             var isAll = node.Kind == NodeKind.All;
-            var children = ArrayPool<int>.Shared.Rent(node.OperandCount);
+            using var childrenLease = PooledArrayLease<int>.Rent(node.OperandCount);
+            var children = childrenLease.Span;
             var activeCount = 0;
-            try
+            for (var i = 0; i < node.OperandCount; i++)
             {
-                for (var i = 0; i < node.OperandCount; i++)
+                var childLit = EncodeNode(arenaOperandPool[node.OperandStart + i], resourceToSlot, ref budget, cancellationToken);
+                if (isAll && childLit == FalseLit)
                 {
-                    var childLit = EncodeNode(arenaOperandPool[node.OperandStart + i], resourceToSlot, ref budget, cancellationToken);
-                    if (isAll && childLit == FalseLit)
-                    {
-                        tseitinCache[arenaId] = FalseLit;
-                        return FalseLit;
-                    }
-
-                    if (!isAll && childLit == TrueLit)
-                    {
-                        tseitinCache[arenaId] = TrueLit;
-                        return TrueLit;
-                    }
-
-                    if ((isAll && childLit == TrueLit) || (!isAll && childLit == FalseLit))
-                    {
-                        continue;
-                    }
-
-                    children[activeCount++] = childLit;
+                    tseitinCache[arenaId] = FalseLit;
+                    return FalseLit;
                 }
 
-                if (activeCount == 0)
+                if (!isAll && childLit == TrueLit)
                 {
-                    var emptyResult = isAll ? TrueLit : FalseLit;
-                    tseitinCache[arenaId] = emptyResult;
-                    return emptyResult;
+                    tseitinCache[arenaId] = TrueLit;
+                    return TrueLit;
                 }
 
-                if (activeCount == 1)
+                if ((isAll && childLit == TrueLit) || (!isAll && childLit == FalseLit))
                 {
-                    var single = children[0];
-                    tseitinCache[arenaId] = single;
-                    return single;
+                    continue;
                 }
 
-                var gateVar = NewVar(-1, -1, initialPhase: 1);
-                var gatePos = PosLit(gateVar);
-                var gateNeg = NegLit(gateVar);
-
-                var longClause = ArrayPool<int>.Shared.Rent(activeCount + 1);
-                try
-                {
-                    Span<int> bin = stackalloc int[2];
-                    if (isAll)
-                    {
-                        longClause[0] = gatePos;
-                        for (var i = 0; i < activeCount; i++)
-                        {
-                            bin[0] = gateNeg;
-                            bin[1] = children[i];
-                            AddProblemClause(bin, ref budget);
-                            longClause[i + 1] = children[i] ^ 1;
-                        }
-                    }
-                    else
-                    {
-                        longClause[0] = gateNeg;
-                        for (var i = 0; i < activeCount; i++)
-                        {
-                            bin[0] = gatePos;
-                            bin[1] = children[i] ^ 1;
-                            AddProblemClause(bin, ref budget);
-                            longClause[i + 1] = children[i];
-                        }
-                    }
-
-                    AddProblemClause(longClause.AsSpan(0, activeCount + 1), ref budget);
-                }
-                finally
-                {
-                    ArrayPool<int>.Shared.Return(longClause);
-                }
-
-                tseitinCache[arenaId] = gatePos;
-                return gatePos;
+                children[activeCount++] = childLit;
             }
-            finally
+
+            if (activeCount == 0)
             {
-                ArrayPool<int>.Shared.Return(children);
+                var emptyResult = isAll ? TrueLit : FalseLit;
+                tseitinCache[arenaId] = emptyResult;
+                return emptyResult;
             }
+
+            if (activeCount == 1)
+            {
+                var single = children[0];
+                tseitinCache[arenaId] = single;
+                return single;
+            }
+
+            var gateVar = NewVar(-1, -1, initialPhase: 1);
+            var gatePos = PosLit(gateVar);
+            var gateNeg = NegLit(gateVar);
+            EmitTseitinGateClauses(isAll, gatePos, gateNeg, children.Slice(0, activeCount), ref budget);
+            tseitinCache[arenaId] = gatePos;
+            return gatePos;
+        }
+
+        private void EmitTseitinGateClauses(
+            bool isAll,
+            int gatePos,
+            int gateNeg,
+            ReadOnlySpan<int> children,
+            ref SolverBudget budget)
+        {
+            using var longClauseLease = PooledArrayLease<int>.Rent(children.Length + 1);
+            var longClause = longClauseLease.Span;
+            Span<int> bin = stackalloc int[2];
+            if (isAll)
+            {
+                longClause[0] = gatePos;
+                for (var i = 0; i < children.Length; i++)
+                {
+                    bin[0] = gateNeg;
+                    bin[1] = children[i];
+                    AddProblemClause(bin, ref budget);
+                    longClause[i + 1] = children[i] ^ 1;
+                }
+            }
+            else
+            {
+                longClause[0] = gateNeg;
+                for (var i = 0; i < children.Length; i++)
+                {
+                    bin[0] = gatePos;
+                    bin[1] = children[i] ^ 1;
+                    AddProblemClause(bin, ref budget);
+                    longClause[i + 1] = children[i];
+                }
+            }
+
+            AddProblemClause(longClause, ref budget);
         }
 
         private int EncodeAtom(int arenaId, int[] resourceToSlot, ref SolverBudget budget)
@@ -774,100 +795,93 @@ internal static partial class ActionCalculusProofKernel
             }
 
             var wordCount = (cellCount + 63) >> 6;
-            var words = ArrayPool<ulong>.Shared.Rent(wordCount);
-            try
+            using var wordsLease = PooledArrayLease<ulong>.RentCleared(wordCount);
+            var words = wordsLease.Span;
+            var trueCount = 0;
+            var singleTrueCell = -1;
+            var singleFalseCell = -1;
+            for (var c = 0; c < cellCount; c++)
             {
-                words.AsSpan(0, wordCount).Clear();
-                var trueCount = 0;
-                var singleTrueCell = -1;
-                var singleFalseCell = -1;
-                for (var c = 0; c < cellCount; c++)
+                if (EvaluateCellComparison(c, domain.NullCellIndex, node.ComparisonOp, targetCell))
                 {
-                    if (EvaluateCellComparison(c, domain.NullCellIndex, node.ComparisonOp, targetCell))
-                    {
-                        words[c >> 6] |= 1UL << (c & 63);
-                        trueCount++;
-                        singleTrueCell = c;
-                    }
-                    else
-                    {
-                        singleFalseCell = c;
-                    }
+                    words[c >> 6] |= 1UL << (c & 63);
+                    trueCount++;
+                    singleTrueCell = c;
                 }
-
-                if (trueCount == 0)
+                else
                 {
-                    return FalseLit;
+                    singleFalseCell = c;
                 }
+            }
 
-                if (trueCount == cellCount)
-                {
-                    return TrueLit;
-                }
+            if (trueCount == 0)
+            {
+                return FalseLit;
+            }
 
-                if (trueCount == 1)
-                {
-                    return GetCellLiteral(slot, singleTrueCell);
-                }
+            if (trueCount == cellCount)
+            {
+                return TrueLit;
+            }
 
-                if (trueCount == cellCount - 1)
-                {
-                    return NegateEncoded(GetCellLiteral(slot, singleFalseCell));
-                }
+            if (trueCount == 1)
+            {
+                return GetCellLiteral(slot, singleTrueCell);
+            }
 
-                var inverted = (words[0] & 1UL) != 0;
-                if (inverted)
-                {
-                    for (var w = 0; w < wordCount; w++)
-                    {
-                        words[w] = ~words[w];
-                    }
+            if (trueCount == cellCount - 1)
+            {
+                return NegateEncoded(GetCellLiteral(slot, singleFalseCell));
+            }
 
-                    var tailBits = cellCount & 63;
-                    if (tailBits != 0)
-                    {
-                        words[wordCount - 1] &= (1UL << tailBits) - 1UL;
-                    }
-                }
-
-                subsetVarCache ??= new Dictionary<SubsetVarKey, int>(16);
-                subsetWordPool ??= new List<ulong>(32);
-                var poolStart = subsetWordPool.Count;
-                var hash = unchecked((slot * 397) ^ wordCount);
+            var inverted = (words[0] & 1UL) != 0;
+            if (inverted)
+            {
                 for (var w = 0; w < wordCount; w++)
                 {
-                    subsetWordPool.Add(words[w]);
-                    hash = HashCode.Combine(hash, words[w]);
+                    words[w] = ~words[w];
                 }
 
-                var key = new SubsetVarKey(slot, subsetWordPool, poolStart, wordCount, hash);
-                if (subsetVarCache.TryGetValue(key, out var existingVar))
+                var tailBits = cellCount & 63;
+                if (tailBits != 0)
                 {
-                    subsetWordPool.RemoveRange(poolStart, wordCount);
-                    return inverted ? NegLit(existingVar) : PosLit(existingVar);
+                    words[wordCount - 1] &= (1UL << tailBits) - 1UL;
                 }
-
-                var subVar = NewVar(-1, -1, initialPhase: 1);
-                subsetVarCache.Add(key, subVar);
-                var posSub = PosLit(subVar);
-                var negSub = NegLit(subVar);
-                budget.Charge(cellCount * 2L);
-                Span<int> channel = stackalloc int[2];
-                for (var c = 0; c < cellCount; c++)
-                {
-                    var inCanonical = (words[c >> 6] & (1UL << (c & 63))) != 0;
-                    var notCellLit = NegateEncoded(GetCellLiteral(slot, c));
-                    channel[0] = inCanonical ? posSub : negSub;
-                    channel[1] = notCellLit;
-                    AddProblemClause(channel, ref budget);
-                }
-
-                return inverted ? negSub : posSub;
             }
-            finally
+
+            subsetVarCache ??= new Dictionary<SubsetVarKey, int>(16);
+            subsetWordPool ??= new List<ulong>(32);
+            var poolStart = subsetWordPool.Count;
+            var hash = unchecked((slot * 397) ^ wordCount);
+            for (var w = 0; w < wordCount; w++)
             {
-                ArrayPool<ulong>.Shared.Return(words);
+                subsetWordPool.Add(words[w]);
+                hash = HashCode.Combine(hash, words[w]);
             }
+
+            var key = new SubsetVarKey(slot, subsetWordPool, poolStart, wordCount, hash);
+            if (subsetVarCache.TryGetValue(key, out var existingVar))
+            {
+                subsetWordPool.RemoveRange(poolStart, wordCount);
+                return inverted ? NegLit(existingVar) : PosLit(existingVar);
+            }
+
+            var subVar = NewVar(-1, -1, initialPhase: 1);
+            subsetVarCache.Add(key, subVar);
+            var posSub = PosLit(subVar);
+            var negSub = NegLit(subVar);
+            budget.Charge(cellCount * 2L);
+            Span<int> channel = stackalloc int[2];
+            for (var c = 0; c < cellCount; c++)
+            {
+                var inCanonical = (words[c >> 6] & (1UL << (c & 63))) != 0;
+                var notCellLit = NegateEncoded(GetCellLiteral(slot, c));
+                channel[0] = inCanonical ? posSub : negSub;
+                channel[1] = notCellLit;
+                AddProblemClause(channel, ref budget);
+            }
+
+            return inverted ? negSub : posSub;
         }
 
         private void AssertEncodedLiteral(int lit, ref SolverBudget budget)
@@ -937,25 +951,9 @@ internal static partial class ActionCalculusProofKernel
                 return;
             }
 
-            if (write > 1)
+            if (write > 1 && !TryDeduplicateClauseLiterals(rawLits, ref write))
             {
-                var slice = rawLits.Slice(0, write);
-                slice.Sort();
-                var unique = 1;
-                for (var i = 1; i < slice.Length; i++)
-                {
-                    if (slice[i] == (slice[unique - 1] ^ 1))
-                    {
-                        return;
-                    }
-
-                    if (slice[i] != slice[unique - 1])
-                    {
-                        slice[unique++] = slice[i];
-                    }
-                }
-
-                write = unique;
+                return;
             }
 
             if (write == 1)
@@ -987,6 +985,31 @@ internal static partial class ActionCalculusProofKernel
             var cref = AllocateClause(rawLits.Slice(0, write), isLearned: false, lbd: 0);
             longWatches[rawLits[0]].Add(cref, rawLits[1]);
             longWatches[rawLits[1]].Add(cref, rawLits[0]);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool TryDeduplicateClauseLiterals(Span<int> rawLits, ref int write)
+        {
+            var slice = rawLits.Slice(0, write);
+            slice.Sort();
+            var unique = 1;
+            for (var i = 1; i < slice.Length; i++)
+            {
+                if (slice[i] == (slice[unique - 1] ^ 1))
+                {
+                    return false;
+                }
+
+                if (slice[i] == slice[unique - 1])
+                {
+                    continue;
+                }
+
+                slice[unique++] = slice[i];
+            }
+
+            write = unique;
+            return true;
         }
 
         private int AllocateClause(ReadOnlySpan<int> lits, bool isLearned, int lbd)
@@ -1073,57 +1096,87 @@ internal static partial class ActionCalculusProofKernel
         {
             var pv = p >> 1;
             var slot = varDomainSlots[pv];
-            if (slot >= 0 && (p & 1) == 0 && domainModes[slot] == 3)
+            if (slot >= 0 && (p & 1) == 0 && domainModes[slot] == 3
+                && !PropagateDomainExclusion(p, pv, slot, ref budget, out conflict))
             {
-                var chosenCell = varCellIndexes[pv];
-                var firstVar = domainFirstVars[slot];
-                var cellCount = domains[slot].CellCount;
-                var negChosen = p ^ 1;
-                var encodedReason = EncodeBinaryReason(negChosen);
-                budget.Charge(cellCount * 2L);
-                for (var c = 0; c < cellCount; c++)
-                {
-                    if (c == chosenCell)
-                    {
-                        continue;
-                    }
-
-                    var negOther = NegLit(firstVar + c);
-                    var val = LitValue(negOther);
-                    if (val == -1)
-                    {
-                        conflict = SolverConflict.Binary(negChosen, negOther);
-                        return false;
-                    }
-
-                    if (val == 0)
-                    {
-                        Enqueue(negOther, encodedReason, ref budget);
-                    }
-                }
+                return false;
             }
 
             ref var binList = ref binaryWatches[p];
             var count = binList.Count;
-            if (count > 0 && binList.Items is { } items)
+            if (count > 0 && binList.Items is { } items
+                && !PropagateBinaryWatches(p, items, count, ref budget, out conflict))
             {
-                var negP = p ^ 1;
-                var binReason = EncodeBinaryReason(negP);
-                budget.Charge(count * 2L);
-                for (var i = 0; i < count; i++)
-                {
-                    var implied = items[i];
-                    var val = LitValue(implied);
-                    if (val == -1)
-                    {
-                        conflict = SolverConflict.Binary(negP, implied);
-                        return false;
-                    }
+                return false;
+            }
 
-                    if (val == 0)
-                    {
-                        Enqueue(implied, binReason, ref budget);
-                    }
+            conflict = default;
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool PropagateDomainExclusion(
+            int p,
+            int pv,
+            int slot,
+            ref SolverBudget budget,
+            out SolverConflict conflict)
+        {
+            var chosenCell = varCellIndexes[pv];
+            var firstVar = domainFirstVars[slot];
+            var cellCount = domains[slot].CellCount;
+            var negChosen = p ^ 1;
+            var encodedReason = EncodeBinaryReason(negChosen);
+            budget.Charge(cellCount * 2L);
+            for (var c = 0; c < cellCount; c++)
+            {
+                if (c == chosenCell)
+                {
+                    continue;
+                }
+
+                var negOther = NegLit(firstVar + c);
+                var val = LitValue(negOther);
+                if (val == -1)
+                {
+                    conflict = SolverConflict.Binary(negChosen, negOther);
+                    return false;
+                }
+
+                if (val == 0)
+                {
+                    Enqueue(negOther, encodedReason, ref budget);
+                }
+            }
+
+            conflict = default;
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool PropagateBinaryWatches(
+            int p,
+            int[] items,
+            int count,
+            ref SolverBudget budget,
+            out SolverConflict conflict)
+        {
+            var negP = p ^ 1;
+            var binReason = EncodeBinaryReason(negP);
+            budget.Charge(count * 2L);
+            for (var i = 0; i < count; i++)
+            {
+                var implied = items[i];
+                var val = LitValue(implied);
+                if (val == -1)
+                {
+                    conflict = SolverConflict.Binary(negP, implied);
+                    return false;
+                }
+
+                if (val == 0)
+                {
+                    Enqueue(implied, binReason, ref budget);
                 }
             }
 
@@ -1137,23 +1190,15 @@ internal static partial class ActionCalculusProofKernel
             var falseLit = p ^ 1;
             ref var watchList = ref longWatches[falseLit];
             var count = watchList.Count;
-            if (count == 0)
+            if (count == 0 || watchList.Crefs is not { } crefs || watchList.Blockers is not { } blockers)
             {
                 conflict = default;
                 return true;
             }
 
-            var crefs = watchList.Crefs!;
-            var blockers = watchList.Blockers!;
             var i = 0;
             var j = 0;
-
-#if NET11_0_OR_GREATER
-        watchLoop:
             while (i < count)
-#else
-            while (i < count)
-#endif
             {
                 var blocker = blockers[i];
                 if (LitValue(blocker) == 1)
@@ -1190,39 +1235,10 @@ internal static partial class ActionCalculusProofKernel
                 }
 
                 var len = clauseArena[cref] >> 2;
-                var end = cref + 2 + len;
-#if NET11_0_OR_GREATER
-                for (var k = cref + 4; k < end; k++)
-                {
-                    var cand = clauseArena[k];
-                    if (LitValue(cand) != -1)
-                    {
-                        clauseArena[cref + 3] = cand;
-                        clauseArena[k] = falseLit;
-                        longWatches[cand].Add(cref, first);
-                        continue watchLoop;
-                    }
-                }
-#else
-                var moved = false;
-                for (var k = cref + 4; k < end; k++)
-                {
-                    var cand = clauseArena[k];
-                    if (LitValue(cand) != -1)
-                    {
-                        clauseArena[cref + 3] = cand;
-                        clauseArena[k] = falseLit;
-                        longWatches[cand].Add(cref, first);
-                        moved = true;
-                        break;
-                    }
-                }
-
-                if (moved)
+                if (TryMoveWatchedLiteral(cref, first, falseLit, cref + 2 + len))
                 {
                     continue;
                 }
-#endif
 
                 crefs[j] = cref;
                 blockers[j] = first;
@@ -1230,16 +1246,7 @@ internal static partial class ActionCalculusProofKernel
 
                 if (LitValue(first) == -1)
                 {
-                    while (i < count)
-                    {
-                        crefs[j] = crefs[i];
-                        blockers[j] = blockers[i];
-                        j++;
-                        i++;
-                    }
-
-                    watchList.Count = j;
-                    conflict = SolverConflict.Clause(cref);
+                    conflict = CopyRemainingWatchesOnConflict(ref watchList, crefs, blockers, i, j, count, cref);
                     return false;
                 }
 
@@ -1249,6 +1256,48 @@ internal static partial class ActionCalculusProofKernel
             watchList.Count = j;
             conflict = default;
             return true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool TryMoveWatchedLiteral(int cref, int first, int falseLit, int end)
+        {
+            for (var k = cref + 4; k < end; k++)
+            {
+                var cand = clauseArena[k];
+                if (LitValue(cand) == -1)
+                {
+                    continue;
+                }
+
+                clauseArena[cref + 3] = cand;
+                clauseArena[k] = falseLit;
+                longWatches[cand].Add(cref, first);
+                return true;
+            }
+
+            return false;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static SolverConflict CopyRemainingWatchesOnConflict(
+            ref WatcherList watchList,
+            int[] crefs,
+            int[] blockers,
+            int i,
+            int j,
+            int count,
+            int cref)
+        {
+            while (i < count)
+            {
+                crefs[j] = crefs[i];
+                blockers[j] = blockers[i];
+                j++;
+                i++;
+            }
+
+            watchList.Count = j;
+            return SolverConflict.Clause(cref);
         }
 
         private void AnalyzeConflictAndBackjump(SolverConflict conflict, ref SolverBudget budget)
@@ -1321,16 +1370,7 @@ internal static partial class ActionCalculusProofKernel
                 }
                 else if (r >= 0)
                 {
-                    var rLen = clauseArena[r] >> 2;
-                    budget.Charge(4 + (rLen * 4L));
-                    for (var k = 0; k < rLen; k++)
-                    {
-                        var q = clauseArena[r + 2 + k];
-                        if ((q >> 1) != v)
-                        {
-                            SeedConflictLiteral(q, stamp, ref pathCount);
-                        }
-                    }
+                    SeedClauseReasonLiterals(r, v, stamp, ref pathCount, ref budget);
                 }
             }
 
@@ -1349,11 +1389,13 @@ internal static partial class ActionCalculusProofKernel
             for (var i = 2; i < learnedBuffer.Count; i++)
             {
                 var lvl = levels[learnedBuffer[i] >> 1];
-                if (lvl > btLevel)
+                if (lvl <= btLevel)
                 {
-                    btLevel = lvl;
-                    maxIdx = i;
+                    continue;
                 }
+
+                btLevel = lvl;
+                maxIdx = i;
             }
 
             if (maxIdx != 1)
@@ -1373,23 +1415,35 @@ internal static partial class ActionCalculusProofKernel
             }
 
             var lbd = ComputeLbd(learnedBuffer);
-            var rented = ArrayPool<int>.Shared.Rent(learnedBuffer.Count);
-            int learnedCref;
-            try
-            {
-                learnedBuffer.CopyTo(rented);
-                learnedCref = AllocateClause(rented.AsSpan(0, learnedBuffer.Count), isLearned: true, lbd);
-            }
-            finally
-            {
-                ArrayPool<int>.Shared.Return(rented);
-            }
+            using var rentedLease = PooledArrayLease<int>.Rent(learnedBuffer.Count);
+            learnedBuffer.CopyTo(rentedLease.RawArray);
+            var learnedCref = AllocateClause(rentedLease.Span, isLearned: true, lbd);
 
             learnedCrefs.Add(learnedCref);
             longWatches[learnedBuffer[0]].Add(learnedCref, learnedBuffer[1]);
             longWatches[learnedBuffer[1]].Add(learnedCref, learnedBuffer[0]);
             BacktrackTo(btLevel);
             Enqueue(learnedBuffer[0], learnedCref, ref budget);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void SeedClauseReasonLiterals(
+            int r,
+            int excludedVar,
+            int stamp,
+            ref int pathCount,
+            ref SolverBudget budget)
+        {
+            var rLen = clauseArena[r] >> 2;
+            budget.Charge(4 + (rLen * 4L));
+            for (var k = 0; k < rLen; k++)
+            {
+                var q = clauseArena[r + 2 + k];
+                if ((q >> 1) != excludedVar)
+                {
+                    SeedConflictLiteral(q, stamp, ref pathCount);
+                }
+            }
         }
 
         private void SeedConflictLiteral(int q, int stamp, ref int pathCount)
@@ -1420,11 +1474,13 @@ internal static partial class ActionCalculusProofKernel
             for (var i = 0; i < lits.Count; i++)
             {
                 var lvl = levels[lits[i] >> 1];
-                if (lvl < seenStamps.Length && seenStamps[lvl] != stamp)
+                if (lvl >= seenStamps.Length || seenStamps[lvl] == stamp)
                 {
-                    seenStamps[lvl] = stamp;
-                    lbd++;
+                    continue;
                 }
+
+                seenStamps[lvl] = stamp;
+                lbd++;
             }
 
             return lbd;
@@ -1506,38 +1562,44 @@ internal static partial class ActionCalculusProofKernel
             var result = new int[domains.Length];
             for (var d = 0; d < domains.Length; d++)
             {
-                var mode = domainModes[d];
-                if (mode == 1)
-                {
-                    result[d] = 0;
-                }
-                else if (mode == 2)
-                {
-                    var v = domainFirstVars[d];
-                    result[d] = assigns[v] > 0 ? 1 : 0;
-                }
-                else
-                {
-                    var cell = assignedDomainCells[d];
-                    if (cell < 0)
-                    {
-                        var first = domainFirstVars[d];
-                        var count = domains[d].CellCount;
-                        for (var c = 0; c < count; c++)
-                        {
-                            if (assigns[first + c] >= 0)
-                            {
-                                cell = c;
-                                break;
-                            }
-                        }
-                    }
-
-                    result[d] = cell;
-                }
+                result[d] = ResolveDomainWitnessCell(d);
             }
 
             return result;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private int ResolveDomainWitnessCell(int d)
+        {
+            var mode = domainModes[d];
+            if (mode == 1)
+            {
+                return 0;
+            }
+
+            if (mode == 2)
+            {
+                var v = domainFirstVars[d];
+                return assigns[v] > 0 ? 1 : 0;
+            }
+
+            var cell = assignedDomainCells[d];
+            if (cell >= 0)
+            {
+                return cell;
+            }
+
+            var first = domainFirstVars[d];
+            var count = domains[d].CellCount;
+            for (var c = 0; c < count; c++)
+            {
+                if (assigns[first + c] >= 0)
+                {
+                    return c;
+                }
+            }
+
+            return cell;
         }
 
         private void ReduceLearnedDatabase()

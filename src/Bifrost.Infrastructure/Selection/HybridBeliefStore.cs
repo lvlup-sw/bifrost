@@ -4,11 +4,12 @@
 // </copyright>
 // =============================================================================
 
-using Microsoft.Extensions.Caching.Hybrid;
-
 using Bifrost.Abstractions;
+using Bifrost.Concurrency;
 using Bifrost.Primitives;
 using Bifrost.Selection;
+
+using Microsoft.Extensions.Caching.Hybrid;
 
 namespace Bifrost.Infrastructure.Selection;
 
@@ -64,8 +65,8 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
 
     private readonly HybridCache _hybridCache;
     private readonly ILogger<HybridBeliefStore> _logger;
-    private readonly SemaphoreSlim[] _updateLocks = CreateStripeLocks();
-    private readonly SemaphoreSlim _indexLock = new(1, 1);
+    private readonly AsyncMutex[] _updateLocks = new AsyncMutex[StripeCount];
+    private readonly AsyncMutex _indexLock;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="HybridBeliefStore"/> class.
@@ -82,6 +83,11 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
 
         _hybridCache = hybridCache;
         _logger = logger;
+        _indexLock = new AsyncMutex();
+        for (var i = 0; i < _updateLocks.Length; i++)
+        {
+            _updateLocks[i] = new AsyncMutex();
+        }
     }
 
     /// <inheritdoc/>
@@ -119,42 +125,33 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
         ArgumentNullException.ThrowIfNull(taskCategory);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var gate = GetStripeLock(agentId, taskCategory);
-        await gate.WaitAsync(cancellationToken);
+        using var lease = await _updateLocks[StripeIndex(agentId, taskCategory)].AcquireAsync(cancellationToken);
+        var key = FormatBeliefKey(agentId, taskCategory);
+        var existing = await _hybridCache.GetOrCreateAsync<AgentBelief?>(
+            key,
+            static _ => ValueTask.FromResult<AgentBelief?>(null),
+            ReadOnlyProbeOptions,
+            cancellationToken: cancellationToken);
 
-        try
+        AgentBelief updated;
+        if (existing is not null)
         {
-            var key = FormatBeliefKey(agentId, taskCategory);
-            var existing = await _hybridCache.GetOrCreateAsync<AgentBelief?>(
-                key,
-                static _ => ValueTask.FromResult<AgentBelief?>(null),
-                ReadOnlyProbeOptions,
-                cancellationToken: cancellationToken);
-
-            AgentBelief updated;
-            if (existing is not null)
-            {
-                updated = success ? existing.WithSuccess() : existing.WithFailure();
-            }
-            else
-            {
-                updated = new AgentBelief
-                {
-                    AgentId = agentId,
-                    TaskCategory = taskCategory,
-                    Alpha = success ? AgentBelief.DefaultPriorAlpha + 1.0 : AgentBelief.DefaultPriorAlpha,
-                    Beta = success ? AgentBelief.DefaultPriorBeta : AgentBelief.DefaultPriorBeta + 1.0,
-                    ObservationCount = 1,
-                };
-            }
-
-            await EnsureIndexedAsync(agentId, taskCategory, cancellationToken);
-            await _hybridCache.SetAsync(key, updated, WriteOptions, cancellationToken: cancellationToken);
+            updated = success ? existing.WithSuccess() : existing.WithFailure();
         }
-        finally
+        else
         {
-            gate.Release();
+            updated = new AgentBelief
+            {
+                AgentId = agentId,
+                TaskCategory = taskCategory,
+                Alpha = success ? AgentBelief.DefaultPriorAlpha + 1.0 : AgentBelief.DefaultPriorAlpha,
+                Beta = success ? AgentBelief.DefaultPriorBeta : AgentBelief.DefaultPriorBeta + 1.0,
+                ObservationCount = 1,
+            };
         }
+
+        await EnsureIndexedAsync(agentId, taskCategory, cancellationToken);
+        await _hybridCache.SetAsync(key, updated, WriteOptions, cancellationToken: cancellationToken);
 
         return Result<Unit>.Success(Unit.Value);
     }
@@ -243,22 +240,13 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
         ThrowIfInvalidShape(belief.Beta, "belief.Beta");
         cancellationToken.ThrowIfCancellationRequested();
 
-        var gate = GetStripeLock(belief.AgentId, belief.TaskCategory);
-        await gate.WaitAsync(cancellationToken);
-
-        try
-        {
-            await EnsureIndexedAsync(belief.AgentId, belief.TaskCategory, cancellationToken);
-            await _hybridCache.SetAsync(
-                FormatBeliefKey(belief.AgentId, belief.TaskCategory),
-                belief,
-                WriteOptions,
-                cancellationToken: cancellationToken);
-        }
-        finally
-        {
-            gate.Release();
-        }
+        using var lease = await _updateLocks[StripeIndex(belief.AgentId, belief.TaskCategory)].AcquireAsync(cancellationToken);
+        await EnsureIndexedAsync(belief.AgentId, belief.TaskCategory, cancellationToken);
+        await _hybridCache.SetAsync(
+            FormatBeliefKey(belief.AgentId, belief.TaskCategory),
+            belief,
+            WriteOptions,
+            cancellationToken: cancellationToken);
 
         return Result<Unit>.Success(Unit.Value);
     }
@@ -283,17 +271,6 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
     private static string FormatCategoryIndexKey(string taskCategory) =>
         $"belief:idx:cat:{taskCategory.Length}:{taskCategory}";
 
-    private static SemaphoreSlim[] CreateStripeLocks()
-    {
-        var locks = new SemaphoreSlim[StripeCount];
-        for (var i = 0; i < locks.Length; i++)
-        {
-            locks[i] = new SemaphoreSlim(1, 1);
-        }
-
-        return locks;
-    }
-
     private static void ThrowIfInvalidShape(double value, string paramName)
     {
         if (!double.IsFinite(value) || value <= 0.0)
@@ -305,12 +282,11 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
         }
     }
 
-    private SemaphoreSlim GetStripeLock(string agentId, string taskCategory)
+    private static uint StripeIndex(string agentId, string taskCategory)
     {
         var hash = unchecked((agentId.GetHashCode(StringComparison.Ordinal) * 397)
             ^ taskCategory.GetHashCode(StringComparison.Ordinal));
-        var index = (uint)hash % StripeCount;
-        return _updateLocks[index];
+        return (uint)hash % StripeCount;
     }
 
     private async ValueTask EnsureIndexedAsync(
@@ -318,15 +294,10 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
         string taskCategory,
         CancellationToken cancellationToken)
     {
-        await _indexLock.WaitAsync(cancellationToken);
-        try
+        using (await _indexLock.AcquireAsync(cancellationToken))
         {
             await AddToIndexSetAsync(FormatAgentIndexKey(agentId), taskCategory, cancellationToken);
             await AddToIndexSetAsync(FormatCategoryIndexKey(taskCategory), agentId, cancellationToken);
-        }
-        finally
-        {
-            _indexLock.Release();
         }
 
         if (_logger.IsEnabled(LogLevel.Debug))
@@ -349,24 +320,26 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
             ReadOnlyProbeOptions,
             cancellationToken: cancellationToken);
 
-        if (existing is not null)
+        if (existing is null)
         {
-            for (var i = 0; i < existing.Length; i++)
-            {
-                if (string.Equals(existing[i], item, StringComparison.Ordinal))
-                {
-                    await _hybridCache.SetAsync(indexKey, existing, WriteOptions, cancellationToken: cancellationToken);
-                    return;
-                }
-            }
-
-            var updated = new string[existing.Length + 1];
-            Array.Copy(existing, updated, existing.Length);
-            updated[existing.Length] = item;
-            await _hybridCache.SetAsync(indexKey, updated, WriteOptions, cancellationToken: cancellationToken);
+            await _hybridCache.SetAsync(indexKey, new[] { item }, WriteOptions, cancellationToken: cancellationToken);
             return;
         }
 
-        await _hybridCache.SetAsync(indexKey, new[] { item }, WriteOptions, cancellationToken: cancellationToken);
+        for (var i = 0; i < existing.Length; i++)
+        {
+            if (!string.Equals(existing[i], item, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            await _hybridCache.SetAsync(indexKey, existing, WriteOptions, cancellationToken: cancellationToken);
+            return;
+        }
+
+        var updated = new string[existing.Length + 1];
+        Array.Copy(existing, updated, existing.Length);
+        updated[existing.Length] = item;
+        await _hybridCache.SetAsync(indexKey, updated, WriteOptions, cancellationToken: cancellationToken);
     }
 }

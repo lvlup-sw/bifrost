@@ -4,8 +4,8 @@
 // </copyright>
 // =============================================================================
 
-using System.Buffers;
 using System.Runtime.InteropServices;
+using Bifrost.Buffers;
 
 namespace Bifrost.Ontology.Retrieval;
 
@@ -18,6 +18,7 @@ public static partial class RankFusion
     // A zero-weight list contributes nothing.
     // Debug builds assert that each list contains unique document IDs.
     // Break score ties by ascending ordinal document ID.
+
     /// <summary>
     /// Fuses multiple ranked lists into a single result list using weighted Reciprocal Rank
     /// Fusion (Cormack, Clarke, Buettcher SIGIR 2009; weighted form per the Elasticsearch /
@@ -65,25 +66,7 @@ public static partial class RankFusion
             throw new ArgumentOutOfRangeException(nameof(topK), topK, "topK must be non-negative.");
         }
 
-        if (weights is not null)
-        {
-            if (weights.Count != rankedLists.Count)
-            {
-                throw new ArgumentException(
-                    $"weights length ({weights.Count}) must equal rankedLists count ({rankedLists.Count}).",
-                    nameof(weights));
-            }
-
-            for (int wi = 0; wi < weights.Count; wi++)
-            {
-                if (!double.IsFinite(weights[wi]) || weights[wi] < 0.0)
-                {
-                    throw new ArgumentException(
-                        $"weights[{wi}] = {weights[wi]} must be finite and ≥ 0.",
-                        nameof(weights));
-                }
-            }
-        }
+        ValidateReciprocalWeights(rankedLists.Count, weights);
 
         if (topK == 0 || rankedLists.Count == 0)
         {
@@ -112,38 +95,13 @@ public static partial class RankFusion
                 continue;
             }
 
-#if DEBUG
-            var seen = new HashSet<string>(list.Count, StringComparer.Ordinal);
-#endif
             if (TryGetSpan(list, out var listSpan))
             {
-                for (int ci = 0; ci < listSpan.Length; ci++)
-                {
-                    ref readonly var cand = ref listSpan[ci];
-#if DEBUG
-                    System.Diagnostics.Debug.Assert(
-                        seen.Add(cand.DocumentId),
-                        $"Duplicate DocumentId '{cand.DocumentId}' in rankedLists[{li}].");
-#endif
-                    double contribution = weight / (k + cand.Rank);
-                    ref var scoreRef = ref CollectionsMarshal.GetValueRefOrAddDefault(scores, cand.DocumentId, out var exists);
-                    scoreRef = exists ? scoreRef + contribution : contribution;
-                }
+                AccumulateSpanCandidates(listSpan, weight, k, li, scores);
             }
             else
             {
-                for (int ci = 0; ci < list.Count; ci++)
-                {
-                    var cand = list[ci];
-#if DEBUG
-                    System.Diagnostics.Debug.Assert(
-                        seen.Add(cand.DocumentId),
-                        $"Duplicate DocumentId '{cand.DocumentId}' in rankedLists[{li}].");
-#endif
-                    double contribution = weight / (k + cand.Rank);
-                    ref var scoreRef = ref CollectionsMarshal.GetValueRefOrAddDefault(scores, cand.DocumentId, out var exists);
-                    scoreRef = exists ? scoreRef + contribution : contribution;
-                }
+                AccumulateListCandidates(list, weight, k, li, scores);
             }
         }
 
@@ -183,6 +141,79 @@ public static partial class RankFusion
         return (int)Math.Min(totalLen, 65_536L);
     }
 
+    private static void ValidateReciprocalWeights(int listCount, IReadOnlyList<double>? weights)
+    {
+        if (weights is null)
+        {
+            return;
+        }
+
+        if (weights.Count != listCount)
+        {
+            throw new ArgumentException(
+                $"weights length ({weights.Count}) must equal rankedLists count ({listCount}).",
+                nameof(weights));
+        }
+
+        for (int wi = 0; wi < weights.Count; wi++)
+        {
+            if (!double.IsFinite(weights[wi]) || weights[wi] < 0.0)
+            {
+                throw new ArgumentException(
+                    $"weights[{wi}] = {weights[wi]} must be finite and ≥ 0.",
+                    nameof(weights));
+            }
+        }
+    }
+
+    private static void AccumulateSpanCandidates(
+        ReadOnlySpan<RankedCandidate> listSpan,
+        double weight,
+        int k,
+        int listIndex,
+        Dictionary<string, double> scores)
+    {
+#if DEBUG
+        var seen = new HashSet<string>(listSpan.Length, StringComparer.Ordinal);
+#endif
+        for (int ci = 0; ci < listSpan.Length; ci++)
+        {
+            ref readonly var cand = ref listSpan[ci];
+#if DEBUG
+            System.Diagnostics.Debug.Assert(
+                seen.Add(cand.DocumentId),
+                $"Duplicate DocumentId '{cand.DocumentId}' in rankedLists[{listIndex}].");
+#endif
+            double contribution = weight / (k + cand.Rank);
+            ref var scoreRef = ref CollectionsMarshal.GetValueRefOrAddDefault(scores, cand.DocumentId, out var exists);
+            scoreRef = exists ? scoreRef + contribution : contribution;
+        }
+    }
+
+    private static void AccumulateListCandidates(
+        IReadOnlyList<RankedCandidate> list,
+        double weight,
+        int k,
+        int listIndex,
+        Dictionary<string, double> scores)
+    {
+#if DEBUG
+        var seen = new HashSet<string>(list.Count, StringComparer.Ordinal);
+#endif
+        for (int ci = 0; ci < list.Count; ci++)
+        {
+            var cand = list[ci];
+#if DEBUG
+            System.Diagnostics.Debug.Assert(
+                seen.Add(cand.DocumentId),
+                $"Duplicate DocumentId '{cand.DocumentId}' in rankedLists[{listIndex}].");
+#endif
+            double contribution = weight / (k + cand.Rank);
+            ref var scoreRef = ref CollectionsMarshal.GetValueRefOrAddDefault(scores, cand.DocumentId, out var exists);
+            scoreRef = exists ? scoreRef + contribution : contribution;
+        }
+    }
+
     private static FusedResult[] MaterializeTopResults(Dictionary<string, double> scores, int topK)
     {
         var count = scores.Count;
@@ -196,84 +227,71 @@ public static partial class RankFusion
             return SelectTopKSmall(scores, topK);
         }
 
-        var rented = ArrayPool<(string DocId, double Score)>.Shared.Rent(count);
+        using var lease = PooledArrayLease<(string DocId, double Score)>.Rent(count);
+        var span = lease.Span;
         var idx = 0;
-        try
+        foreach (var kv in scores)
         {
-            var span = rented.AsSpan(0, count);
-            foreach (var kv in scores)
-            {
-                span[idx++] = (kv.Key, kv.Value);
-            }
-
-            span.Sort(default(FusedCandidateComparer));
-
-            var resultCount = Math.Min(topK, count);
-            var results = new FusedResult[resultCount];
-            for (var i = 0; i < resultCount; i++)
-            {
-                var entry = span[i];
-                results[i] = new FusedResult(entry.DocId, entry.Score, i + 1);
-            }
-
-            return results;
+            span[idx++] = (kv.Key, kv.Value);
         }
-        finally
+
+        span.Sort(default(FusedCandidateComparer));
+
+        var resultCount = Math.Min(topK, count);
+        var results = new FusedResult[resultCount];
+        for (var i = 0; i < resultCount; i++)
         {
-            if (idx > 0)
-            {
-                rented.AsSpan(0, idx).Clear();
-            }
-
-            ArrayPool<(string DocId, double Score)>.Shared.Return(rented);
+            var entry = span[i];
+            results[i] = new FusedResult(entry.DocId, entry.Score, i + 1);
         }
+
+        return results;
     }
 
     private static FusedResult[] SelectTopKSmall(Dictionary<string, double> scores, int topK)
     {
-        var rented = ArrayPool<(string DocId, double Score)>.Shared.Rent(topK);
+        using var lease = PooledArrayLease<(string DocId, double Score)>.Rent(topK);
+        var buf = lease.Span;
         var filled = 0;
-        try
+
+        foreach (var kv in scores)
         {
-            var buf = rented.AsSpan(0, topK);
-            var comparer = default(FusedCandidateComparer);
-
-            foreach (var kv in scores)
-            {
-                var candidate = (DocId: kv.Key, Score: kv.Value);
-                if (filled == topK && comparer.Compare(candidate, buf[topK - 1]) >= 0)
-                {
-                    continue;
-                }
-
-                var limit = filled < topK ? filled : topK - 1;
-                var pos = limit;
-                while (pos > 0 && comparer.Compare(candidate, buf[pos - 1]) < 0)
-                {
-                    buf[pos] = buf[pos - 1];
-                    pos--;
-                }
-
-                buf[pos] = candidate;
-                if (filled < topK)
-                {
-                    filled++;
-                }
-            }
-
-            var results = new FusedResult[filled];
-            for (var i = 0; i < filled; i++)
-            {
-                var entry = buf[i];
-                results[i] = new FusedResult(entry.DocId, entry.Score, i + 1);
-            }
-
-            return results;
+            InsertTopKCandidate(buf, topK, ref filled, (kv.Key, kv.Value));
         }
-        finally
+
+        var results = new FusedResult[filled];
+        for (var i = 0; i < filled; i++)
         {
-            rented.AsSpan(0, topK).Clear();
-            ArrayPool<(string DocId, double Score)>.Shared.Return(rented);
+            var entry = buf[i];
+            results[i] = new FusedResult(entry.DocId, entry.Score, i + 1);
+        }
+
+        return results;
+    }
+
+    private static void InsertTopKCandidate(
+        Span<(string DocId, double Score)> buf,
+        int topK,
+        ref int filled,
+        (string DocId, double Score) candidate)
+    {
+        var comparer = default(FusedCandidateComparer);
+        if (filled == topK && comparer.Compare(candidate, buf[topK - 1]) >= 0)
+        {
+            return;
+        }
+
+        var pos = filled < topK ? filled : topK - 1;
+        while (pos > 0 && comparer.Compare(candidate, buf[pos - 1]) < 0)
+        {
+            buf[pos] = buf[pos - 1];
+            pos--;
+        }
+
+        buf[pos] = candidate;
+        if (filled < topK)
+        {
+            filled++;
         }
     }
 

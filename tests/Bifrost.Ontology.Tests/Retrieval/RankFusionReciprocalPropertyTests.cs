@@ -51,7 +51,7 @@ public sealed class RankFusionReciprocalPropertyTests
         for (int seed = 0; seed < Seeds; seed++)
         {
             var lists = RandomRankedLists(seed);
-            var union = lists.SelectMany(l => l.Select(c => c.DocumentId)).ToHashSet(StringComparer.Ordinal);
+            var union = lists.SelectMany(static list => list).Select(static item => item.DocumentId).ToHashSet(StringComparer.Ordinal);
             var fused = RankFusion.Reciprocal(lists, weights: null, k: K, topK: 1000);
             await Assert.That(fused.Count).IsLessThanOrEqualTo(union.Count);
             var fusedIds = fused.Select(f => f.DocumentId).ToList();
@@ -76,12 +76,14 @@ public sealed class RankFusionReciprocalPropertyTests
             for (int i = 1; i < fused.Count; i++)
             {
                 await Assert.That(fused[i - 1].FusedScore).IsGreaterThanOrEqualTo(fused[i].FusedScore);
-                if (fused[i - 1].FusedScore == fused[i].FusedScore)
+                if (fused[i - 1].FusedScore != fused[i].FusedScore)
                 {
-                    await Assert.That(
-                        string.CompareOrdinal(fused[i - 1].DocumentId, fused[i].DocumentId) <= 0)
-                        .IsTrue();
+                    continue;
                 }
+
+                await Assert.That(
+                    string.CompareOrdinal(fused[i - 1].DocumentId, fused[i].DocumentId) <= 0)
+                    .IsTrue();
             }
         }
     }

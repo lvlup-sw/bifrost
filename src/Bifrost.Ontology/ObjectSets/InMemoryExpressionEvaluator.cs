@@ -113,17 +113,19 @@ public sealed class InMemoryExpressionEvaluator
                     nameof(graph));
             }
 
-            if (ot.SymbolKey is not null
-                && !_descriptorNameBySymbolKey.TryAdd(ot.SymbolKey, ot.Name))
+            if (ot.SymbolKey is null
+                || _descriptorNameBySymbolKey.TryAdd(ot.SymbolKey, ot.Name))
             {
-                var existingName = _descriptorNameBySymbolKey[ot.SymbolKey];
-                throw new ArgumentException(
-                    $"SymbolKey '{ot.SymbolKey}' is registered for both descriptor '{existingName}' " +
-                    $"and descriptor '{ot.Name}'. InMemoryExpressionEvaluator requires globally unique " +
-                    $"polyglot SymbolKeys so a TargetSymbolKey traversal resolves to exactly one partition. " +
-                    $"Rename one of the registrations' SymbolKey to disambiguate.",
-                    nameof(graph));
+                continue;
             }
+
+            var existingName = _descriptorNameBySymbolKey[ot.SymbolKey];
+            throw new ArgumentException(
+                $"SymbolKey '{ot.SymbolKey}' is registered for both descriptor '{existingName}' " +
+                $"and descriptor '{ot.Name}'. InMemoryExpressionEvaluator requires globally unique " +
+                $"polyglot SymbolKeys so a TargetSymbolKey traversal resolves to exactly one partition. " +
+                $"Rename one of the registrations' SymbolKey to disambiguate.",
+                nameof(graph));
         }
 
         _relationResolver = relationResolver;
@@ -247,120 +249,112 @@ public sealed class InMemoryExpressionEvaluator
             return sourceItems;
         }
 
-        if (TryExtractDirectObjectPredicate(filter.Predicate, out var directObjFunc))
+        if (TryExtractDirectObjectPredicate(filter.Predicate, out var directObjFunc) && directObjFunc is not null)
         {
-            var filteredDirect = new List<T>(sourceItems.Count);
-            for (var i = 0; i < sourceItems.Count; i++)
-            {
-                var item = sourceItems[i];
-                if (directObjFunc!(item))
-                {
-                    filteredDirect.Add(item);
-                }
-            }
-
-            return filteredDirect;
+            return FilterWithObjectPredicate(sourceItems, directObjFunc);
         }
 
         var entry = GetOrCompilePredicate(filter.Predicate);
         if (entry.CompiledDelegate is Func<T, bool> typedPredicate)
         {
-            var filteredTyped = new List<T>(sourceItems.Count);
-            for (var i = 0; i < sourceItems.Count; i++)
-            {
-                var item = sourceItems[i];
-                if (typedPredicate(item))
-                {
-                    filteredTyped.Add(item);
-                }
-            }
-
-            return filteredTyped;
+            return FilterWithTypedPredicate(sourceItems, typedPredicate);
         }
 
-        var untypedPred = entry.UntypedPredicate;
-        var filteredUntyped = new List<T>(sourceItems.Count);
+        return FilterWithObjectPredicate(sourceItems, entry.UntypedPredicate);
+    }
+
+    private static List<T> FilterWithTypedPredicate<T>(List<T> sourceItems, Func<T, bool> predicate)
+        where T : class
+    {
+        var filtered = new List<T>(sourceItems.Count);
         for (var i = 0; i < sourceItems.Count; i++)
         {
             var item = sourceItems[i];
-            if (untypedPred(item))
+            if (predicate(item))
             {
-                filteredUntyped.Add(item);
+                filtered.Add(item);
             }
         }
 
-        return filteredUntyped;
+        return filtered;
+    }
+
+    private static List<T> FilterWithObjectPredicate<T>(List<T> sourceItems, Func<object, bool> predicate)
+        where T : class
+    {
+        var filtered = new List<T>(sourceItems.Count);
+        for (var i = 0; i < sourceItems.Count; i++)
+        {
+            var item = sourceItems[i];
+            if (predicate(item))
+            {
+                filtered.Add(item);
+            }
+        }
+
+        return filtered;
     }
 
     private List<object> EvaluateUntyped(
         ObjectSetExpression expression,
         Func<string, IReadOnlyList<object>> itemResolver,
+        ref Dictionary<string, PartitionLookupCursor>? partitionLookups) =>
+        expression switch
+        {
+            RootExpression root => CopyUntypedRoot(itemResolver(root.ObjectTypeName)),
+            IncludeExpression include => EvaluateUntyped(include.Source, itemResolver, ref partitionLookups),
+            FilterExpression filter => EvaluateUntypedFilter(filter, itemResolver, ref partitionLookups),
+            InterfaceNarrowExpression narrow => EvaluateUntypedNarrow(narrow, itemResolver, ref partitionLookups),
+            TraverseLinkExpression traverse => EvaluateTraverseLinkCore(traverse, itemResolver, ref partitionLookups),
+            _ => throw new NotSupportedException(
+                $"Expression type '{expression.GetType().Name}' is not supported as a traversal source."),
+        };
+
+    private static List<object> CopyUntypedRoot(IReadOnlyList<object> raw)
+    {
+        var copy = new List<object>(raw.Count);
+        for (var i = 0; i < raw.Count; i++)
+        {
+            copy.Add(raw[i]);
+        }
+
+        return copy;
+    }
+
+    private List<object> EvaluateUntypedFilter(
+        FilterExpression filter,
+        Func<string, IReadOnlyList<object>> itemResolver,
         ref Dictionary<string, PartitionLookupCursor>? partitionLookups)
     {
-        switch (expression)
+        var sourceItems = EvaluateUntyped(filter.Source, itemResolver, ref partitionLookups);
+        if (sourceItems.Count == 0)
         {
-            case RootExpression root:
-            {
-                var raw = itemResolver(root.ObjectTypeName);
-                var copy = new List<object>(raw.Count);
-                for (var i = 0; i < raw.Count; i++)
-                {
-                    copy.Add(raw[i]);
-                }
-
-                return copy;
-            }
-
-            case IncludeExpression include:
-                return EvaluateUntyped(include.Source, itemResolver, ref partitionLookups);
-
-            case FilterExpression filter:
-            {
-                var sourceItems = EvaluateUntyped(filter.Source, itemResolver, ref partitionLookups);
-                if (sourceItems.Count == 0)
-                {
-                    return sourceItems;
-                }
-
-                var pred = TryExtractDirectObjectPredicate(filter.Predicate, out var directFn)
-                    ? directFn!
-                    : GetOrCompilePredicate(filter.Predicate).UntypedPredicate;
-                var matched = new List<object>(sourceItems.Count);
-                for (var i = 0; i < sourceItems.Count; i++)
-                {
-                    var item = sourceItems[i];
-                    if (pred(item))
-                    {
-                        matched.Add(item);
-                    }
-                }
-
-                return matched;
-            }
-
-            case InterfaceNarrowExpression narrow:
-            {
-                var sourceItems = EvaluateUntyped(narrow.Source, itemResolver, ref partitionLookups);
-                var narrowed = new List<object>(sourceItems.Count);
-                for (var i = 0; i < sourceItems.Count; i++)
-                {
-                    var item = sourceItems[i];
-                    if (narrow.InterfaceType.IsInstanceOfType(item))
-                    {
-                        narrowed.Add(item);
-                    }
-                }
-
-                return narrowed;
-            }
-
-            case TraverseLinkExpression traverse:
-                return EvaluateTraverseLinkCore(traverse, itemResolver, ref partitionLookups);
-
-            default:
-                throw new NotSupportedException(
-                    $"Expression type '{expression.GetType().Name}' is not supported as a traversal source.");
+            return sourceItems;
         }
+
+        var pred = TryExtractDirectObjectPredicate(filter.Predicate, out var directFn) && directFn is not null
+            ? directFn
+            : GetOrCompilePredicate(filter.Predicate).UntypedPredicate;
+        return FilterWithObjectPredicate(sourceItems, pred);
+    }
+
+    private List<object> EvaluateUntypedNarrow(
+        InterfaceNarrowExpression narrow,
+        Func<string, IReadOnlyList<object>> itemResolver,
+        ref Dictionary<string, PartitionLookupCursor>? partitionLookups)
+    {
+        var sourceItems = EvaluateUntyped(narrow.Source, itemResolver, ref partitionLookups);
+        var narrowed = new List<object>(sourceItems.Count);
+        for (var i = 0; i < sourceItems.Count; i++)
+        {
+            var item = sourceItems[i];
+            if (narrow.InterfaceType.IsInstanceOfType(item))
+            {
+                narrowed.Add(item);
+            }
+        }
+
+        return narrowed;
     }
 
     private List<T> EvaluateTraverseLink<T>(
@@ -437,11 +431,13 @@ public sealed class InMemoryExpressionEvaluator
         LinkDescriptor? link = null;
         for (var i = 0; i < sourceDescriptor.Links.Count; i++)
         {
-            if (string.Equals(sourceDescriptor.Links[i].Name, traverse.LinkName, StringComparison.Ordinal))
+            if (!string.Equals(sourceDescriptor.Links[i].Name, traverse.LinkName, StringComparison.Ordinal))
             {
-                link = sourceDescriptor.Links[i];
-                break;
+                continue;
             }
+
+            link = sourceDescriptor.Links[i];
+            break;
         }
 
         if (link is null)
@@ -462,20 +458,25 @@ public sealed class InMemoryExpressionEvaluator
 
         if (traverse.RequireDirectJunction)
         {
-            var directRows = new List<RelationRow>(rows.Count);
-            for (var i = 0; i < rows.Count; i++)
-            {
-                var row = rows[i];
-                if (row.TargetDescriptor == traverse.TargetDescriptorName && row.AssociationObjectId is null)
-                {
-                    directRows.Add(row);
-                }
-            }
-
-            rows = directRows;
+            rows = FilterDirectJunctionRows(rows, traverse.TargetDescriptorName);
         }
 
         return ResolveTargetEndpoints(rows, itemResolver, ref partitionLookups);
+    }
+
+    private static List<RelationRow> FilterDirectJunctionRows(List<RelationRow> rows, string? targetDescriptorName)
+    {
+        var directRows = new List<RelationRow>(rows.Count);
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var row = rows[i];
+            if (row.TargetDescriptor == targetDescriptorName && row.AssociationObjectId is null)
+            {
+                directRows.Add(row);
+            }
+        }
+
+        return directRows;
     }
 
     // No graph-resolvable target. Surface the link's own polyglot key (or its
@@ -587,20 +588,22 @@ public sealed class InMemoryExpressionEvaluator
         var matches = 0;
         foreach (var descriptor in _descriptorIndex.Values)
         {
-            if (descriptor.Kind == ObjectKind.Association && descriptor.ClrType == requestedType)
+            if (descriptor.Kind != ObjectKind.Association || descriptor.ClrType != requestedType)
             {
-                associationDescriptorName = descriptor.Name;
-                matches++;
+                continue;
             }
+
+            associationDescriptorName = descriptor.Name;
+            matches++;
         }
 
-        if (matches != 1)
+        if (matches == 1)
         {
-            associationDescriptorName = string.Empty;
-            return false;
+            return true;
         }
 
-        return true;
+        associationDescriptorName = string.Empty;
+        return false;
     }
 
     // Gathers the materialized relation rows for every selected source instance,
@@ -614,25 +617,33 @@ public sealed class InMemoryExpressionEvaluator
         IReadOnlyList<object> sourceInstances)
     {
         var rows = new List<RelationRow>();
-        if (_relationResolver is null)
+        if (_relationResolver is not { } resolver)
         {
             return rows;
         }
 
-        var seenRowKeys = new HashSet<(string, string, string?)>();
+        var seenRowKeys = new HashSet<(string TargetDescriptor, string TargetId, string? AssociationObjectId)>();
         foreach (var source in sourceInstances)
         {
             var srcId = _idProjector.ProjectId(sourceDescriptor, source);
-            foreach (var row in _relationResolver(sourceDescriptorName, srcId, linkName))
-            {
-                if (seenRowKeys.Add((row.TargetDescriptor, row.TargetId, row.AssociationObjectId)))
-                {
-                    rows.Add(row);
-                }
-            }
+            AppendUniqueRows(resolver(sourceDescriptorName, srcId, linkName), seenRowKeys, rows);
         }
 
         return rows;
+    }
+
+    private static void AppendUniqueRows(
+        IReadOnlyList<RelationRow> sourceRows,
+        HashSet<(string TargetDescriptor, string TargetId, string? AssociationObjectId)> seenRowKeys,
+        List<RelationRow> rows)
+    {
+        foreach (var row in sourceRows)
+        {
+            if (seenRowKeys.Add((row.TargetDescriptor, row.TargetId, row.AssociationObjectId)))
+            {
+                rows.Add(row);
+            }
+        }
     }
 
     // Re-derive the ORIGINAL rows from the association traversal in the source
@@ -733,19 +744,14 @@ public sealed class InMemoryExpressionEvaluator
         TraverseLinkExpression originatingTraversal,
         RelationRow row)
     {
-        if (_relationResolver is not null)
+        if (_relationResolver is { } resolver)
         {
             foreach (var instance in originInstances)
             {
                 var srcId = _idProjector.ProjectId(originSource, instance);
-                foreach (var candidate in _relationResolver(originSource.Name, srcId, originatingTraversal.LinkName))
+                if (ContainsMatchingRelationRow(resolver(originSource.Name, srcId, originatingTraversal.LinkName), row))
                 {
-                    if (candidate.AssociationObjectId == row.AssociationObjectId
-                        && candidate.TargetDescriptor == row.TargetDescriptor
-                        && candidate.TargetId == row.TargetId)
-                    {
-                        return srcId;
-                    }
+                    return srcId;
                 }
             }
         }
@@ -755,6 +761,21 @@ public sealed class InMemoryExpressionEvaluator
             $"originating source for row (target '{row.TargetDescriptor}':'{row.TargetId}', " +
             $"association '{row.AssociationObjectId}'). The relation row has no originating source " +
             $"instance under link '{originatingTraversal.LinkName}' — the relate-store is inconsistent.");
+    }
+
+    private static bool ContainsMatchingRelationRow(IReadOnlyList<RelationRow> candidates, RelationRow row)
+    {
+        foreach (var candidate in candidates)
+        {
+            if (candidate.AssociationObjectId == row.AssociationObjectId
+                && candidate.TargetDescriptor == row.TargetDescriptor
+                && candidate.TargetId == row.TargetId)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static int IndexOfEndpointRole(ObjectTypeDescriptor associationDescriptor, string role)

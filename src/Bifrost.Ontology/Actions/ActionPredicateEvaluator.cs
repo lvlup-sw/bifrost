@@ -77,9 +77,7 @@ internal sealed class ActionPredicateEvaluator
             ? PredicateTruthValue.Satisfied
             : PredicateTruthValue.Unsatisfied,
         PropertyComparisonPredicate comparison => EvaluateComparison(comparison, facts),
-        LinkExistsPredicate link => facts.Links.TryGetValue(link.LinkName, out var present)
-            ? present ? PredicateTruthValue.Satisfied : PredicateTruthValue.Unsatisfied
-            : PredicateTruthValue.Indeterminate,
+        LinkExistsPredicate link => EvaluateLinkExists(link, facts),
         RelationHoldsPredicate => PredicateTruthValue.Indeterminate,
         CustomPredicate => PredicateTruthValue.Indeterminate,
         AllPredicate all => EvaluateAllLocal(all.Operands, facts),
@@ -87,6 +85,16 @@ internal sealed class ActionPredicateEvaluator
         NotPredicate not => Negate(EvaluateLocal(not.Operand, facts)),
         _ => PredicateTruthValue.Indeterminate,
     };
+
+    private static PredicateTruthValue EvaluateLinkExists(LinkExistsPredicate link, ActionFacts facts)
+    {
+        if (!facts.Links.TryGetValue(link.LinkName, out var present))
+        {
+            return PredicateTruthValue.Indeterminate;
+        }
+
+        return present ? PredicateTruthValue.Satisfied : PredicateTruthValue.Unsatisfied;
+    }
 
     private async ValueTask<PredicateTruthValue> EvaluateCoreAsync(
         ActionPredicate predicate,
@@ -410,32 +418,7 @@ internal sealed class ActionPredicateEvaluator
 
         foreach (var resource in predicate.ReadSet)
         {
-            switch (resource.Kind)
-            {
-                case ActionResourceKind.Property:
-                    if (facts.Properties.TryGetValue(resource.Name, out var propertyValue))
-                    {
-                        (properties ??= []).Add(KeyValuePair.Create(resource.Name, propertyValue));
-                    }
-                    else
-                    {
-                        (missing ??= []).Add($"Property:{resource.Name}");
-                    }
-
-                    break;
-
-                case ActionResourceKind.Link:
-                    if (facts.Links.TryGetValue(resource.Name, out var linkPresent))
-                    {
-                        (links ??= []).Add(KeyValuePair.Create(resource.Name, linkPresent));
-                    }
-                    else
-                    {
-                        (missing ??= []).Add($"Link:{resource.Name}");
-                    }
-
-                    break;
-            }
+            ProjectReadResource(resource, facts, ref properties, ref links, ref missing);
         }
 
         if (missing is { Count: > 0 })
@@ -450,6 +433,37 @@ internal sealed class ActionPredicateEvaluator
             : new ActionFacts(properties, links);
         missingResources = string.Empty;
         return true;
+    }
+
+    private static void ProjectReadResource(
+        ActionResource resource,
+        ActionFacts facts,
+        ref List<KeyValuePair<string, PredicateLiteral>>? properties,
+        ref List<KeyValuePair<string, bool>>? links,
+        ref List<string>? missing)
+    {
+        if (resource.Kind == ActionResourceKind.Property)
+        {
+            if (facts.Properties.TryGetValue(resource.Name, out var propertyValue))
+            {
+                (properties ??= []).Add(KeyValuePair.Create(resource.Name, propertyValue));
+            }
+            else
+            {
+                (missing ??= []).Add($"Property:{resource.Name}");
+            }
+        }
+        else if (resource.Kind == ActionResourceKind.Link)
+        {
+            if (facts.Links.TryGetValue(resource.Name, out var linkPresent))
+            {
+                (links ??= []).Add(KeyValuePair.Create(resource.Name, linkPresent));
+            }
+            else
+            {
+                (missing ??= []).Add($"Link:{resource.Name}");
+            }
+        }
     }
 
     private static PredicateTruthValue EvaluateComparison(

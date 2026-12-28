@@ -4,11 +4,11 @@
 // </copyright>
 // =============================================================================
 
-using System.Buffers;
 using System.Diagnostics;
 using System.Text.Json;
 
 using Bifrost.Agents.Workers;
+using Bifrost.Buffers;
 
 using Microsoft.Extensions.AI;
 
@@ -21,7 +21,7 @@ namespace Bifrost.Agents.AgentFramework;
 /// </summary>
 public static class BifrostAgentToolBridge
 {
-    private static readonly JsonElement DefaultObjectSchema = ParseSchema("""{"type":"object"}""");
+    private static readonly JsonElement DefaultObjectSchema = DetachedJson.ParseElement("""{"type":"object"}"""u8);
 
     /// <summary>
     /// Adapts a single Bifrost <see cref="AgentTool"/> into an <see cref="AIFunction"/> bound to the ambient
@@ -52,12 +52,6 @@ public static class BifrostAgentToolBridge
     {
         ArgumentNullException.ThrowIfNull(tools);
         return [.. tools.Select(tool => (AITool)ToAIFunction(tool, jsonSchema: tool.InputSchema))];
-    }
-
-    private static JsonElement ParseSchema(string json)
-    {
-        using var document = JsonDocument.Parse(json);
-        return document.RootElement.Clone();
     }
 
     internal sealed class AuthorizedAgentToolFunction(
@@ -105,38 +99,41 @@ public static class BifrostAgentToolBridge
 
         private static JsonElement SerializeArgumentsObject(AIFunctionArguments? arguments, JsonSerializerOptions options)
         {
-            var buffer = new ArrayBufferWriter<byte>(256);
-            using (var writer = new Utf8JsonWriter(buffer))
-            {
-                writer.WriteStartObject();
-                if (arguments is not null)
-                {
-                    foreach (var pair in arguments)
-                    {
-                        writer.WritePropertyName(pair.Key);
-                        MemoizingAIFunction.SerializeToolResult(pair.Value, options).WriteTo(writer);
-                    }
-                }
+            using var writerScope = PooledJsonWriterScope.Rent();
+            var writer = writerScope.Writer;
+            writer.WriteStartObject();
+            WriteArgumentProperties(writer, arguments, options);
+            writer.WriteEndObject();
+            writer.Flush();
+            return DetachedJson.ParseElement(writerScope.WrittenSpan);
+        }
 
-                writer.WriteEndObject();
+        private static void WriteArgumentProperties(
+            Utf8JsonWriter writer,
+            AIFunctionArguments? arguments,
+            JsonSerializerOptions options)
+        {
+            if (arguments is null)
+            {
+                return;
             }
 
-            using var document = JsonDocument.Parse(buffer.WrittenMemory);
-            return document.RootElement.Clone();
+            foreach (var pair in arguments)
+            {
+                writer.WritePropertyName(pair.Key);
+                MemoizingAIFunction.SerializeToolResult(pair.Value, options).WriteTo(writer);
+            }
         }
 
         private static JsonElement SerializeDeniedStatus(AgentToolStatus status)
         {
-            var buffer = new ArrayBufferWriter<byte>(64);
-            using (var writer = new Utf8JsonWriter(buffer))
-            {
-                writer.WriteStartObject();
-                writer.WriteString("error", status.ToString());
-                writer.WriteEndObject();
-            }
-
-            using var document = JsonDocument.Parse(buffer.WrittenMemory);
-            return document.RootElement.Clone();
+            using var writerScope = PooledJsonWriterScope.Rent();
+            var writer = writerScope.Writer;
+            writer.WriteStartObject();
+            writer.WriteString("error", status.ToString());
+            writer.WriteEndObject();
+            writer.Flush();
+            return DetachedJson.ParseElement(writerScope.WrittenSpan);
         }
     }
 }

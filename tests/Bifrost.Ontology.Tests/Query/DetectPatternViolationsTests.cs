@@ -265,6 +265,37 @@ public class DetectPatternViolationsTests
 
     // === Computed.Write ===
 
+    private sealed class RepeatedName : DomainOntology
+    {
+        public override string DomainName => "trading";
+
+        protected override void Define(IOntologyBuilder builder)
+        {
+            builder.Object<PvTrade>(obj =>
+            {
+                obj.Key(t => t.Id);
+                obj.Property(t => t.UnrealizedPnL);
+                obj.Property(t => t.UnrealizedPnL).Computed();
+                obj.Action("Adjust").Description("Adjust the trade");
+            });
+        }
+    }
+
+    [Test]
+    public async Task ComputedWriteChecksTheFirstDeclaredPropertyWithTheArgumentName()
+    {
+        var query = CreateQuery(new RepeatedName());
+        var subject = new OntologyNodeRef { Domain = "trading", ObjectTypeName = nameof(PvTrade), Key = "trade-1" };
+        var action = new ProposedAction(
+            ActionName: "Adjust",
+            Subject: subject,
+            Arguments: new Dictionary<string, object?> { [nameof(PvTrade.UnrealizedPnL)] = 42.0m });
+        var intent = new DesignIntent([subject], [action], null);
+
+        var violations = query.DetectPatternViolations([subject], intent);
+        await Assert.That(violations.Any(v => v.PatternName == "Computed.Write")).IsFalse();
+    }
+
     [Test]
     public async Task DetectPatternViolations_WriteToComputedProperty_ReturnsErrorViolation()
     {

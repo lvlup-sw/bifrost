@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using global::Npgsql;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -21,8 +22,8 @@ public sealed class ScopedKnowledgeNpgsqlTests
     {
         var connectionString = Environment.GetEnvironmentVariable(SkipIfNoPostgresAttribute.ConnectionEnvVar);
         var schema = $"knowledge_{Guid.NewGuid():N}";
-        await using var bootstrap = NpgsqlDataSource.Create(connectionString!);
-        await using var create = bootstrap.CreateCommand($"CREATE SCHEMA \"{schema}\";");
+        await using var bootstrap = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString!);
+        await using var create = bootstrap.CreateCommand($"CREATE SCHEMA {Bifrost.Postgres.PgIdentifier.Quote(schema)};");
         await create.ExecuteNonQueryAsync();
         try
         {
@@ -57,9 +58,9 @@ public sealed class ScopedKnowledgeNpgsqlTests
             await Assert.That(vector.Items.Select(item => item.Id)).IsEquivalentTo(new[] { "allowed" });
 
             await ScopedKnowledgeFixture.SeedRankingTiesAsync(scope.ServiceProvider.GetRequiredService<IObjectSetWriter>());
-            var table = SqlGenerator.QuoteIdentifier(SqlGenerator.ObjectTableName(ScopedKnowledgeFixture.Subject.ObjectTypeName));
+            var table = Bifrost.Postgres.PgIdentifier.Quote(SqlGenerator.ObjectTableName(ScopedKnowledgeFixture.Subject.ObjectTypeName));
             await using var orderStorageIds = bootstrap.CreateCommand($"""
-                UPDATE "{schema}".{table}
+                UPDATE {Bifrost.Postgres.PgIdentifier.Quote(schema)}.{table}
                    SET id = CASE data ->> 'Id'
                        WHEN 'tie-z' THEN '00000000-0000-4000-8000-000000000001'::uuid
                        WHEN 'tie-a' THEN '00000000-0000-4000-8000-000000000002'::uuid
@@ -73,7 +74,7 @@ public sealed class ScopedKnowledgeNpgsqlTests
         }
         finally
         {
-            await using var drop = bootstrap.CreateCommand($"DROP SCHEMA \"{schema}\" CASCADE;");
+            await using var drop = bootstrap.CreateCommand($"DROP SCHEMA {Bifrost.Postgres.PgIdentifier.Quote(schema)} CASCADE;");
             await drop.ExecuteNonQueryAsync();
         }
     }

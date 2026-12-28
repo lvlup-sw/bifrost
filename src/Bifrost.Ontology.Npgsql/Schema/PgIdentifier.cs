@@ -1,5 +1,5 @@
-using System.Security.Cryptography;
 using System.Text;
+using Bifrost.Buffers;
 
 namespace Bifrost.Ontology.Npgsql.Schema;
 
@@ -85,22 +85,11 @@ internal static class PgIdentifier
         return derivedFirst;
     }
 
-    // A process-INDEPENDENT short hash of the full name. string.GetHashCode is
-    // randomized per process (and thus unusable for a stable SQL identifier), so
-    // we take the leading bytes of a SHA-256 digest and render them as lowercase
-    // hex. Determinism is the contract — the DDL and DML must derive the SAME
-    // identifier across runs.
-    private static string DeterministicHashHex(string name)
-    {
-        var digest = SHA256.HashData(Encoding.UTF8.GetBytes(name));
-        var sb = new StringBuilder(HashHexLength);
-        for (var i = 0; sb.Length < HashHexLength; i++)
-        {
-            sb.Append(digest[i].ToString("x2"));
-        }
-
-        return sb.ToString(0, HashHexLength);
-    }
+    /// <summary>
+    /// Computes a process-independent short lowercase hexadecimal SHA-256 prefix of the full name.
+    /// </summary>
+    private static string DeterministicHashHex(string name) =>
+        Utf8Sha256.HexLower(name.AsSpan())[..HashHexLength];
 
     // Truncates to at most maxBytes UTF-8 bytes WITHOUT splitting a Unicode
     // scalar (an identifier with a torn code unit would be invalid UTF-8). Walks

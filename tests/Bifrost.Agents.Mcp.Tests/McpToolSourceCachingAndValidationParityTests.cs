@@ -33,6 +33,7 @@ public sealed class McpToolSourceCachingAndValidationParityTests
         bool emitDuplicateTools = false;
         string rawResponseJson = "{\"value\":\"ok\"}";
         string? observedQueryArg = null;
+        OperationCanceledException? providerFailure = null;
 
         var serverOptions = new McpServerOptions
         {
@@ -93,13 +94,25 @@ public sealed class McpToolSourceCachingAndValidationParityTests
                     schema,
                     schema,
                     static input => input.ValueKind == JsonValueKind.Object,
-                    static output => output.TryGetProperty("value", out var v) && v.ValueKind == JsonValueKind.String),
+                    output => providerFailure is not null
+                        ? throw providerFailure
+                        : output.TryGetProperty("value", out var v) && v.ValueKind == JsonValueKind.String),
             });
 
         var firstTools = await source.GetToolsAsync(CancellationToken.None);
         var secondTools = await source.GetToolsAsync(CancellationToken.None);
         await Assert.That(firstTools.Count).IsEqualTo(1);
         await Assert.That(ReferenceEquals(firstTools[0], secondTools[0])).IsTrue();
+
+        providerFailure = new TaskCanceledException("Validation timed out.", new TimeoutException(), new CancellationToken(true));
+        var timeout = await Assert.ThrowsAsync<TimeoutException>(
+            () => firstTools[0].InvokeAsync(new AIFunctionArguments()).AsTask());
+        await Assert.That(timeout!.InnerException).IsSameReferenceAs(providerFailure);
+
+        providerFailure = new OperationCanceledException();
+        await Assert.ThrowsAsync<OperationCanceledException>(
+            () => firstTools[0].InvokeAsync(new AIFunctionArguments()).AsTask());
+        providerFailure = null;
 
         currentDescription = "v2-description";
         var updatedTools = await source.GetToolsAsync(CancellationToken.None);

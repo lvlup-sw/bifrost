@@ -9,8 +9,8 @@ using System.Text.Json;
 
 using Bifrost.Durable.Allocation;
 
+using Bifrost.Postgres;
 using Npgsql;
-using NpgsqlTypes;
 
 namespace Bifrost.Agents.AgentFramework.Npgsql.Tests;
 
@@ -196,7 +196,7 @@ public sealed class AgentSessionLeaseLockWaitTests
         await Assert.That(renewed.UpdatedAt).IsGreaterThan(before.UpdatedAt);
         await Assert.That(renewed with { LeaseExpiresAt = before.LeaseExpiresAt, UpdatedAt = before.UpdatedAt }).IsEqualTo(before);
 
-        await using NpgsqlDataSource shortSource = NpgsqlDataSource.Create(bench.WorkloadConnectionString);
+        await using NpgsqlDataSource shortSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(bench.WorkloadConnectionString);
         await using PostgresDurableAgentSessionStore shortStore = new(shortSource, options => options.LeaseDuration = TimeSpan.FromSeconds(1));
         await Assert.That(await RenewAsync(shortStore, lease, CancellationToken.None)).IsEqualTo(WriteOutcome.Applied);
         await Assert.That((await bench.ReadRowAsync()).LeaseExpiresAt).IsEqualTo(renewed.LeaseExpiresAt);
@@ -413,53 +413,63 @@ public sealed class AgentSessionLeaseLockWaitTests
             NpgsqlDataSource? workloadSource = null;
             try
             {
-                await using (NpgsqlDataSource ownerSource = NpgsqlDataSource.Create(owner))
+                await using (NpgsqlDataSource ownerSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(owner))
                 await using (PostgresDurableAgentSessionStore installer = new(ownerSource))
-                await using (NpgsqlConnection connection = await ownerSource.OpenConnectionAsync())
-                await using (NpgsqlTransaction transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+                await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(ownerSource))
+                await using (NpgsqlTransaction transaction = await connectionScope.Connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
                 {
                     await new PostgresAllocator().InitializeAsync(transaction);
                     await installer.InitializeAsync(transaction);
-                    await transaction.CommitAsync();
+                    await FencedCommit.CommitOnceAsync(transaction);
                 }
 
                 role = await LockWaitWorkloadRole.CreateAsync(owner, "bifrost_effects");
-                workloadSource = NpgsqlDataSource.Create(role.ConnectionString);
+                workloadSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(role.ConnectionString);
                 return new SessionBench(admin.ConnectionString, databaseName, owner, role, workloadSource, leaseDuration);
             }
             catch
             {
                 if (workloadSource is not null)
                 {
-                    try
-                    {
-                        await workloadSource.DisposeAsync();
-                    }
-                    catch
-                    {
-                    }
+                    await ProcessWorkloadSourceAsync(workloadSource);
                 }
 
                 if (role is not null)
                 {
-                    try
-                    {
-                        await role.DisposeAsync();
-                    }
-                    catch
-                    {
-                    }
+                    await ProcessRoleAsync(role);
                 }
 
                 try
                 {
-                    await ExecuteAsync(admin.ConnectionString, $"DROP DATABASE IF EXISTS \"{databaseName}\" WITH (FORCE)");
+                    await ExecuteAsync(admin.ConnectionString, $"DROP DATABASE IF EXISTS {PgIdentifier.Quote(databaseName)} WITH (FORCE)");
                 }
                 catch
                 {
                 }
 
                 throw;
+            }
+
+            static async ValueTask ProcessWorkloadSourceAsync(NpgsqlDataSource workloadSource)
+            {
+                try
+                {
+                    await workloadSource.DisposeAsync();
+                }
+                catch
+                {
+                }
+            }
+
+            static async ValueTask ProcessRoleAsync(LockWaitWorkloadRole role)
+            {
+                try
+                {
+                    await role.DisposeAsync();
+                }
+                catch
+                {
+                }
             }
         }
 
@@ -479,37 +489,42 @@ public sealed class AgentSessionLeaseLockWaitTests
         /// <summary>Runs one statement from before the fix, with the parameters that the store binds, as the workload role.</summary>
         public async Task<WriteOutcome> RunSqlFromBeforeTheFixAsync<TLast>(string sql, AgentSessionLease lease, TLast last, CancellationToken cancellationToken)
         {
-            await using NpgsqlConnection connection = await this.workload.OpenConnectionAsync(cancellationToken);
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.workload, cancellationToken);
+            var connection = connectionScope.Connection;
             await using NpgsqlCommand command = new(sql, connection);
-            command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = lease.Session.Tenant });
-            command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = lease.Session.SessionId });
-            command.Parameters.Add(new NpgsqlParameter<long> { NpgsqlDbType = NpgsqlDbType.Bigint, TypedValue = lease.Version });
-            command.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = lease.LeaseToken });
-            command.Parameters.Add(new NpgsqlParameter<TLast> { TypedValue = last });
+            PgParamBuilder.For(command.Parameters)
+                .Text(lease.Session.Tenant)
+                .Text(lease.Session.SessionId)
+                .BigInt(lease.Version)
+                .Uuid(lease.LeaseToken)
+                .Custom(last);
             return await command.ExecuteNonQueryAsync(cancellationToken) == 1 ? WriteOutcome.Applied : WriteOutcome.Stale;
         }
 
         public async Task<SessionRow> ReadRowAsync()
         {
-            await using NpgsqlConnection connection = await this.workload.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.workload);
+            var connection = connectionScope.Connection;
             await using NpgsqlCommand command = new(
                 "SELECT revision, payload::text, lease_token, lease_expires_at, updated_at FROM bifrost_effects.agent_session WHERE tenant = $1 AND session_id = $2",
                 connection);
-            command.Parameters.AddWithValue(this.Session.Tenant);
-            command.Parameters.AddWithValue(this.Session.SessionId);
+            PgParamBuilder.For(command.Parameters)
+                .Text(this.Session.Tenant)
+                .Text(this.Session.SessionId);
             await using NpgsqlDataReader reader = await command.ExecuteReaderAsync();
             await reader.ReadAsync();
             return new SessionRow(
                 reader.GetInt64(0),
-                await reader.IsDBNullAsync(1) ? null : reader.GetString(1),
-                await reader.IsDBNullAsync(2) ? null : reader.GetGuid(2),
-                await reader.IsDBNullAsync(3) ? null : reader.GetFieldValue<DateTimeOffset>(3),
+                PgRowReader.Over(reader).StringOrNull(1),
+                PgRowReader.Over(reader).GuidOrNull(2),
+                PgRowReader.Over(reader).DateTimeOffsetOrNull(3),
                 reader.GetFieldValue<DateTimeOffset>(4));
         }
 
         public async Task<long> RowCountAsync()
         {
-            await using NpgsqlConnection connection = await this.workload.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.workload);
+            var connection = connectionScope.Connection;
             await using NpgsqlCommand command = new("SELECT count(*) FROM bifrost_effects.agent_session", connection);
             return (long)(await command.ExecuteScalarAsync())!;
         }
@@ -524,13 +539,13 @@ public sealed class AgentSessionLeaseLockWaitTests
             await this.Store.DisposeAsync();
             await this.workload.DisposeAsync();
             await this.role.DisposeAsync();
-            await ExecuteAsync(this.adminConnectionString, $"DROP DATABASE IF EXISTS \"{this.databaseName}\" WITH (FORCE)");
+            await ExecuteAsync(this.adminConnectionString, $"DROP DATABASE IF EXISTS {PgIdentifier.Quote(this.databaseName)} WITH (FORCE)");
         }
 
         private static async Task ExecuteAsync(string connectionString, string sql)
         {
-            await using NpgsqlConnection connection = new(connectionString);
-            await connection.OpenAsync();
+            await using var connectionLeaseScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+            var connection = connectionLeaseScope.Connection;
             await using NpgsqlCommand command = new(sql, connection);
             await command.ExecuteNonQueryAsync();
         }

@@ -5,12 +5,12 @@
 // =============================================================================
 
 using System.Buffers;
-using System.Numerics;
-
-using Microsoft.Extensions.Logging;
 
 using Bifrost.Abstractions;
+using Bifrost.Collections;
 using Bifrost.Selection;
+
+using Microsoft.Extensions.Logging;
 
 namespace Bifrost.Infrastructure.Selection;
 
@@ -151,46 +151,62 @@ public sealed class KeywordTaskFeatureExtractor : ITaskFeatureExtractor
                 continue;
             }
 
-            var keywords = matcher.Keywords;
-            uint mask = 0;
-            var matchCount = 0;
-            var firstIndex = 0;
-
-            for (var i = 0; i < keywords.Length; i++)
+            if (TryMatchCategory(description, in matcher, out var matched))
             {
-                if (description.Contains(keywords[i].AsSpan(), StringComparison.OrdinalIgnoreCase))
-                {
-                    if (matchCount == 0)
-                    {
-                        firstIndex = i;
-                    }
-
-                    mask |= 1u << i;
-                    matchCount++;
-                }
-            }
-
-            if (matchCount == 1)
-            {
-                return (matcher.Category, matcher.Singletons[firstIndex]);
-            }
-
-            if (matchCount > 1)
-            {
-                var matched = new string[matchCount];
-                var writeIdx = 0;
-                while (mask != 0)
-                {
-                    var bit = BitOperations.TrailingZeroCount(mask);
-                    matched[writeIdx++] = keywords[bit];
-                    mask &= mask - 1;
-                }
-
                 return (matcher.Category, matched);
             }
         }
 
         return (TaskCategory.General, Array.Empty<string>());
+    }
+
+    private static bool TryMatchCategory(
+        ReadOnlySpan<char> description,
+        in CategoryMatcher matcher,
+        out IReadOnlyList<string> matchedKeywords)
+    {
+        var keywords = matcher.Keywords;
+        ulong mask = 0;
+        var matchCount = 0;
+        var firstIndex = 0;
+
+        for (var i = 0; i < keywords.Length; i++)
+        {
+            if (!description.Contains(keywords[i].AsSpan(), StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (matchCount == 0)
+            {
+                firstIndex = i;
+            }
+
+            mask |= 1UL << i;
+            matchCount++;
+        }
+
+        if (matchCount == 0)
+        {
+            matchedKeywords = Array.Empty<string>();
+            return false;
+        }
+
+        if (matchCount == 1)
+        {
+            matchedKeywords = matcher.Singletons[firstIndex];
+            return true;
+        }
+
+        var matched = new string[matchCount];
+        var writeIdx = 0;
+        foreach (int bit in BitMask64.SetBits(mask))
+        {
+            matched[writeIdx++] = keywords[bit];
+        }
+
+        matchedKeywords = matched;
+        return true;
     }
 
     private static double EstimateComplexity(ReadOnlySpan<char> description)

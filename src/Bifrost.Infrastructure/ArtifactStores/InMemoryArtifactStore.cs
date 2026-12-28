@@ -6,6 +6,7 @@
 
 using System.Globalization;
 
+using Bifrost.Buffers;
 using Bifrost.Compression;
 using Bifrost.Configuration;
 
@@ -94,13 +95,10 @@ public sealed class InMemoryArtifactStore : IArtifactStore
         byte[] storedBytes;
         if (_compression.Enabled)
         {
-            using var jsonBuffer = new ArrayPoolBufferWriter<byte>();
-            using (var writer = new Utf8JsonWriter(jsonBuffer))
-            {
-                JsonSerializer.Serialize(writer, artifact);
-            }
-
-            storedBytes = VersionedBlobCodec.Encode(jsonBuffer.WrittenSpan, _compression);
+            using var writerScope = PooledJsonWriterScope.Rent();
+            JsonSerializer.Serialize(writerScope.Writer, artifact);
+            writerScope.Writer.Flush();
+            storedBytes = VersionedBlobCodec.Encode(writerScope.WrittenSpan, _compression);
         }
         else
         {

@@ -113,72 +113,13 @@ internal sealed class ActionPreconditionAuthorizationActionDispatcher : IActionD
         if (!needsAsyncSession)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            for (var i = 0; i < preconditions.Count; i++)
-            {
-                var precondition = preconditions[i];
-                if (precondition.Strength == ConstraintStrength.Hard)
-                {
-                    if (enforceAll)
-                    {
-                        enforcedHardViolations = EvaluateSingleConstraintLocal(
-                            precondition,
-                            predicateEvaluator,
-                            facts,
-                            enforcedHardViolations);
-                    }
-                    else if (reportSoftConstraints)
-                    {
-                        advisoryHardViolations = EvaluateSingleConstraintLocal(
-                            precondition,
-                            predicateEvaluator,
-                            facts,
-                            advisoryHardViolations);
-                    }
-                }
-                else if (reportSoftConstraints && precondition.Strength == ConstraintStrength.Soft)
-                {
-                    softViolations = EvaluateSingleConstraintLocal(
-                        precondition,
-                        predicateEvaluator,
-                        facts,
-                        softViolations);
-                }
-            }
+            (enforcedHardViolations, advisoryHardViolations, softViolations) =
+                this.EvaluatePreconditionsLocally(preconditions, facts, enforceAll);
         }
         else
         {
-            var evaluation = predicateEvaluator.BeginEvaluation(facts, authorizedContext, request);
-            for (var i = 0; i < preconditions.Count; i++)
-            {
-                var precondition = preconditions[i];
-                if (precondition.Strength == ConstraintStrength.Hard)
-                {
-                    if (enforceAll || precondition.Predicate.ContainsRelation)
-                    {
-                        enforcedHardViolations = await EvaluateSingleConstraintAsync(
-                            precondition,
-                            evaluation,
-                            enforcedHardViolations,
-                            cancellationToken);
-                    }
-                    else if (reportSoftConstraints)
-                    {
-                        advisoryHardViolations = await EvaluateSingleConstraintAsync(
-                            precondition,
-                            evaluation,
-                            advisoryHardViolations,
-                            cancellationToken);
-                    }
-                }
-                else if (reportSoftConstraints && precondition.Strength == ConstraintStrength.Soft)
-                {
-                    softViolations = await EvaluateSingleConstraintAsync(
-                        precondition,
-                        evaluation,
-                        softViolations,
-                        cancellationToken);
-                }
-            }
+            (enforcedHardViolations, advisoryHardViolations, softViolations) =
+                await this.EvaluatePreconditionsAsync(preconditions, facts, authorizedContext, request, enforceAll, cancellationToken);
         }
 
         if (enforcedHardViolations is { Count: > 0 })
@@ -213,6 +154,82 @@ internal sealed class ActionPreconditionAuthorizationActionDispatcher : IActionD
                 softViolations is { Count: > 0 } ? softViolations.AsReadOnly() : [],
                 SuggestedCorrection: null),
         };
+    }
+
+    private (
+        List<ConstraintEvaluation>? EnforcedHard,
+        List<ConstraintEvaluation>? AdvisoryHard,
+        List<ConstraintEvaluation>? Soft) EvaluatePreconditionsLocally(
+        IReadOnlyList<ActionPrecondition> preconditions,
+        ActionFacts facts,
+        bool enforceAll)
+    {
+        List<ConstraintEvaluation>? enforcedHard = null;
+        List<ConstraintEvaluation>? advisoryHard = null;
+        List<ConstraintEvaluation>? soft = null;
+        for (var i = 0; i < preconditions.Count; i++)
+        {
+            this.EvaluateOneLocal(preconditions[i], facts, enforceAll, ref enforcedHard, ref advisoryHard, ref soft);
+        }
+
+        return (enforcedHard, advisoryHard, soft);
+    }
+
+    private void EvaluateOneLocal(
+        ActionPrecondition precondition,
+        ActionFacts facts,
+        bool enforceAll,
+        ref List<ConstraintEvaluation>? enforcedHard,
+        ref List<ConstraintEvaluation>? advisoryHard,
+        ref List<ConstraintEvaluation>? soft)
+    {
+        if (precondition.Strength == ConstraintStrength.Hard && enforceAll)
+        {
+            enforcedHard = EvaluateSingleConstraintLocal(precondition, predicateEvaluator, facts, enforcedHard);
+        }
+        else if (precondition.Strength == ConstraintStrength.Hard && reportSoftConstraints)
+        {
+            advisoryHard = EvaluateSingleConstraintLocal(precondition, predicateEvaluator, facts, advisoryHard);
+        }
+        else if (reportSoftConstraints && precondition.Strength == ConstraintStrength.Soft)
+        {
+            soft = EvaluateSingleConstraintLocal(precondition, predicateEvaluator, facts, soft);
+        }
+    }
+
+    private async ValueTask<(
+        List<ConstraintEvaluation>? EnforcedHard,
+        List<ConstraintEvaluation>? AdvisoryHard,
+        List<ConstraintEvaluation>? Soft)> EvaluatePreconditionsAsync(
+        IReadOnlyList<ActionPrecondition> preconditions,
+        ActionFacts facts,
+        ActionContext authorizedContext,
+        object request,
+        bool enforceAll,
+        CancellationToken cancellationToken)
+    {
+        List<ConstraintEvaluation>? enforcedHard = null;
+        List<ConstraintEvaluation>? advisoryHard = null;
+        List<ConstraintEvaluation>? soft = null;
+        var evaluation = predicateEvaluator.BeginEvaluation(facts, authorizedContext, request);
+        for (var i = 0; i < preconditions.Count; i++)
+        {
+            var precondition = preconditions[i];
+            if (precondition.Strength == ConstraintStrength.Hard && (enforceAll || precondition.Predicate.ContainsRelation))
+            {
+                enforcedHard = await EvaluateSingleConstraintAsync(precondition, evaluation, enforcedHard, cancellationToken);
+            }
+            else if (precondition.Strength == ConstraintStrength.Hard && reportSoftConstraints)
+            {
+                advisoryHard = await EvaluateSingleConstraintAsync(precondition, evaluation, advisoryHard, cancellationToken);
+            }
+            else if (reportSoftConstraints && precondition.Strength == ConstraintStrength.Soft)
+            {
+                soft = await EvaluateSingleConstraintAsync(precondition, evaluation, soft, cancellationToken);
+            }
+        }
+
+        return (enforcedHard, advisoryHard, soft);
     }
 
     private static List<ConstraintEvaluation>? EvaluateSingleConstraintLocal(

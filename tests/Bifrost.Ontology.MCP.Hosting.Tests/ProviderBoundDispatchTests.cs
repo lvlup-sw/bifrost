@@ -672,30 +672,30 @@ public sealed partial class ProviderBoundDispatchTests
             try
             {
                 current = ScopedPrincipal("north", "second", "read", "act", "advanced");
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", continuation).AsTask());
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", targetContinuation).AsTask());
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", twoLinkContinuation).AsTask());
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", linkPathContinuation).AsTask());
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", recursiveContinuation).AsTask());
+                await AssertContinuationRejectedAsync(client, continuation);
+                await AssertContinuationRejectedAsync(client, targetContinuation);
+                await AssertContinuationRejectedAsync(client, twoLinkContinuation);
+                await AssertContinuationRejectedAsync(client, linkPathContinuation);
+                await AssertContinuationRejectedAsync(client, recursiveContinuation);
                 current = Principal("south", "read", "act", "advanced");
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", continuation).AsTask());
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", targetContinuation).AsTask());
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", twoLinkContinuation).AsTask());
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", linkPathContinuation).AsTask());
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", recursiveContinuation).AsTask());
+                await AssertContinuationRejectedAsync(client, continuation);
+                await AssertContinuationRejectedAsync(client, targetContinuation);
+                await AssertContinuationRejectedAsync(client, twoLinkContinuation);
+                await AssertContinuationRejectedAsync(client, linkPathContinuation);
+                await AssertContinuationRejectedAsync(client, recursiveContinuation);
                 current = Principal("north", "read");
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", continuation).AsTask());
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", targetContinuation).AsTask());
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", twoLinkContinuation).AsTask());
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", linkPathContinuation).AsTask());
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", recursiveContinuation).AsTask());
+                await AssertContinuationRejectedAsync(client, continuation);
+                await AssertContinuationRejectedAsync(client, targetContinuation);
+                await AssertContinuationRejectedAsync(client, twoLinkContinuation);
+                await AssertContinuationRejectedAsync(client, linkPathContinuation);
+                await AssertContinuationRejectedAsync(client, recursiveContinuation);
                 current = originalCaller;
                 currentGrants.Revoked = "read";
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", continuation).AsTask());
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", targetContinuation).AsTask());
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", twoLinkContinuation).AsTask());
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", linkPathContinuation).AsTask());
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", recursiveContinuation).AsTask());
+                await AssertContinuationRejectedAsync(client, continuation);
+                await AssertContinuationRejectedAsync(client, targetContinuation);
+                await AssertContinuationRejectedAsync(client, twoLinkContinuation);
+                await AssertContinuationRejectedAsync(client, linkPathContinuation);
+                await AssertContinuationRejectedAsync(client, recursiveContinuation);
             }
             finally
             {
@@ -712,25 +712,7 @@ public sealed partial class ProviderBoundDispatchTests
             await Assert.That(ranked.GetProperty("scores").GetArrayLength()).IsEqualTo(1);
             if (searchMode == KnowledgeSearchMode.Hybrid)
             {
-                var hybrid = ranked.GetProperty("_meta").GetProperty("hybrid");
-                await Assert.That(hybrid.GetProperty("hybrid").GetBoolean()).IsTrue();
-                await Assert.That(hybrid.GetProperty("fusionMethod").GetString()).IsEqualTo("reciprocal");
-                await Assert.That(hybrid.GetProperty("denseTopScore").GetDouble()).IsEqualTo(1d);
-                await Assert.That(hybrid.GetProperty("sparseTopScore").GetDouble()).IsEqualTo(2d);
-                await Assert.That(ranked.GetProperty("scores")[0].GetDouble()).IsEqualTo(2d / 61);
-
-                var fallback = await client.CallToolAsync("ontology_query",
-                    new Dictionary<string, object?>(args) { ["semanticQuery"] = "SOUTH", ["topK"] = 1 });
-                var dense = fallback.StructuredContent!.Value;
-                await Assert.That(dense.GetProperty("items").GetArrayLength()).IsEqualTo(1);
-                await Assert.That(dense.GetProperty("items")[0].GetRawText()).Contains("NORTH-REVIEWER");
-                await Assert.That(dense.GetProperty("scores")[0].GetDouble()).IsEqualTo(1d);
-
-                var degradation = dense.GetProperty("_meta").GetProperty("hybrid");
-                await Assert.That(degradation.EnumerateObject().Select(property => property.Name))
-                    .IsEquivalentTo(new[] { "hybrid", "degraded" });
-                await Assert.That(degradation.GetProperty("hybrid").GetBoolean()).IsFalse();
-                await Assert.That(degradation.GetProperty("degraded").GetString()).IsEqualTo("sparse-empty");
+                await GetPropertyAsync(client, args, ranked);
             }
             else
             {
@@ -797,6 +779,34 @@ public sealed partial class ProviderBoundDispatchTests
             {
                 await disposable.DisposeAsync();
             }
+        }
+
+        static async ValueTask GetPropertyAsync(McpClient client, Dictionary<string, object?> args, JsonElement ranked)
+        {
+            var hybrid = ranked.GetProperty("_meta").GetProperty("hybrid");
+            await Assert.That(hybrid.GetProperty("hybrid").GetBoolean()).IsTrue();
+            await Assert.That(hybrid.GetProperty("fusionMethod").GetString()).IsEqualTo("reciprocal");
+            await Assert.That(hybrid.GetProperty("denseTopScore").GetDouble()).IsEqualTo(1d);
+            await Assert.That(hybrid.GetProperty("sparseTopScore").GetDouble()).IsEqualTo(2d);
+            await Assert.That(ranked.GetProperty("scores")[0].GetDouble()).IsEqualTo(2d / 61);
+
+            var fallback = await client.CallToolAsync("ontology_query",
+                new Dictionary<string, object?>(args) { ["semanticQuery"] = "SOUTH", ["topK"] = 1 });
+            var dense = fallback.StructuredContent!.Value;
+            await Assert.That(dense.GetProperty("items").GetArrayLength()).IsEqualTo(1);
+            await Assert.That(dense.GetProperty("items")[0].GetRawText()).Contains("NORTH-REVIEWER");
+            await Assert.That(dense.GetProperty("scores")[0].GetDouble()).IsEqualTo(1d);
+
+            var degradation = dense.GetProperty("_meta").GetProperty("hybrid");
+            await Assert.That(degradation.EnumerateObject().Select(property => property.Name))
+                .IsEquivalentTo(new[] { "hybrid", "degraded" });
+            await Assert.That(degradation.GetProperty("hybrid").GetBoolean()).IsFalse();
+            await Assert.That(degradation.GetProperty("degraded").GetString()).IsEqualTo("sparse-empty");
+        }
+
+        static async ValueTask AssertContinuationRejectedAsync(McpClient client, Dictionary<string, object?> continuation)
+        {
+            await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", continuation).AsTask());
         }
     }
 
@@ -1486,13 +1496,13 @@ public sealed partial class ProviderBoundDispatchTests
                 return (Expression<Func<T, bool>>)(object)filter;
             }
 
-            if (typeof(T) == typeof(TestPositionPeer))
+            if (typeof(T) != typeof(TestPositionPeer))
             {
-                Expression<Func<TestPositionPeer, bool>> filter = row => row.Tenant == tenant && row.Owner == owner;
-                return (Expression<Func<T, bool>>)(object)filter;
+                return null;
             }
 
-            return null;
+            Expression<Func<TestPositionPeer, bool>> peerFilter = row => row.Tenant == tenant && row.Owner == owner;
+            return (Expression<Func<T, bool>>)(object)peerFilter;
         }
     }
 

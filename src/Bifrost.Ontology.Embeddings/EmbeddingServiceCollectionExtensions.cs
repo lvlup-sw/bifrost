@@ -58,12 +58,14 @@ public static class EmbeddingServiceCollectionExtensions
         var existingIndex = -1;
         for (var i = services.Count - 1; i >= 0; i--)
         {
-            if (services[i].ServiceType == typeof(IEmbeddingProvider) && !services[i].IsKeyedService)
+            if (services[i].ServiceType != typeof(IEmbeddingProvider) || services[i].IsKeyedService)
             {
-                existing = services[i];
-                existingIndex = i;
-                break;
+                continue;
             }
+
+            existing = services[i];
+            existingIndex = i;
+            break;
         }
 
         if (existing is null)

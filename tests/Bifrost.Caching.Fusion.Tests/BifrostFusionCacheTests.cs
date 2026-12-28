@@ -266,8 +266,7 @@ public sealed class BifrostFusionCacheTests
         AppContext.SetSwitch(FusionCacheServiceCollectionExtensions.RedisCacheForceReconnectSwitch, true);
         try
         {
-            services.AddBifrostFusionCache(options =>
-                options.ConnectionMultiplexerFactory = () => Task.FromResult(Interlocked.Increment(ref calls) == 1 ? first : replacement));
+            services.AddBifrostFusionCache(options => options.ConnectionMultiplexerFactory = ConnectAsync);
         }
         finally
         {
@@ -286,6 +285,9 @@ public sealed class BifrostFusionCacheTests
         await Assert.That(Unwrap(after)).IsSameReferenceAs(replacement);
         first.DidNotReceive().Close(Arg.Any<bool>());
         await first.DidNotReceive().DisposeAsync();
+
+        Task<IConnectionMultiplexer> ConnectAsync() =>
+            Task.FromResult(Interlocked.Increment(ref calls) == 1 ? first : replacement);
     }
 
     [Test]
