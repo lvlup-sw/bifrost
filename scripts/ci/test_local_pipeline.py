@@ -200,10 +200,11 @@ class RepositoryPipelineTests(unittest.TestCase):
             ('dispatch-benchmarks', 'scripts/ci/dispatch-benchmarks.sh', [
                 'verification/benchmarks/postgres-dispatch/DbosBench/suite.go',
                 'verification/benchmarks/postgres-dispatch/profile.json',
+                'verification/distributed-workflows/CombinerBench/Program.cs',
                 'tests/Bifrost.DispatchBenchmarks.Tests/SuiteCountersTests.cs',
                 'scripts/bench/azure-gate.sh',
                 'scripts/benchmarks/suite-site-data.py',
-                'benchmarks/src/data/suites.json',
+                'benchmarks/site/src/data/suites.json',
                 'scripts/ci/services.sh',
             ]),
             ('package-consumers', 'scripts/ci/durable-validation.sh installed-with-consumers', [

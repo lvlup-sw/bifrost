@@ -26,7 +26,7 @@ public sealed class TypeScriptEnrollmentInventoryTests
 
     private static readonly string[] ExactAuthoredScriptPrefixes =
     [
-        "benchmarks/",
+        "benchmarks/site/",
         "contracts/scripts/",
         "contracts/sdk/test/",
         "contracts/tests/",

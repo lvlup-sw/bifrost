@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT / "verification/benchmarks/postgres-dispatch"))
 import qualify  # noqa: E402
 import suite_schema  # noqa: E402
 
-DATA = ROOT / "benchmarks/src/data/suites.json"
+DATA = ROOT / "benchmarks/site/src/data/suites.json"
 SCHEMA = 1
 NUMBERS = {
     *suite_schema.NUMBER_COLUMNS, "run", "runs", "metric_median", "metric_min", "metric_max", "saturated_runs",

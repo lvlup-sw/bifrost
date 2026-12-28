@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-set -euo pipefail
-cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+source "$(dirname "$0")/lib.sh"
 
 if [[ $# -gt 1 ]]; then
   echo 'Usage: scripts/ci/conventions.sh [base commit]' >&2
   exit 2
 fi
 
-base=$(git rev-parse --verify "${1:-HEAD^1}^{commit}")
+# Without an argument, compare with the base of the build. For a merge group or the top of a stack, that is trunk and not
+# the entry or layer below, so an exemption cannot reach main through a layer that is dropped.
+base=$(git rev-parse --verify "${1:-$(base_sha)}^{commit}")
 subject=$(git rev-parse HEAD)
 report=${LVLUP_POLICY_REPORT:-artifacts/conventions.json}
 

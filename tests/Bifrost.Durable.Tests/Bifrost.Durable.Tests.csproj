@@ -5,7 +5,7 @@
   <ItemGroup>
     <!-- GetBifrostAnalyzerFiles also hands the compiler the generator's Cronos dependency, which schedule catalogs need. -->
     <ProjectReference Include="../../src/Bifrost.Generators/Bifrost.Generators.csproj" Targets="GetBifrostAnalyzerFiles" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
-    <Compile Include="../../verification/benchmarks/postgres-grant-next/HostedGrantExperiment.cs" Link="HostedGrantExperiment.cs" />
+    <Compile Include="../../benchmarks/engines/postgres-grant-next/HostedGrantExperiment.cs" Link="HostedGrantExperiment.cs" />
     <Compile Include="../Shared/BifrostOperatorParity.cs" Link="BifrostOperatorParity.cs" />
     <Compile Include="../Shared/TestTiming.cs" Link="TestTiming.cs" />
     <Compile Include="../Shared/ExchangeCounter.cs" Link="ExchangeCounter.cs" />

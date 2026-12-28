@@ -48,8 +48,8 @@ At a depth of 20,000 jobs, batching grants and completions cut Bifrost's measure
 
 ## Reproduce
 
-From a clean checkout, run the following with .NET 10, Python 3, Git and Podman. Provide a new output directory. The driver builds the production integration with an isolated benchmark overlay, runs the indexed assertions and crash driver, checks out the pinned upstream Warp commit and creates a disposable local PostgreSQL server. The Bifrost CSV includes time from the first grant request and a separate clock between observed completion commits. Warp's JSON also includes statements, WAL and observed database commits per job. [Benchmark source and SQL](../../../verification/benchmarks/postgres-grant-next/)
+From a clean checkout, run the following with .NET 10, Python 3, Git and Podman. Provide a new output directory. The driver builds the production integration with an isolated benchmark overlay, runs the indexed assertions and crash driver, checks out the pinned upstream Warp commit and creates a disposable local PostgreSQL server. The Bifrost CSV includes time from the first grant request and a separate clock between observed completion commits. Warp's JSON also includes statements, WAL and observed database commits per job. [Benchmark source and SQL](../../../benchmarks/engines/postgres-grant-next/)
 
 ```bash
-python3 verification/benchmarks/postgres-grant-next/compare.py /tmp/bifrost-warp-results
+python3 benchmarks/engines/postgres-grant-next/compare.py /tmp/bifrost-warp-results
 ```

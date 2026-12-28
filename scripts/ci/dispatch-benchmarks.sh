@@ -24,7 +24,7 @@ python_tests() {
 # bifrost.slnx does not have the drivers, because they need packages of the other engines.
 build_drivers() {
   local project
-  for project in "$bench"/*/*.csproj; do
+  for project in "$bench"/*/*.csproj verification/distributed-workflows/CombinerBench/CombinerBench.csproj; do
     echo "--- Building $(basename "$project" .csproj)"
     dotnet build "$project" -c Release
   done

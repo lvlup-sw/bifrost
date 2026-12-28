@@ -2,10 +2,10 @@
 """Refresh the benchmarks site's shootout data from one compare.py session.
 
 Reads summary.csv and host.json from a compare.py output directory and rewrites the environment and
-shootoutArms of benchmarks/src/data/migration-replay.json. The historical migration acts, their reference lines and the WAL-compaction rows
+shootoutArms of benchmarks/site/src/data/migration-replay.json. The historical migration acts, their reference lines and the WAL-compaction rows
 are kept as they are, because they come from the earlier i9-13900K session. Every number written is a median over the session's rounds, with its range alongside.
 
-Usage: postgres-dispatch-site-data.py <compare.py output dir> [--data benchmarks/src/data/migration-replay.json]
+Usage: postgres-dispatch-site-data.py <compare.py output dir> [--data benchmarks/site/src/data/migration-replay.json]
 """
 import argparse
 from collections import defaultdict
@@ -180,7 +180,7 @@ def validate_cells(session: Path, summaries: list[dict], rounds: int, *, paced: 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("session", type=Path)
-    parser.add_argument("--data", type=Path, default=ROOT / "benchmarks/src/data/migration-replay.json")
+    parser.add_argument("--data", type=Path, default=ROOT / "benchmarks/site/src/data/migration-replay.json")
     args = parser.parse_args()
 
     host = json.loads((args.session / "host.json").read_text(encoding="utf-8"))

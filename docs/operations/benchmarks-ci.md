@@ -2,7 +2,7 @@
 
 Bifrost tracks microbenchmarks, scheduling probes, and concurrency soak campaigns across two surfaces:
 
-1. **Interactive web explorer** (`benchmarks/`), built with Astro 7 and Apache ECharts and deployed to Cloudflare Workers Static Assets via `cf`.
+1. **Interactive web explorer** (`benchmarks/site/`), built with Astro 7 and Apache ECharts and deployed to Cloudflare Workers Static Assets via `cf`.
 2. **Automated regression tracking** using `scripts/normalize-benchmarks.mjs` and Bencher (`bencher run --adapter json_v0`: the normalizer writes BMF version 0), wired into Buildkite and the manual GitHub Actions full benchmark workflow.
 
 ## Two-Tier Buildkite Architecture
@@ -47,7 +47,7 @@ In `lvlup-sw/.github`, `python3 -m ci.workloads.pipeline_policy --check-enrolled
 If the pipeline is unavailable, deploy from a clean checkout of `origin/main` with the `cf` CLI. Name the account explicitly:
 
 ```bash
-cd benchmarks
+cd benchmarks/site
 npm ci
 npm run build
 npm run cf:check
@@ -63,7 +63,7 @@ No CI step measures the cross-engine suites in `verification/benchmarks/postgres
 - `scripts/ci/dispatch-benchmarks.sh python` runs only the Python tests of the harness, of `azure-gate.sh` and of `suite-site-data.py`. They use a stub driver and stubs of `az` and `ssh`, so they need no container, .NET build or Go build. `scripts/ci/fast-gates.sh` runs them if the branch changes those files.
 - The `coverage` step builds `tests/Bifrost.DispatchBenchmarks.Tests` with the solution and runs it without a database. These tests cover the C# library in `verification/benchmarks/postgres-dispatch/Shared`. The counter tests need a server, so this step skips them and `dispatch-benchmarks` runs them. The [library README](../../verification/benchmarks/postgres-dispatch/Shared/README.md#test-it) tells how to run them.
 - `qualify.py --suites SESSION REVISION` is the gate for a session of Suites A to D. Run it before you publish. `qualify.py SESSION REVISION` is the gate for the baseline.
-- `suite-site-data.py SESSION REVISION` in `scripts/benchmarks/` runs the gate and then writes the session to `benchmarks/src/data/suites.json`, the only source of the suite explorer. `--plan` refreshes the list of planned workloads after a change of `profile.json` or `matrix.json`. A test fails if that list is old.
+- `suite-site-data.py SESSION REVISION` in `scripts/benchmarks/` runs the gate and then writes the session to `benchmarks/site/src/data/suites.json`, the only source of the suite explorer. `--plan` refreshes the list of planned workloads after a change of `profile.json` or `matrix.json`. A test fails if that list is old.
 
 The [harness README](../../verification/benchmarks/postgres-dispatch/README.md#suites-a-to-d) tells how to run, resume, qualify, read and publish a session. `scripts/bench/azure-gate.sh` runs one on an Azure VM.
 
@@ -98,7 +98,7 @@ node scripts/normalize-benchmarks.mjs \
 Preview and verify the Astro + ECharts site and Cloudflare Workers bundle:
 
 ```bash
-cd benchmarks
+cd benchmarks/site
 npm ci
 npm run typecheck
 npm run build

@@ -338,7 +338,7 @@ invariants:
       - docs/designs/2026-12-17-portable-workflows-dotnet-runtime.md
       - eng/conventions/exceptions.json
       - src/Bifrost.Durable/Workflow/Execution/DirectStepExecutionService.cs
-      - src/Bifrost.Server/ServerStepStore.cs
+      - src/Bifrost.Server/Storage/ServerStepStore.cs
       - src/Bifrost.Agents.AgentFramework.Npgsql/PostgresDurableAgentSessionStore.cs
     severity:
       default: blocking
@@ -681,7 +681,7 @@ invariants:
     applies-to:
       - verification/benchmarks/**
       - scripts/benchmarks/**
-      - benchmarks/**
+      - benchmarks/site/**
     summary: >
       Owner: The benchmark harness owner for each workflow arm and publication
       pipeline. Cross-engine and internal workflow benchmarks compare equivalent

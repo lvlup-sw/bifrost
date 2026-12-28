@@ -75,10 +75,10 @@ docs/.astro/
 docs/dist/
 
 # Interactive benchmarks site (Astro + Cloudflare)
-benchmarks/.astro/
-benchmarks/dist/
-benchmarks/.cloudflare/
-benchmarks/.wrangler/
+benchmarks/site/.astro/
+benchmarks/site/dist/
+benchmarks/site/.cloudflare/
+benchmarks/site/.wrangler/
 
 # VitePress (legacy — kept for safety during transition)
 docs/.vitepress/cache/

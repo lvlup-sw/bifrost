@@ -136,7 +136,8 @@ public sealed class RepositoryEnrollmentInventoryTests
                 || path.StartsWith("samples/", StringComparison.Ordinal)
                 || path.StartsWith("contracts/", StringComparison.Ordinal)
                 || path.StartsWith("scripts/", StringComparison.Ordinal)
-                || path.StartsWith("verification/", StringComparison.Ordinal))
+                || path.StartsWith("verification/", StringComparison.Ordinal)
+                || path.StartsWith("benchmarks/", StringComparison.Ordinal))
             {
                 ring3.Add(path);
             }

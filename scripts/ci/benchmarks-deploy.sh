@@ -30,7 +30,7 @@ if [[ "$mode" == plan ]]; then
   if [[ "$BUILDKITE_SOURCE" == webhook ]]; then
     git rev-parse -q --verify 'HEAD^' >/dev/null || git fetch --quiet --no-tags --deepen=1 origin
     if git rev-parse -q --verify 'HEAD^' >/dev/null &&
-      git diff --quiet 'HEAD^' HEAD -- benchmarks src/Bifrost.Benchmarks scripts/normalize-benchmarks.mjs \
+      git diff --quiet 'HEAD^' HEAD -- benchmarks/site src/Bifrost.Benchmarks scripts/normalize-benchmarks.mjs \
         scripts/normalize-benchmarks.test.mjs scripts/ci/benchmarks-deploy.sh .buildkite/benchmarks-deploy.yml; then
       echo 'This commit does not change benchmarks or the dashboard; nothing to run.'
       exit 0
@@ -47,8 +47,8 @@ export ASTRO_TELEMETRY_DISABLED=1
 
 if [[ "$mode" == verify ]]; then
   isolated node --test scripts/normalize-benchmarks.test.mjs
-  cd "$root/benchmarks"
-  [[ -f package-lock.json ]] || fail 'benchmarks/package-lock.json is required'
+  cd "$root/benchmarks/site"
+  [[ -f package-lock.json ]] || fail 'benchmarks/site/package-lock.json is required'
   isolated npm ci --no-audit --no-fund
   isolated npm run typecheck
   isolated npm run build
@@ -104,11 +104,11 @@ buildkite-agent artifact download 'ci-out/benchmark-results/run-summary.json' "$
 
 isolated node scripts/normalize-benchmarks.mjs \
   --summary "$root/ci-out/benchmark-results/run-summary.json" \
-  --merge-history "$root/benchmarks/src/data/runs.json" \
+  --merge-history "$root/benchmarks/site/src/data/runs.json" \
   --max-history 100
 
-cd "$root/benchmarks"
-[[ -f package-lock.json ]] || fail 'benchmarks/package-lock.json is required'
+cd "$root/benchmarks/site"
+[[ -f package-lock.json ]] || fail 'benchmarks/site/package-lock.json is required'
 isolated npm ci --ignore-scripts --no-audit --no-fund
 isolated npm run build
 

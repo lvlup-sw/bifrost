@@ -1,6 +1,6 @@
 <Project>
   <!-- DR-18 / DR-20: every Ring 1 (src/), Ring 2 (tests/, samples/*.Tests) and Ring 3 (eng/, samples/,
-       scripts/, verification/) project loads the internal BFI analyzer (eng/Bifrost.Analyzers). Only exact-pinned
+       scripts/, verification/, benchmarks/) project loads the internal BFI analyzer (eng/Bifrost.Analyzers). Only exact-pinned
        Ring 4 structural exclusions are omitted (verified by RepositoryEnrollmentInventoryTests). -->
   <PropertyGroup>
     <_BifrostIsRing4Exclusion Condition="$(_BifrostProjectPath.StartsWith('eng/Bifrost.Analyzers/')) Or $(_BifrostProjectPath.StartsWith('templates/')) Or $(_BifrostProjectPath.StartsWith('tests/basileus-smoke/')) Or $(_BifrostProjectPath.StartsWith('tests/bifrost-primitive-roles/')) Or $(_BifrostProjectPath.StartsWith('tests/bifrost-queue-smoke/')) Or $(_BifrostProjectPath.StartsWith('tests/package-consumers/')) Or $(_BifrostProjectPath.StartsWith('verification/benchmarks/postgres-dispatch/ExternalSchedulersBench/'))">true</_BifrostIsRing4Exclusion>
