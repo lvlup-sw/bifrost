@@ -36,8 +36,9 @@ namespace Bifrost.Analyzers.Rules;
 /// </description></item>
 /// <item><description><c>new NpgsqlCommandBuilder</c>, in every type.</description></item>
 /// <item><description>
-/// A read of <c>NpgsqlDbType.Array</c>, or a cast of a constant number that carries its flag, outside
-/// <see cref="ArrayOwners"/> (<c>PgParamBuilder</c>).
+/// A read of <c>NpgsqlDbType.Array</c>, a cast of a constant number that carries its flag, or construction of
+/// an array parameter outside <see cref="ArrayOwners"/> (<c>PgParamBuilder</c>). A prepared statement may
+/// still look up an array type or reuse an existing typed parameter.
 /// </description></item>
 /// <item><description>
 /// <c>IsDBNull</c> and <c>IsDBNullAsync</c> of <c>DbDataReader</c>, outside <see cref="NullCheckOwners"/>
@@ -109,7 +110,7 @@ internal static class CanonicalPostgresPlumbingRule
     /// <summary>The list of the types that may build an <c>NpgsqlDataSource</c>.</summary>
     public const string DataSourceOwners = "dataSourceOwners";
 
-    /// <summary>The list of the types that may set <c>NpgsqlDbType.Array</c>.</summary>
+    /// <summary>The types that may set <c>NpgsqlDbType.Array</c> and construct array parameters.</summary>
     public const string ArrayOwners = "arrayOwners";
 
     /// <summary>The list of the types that may call <c>IsDBNull</c> and <c>IsDBNullAsync</c>.</summary>
@@ -184,7 +185,7 @@ internal static class CanonicalPostgresPlumbingRule
         start.RegisterOperationAction(checker.CheckAssignment, OperationKind.SimpleAssignment, OperationKind.CompoundAssignment);
         start.RegisterOperationAction(checker.CheckFieldReference, OperationKind.FieldReference);
         start.RegisterOperationAction(checker.CheckEventReference, OperationKind.EventReference);
-        start.RegisterSyntaxNodeAction(checker.CheckCast, SyntaxKind.CastExpression);
+        start.RegisterOperationAction(checker.CheckCast, OperationKind.Conversion);
         start.RegisterSyntaxNodeAction(checker.CheckCatch, SyntaxKind.CatchClause);
     }
 }

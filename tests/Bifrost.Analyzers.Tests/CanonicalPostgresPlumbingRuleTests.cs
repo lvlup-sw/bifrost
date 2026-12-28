@@ -521,6 +521,123 @@ public sealed class CanonicalPostgresPlumbingRuleTests
     }
 
     [Test]
+    public async Task RawArrayParameterConstructionFailsWithoutAnExplicitArrayFlag()
+    {
+        var run = await RunAsync("""
+            using PgParamBuilder = Fixture.Owners.Params;
+            using Keys = Npgsql.NpgsqlParameter<System.Guid[]>;
+
+            namespace Fixture
+            {
+                public static class Caller
+                {
+                    public static void Bind(NpgsqlCommand command, int[] ids, Guid[] keys)
+                    {
+                        command.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = PgParamBuilder.ArrayType(NpgsqlDbType.Integer) });
+                        command.Parameters.Add(new Keys("keys", keys));
+                        NpgsqlParameter<int[]> inferred = new();
+                        NpgsqlParameter boxed = new("ids", (object)ids);
+                        command.Parameters.Add(new NpgsqlParameter { Value = ids });
+                        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = PgParamBuilder.ArrayType(NpgsqlDbType.Text) });
+                        command.Parameters.Add(new NpgsqlParameter<byte[][]>());
+                        command.Parameters.Add(new NpgsqlParameter<char[]>("chars", PgParamBuilder.ArrayType(NpgsqlDbType.Char)));
+                    }
+                }
+            }
+
+            namespace Fixture.Owners
+            {
+                public static class Params
+                {
+                    public static NpgsqlDbType ArrayType(NpgsqlDbType element) => NpgsqlDbType.Array | element;
+                    public static NpgsqlParameter<int[]> Bind(int[] ids) => new("ids", ids);
+                }
+            }
+            """);
+
+        await Assert.That(run.Ids.Distinct()).IsEquivalentTo([BfiCatalog.Bfi020]);
+        await Assert.That(run.Findings.Select(finding => finding.Line)).IsEquivalentTo(
+        [
+            run.LineOf("new NpgsqlParameter<int[]>"),
+            run.LineOf("new Keys"),
+            run.LineOf("inferred = new()"),
+            run.LineOf("boxed = new"),
+            run.LineOf("new NpgsqlParameter { Value"),
+            run.LineOf("new NpgsqlParameter { NpgsqlDbType"),
+            run.LineOf("new NpgsqlParameter<byte[][]>"),
+            run.LineOf("new NpgsqlParameter<char[]>"),
+        ]);
+        await Assert.That(run.Findings[0].Message).Contains("'new NpgsqlParameter<int[]>' is raw Postgres plumbing in Fixture.Caller.Bind");
+        await Assert.That(run.Findings[0].Message).Contains("PgParamBuilder.Array<T>(elementDbType, PooledUnnestColumn<T>)");
+    }
+
+    [Test]
+    public async Task ScalarBuffersPreparedTypeLookupsAndUnrelatedParametersAreValid()
+    {
+        var run = await RunAsync("""
+            using PgParamBuilder = Fixture.Owners.Params;
+            namespace Fixture
+            {
+                public sealed class OtherParameter<T> { public T? Value { get; set; } }
+
+                public static class Caller
+                {
+                    public static NpgsqlDbType ArrayType(NpgsqlDbType element) => element;
+
+                    public static void Prepare(NpgsqlCommand command, byte[] payload, char[] text)
+                    {
+                        NpgsqlParameter<byte[]> bytes = new("data", payload) { NpgsqlDbType = NpgsqlDbType.Bytea };
+                        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Jsonb, Value = payload });
+                        command.Parameters.Add(new NpgsqlParameter<char[]> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = text });
+                        command.Parameters.Add(new NpgsqlParameter<long>("id", ArrayType(NpgsqlDbType.Bigint)));
+                        NpgsqlDbType[] signature = [PgParamBuilder.ArrayType(NpgsqlDbType.Integer), NpgsqlDbType.Bigint];
+                        var prepared = (NpgsqlParameter<int[]>)command.Parameters[0];
+                        var columns = new NpgsqlParameter<int[]>[2];
+                        var other = new OtherParameter<int[]> { Value = [1, 2] };
+                        var lookalike = new Other.NpgsqlParameter<int[]>();
+                    }
+                }
+            }
+
+            namespace Fixture.Owners
+            {
+                public static class Params
+                {
+                    public static NpgsqlDbType ArrayType(NpgsqlDbType element) => NpgsqlDbType.Array | element;
+                }
+            }
+
+            namespace Other { public sealed class NpgsqlParameter<T> { } }
+            """);
+
+        await Assert.That(run.Findings).IsEmpty();
+    }
+
+    [Test]
+    public async Task ExplicitArrayFlagsTakePrecedenceOverEnclosingCastsAndConstructions()
+    {
+        var run = await RunAsync("""
+            using Kind = NpgsqlTypes.NpgsqlDbType;
+            namespace Fixture;
+
+            public static class Caller
+            {
+                public static void Bind()
+                {
+                    NpgsqlParameter<long[]> byName = new("ids", (Kind)(int)(Kind.Array | Kind.Bigint));
+                    NpgsqlParameter<long[]> byNumber = new() { NpgsqlDbType = (Kind)(int.MinValue | 19) };
+                }
+            }
+            """);
+
+        await Assert.That(run.Ids).IsEquivalentTo([BfiCatalog.Bfi020, BfiCatalog.Bfi020]);
+        await Assert.That(run.Findings[0].Line).IsEqualTo(run.LineOf("byName = new"));
+        await Assert.That(run.Findings[0].Message).Contains("'NpgsqlDbType.Array'");
+        await Assert.That(run.Findings[1].Line).IsEqualTo(run.LineOf("byNumber = new"));
+        await Assert.That(run.Findings[1].Message).Contains("'NpgsqlDbType.Array as a number'");
+    }
+
+    [Test]
     public async Task TheArrayFlagInItsOwnerIsValidAndInTheReaderOwnerFails()
     {
         var run = await RunAsync("""

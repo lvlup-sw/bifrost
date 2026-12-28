@@ -51,6 +51,8 @@ internal sealed class CanonicalPostgresPlumbingSymbols
         this.AddCreations(cache.GetTypesByMetadataName("Npgsql.NpgsqlCommandBuilder"), Creation.CommandBuilder);
         this.AddCreations(this.DataSourceBuilders, Creation.DataSourceBuilder);
         this.AddCreations(created, Creation.Command);
+        this.AddCreations(cache.GetTypesByMetadataName("Npgsql.NpgsqlParameter"), Creation.Parameter);
+        this.AddCreations(cache.GetTypesByMetadataName("Npgsql.NpgsqlParameter`1"), Creation.Parameter);
     }
 
     /// <summary>What the construction of a type means to the rule.</summary>
@@ -70,6 +72,9 @@ internal sealed class CanonicalPostgresPlumbingSymbols
 
         /// <summary>An <c>NpgsqlCommand</c> or an <c>NpgsqlBatchCommand</c>, whose text arguments the rule reads.</summary>
         Command,
+
+        /// <summary>An <c>NpgsqlParameter</c> or <c>NpgsqlParameter&lt;T&gt;</c>, whose array bindings belong to the array owner.</summary>
+        Parameter,
     }
 
     /// <summary>Gets <c>NpgsqlConnection</c>.</summary>

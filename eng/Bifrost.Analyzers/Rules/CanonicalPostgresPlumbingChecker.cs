@@ -8,6 +8,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using Bifrost.Analyzers.Configuration;
+using Bifrost.Analyzers.Shared;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
@@ -120,7 +121,7 @@ internal sealed class CanonicalPostgresPlumbingChecker
     public void CheckMethodReference(OperationAnalysisContext context) =>
         this.CheckMethod(context, ((IMethodReferenceOperation)context.Operation).Method);
 
-    /// <summary>Checks a construction: a raw connection, a command builder, a data source builder, or the text of a command.</summary>
+    /// <summary>Checks a connection, builder, command text or array parameter at construction.</summary>
     /// <param name="context">The operation context.</param>
     public void CheckCreation(OperationAnalysisContext context)
     {
@@ -134,6 +135,12 @@ internal sealed class CanonicalPostgresPlumbingChecker
         if (kind == CanonicalPostgresPlumbingSymbols.Creation.Command)
         {
             this.CheckTextArguments(context, creation.Arguments);
+            return;
+        }
+
+        if (kind == CanonicalPostgresPlumbingSymbols.Creation.Parameter)
+        {
+            this.CheckArrayParameter(context, creation);
             return;
         }
 
@@ -189,28 +196,15 @@ internal sealed class CanonicalPostgresPlumbingChecker
     /// Checks a cast to <c>NpgsqlDbType</c> of a constant number that carries the array flag, which would set the flag
     /// without naming it.
     /// </summary>
-    /// <param name="context">The syntax context.</param>
-    public void CheckCast(SyntaxNodeAnalysisContext context)
+    /// <param name="context">The operation context.</param>
+    public void CheckCast(OperationAnalysisContext context)
     {
-        var cast = (CastExpressionSyntax)context.Node;
-        if (cast.Type.GetLastToken().ValueText != DbTypeName)
+        if (!this.IsNumericArrayFlag(context.Operation) || this.ContainsArrayFlag(context.Operation))
         {
             return;
         }
 
-        var constant = context.SemanticModel.GetConstantValue(cast, context.CancellationToken);
-        if (!constant.HasValue || constant.Value is not int bits || bits >= 0)
-        {
-            return;
-        }
-
-        var type = context.SemanticModel.GetTypeInfo(cast, context.CancellationToken).Type;
-        if (type is null || !CanonicalPostgresPlumbingSymbols.Contains(this.symbols.DbTypes, type.OriginalDefinition))
-        {
-            return;
-        }
-
-        this.array.Report(this.reporter, context.ReportDiagnostic, context.ContainingSymbol, cast.GetLocation(), DbTypeName + ".Array as a number");
+        this.Report(context, this.array, context.Operation.Syntax.GetLocation(), DbTypeName + ".Array as a number");
     }
 
     /// <summary>Checks a catch clause that retries a Postgres fault in a loop.</summary>
@@ -234,6 +228,11 @@ internal sealed class CanonicalPostgresPlumbingChecker
 
     private static HashSet<string> Set(ImmutableArray<string> names) => new(names, StringComparer.Ordinal);
 
+    /// <summary>One-dimensional byte and character arrays also represent scalar binary, JSON and text values.</summary>
+    private static bool IsArrayPayload(ITypeSymbol? type) =>
+        type is IArrayTypeSymbol array
+        && !(array.IsSZArray && array.ElementType.SpecialType is SpecialType.System_Byte or SpecialType.System_Char);
+
     private static Location NameLocation(SyntaxNode syntax)
     {
         var target = syntax is InvocationExpressionSyntax invocation ? invocation.Expression : syntax;
@@ -244,6 +243,68 @@ internal sealed class CanonicalPostgresPlumbingChecker
             _ => target.GetLocation(),
         };
     }
+
+    private void CheckArrayParameter(OperationAnalysisContext context, IObjectCreationOperation creation)
+    {
+        if (creation.Type is not INamedTypeSymbol type || !this.BindsArray(type, creation) || this.ContainsArrayFlag(creation))
+        {
+            return;
+        }
+
+        this.Report(context, this.array, creation.Syntax.GetLocation(), "new " + type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat));
+    }
+
+    private bool BindsArray(INamedTypeSymbol type, IObjectCreationOperation creation)
+    {
+        if (type.TypeArguments.Length == 1 && IsArrayPayload(type.TypeArguments[0]))
+        {
+            return true;
+        }
+
+        foreach (var argument in creation.Arguments)
+        {
+            if (this.IsArrayBinding(argument.Value))
+            {
+                return true;
+            }
+        }
+
+        foreach (var item in creation.Initializer?.Initializers ?? ImmutableArray<IOperation>.Empty)
+        {
+            if (item is ISimpleAssignmentOperation { Target: IPropertyReferenceOperation { Property.Name: "Value" or "TypedValue" or DbTypeName } } assignment
+                && this.IsArrayBinding(assignment.Value))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private bool IsArrayBinding(IOperation value)
+    {
+        var input = RoslynUnwrap.BuiltInConversions(value);
+        return IsArrayPayload(input.Type)
+            || (input is IInvocationOperation { TargetMethod: { IsStatic: true, Name: "ArrayType" } method } && this.array.Owns(method));
+    }
+
+    /// <summary>The flag itself has a more precise diagnostic than an enclosing cast or parameter creation.</summary>
+    private bool ContainsArrayFlag(IOperation root)
+    {
+        foreach (var part in root.Descendants())
+        {
+            if ((part is IFieldReferenceOperation field && this.symbols.IsArrayMember(field.Field)) || this.IsNumericArrayFlag(part))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private bool IsNumericArrayFlag(IOperation operation) =>
+        operation is IConversionOperation { IsImplicit: false, ConstantValue: { HasValue: true, Value: int bits }, Type: { } type }
+        && bits < 0 && CanonicalPostgresPlumbingSymbols.Contains(this.symbols.DbTypes, type.OriginalDefinition);
 
     private void CheckMethod(OperationAnalysisContext context, IMethodSymbol method)
     {
@@ -332,9 +393,11 @@ internal sealed class CanonicalPostgresPlumbingChecker
             this.ownerText = !namesOwners ? null : owners.IsEmpty ? "no type" : string.Join(" or ", owners);
         }
 
+        public bool Owns(ISymbol? symbol) => TypeNames.EnclosingIn(symbol, this.owners) is not null;
+
         public void Report(RuleReporter reporter, Action<Diagnostic> report, ISymbol? containing, Location location, string symbol)
         {
-            if (TypeNames.EnclosingIn(containing, this.owners) is not null)
+            if (this.Owns(containing))
             {
                 return;
             }
