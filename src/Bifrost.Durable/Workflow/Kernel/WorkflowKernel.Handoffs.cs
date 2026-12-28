@@ -763,8 +763,9 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     {
         string[] batchTenants = rows is null ? state.Tenants : Pick(state.Tenants, rows);
         string[] batchScopes = rows is null ? state.Scopes : Pick(state.Scopes, rows);
+        using var columns = PooledUnnestBatch.Open();
         await using var cmd = new NpgsqlCommand { Connection = connection };
-        bool withSideRecords = this.PopulateFusedStepHandoffCommandParameters(cmd, state, kernel, rows, batchTenants, batchScopes);
+        bool withSideRecords = this.PopulateFusedStepHandoffCommandParameters(cmd, columns, state, kernel, rows, batchTenants, batchScopes);
         await using var call = await this.EnterFenceAsync(CancellationToken.None, batchTenants, batchScopes);
         if (kernel)
         {
@@ -777,6 +778,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
     private bool PopulateFusedStepHandoffCommandParameters(
         NpgsqlCommand cmd,
+        PooledUnnestBatch columns,
         FusedStepHandoffFlushState state,
         bool kernel,
         List<int>? rows,
@@ -816,7 +818,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             PgParamBuilder.For(cmd.Parameters).Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(rows is null ? state.InvocationIds : Pick(state.InvocationIds, rows)));
         }
 
-        return state.SideRecords is not null && state.SideRecords.TryAddParameters(cmd.Parameters, rows);
+        return state.SideRecords is not null && state.SideRecords.TryAddParameters(cmd.Parameters, columns, rows);
     }
 
     private async Task ExecuteKernelStepHandoffCommandAsync(
@@ -1242,7 +1244,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         var (connection, rented) = await this.OpenWorkflowBatchConnectionAsync();
         try
         {
-            await using var cmd = this.CreateCrossPoolHandoffCommand(connection, state);
+            using var columns = PooledUnnestBatch.Open();
+            await using var cmd = this.CreateCrossPoolHandoffCommand(connection, state, columns);
             await using var call = await this.EnterFenceAsync(CancellationToken.None, state.Tenants, state.Scopes);
             await this.ReadCrossPoolHandoffRowsAsync(call, cmd, batch, state);
             await this.ReturnWorkflowBatchConnectionAsync(connection, rented, faulted: false);
@@ -1303,7 +1306,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         return state;
     }
 
-    private NpgsqlCommand CreateCrossPoolHandoffCommand(NpgsqlConnection connection, CrossPoolHandoffFlushState state)
+    private NpgsqlCommand CreateCrossPoolHandoffCommand(NpgsqlConnection connection, CrossPoolHandoffFlushState state, PooledUnnestBatch columns)
     {
         using var setup = ResourceAcquisition.Own(new NpgsqlCommand { Connection = connection });
         var cmd = setup.Value;
@@ -1334,7 +1337,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(state.TenantLimits));
         cmd.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = this.StepLeaseDuration });
         cmd.Parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = true });
-        bool withSideRecords = state.SideRecords is not null && state.SideRecords.TryAddParameters(cmd.Parameters, included: null);
+        bool withSideRecords = state.SideRecords is not null && state.SideRecords.TryAddParameters(cmd.Parameters, columns, included: null);
         if (state.AnyCarrier)
         {
             PgParamBuilder.For(cmd.Parameters)
