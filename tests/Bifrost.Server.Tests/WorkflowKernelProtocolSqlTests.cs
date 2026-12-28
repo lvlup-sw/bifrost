@@ -1367,6 +1367,11 @@ public sealed partial class WorkflowKernelProtocolSqlTests
 
         public NpgsqlDataSource Source { get; }
 
+        /// <summary>
+        /// Each checkout starts with fresh plans. The setup can cache a sequential scan in an operator trigger
+        /// before the measured kernel function pins its plan. Reset on close and no prepared statements let
+        /// Npgsql discard those plans when the setup returns its connection.
+        /// </summary>
         public static async Task<KernelDatabase> CreateAsync()
         {
             string? baseConnection = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN");
@@ -1384,7 +1389,13 @@ public sealed partial class WorkflowKernelProtocolSqlTests
                 await create.ExecuteNonQueryAsync();
             }
 
-            var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(baseConnection) { Database = name }.ConnectionString);
+            var settings = new NpgsqlConnectionStringBuilder(baseConnection)
+            {
+                Database = name,
+                MaxAutoPrepare = 0,
+                NoResetOnClose = false,
+            };
+            var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings);
             var database = new KernelDatabase(baseConnection, name, source);
             try
             {
