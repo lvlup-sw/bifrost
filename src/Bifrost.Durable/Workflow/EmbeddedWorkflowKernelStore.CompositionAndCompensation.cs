@@ -595,6 +595,23 @@ internal static partial class EmbeddedWorkflowKernelStore
         WorkflowKernel.RollbackRecord? Row,
         TimeSpan? RetryDelay);
 
+    /// <summary>What the start of the rollback of an unhandled step failure did. The set is closed.</summary>
+    internal abstract record KernelFailureRollback
+    {
+        private KernelFailureRollback()
+        {
+        }
+
+        /// <summary>The first rollback step committed under the claim of the failed step.</summary>
+        internal sealed record Started : KernelFailureRollback;
+
+        /// <summary>Nothing committed: the run has no entry to roll back, or the claim did not hold.</summary>
+        internal sealed record NotStarted : KernelFailureRollback;
+
+        /// <summary>Nothing committed: a compensation function of the program failed, so the run must go to review.</summary>
+        internal sealed record PlanFailed(Exception Error) : KernelFailureRollback;
+    }
+
     /// <summary>
     /// Reads the ledger entries of a run and of its fork arms that are not rolled back, newest first, with no lock. The
     /// commit of the rollback step checks the revision of the run, and a mark changes only an entry that is not rolled back.
@@ -1089,8 +1106,13 @@ internal static partial class EmbeddedWorkflowKernelStore
     /// rolled back. The step lease of the failed step is the claim: the first rollback step commits under it, as one call
     /// of <c>commit_transition_v1</c> with the marks of its synchronous compensations.
     /// </summary>
-    /// <returns>True when the rollback began. False when the run has no pending entry or the claim did not hold.</returns>
-    internal static async Task<bool> TryStartUnhandledKernelFailureRollbackAsync(
+    /// <remarks>
+    /// The plan runs the compensation functions of the program and reads no store. So each exception of the plan other than
+    /// a cancellation is a fault of the program that repeats on each try: the method then writes nothing and gives the
+    /// fault, and the caller moves the run to review (DR-5). A fault of the store leaves the method.
+    /// </remarks>
+    /// <returns>What the attempt did.</returns>
+    internal static async Task<KernelFailureRollback> TryStartUnhandledKernelFailureRollbackAsync(
         EmbeddedWorkflowKernelService kernelService,
         WorkflowKernel kernel,
         NpgsqlDataSource dataSource,
@@ -1113,11 +1135,21 @@ internal static partial class EmbeddedWorkflowKernelStore
         WorkflowKernel.CarrierLeaseClaim? carrierClaim = null)
     {
         var pending = await ReadFailureRollbackLedgerAsync(dataSource, runIdentity, failedRecords, cancellationToken);
-        if (PlanKernelFailureRollback(
-                activations, routes, defaultPool, runIdentity, expectedRevision, currentState, currentLoops, pending, runOriginJson, failureReason,
-                nowUtc) is not { } step)
+        KernelRollbackStep step;
+        try
         {
-            return false;
+            if (PlanKernelFailureRollback(
+                    activations, routes, defaultPool, runIdentity, expectedRevision, currentState, currentLoops, pending, runOriginJson, failureReason,
+                    nowUtc) is not { } planned)
+            {
+                return new KernelFailureRollback.NotStarted();
+            }
+
+            step = planned;
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            return new KernelFailureRollback.PlanFailed(error);
         }
 
         var unwound = await CommitKernelTransitionAsync(
@@ -1137,11 +1169,11 @@ internal static partial class EmbeddedWorkflowKernelStore
             carriers: kernelService);
         if (!unwound.Applied)
         {
-            return false;
+            return new KernelFailureRollback.NotStarted();
         }
 
         NotifyKernelAfterTransitionCommit(kernelService, unwound);
-        return true;
+        return new KernelFailureRollback.Started();
     }
 
     /// <summary>
