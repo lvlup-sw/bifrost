@@ -397,7 +397,7 @@ public sealed class DuplicateAttemptStepKeyAnalyzer : DiagnosticAnalyzer
     }
 
     private static ExpressionSyntax UnwrapReceiver(ExpressionSyntax expression) =>
-        RoslynUnwrap.TransparentSyntax(expression) ?? expression;
+        RoslynUnwrap.TransparentSyntax(expression, includeCasts: false, includeChecked: false) ?? expression;
 
     private static string ResolveDisplayContainerName(SyntaxNode node, ISymbol? containingSymbol)
     {

@@ -175,6 +175,36 @@ public sealed class DuplicateAttemptStepKeyAnalyzerTests
     }
 
     [Test]
+    public async Task SameKeyOnDistinctConvertedContextsProducesZeroDiagnostics()
+    {
+        const string source = """
+            using System.Text.Json.Serialization.Metadata;
+            using System.Threading.Tasks;
+            using Bifrost.Execution;
+            using Bifrost.Server.Sdk;
+
+            public sealed record Pair(JobAttemptContext Job, HandlerAttemptContext Handler)
+            {
+                public static explicit operator JobAttemptContext(Pair value) => value.Job;
+                public static explicit operator HandlerAttemptContext(Pair value) => value.Handler;
+            }
+
+            public static class Handlers
+            {
+                public static async ValueTask<int> HandleAsync(Pair pair, JsonTypeInfo<int> typeInfo)
+                {
+                    int first = await ((JobAttemptContext)pair).RunAsync("charge", typeInfo, _ => ValueTask.FromResult(1));
+                    int second = await ((HandlerAttemptContext)pair).RunAsync("charge", _ => ValueTask.FromResult(2));
+                    return first + second;
+                }
+            }
+            """;
+
+        var diagnostics = await RunAnalyzerAsync(source);
+        await Assert.That(diagnostics).IsEmpty();
+    }
+
+    [Test]
     public async Task SameKeyOnContextsOfTwoDifferentInstancesProducesZeroDiagnostics()
     {
         const string source = """

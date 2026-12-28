@@ -4207,7 +4207,7 @@ internal static partial class ActionCompositionAnalyzer
         RoslynUnwrap.Parens(expression) ?? expression;
 
     private static ExpressionSyntax Unwrap(ExpressionSyntax expression) =>
-        RoslynUnwrap.TransparentSyntax(expression) ?? expression;
+        RoslynUnwrap.TransparentSyntax(expression, includeChecked: false) ?? expression;
 
     private static bool MergeSubject(
         StaticSequence sequence,

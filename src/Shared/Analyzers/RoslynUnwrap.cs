@@ -37,13 +37,18 @@ internal static class RoslynUnwrap
     /// Strips transparent syntax wrappers (<c>(x)</c>, <c>x!</c>, <c>(T)x</c>, <c>checked(x)</c>, <c>unchecked(x)</c>).
     /// </summary>
     /// <param name="expression">The expression syntax node.</param>
+    /// <param name="includeCasts">Whether to unwrap casts. A conversion can change the receiver's identity.</param>
+    /// <param name="includeChecked">Whether to unwrap checked and unchecked contexts.</param>
     /// <returns>The unwrapped inner expression, or <see langword="null"/>.</returns>
-    public static ExpressionSyntax? TransparentSyntax(ExpressionSyntax? expression)
+    public static ExpressionSyntax? TransparentSyntax(
+        ExpressionSyntax? expression,
+        bool includeCasts = true,
+        bool includeChecked = true)
     {
         var current = expression;
         while (current is not null)
         {
-            var next = StepTransparentChild(current);
+            var next = StepTransparentChild(current, includeCasts, includeChecked);
             if (ReferenceEquals(next, current))
             {
                 return current;
@@ -184,13 +189,13 @@ internal static class RoslynUnwrap
         return current;
     }
 
-    private static ExpressionSyntax StepTransparentChild(ExpressionSyntax expression) =>
+    private static ExpressionSyntax StepTransparentChild(ExpressionSyntax expression, bool includeCasts, bool includeChecked) =>
         expression switch
         {
             ParenthesizedExpressionSyntax p => p.Expression,
             PostfixUnaryExpressionSyntax u when u.IsKind(SyntaxKind.SuppressNullableWarningExpression) => u.Operand,
-            CastExpressionSyntax c => c.Expression,
-            CheckedExpressionSyntax ch => ch.Expression,
+            CastExpressionSyntax c when includeCasts => c.Expression,
+            CheckedExpressionSyntax ch when includeChecked => ch.Expression,
             _ => expression,
         };
 
