@@ -10,6 +10,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using Bifrost.Buffers;
+using Bifrost.Concurrency;
 
 namespace Bifrost.Agents.Workers;
 
@@ -103,7 +104,8 @@ public sealed class AgentWorker<TRequest, TEvidence, TResult>
 
         cancellationToken.ThrowIfCancellationRequested();
         var (evidence, references) = await this.ReadEvidenceAsync(input, attempt, cancellationToken);
-        var session = new AgentToolSession(attempt, this.tools, this.sortedTools, this.limits, this.authorizer, this.audit, cancellationToken);
+        using var gate = new AsyncMutex();
+        var session = new AgentToolSession(attempt, this.tools, this.sortedTools, this.limits, this.authorizer, this.audit, gate, cancellationToken);
         var result = await this.InferUnderScopedSessionAsync(input, evidence, session, cancellationToken);
 
         cancellationToken.ThrowIfCancellationRequested();

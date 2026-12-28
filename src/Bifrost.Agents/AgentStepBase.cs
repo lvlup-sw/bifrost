@@ -539,10 +539,10 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
             else if (this.charLength + value.Length > this.charLease.Length)
             {
                 int nextSize = Math.Max(this.charLease.Length * 2, this.charLength + value.Length);
-                var grown = PooledArrayLease<char>.Rent(nextSize);
-                this.charLease.Span.Slice(0, this.charLength).CopyTo(grown.Span);
-                this.charLease.Dispose();
-                this.charLease = grown;
+                using var previous = this.charLease;
+                this.charLease = default;
+                this.charLease = PooledArrayLease<char>.Rent(nextSize);
+                previous.Span.Slice(0, this.charLength).CopyTo(this.charLease.Span);
             }
 
             value.CopyTo(this.charLease.Span.Slice(this.charLength));

@@ -178,6 +178,7 @@ internal sealed class ResourceOwnership
             "Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions"
             or "Microsoft.Extensions.DependencyInjection.ServiceProviderKeyedServiceExtensions"
             or "Microsoft.Extensions.DependencyInjection.ServiceProvider"
+            or "Microsoft.Extensions.AI.ChatClientExtensions"
             or "System.IServiceProvider";
 
     private bool NeedsScope(ITypeSymbol type)

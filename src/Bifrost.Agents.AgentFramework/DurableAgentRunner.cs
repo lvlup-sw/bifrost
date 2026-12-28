@@ -148,10 +148,10 @@ public sealed class DurableAgentRunner
         using var turnAbort = new CancellationTokenSource();
         using var turnDeadline = DeadlineScope.Link(cancellationToken, turnAbort.Token);
         var turnToken = turnDeadline.Token;
-        AgentToolSession? toolSession = this.CreateToolSession(context, turn, turnToken);
+        using var toolGate = this.sortedTools.Length == 0 ? null : new AsyncMutex();
+        var toolSession = toolGate is null ? null : this.CreateToolSession(context, turn, toolGate, turnToken);
         var memoScope = new AttemptStepMemoScope(context, turn.SessionId, toolSession);
-        var leaseState = new TurnLeaseState();
-        await using var teardown = new TurnTeardownScope(this.options.SessionStore, toolSession, leaseState);
+        await using var leaseState = new TurnLeaseState(this.options.SessionStore, toolSession);
         try
         {
             JsonElement? priorState = await this.CheckOutPriorSessionAsync(context, turn, leaseState, turnAbort, turnToken);
@@ -220,9 +220,7 @@ public sealed class DurableAgentRunner
         leaseState.Lease = lease;
         if (store is IRenewableAgentSessionStore renewable)
         {
-            var renewal = new SessionLeaseRenewal(renewable.LeaseDuration);
-            leaseState.Renewal = renewal;
-            leaseState.TrackLoop(renewal.RunAsync(renewable, lease, turnAbort));
+            leaseState.StartRenewal(renewable, lease, turnAbort);
         }
 
         return lease.SerializedSession;
@@ -325,16 +323,12 @@ public sealed class DurableAgentRunner
         }
     }
 
-    private AgentToolSession? CreateToolSession(
+    private AgentToolSession CreateToolSession(
         JobAttemptContext context,
         AgentTurnEnvelope turn,
+        AsyncMutex toolGate,
         CancellationToken cancellationToken)
     {
-        if (this.sortedTools.Length == 0)
-        {
-            return null;
-        }
-
         var authority = this.ResolveTurnAuthority(context, turn);
         var attempt = new AgentAttempt(
             this.options.JobIdentity,
@@ -354,6 +348,7 @@ public sealed class DurableAgentRunner
             this.options.ToolLimits,
             this.options.ToolAuthorizer ?? AllowGrantedToolAuthorizer.Instance,
             this.options.ToolAudit,
+            toolGate,
             cancellationToken);
     }
 
@@ -374,41 +369,39 @@ public sealed class DurableAgentRunner
         };
     }
 
+    [MustScopeResource]
     [ResourcePrimitive]
-    private sealed class TurnLeaseState
+    private sealed class TurnLeaseState(
+        IDurableAgentSessionStore? sessionStore,
+        AgentToolSession? toolSession) : IAsyncDisposable
     {
-        private readonly List<Task> activeLoops = [];
+        private TrackedLoopOwner? renewals;
 
         public AgentSessionLease? Lease { get; set; }
 
-        public SessionLeaseRenewal? Renewal { get; set; }
+        public SessionLeaseRenewal? Renewal { get; private set; }
 
-        public void TrackLoop(Task loop) => this.activeLoops.Add(loop);
+        public void StartRenewal(IRenewableAgentSessionStore store, AgentSessionLease lease, CancellationTokenSource turn)
+        {
+            var renewal = new SessionLeaseRenewal(store.LeaseDuration);
+            this.Renewal = renewal;
+            this.renewals = new TrackedLoopOwner();
+            _ = this.renewals.StartLoop(
+                (renewal, store, lease, turn),
+                static (state, token) => state.renewal.RunAsync(state.store, state.lease, state.turn, token));
+        }
 
         public async ValueTask StopRenewalAsync()
         {
-            if (this.Renewal is not { } activeRenewal)
+            if (this.renewals is not { } active)
             {
                 return;
             }
 
-            Task[] snapshot = [.. this.activeLoops];
-            this.activeLoops.Clear();
-            await activeRenewal.StopAsync();
-            if (snapshot.Length > 0)
-            {
-                await Task.WhenAll(snapshot);
-            }
+            await active.DisposeAsync();
+            this.renewals = null;
         }
-    }
 
-    [MustScopeResource]
-    [ResourcePrimitive]
-    private readonly struct TurnTeardownScope(
-        IDurableAgentSessionStore? sessionStore,
-        AgentToolSession? toolSession,
-        TurnLeaseState leaseState) : IAsyncDisposable
-    {
         public async ValueTask DisposeAsync()
         {
             try
@@ -417,15 +410,25 @@ public sealed class DurableAgentRunner
                 {
                     await toolSession.CloseAsync();
                 }
-
-                await leaseState.StopRenewalAsync();
             }
             finally
             {
-                if (leaseState.Lease is { } activeLease && sessionStore is not null)
+                try
                 {
-                    await sessionStore.ReleaseAsync(activeLease, CancellationToken.None);
+                    await this.StopRenewalAsync();
                 }
+                finally
+                {
+                    await this.ReleaseAsync();
+                }
+            }
+        }
+
+        private async ValueTask ReleaseAsync()
+        {
+            if (this.Lease is { } activeLease && sessionStore is not null)
+            {
+                await sessionStore.ReleaseAsync(activeLease, CancellationToken.None);
             }
         }
     }
@@ -447,7 +450,6 @@ public sealed class DurableAgentRunner
     {
         private static readonly TimeSpan MinInterval = TimeSpan.FromMilliseconds(10);
         private static readonly TimeSpan MaxDelay = TimeSpan.FromMilliseconds(int.MaxValue - 1);
-        private readonly CancellationTokenSource stop = new();
         private readonly TimeSpan interval;
         private Exception? lost;
 
@@ -459,20 +461,6 @@ public sealed class DurableAgentRunner
 
         public Exception? Lost => Volatile.Read(ref this.lost);
 
-        public async Task StopAsync()
-        {
-            try
-            {
-                if (!this.stop.IsCancellationRequested)
-                {
-                    await this.stop.CancelAsync();
-                }
-            }
-            catch (ObjectDisposedException)
-            {
-            }
-        }
-
         public void ThrowIfLost(AgentSessionLease lease)
         {
             if (this.Lost is { } error)
@@ -481,9 +469,9 @@ public sealed class DurableAgentRunner
             }
         }
 
-        public async Task RunAsync(IRenewableAgentSessionStore store, AgentSessionLease lease, CancellationTokenSource turn)
+        public async Task RunAsync(
+            IRenewableAgentSessionStore store, AgentSessionLease lease, CancellationTokenSource turn, CancellationToken token)
         {
-            var token = this.stop.Token;
             try
             {
                 while (true)
@@ -505,10 +493,6 @@ public sealed class DurableAgentRunner
                 catch (ObjectDisposedException)
                 {
                 }
-            }
-            finally
-            {
-                this.stop.Dispose();
             }
         }
     }

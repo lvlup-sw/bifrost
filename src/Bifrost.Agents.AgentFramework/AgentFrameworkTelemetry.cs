@@ -59,13 +59,14 @@ public static class AgentFrameworkTelemetry
         }
 
         activity.SetTag("bifrost.agent.chat_ordinal", ordinal);
-        if (scope is not null)
+        if (scope is null)
         {
-            activity.SetTag("bifrost.tenant", scope.Context.Tenant);
-            activity.SetTag("bifrost.effect.id", scope.Context.EffectId.ToString("D"));
-            activity.SetTag("bifrost.agent.session_id", scope.SessionId);
+            return activity;
         }
 
+        activity.SetTag("bifrost.tenant", scope.Context.Tenant);
+        activity.SetTag("bifrost.effect.id", scope.Context.EffectId.ToString("D"));
+        activity.SetTag("bifrost.agent.session_id", scope.SessionId);
         return activity;
     }
 
@@ -79,13 +80,14 @@ public static class AgentFrameworkTelemetry
 
         activity.SetTag("bifrost.tool.name", toolName);
         activity.SetTag("bifrost.tool.ordinal", ordinal);
-        if (scope is not null)
+        if (scope is null)
         {
-            activity.SetTag("bifrost.tenant", scope.Context.Tenant);
-            activity.SetTag("bifrost.effect.id", scope.Context.EffectId.ToString("D"));
-            activity.SetTag("bifrost.agent.session_id", scope.SessionId);
+            return activity;
         }
 
+        activity.SetTag("bifrost.tenant", scope.Context.Tenant);
+        activity.SetTag("bifrost.effect.id", scope.Context.EffectId.ToString("D"));
+        activity.SetTag("bifrost.agent.session_id", scope.SessionId);
         return activity;
     }
 }

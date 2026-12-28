@@ -122,9 +122,8 @@ public sealed class AgentToolSession
     private readonly IAgentToolAuthorizer? authorizer;
     private readonly IAgentToolAudit? audit;
     private readonly CancellationToken attemptCancellation;
-#pragma warning disable CA2213 // AsyncMutex without WaitHandle allocation holds no unmanaged handle
-    private readonly AsyncMutex gate = new();
-#pragma warning restore CA2213
+    private readonly Lock admission = new();
+    private readonly AsyncMutex gate;
     private bool closed;
     private int calls;
 
@@ -135,8 +134,10 @@ public sealed class AgentToolSession
         AgentLimits limits,
         IAgentToolAuthorizer? authorizer,
         IAgentToolAudit? audit,
+        AsyncMutex gate,
         CancellationToken cancellationToken)
     {
+        this.gate = gate;
         this.attempt = attempt;
         this.tools = tools;
         this.limits = limits;
@@ -157,8 +158,20 @@ public sealed class AgentToolSession
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         using var linkedScope = DeadlineScope.Link(this.attemptCancellation, cancellationToken);
         var effectiveToken = linkedScope.Token;
-        using var gateLease = await this.gate.AcquireAsync(effectiveToken);
+        // Register before CloseAsync can begin draining. A provider retaining this session
+        // observes Closed without touching the disposed gate after the worker exits.
+        ValueTask<AsyncMutex.Lease> pending;
+        lock (this.admission)
+        {
+            if (this.closed)
+            {
+                return new(AgentToolStatus.Closed);
+            }
 
+            pending = this.gate.AcquireAsync(effectiveToken);
+        }
+
+        using var gateLease = await pending;
         if (Volatile.Read(ref this.closed))
         {
             return new(AgentToolStatus.Closed);
@@ -196,7 +209,11 @@ public sealed class AgentToolSession
 
     internal async ValueTask CloseAsync()
     {
-        Volatile.Write(ref this.closed, true);
+        lock (this.admission)
+        {
+            Volatile.Write(ref this.closed, true);
+        }
+
         using var gateLease = await this.gate.AcquireAsync();
     }
 

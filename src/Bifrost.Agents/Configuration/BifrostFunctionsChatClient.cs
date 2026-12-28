@@ -348,15 +348,7 @@ internal sealed class BifrostFunctionsChatClient : DelegatingChatClient
         {
             return await source.GetToolsAsync(cancellationToken);
         }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (AgentException)
-        {
-            throw;
-        }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not (OperationCanceledException or AgentException))
         {
             var redacted = UriRedaction.RedactUserInfo(ex.Message);
             var safeInner = redacted == ex.Message ? ex : new Exception($"{ex.GetType().Name}: {redacted}");

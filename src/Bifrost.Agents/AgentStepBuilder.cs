@@ -201,8 +201,7 @@ public sealed class AgentStepBuilder<TState, TResult>
             MaxToolIterations: _maxToolIterations,
             StreamingHandler: _streamingHandler);
 
-        var composedChatClient = ComposeChatClient(chatClient, toolList, toolSources);
-        return new AgentStepBase<TState, TResult>(composedChatClient, configuration);
+        return new AgentStepBase<TState, TResult>(ComposeChatClient(chatClient, toolList, toolSources), configuration);
     }
 
     // 1. Host configurator runs FIRST so its middleware ends up OUTERMOST in the chain.
