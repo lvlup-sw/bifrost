@@ -1,4 +1,5 @@
 using Bifrost.Buffers;
+using Bifrost.Concurrency;
 using Bifrost.Postgres;
 using Bifrost.Schema;
 
@@ -1532,9 +1533,10 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
 
     private static NpgsqlCommand Command(NpgsqlTransaction transaction, string sql, params object[] parameters)
     {
-        var command = Command(transaction, sql);
+        using var setup = ResourceAcquisition.Own(Command(transaction, sql));
+        var command = setup.Value;
         AppendPositionalParameters(command.Parameters, parameters);
-        return command;
+        return setup.Transfer();
     }
 
     private static NpgsqlCommand ReadCommand(NpgsqlTransaction transaction, string sql)
@@ -1551,9 +1553,10 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
 
     private static NpgsqlCommand ReadCommand(NpgsqlTransaction transaction, string sql, params object[] parameters)
     {
-        var command = ReadCommand(transaction, sql);
+        using var setup = ResourceAcquisition.Own(ReadCommand(transaction, sql));
+        var command = setup.Value;
         AppendPositionalParameters(command.Parameters, parameters);
-        return command;
+        return setup.Transfer();
     }
 
     private ValueTask ObserveWriteAsync(

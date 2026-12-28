@@ -4,6 +4,7 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
+using Bifrost.Concurrency;
 using Bifrost.Postgres;
 using Npgsql;
 
@@ -88,23 +89,16 @@ internal abstract partial class WorkflowKernel
     private protected static async Task<(NpgsqlTransaction Transaction, List<int> Busy)> LockCarriersAsync(NpgsqlCommand lane, int invocationsIndex, bool skipHeld = true)
     {
         var connection = lane.Connection ?? throw new InvalidOperationException("Lane command has no open connection.");
-        var tx = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted);
-        try
-        {
-            await using var cmd = new NpgsqlCommand(
-                skipHeld ? CarrierLockSql : CarrierLockSql.Replace(" SKIP LOCKED", string.Empty, StringComparison.Ordinal),
-                connection,
-                tx);
-            CopyCarrierLockParameters(lane.Parameters, cmd.Parameters, invocationsIndex);
-            List<int> busy = await ReadBusyCarrierOrdinalsAsync(cmd);
-            lane.Transaction = tx;
-            return (tx, busy);
-        }
-        catch (Exception)
-        {
-            await tx.DisposeAsync();
-            throw;
-        }
+        await using var setup = ResourceAcquisition.OwnAsync(
+            await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted));
+        await using var cmd = new NpgsqlCommand(
+            skipHeld ? CarrierLockSql : CarrierLockSql.Replace(" SKIP LOCKED", string.Empty, StringComparison.Ordinal),
+            connection,
+            setup.Value);
+        CopyCarrierLockParameters(lane.Parameters, cmd.Parameters, invocationsIndex);
+        List<int> busy = await ReadBusyCarrierOrdinalsAsync(cmd);
+        lane.Transaction = setup.Value;
+        return (setup.Transfer(), busy);
     }
 
     private static void CopyCarrierLockParameters(

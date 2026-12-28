@@ -1,5 +1,6 @@
 using System.Globalization;
 
+using Bifrost.Concurrency;
 using Bifrost.Postgres;
 using Npgsql;
 
@@ -241,7 +242,8 @@ public sealed class PortableScheduleDeliveryReader(NpgsqlDataSource source)
                     AND reject.pool COLLATE pg_catalog."C" = q.pool AND reject.tenant COLLATE pg_catalog."C" = $3
             ORDER BY q.occurrence_id COLLATE pg_catalog."C" LIMIT $8
             """;
-        var command = transaction is null ? this.source.CreateCommand(sql) : new NpgsqlCommand(sql, transaction.Connection, transaction);
+        using var setup = ResourceAcquisition.Own(transaction is null ? this.source.CreateCommand(sql) : new NpgsqlCommand(sql, transaction.Connection, transaction));
+        var command = setup.Value;
         PgParamBuilder.For(command.Parameters)
             .Text(schema)
             .Uuid(identity.RuntimeGeneration)
@@ -251,6 +253,6 @@ public sealed class PortableScheduleDeliveryReader(NpgsqlDataSource source)
             .BigInt(identity.Version)
             .Text(after)
             .Int(take);
-        return command;
+        return setup.Transfer();
     }
 }

@@ -1,3 +1,4 @@
+using Bifrost.Concurrency;
 using Bifrost.Postgres;
 using Bifrost.Schema;
 
@@ -599,9 +600,10 @@ public sealed partial class WorkflowEffectJournal(
             throw new ArgumentException("Effects require the active read-committed workflow transaction.", nameof(transaction));
         }
 
-        var command = new NpgsqlCommand(sql, connection, transaction);
+        using var setup = ResourceAcquisition.Own(new NpgsqlCommand(sql, connection, transaction));
+        var command = setup.Value;
         Add(command, parameters);
-        return command;
+        return setup.Transfer();
     }
 
     private static void Add(NpgsqlCommand command, params object[] parameters)

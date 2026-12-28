@@ -1,5 +1,6 @@
 using System.Text.Json;
 
+using Bifrost.Concurrency;
 using Bifrost.Postgres;
 using Npgsql;
 
@@ -264,10 +265,11 @@ public sealed class RecoveryPartition
 
     private NpgsqlCommand Command(NpgsqlTransaction tx, string sql)
     {
-        var command = new NpgsqlCommand(sql, tx.Connection, tx);
+        using var setup = ResourceAcquisition.Own(new NpgsqlCommand(sql, tx.Connection, tx));
+        var command = setup.Value;
         PgParamBuilder.For(command.Parameters)
             .Text(this.tenant)
             .Text(this.partition);
-        return command;
+        return setup.Transfer();
     }
 }

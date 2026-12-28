@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Concurrency;
 using Bifrost.Conventions;
 using Bifrost.Postgres;
 using Npgsql;
@@ -115,7 +116,8 @@ internal abstract partial class WorkflowKernel
             anyCarrier |= child.Carrier is not null;
         }
 
-        var cmd = new NpgsqlCommand(StartChildrenCallSql);
+        using var setup = ResourceAcquisition.Own(new NpgsqlCommand(StartChildrenCallSql));
+        var cmd = setup.Value;
         AddScalar(cmd, NpgsqlDbType.Text, this.ServiceSchema);
         AddScalar(cmd, NpgsqlDbType.Text, start.Parent.Tenant);
         AddScalar(cmd, NpgsqlDbType.Text, start.Parent.WorkflowName);
@@ -161,7 +163,7 @@ internal abstract partial class WorkflowKernel
         AddScalar(cmd, NpgsqlDbType.Text, start.MembersJson);
         AddArray(cmd, NpgsqlDbType.Jsonb, anyCarrier ? carriers : null);
         AddScalar(cmd, NpgsqlDbType.Uuid, start.LapsedCarrier?.Value);
-        return cmd;
+        return setup.Transfer();
     }
 
     /// <summary>Sends one composition as a call and a transaction of its own, or in the transaction of the caller.</summary>
