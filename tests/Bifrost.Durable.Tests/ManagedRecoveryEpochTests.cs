@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
@@ -14,7 +15,7 @@ public sealed class ManagedRecoveryEpochTests
     [Arguments(ManagedCommitAcknowledgment.Unknown)]
     public async Task StartAsync_LosslessFailoverOnUnsafeProvider_RefusedNamingTheSetting(ManagedCommitAcknowledgment acknowledgment)
     {
-        await using var workload = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Timeout=1");
+        await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled("Host=127.0.0.1;Port=1;Timeout=1");
         var gate = new ManagedRecoveryRuntimeGate(workload, new ManagedRecoveryOptions
         {
             Installation = "lossless",
@@ -31,7 +32,7 @@ public sealed class ManagedRecoveryEpochTests
     [Test]
     public async Task AddBifrostManagedRecovery_WithProtectedProfile_FailsAtStartup()
     {
-        await using var control = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1");
+        await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled("Host=127.0.0.1;Port=1");
         Action<ManagedRecoveryOptions> configure = options => options.Installation = "both";
         var managedFirst = new ServiceCollection().AddBifrostManagedRecovery(configure);
         var protectedFirst = new ServiceCollection()
@@ -56,7 +57,7 @@ public sealed class ManagedRecoveryEpochTests
     [Test]
     public async Task EnterAsync_BeforeStart_Refused()
     {
-        await using var workload = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1");
+        await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled("Host=127.0.0.1;Port=1");
         var gate = Gate(workload, "unstarted", HighWaterDirectory());
         await Assert.ThrowsAsync<RecoveryGateException>(async () =>
             await gate.EnterAsync(new RecoveryEpoch("unstarted", 1), null, RecoveryMutation.Claim, Guid.NewGuid()));
@@ -69,7 +70,7 @@ public sealed class ManagedRecoveryEpochTests
         var connection = await CreateDatabaseAsync(Primary);
         try
         {
-            await using var workload = NpgsqlDataSource.Create(connection);
+            await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
             var gate = Gate(workload, "preflight", HighWaterDirectory());
             var epoch = await gate.StartAsync();
 
@@ -102,7 +103,7 @@ public sealed class ManagedRecoveryEpochTests
         var connection = await CreateDatabaseAsync(Primary);
         try
         {
-            await using var workload = NpgsqlDataSource.Create(connection);
+            await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
             var first = Gate(workload, "two-hosts", HighWaterDirectory());
             var second = Gate(workload, "two-hosts", HighWaterDirectory());
             var epochs = await Task.WhenAll(first.StartAsync(), second.StartAsync());
@@ -123,7 +124,7 @@ public sealed class ManagedRecoveryEpochTests
         var connection = await CreateDatabaseAsync(Primary);
         try
         {
-            await using var workload = NpgsqlDataSource.Create(connection);
+            await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
             var gate = Gate(workload, "stale-send", HighWaterDirectory());
             var session = new RecoveryRuntimeSession(gate, new RecoveryEpoch("stale-send", 1));
             var prepared = await gate.StartAsync();
@@ -150,7 +151,7 @@ public sealed class ManagedRecoveryEpochTests
         var connection = await CreateDatabaseAsync(Primary);
         try
         {
-            await using var workload = NpgsqlDataSource.Create(connection);
+            await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
             var gate = Gate(workload, "timeline", HighWaterDirectory());
             var prepared = await gate.StartAsync();
             await ScalarAsync(connection,
@@ -175,7 +176,7 @@ public sealed class ManagedRecoveryEpochTests
         var directory = HighWaterDirectory();
         try
         {
-            await using var workload = NpgsqlDataSource.Create(connection);
+            await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
             var gate = Gate(workload, "rewound", directory);
             var started = await gate.StartAsync();
             await ScalarAsync(connection, "UPDATE bifrost_allocation.managed_epoch SET epoch = 5");
@@ -203,19 +204,20 @@ public sealed class ManagedRecoveryEpochTests
         var connection = await CreateDatabaseAsync(Primary);
         try
         {
-            await using var workload = NpgsqlDataSource.Create(connection);
+            await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
             var gate = Gate(workload, "stale-write", HighWaterDirectory());
             var epoch = await gate.StartAsync();
             await using var permit = await gate.EnterAsync(epoch, new RecoveryScope("tenant", "scope"), RecoveryMutation.WorkflowWrite, Guid.NewGuid());
-            await using (var open = await workload.OpenConnectionAsync())
-            await using (var transaction = await open.BeginTransactionAsync())
+            await using (var openScope = await WorkflowConnectionScope.OpenAsync(workload))
+            await using (var transaction = await openScope.Connection.BeginTransactionAsync())
             {
                 await PostgresRecoveryRuntimeGate.StageWorkloadReceiptAsync(transaction, permit, CancellationToken.None);
                 await transaction.RollbackAsync();
             }
 
             await ScalarAsync(connection, "UPDATE bifrost_allocation.managed_epoch SET epoch = 2");
-            await using var later = await workload.OpenConnectionAsync();
+            await using var laterScope = await WorkflowConnectionScope.OpenAsync(workload);
+            var later = laterScope.Connection;
             await using var stale = await later.BeginTransactionAsync();
             await Assert.ThrowsAsync<RecoveryGateException>(() =>
                 PostgresRecoveryRuntimeGate.StageWorkloadReceiptAsync(stale, permit, CancellationToken.None));
@@ -235,14 +237,15 @@ public sealed class ManagedRecoveryEpochTests
         var connection = await CreateDatabaseAsync(Primary);
         try
         {
-            await using var workload = NpgsqlDataSource.Create(connection);
+            await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
             var gate = Gate(workload, "promoted-copy", HighWaterDirectory());
             var epoch = await gate.StartAsync();
             await using var permit = await gate.EnterAsync(epoch, new RecoveryScope("tenant", "scope"), RecoveryMutation.WorkflowWrite, Guid.NewGuid());
             await ScalarAsync(connection, changeCluster
                 ? "UPDATE bifrost_allocation.managed_epoch SET system_identifier = '0/' || pg_catalog.split_part(system_identifier, '/', 2)"
                 : "UPDATE bifrost_allocation.managed_epoch SET system_identifier = pg_catalog.split_part(system_identifier, '/', 1) || '/FFFFFFFF'");
-            await using var open = await workload.OpenConnectionAsync();
+            await using var openScope = await WorkflowConnectionScope.OpenAsync(workload);
+            var open = openScope.Connection;
             await using var transaction = await open.BeginTransactionAsync();
 
             await Assert.ThrowsAsync<RecoveryGateException>(() =>
@@ -261,7 +264,7 @@ public sealed class ManagedRecoveryEpochTests
         var connection = await CreateDatabaseAsync(Primary);
         try
         {
-            await using var workload = NpgsqlDataSource.Create(connection);
+            await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
             var gate = Gate(workload, "lost-row", HighWaterDirectory());
             var started = await gate.StartAsync();
             await ScalarAsync(connection, "DELETE FROM bifrost_allocation.managed_epoch");
@@ -287,7 +290,7 @@ public sealed class ManagedRecoveryEpochTests
         var directory = HighWaterDirectory();
         try
         {
-            await using var workload = NpgsqlDataSource.Create(connection);
+            await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
             var gate = Gate(workload, "manual-restore", directory);
             var started = await gate.StartAsync();
             await ScalarAsync(connection, "UPDATE bifrost_allocation.managed_epoch SET epoch = 5");
@@ -314,7 +317,7 @@ public sealed class ManagedRecoveryEpochTests
         var store = new StalledHighWater();
         try
         {
-            await using var workload = NpgsqlDataSource.Create(connection);
+            await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
             var gate = new ManagedRecoveryRuntimeGate(workload, new ManagedRecoveryOptions
             {
                 Installation = "stalled",
@@ -368,7 +371,7 @@ public sealed class ManagedRecoveryEpochTests
                 GRANT SELECT, INSERT, UPDATE ON bifrost_allocation.managed_epoch TO {role};
                 """);
             var limited = new NpgsqlConnectionStringBuilder(connection) { Username = role, Password = "managed" }.ConnectionString;
-            await using var workload = NpgsqlDataSource.Create(limited);
+            await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(limited);
             var gate = Gate(workload, "limited-role", HighWaterDirectory());
 
             var epoch = await gate.StartAsync();
@@ -378,10 +381,11 @@ public sealed class ManagedRecoveryEpochTests
                 "SELECT system_identifier LIKE '/%' FROM bifrost_allocation.managed_epoch WHERE installation = 'limited-role'"))!;
             await Assert.That(unavailable).IsTrue();
             await using var permit = await gate.EnterAsync(epoch, null, RecoveryMutation.Ingress, Guid.NewGuid());
-            await using var open = await workload.OpenConnectionAsync();
+            await using var openScope = await WorkflowConnectionScope.OpenAsync(workload);
+            var open = openScope.Connection;
             await using var transaction = await open.BeginTransactionAsync();
             await PostgresRecoveryRuntimeGate.StageWorkloadReceiptAsync(transaction, permit, CancellationToken.None);
-            await transaction.CommitAsync();
+            await FencedCommit.CommitOnceAsync(transaction);
             await permit.RecordCommittedAsync();
         }
         finally

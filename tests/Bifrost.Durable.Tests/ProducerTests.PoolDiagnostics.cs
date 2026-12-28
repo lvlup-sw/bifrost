@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using Bifrost.Durable.EntityFrameworkCore;
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.Tests;
@@ -21,7 +22,7 @@ public sealed partial class ProducerTests
         var token = deadline.Token;
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(token);
         var settings = new NpgsqlConnectionStringBuilder(database.ConnectionString) { MaxPoolSize = 2, Pooling = true };
-        await using var setup = NpgsqlDataSource.Create(settings.ConnectionString);
+        await using var setup = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings.ConnectionString);
         await CreateStoreAsync(setup);
         var events = new ConcurrentQueue<Activity>();
         using var parent = new Activity("admission-test").Start();
@@ -44,7 +45,7 @@ public sealed partial class ProducerTests
                 Port = ((IPEndPoint)stalled.LocalEndpoint).Port,
                 Timeout = 1,
             };
-            await using var delayed = NpgsqlDataSource.Create(blockedSettings.ConnectionString);
+            await using var delayed = BifrostNpgsqlDataSourceDefaults.CreatePooled(blockedSettings.ConnectionString);
             using var gate = new ProducerAdmission(delayed, 1, 1);
             var connection = Store(delayed).ExecuteBoundedAsync(gate, "red", Guid.NewGuid(), _ => Task.CompletedTask, token);
             using var blocked = await stalled.AcceptTcpClientAsync(token);
@@ -57,7 +58,7 @@ public sealed partial class ProducerTests
         {
             var options = new NpgsqlConnectionStringBuilder(settings.ConnectionString);
             await using var relay = direct ? null : new DatabaseRoundTrips(options, TimeSpan.FromMilliseconds(5));
-            await using var source = NpgsqlDataSource.Create(options.ConnectionString);
+            await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(options.ConnectionString);
             var store = Store(source);
             using var admission = new ProducerAdmission(source, 1, 1);
             var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -72,9 +73,7 @@ public sealed partial class ProducerTests
             await Assert.That(ready.Task.IsCompletedSuccessfully).IsTrue();
             try
             {
-                using var expired = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
-                await Assert.ThrowsAsync<OperationCanceledException>(() =>
-                    store.ExecuteBoundedAsync(admission, "red", Guid.NewGuid(), _ => Task.CompletedTask, expired.Token));
+                await VerifyAcquisitionCancellationAsync(store, admission);
             }
             finally
             {
@@ -86,12 +85,7 @@ public sealed partial class ProducerTests
             await Assert.That(events.Single(e => e.OperationName == "producer.commit").Duration).IsGreaterThan(TimeSpan.Zero);
             events.Clear();
             await Assert.ThrowsAsync<PostgresException>(() =>
-                store.ExecuteBoundedAsync(admission, "red", Guid.NewGuid(), async session =>
-                {
-                    await using var slow = session.Connection.CreateCommand();
-                    slow.CommandText = "SET LOCAL statement_timeout=100; SELECT pg_sleep(3), 'private-payload'";
-                    await slow.ExecuteNonQueryAsync(token);
-                }, token));
+                store.ExecuteBoundedAsync(admission, "red", Guid.NewGuid(), TriggerStatementTimeoutAsync, token));
             var failure = events.Single(e => e.Status == ActivityStatusCode.Error);
             await Assert.That(failure.OperationName).IsEqualTo("producer.execute");
             await Assert.That(failure.GetTagItem("db.response.status_code")).IsEqualTo("57014");
@@ -102,6 +96,20 @@ public sealed partial class ProducerTests
             {
                 await Assert.That(relay.Count).IsGreaterThan(0);
             }
+        }
+
+        async Task TriggerStatementTimeoutAsync(ProducerSession session)
+        {
+            await using var slow = session.Connection.CreateCommand();
+            slow.CommandText = "SET LOCAL statement_timeout=100; SELECT pg_sleep(3), 'private-payload'";
+            await slow.ExecuteNonQueryAsync(token);
+        }
+
+        static async ValueTask VerifyAcquisitionCancellationAsync(ProducerStore store, ProducerAdmission admission)
+        {
+            using var expired = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+            await Assert.ThrowsAsync<OperationCanceledException>(() =>
+                store.ExecuteBoundedAsync(admission, "red", Guid.NewGuid(), _ => Task.CompletedTask, expired.Token));
         }
     }
 }

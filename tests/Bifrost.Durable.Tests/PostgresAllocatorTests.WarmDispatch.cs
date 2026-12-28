@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 using Bifrost.Durable.Allocation;
@@ -16,7 +17,7 @@ public sealed partial class PostgresAllocatorTests
     public async Task DispatchUpgradePreservesWorkQueuedUnderBothPredecessors()
     {
         var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(DatabaseVariable) ?? throw new InvalidOperationException("Expected non-null value."));
-        await using var admin = NpgsqlDataSource.Create(settings.ConnectionString);
+        await using var admin = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings.ConnectionString);
         string database = $"dispatch_{Guid.NewGuid():N}";
         await using (var create = admin.CreateCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(database)))
         {
@@ -26,14 +27,15 @@ public sealed partial class PostgresAllocatorTests
         try
         {
             settings.Database = database;
-            await using var source = NpgsqlDataSource.Create(settings.ConnectionString);
-            await using var connection = await source.OpenConnectionAsync();
+            await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings.ConnectionString);
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source);
+            var connection = connectionScope.Connection;
             async Task MigrateAsync(string target)
             {
                 await using var tx = await connection.BeginTransactionAsync();
                 var plan = await SchemaMigrator.ApplyAsync("allocator", target, tx);
                 await Assert.That(plan.Apply.Last()).IsEqualTo(target);
-                await tx.CommitAsync();
+                await FencedCommit.CommitOnceAsync(tx);
             }
 
             await MigrateAsync("20261204000034_GenericPlanFifoClaims");
@@ -46,6 +48,16 @@ public sealed partial class PostgresAllocatorTests
             await MigrateAsync("20261204000039_NewShardRecoveryRows");
             await MigrateAsync("20261204000040_ReuseHandoffScopes");
             await MigrateAsync("20261217000050_OperatorQueues");
+            await HandleWarmLimitsAsync(source, connection);
+        }
+        finally
+        {
+            await using var drop = admin.CreateCommand($"DROP DATABASE {PgIdentifier.Quote(database)}");
+            await drop.ExecuteNonQueryAsync();
+        }
+
+        static async ValueTask HandleWarmLimitsAsync(NpgsqlDataSource source, NpgsqlConnection connection)
+        {
             foreach (var (pool, policy, expected) in new[] { ("fifo34", "Fifo", 9), ("relaxed35", "Relaxed", 17) })
             {
                 await using var dispatcher = new PostgresWorkDispatcher(
@@ -54,11 +66,6 @@ public sealed partial class PostgresAllocatorTests
                 await Assert.That(await dispatcher.DrainAsync()).IsEqualTo((long)expected);
                 await AssertPoolSettledAsync(connection, pool, expected);
             }
-        }
-        finally
-        {
-            await using var drop = admin.CreateCommand($"DROP DATABASE {database}");
-            await drop.ExecuteNonQueryAsync();
         }
     }
 
@@ -73,18 +80,19 @@ public sealed partial class PostgresAllocatorTests
                  relaxed_version, relaxed_sizing_input, relaxed_explicit, relaxed_stripes)
             VALUES ($1, 512, 512, NULLIF($2, ''), $3, $4, $5, $6)
             """, connection, tx);
-        setup.Parameters.AddWithValue(pool);
-        setup.Parameters.AddWithValue(limits.OrderingIdentity);
-        setup.Parameters.AddWithValue(topology is null ? 0 : 1);
-        setup.Parameters.AddWithValue(topology?.SizingInput ?? 0);
-        setup.Parameters.AddWithValue(topology?.ExplicitSizing ?? false);
-        setup.Parameters.AddWithValue(topology?.StripeCount ?? 0);
+        PgParamBuilder.For(setup.Parameters)
+            .Text(pool)
+            .Text(limits.OrderingIdentity)
+            .Int(topology is null ? 0 : 1)
+            .Int(topology?.SizingInput ?? 0)
+            .Bool(topology?.ExplicitSizing ?? false)
+            .Int(topology?.StripeCount ?? 0);
         await setup.ExecuteNonQueryAsync();
         await using var generation = new NpgsqlCommand("""
             INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
             VALUES ('tenant-warm', 'scope-' || $1, 1)
             """, connection, tx);
-        generation.Parameters.AddWithValue(pool);
+        PgParamBuilder.For(generation.Parameters).Text(pool);
         await generation.ExecuteNonQueryAsync();
         await using var seed = new NpgsqlCommand("""
             WITH jobs AS MATERIALIZED (
@@ -99,10 +107,11 @@ public sealed partial class PostgresAllocatorTests
             INSERT INTO bifrost_allocation.workflow_pending (tenant, invocation_id, pool, priority)
             SELECT 'tenant-warm', id, $1, n % 5 FROM jobs JOIN inserted ON id = invocation_id ORDER BY n
             """, connection, tx);
-        seed.Parameters.AddWithValue(pool);
-        seed.Parameters.AddWithValue(count);
+        PgParamBuilder.For(seed.Parameters)
+            .Text(pool)
+            .Int(count);
         await Assert.That(await seed.ExecuteNonQueryAsync()).IsEqualTo(count);
-        await tx.CommitAsync();
+        await FencedCommit.CommitOnceAsync(tx);
     }
 
     /// <remarks>The warmed sessions belong to one run; a second drain opens its own and finds nothing left.</remarks>
@@ -114,7 +123,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task WarmedDispatcherDrainsEveryJobOnceAndLeavesNoOpenState(string policy)
     {
         await using var dataSource = await this.StartAsync();
-        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
 
         string pool = $"warm-{policy.ToLowerInvariant()}-{Guid.NewGuid():N}";
         var limits = WarmLimits(policy);
@@ -150,7 +160,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task WakeHandlerReadsItsLeaseOnlyWhenCommitIsRequired(bool requireCommitted)
     {
         await using var dataSource = await this.StartAsync();
-        await using var observer = await dataSource.OpenConnectionAsync();
+        await using var observerScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var observer = observerScope.Connection;
         string pool = $"visible-{Guid.NewGuid():N}";
         var limits = WarmLimits("Fifo");
         await this.SeedWarmPoolAsync(observer, pool, limits, 1, keyed: false);
@@ -168,17 +179,19 @@ public sealed partial class PostgresAllocatorTests
                         WHERE tenant = $1 AND invocation_id = $2 AND work_id = $3 AND lease_id = $4
                           AND outcome_kind IS NULL AND lease_expires_at > clock_timestamp())
                     """, observer);
-                check.Parameters.AddWithValue(grant.Tenant);
-                check.Parameters.AddWithValue(grant.InvocationId);
-                check.Parameters.AddWithValue(grant.WorkId);
-                check.Parameters.AddWithValue(grant.Lease!.LeaseId);
+                PgParamBuilder.For(check.Parameters)
+                    .Text(grant.Tenant)
+                    .Uuid(grant.InvocationId)
+                    .Uuid(grant.WorkId)
+                    .Uuid(grant.Lease!.LeaseId);
                 visible = (bool)check.ExecuteScalar()!;
                 using var probe = new NpgsqlCommand("""
                     SELECT 1 FROM bifrost_allocation.intent
                     WHERE tenant = $1 AND invocation_id = $2 FOR UPDATE NOWAIT
                     """, observer);
-                probe.Parameters.AddWithValue(grant.Tenant);
-                probe.Parameters.AddWithValue(grant.InvocationId);
+                PgParamBuilder.For(probe.Parameters)
+                    .Text(grant.Tenant)
+                    .Uuid(grant.InvocationId);
                 try
                 {
                     probe.ExecuteScalar();
@@ -221,7 +234,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task UnusedWarmSessionsAreReleasedOnDispose()
     {
         await using var dataSource = await this.StartAsync();
-        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
         string pool = $"warm-dispose-{Guid.NewGuid():N}";
         var limits = WarmLimits("Relaxed");
         await this.SeedWarmPoolAsync(connection, pool, limits, 8, keyed: false);
@@ -232,7 +246,7 @@ public sealed partial class PostgresAllocatorTests
             Pooling = false,
             ApplicationName = application,
         };
-        await using var unpooled = NpgsqlDataSource.Create(builder.ConnectionString);
+        await using var unpooled = BifrostNpgsqlDataSourceDefaults.CreatePooled(builder.ConnectionString);
         var dispatcher = new PostgresWorkDispatcher(
             unpooled,
             pool,
@@ -258,7 +272,7 @@ public sealed partial class PostgresAllocatorTests
             await using var count = new NpgsqlCommand(
                 "SELECT count(*) FROM pg_stat_activity WHERE application_name = $1",
                 connection);
-            count.Parameters.AddWithValue(application);
+            PgParamBuilder.For(count.Parameters).Text(application);
             long backends = (long)(await count.ExecuteScalarAsync())!;
             if (!waitForNone || backends == 0 || attempt >= 40)
             {
@@ -278,7 +292,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task ShardedDrainEndsOnlyAfterEveryStripeIsEmpty(int totalJobs)
     {
         await using var dataSource = await this.StartAsync();
-        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
         string pool = $"warm-tail-{totalJobs}-{Guid.NewGuid():N}";
         var limits = new AllocationLimits { Pool = 32, PerTenant = 32, RelaxedPriority = new(4, 16) };
         await this.SeedWarmPoolAsync(connection, pool, limits, totalJobs, keyed: false);
@@ -287,7 +302,7 @@ public sealed partial class PostgresAllocatorTests
             "UPDATE bifrost_allocation.workflow_pending SET dispatch_stripe = 0 WHERE pool = $1",
             connection))
         {
-            skew.Parameters.AddWithValue(pool);
+            PgParamBuilder.For(skew.Parameters).Text(pool);
             await skew.ExecuteNonQueryAsync();
         }
 
@@ -331,7 +346,7 @@ public sealed partial class PostgresAllocatorTests
                 (SELECT active_count FROM bifrost_allocation.pool WHERE pool = $1),
                 (SELECT coalesce(sum(active_count), 0) FROM bifrost_allocation.pool_tenant_active WHERE pool = $1)
             """, connection);
-        census.Parameters.AddWithValue(pool);
+        PgParamBuilder.For(census.Parameters).Text(pool);
         await using var row = await census.ExecuteReaderAsync();
         await row.ReadAsync();
         await Assert.That(row.GetInt64(0)).IsEqualTo(0L);

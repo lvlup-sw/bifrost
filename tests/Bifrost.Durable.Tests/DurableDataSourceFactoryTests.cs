@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -42,7 +43,7 @@ public sealed class DurableDataSourceFactoryTests
                 _ =>
                 {
                     built++;
-                    return supplied = NpgsqlDataSource.Create(SampleConnectionString);
+                    return supplied = BifrostNpgsqlDataSourceDefaults.CreatePooled(SampleConnectionString);
                 },
                 new DurableWorkflowSchemas { Documents = DocumentSchema, Messages = MessageSchema, Queues = QueueSchema }))
             .Build();
@@ -71,7 +72,7 @@ public sealed class DurableDataSourceFactoryTests
         NpgsqlDataSource? supplied = null;
         using var host = Host.CreateDefaultBuilder()
             .UseWolverine(options => options.UseBifrostDurableWorkflow(
-                _ => supplied = NpgsqlDataSource.Create(SampleConnectionString),
+                _ => supplied = BifrostNpgsqlDataSourceDefaults.CreatePooled(SampleConnectionString),
                 new DurableWorkflowSchemas { Documents = DocumentSchema, Messages = MessageSchema, Queues = QueueSchema },
                 coordinator,
                 dispatcher))
@@ -119,10 +120,10 @@ public sealed class DurableDataSourceFactoryTests
                 (Func<IServiceProvider, NpgsqlDataSource>)null!, new DurableWorkflowSchemas { Documents = DocumentSchema, Messages = MessageSchema, Queues = QueueSchema }))
             .Throws<ArgumentNullException>();
         await Assert.That(() => options.UseBifrostWorkflowPostgresql(
-                _ => NpgsqlDataSource.Create(SampleConnectionString), new DurableWorkflowSchemas { Documents = "Bad Schema", Messages = MessageSchema, Queues = QueueSchema }))
+                _ => BifrostNpgsqlDataSourceDefaults.CreatePooled(SampleConnectionString), new DurableWorkflowSchemas { Documents = "Bad Schema", Messages = MessageSchema, Queues = QueueSchema }))
             .Throws<ArgumentException>();
 
-        options.UseBifrostWorkflowPostgresql(_ => NpgsqlDataSource.Create(SampleConnectionString), new DurableWorkflowSchemas { Documents = DocumentSchema, Messages = MessageSchema, Queues = QueueSchema });
+        options.UseBifrostWorkflowPostgresql(_ => BifrostNpgsqlDataSourceDefaults.CreatePooled(SampleConnectionString), new DurableWorkflowSchemas { Documents = DocumentSchema, Messages = MessageSchema, Queues = QueueSchema });
 
         await Assert.That(() => options.UseBifrostWorkflowPostgresql(
                 SampleConnectionString, new DurableWorkflowSchemas { Documents = DocumentSchema, Messages = MessageSchema, Queues = QueueSchema }))
@@ -204,14 +205,17 @@ public sealed class DurableDataSourceFactoryTests
     [Arguments(";No Reset On Close=true", 64, 2)]
     public async Task ApplyBifrostDefaults_HostBuilder_MatchesTheBuiltDataSource(string suffix, int maxAutoPrepare, int minUsages)
     {
-        var builder = new NpgsqlDataSourceBuilder(SampleConnectionString + suffix);
+        var builder = BifrostNpgsqlDataSourceDefaults.CreateBuilder(SampleConnectionString);
+        builder.ConnectionStringBuilder.ConnectionString = SampleConnectionString + suffix;
+        await Assert.That(builder.ConnectionStringBuilder.NoResetOnClose).IsEqualTo(suffix.Contains("No Reset", StringComparison.Ordinal))
+            .Because("the host builder must start without the Bifrost defaults");
 
         var returned = builder.ApplyBifrostDefaults();
 
         await Assert.That(returned).IsSameReferenceAs(builder);
         await Assert.That(builder.ConnectionStringBuilder.MaxAutoPrepare).IsEqualTo(maxAutoPrepare);
         await Assert.That(builder.ConnectionStringBuilder.AutoPrepareMinUsages).IsEqualTo(minUsages);
-        await using var source = builder.Build();
+        await using var source = BifrostNpgsqlDataSourceDefaults.BuildConfigured(builder);
         var built = new NpgsqlConnectionStringBuilder(source.ConnectionString);
         var expected = DurableWorkflowRegistration.ApplyDefaultDataSourceSettings(SampleConnectionString + suffix);
         await Assert.That(built.MaxAutoPrepare).IsEqualTo(expected.MaxAutoPrepare);
@@ -313,10 +317,11 @@ public sealed class DurableDataSourceFactoryDatabaseTests
                 await session.SaveChangesAsync(shutdown);
             }
 
-            await using var connection = await DurableWorkflowRegistration.DataSource(root.Services).OpenConnectionAsync(shutdown);
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(DurableWorkflowRegistration.DataSource(root.Services), shutdown);
+            var connection = connectionScope.Connection;
             await using var queueTable = new NpgsqlCommand(
                 "SELECT count(*) FROM information_schema.tables WHERE table_schema = @schema", connection);
-            queueTable.Parameters.AddWithValue("schema", QueueSchema);
+            PgParamBuilder.For(queueTable.Parameters).Text("schema", QueueSchema);
             long queueTables = (long)(await queueTable.ExecuteScalarAsync(shutdown))!;
 
             await Assert.That(received).IsEqualTo(sent);
@@ -349,10 +354,9 @@ internal static class PasswordAuthentication
     internal static async Task<bool> RefusesWithoutPasswordAsync(string connectionString, CancellationToken cancellationToken)
     {
         var passwordless = new NpgsqlConnectionStringBuilder(connectionString) { Password = null, Pooling = false };
-        await using var connection = new NpgsqlConnection(passwordless.ConnectionString);
         try
         {
-            await connection.OpenAsync(cancellationToken);
+            await using var connection = await WorkflowConnectionScope.OpenDedicatedAsync(passwordless.ConnectionString, cancellationToken);
             return false;
         }
         catch (PostgresException error) when (error.SqlState is PostgresErrorCodes.InvalidPassword or PostgresErrorCodes.InvalidAuthorizationSpecification)

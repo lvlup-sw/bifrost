@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 
+using Bifrost.Postgres;
 using Npgsql;
 using Bifrost.Durable.Workflow.Recovery;
 
@@ -17,8 +18,8 @@ public sealed class RecoveryRuntimeTests
     [Test]
     public async Task UnscopedPreFenceIngressPreventsAClaimOfCompleteScopedRecovery()
     {
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(WorkloadVariable)!);
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ControlVariable)!);
+        await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(WorkloadVariable)!);
+        await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ControlVariable)!);
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new RevocationAuthority());
         var prior = await gate.InitializeAsync($"unscoped-ingress-{Guid.NewGuid():N}");
         var restore = (await TimeAsync(control)).AddMinutes(-1);
@@ -42,11 +43,12 @@ public sealed class RecoveryRuntimeTests
     [Test]
     public async Task InitializingACurrentControlSchemaDoesNotBlockPermitReaders()
     {
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(WorkloadVariable)!);
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ControlVariable)!);
+        await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(WorkloadVariable)!);
+        await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ControlVariable)!);
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new RevocationAuthority());
         var epoch = await gate.InitializeAsync($"current-control-{Guid.NewGuid():N}");
-        await using var reader = await control.OpenConnectionAsync();
+        await using var readerScope = await WorkflowConnectionScope.OpenAsync(control);
+        var reader = readerScope.Connection;
         await using var snapshot = await reader.BeginTransactionAsync();
         await using var readPermit = new NpgsqlCommand(
             "LOCK TABLE bifrost_recovery_control.permit IN ACCESS SHARE MODE", reader, snapshot);
@@ -59,8 +61,8 @@ public sealed class RecoveryRuntimeTests
     [Test]
     public async Task LegacyAcknowledgedWorkflowWriteRequiresAnExactIndependentProof()
     {
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(WorkloadVariable)!);
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ControlVariable)!);
+        await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(WorkloadVariable)!);
+        await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ControlVariable)!);
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new RevocationAuthority());
         var prior = await gate.InitializeAsync($"legacy-write-{Guid.NewGuid():N}");
         var scope = new RecoveryScope("tenant", "legacy");
@@ -90,8 +92,8 @@ public sealed class RecoveryRuntimeTests
     [Test]
     public async Task AcknowledgedLaunchAndCallbackRequireSeparateExactProofs()
     {
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(WorkloadVariable)!);
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ControlVariable)!);
+        await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(WorkloadVariable)!);
+        await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ControlVariable)!);
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new RevocationAuthority());
         var before = await gate.InitializeAsync($"provider-census-{Guid.NewGuid():N}");
         var scope = new RecoveryScope("tenant", "provider");
@@ -151,8 +153,8 @@ public sealed class RecoveryRuntimeTests
     [ControllerRecoveryFenceTests.ShellRequired]
     public async Task RuntimeFenceRequiresTheExactControllerReceiptBeforeAdvancingTheEpoch()
     {
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(WorkloadVariable)!);
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ControlVariable)!);
+        await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(WorkloadVariable)!);
+        await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ControlVariable)!);
         using var fixture = new ControllerFenceFixture();
         var gate = new PostgresRecoveryRuntimeGate(control, workload, fixture.Authority());
         var prior = await gate.InitializeAsync($"controller-{Guid.NewGuid():N}");
@@ -176,8 +178,8 @@ public sealed class RecoveryRuntimeTests
     [ControllerRecoveryFenceTests.ShellRequired]
     public async Task ControllerScopeEvidenceIsBoundToTheExactIndependentFenceAndPermit()
     {
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(WorkloadVariable)!);
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ControlVariable)!);
+        await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(WorkloadVariable)!);
+        await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ControlVariable)!);
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new RevocationAuthority());
         var before = await gate.InitializeAsync($"controller-scope-{Guid.NewGuid():N}");
         var scope = new RecoveryScope("tenant", "workflow");
@@ -197,8 +199,9 @@ public sealed class RecoveryRuntimeTests
         await using var fenceClock = control.CreateCommand("""
             SELECT fenced_at FROM bifrost_recovery_control.fence WHERE installation = $1 AND epoch = $2
             """);
-        fenceClock.Parameters.AddWithValue(before.Installation);
-        fenceClock.Parameters.AddWithValue(before.Value);
+        PgParamBuilder.For(fenceClock.Parameters)
+            .Text(before.Installation)
+            .BigInt(before.Value);
         var fencedAt = new DateTimeOffset((DateTime)(await fenceClock.ExecuteScalarAsync())!);
         var through = await TimeAsync(control);
 
@@ -299,8 +302,8 @@ public sealed class RecoveryRuntimeTests
     [Test]
     public async Task FencesStaleCallbacksAndAllowsOnlyReconciledScopes()
     {
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(WorkloadVariable)!);
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ControlVariable)!);
+        await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(WorkloadVariable)!);
+        await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ControlVariable)!);
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new RevocationAuthority());
         var original = await gate.InitializeAsync($"fixture-{Guid.NewGuid():N}");
         await gate.VerifyHostAsync(original);
@@ -365,7 +368,7 @@ public sealed class RecoveryRuntimeTests
     {
         var databaseName = $"recovery_fixture_{Guid.NewGuid():N}";
         var original = Environment.GetEnvironmentVariable(WorkloadVariable)!;
-        await using var workload = NpgsqlDataSource.Create(original);
+        await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(original);
         await using (var create = workload.CreateCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(databaseName)))
         {
             await create.ExecuteNonQueryAsync();
@@ -374,13 +377,13 @@ public sealed class RecoveryRuntimeTests
         try
         {
             var other = new NpgsqlConnectionStringBuilder(original) { Database = databaseName };
-            await using var control = NpgsqlDataSource.Create(other.ConnectionString);
+            await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(other.ConnectionString);
             var gate = new PostgresRecoveryRuntimeGate(control, workload, new RevocationAuthority());
             await Assert.ThrowsAsync<RecoveryGateException>(() => gate.InitializeAsync("same-cluster"));
         }
         finally
         {
-            await using var delete = workload.CreateCommand($"DROP DATABASE {databaseName} WITH (FORCE)");
+            await using var delete = workload.CreateCommand($"DROP DATABASE {PgIdentifier.Quote(databaseName)} WITH (FORCE)");
             await delete.ExecuteNonQueryAsync();
         }
     }

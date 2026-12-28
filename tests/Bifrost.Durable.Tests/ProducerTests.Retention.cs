@@ -2,6 +2,7 @@ using System.Text.Json;
 
 using Bifrost.Durable.EntityFrameworkCore;
 using Bifrost.Durable.RabbitMQ;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using RabbitMQ.Client;
@@ -21,7 +22,7 @@ public sealed partial class ProducerTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
         await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(token);
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         var store = await CreateStoreAsync(source);
         var queue = "scans-" + Guid.NewGuid().ToString("N");
         await using var connection = await BrokerAsync();
@@ -102,7 +103,7 @@ public sealed partial class ProducerTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
         await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(token);
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         var store = await CreateStoreAsync(source);
         var queue = "maintenance-" + Guid.NewGuid().ToString("N");
         using var host = await StartSenderAsync(queue);

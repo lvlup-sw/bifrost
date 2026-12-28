@@ -5,6 +5,7 @@ using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 
@@ -46,11 +47,11 @@ public sealed class DurableP15Tests
     [Test]
     public async Task DurableCompletionBatch_JoinsAndSplitsOnFailureAcrossSingleAndMultiEntryBatches()
     {
-        await using var dataSource = NpgsqlDataSource.Create("Host=localhost;Database=bifrost_p15_unit");
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled("Host=localhost;Database=bifrost_p15_unit");
         var documents = new VisitAndResultStore(dataSource, "bifrost_p15_docs");
         var tx = new WorkflowTransactions(dataSource, documents, new EmptyServiceProvider(), NullLogger<WorkflowTransactions>.Instance);
 
-        var batch = new DurableCompletionBatch(new DurableCompletionBatchOptions { MaxBatchSize = 4 });
+        using var batch = new DurableCompletionBatch(new DurableCompletionBatchOptions { MaxBatchSize = 4 });
         var batchError = await Assert.ThrowsAsync<InvalidOperationException>(() => Task.WhenAll(
             batch.SubmitAsync(
                 tx,
@@ -67,7 +68,7 @@ public sealed class DurableP15Tests
         var missingInbox = Assert.Throws<InvalidOperationException>(() => _ = tx.InboxTransaction);
         await Assert.That(missingInbox!.Message).Contains(nameof(IDurableInboxTransaction));
 
-        var singleBatch = new DurableCompletionBatch(new DurableCompletionBatchOptions { MaxBatchSize = 1 });
+        using var singleBatch = new DurableCompletionBatch(new DurableCompletionBatchOptions { MaxBatchSize = 1 });
         await Assert.ThrowsAsync<InvalidOperationException>(() => singleBatch.SubmitAsync(
             tx,
             new DispatchAddress("t1", "s1", 1, Guid.NewGuid()),

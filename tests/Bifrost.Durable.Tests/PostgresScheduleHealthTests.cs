@@ -1,5 +1,6 @@
 using Bifrost.Durable.Hosting;
 using Bifrost.Durable.Workflow.Scheduling;
+using Bifrost.Postgres;
 using Bifrost.Services.Scheduling;
 
 using Microsoft.Extensions.Diagnostics.HealthChecks;
@@ -45,7 +46,7 @@ public sealed partial class ScheduleJournalTests
     [Test]
     public async Task UnreadableJournalIsUnhealthy()
     {
-        await using var source = Npgsql.NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Timeout=1;Database=none;Username=none");
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled("Host=127.0.0.1;Port=1;Timeout=1;Database=none;Username=none");
         var result = await new PostgresScheduleHealthCheck(source, TimeSpan.FromSeconds(1), null).CheckHealthAsync(new());
         await Assert.That(result.Status).IsEqualTo(HealthStatus.Unhealthy);
     }

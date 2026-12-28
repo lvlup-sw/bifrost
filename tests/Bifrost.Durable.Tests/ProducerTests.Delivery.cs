@@ -2,6 +2,7 @@ using System.Security.Claims;
 
 using Bifrost.Durable.EntityFrameworkCore;
 using Bifrost.Durable.RabbitMQ;
+using Bifrost.Postgres;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
@@ -21,7 +22,7 @@ public sealed partial class ProducerTests
     public async Task PoisonDeliveryIsIsolated()
     {
         await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         var store = await CreateStoreAsync(source);
         var queue = "orders-" + Guid.NewGuid().ToString("N");
         var missing = queue + "-absent";
@@ -53,7 +54,7 @@ public sealed partial class ProducerTests
         await Assert.That(await receiver.MessageCountAsync(queue)).IsEqualTo(2u);
         await Assert.That(await receiver.MessageCountAsync(missing)).IsEqualTo(1u);
         await using var audit = source.CreateCommand("SELECT actor || '/' || reason FROM bifrost_producer.release WHERE delivery_id = $1");
-        audit.Parameters.AddWithValue(poison);
+        PgParamBuilder.For(audit.Parameters).Uuid(poison);
         await Assert.That((string)((await audit.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."))).IsEqualTo("operator/queue restored");
         await receiver.QueueDeleteAsync(queue);
         await receiver.QueueDeleteAsync(missing);
@@ -67,8 +68,8 @@ public sealed partial class ProducerTests
     {
         await using var first = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
         await using var second = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
-        await using var red = NpgsqlDataSource.Create(first.ConnectionString);
-        await using var blue = NpgsqlDataSource.Create(second.ConnectionString);
+        await using var red = BifrostNpgsqlDataSourceDefaults.CreatePooled(first.ConnectionString);
+        await using var blue = BifrostNpgsqlDataSourceDefaults.CreatePooled(second.ConnectionString);
         await CreateStoreAsync(red);
         await CreateStoreAsync(blue);
         var queue = "replicas-" + Guid.NewGuid().ToString("N");

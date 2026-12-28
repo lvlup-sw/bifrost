@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 
 using Npgsql;
@@ -93,7 +94,7 @@ public sealed partial class WorkflowCoordinatorTests
             effectId = id;
             await using var insert = new NpgsqlCommand(
                 "INSERT INTO public.bifrost_fixture_write (effect_id) VALUES ($1)", transaction.Connection, transaction);
-            insert.Parameters.AddWithValue(id);
+            PgParamBuilder.For(insert.Parameters).Uuid(id);
             await insert.ExecuteNonQueryAsync(ct);
             return new("same-transaction:" + id.ToString("N"));
         }
@@ -278,26 +279,29 @@ public sealed partial class WorkflowCoordinatorTests
         var routes = scope.ServiceProvider.GetRequiredService<DurableDispatchRoutes>();
         var route = routes.Find(intent.Run.GraphDigest, intent.Job) ?? throw new InvalidOperationException("Expected non-null value.");
         var visit = new WorkflowVisitDocument(intent.InvocationId, new DispatchVisit(intent, DispatchPhase.AwaitingAdmission, null, 0, false), route, PendingReserved: reservePending);
-        await using var conn = await fixture.Database.OpenConnectionAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
+        var conn = connScope.Connection;
         await using var tx = await conn.BeginTransactionAsync();
         await using (var batch = new NpgsqlBatch(conn, tx))
         {
             var delQueue = new NpgsqlBatchCommand("DELETE FROM bifrost_server.workflow_queue WHERE tenant = $1 AND scope = $2");
-            delQueue.Parameters.AddWithValue(intent.Run.Tenant);
-            delQueue.Parameters.AddWithValue(intent.Run.Scope);
+            PgParamBuilder.For(delQueue.Parameters)
+                .Text(intent.Run.Tenant)
+                .Text(intent.Run.Scope);
             batch.BatchCommands.Add(delQueue);
 
             var delSlot = new NpgsqlBatchCommand("DELETE FROM bifrost_server.workflow_slot WHERE tenant = $1 AND scope = $2");
-            delSlot.Parameters.AddWithValue(intent.Run.Tenant);
-            delSlot.Parameters.AddWithValue(intent.Run.Scope);
+            PgParamBuilder.For(delSlot.Parameters)
+                .Text(intent.Run.Tenant)
+                .Text(intent.Run.Scope);
             batch.BatchCommands.Add(delSlot);
 
             var resetPool = new NpgsqlBatchCommand("UPDATE bifrost_allocation.pool SET active_count = 0 WHERE pool = $1");
-            resetPool.Parameters.AddWithValue(route.Pool);
+            PgParamBuilder.For(resetPool.Parameters).Text(route.Pool);
             batch.BatchCommands.Add(resetPool);
 
             var resetTenantActive = new NpgsqlBatchCommand("DELETE FROM bifrost_allocation.pool_tenant_active WHERE pool = $1");
-            resetTenantActive.Parameters.AddWithValue(route.Pool);
+            PgParamBuilder.For(resetTenantActive.Parameters).Text(route.Pool);
             batch.BatchCommands.Add(resetTenantActive);
 
             await batch.ExecuteNonQueryAsync();
@@ -315,7 +319,7 @@ public sealed partial class WorkflowCoordinatorTests
             await session.SaveChangesAsync();
         }
 
-        await tx.CommitAsync();
+        await FencedCommit.CommitOnceAsync(tx);
         return intent;
     }
 

@@ -3,6 +3,7 @@ using System.Text.Json;
 using Bifrost.Client;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Postgres;
 using Bifrost.Server;
 using Npgsql;
 
@@ -12,7 +13,8 @@ public sealed partial class WorkflowCoordinatorTests
 {
     private static async Task<Guid> EnqueueAsync(Fixture fixture, OperatorQueuePolicy queue, string name = "import")
     {
-        await using var db = await fixture.Database.OpenConnectionAsync();
+        await using var dbScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
+        var db = dbScope.Connection;
         await using var tx = await db.BeginTransactionAsync();
         var allocator = new PostgresAllocator();
         var request = new AllocationRequest(queue.Tenant, name, 1, Guid.NewGuid(), queue.Pool, Guid.NewGuid().ToString(),
@@ -20,7 +22,7 @@ public sealed partial class WorkflowCoordinatorTests
         await allocator.SetGenerationAsync(tx, request.Tenant, name, 1);
         await allocator.RecordIntentAsync(tx, request);
         var result = await allocator.AdmitAsync(tx, request, queue.Standalone ?? throw new InvalidOperationException("Expected non-null value."));
-        await tx.CommitAsync();
+        await FencedCommit.CommitOnceAsync(tx);
         return (result.Receipt ?? throw new InvalidOperationException("Expected non-null value.")).WorkId;
     }
 
@@ -47,7 +49,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await fixture.ClaimAsync(dev.Tenant, inactive)).IsNull();
         await Assert.That(await fixture.ClaimAsync(prod.Tenant, other)).IsNotNull();
         await Assert.That(lease).IsNotNull();
-        await Assert.That(await CountJobsAsync(fixture, dev, "lease_id IS NOT NULL")).IsEqualTo(1L);
+        await Assert.That(await CountJobsAsync(fixture, dev, JobSelection.Leased)).IsEqualTo(1L);
     }
 
     [Test]
@@ -61,7 +63,7 @@ public sealed partial class WorkflowCoordinatorTests
         var held = await EnqueueAsync(fixture, queue);
         await fixture.ClaimAsync(queue.Tenant, active);
         await using var hold = fixture.Database.CreateCommand("UPDATE bifrost_allocation.intent SET external_recheck_at=now()+interval '1 hour' WHERE work_id=$1");
-        hold.Parameters.AddWithValue(held);
+        PgParamBuilder.For(hold.Parameters).Uuid(held);
         await hold.ExecuteNonQueryAsync();
         await using var host = await QueueHostAsync(fixture, queue);
         using var http = QueueHttp(host);
@@ -78,8 +80,8 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await fixture.ClaimAsync(queue.Tenant, pending)).IsNull();
         await Assert.That(await fixture.ClaimAsync(queue.Tenant, late)).IsNotNull();
         await Assert.That(await fixture.ClaimAsync(queue.Tenant, await EnqueueAsync(fixture, queue))).IsNotNull();
-        await Assert.That(await CountJobsAsync(fixture, queue, "external_recheck_at IS NOT NULL")).IsEqualTo(1L);
-        await Assert.That(await CountJobsAsync(fixture, queue, "lease_id IS NOT NULL")).IsEqualTo(3L);
+        await Assert.That(await CountJobsAsync(fixture, queue, JobSelection.Recheck)).IsEqualTo(1L);
+        await Assert.That(await CountJobsAsync(fixture, queue, JobSelection.Leased)).IsEqualTo(3L);
     }
 
     [Test]
@@ -138,7 +140,8 @@ public sealed partial class WorkflowCoordinatorTests
         await Task.WhenAll(ConfirmAsync(client, pause), ConfirmAsync(peer, pause));
         await Assert.That((await peer.ManageQueueAsync(CommandFor(queue))).Revision).IsEqualTo(2);
         await host.StopAsync();
-        await using var db = await fixture.Database.OpenConnectionAsync();
+        await using var dbScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
+        var db = dbScope.Connection;
         var allocator = new PostgresAllocator();
         await using (var tx = await db.BeginTransactionAsync())
         {
@@ -146,7 +149,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(await allocator.ClaimAsync(tx, queue.Tenant, await enqueue, TimeSpan.FromMinutes(1))).IsNull();
             var done = await allocator.CompleteAsync(tx, queue.Tenant, active, first.LeaseId, new(AllocationOutcomeKind.Succeeded, "stored"));
             await Assert.That(done.Status).IsEqualTo(OutcomeStatus.Applied);
-            await tx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx);
         }
 
         var batch = Dedicated() with { Tenant = "batch-team" };
@@ -159,7 +162,7 @@ public sealed partial class WorkflowCoordinatorTests
             var intent = new AllocationRequest(batch.Tenant, "fork", 1, Guid.NewGuid(), batch.Pool, "a", "{}", DateTimeOffset.UtcNow.AddHours(1));
             await allocator.SetGenerationAsync(tx, batch.Tenant, "fork", 1);
             await allocator.RecordWorkflowIntentAsync(tx, intent, new() { Pool = 10, PerTenant = 10 }, 0, limits);
-            await tx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx);
         }
 
         await ConfirmAsync(batchClient, CommandFor(batch, "Pause"));
@@ -182,9 +185,69 @@ public sealed partial class WorkflowCoordinatorTests
     private static readonly AllocationLimits ReplicaLimits = new() { Pool = 8, PerTenant = 8, FirstInFirstOut = true };
     private sealed record Replica(string Pool, string Folder, int Index);
 
+    // The dispatch pump retains one connection for its prepared batch session.
+    // Admission and the release of a paused grant must share the one remaining checkout.
+    [Test]
+    public async Task QueuePauseReleasesPrefetchedLeaseWithOneAvailableConnection(CancellationToken token)
+    {
+        await using var fixture = await Fixture.StartAsync();
+        var queue = Dedicated() with { Standalone = ReplicaLimits };
+        await using var host = await QueueHostAsync(fixture, queue);
+        using var http = QueueHttp(host);
+        var client = new BifrostClient(http);
+        var connection = Environment.GetEnvironmentVariable(ConnectionVariable)
+            ?? throw new InvalidOperationException("The queue pause test needs a PostgreSQL connection.");
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(connection)
+        {
+            Pooling = true,
+            MinPoolSize = 0,
+            MaxPoolSize = 2,
+        });
+        await using (var seed = await WorkflowConnectionScope.OpenAsync(source, token))
+        {
+            await SeedPrefetchedGrantsAsync(seed.Connection, queue, 2, token);
+        }
+
+        long leasedBeforePause = 0;
+        int started = 0;
+        await using var dispatcher = new PostgresWorkDispatcher(source, queue.Pool, ReplicaLimits, async (_, _) =>
+        {
+            if (++started == 1)
+            {
+                leasedBeforePause = await CountJobsAsync(fixture, queue, JobSelection.LiveLease);
+                await ConfirmAsync(client, CommandFor(queue, "Pause"));
+            }
+
+            return new(AllocationOutcomeKind.Succeeded, "{}");
+        }, new() { WorkerCount = 1, PrefetchPerWorker = 1, MaxGrantBatchSize = 2, EnableListenNotifyWake = false });
+
+        long applied = await dispatcher.DrainAsync(token);
+        await Assert.That(leasedBeforePause).IsEqualTo(2L);
+        await Assert.That(started).IsEqualTo(1);
+        await Assert.That(applied).IsEqualTo(1L);
+        await Assert.That(await CountJobsAsync(fixture, queue, JobSelection.Succeeded)).IsEqualTo(1L);
+        await Assert.That(await CountJobsAsync(fixture, queue, JobSelection.LiveLease)).IsZero();
+    }
+
+    private static async Task SeedPrefetchedGrantsAsync(
+        NpgsqlConnection db, OperatorQueuePolicy queue, int count, CancellationToken token)
+    {
+        var allocator = new PostgresAllocator();
+        await using var tx = await db.BeginTransactionAsync(token);
+        await allocator.SetGenerationAsync(tx, queue.Tenant, queue.Pool, 1, token);
+        for (int i = 0; i < count; i++)
+        {
+            var request = new AllocationRequest(queue.Tenant, queue.Pool, 1, Guid.NewGuid(), queue.Pool,
+                Guid.NewGuid().ToString("N"), "{}", DateTimeOffset.UtcNow.AddMinutes(5));
+            await allocator.RecordWorkflowIntentAsync(tx, request, new() { Pool = 32, PerTenant = 32 }, 0, ReplicaLimits, token);
+        }
+
+        await FencedCommit.CommitOnceAsync(tx, token);
+    }
+
     private static async Task RunReplicaAsync(Replica replica, CancellationToken token)
     {
-        await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
         var folder = replica.Folder;
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
         await using var dispatcher = new PostgresWorkDispatcher(source, replica.Pool, ReplicaLimits, async (grant, _) =>
@@ -229,20 +292,10 @@ public sealed partial class WorkflowCoordinatorTests
         await using var host = await QueueHostAsync(fixture, queue);
         using var http = QueueHttp(host);
         var client = new BifrostClient(http);
-        await using var db = await fixture.Database.OpenConnectionAsync(token);
+        await using var dbScope = await WorkflowConnectionScope.OpenAsync(fixture.Database, token);
+        var db = dbScope.Connection;
         var allocator = new PostgresAllocator();
-        await using (var tx = await db.BeginTransactionAsync(token))
-        {
-            await allocator.SetGenerationAsync(tx, queue.Tenant, queue.Pool, 1, token);
-            for (int i = 0; i < 4; i++)
-            {
-                var request = new AllocationRequest(queue.Tenant, queue.Pool, 1, Guid.NewGuid(), queue.Pool,
-                    Guid.NewGuid().ToString("N"), "{}", DateTimeOffset.UtcNow.AddMinutes(5));
-                await allocator.RecordWorkflowIntentAsync(tx, request, new() { Pool = 32, PerTenant = 32 }, 0, ReplicaLimits, token);
-            }
-
-            await tx.CommitAsync(token);
-        }
+        await SeedPrefetchedGrantsAsync(db, queue, 4, token);
 
         var folder = Directory.CreateTempSubdirectory("bifrost-replicas-");
         var workers = new List<Process>();
@@ -263,12 +316,12 @@ public sealed partial class WorkflowCoordinatorTests
                 workers.Add(Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(start) ?? throw new InvalidOperationException("Expected non-null value."));
             }
 
-            while (folder.GetFiles("*.start").Length < 2 || await CountJobsAsync(fixture, queue, "lease_id IS NOT NULL") < 4)
+            while (folder.GetFiles("*.start").Length < 2 || await CountJobsAsync(fixture, queue, JobSelection.Leased) < 4)
                 await WaitAsync();
             await ConfirmAsync(client, CommandFor(queue, "Pause"));
             await File.WriteAllTextAsync(Path.Combine(folder.FullName, "release"), "", token);
-            while (folder.GetFiles("worker-*").Length < 2 || await CountJobsAsync(fixture, queue, "outcome_kind=1") < 2 ||
-                await CountJobsAsync(fixture, queue, "lease_expires_at > clock_timestamp() AND outcome_kind IS NULL") != 0)
+            while (folder.GetFiles("worker-*").Length < 2 || await CountJobsAsync(fixture, queue, JobSelection.Succeeded) < 2 ||
+                await CountJobsAsync(fixture, queue, JobSelection.LiveLease) != 0)
                 await WaitAsync();
             await Assert.That(folder.GetFiles("*.start").Length).IsEqualTo(2);
             await File.WriteAllTextAsync(Path.Combine(folder.FullName, "stop"), "", token);
@@ -286,9 +339,7 @@ public sealed partial class WorkflowCoordinatorTests
                 SELECT work_id FROM bifrost_allocation.intent WHERE pool=$1 AND lease_id IS NOT NULL AND outcome_kind IS NULL
                 """))
             {
-                read.Parameters.AddWithValue(queue.Pool);
-                await using var rows = await read.ExecuteReaderAsync(token);
-                while (await rows.ReadAsync(token)) expired.Add(rows.GetGuid(0));
+                await ProcessForAsync(token, queue, expired, read);
             }
 
             await Assert.That(expired.Count).IsEqualTo(2);
@@ -299,13 +350,13 @@ public sealed partial class WorkflowCoordinatorTests
             foreach (var id in expired) await Assert.That(await fixture.ClaimAsync(queue.Tenant, id)).IsNotNull();
             var admitted = await allocator.GrantBatchAsync(db, queue.Pool, 8, ReplicaLimits, TimeSpan.FromMinutes(1), token);
             await Assert.That(admitted.Count).IsEqualTo(2);
-            await Assert.That(await CountJobsAsync(fixture, queue, "lease_expires_at > clock_timestamp() AND outcome_kind IS NULL")).IsEqualTo(4L);
+            await Assert.That(await CountJobsAsync(fixture, queue, JobSelection.LiveLease)).IsEqualTo(4L);
         }
         finally
         {
             foreach (var worker in workers)
             {
-                if (!worker.HasExited) worker.Kill(entireProcessTree: true);
+                ProcessWorker(worker);
                 await worker.WaitForExitAsync();
                 worker.Dispose();
             }
@@ -317,6 +368,22 @@ public sealed partial class WorkflowCoordinatorTests
         {
             if (workers.Any(p => p.HasExited)) throw new InvalidOperationException("Dispatcher exited early.");
             await Task.Delay(TimeSpan.FromMilliseconds(25), TimeProvider.System, token);
+        }
+
+        static void ProcessWorker(Process worker)
+        {
+            if (!worker.HasExited) worker.Kill(entireProcessTree: true);
+        }
+
+        static async ValueTask ProcessForAsync(
+            CancellationToken token,
+            OperatorQueuePolicy queue,
+            List<Guid> expired,
+            NpgsqlCommand read)
+        {
+            PgParamBuilder.For(read.Parameters).Text(queue.Pool);
+            await using var rows = await read.ExecuteReaderAsync(token);
+            while (await rows.ReadAsync(token)) expired.Add(rows.GetGuid(0));
         }
     }
 }

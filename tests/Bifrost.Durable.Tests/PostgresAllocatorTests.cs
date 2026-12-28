@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Npgsql;
 using Bifrost.Durable.Allocation;
 using TUnit.Core;
@@ -17,7 +18,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task PersistedFairnessKeyCannotBeRemovedOrChangedOnReplay()
     {
         await using var dataSource = await this.StartAsync();
-        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
         var keyed = NewRequest() with { FairnessKey = "project/ω" };
         var limits = Limits with { FairnessKey = new() { Pending = 1, Concurrency = 1 } };
         await InTransactionAsync(connection, tx => this.RecordAsync(tx, keyed));
@@ -44,8 +46,10 @@ public sealed partial class PostgresAllocatorTests
     {
         await using var dataSource = await this.StartAsync();
         var request = NewRequest();
-        await using var owner = await dataSource.OpenConnectionAsync();
-        await using var reader = await dataSource.OpenConnectionAsync();
+        await using var ownerScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var owner = ownerScope.Connection;
+        await using var readerScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var reader = readerScope.Connection;
         await ExecuteAsync(owner, null, """
             CREATE TABLE IF NOT EXISTS public.bifrost_test_links (invocation_id uuid PRIMARY KEY, work_id uuid NOT NULL)
             """);
@@ -58,7 +62,7 @@ public sealed partial class PostgresAllocatorTests
         await using (var committedRequest = await owner.BeginTransactionAsync())
         {
             await this.RecordAsync(committedRequest, request);
-            await committedRequest.CommitAsync();
+            await FencedCommit.CommitOnceAsync(committedRequest);
         }
 
         var rolledBackReceipt = await StageLinkAsync(commit: false);
@@ -85,7 +89,7 @@ public sealed partial class PostgresAllocatorTests
             await Assert.That(await LinkAsync()).IsNull();
             if (commit)
             {
-                await transaction.CommitAsync();
+                await FencedCommit.CommitOnceAsync(transaction);
             }
             else
             {
@@ -101,19 +105,22 @@ public sealed partial class PostgresAllocatorTests
     {
         await using var dataSource = await this.StartAsync();
         var request = NewRequest();
-        await using var first = await dataSource.OpenConnectionAsync();
-        await using var second = await dataSource.OpenConnectionAsync();
-        await using var audit = await dataSource.OpenConnectionAsync();
+        await using var firstScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var first = firstScope.Connection;
+        await using var secondScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var second = secondScope.Connection;
+        await using var auditScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var audit = auditScope.Connection;
         await InTransactionAsync(first, tx => this.RecordAsync(tx, request));
         await using var firstTx = await first.BeginTransactionAsync();
         var accepted = await this.allocator.AdmitAsync(firstTx, request, Limits);
         await using var secondTx = await second.BeginTransactionAsync();
         var competing = this.allocator.AdmitAsync(secondTx, request, Limits);
         await WaitUntilBlockedAsync(audit, second.ProcessID);
-        await firstTx.CommitAsync();
+        await FencedCommit.CommitOnceAsync(firstTx);
 
         var duplicate = await competing;
-        await secondTx.CommitAsync();
+        await FencedCommit.CommitOnceAsync(secondTx);
         await Assert.That(accepted.Status).IsEqualTo(AdmissionStatus.Accepted);
         await Assert.That(duplicate.Status).IsEqualTo(AdmissionStatus.Duplicate);
         await Assert.That(duplicate.Receipt).IsEqualTo(accepted.Receipt);
@@ -135,9 +142,12 @@ public sealed partial class PostgresAllocatorTests
     public async Task AdmissionChecksDeadlineAfterPoolLockAndRecoversPreviousReceiptAfterExpiry()
     {
         await using var dataSource = await this.StartAsync();
-        await using var owner = await dataSource.OpenConnectionAsync();
-        await using var worker = await dataSource.OpenConnectionAsync();
-        await using var audit = await dataSource.OpenConnectionAsync();
+        await using var ownerScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var owner = ownerScope.Connection;
+        await using var workerScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var worker = workerScope.Connection;
+        await using var auditScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var audit = auditScope.Connection;
         var deadline = await DatabaseNowAsync(audit) + TimeSpan.FromSeconds(3);
         var first = NewRequest() with { Deadline = deadline };
         var second = first with { InvocationId = Guid.NewGuid(), OperationKey = "second" };
@@ -153,9 +163,9 @@ public sealed partial class PostgresAllocatorTests
         var admission = this.allocator.AdmitAsync(waiting, second, Limits);
         await WaitUntilBlockedAsync(audit, worker.ProcessID);
         await ExecuteAsync(audit, null, "SELECT pg_sleep(GREATEST(EXTRACT(EPOCH FROM ($1 - clock_timestamp())), 0))", deadline);
-        await heldPool.CommitAsync();
+        await FencedCommit.CommitOnceAsync(heldPool);
         await Assert.That((await admission).Status).IsEqualTo(AdmissionStatus.Expired);
-        await waiting.CommitAsync();
+        await FencedCommit.CommitOnceAsync(waiting);
 
         await InTransactionAsync(owner, tx => this.allocator.SetGenerationAsync(tx, first.Tenant, first.Scope, first.Generation + 1));
         var recovered = await InTransactionAsync(owner, tx => this.allocator.AdmitAsync(tx, first, Limits));
@@ -173,7 +183,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task ExpiredLeaseCannotWriteBeforeOrAfterReplacementAndOutcomeCanRollBack()
     {
         await using var dataSource = await this.StartAsync();
-        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
         var request = NewRequest();
         var work = await this.AdmitAsync(connection, request);
         var expired = await InTransactionAsync(connection, tx => this.allocator.ClaimAsync(tx, request.Tenant, work, TimeSpan.FromMinutes(1)));
@@ -222,8 +233,10 @@ public sealed partial class PostgresAllocatorTests
     public async Task FullDirectPoolDefersWithoutWaitingForAnotherOwner()
     {
         await using var source = await this.StartAsync();
-        await using var owner = await source.OpenConnectionAsync();
-        await using var peer = await source.OpenConnectionAsync();
+        await using var ownerScope = await WorkflowConnectionScope.OpenAsync(source);
+        var owner = ownerScope.Connection;
+        await using var peerScope = await WorkflowConnectionScope.OpenAsync(source);
+        var peer = peerScope.Connection;
         var request = NewRequest();
         var other = request with { InvocationId = Guid.NewGuid(), OperationKey = "blocked" };
         await this.AdmitAsync(owner, request);
@@ -240,7 +253,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task CapacityIsPerPoolAndTenantAndCancellationReleasesIt()
     {
         await using var dataSource = await this.StartAsync();
-        await using var owner = await dataSource.OpenConnectionAsync();
+        await using var ownerScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var owner = ownerScope.Connection;
         var request = NewRequest();
         var second = request with { InvocationId = Guid.NewGuid(), OperationKey = "second" };
         var third = second with { Tenant = Guid.NewGuid().ToString("N") };
@@ -276,9 +290,12 @@ public sealed partial class PostgresAllocatorTests
     public async Task CancellationSerializesAgainstExpiredLeaseReplacement()
     {
         await using var dataSource = await this.StartAsync();
-        await using var owner = await dataSource.OpenConnectionAsync();
-        await using var claimant = await dataSource.OpenConnectionAsync();
-        await using var audit = await dataSource.OpenConnectionAsync();
+        await using var ownerScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var owner = ownerScope.Connection;
+        await using var claimantScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var claimant = claimantScope.Connection;
+        await using var auditScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var audit = auditScope.Connection;
         var request = NewRequest();
         var work = await this.AdmitAsync(owner, request);
         var old = await InTransactionAsync(owner, tx => this.allocator.ClaimAsync(tx, request.Tenant, work, TimeSpan.FromMinutes(1)));
@@ -292,10 +309,10 @@ public sealed partial class PostgresAllocatorTests
         await using var replacement = await claimant.BeginTransactionAsync();
         var claim = this.allocator.ClaimAsync(replacement, request.Tenant, work, TimeSpan.FromMinutes(1));
         await WaitUntilBlockedAsync(audit, claimant.ProcessID);
-        await cancellation.CommitAsync();
+        await FencedCommit.CommitOnceAsync(cancellation);
 
         await Assert.That(await claim).IsNull();
-        await replacement.CommitAsync();
+        await FencedCommit.CommitOnceAsync(replacement);
         var oldResult = await InTransactionAsync(owner, tx => this.allocator.CompleteAsync(tx, request.Tenant, work, (old ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId, Success));
         await Assert.That(oldResult.Status).IsEqualTo(OutcomeStatus.Stale);
         await Assert.That((outcome.Receipt ?? throw new InvalidOperationException("Expected non-null value.")).Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Cancelled);
@@ -305,8 +322,10 @@ public sealed partial class PostgresAllocatorTests
     public async Task ADeadlockedCallerCanRollBackAndRetryInScopeOrder()
     {
         await using var dataSource = await this.StartAsync();
-        await using var left = await dataSource.OpenConnectionAsync();
-        await using var right = await dataSource.OpenConnectionAsync();
+        await using var leftScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var left = leftScope.Connection;
+        await using var rightScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var right = rightScope.Connection;
         var tenant = NewRequest().Tenant;
         await using var leftTx = await left.BeginTransactionAsync();
         await using var rightTx = await right.BeginTransactionAsync();
@@ -321,7 +340,7 @@ public sealed partial class PostgresAllocatorTests
         await using var retry = await left.BeginTransactionAsync();
         var first = await this.allocator.SetGenerationAsync(retry, tenant, "a", 2);
         var second = await this.allocator.SetGenerationAsync(retry, tenant, "b", 2);
-        await retry.CommitAsync();
+        await FencedCommit.CommitOnceAsync(retry);
         await Assert.That(first && second).IsTrue();
 
         async Task<bool> ResolveAsync(NpgsqlTransaction owner, string scope)
@@ -329,7 +348,7 @@ public sealed partial class PostgresAllocatorTests
             try
             {
                 await this.allocator.SetGenerationAsync(owner, tenant, scope, 1);
-                await owner.CommitAsync();
+                await FencedCommit.CommitOnceAsync(owner);
                 return true;
             }
             catch (PostgresException exception) when (exception.SqlState == PostgresErrorCodes.DeadlockDetected)
@@ -363,7 +382,7 @@ public sealed partial class PostgresAllocatorTests
     {
         await using var transaction = await connection.BeginTransactionAsync();
         var result = await action(transaction);
-        await transaction.CommitAsync();
+        await FencedCommit.CommitOnceAsync(transaction);
         return result;
     }
 
@@ -373,7 +392,7 @@ public sealed partial class PostgresAllocatorTests
         await using var command = new NpgsqlCommand(sql, connection, transaction);
         foreach (var parameter in parameters)
         {
-            command.Parameters.AddWithValue(parameter);
+            PgParamBuilder.For(command.Parameters).Dynamic(parameter);
         }
 
         return await command.ExecuteScalarAsync();
@@ -381,11 +400,12 @@ public sealed partial class PostgresAllocatorTests
 
     private async Task<NpgsqlDataSource> StartAsync(int minimumPoolSize = 0)
     {
-        var dataSource = NpgsqlDataSource.Create(TestDatabases.WithMinimumPoolSize(Environment.GetEnvironmentVariable(DatabaseVariable) ?? throw new InvalidOperationException("Expected non-null value."), minimumPoolSize));
-        await using var connection = await dataSource.OpenConnectionAsync();
+        var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(TestDatabases.WithMinimumPoolSize(Environment.GetEnvironmentVariable(DatabaseVariable) ?? throw new InvalidOperationException("Expected non-null value."), minimumPoolSize));
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync();
         await this.allocator.InitializeAsync(transaction);
-        await transaction.CommitAsync();
+        await FencedCommit.CommitOnceAsync(transaction);
         return dataSource;
     }
 
