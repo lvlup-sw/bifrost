@@ -6,6 +6,7 @@
 
 using System.Diagnostics;
 using Microsoft.AspNetCore.Http;
+using Bifrost.Concurrency;
 
 namespace Bifrost.Server;
 
@@ -17,7 +18,7 @@ public static class BifrostServerTelemetry
     /// <summary>The <see cref="ActivitySource"/> name emitted by Bifrost Server ingress, remote step execution, and effect callbacks.</summary>
     public const string ActivitySourceName = "Bifrost.Server";
 
-    internal static readonly ActivitySource Source = new(ActivitySourceName, "1.0.0");
+    internal static readonly ActivitySource Source = ProcessLifetime.Own(new ActivitySource(ActivitySourceName, "1.0.0")).Value;
 
     internal static Activity? StartIngressActivity(HttpContext httpContext, string operationName)
     {

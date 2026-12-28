@@ -1,5 +1,6 @@
 using System.Diagnostics.Metrics;
 
+using Bifrost.Concurrency;
 using Bifrost.Services.Scheduling;
 
 namespace Bifrost.Execution.Scheduling;
@@ -16,7 +17,7 @@ public interface IBatchedWorkflowScheduleJournal : IWorkflowScheduleJournal
 /// <param name="clock">The calendar clock.</param>
 public sealed class WorkflowScheduleRunner(IWorkflowScheduleJournal journal, TimeProvider? clock = null)
 {
-    private static readonly Meter Meter = new("Bifrost.Scheduling");
+    private static readonly Meter Meter = ProcessLifetime.Own(new Meter("Bifrost.Scheduling")).Value;
     private static readonly Counter<long> Transitions = Meter.CreateCounter<long>("bifrost.scheduling.transitions", "{occurrence}");
     private static readonly Histogram<double> Lag = Meter.CreateHistogram<double>("bifrost.scheduling.lag", "s");
 

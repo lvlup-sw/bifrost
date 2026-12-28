@@ -1,5 +1,6 @@
 using System.Diagnostics;
 
+using Bifrost.Concurrency;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Effects;
 using Bifrost.Durable.Workflow.Supervisor;
@@ -64,7 +65,7 @@ internal static class DurableTracing
     internal const string FinalFailureTag = "bifrost.failure.final";
     internal const string ExternalReferenceRejected = "bifrost.launch.external_reference_rejected";
 
-    internal static readonly ActivitySource Source = new(BifrostDurableTelemetry.ActivitySourceName, "1.0.0");
+    internal static readonly ActivitySource Source = ProcessLifetime.Own(new ActivitySource(BifrostDurableTelemetry.ActivitySourceName, "1.0.0")).Value;
 
     internal static Activity? StartTransaction(ExecutionTransaction step, Guid invocationId, DurableMessageEnvelope? incoming)
     {

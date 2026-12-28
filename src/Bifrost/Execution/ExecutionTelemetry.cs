@@ -1,6 +1,7 @@
 using System.Diagnostics.Metrics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using Bifrost.Concurrency;
 
 namespace Bifrost.Execution;
 
@@ -8,7 +9,7 @@ internal static class ExecutionTelemetry
 {
     private const int StripeCount = 64;
     private const int StripeShift = 26;
-    private static readonly Meter Meter = new("Bifrost.Execution");
+    private static readonly Meter Meter = ProcessLifetime.Own(new Meter("Bifrost.Execution")).Value;
     private static readonly Counter<long> Enqueued = Meter.CreateCounter<long>("orchestrator.items.enqueued", "{item}");
     private static readonly Counter<long> Rejected = Meter.CreateCounter<long>("bifrost.orchestrator.rejected", "{item}");
     private static readonly Histogram<double> QueueWait = Meter.CreateHistogram<double>("bifrost.orchestrator.queue_wait", "ms");

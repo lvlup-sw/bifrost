@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Transactions;
+using Bifrost.Concurrency;
 using Bifrost.Postgres;
 using Npgsql;
 
@@ -20,7 +21,7 @@ public enum ProducerAdmissionResult
 /// <remarks>Share one instance across all producers using the data source. Dispose after producers drain.</remarks>
 public sealed class ProducerAdmission : IDisposable
 {
-    internal static readonly ActivitySource Trace = new("Bifrost.Durable.Producer");
+    internal static readonly ActivitySource Trace = ProcessLifetime.Own(new ActivitySource("Bifrost.Durable.Producer")).Value;
     private readonly SemaphoreSlim writers;
     private readonly int capacity;
     private int outstanding;

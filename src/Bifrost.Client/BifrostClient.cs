@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using Bifrost.Concurrency;
 using Bifrost.Buffers;
 using Bifrost.Contracts;
 using Bifrost.Transport;
@@ -22,7 +23,7 @@ public sealed partial class BifrostClient
     private const int MaxHistoryBytes = 64 * 1024;
     private const int MaxSearchPageBytes = 384 * 1024;
     private const int MaxRunCensusBytes = 1024 * 1024;
-    private static readonly ActivitySource Source = new(ActivitySourceName, "1.0.0");
+    private static readonly ActivitySource Source = ProcessLifetime.Own(new ActivitySource(ActivitySourceName, "1.0.0")).Value;
     private readonly HttpClient httpClient;
 
     /// <summary>Initializes a client with the host's transport and credentials.</summary>

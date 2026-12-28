@@ -1,5 +1,6 @@
 using System.Diagnostics.Metrics;
 
+using Bifrost.Concurrency;
 using Bifrost.Durable.Allocation;
 using Bifrost.Services.Scheduling;
 
@@ -7,7 +8,7 @@ namespace Bifrost.Durable.Workflow;
 
 internal static class DurableExecutionTelemetry
 {
-    private static readonly Meter Meter = new("Bifrost.Dispatch.PostgreSql");
+    private static readonly Meter Meter = ProcessLifetime.Own(new Meter("Bifrost.Dispatch.PostgreSql")).Value;
     private static readonly Counter<long> Admissions = Meter.CreateCounter<long>("bifrost.dispatch.admissions", "{attempt}");
     private static readonly Counter<long> Grants = Meter.CreateCounter<long>("bifrost.dispatch.grants", "{receipt}");
     private static readonly Counter<long> Waits = Meter.CreateCounter<long>("bifrost.dispatch.admission_waits", "{attempt}");
