@@ -87,6 +87,9 @@ public sealed class RankFusionDistributionBasedTests
         }
     }
 
+    private static IReadOnlyList<ScoredCandidate> ToCandidates(IReadOnlyList<OracleScored> scores) =>
+        scores.Select(static score => new ScoredCandidate(score.DocumentId, score.Score)).ToList();
+
     // Same length.
     //
     // Per-doc score within tolerance + identical ordering + rank.
@@ -98,11 +101,7 @@ public sealed class RankFusionDistributionBasedTests
 
         foreach (var query in oracle)
         {
-            var lists = query.Lists
-                .Select(l => (IReadOnlyList<ScoredCandidate>)l
-                    .Select(o => new ScoredCandidate(o.DocumentId, o.Score))
-                    .ToList())
-                .ToList();
+            var lists = query.Lists.Select(ToCandidates).ToList();
 
             var actual = RankFusion.DistributionBased(
                 lists,

@@ -991,7 +991,7 @@ public sealed class TypedActionCalculusTests
                 });
         }
 
-        static bool MatchesWitnessEntry(OracleState s, KeyValuePair<string, string> entry) => entry.Key switch
+        bool MatchesWitnessEntry(OracleState s, KeyValuePair<string, string> entry) => entry.Key switch
         {
             "count" => entry.Value switch
             {
@@ -1025,33 +1025,33 @@ public sealed class TypedActionCalculusTests
             _ => throw new InvalidOperationException($"Unexpected witness key '{entry.Key}'."),
         };
 
+        bool MatchesWitness(
+            OracleState state,
+            ImmutableArray<KeyValuePair<string, string>> witness,
+            int omit = -1)
+        {
+            for (var i = 0; i < witness.Length; i++)
+            {
+                if (i != omit && !MatchesWitnessEntry(state, witness[i]))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
         var states = OracleStates().ToArray();
         var rng = new Random(20261227);
         for (var trial = 0; trial < 500; trial++)
         {
-            await BuildRandomAsync(p01, p02, atoms, states, rng);
+            await CheckRandomFormulaAsync();
         }
 
-        async ValueTask BuildRandomAsync(
-            PredicateDecimal p01,
-            PredicateDecimal p02,
-            (LogicFormula Formula, Func<OracleState, bool> Eval)[]? atoms,
-            OracleState[] states,
-            Random rng)
+        async ValueTask CheckRandomFormulaAsync()
         {
             var (formula, eval) = BuildRandom(rng, depth: 3);
-            var expectedSat = false;
-            for (var i = 0; i < states.Length; i++)
-            {
-                if (!eval(states[i]))
-                {
-                    continue;
-                }
-
-                expectedSat = true;
-                break;
-            }
-
+            var expectedSat = states.Any(eval);
             var decision = FiniteDomainSolver.IsSatisfiable(formula);
             var actualSat = decision.Kind == LogicDecisionKind.Satisfiable;
             await Assert.That(actualSat).IsEqualTo(expectedSat);
@@ -1063,69 +1063,39 @@ public sealed class TypedActionCalculusTests
 
             var witness = decision.Witness;
             var matchingCount = 0;
-            for (var i = 0; i < states.Length; i++)
+            foreach (var candidate in states)
             {
-                var stateMatch = true;
-                for (var w = 0; w < witness.Length; w++)
-                {
-                    if (MatchesWitnessEntry(states[i], witness[w]))
-                    {
-                        continue;
-                    }
-
-                    stateMatch = false;
-                    break;
-                }
-
-                if (!stateMatch)
+                if (!MatchesWitness(candidate, witness))
                 {
                     continue;
                 }
 
                 matchingCount++;
-                await Assert.That(eval(states[i])).IsTrue();
+                await Assert.That(eval(candidate)).IsTrue();
             }
 
             await Assert.That(matchingCount).IsGreaterThan(0);
 
             for (var omit = 0; omit < witness.Length; omit++)
             {
-                var foundCounterexample = false;
-                for (var i = 0; i < states.Length; i++)
-                {
-                    var partialMatch = true;
-                    ProcessWitness(states, witness, omit, i, ref partialMatch);
-
-                    if (!(partialMatch && !eval(states[i])))
-                    {
-                        continue;
-                    }
-
-                    foundCounterexample = true;
-                    break;
-                }
-
-                await Assert.That(foundCounterexample).IsTrue();
+                await Assert.That(HasCounterexample(witness, omit, eval)).IsTrue();
             }
+        }
 
-            static void ProcessWitness(
-                OracleState[] states,
-                ImmutableArray<KeyValuePair<string, string>> witness,
-                int omit,
-                int i,
-                ref bool partialMatch)
+        bool HasCounterexample(
+            ImmutableArray<KeyValuePair<string, string>> witness,
+            int omit,
+            Func<OracleState, bool> eval)
+        {
+            foreach (var candidate in states)
             {
-                for (var w = 0; w < witness.Length; w++)
+                if (MatchesWitness(candidate, witness, omit) && !eval(candidate))
                 {
-                    if (!(w != omit && !MatchesWitnessEntry(states[i], witness[w])))
-                    {
-                        continue;
-                    }
-
-                    partialMatch = false;
-                    break;
+                    return true;
                 }
             }
+
+            return false;
         }
     }
 
@@ -1207,35 +1177,14 @@ public sealed class TypedActionCalculusTests
         string[] owners = ["alpha", "beta"];
         string[] phases = ["Ready", "Closed"];
         bool[] booleans = [false, true];
-        foreach (var count in counts)
-        {
-            foreach (var price in prices)
-            {
-                foreach (var state in states)
-                {
-                    foreach (var owner in owners)
-                    {
-                        foreach (var phase in phases)
-                        {
-                            foreach (var link in booleans)
-                            {
-                                foreach (var relation in booleans)
-                                {
-                                    yield return new OracleState(
-                                        count,
-                                        price,
-                                        state,
-                                        owner,
-                                        phase,
-                                        link,
-                                        relation);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        return from count in counts
+               from price in prices
+               from state in states
+               from owner in owners
+               from phase in phases
+               from link in booleans
+               from relation in booleans
+               select new OracleState(count, price, state, owner, phase, link, relation);
     }
 
     private sealed record OracleState(
