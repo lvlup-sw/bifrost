@@ -29,9 +29,11 @@ public sealed partial class DurableStandaloneJobStore : IBatchItemStore
         var observed = await Supervisor.SqlSupervisorAndBatchStore.LoadBatchItemAsync(
             database, documents.Options.DatabaseSchemaName, id, cancellationToken);
         if (observed is null || !observed.Visible(caller, job)) return null;
-        return await transactions.ExecuteScopedAsync<BatchItemStatusV1?>(ExecutionTransaction.Outcome, id, null,
-            new RecoveryScope(caller.TenantId, $"standalone-{id:N}"), async (context, ct) =>
+        return await transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, id, null,
+            new RecoveryScope(caller.TenantId, $"standalone-{id:N}"), (caller, job, id, observed),
+            static async Task<BatchItemStatusV1?> (state, context, ct) =>
             {
+                var (caller, job, id, observed) = state;
                 await WorkflowBatchGroup.LockAsync(context, observed.Partition, true, ct);
                 var item = await Supervisor.SqlSupervisorAndBatchStore.LoadBatchItemAsync(context, id, ct);
                 if (item is null || !item.Visible(caller, job) || item.Partition != observed.Partition) return null;
@@ -75,8 +77,10 @@ public sealed partial class DurableStandaloneJobStore : IBatchItemStore
         {
             var run = candidate.Template.Visit.Intent.Run;
             await transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, candidate.Id, null,
-                new RecoveryScope(run.Tenant, run.Scope), async (context, ct) =>
+                new RecoveryScope(run.Tenant, run.Scope), (now, candidate),
+                static async (state, context, ct) =>
                 {
+                    var (now, candidate) = state;
                     if (!await WorkflowBatchGroup.LockAsync(context, candidate.Partition, false, ct)) return false;
                     var group = await Supervisor.SqlSupervisorAndBatchStore.LoadBatchGroupAsync(context, candidate.Id, ct);
                     if (group is not { Settled: true, CleanupAt: { } end } || end > now) return false;

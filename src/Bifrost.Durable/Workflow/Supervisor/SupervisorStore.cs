@@ -22,16 +22,18 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
         IReadOnlyCollection<HostActivationCheck>? roles = null)
     {
         if (transactions.Drain is { IsAccepting: false }) return null;
-        var (claim, delay) = await transactions.ExecuteScopedAsync<(SupervisedClaim?, TimeSpan?)>(
-            ExecutionTransaction.Admit, address.InvocationId, null, Scope(address), async (context, cancellationToken) =>
+        var (claim, delay) = await transactions.ExecuteScopedAsync(
+            ExecutionTransaction.Admit, address.InvocationId, null, Scope(address), (allocator, limits, owner: this, address, workId, roles),
+            static async Task<(SupervisedClaim?, TimeSpan?)> (state, context, cancellationToken) =>
             {
+                var (allocator, limits, owner, address, workId, roles) = state;
                 var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId, cancellationToken);
                 if (observed is null || observed.ActiveGeneration != address.Generation || observed.WorkId != workId)
                 {
                     return default;
                 }
 
-                var visit = (await this.LoadSupervisedVisitAsync(context, address, workId, cancellationToken))?.View;
+                var visit = (await owner.LoadSupervisedVisitAsync(context, address, workId, cancellationToken))?.View;
                 if (visit?.Visit.Intent.Address != address || visit.Visit.WorkId != workId ||
                     visit.Visit.Phase != DispatchPhase.AwaitingOutcome)
                 {
@@ -468,15 +470,17 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
     }
 
     internal Task<bool> HasAuthorityAsync(SupervisedClaim claim, Guid launchId, bool starting, CancellationToken cancellationToken) =>
-        transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), async (context, cancellationToken) =>
+        transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), (owner: this, claim, launchId, starting),
+        static async (state, context, cancellationToken) =>
         {
+            var (owner, claim, launchId, starting) = state;
             var now = await RenewAsync(context, claim, null, cancellationToken);
             var launch = await SqlSupervisorAndBatchStore.LoadLaunchAsync(context, launchId, cancellationToken);
             if (now is null || launch?.Request.Address != claim.Address || launch.WorkId != claim.WorkId ||
                 launch.Phase == SupervisorLaunchPhase.Closed) return false;
             if (!starting) return true;
             if (launch.Phase != SupervisorLaunchPhase.Reserved || now >= launch.Request.ExecutionDeadline || now >= launch.ExternalDeadline ||
-                launch.Request.RecoveryEpoch != this.RecoveryEpoch) return false;
+                launch.Request.RecoveryEpoch != owner.RecoveryEpoch) return false;
             if (launch.Request.SubmittedWork is { ReplayExpiredClaims: false } &&
                 await HasExpiredGrantAsync(context.Transaction, claim, cancellationToken)) return false;
             if (launch.Request.PreviousYield is not { } id) return true;
@@ -484,7 +488,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
             if (previous is not { Phase: SupervisorLaunchPhase.Closed, Outcome: AllocationOutcomeKind.Succeeded } ||
                 previous.Request.EffectId != launch.Request.EffectId || previous.Request.Executable != launch.Request.Executable ||
                 previous.Request.ActivationId != launch.Request.ActivationId ||
-                !await CanResumeAsync(context, claim, previous, launch.Request.HandlerReentryPolicy, now.Value, cancellationToken)) return false;
+                !await owner.CanResumeAsync(context, claim, previous, launch.Request.HandlerReentryPolicy, now.Value, cancellationToken)) return false;
             now = await RenewAsync(context, claim, null, cancellationToken);
             return now is not null && now < launch.Request.ExecutionDeadline && !(now >= launch.ExternalDeadline);
         }, cancellationToken);
@@ -535,14 +539,17 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
 
     internal Task<bool> IsRetiredAsync(WorkflowSupervisorLaunch launch, CancellationToken cancellationToken) =>
         transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, launch.Id, null, Scope(launch.Request.Address),
-            (context, cancellationToken) => this.IsRetiredAsync(context, launch, cancellationToken), cancellationToken);
+            (owner: this, launch),
+            static (state, context, cancellationToken) => state.owner.IsRetiredAsync(context, state.launch, cancellationToken), cancellationToken);
 
     internal Task<bool> SettleRetiredAsync(WorkflowSupervisorLaunch known, long actualSpend, CancellationToken cancellationToken) =>
-        transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, known.Id, null, Scope(known.Request.Address), async (context, cancellationToken) =>
+        transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, known.Id, null, Scope(known.Request.Address), (owner: this, known, actualSpend),
+        static async (state, context, cancellationToken) =>
         {
-            var launch = await this.LoadLaunchForUpdateAsync(context, known.Id, cancellationToken);
+            var (owner, known, actualSpend) = state;
+            var launch = await owner.LoadLaunchForUpdateAsync(context, known.Id, cancellationToken);
             if (launch is null || launch.Request.Address != known.Request.Address ||
-                !await this.IsRetiredAsync(context, launch, cancellationToken))
+                !await owner.IsRetiredAsync(context, launch, cancellationToken))
             {
                 return false;
             }
@@ -558,19 +565,21 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
             };
             retired = await RecordDependencyTransitionAsync(context, retired, closedAt, cancellationToken);
             await RecordSupervisorStateAsync(context.Transaction, retired, cancellationToken);
-            await this.StoreClosureAsync(context, launch, retired, actualSpend, cancellationToken);
+            await owner.StoreClosureAsync(context, launch, retired, actualSpend, cancellationToken);
             await context.ObserveWriteAsync("supervisor-retired-launch-closed", cancellationToken);
             return true;
         }, cancellationToken);
 
     internal Task<DateTimeOffset?> ClockAsync(SupervisedClaim claim, CancellationToken cancellationToken) =>
         transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address),
-            (context, cancellationToken) => RenewAsync(context, claim, null, cancellationToken), cancellationToken);
+            claim, static (claim, context, cancellationToken) => RenewAsync(context, claim, null, cancellationToken), cancellationToken);
 
     internal Task<WorkflowSupervisorLaunch?> RecordExternalReferenceAsync(
         SupervisedClaim claim, Guid launchId, string reference, CancellationToken cancellationToken) =>
-        transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), async (context, cancellationToken) =>
+        transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), (claim, launchId, reference),
+        static async (state, context, cancellationToken) =>
         {
+            var (claim, launchId, reference) = state;
             var now = await RenewAsync(context, claim, null, cancellationToken);
             var launch = now is null ? null : await SqlSupervisorAndBatchStore.LoadLaunchAsync(context, launchId, cancellationToken);
             if (launch is null || launch.WorkId != claim.WorkId || launch.Phase == SupervisorLaunchPhase.Closed ||
@@ -598,8 +607,10 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
     /// </summary>
     internal Task<bool> RecheckUnknownAsync(SupervisedClaim claim, Guid launchId, DateTimeOffset? requested, CancellationToken cancellationToken,
         TimeSpan? fallbackInterval = null) =>
-        transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), async (context, cancellationToken) =>
+        transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), (claim, launchId, requested, fallbackInterval),
+        static async (state, context, cancellationToken) =>
         {
+            var (claim, launchId, requested, fallbackInterval) = state;
             var now = await RenewAsync(context, claim, null, cancellationToken);
             var launch = now is null ? null : await SqlSupervisorAndBatchStore.LoadLaunchAsync(context, launchId, cancellationToken);
             if (launch is null || launch.WorkId != claim.WorkId || launch.Phase == SupervisorLaunchPhase.Closed)
@@ -640,8 +651,10 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
 
     /// <summary>Restarts the unknown-state backoff once the provider answers again.</summary>
     internal Task ClearUnknownAsync(SupervisedClaim claim, Guid launchId, CancellationToken cancellationToken) =>
-        transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), async (context, cancellationToken) =>
+        transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), (claim, launchId),
+        static async (state, context, cancellationToken) =>
         {
+            var (claim, launchId) = state;
             var now = await RenewAsync(context, claim, null, cancellationToken);
             var launch = now is null ? null : await SqlSupervisorAndBatchStore.LoadLaunchAsync(context, launchId, cancellationToken);
             if (launch is { UnknownCount: > 0 } && launch.WorkId == claim.WorkId)
@@ -661,11 +674,13 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
     internal async Task<WorkflowSupervisorLaunch?> MarkFailureAsync(
         SupervisedClaim claim, Guid launchId, IsolatedWorkerObservation observation, CancellationToken cancellationToken)
     {
-        var committed = await transactions.ExecuteScopedAsync<WorkflowSupervisorLaunch?>(ExecutionTransaction.Admit, claim.Address.InvocationId, null,
-            Scope(claim.Address), async (context, cancellationToken) =>
+        var committed = await transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null,
+            Scope(claim.Address), (transactions, owner: this, claim, launchId, observation),
+        static async Task<WorkflowSupervisorLaunch?> (state, context, cancellationToken) =>
         {
+            var (transactions, owner, claim, launchId, observation) = state;
             var now = await RenewAsync(context, claim, null, cancellationToken);
-            var launch = now is null ? null : await this.LoadLaunchForUpdateAsync(context, launchId, cancellationToken);
+            var launch = now is null ? null : await owner.LoadLaunchForUpdateAsync(context, launchId, cancellationToken);
             if (launch is null || launch.WorkId != claim.WorkId || launch.Phase == SupervisorLaunchPhase.Closed)
             {
                 return null;
@@ -724,14 +739,16 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
 
     private Task<bool> ParkAsync(SupervisedClaim claim, Guid launchId, IsolatedWorkerObservation observation, CancellationToken cancellationToken,
         CompletedYield? yielded) =>
-        transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), async (context, cancellationToken) =>
+        transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), (limits, owner: this, claim, launchId, observation, yielded),
+        static async (state, context, cancellationToken) =>
         {
+            var (limits, owner, claim, launchId, observation, yielded) = state;
             if (await RenewAsync(context, claim, null, cancellationToken) is not { } now)
             {
                 return false;
             }
 
-            var launch = await this.LoadLaunchForUpdateAsync(context, launchId, cancellationToken);
+            var launch = await owner.LoadLaunchForUpdateAsync(context, launchId, cancellationToken);
             if (launch is null || launch.Phase == SupervisorLaunchPhase.Closed)
             {
                 return false;
@@ -754,7 +771,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
             }
 
             bool parking = launch.Phase != SupervisorLaunchPhase.ExternalWait;
-            if (parking && (await this.ReadBudgetAsync(context, cancellationToken)).Waits >= limits.WaitSlots)
+            if (parking && (await owner.ReadBudgetAsync(context, cancellationToken)).Waits >= limits.WaitSlots)
             {
                 return false;
             }
@@ -793,7 +810,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                 await SqlSupervisorAndBatchStore.StoreLaunchAsync(context, launch with { DependencyHeld = false }, cancellationToken);
             }
 
-            if (parking && !await this.ChangeBudgetAsync(context, new BudgetDelta(-1, 0, 1, 0), cancellationToken))
+            if (parking && !await owner.ChangeBudgetAsync(context, new BudgetDelta(-1, 0, 1, 0), cancellationToken))
             {
                 throw new BudgetExhaustedException(launch);
             }
@@ -911,11 +928,13 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
     /// </remarks>
     internal Task<WorkflowSupervisorLaunch?> DeferAsync(
         SupervisedClaim claim, Guid launchId, DateTimeOffset retryAt, string? reason, CancellationToken cancellationToken) =>
-        transactions.ExecuteScopedAsync<WorkflowSupervisorLaunch?>(ExecutionTransaction.Outcome, claim.Address.InvocationId, null,
-            Scope(claim.Address), async (context, cancellationToken) =>
+        transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, claim.Address.InvocationId, null,
+            Scope(claim.Address), (limits, owner: this, claim, launchId, retryAt, reason),
+        static async Task<WorkflowSupervisorLaunch?> (state, context, cancellationToken) =>
         {
+            var (limits, owner, claim, launchId, retryAt, reason) = state;
             var now = await RenewAsync(context, claim, null, cancellationToken);
-            var launch = now is null ? null : await this.LoadLaunchForUpdateAsync(context, launchId, cancellationToken);
+            var launch = now is null ? null : await owner.LoadLaunchForUpdateAsync(context, launchId, cancellationToken);
             if (launch?.Request.Address != claim.Address || launch.WorkId != claim.WorkId || launch.Budget != limits.Budget ||
                 launch.Phase != SupervisorLaunchPhase.Reserved)
             {
@@ -960,7 +979,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                     claim.LeaseId, at, cancellationToken);
             }
 
-            await this.StoreClosureAsync(context, launch, closed, 0, cancellationToken);
+            await owner.StoreClosureAsync(context, launch, closed, 0, cancellationToken);
             await context.ObserveWriteAsync("supervisor-launch-deferred", cancellationToken);
             return closed;
         }, cancellationToken);

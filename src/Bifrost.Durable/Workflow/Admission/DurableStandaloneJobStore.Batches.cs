@@ -227,8 +227,10 @@ public sealed partial class DurableStandaloneJobStore
         {
             var intent = candidate.Template.Visit.Intent;
             return transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, candidate.Id, null,
-                new RecoveryScope(intent.Run.Tenant, intent.Run.Scope), async (context, ct) =>
+                new RecoveryScope(intent.Run.Tenant, intent.Run.Scope), (candidate, intent, allocator, dispatcher),
+                static async (state, context, ct) =>
                 {
+                    var (candidate, intent, allocator, dispatcher) = state;
                     if (!await WorkflowBatchGroup.LockAsync(context, candidate.Partition, false, ct)) return false;
                     var group = await Supervisor.SqlSupervisorAndBatchStore.LoadBatchGroupAsync(context, candidate.Id, ct);
                     var now = await EmbeddedWorkflowKernelStore.DatabaseNowAsync(context, ct);

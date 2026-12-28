@@ -275,7 +275,8 @@ internal sealed class DurableCompletionBatch
                     first.Address.InvocationId,
                     null,
                     new(first.Address.Tenant, first.Address.Scope),
-                    (context, ct) => this.ExecuteEntriesInScopeAsync(first, entries, sealBeforeOpen, context, ct),
+                    (owner: this, entries, sealBeforeOpen, first),
+                    static (state, context, ct) => state.owner.ExecuteEntriesInScopeAsync(state.first, state.entries, state.sealBeforeOpen, context, ct),
                     batchCancellation);
                 for (int i = 0; i < entries.Count; i++)
                 {

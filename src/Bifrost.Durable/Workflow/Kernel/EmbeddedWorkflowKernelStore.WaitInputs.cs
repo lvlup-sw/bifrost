@@ -58,7 +58,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         }
 
         var commit = done.Applied is { Commit: not null } applied
-            ? new CallerTransactionCommit(() => CompleteKernelWaitCommitAsync(done.Host, run.Tenant, done.Run, applied, CancellationToken.None))
+            ? CallerTransactionCommit.Create((done.Host, run.Tenant, done.Run, applied),
+                static state => CompleteKernelWaitCommitAsync(state.Host, state.Tenant, state.Run, state.applied, CancellationToken.None))
             : CallerTransactionCommit.None;
         return (done.Result, commit);
     }

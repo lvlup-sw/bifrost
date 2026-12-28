@@ -549,7 +549,8 @@ public sealed class VisitAndResultSession : IAsyncDisposable, IDisposable
             else
             {
                 var visits = await this.WithConnectionAsync(
-                    (conn, tx, ct) => VisitAndResultStore.LoadVisitsBatchAsync(conn, tx, this.DocumentStore.SchemaName, dbGuids, ct),
+                    (this.DocumentStore.SchemaName, dbGuids),
+                    static (state, conn, tx, ct) => VisitAndResultStore.LoadVisitsBatchAsync(conn, tx, state.SchemaName, state.dbGuids, ct),
                     cancellationToken);
                 foreach (var v in visits)
                 {
@@ -574,7 +575,8 @@ public sealed class VisitAndResultSession : IAsyncDisposable, IDisposable
             else
             {
                 var fetched = await this.WithConnectionAsync(
-                    (conn, tx, ct) => VisitAndResultStore.LoadResultsBatchAsync(conn, tx, this.DocumentStore.SchemaName, dbKeys, ct),
+                    (this.DocumentStore.SchemaName, dbKeys),
+                    static (state, conn, tx, ct) => VisitAndResultStore.LoadResultsBatchAsync(conn, tx, state.SchemaName, state.dbKeys, ct),
                     cancellationToken);
                 foreach (var r in fetched)
                 {
@@ -650,7 +652,8 @@ public sealed class VisitAndResultSession : IAsyncDisposable, IDisposable
             else
             {
                 var fetched = await this.WithConnectionAsync(
-                    (conn, tx, ct) => VisitAndResultStore.LoadResultsBatchAsync(conn, tx, this.DocumentStore.SchemaName, dbKeys, ct),
+                    (this.DocumentStore.SchemaName, dbKeys),
+                    static (state, conn, tx, ct) => VisitAndResultStore.LoadResultsBatchAsync(conn, tx, state.SchemaName, state.dbKeys, ct),
                     cancellationToken);
                 foreach (var r in fetched)
                 {
@@ -758,7 +761,8 @@ public sealed class VisitAndResultSession : IAsyncDisposable, IDisposable
     public async Task<IReadOnlyList<T>> ListAllAsync<T>(CancellationToken cancellationToken = default) where T : class
     {
         var committed = await this.WithConnectionAsync(
-            (conn, tx, ct) => VisitAndResultStore.ListAllRowsAsync<T>(conn, tx, this.DocumentStore.SchemaName, ct),
+            this.DocumentStore.SchemaName,
+            static (schema, conn, tx, ct) => VisitAndResultStore.ListAllRowsAsync<T>(conn, tx, schema, ct),
             cancellationToken);
         return this.OverlayStaged(committed);
     }
@@ -772,7 +776,8 @@ public sealed class VisitAndResultSession : IAsyncDisposable, IDisposable
         }
 
         return await this.WithConnectionAsync(
-            (conn, tx, ct) => VisitAndResultStore.CountAllRowsAsync<T>(conn, tx, this.DocumentStore.SchemaName, ct),
+            this.DocumentStore.SchemaName,
+            static (schema, conn, tx, ct) => VisitAndResultStore.CountAllRowsAsync<T>(conn, tx, schema, ct),
             cancellationToken);
     }
 
@@ -796,7 +801,8 @@ public sealed class VisitAndResultSession : IAsyncDisposable, IDisposable
         }
 
         return this.WithConnectionAsync(
-            (conn, tx, ct) => VisitAndResultStore.FindVisitByWorkIdAsync(conn, tx, this.DocumentStore.SchemaName, workId, ct),
+            (this.DocumentStore.SchemaName, workId),
+            static (state, conn, tx, ct) => VisitAndResultStore.FindVisitByWorkIdAsync(conn, tx, state.SchemaName, state.workId, ct),
             cancellationToken);
     }
 
@@ -819,7 +825,8 @@ public sealed class VisitAndResultSession : IAsyncDisposable, IDisposable
         }
 
         return this.WithConnectionAsync(
-            (conn, tx, ct) => VisitAndResultStore.FindVisitByScopeOperationAsync(conn, tx, this.DocumentStore.SchemaName, tenant, scope, operationKey, ct),
+            (this.DocumentStore.SchemaName, tenant, scope, operationKey),
+            static (state, conn, tx, ct) => VisitAndResultStore.FindVisitByScopeOperationAsync(conn, tx, state.SchemaName, state.tenant, state.scope, state.operationKey, ct),
             cancellationToken);
     }
 
@@ -834,7 +841,8 @@ public sealed class VisitAndResultSession : IAsyncDisposable, IDisposable
         }
 
         return this.WithConnectionAsync(
-            (conn, tx, ct) => VisitAndResultStore.FindVisitByRerunDecisionIdAsync(conn, tx, this.DocumentStore.SchemaName, decisionId, ct),
+            (this.DocumentStore.SchemaName, decisionId),
+            static (state, conn, tx, ct) => VisitAndResultStore.FindVisitByRerunDecisionIdAsync(conn, tx, state.SchemaName, state.decisionId, ct),
             cancellationToken);
     }
 
@@ -870,7 +878,8 @@ public sealed class VisitAndResultSession : IAsyncDisposable, IDisposable
         if (typeof(T) == typeof(WorkflowVisitDocument))
         {
             var visit = await this.WithConnectionAsync(
-                (conn, tx, ct) => VisitAndResultStore.LoadVisitAsync(conn, tx, this.DocumentStore.SchemaName, guidId, ct),
+                (this.DocumentStore.SchemaName, guidId),
+                static (state, conn, tx, ct) => VisitAndResultStore.LoadVisitAsync(conn, tx, state.SchemaName, state.guidId, ct),
                 cancellationToken);
             return visit as T;
         }
@@ -878,7 +887,7 @@ public sealed class VisitAndResultSession : IAsyncDisposable, IDisposable
         if (typeof(T) == typeof(WorkflowResultDocument))
         {
             var res = await this.WithConnectionAsync(
-                (conn, tx, ct) => VisitAndResultStore.LoadResultAsync(conn, tx, this.DocumentStore.SchemaName, key, ct),
+                (this.DocumentStore.SchemaName, key), static (state, conn, tx, ct) => VisitAndResultStore.LoadResultAsync(conn, tx, state.SchemaName, state.key, ct),
                 cancellationToken);
             return res as T;
         }
@@ -1017,18 +1026,19 @@ public sealed class VisitAndResultSession : IAsyncDisposable, IDisposable
         }
     }
 
-    private async Task<TResult> WithConnectionAsync<TResult>(
-        Func<NpgsqlConnection, NpgsqlTransaction?, CancellationToken, Task<TResult>> action,
+    private async Task<TResult> WithConnectionAsync<TState, TResult>(
+        TState state,
+        Func<TState, NpgsqlConnection, NpgsqlTransaction?, CancellationToken, Task<TResult>> action,
         CancellationToken cancellationToken)
     {
         if (this.ambientTransaction is { } tx)
         {
-            return await action(tx.Connection!, tx, cancellationToken);
+            return await action(state, tx.Connection!, tx, cancellationToken);
         }
 
         await using var connScope = await WorkflowConnectionScope.OpenAsync(this.DocumentStore.DataSource, cancellationToken);
         var conn = connScope.Connection;
-        return await action(conn, null, cancellationToken);
+        return await action(state, conn, null, cancellationToken);
     }
 
     private static string FormatGuidKey(Guid id) =>

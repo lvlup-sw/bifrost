@@ -129,8 +129,10 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
     internal ValueTask<IsolatedWorkerObservation> LookupAsync(Guid launchId, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfEqual(launchId, Guid.Empty);
-        return this.ledger.LockedAsync<IsolatedWorkerObservation>(launchId, async (_, entry, ct) =>
+        return this.ledger.LockedAsync(launchId, (owner: this, launchId),
+        static async ValueTask<IsolatedWorkerObservation> (state, _, entry, ct) =>
         {
+            var (owner, launchId) = state;
             if (entry is null)
             {
                 return new(IsolatedWorkerState.Missing);
@@ -141,7 +143,7 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
                 return entry.Tombstone ?? Unknown();
             }
 
-            return await this.backend.LookupAsync(launchId, ct);
+            return await owner.backend.LookupAsync(launchId, ct);
         }, cancellationToken);
     }
 
@@ -160,14 +162,16 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
             return Unknown();
         }
 
-        bool reserved = await this.ledger.LockedAsync(request.LaunchId, async (tx, entry, ct) =>
+        bool reserved = await this.ledger.LockedAsync(request.LaunchId, (owner: this, request, canonical),
+        static async (state, tx, entry, ct) =>
         {
+            var (owner, request, canonical) = state;
             if (entry is not null)
             {
                 return !entry.Stopping && WorkerRunnerAuthority.EqualRequests(entry.Request, request);
             }
 
-            var deployment = this.deployments.Resolve(canonical.Request);
+            var deployment = owner.deployments.Resolve(canonical.Request);
             if (deployment?.IsPinnedTo(canonical.Request.Executable.ArtifactDigest) != true)
             {
                 return false;
@@ -181,29 +185,31 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
             return Unknown();
         }
 
-        return await this.ledger.LockedAsync(request.LaunchId, async (_, entry, ct) =>
+        return await this.ledger.LockedAsync(request.LaunchId, (owner: this, request, authority, canonical),
+        static async (state, _, entry, ct) =>
         {
+            var (owner, request, authority, canonical) = state;
             if (entry is not { Stopping: false, Deployment: { } deployment } ||
                 !WorkerRunnerAuthority.EqualRequests(entry.Request, request))
             {
                 return Unknown();
             }
 
-            var observed = await this.backend.LookupAsync(request.LaunchId, ct);
+            var observed = await owner.backend.LookupAsync(request.LaunchId, ct);
             if (observed.State != IsolatedWorkerState.Missing)
             {
                 return observed;
             }
 
-            bool DeploymentStillApproved() => this.deployments.Resolve(entry.Request) == deployment;
+            bool DeploymentStillApproved() => owner.deployments.Resolve(entry.Request) == deployment;
 
             if (!DeploymentStillApproved())
             {
                 return Unknown();
             }
 
-            return await this.InvokeAsync(canonical, authority, start: true, null,
-                (acceptance, token) => this.backend.StartAsync(new WorkerIsolationLaunch(entry.Request, deployment),
+            return await owner.InvokeAsync(canonical, authority, start: true, null,
+                (acceptance, token) => owner.backend.StartAsync(new WorkerIsolationLaunch(entry.Request, deployment),
                     acceptToken => DeploymentStillApproved() ? acceptance(acceptToken) : ValueTask.FromResult(false), token),
                 ct);
         }, cancellationToken);
@@ -248,7 +254,8 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
             return Unknown();
         }
 
-        bool stopping = await this.ledger.LockedAsync(launchId, async (tx, entry, ct) =>
+        bool stopping = await this.ledger.LockedAsync(launchId, canonical,
+        static async (canonical, tx, entry, ct) =>
         {
             if (entry is not null && !WorkerRunnerAuthority.EqualRequests(entry.Request, canonical.Request))
             {
@@ -268,8 +275,10 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
             return Unknown();
         }
 
-        return await this.ledger.LockedAsync(launchId, async (tx, entry, ct) =>
+        return await this.ledger.LockedAsync(launchId, (owner: this, launchId, claim, retirement, epoch, canonical),
+        static async (state, tx, entry, ct) =>
         {
+            var (owner, launchId, claim, retirement, epoch, canonical) = state;
             if (entry is not { Stopping: true })
             {
                 return Unknown();
@@ -280,8 +289,8 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
                 return prior;
             }
 
-            var stopped = await this.InvokeAsync(canonical, claim, start: false, retirement,
-                (acceptance, token) => this.backend.StopAsync(launchId, epoch, acceptance, token), ct);
+            var stopped = await owner.InvokeAsync(canonical, claim, start: false, retirement,
+                (acceptance, token) => owner.backend.StopAsync(launchId, epoch, acceptance, token), ct);
             if (stopped is not { State: IsolatedWorkerState.Stopped, ActualSpend: { } spend } ||
                 spend < 0 || spend > canonical.Request.SpendLimit)
             {

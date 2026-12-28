@@ -124,8 +124,10 @@ public sealed partial class WorkflowEffectJournal
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(expectedRevision);
         _ = Encode(observation);
         return transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, address.InvocationId, null,
-            new RecoveryScope(address.Tenant, address.Scope), async (context, cancellationToken) =>
+            new RecoveryScope(address.Tenant, address.Scope), (owner: this, anchor, caseId, expectedRevision, observation, address),
+        static async (state, context, cancellationToken) =>
         {
+            var (owner, anchor, caseId, expectedRevision, observation, address) = state;
             var tx = context.Transaction;
             var active = await PostgresAllocator.LockGenerationAsync(tx, address.Tenant, address.Scope, cancellationToken);
             var existing = await ReadAsync(tx.Connection!, tx, address, caseId, true, cancellationToken);
@@ -141,7 +143,7 @@ public sealed partial class WorkflowEffectJournal
                 return new(WorkflowEffectDisposition.Conflict, existing.Case);
             }
 
-            if (!this.Accepts(existing.Case, observation))
+            if (!owner.Accepts(existing.Case, observation))
             {
                 return new(WorkflowEffectDisposition.Ineligible);
             }

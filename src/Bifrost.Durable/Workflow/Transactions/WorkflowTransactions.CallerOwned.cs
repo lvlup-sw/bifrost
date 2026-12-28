@@ -15,23 +15,37 @@ namespace Bifrost.Durable.Workflow;
 /// </remarks>
 public sealed class CallerTransactionCommit
 {
-    private readonly Func<Task>? complete;
+    private readonly IDelivery? delivery;
     private int completed;
 
-    internal CallerTransactionCommit(Func<Task>? complete) => this.complete = complete;
+    private CallerTransactionCommit(IDelivery? delivery) => this.delivery = delivery;
 
     internal static CallerTransactionCommit None { get; } = new(null);
 
-    internal CallerTransactionCommit Then(Action committed) => new(async () =>
-    {
-        await this.AfterCommitAsync();
-        committed();
-    });
+    internal static CallerTransactionCommit Create<TState>(TState state, Func<TState, Task> deliver) =>
+        new(new Delivery<TState>(state, deliver));
+
+    internal CallerTransactionCommit Then<TState>(TState state, Action<TState> committed) =>
+        Create((previous: this, state, committed), static async next =>
+        {
+            await next.previous.AfterCommitAsync();
+            next.committed(next.state);
+        });
 
     /// <summary>Flushes durable messages and wakes waiting dispatchers after the caller's commit. Later calls do nothing.</summary>
     /// <returns>A task that completes when local delivery has been attempted.</returns>
     public Task AfterCommitAsync() =>
-        this.complete is null || Interlocked.Exchange(ref this.completed, 1) == 1 ? Task.CompletedTask : this.complete();
+        this.delivery is null || Interlocked.Exchange(ref this.completed, 1) == 1 ? Task.CompletedTask : this.delivery.DeliverAsync();
+
+    private interface IDelivery
+    {
+        Task DeliverAsync();
+    }
+
+    private sealed class Delivery<TState>(TState state, Func<TState, Task> deliver) : IDelivery
+    {
+        public Task DeliverAsync() => deliver(state);
+    }
 }
 
 public sealed partial class WorkflowTransactions
@@ -39,11 +53,12 @@ public sealed partial class WorkflowTransactions
     private const string CallerSavepoint = "bifrost_caller_workflow";
 
     // Recovery-protected hosts record workload receipts after their own commit, so they keep owning the transaction.
-    internal async Task<(T Result, CallerTransactionCommit Commit)> ExecuteInCallerTransactionAsync<T>(
+    internal async Task<(T Result, CallerTransactionCommit Commit)> ExecuteInCallerTransactionAsync<TState, T>(
         ExecutionTransaction step,
         Guid invocationId,
         NpgsqlTransaction transaction,
-        Func<WorkflowTransactionContext, CancellationToken, Task<T>> work,
+        TState state,
+        Func<TState, WorkflowTransactionContext, CancellationToken, Task<T>> work,
         CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfEqual(invocationId, Guid.Empty);
@@ -82,7 +97,7 @@ public sealed partial class WorkflowTransactions
             await transaction.SaveAsync(CallerSavepoint, cancellationToken);
             try
             {
-                result = await work(context, cancellationToken);
+                result = await work(state, context, cancellationToken);
                 await session.SaveChangesAsync(cancellationToken);
                 await context.ObserveWriteAsync("documents", cancellationToken);
                 await context.ObserveAsync(TransactionMoment.BeforeCommit, cancellationToken);
@@ -100,8 +115,11 @@ public sealed partial class WorkflowTransactions
             stagedFlushHandles = TakePostCommitFlushHandles(context);
         }
 
-        return (result, new CallerTransactionCommit(
-            () => this.CompleteCommittedAsync(step, invocationId, outbox, stagedAdmissions, stagedPoolWakes, stagedDirectStepClaims, stagedFlushHandles)));
+        return (result, CallerTransactionCommit.Create(
+            (owner: this, step, invocationId, outbox, stagedAdmissions, stagedPoolWakes, stagedDirectStepClaims, stagedFlushHandles),
+            static delivery => delivery.owner.CompleteCommittedAsync(
+                delivery.step, delivery.invocationId, delivery.outbox, delivery.stagedAdmissions, delivery.stagedPoolWakes,
+                delivery.stagedDirectStepClaims, delivery.stagedFlushHandles)));
     }
 
     // Defense in depth: the contract is that a throw requires the caller to roll back. Returning to the savepoint keeps a

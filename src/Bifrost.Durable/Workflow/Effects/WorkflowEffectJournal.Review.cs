@@ -19,7 +19,8 @@ public sealed partial class WorkflowEffectJournal
         Validate(address);
         return transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, address.InvocationId, null,
             new RecoveryScope(address.Tenant, address.Scope),
-            (context, cancellationToken) => this.OpenPreAdmissionReviewAsync(context, address, cancellationToken), cancellationToken);
+            (owner: this, address),
+            static (state, context, cancellationToken) => state.owner.OpenPreAdmissionReviewAsync(context, state.address, cancellationToken), cancellationToken);
     }
 
     internal async Task<WorkflowEffectResult> OpenPreAdmissionReviewAsync(
@@ -189,8 +190,10 @@ public sealed partial class WorkflowEffectJournal
 
         var step = closure is null ? ExecutionTransaction.Outcome : ExecutionTransaction.Resume;
         return transactions.ExecuteScopedAsync(step, address.InvocationId, null,
-            new RecoveryScope(address.Tenant, address.Scope), async (context, cancellationToken) =>
+            new RecoveryScope(address.Tenant, address.Scope), (allocator, preAdmissionCloser, owner: this, address, caseId, decision, completion, closure, authorize, fingerprint),
+        static async (state, context, cancellationToken) =>
         {
+            var (allocator, preAdmissionCloser, owner, address, caseId, decision, completion, closure, authorize, fingerprint) = state;
             var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId, cancellationToken);
             if (observed?.VisitGeneration != address.Generation)
             {
@@ -221,11 +224,11 @@ public sealed partial class WorkflowEffectJournal
 
             bool accepted = saved.Kind switch
             {
-                Admission => await this.AcceptsAdmissionDecisionAsync(
+                Admission => await owner.AcceptsAdmissionDecisionAsync(
                     context, address, decision.Observation, observed.WorkId, cancellationToken),
                 Transactional => saved.Case.Observation is WorkflowEffectObservation.Applied
                     && saved.Case.Observation == decision.Observation,
-                _ => this.Accepts(saved.Case, decision.Observation),
+                _ => owner.Accepts(saved.Case, decision.Observation),
             };
             if (!accepted)
             {
@@ -244,7 +247,7 @@ public sealed partial class WorkflowEffectJournal
             long? workRevision = null;
             if (completion is not null)
             {
-                workRevision = await this.CompleteAsync(context, updated, decision, completion, cancellationToken);
+                workRevision = await owner.CompleteAsync(context, updated, decision, completion, cancellationToken);
                 if (workRevision is null)
                 {
                     await tx.RollbackAsync(savepoint, cancellationToken);

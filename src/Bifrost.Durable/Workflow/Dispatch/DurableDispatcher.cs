@@ -60,11 +60,12 @@ public sealed class DurableDispatcher(
         var result = await DurableTracing.TraceAdmissionAsync(address, async () =>
         {
             var staged = await transactions.ExecuteInCallerTransactionAsync(ExecutionTransaction.Admit, address.InvocationId, transaction,
-                (context, cancellationToken) => this.AdmitCoreAsync(context, message, null, cancellationToken), cancellationToken);
+                (owner: this, message),
+                static (state, context, cancellationToken) => state.owner.AdmitCoreAsync(context, state.message, null, cancellationToken), cancellationToken);
             commit = staged.Commit;
             return staged.Result;
         });
-        return (result, commit!.Then(() => DurableExecutionTelemetry.RecordAdmission(result)));
+        return (result, commit!.Then(result, DurableExecutionTelemetry.RecordAdmission));
     }
 
     internal Task<AdmissionResult> DispatchNextAsync(DurableAdmissionMessage message, DurableMessageEnvelope? incoming, CancellationToken cancellationToken) =>
@@ -88,7 +89,8 @@ public sealed class DurableDispatcher(
         ArgumentNullException.ThrowIfNull(address);
         return DurableTracing.TraceAdmissionAsync(address, () => DurableExecutionTelemetry.ObserveAdmissionAsync(() => transactions.ExecuteScopedAsync(
             ExecutionTransaction.Admit, address.InvocationId, incoming, new RecoveryScope(address.Tenant, address.Scope),
-            (context, cancellationToken) => this.AdmitCoreAsync(context, message, pausedRetry, cancellationToken, grantNext: grantNext), cancellationToken)));
+            (owner: this, message, pausedRetry, grantNext),
+            static (state, context, cancellationToken) => state.owner.AdmitCoreAsync(context, state.message, state.pausedRetry, cancellationToken, grantNext: state.grantNext), cancellationToken)));
     }
 
     // A pending scheduled visit may only be admitted together with settlement of its live occurrence claim.
@@ -244,9 +246,11 @@ public sealed class DurableDispatcher(
         {
             try
             {
-                var claim = await transactions.ExecuteScopedAsync<SupervisedGrant?>(ExecutionTransaction.Admit, source.InvocationId, null,
-                    new(source.Tenant, source.Scope), async (context, cancellationToken) =>
+                var claim = await transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, source.InvocationId, null,
+                    new(source.Tenant, source.Scope), (transactions, allocator, ownerArg: this, pool, roles, duration, supervised, source),
+                    static async Task<SupervisedGrant?> (state, context, cancellationToken) =>
                     {
+                        var (transactions, allocator, ownerArg, pool, roles, duration, supervised, source) = state;
                         var document = await context.Documents.LoadAsync<WorkflowVisitDocument>(source.InvocationId, cancellationToken);
                         if (document is null && supervised && transactions.EmbeddedKernel is { } kernel)
                         {
@@ -260,7 +264,7 @@ public sealed class DurableDispatcher(
                             return null;
                         }
 
-                        var next = await this.GrantNextAsync(context, document, cancellationToken, visit => CanDispatch(roles, visit), settleSource: true);
+                        var next = await ownerArg.GrantNextAsync(context, document, cancellationToken, visit => CanDispatch(roles, visit), settleSource: true);
                         if (next.Address is not { } address || next.Result.Receipt is not { } receipt)
                         {
                             return null;
@@ -358,9 +362,11 @@ public sealed class DurableDispatcher(
 
         try
         {
-            return await transactions.ExecuteScopedAsync<IReadOnlyList<ClaimedStepVisit>>(ExecutionTransaction.Admit, Guid.NewGuid(), null, null,
-                async (context, cancellationToken) =>
+            return await transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, Guid.NewGuid(), null, null,
+                (allocator, pool, roles, duration, wanted, supervised, limits),
+                static async Task<IReadOnlyList<ClaimedStepVisit>> (state, context, cancellationToken) =>
                 {
+                    var (allocator, pool, roles, duration, wanted, supervised, limits) = state;
                     if (supervised)
                     {
                         await MarkSupervisedClaimsAsync(context.Transaction, true, cancellationToken);

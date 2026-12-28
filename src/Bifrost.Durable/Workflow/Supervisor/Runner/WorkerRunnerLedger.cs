@@ -17,15 +17,18 @@ internal sealed class WorkerRunnerLedger(NpgsqlDataSource database)
         await FencedCommit.CommitOnceAsync(tx, cancellationToken);
     }
 
-    internal async ValueTask<T> LockedAsync<T>(Guid id,
-        Func<NpgsqlTransaction, WorkerRunnerEntry?, CancellationToken, ValueTask<T>> work, CancellationToken cancellationToken)
+    internal async ValueTask<T> LockedAsync<TState, T>(
+        Guid id,
+        TState state,
+        Func<TState, NpgsqlTransaction, WorkerRunnerEntry?, CancellationToken, ValueTask<T>> work,
+        CancellationToken cancellationToken)
     {
         await using var scope = await WorkflowConnectionScope.OpenAsync(database, cancellationToken);
         var connection = scope.Connection;
         await using var tx = await connection.BeginTransactionAsync(cancellationToken);
         await LockLaunchAsync(connection, tx, id, cancellationToken);
         var entry = await ReadLaunchAsync(connection, tx, id, cancellationToken);
-        var result = await work(tx, entry, cancellationToken);
+        var result = await work(state, tx, entry, cancellationToken);
         await FencedCommit.CommitOnceAsync(tx, CancellationToken.None);
         return result;
     }

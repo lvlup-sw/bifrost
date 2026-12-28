@@ -247,12 +247,41 @@ public sealed partial class WorkflowTransactions
     // A request cancellation must not interrupt the caller-owned commit after it starts.
     // Durable envelope delivery can recover separately. The transaction already committed.
     /// <summary>Executes a workflow transition under the corresponding independently recoverable scope.</summary>
-    public async Task<T> ExecuteScopedAsync<T>(
+    public Task<T> ExecuteScopedAsync<T>(
         ExecutionTransaction step,
         Guid invocationId,
         DurableMessageEnvelope? incoming,
         RecoveryScope? scope,
         Func<WorkflowTransactionContext, CancellationToken, Task<T>> work,
+        CancellationToken cancellationToken = default)
+    {
+        if (work is null)
+        {
+            return Task.FromException<T>(new ArgumentNullException(nameof(work)));
+        }
+
+        return this.ExecuteScopedAsync(step, invocationId, incoming, scope, work,
+            static (callback, context, token) => callback(context, token), cancellationToken);
+    }
+
+    /// <summary>Executes a transition with a static callback and explicit state.</summary>
+    internal Task<T> ExecuteAsync<TState, T>(
+        ExecutionTransaction step,
+        Guid invocationId,
+        DurableMessageEnvelope? incoming,
+        TState state,
+        Func<TState, WorkflowTransactionContext, CancellationToken, Task<T>> work,
+        CancellationToken cancellationToken = default) =>
+        this.ExecuteScopedAsync(step, invocationId, incoming, null, state, work, cancellationToken);
+
+    /// <summary>Enlists one transition without allocating a closure for its input values.</summary>
+    internal async Task<T> ExecuteScopedAsync<TState, T>(
+        ExecutionTransaction step,
+        Guid invocationId,
+        DurableMessageEnvelope? incoming,
+        RecoveryScope? scope,
+        TState state,
+        Func<TState, WorkflowTransactionContext, CancellationToken, Task<T>> work,
         CancellationToken cancellationToken = default)
     {
         ArgumentOutOfRangeException.ThrowIfEqual(invocationId, Guid.Empty);
@@ -298,7 +327,7 @@ public sealed partial class WorkflowTransactions
                 PermitEpoch = permit is ManagedRecoveryRuntimeGate.ManagedPermit managed ? managed.Epoch : this.recovery?.Epoch,
             };
 
-            result = await work(context, cancellationToken);
+            result = await work(state, context, cancellationToken);
             await session.SaveChangesAsync(cancellationToken);
             await context.ObserveWriteAsync("documents", cancellationToken);
             if (incoming is not null)
@@ -442,6 +471,10 @@ public sealed partial class WorkflowTransactions
             }
         }
     }
+
+    /// <summary>Reports a relay wake failure when the commit has no single invocation.</summary>
+    internal void ReportRelayWakeFailure(Exception error) =>
+        this.ReportOutboxFlushFailure(ExecutionTransaction.Outcome, Guid.Empty, error);
 
     internal void ReportOutboxFlushFailure(ExecutionTransaction step, Guid invocationId, Exception exception) =>
         LogFlushFailure(this.logger, step, invocationId, exception);
