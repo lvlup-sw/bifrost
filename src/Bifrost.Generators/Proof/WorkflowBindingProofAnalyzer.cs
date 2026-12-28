@@ -930,19 +930,13 @@ internal static class WorkflowBindingProofAnalyzer
         IReadOnlyDictionary<string, WorkflowProofNode> nodesByKey,
         IReadOnlyDictionary<string, ProvenOccurrence> resolved)
     {
-        var pending = new Queue<(string Key, string? RejectionApproval)>();
-        var visited = new HashSet<(string Key, string? RejectionApproval)>();
+        using var pending = BoundedGraphWalk<(string Key, string? RejectionApproval)>.Create();
         var results = new List<(string Target, string? ViaApprovalRejection)>();
-        pending.Enqueue((startTarget, null));
+        pending.TryEnqueue((startTarget, null));
 
-        while (pending.Count > 0)
+        while (pending.TryDequeueBfs(out var visit))
         {
-            var (current, rejectionApproval) = pending.Dequeue();
-            if (!visited.Add((current, rejectionApproval)))
-            {
-                continue;
-            }
-
+            var (current, rejectionApproval) = visit;
             if (resolved.ContainsKey(current))
             {
                 results.Add((current, rejectionApproval));
@@ -964,7 +958,7 @@ internal static class WorkflowBindingProofAnalyzer
     }
 
     private static void EnqueueExpandedNormalNode(
-        Queue<(string Key, string? RejectionApproval)> pending,
+        BoundedGraphWalk<(string Key, string? RejectionApproval)> pending,
         List<(string Target, string? ViaApprovalRejection)> results,
         WorkflowProofNode node,
         string? rejectionApproval)
@@ -986,7 +980,7 @@ internal static class WorkflowBindingProofAnalyzer
     }
 
     private static void EnqueueExpandedNormalEdge(
-        Queue<(string Key, string? RejectionApproval)> pending,
+        BoundedGraphWalk<(string Key, string? RejectionApproval)> pending,
         List<(string Target, string? ViaApprovalRejection)> results,
         WorkflowProofNode node,
         WorkflowProofEdge edge,
@@ -1001,7 +995,7 @@ internal static class WorkflowBindingProofAnalyzer
         {
             if (edge.Target is not null)
             {
-                pending.Enqueue((edge.Target, rejectionApproval));
+                pending.TryEnqueue((edge.Target, rejectionApproval));
             }
 
             return;
@@ -1011,7 +1005,7 @@ internal static class WorkflowBindingProofAnalyzer
         {
             if (edge.Target is not null)
             {
-                pending.Enqueue((edge.Target, node.Key));
+                pending.TryEnqueue((edge.Target, node.Key));
             }
 
             return;
@@ -1027,7 +1021,7 @@ internal static class WorkflowBindingProofAnalyzer
             return;
         }
 
-        pending.Enqueue((edge.Target, rejectionApproval));
+        pending.TryEnqueue((edge.Target, rejectionApproval));
     }
 
     private static IEnumerable<string> ExpandFailureTargets(
@@ -1035,19 +1029,12 @@ internal static class WorkflowBindingProofAnalyzer
         IReadOnlyDictionary<string, WorkflowProofNode> nodesByKey,
         IReadOnlyDictionary<string, ProvenOccurrence> resolved)
     {
-        var pending = new Queue<string>();
-        var visited = new HashSet<string>(StringComparer.Ordinal);
+        using var pending = BoundedGraphWalk<string>.Create(StringComparer.Ordinal);
         var results = new SortedSet<string>(StringComparer.Ordinal);
-        pending.Enqueue(startTarget);
+        pending.TryEnqueue(startTarget);
 
-        while (pending.Count > 0)
+        while (pending.TryDequeueBfs(out var current))
         {
-            var current = pending.Dequeue();
-            if (!visited.Add(current))
-            {
-                continue;
-            }
-
             if (resolved.ContainsKey(current))
             {
                 results.Add(current);
@@ -1065,14 +1052,14 @@ internal static class WorkflowBindingProofAnalyzer
         return results;
     }
 
-    private static void EnqueueExpandedFailureEdges(Queue<string> pending, WorkflowProofNode node)
+    private static void EnqueueExpandedFailureEdges(BoundedGraphWalk<string> pending, WorkflowProofNode node)
     {
         foreach (var edge in node.Edges.AsImmutableArray())
         {
             if (edge.Target is not null
                 && edge.Kind is not (EdgeKind.Failure or EdgeKind.Cancelled or EdgeKind.Superseded or EdgeKind.ReviewRequired))
             {
-                pending.Enqueue(edge.Target);
+                pending.TryEnqueue(edge.Target);
             }
         }
     }
