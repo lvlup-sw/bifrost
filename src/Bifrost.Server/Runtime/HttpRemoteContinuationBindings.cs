@@ -132,6 +132,61 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
             Rfc6901JsonPointer.ValidateSyntax(descriptor.InputJsonPointer);
         }
 
+        if (descriptor.FairnessKeyJsonPointer is not null)
+        {
+            Rfc6901JsonPointer.ValidateSyntax(descriptor.FairnessKeyJsonPointer);
+        }
+
+        JsonElement? preSerializedConstantInput = descriptor.ConstantInput switch
+        {
+            null => null,
+            JsonElement el => el.Clone(),
+            _ => JsonSerializer.SerializeToElement(descriptor.ConstantInput, WireOptions),
+        };
+        this.workflowStartDescriptors[(tenant, deploymentId, descriptor.WorkflowName, descriptor.WorkflowVersion)] =
+            new CachedWorkflowStartDescriptor(descriptor, preSerializedConstantInput);
+    }
+
+    internal bool TrySynthesizeWorkflowStart(
+        string tenant,
+        string deploymentId,
+        string workflowName,
+        int workflowVersion,
+        StateEnvelopeV1 initialState,
+        JsonElement validatedStatePayload,
+        out SpeculativeContinuationV1 continuation)
+    {
+        continuation = null!;
+        if (!this.workflowStartDescriptors.TryGetValue(
+                (tenant, deploymentId, workflowName, workflowVersion),
+                out var cached))
+        {
+            return false;
+        }
+
+        var descriptor = cached.Descriptor;
+        if (!string.Equals(initialState.SchemaId, descriptor.StateSchemaId, StringComparison.Ordinal) ||
+            initialState.SchemaVersion != descriptor.StateSchemaVersion)
+        {
+            return false;
+        }
+
+        object? requestPayload;
+        if (descriptor.InputJsonPointer is { } inputPtr)
+        {
+            if (!Rfc6901JsonPointer.TryEvaluate(validatedStatePayload, inputPtr, out JsonElement extractedInput))
+            {
+                return false;
+            }
+
+            requestPayload = extractedInput;
+        }
+        else
+        {
+            requestPayload = cached.PreSerializedConstantInput;
+        }
+
+        string? fairnessKey = null;
         if (descriptor.FairnessKeyJsonPointer is { } fkPtr &&
             (!Rfc6901JsonPointer.TryExtractScalarKey(validatedStatePayload, fkPtr, out fairnessKey) ||
              string.IsNullOrWhiteSpace(fairnessKey)))
