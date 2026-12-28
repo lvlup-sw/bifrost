@@ -6,6 +6,7 @@
 
 using System.IO;
 using System.Text.Json;
+using Bifrost.Buffers;
 using Bifrost.Generators.Conventions;
 
 namespace Bifrost.Generators.Helpers;
@@ -27,24 +28,28 @@ internal struct PooledJsonWriterScope : IDisposable
     private static Utf8JsonWriter? cachedWriter;
 
     private MemoryStream? stream;
+    private readonly PooledLeaseToken lease;
     private Utf8JsonWriter? writer;
 
     private PooledJsonWriterScope(MemoryStream stream, Utf8JsonWriter writer)
     {
         this.stream = stream;
+        this.lease = PooledLeaseToken.Acquire();
         this.writer = writer;
     }
 
     /// <summary>Gets the active <see cref="Utf8JsonWriter"/>.</summary>
     public readonly Utf8JsonWriter Writer =>
-        this.writer ?? throw new InvalidOperationException("PooledJsonWriterScope is not active.");
+        this.lease.IsActive && this.writer is { } active
+            ? active
+            : throw new InvalidOperationException("PooledJsonWriterScope is not active.");
 
     /// <summary>Flushes the writer and returns the written UTF-8 bytes.</summary>
     public readonly ReadOnlySpan<byte> WrittenSpan
     {
         get
         {
-            var activeWriter = this.writer ?? throw new InvalidOperationException("PooledJsonWriterScope is not active.");
+            var activeWriter = this.Writer;
             var activeStream = this.stream ?? throw new InvalidOperationException("PooledJsonWriterScope is not active.");
             activeWriter.Flush();
             return activeStream.TryGetBuffer(out ArraySegment<byte> segment) && segment.Array is not null
@@ -86,6 +91,11 @@ internal struct PooledJsonWriterScope : IDisposable
     /// <summary>Resets and reattaches the writer and stream to the thread-local cache when within retention bounds.</summary>
     public void Dispose()
     {
+        if (!this.lease.TryRelease())
+        {
+            return;
+        }
+
         var activeWriter = this.writer;
         var activeStream = this.stream;
         this.writer = null;

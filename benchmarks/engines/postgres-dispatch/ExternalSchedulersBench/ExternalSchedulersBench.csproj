@@ -17,6 +17,7 @@
   <Import Project="../Shared/Suite.props" />
   <ItemGroup>
     <Compile Include="../../../../src/Shared/Buffers/PooledArrayLease.cs" Link="Shared/PooledArrayLease.cs" />
+    <Compile Include="../../../../src/Shared/Buffers/PooledLeaseToken.cs" Link="Shared/PooledLeaseToken.cs" />
     <PackageReference Include="TickerQ" Version="10.3.0" />
     <PackageReference Include="TickerQ.EntityFrameworkCore" Version="10.3.0" />
     <PackageReference Include="Hangfire.Core" Version="1.8.25" />

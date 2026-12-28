@@ -11,6 +11,7 @@
 
   <ItemGroup>
     <Compile Include="../../src/Shared/Buffers/PooledArrayLease.cs" Link="Shared/PooledArrayLease.cs" />
+    <Compile Include="../../src/Shared/Buffers/PooledLeaseToken.cs" Link="Shared/PooledLeaseToken.cs" />
     <PackageReference Include="Npgsql" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
     <PackageReference Include="TUnit" />

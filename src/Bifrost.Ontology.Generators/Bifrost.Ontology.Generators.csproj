@@ -32,6 +32,7 @@
   <ItemGroup>
     <!-- Keep the iterative cycle detector self-contained in the analyzer package. -->
     <Compile Include="..\Shared\Buffers\PooledArrayLease.cs" Link="SharedBuffers\PooledArrayLease.cs" />
+    <Compile Include="..\Shared\Buffers\PooledLeaseToken.cs" Link="SharedBuffers\PooledLeaseToken.cs" />
     <Compile Include="..\Shared\Collections\BoundedGraphWalk.cs" Link="SharedCollections\BoundedGraphWalk.cs" />
     <Compile Include="..\Shared\Collections\DirectedCycleDetector.cs" Link="SharedCollections\DirectedCycleDetector.cs" />
     <Compile Include="..\Bifrost.Generators\Helpers\MustScopeResourceAttribute.cs" Link="Helpers\MustScopeResourceAttribute.cs" />

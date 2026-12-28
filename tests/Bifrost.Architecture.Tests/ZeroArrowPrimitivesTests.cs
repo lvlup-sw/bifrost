@@ -49,6 +49,69 @@ public sealed class ZeroArrowPrimitivesTests
     }
 
     [Test]
+    public async Task CopiesOfAnExpiredRentalCannotReadOrReturnItsReplacement()
+    {
+        PooledArrayLease<string> copy;
+        using (var original = PooledArrayLease<string>.Rent(3))
+        {
+            original[0] = "before";
+            copy = original;
+        }
+
+        using var replacement = PooledArrayLease<string>.Rent(3);
+        replacement[0] = "after";
+        copy.Dispose();
+        await Assert.That(copy.Length).IsEqualTo(0);
+        await Assert.That(copy.Span.IsEmpty).IsTrue();
+        await Assert.That(copy.Memory.IsEmpty).IsTrue();
+        await Assert.That(copy.RawArray.Length).IsEqualTo(0);
+        await Assert.That(copy.Segment.Count).IsEqualTo(0);
+        await Assert.That(replacement[0]).IsEqualTo("after");
+    }
+
+    [Test]
+    public async Task ExpiredJsonScopesCannotResetAnActiveWriter()
+    {
+        PooledJsonWriterScope stale;
+        using (var first = PooledJsonWriterScope.RentBounded(64))
+        {
+            first.Writer.WriteNumberValue(12);
+            first.Writer.Flush();
+            stale = first;
+        }
+
+        using var next = PooledJsonWriterScope.RentBounded(64);
+        next.Writer.WriteStartArray();
+        stale.Dispose();
+        next.Writer.WriteBooleanValue(true);
+        next.Writer.WriteEndArray();
+        next.Writer.Flush();
+        await Assert.That(Encoding.UTF8.GetString(next.WrittenSpan)).IsEqualTo("[true]");
+        await Assert.That(() => stale.Writer).Throws<InvalidOperationException>();
+        await Assert.That(() => stale.WrittenMemory).Throws<InvalidOperationException>();
+    }
+
+    [Test]
+    public async Task ACopyOfAGrowingScratchBufferCannotReleaseItsOldArrayTwice()
+    {
+        var pool = new CountingBytePool();
+        var value = GrowWithStaleCopy(pool);
+        await Assert.That(value).IsEqualTo((byte)0x2A);
+        await Assert.That(pool.Rents).IsEqualTo(2);
+        await Assert.That(pool.Outstanding).IsEqualTo(0);
+    }
+
+    private static byte GrowWithStaleCopy(CountingBytePool pool) =>
+        ValueByteBuffer.WithBuffer(stackalloc byte[4], 8, static (ref ValueByteBuffer owner, int count) =>
+        {
+            owner.AllocateSpan(count).Fill(0x2A);
+            var copy = owner;
+            owner.EnsureCapacity(32);
+            copy.Dispose();
+            return owner.WrittenSpan[0];
+        }, pool);
+
+    [Test]
     public async Task ValueByteBuffer_StaysOnStackScratchAndSpillsToPoolCleanly()
     {
         var (initialCap, grownCap, b0, b7) = ExerciseValueByteBuffer();

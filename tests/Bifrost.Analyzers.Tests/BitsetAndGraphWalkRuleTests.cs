@@ -199,6 +199,7 @@ public sealed class BitsetAndGraphWalkRuleTests
         "src/Shared/Collections/BoundedGraphWalk.cs",
         "src/Shared/Collections/DirectedCycleDetector.cs",
         "src/Shared/Buffers/PooledArrayLease.cs",
+        "src/Shared/Buffers/PooledLeaseToken.cs",
     ];
 
     /// <summary>

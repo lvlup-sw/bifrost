@@ -24,6 +24,7 @@ internal ref struct ValueByteBuffer
     private readonly ArrayPool<byte>? pool;
     private Span<byte> buffer;
     private byte[]? rented;
+    private PooledLeaseToken lease;
     private int length;
 
     /// <summary>Initializes a new instance of the <see cref="ValueByteBuffer"/> struct over an initial scratch span.</summary>
@@ -54,13 +55,15 @@ internal ref struct ValueByteBuffer
     public readonly int Length => this.length;
 
     /// <summary>Gets the active capacity of the underlying buffer.</summary>
-    public readonly int Capacity => this.buffer.Length;
+    public readonly int Capacity => this.RawSpan.Length;
 
     /// <summary>Gets the written slice of the buffer.</summary>
-    public readonly Span<byte> WrittenSpan => this.buffer.Slice(0, this.length);
+    public readonly Span<byte> WrittenSpan => this.RawSpan.Slice(0, this.length);
 
     /// <summary>Gets the full available span of the current buffer.</summary>
-    public readonly Span<byte> RawSpan => this.buffer;
+    public readonly Span<byte> RawSpan => this.rented is null || this.lease.IsActive
+        ? this.buffer
+        : throw new ObjectDisposedException(nameof(ValueByteBuffer));
 
     /// <summary>Runs a writer by reference and returns its final rental on both success and failure.</summary>
     /// <typeparam name="TState">Explicit operation state.</typeparam>
@@ -121,7 +124,7 @@ internal ref struct ValueByteBuffer
     public void Advance(int count)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(count);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(count, this.buffer.Length - this.length);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(count, this.Capacity - this.length);
         this.length += count;
     }
 
@@ -129,25 +132,28 @@ internal ref struct ValueByteBuffer
     /// <param name="requiredCapacity">The minimum required capacity.</param>
     public void EnsureCapacity(int requiredCapacity)
     {
-        if (requiredCapacity <= this.buffer.Length)
+        ArgumentOutOfRangeException.ThrowIfNegative(requiredCapacity);
+        var current = this.RawSpan;
+        if (requiredCapacity <= current.Length)
         {
             return;
         }
 
-        int nextSize = Math.Max(requiredCapacity, this.buffer.Length * 2);
-        byte[] next = (this.pool ?? ArrayPool<byte>.Shared).Rent(nextSize);
-        if (this.length > 0)
-        {
-            this.buffer.Slice(0, this.length).CopyTo(next);
-        }
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(requiredCapacity, Array.MaxLength);
+        int nextSize = Math.Max(requiredCapacity, (int)Math.Min(Array.MaxLength, (long)current.Length * 2));
+        var owner = this.pool ?? ArrayPool<byte>.Shared;
+        byte[] next = owner.Rent(nextSize);
+        current[..this.length].CopyTo(next);
 
-        if (this.rented is { } previous)
-        {
-            (this.pool ?? ArrayPool<byte>.Shared).Return(previous);
-        }
-
+        var previous = this.rented;
+        var oldLease = this.lease;
+        this.lease = PooledLeaseToken.Acquire();
         this.rented = next;
         this.buffer = next;
+        if (previous is not null && oldLease.TryRelease())
+        {
+            owner.Return(previous);
+        }
     }
 
     /// <summary>Returns any pooled backing array to <see cref="ArrayPool{T}.Shared"/>.</summary>
@@ -157,7 +163,7 @@ internal ref struct ValueByteBuffer
         this.rented = null;
         this.buffer = Span<byte>.Empty;
         this.length = 0;
-        if (toReturn is not null)
+        if (toReturn is not null && this.lease.TryRelease())
         {
             (this.pool ?? ArrayPool<byte>.Shared).Return(toReturn);
         }

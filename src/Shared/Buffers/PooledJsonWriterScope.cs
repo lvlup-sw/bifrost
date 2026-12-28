@@ -64,6 +64,7 @@ internal struct PooledJsonWriterScope : IDisposable
     private PooledByteBufferWriter? ownedTarget;
 
     private ArrayBufferWriter<byte>? buffer;
+    private readonly PooledLeaseToken lease;
     private Utf8JsonWriter? writer;
     private bool isRelaxedSlot;
     private bool cacheableWriter;
@@ -75,6 +76,7 @@ internal struct PooledJsonWriterScope : IDisposable
         bool cacheableWriter)
     {
         this.buffer = buffer;
+        this.lease = PooledLeaseToken.Acquire();
         this.writer = writer;
         this.isRelaxedSlot = isRelaxedSlot;
         this.cacheableWriter = cacheableWriter;
@@ -82,18 +84,22 @@ internal struct PooledJsonWriterScope : IDisposable
 
     /// <summary>Gets the active <see cref="Utf8JsonWriter"/>.</summary>
     public readonly Utf8JsonWriter Writer =>
-        this.writer ?? throw new InvalidOperationException("PooledJsonWriterScope is not active.");
+        this.lease.IsActive && this.writer is { } active
+            ? active
+            : throw new InvalidOperationException("PooledJsonWriterScope is not active.");
 
     /// <summary>Gets the written UTF-8 bytes when rented in buffered mode.</summary>
     public readonly ReadOnlySpan<byte> WrittenSpan => this.WrittenMemory.Span;
 
     /// <summary>Gets the written UTF-8 memory when rented in buffered mode.</summary>
     public readonly ReadOnlyMemory<byte> WrittenMemory =>
-        this.buffer?.WrittenMemory ?? this.ownedTarget?.WrittenMemory ??
-        throw new InvalidOperationException("PooledJsonWriterScope was rented over an external target.");
+        this.lease.IsActive
+            ? this.buffer?.WrittenMemory ?? this.ownedTarget?.WrittenMemory ??
+                throw new InvalidOperationException("PooledJsonWriterScope was rented over an external target.")
+            : throw new InvalidOperationException("PooledJsonWriterScope is not active.");
 
     /// <summary>Gets the number of written UTF-8 bytes when rented in buffered mode.</summary>
-    public readonly int WrittenCount => this.buffer?.WrittenCount ?? this.ownedTarget?.WrittenCount ?? 0;
+    public readonly int WrittenCount => this.lease.IsActive ? this.buffer?.WrittenCount ?? this.ownedTarget?.WrittenCount ?? 0 : 0;
 
     /// <summary>Rents an in-memory buffered <see cref="PooledJsonWriterScope"/> using default validated options.</summary>
     /// <returns>A scoped writer handle.</returns>
@@ -135,6 +141,7 @@ internal struct PooledJsonWriterScope : IDisposable
         this.cacheableWriter = true;
         try
         {
+            this.lease = PooledLeaseToken.Acquire();
             this.writer = measure
                 ? RentForSerializer(this.ownedTarget)
                 : RentWriter(this.ownedTarget, default, true);
@@ -208,6 +215,11 @@ internal struct PooledJsonWriterScope : IDisposable
     /// <summary>Resets and reattaches the writer and buffer to the thread-local cache when within retention bounds.</summary>
     public void Dispose()
     {
+        if (!this.lease.TryRelease())
+        {
+            return;
+        }
+
         var activeWriter = this.writer;
         var activeBuffer = this.buffer;
         this.writer = null;

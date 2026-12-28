@@ -10,6 +10,7 @@
     <InternalsVisibleTo Include="Bifrost.Durable.Tests" />
     <InternalsVisibleTo Include="Bifrost.Schema.Tool" />
     <Compile Include="../Bifrost.Durable/Concurrency/PoolReentrancyDetector.cs" Link="Shared/PoolReentrancyDetector.cs" />
+    <Compile Include="../Shared/Buffers/PooledLeaseToken.cs" Link="Shared/Buffers/PooledLeaseToken.cs" />
     <Compile Include="../Shared/Postgres/*.cs" Exclude="../Shared/Postgres/PostgresNotificationSession.cs" Link="Shared/Postgres/%(Filename)%(Extension)" />
     <EmbeddedResource Include="Inspection/StoreShape.sql" LogicalName="Bifrost.Schema.StoreShape.sql" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
