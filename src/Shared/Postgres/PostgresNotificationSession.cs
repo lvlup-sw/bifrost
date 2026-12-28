@@ -113,7 +113,7 @@ internal sealed class PostgresNotificationSession : IAsyncDisposable
         var settings = new NpgsqlConnectionStringBuilder(dedicatedDataSource.ConnectionString);
         if (settings.Multiplexing)
         {
-            throw new ArgumentException("LISTEN requires a non-multiplexed session.", nameof(dedicatedDataSource));
+            throw new ArgumentException("A PostgreSQL notification listener requires a non-multiplexed session.", nameof(dedicatedDataSource));
         }
 
         var scope = settings.Pooling
