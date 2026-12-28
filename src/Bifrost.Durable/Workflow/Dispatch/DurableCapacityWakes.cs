@@ -1,5 +1,5 @@
 using Npgsql;
-using NpgsqlTypes;
+using Bifrost.Postgres;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Durable.Workflow.Supervisor;
@@ -29,7 +29,7 @@ internal sealed class DurableCapacityWakes(IEnumerable<HostActivationCheck> regi
 
         await using (var pending = new NpgsqlCommand(ExistsPoolPendingSql, context.Transaction.Connection, context.Transaction))
         {
-            pending.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
+            PgParamBuilder.For(pending.Parameters).Text(pool);
             if (await pending.ExecuteScalarAsync(cancellationToken) is not true)
             {
                 (context.PoolsWithoutPending ??= new HashSet<string>(StringComparer.Ordinal)).Add(pool);
@@ -73,8 +73,7 @@ internal sealed class DurableCapacityWakes(IEnumerable<HostActivationCheck> regi
             CancellationToken cancellationToken,
             bool reuse)
         {
-            var next = await dispatcher.GrantNextAsync(context, source, cancellationToken, visit =>
-                DurableDispatcher.CanDispatch(this.dispatchers, visit));
+            var next = await dispatcher.GrantNextAsync(context, source, cancellationToken, this.dispatchers);
             if (!(next.Result.Receipt is { } receipt && next.Address is { } winner))
             {
                 return false;
