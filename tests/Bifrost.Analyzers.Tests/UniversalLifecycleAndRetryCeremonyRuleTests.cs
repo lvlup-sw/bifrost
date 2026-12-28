@@ -174,6 +174,64 @@ public sealed class UniversalLifecycleAndRetryCeremonyRuleTests
     }
 
     [Test]
+    public async Task BatchSlotsMustBelongToTheDisposableOwner()
+    {
+        var result = await CheckAsync(BfiCatalog.Bfi011, """
+            public sealed class Batch : IAsyncDisposable
+            {
+                private readonly Lease[] slots = new Lease[2];
+                private static readonly Lease[] Unowned = new Lease[1];
+                public async Task OpenAsync(Lease[] borrowed)
+                {
+                    this.slots[0] = await Lease.OpenAsync();
+                    this.slots[1] = new Lease();
+                    Unowned[0] = Lease.Open();
+                    borrowed[0] = Lease.Open();
+                    var local = new Lease[1];
+                    local[0] = Lease.Open();
+                }
+
+                public async ValueTask DisposeAsync()
+                {
+                    foreach (var slot in this.slots)
+                    {
+                        if (slot is not null) await slot.DisposeAsync();
+                    }
+                }
+            }
+            """);
+
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi011, BfiCatalog.Bfi011, BfiCatalog.Bfi011]);
+    }
+
+    [Test]
+    [Arguments("Bifrost.Generators.Conventions")]
+    [Arguments("Bifrost.Schema.Conventions")]
+    public async Task LinkedMarkersRequireAScopeWithoutAnInterface(string markerNamespace)
+    {
+        var result = await AnalyzerHarness.RunAsync(
+            $$"""
+            namespace {{markerNamespace}};
+            public sealed class MustScopeResourceAttribute : System.Attribute { }
+            [MustScopeResource]
+            public readonly ref struct Handle
+            {
+                public void Dispose() { }
+                public static Handle Open() => default;
+                public static void Run()
+                {
+                    var leaked = Open();
+                    using var valid = Open();
+                }
+            }
+            """,
+            AnalyzerHarness.Scope(BfiCatalog.Bfi011, string.Empty));
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi011]);
+    }
+
+    [Test]
     public async Task AMarkedTypeStillRequiresAScopeWithoutAnInterface()
     {
         var result = await CheckAsync(BfiCatalog.Bfi011, """
