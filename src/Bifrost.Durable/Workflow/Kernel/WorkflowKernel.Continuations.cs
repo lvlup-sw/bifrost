@@ -362,50 +362,43 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         using var scopeSeg = PooledUnnestColumn<string>.WrapBorrowed(buffers.Scopes, count);
         using var reqWorkSeg = PooledUnnestColumn<Guid?>.WrapBorrowed(buffers.RequiredWorkIds, count);
 
-        var (connection, rented) = await this.OpenWorkflowBatchConnectionAsync();
-        try
+        await using var session = new BatchConnectionScope(this, await this.OpenWorkflowBatchConnectionAsync());
+        var connection = session.Connection;
+        await using var call = await this.EnterFenceAsync(CancellationToken.None, tenantSeg.Segment, scopeSeg.Segment);
+        await using var tx = hasLeaseFence
+            ? await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted)
+            : null;
+        if (tx is not null)
         {
-            await using var call = await this.EnterFenceAsync(CancellationToken.None, tenantSeg.Segment, scopeSeg.Segment);
-            await using var tx = hasLeaseFence
-                ? await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted)
-                : null;
-            if (tx is not null)
-            {
-                await this.ExecuteContinuationRunLockAsync(
-                    connection,
-                    tx,
-                    tenantSeg,
-                    wfNameSeg,
-                    wfVerSeg,
-                    scopeSeg,
-                    reqWorkSeg);
-            }
-
-            await this.ExecuteContinuationUpdateCommandAsync(
-                call,
+            await this.ExecuteContinuationRunLockAsync(
                 connection,
                 tx,
-                buffers,
-                count,
                 tenantSeg,
                 wfNameSeg,
                 wfVerSeg,
                 scopeSeg,
                 reqWorkSeg);
-
-            if (tx is not null)
-            {
-                await FencedCommit.CommitOnceAsync(tx);
-                await call.CommittedAsync();
-            }
-
-            await this.ReturnWorkflowBatchConnectionAsync(connection, rented, faulted: false);
         }
-        catch (Exception)
+
+        await this.ExecuteContinuationUpdateCommandAsync(
+            call,
+            connection,
+            tx,
+            buffers,
+            count,
+            tenantSeg,
+            wfNameSeg,
+            wfVerSeg,
+            scopeSeg,
+            reqWorkSeg);
+
+        if (tx is not null)
         {
-            await this.ReturnWorkflowBatchConnectionAsync(connection, rented, faulted: true);
-            throw;
+            await FencedCommit.CommitOnceAsync(tx);
+            await call.CommittedAsync();
         }
+
+        session.MarkReusable();
     }
 
     private async Task ExecuteContinuationRunLockAsync(

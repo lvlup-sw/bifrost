@@ -1837,30 +1837,19 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         List<PendingWorkflowStart> startBatch,
         SlotBatchFlushState state)
     {
-        var (connection, rented) = await this.OpenWorkflowBatchConnectionAsync();
-        bool connectionReturned = false;
-        try
+        await using var session = new BatchConnectionScope(this, await this.OpenWorkflowBatchConnectionAsync());
+        var connection = session.Connection;
+        await this.ExecuteInitialCarrierTerminalsPhaseAsync(connection, terminalBatch, state);
+        await this.ExecuteAdvanceLeasesPhaseAsync(connection, terminalBatch, startBatch, state);
+        await this.RetryUnappliedKernelTerminalsPhaseAsync(connection, terminalBatch, state);
+        if (state.Phase3Error is not null)
         {
-            await this.ExecuteInitialCarrierTerminalsPhaseAsync(connection, terminalBatch, state);
-            await this.ExecuteAdvanceLeasesPhaseAsync(connection, terminalBatch, startBatch, state);
-            connectionReturned = await this.RetryUnappliedKernelTerminalsPhaseAsync(connection, rented, connectionReturned, terminalBatch, state);
-            connectionReturned = await this.ClaimFollowUpQueuedLeasesPhaseAsync(connection, rented, connectionReturned, terminalBatch, state);
-            if (connectionReturned)
-            {
-                return;
-            }
-
-            connectionReturned = true;
-            await this.ReturnWorkflowBatchConnectionAsync(connection, rented, faulted: false);
+            return;
         }
-        catch (Exception)
-        {
-            if (!connectionReturned)
-            {
-                await this.ReturnWorkflowBatchConnectionAsync(connection, rented, faulted: true);
-            }
 
-            throw;
+        if (await this.TryClaimFollowUpQueuedLeasesAsync(connection, terminalBatch, state))
+        {
+            session.MarkReusable();
         }
     }
 
@@ -2214,23 +2203,21 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         }
     }
 
-    private async Task<bool> RetryUnappliedKernelTerminalsPhaseAsync(
+    private async Task RetryUnappliedKernelTerminalsPhaseAsync(
         NpgsqlConnection connection,
-        bool rented,
-        bool connectionReturned,
         List<PendingFusedTerminalStep> terminalBatch,
         SlotBatchFlushState state)
     {
         int kernelCount = state.KernelTerminals is { } kernelTerminals ? kernelTerminals.Count : state.TermCount;
         if (state.KernelTermApplied >= kernelCount)
         {
-            return connectionReturned;
+            return;
         }
 
         List<int>? retry = CollectUnappliedKernelTerminals(terminalBatch, state);
         if (retry is null)
         {
-            return connectionReturned;
+            return;
         }
 
         try
@@ -2240,14 +2227,10 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             {
                 state.TermEvaluated[retry[r]] = true;
             }
-
-            return connectionReturned;
         }
         catch (Exception error)
         {
             state.Phase3Error = error;
-            await this.ReturnWorkflowBatchConnectionAsync(connection, rented, faulted: true);
-            return true;
         }
     }
 
@@ -2267,20 +2250,17 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         return retry;
     }
 
-    private async Task<bool> ClaimFollowUpQueuedLeasesPhaseAsync(
+    private async Task<bool> TryClaimFollowUpQueuedLeasesAsync(
         NpgsqlConnection connection,
-        bool rented,
-        bool connectionReturned,
         List<PendingFusedTerminalStep> terminalBatch,
         SlotBatchFlushState state)
     {
-        if (state.Phase3Error is not null ||
-            !this.QueueDeniedStarts ||
+        if (!this.QueueDeniedStarts ||
             this.AdmitThroughAllocatorOnly ||
             !this.HasPotentialQueuedWaiters ||
             this.WorkerPool.AvailableDirectSlots < 0)
         {
-            return connectionReturned;
+            return true;
         }
 
         int appliedTransferable = CountAppliedTransferableTerminals(terminalBatch, state.TermApplied);
@@ -2295,7 +2275,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         int claimBudget = unusedHeld + state.ExtraQueuedReserved;
         if (claimBudget <= 0)
         {
-            return connectionReturned;
+            return true;
         }
 
         try
@@ -2308,7 +2288,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 claimBudget,
                 CancellationToken.None);
             this.RecordQueuedStartsClaimed(CountInitialAttemptSteps(state.ClaimedFromQueue));
-            return connectionReturned;
+            return true;
         }
         catch (Exception)
         {
@@ -2319,8 +2299,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
             state.ExtraQueuedReserved = 0;
             state.ClaimedFromQueue = null;
-            await this.ReturnWorkflowBatchConnectionAsync(connection, rented, faulted: true);
-            return true;
+            return false;
         }
     }
 

@@ -350,6 +350,33 @@ public sealed class WorkflowKernelLaneProtocolTests
         await Assert.That(kernel.QueuedLaneDepth).IsEqualTo(0);
     }
 
+    /// <summary>A failed connection return must never retry the return or obscure the first error.</summary>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task AFailedReturnReleasesTheLaneConnectionOnce(bool failCarrierRetry)
+    {
+        await using var db = await LaneDatabase.CreateAsync();
+        await db.ExecuteAsync("SELECT kt.start('a', 100)");
+        var kernel = new LaneKernel(db.Lanes, "p1", Wide, new LanePool(8, releaseTwice: false))
+        {
+            FailConnectionReturn = true,
+        };
+        if (failCarrierRetry)
+        {
+            await db.ExecuteAsync("ALTER FUNCTION bifrost_server.finish_carriers_v2 RENAME TO missing_carrier_retry");
+        }
+
+        var run = new LeasedRun("a", 1, 1, U(102), U(failCarrierRetry ? 999 : 103));
+        var error = await Assert.ThrowsAsync<IOException>(() => failCarrierRetry
+            ? (Task)kernel.FinishAsync(run, sideRecords: null)
+            : kernel.CrossPoolAsync(run, "p2", reserved: true));
+
+        await Assert.That(kernel.ReturnCount).IsEqualTo(1);
+        await Assert.That(kernel.ReturnedFaulted).IsEqualTo(failCarrierRetry);
+        await Assert.That(error!.Message).IsEqualTo("Return 1 failed.");
+    }
+
     /// <summary>
     /// Two steps whose successors run in pool <c>p2</c> go to the store as one exchange. The step with a reserved place
     /// gets the lease of <c>p2</c> in that commit. The other gets a queue row there. Both free their place in
@@ -1878,6 +1905,14 @@ public sealed class WorkflowKernelLaneProtocolTests
         private TaskCompletionSource<bool> atGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int flushCount;
 
+        private int returnCount;
+
+        internal int ReturnCount => Volatile.Read(ref this.returnCount);
+
+        internal bool FailConnectionReturn { get; init; }
+
+        internal bool ReturnedFaulted { get; private set; }
+
         internal int FlushCount => Volatile.Read(ref this.flushCount);
 
         /// <summary>Gets a value indicating whether the continuation lane runs in wait mode: the broken control.</summary>
@@ -2111,8 +2146,16 @@ public sealed class WorkflowKernelLaneProtocolTests
             return (await WorkflowConnectionScope.OpenRetainedAsync(dataSource), false);
         }
 
-        protected override ValueTask ReturnWorkflowBatchConnectionAsync(NpgsqlConnection connection, bool rented, bool faulted) =>
-            connection.DisposeAsync();
+        protected override async ValueTask ReturnWorkflowBatchConnectionAsync(NpgsqlConnection connection, bool rented, bool faulted)
+        {
+            int attempt = Interlocked.Increment(ref this.returnCount);
+            this.ReturnedFaulted = faulted;
+            await connection.DisposeAsync();
+            if (this.FailConnectionReturn)
+            {
+                throw new IOException($"Return {attempt} failed.");
+            }
+        }
 
         protected override void CacheResidentGrantPayload(Guid invocationId, LanePayload payload)
         {

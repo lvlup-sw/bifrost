@@ -575,6 +575,26 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
     protected abstract ValueTask ReturnWorkflowBatchConnectionAsync(NpgsqlConnection connection, bool rented, bool faulted);
 
+    /// <summary>
+    /// Returns one lane connection after its commands have closed. Only a completed batch may retain
+    /// the session. A failed return propagates to the caller without attempting another return.
+    /// </summary>
+    [MustScopeResource]
+    [ResourcePrimitive]
+    private struct BatchConnectionScope(
+        WorkflowKernel<TPayload, TSnapshot> owner,
+        (NpgsqlConnection Connection, bool Rented) opened) : IAsyncDisposable
+    {
+        private bool reusable;
+
+        internal readonly NpgsqlConnection Connection => opened.Connection;
+
+        internal void MarkReusable() => this.reusable = true;
+
+        public readonly ValueTask DisposeAsync() =>
+            owner.ReturnWorkflowBatchConnectionAsync(opened.Connection, opened.Rented, faulted: !this.reusable);
+    }
+
     protected abstract void CacheResidentGrantPayload(Guid invocationId, TPayload payload);
 
     protected virtual void EvictResidentGrantPayload(Guid invocationId)

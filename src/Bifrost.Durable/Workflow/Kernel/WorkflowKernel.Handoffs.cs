@@ -396,28 +396,14 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         List<PendingFusedStepHandoff> batch,
         CompactHandoffBuffers.Slot slot)
     {
-        var (connection, rented) = await this.OpenWorkflowBatchConnectionAsync();
-        bool connectionReturned = false;
-        try
-        {
-            HashSet<string>? targetBuckets = this.CollectFusedHandoffTargetBuckets(batch);
-            await using var call = await this.EnterFenceAsync(CancellationToken.None, targetBuckets);
-            await using var cmd = new NpgsqlCommand(HandOffLeaseCompactCallSql, connection);
-            this.PopulateCompactHandoffParameters(batch, slot, cmd.Parameters);
-            var (allApplied, rotatedAt) = await this.ReadCompactStepHandoffRowAsync(call, cmd);
-            connectionReturned = true;
-            await this.ReturnWorkflowBatchConnectionAsync(connection, rented, faulted: false);
-            return (allApplied, rotatedAt);
-        }
-        catch (Exception)
-        {
-            if (!connectionReturned)
-            {
-                await this.ReturnWorkflowBatchConnectionAsync(connection, rented, faulted: true);
-            }
-
-            throw;
-        }
+        await using var session = new BatchConnectionScope(this, await this.OpenWorkflowBatchConnectionAsync());
+        HashSet<string>? targetBuckets = this.CollectFusedHandoffTargetBuckets(batch);
+        await using var call = await this.EnterFenceAsync(CancellationToken.None, targetBuckets);
+        await using var cmd = new NpgsqlCommand(HandOffLeaseCompactCallSql, session.Connection);
+        this.PopulateCompactHandoffParameters(batch, slot, cmd.Parameters);
+        var result = await this.ReadCompactStepHandoffRowAsync(call, cmd);
+        session.MarkReusable();
+        return result;
     }
 
     private HashSet<string>? CollectFusedHandoffTargetBuckets(List<PendingFusedStepHandoff> batch)
@@ -560,18 +546,13 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
         var state = this.BuildFusedStepHandoffFlushState(batch, count);
         using var completionScope = new FusedHandoffWaiterCompletionScope(this, batch, state);
-        var (connection, rented) = await this.OpenWorkflowBatchConnectionAsync();
-        try
+        await using (var session = new BatchConnectionScope(this, await this.OpenWorkflowBatchConnectionAsync()))
         {
-            await this.DispatchFusedStepHandoffSlicesAsync(connection, batch, state, count);
-            await this.ReturnWorkflowBatchConnectionAsync(connection, rented, faulted: false);
-            completionScope.MarkSucceeded();
+            await this.DispatchFusedStepHandoffSlicesAsync(session.Connection, batch, state, count);
+            session.MarkReusable();
         }
-        catch (Exception)
-        {
-            await this.ReturnWorkflowBatchConnectionAsync(connection, rented, faulted: true);
-            throw;
-        }
+
+        completionScope.MarkSucceeded();
     }
 
     private async Task DispatchFusedStepHandoffSlicesAsync(
@@ -1241,19 +1222,13 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         }
 
         var state = this.BuildCrossPoolHandoffFlushState(batch, count);
-        var (connection, rented) = await this.OpenWorkflowBatchConnectionAsync();
-        try
+        await using (var session = new BatchConnectionScope(this, await this.OpenWorkflowBatchConnectionAsync()))
         {
             using var columns = PooledUnnestBatch.Open();
-            await using var cmd = this.CreateCrossPoolHandoffCommand(connection, state, columns);
+            await using var cmd = this.CreateCrossPoolHandoffCommand(session.Connection, state, columns);
             await using var call = await this.EnterFenceAsync(CancellationToken.None, state.Tenants, state.Scopes);
             await this.ReadCrossPoolHandoffRowsAsync(call, cmd, batch, state);
-            await this.ReturnWorkflowBatchConnectionAsync(connection, rented, faulted: false);
-        }
-        catch (Exception)
-        {
-            await this.ReturnWorkflowBatchConnectionAsync(connection, rented, faulted: true);
-            throw;
+            session.MarkReusable();
         }
 
         this.CompleteCrossPoolHandoffWaiters(batch, state);
