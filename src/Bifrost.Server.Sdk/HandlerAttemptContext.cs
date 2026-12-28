@@ -10,9 +10,12 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using Bifrost.Buffers;
 using Bifrost.Client;
+using Bifrost.Concurrency;
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
+using Bifrost.Conventions;
 
 namespace Bifrost.Server.Sdk;
 
@@ -29,13 +32,11 @@ public sealed partial class HandlerAttemptContext
     private readonly Uri? serverBaseUri;
     private readonly string serverApiPrefix;
     private readonly Func<StepStreamFrameV1, CancellationToken, ValueTask>? streamWriter;
-    private readonly PipeWriter? responseWriter;
+    private readonly AttemptFrames? responseWriter;
     private readonly IReadOnlyList<HandlerMemoEntryV1>? initialMemoSnapshot;
     private readonly bool allowUnacknowledgedStreamMemos;
     private readonly string? rawDeadlineUtc;
     private readonly long fallbackCreatedUtcTicks;
-    private SemaphoreSlim? responseWriteGate;
-    private int ended;
     private object? boxedDeadlineUtc;
     private IRemoteAttemptStepMemoizer? memoizer;
     private WorkflowInferenceEvidenceV1? inferenceEvidence;
@@ -86,7 +87,7 @@ public sealed partial class HandlerAttemptContext
         BifrostHandlerSdkOptions options,
         HttpClient? serverClient,
         Uri? serverBaseUri,
-        PipeWriter responseWriter, CancellationToken streamCancellation = default)
+        AttemptFrames responseWriter, CancellationToken streamCancellation = default)
     {
         this.operations = request.OperationPolicy is null ? null : new MeteredOperations(request.MemoSnapshot);
         this.Tenant = request.Tenant;
@@ -109,10 +110,6 @@ public sealed partial class HandlerAttemptContext
         this.serverApiPrefix = options.ServerApiPrefix;
         this.streamCancellation = streamCancellation;
         this.responseWriter = responseWriter;
-        if (options.AllowUnacknowledgedStreamMemos)
-        {
-            this.responseWriteGate = new SemaphoreSlim(1, 1);
-        }
     }
 
     /// <summary>Gets the authoritative tenant identifier.</summary>
@@ -316,7 +313,7 @@ public sealed partial class HandlerAttemptContext
             authHttp.Content = new ByteArrayContent(authBytes);
             authHttp.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
 
-            using var authResponse = await this.serverClient.SendAsync(authHttp, cancellationToken);
+            using var authResponse = await this.serverClient.SendAsync(authHttp, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
             if (authResponse.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
             {
                 throw new BifrostLeaseLostException(
@@ -325,7 +322,7 @@ public sealed partial class HandlerAttemptContext
             }
 
             authResponse.EnsureSuccessStatusCode();
-            await using var authStream = await authResponse.Content.ReadAsStreamAsync(cancellationToken);
+            await using var authStream = await BoundedStreamReader.OpenContentAsync(authResponse.Content, cancellationToken);
             permit = await JsonSerializer.DeserializeAsync<EffectAuthorizeResponseV1>(authStream, WireOptions, cancellationToken)
                 ?? throw new InvalidOperationException("Server returned an empty effects:authorize response.");
         }
@@ -386,7 +383,7 @@ public sealed partial class HandlerAttemptContext
         obsHttp.Content = new ByteArrayContent(obsBytes);
         obsHttp.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
 
-        using var obsResponse = await this.serverClient.SendAsync(obsHttp, cancellationToken);
+        using var obsResponse = await this.serverClient.SendAsync(obsHttp, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         if (obsResponse.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
         {
             throw new BifrostLeaseLostException(
@@ -498,7 +495,7 @@ public sealed partial class HandlerAttemptContext
         httpRequest.Content = new ByteArrayContent(bytes);
         httpRequest.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
 
-        using var response = await this.serverClient.SendAsync(httpRequest, cancellationToken);
+        using var response = await this.serverClient.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         if (response.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
         {
             throw new BifrostLeaseLostException(
@@ -507,7 +504,7 @@ public sealed partial class HandlerAttemptContext
         }
 
         response.EnsureSuccessStatusCode();
-        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        await using var stream = await BoundedStreamReader.OpenContentAsync(response.Content, cancellationToken);
         return await JsonSerializer.DeserializeAsync<Awakeable<TPayload>>(stream, WireOptions, cancellationToken)
             ?? throw new InvalidOperationException("Server returned an empty awakeables:create response.");
     }
@@ -522,30 +519,8 @@ public sealed partial class HandlerAttemptContext
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>A task that completes when the frame is flushed.</returns>
     /// <exception cref="InvalidOperationException">The attempt has ended.</exception>
-    internal ValueTask WriteStreamFrameAsync(StepStreamFrameV1 frame, CancellationToken cancellationToken)
-    {
-        if (Volatile.Read(ref this.ended) != 0)
-        {
-            return ValueTask.FromException(AttemptEnded(this.JobName));
-        }
-
-        SemaphoreSlim? gate = Volatile.Read(ref this.responseWriteGate);
-        if (gate is null)
-        {
-            var created = new SemaphoreSlim(1, 1);
-            gate = Interlocked.CompareExchange(ref this.responseWriteGate, created, null);
-            if (gate is null)
-            {
-                gate = created;
-            }
-            else
-            {
-                created.Dispose();
-            }
-        }
-
-        return this.WriteStreamFrameGatedAsync(gate, frame, cancellationToken);
-    }
+    internal ValueTask WriteStreamFrameAsync(StepStreamFrameV1 frame, CancellationToken cancellationToken) =>
+        this.responseWriter!.WriteAsync(frame, terminal: false, cancellationToken);
 
     /// <summary>
     /// Ends the attempt and writes its terminal frame. The end is marked before the frame is written, so no frame of this
@@ -554,51 +529,74 @@ public sealed partial class HandlerAttemptContext
     /// <param name="terminalFrame">The terminal frame.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>A task that completes when the frame is flushed.</returns>
-    internal ValueTask WriteTerminalFrameAsync(StepStreamFrameV1 terminalFrame, CancellationToken cancellationToken)
+    internal ValueTask WriteTerminalFrameAsync(StepStreamFrameV1 terminalFrame, CancellationToken cancellationToken) =>
+        this.responseWriter!.WriteAsync(terminalFrame, terminal: true, cancellationToken);
+
+    /// <summary>
+    /// Owns the write gate for one attempt, borrowing the session pipe. A terminal-only attempt
+    /// avoids allocating the gate. Teardown lets queued writers observe the end before releasing it.
+    /// </summary>
+    [ResourcePrimitive]
+    internal sealed class AttemptFrames(PipeWriter writer, string jobName) : IDisposable
     {
-        _ = Interlocked.Exchange(ref this.ended, 1);
-        SemaphoreSlim? gate = Volatile.Read(ref this.responseWriteGate);
-        if (gate is not null)
+        private readonly Lock sync = new();
+        private AsyncMutex? gate;
+        private int pending;
+        private volatile bool ended;
+
+        internal ValueTask WriteAsync(StepStreamFrameV1 frame, bool terminal, CancellationToken cancellationToken)
         {
-            return this.WriteStreamFrameGatedAsync(gate, terminalFrame, cancellationToken, terminal: true);
-        }
-
-        PipeWriter writer = this.responseWriter!;
-        BifrostHandlerSdkRegistration.WriteNdjsonFrameToPipe(writer, terminalFrame);
-        ValueTask<FlushResult> flushVt = writer.FlushAsync(cancellationToken);
-        return flushVt.IsCompletedSuccessfully ? ValueTask.CompletedTask : AwaitFlushAsync(flushVt);
-    }
-
-    /// <summary>Ends the attempt, so that a later frame of it is refused, and releases its write gate.</summary>
-    internal void DisposeWriteGate()
-    {
-        _ = Interlocked.Exchange(ref this.ended, 1);
-        Volatile.Read(ref this.responseWriteGate)?.Dispose();
-    }
-
-    private static InvalidOperationException AttemptEnded(string jobName) =>
-        new($"The attempt of job '{jobName}' has ended. Its context sends no more frames, because its stream may now carry another step.");
-
-    private static async ValueTask AwaitFlushAsync(ValueTask<FlushResult> flushVt) =>
-        _ = await flushVt;
-
-    private async ValueTask WriteStreamFrameGatedAsync(SemaphoreSlim gate, StepStreamFrameV1 frame, CancellationToken cancellationToken, bool terminal = false)
-    {
-        PipeWriter writer = this.responseWriter!;
-        await gate.WaitAsync(cancellationToken);
-        try
-        {
-            if (!terminal && Volatile.Read(ref this.ended) != 0)
+            AsyncMutex? mutex;
+            lock (this.sync)
             {
-                throw AttemptEnded(this.JobName);
+                if (this.ended) return ValueTask.FromException(this.AttemptEnded());
+                this.ended = terminal;
+                if (!terminal) this.gate ??= new AsyncMutex();
+                mutex = this.gate;
+                if (mutex is not null) ++this.pending;
             }
 
+            return mutex is null
+                ? this.FlushFrameAsync(frame, cancellationToken)
+                : this.WriteGatedAsync(mutex, frame, terminal, cancellationToken);
+        }
+
+        public void Dispose()
+        {
+            lock (this.sync)
+            {
+                this.ended = true;
+                if (this.pending == 0) this.gate?.Dispose();
+            }
+        }
+
+        private InvalidOperationException AttemptEnded() =>
+            new($"The attempt of job '{jobName}' has ended. Its context sends no more frames, because its stream may now carry another step.");
+
+        private async ValueTask WriteGatedAsync(AsyncMutex mutex, StepStreamFrameV1 frame, bool terminal, CancellationToken cancellationToken)
+        {
+            using var pendingWrite = new PendingWrite(this);
+            using var lease = await mutex.AcquireAsync(cancellationToken);
+            if (!terminal && this.ended) throw this.AttemptEnded();
+            await this.FlushFrameAsync(frame, cancellationToken);
+        }
+
+        private async ValueTask FlushFrameAsync(StepStreamFrameV1 frame, CancellationToken cancellationToken)
+        {
             BifrostHandlerSdkRegistration.WriteNdjsonFrameToPipe(writer, frame);
             _ = await writer.FlushAsync(cancellationToken);
         }
-        finally
+
+        [ResourcePrimitive]
+        private readonly struct PendingWrite(AttemptFrames owner) : IDisposable
         {
-            gate.Release();
+            public void Dispose()
+            {
+                lock (owner.sync)
+                {
+                    if (--owner.pending == 0 && owner.ended) owner.gate!.Dispose();
+                }
+            }
         }
     }
 
@@ -676,14 +674,26 @@ public sealed partial class HandlerAttemptContext
                 WireOptions);
             obsHttp.Content = new ByteArrayContent(obsBytes);
             obsHttp.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-            using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            using var response = await this.serverClient.SendAsync(obsHttp, timeoutCts.Token);
+            await SendObservationAsync(this.serverClient, obsHttp);
         }
         catch (HttpRequestException)
         {
         }
-        catch (OperationCanceledException)
+        catch (Exception error) when (error is OperationCanceledException or TimeoutException)
         {
+        }
+    }
+
+    private static async Task SendObservationAsync(HttpClient client, HttpRequestMessage request)
+    {
+        using var deadline = DeadlineScope.Start(CancellationToken.None, TimeSpan.FromSeconds(5));
+        try
+        {
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+        }
+        catch (OperationCanceledException error)
+        {
+            throw deadline.Translate(error, "Timed out sending an uncertain effect observation.");
         }
     }
 }
