@@ -303,11 +303,14 @@ internal sealed class BoundedNdjsonFrameReader : IDisposable
         return buffer;
     }
 
-    /// <summary>Read at most one byte past the budget to distinguish EOF from an oversized stream.</summary>
+    /// <summary>
+    /// Read the permitted prefix before probing for overflow. A read that crosses the limit
+    /// would discard complete frames that arrive in the same chunk as the first excess byte.
+    /// </summary>
     private int LimitReadSize(int available)
     {
         long remaining = this.maxTotalBytes - this.totalReceived;
-        return remaining < available ? (int)remaining + 1 : available;
+        return remaining == 0 ? 1 : (int)Math.Min(remaining, available);
     }
 
     private void RecordRead(int bytesRead)

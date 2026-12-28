@@ -275,13 +275,26 @@ public sealed class ZeroArrowPrimitivesTests
     }
 
     [Test]
-    public async Task BoundedNdjsonFrameReader_EnforcesCumulativeLimitAndTerminalNewline()
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task BoundedNdjsonFrameReader_ExposesCompleteFramesBeforeTheCumulativeLimit(bool fragmented)
     {
-        using var stream = new ByteAtATimeStream("a\nb\nc\n"u8.ToArray());
+        var payload = "a\nb\nc\n"u8.ToArray();
+        using var stream = fragmented ? new ByteAtATimeStream(payload) : new MemoryStream(payload);
         using var reader = new BoundedNdjsonFrameReader(stream, maxFrameBytes: 1, maxTotalBytes: 4);
-        await Assert.That(await reader.ReadNextFrameAsync()).IsNotNull();
-        await Assert.That(await reader.ReadNextFrameAsync()).IsNotNull();
+        var first = await reader.ReadNextFrameAsync();
+        await Assert.That(Encoding.UTF8.GetString(first!.Value.Span)).IsEqualTo("a");
+        var second = await reader.ReadNextFrameAsync();
+        await Assert.That(Encoding.UTF8.GetString(second!.Value.Span)).IsEqualTo("b");
+        await Assert.That(stream.Position).IsEqualTo(4L);
+        await Assert.That(reader.TotalBytesRead).IsEqualTo(4L);
         await Assert.That(async () => await reader.ReadNextFrameAsync()).Throws<InvalidDataException>();
+        await Assert.That(stream.Position).IsEqualTo(5L);
+    }
+
+    [Test]
+    public async Task BoundedNdjsonFrameReader_RejectsMissingTerminalNewline()
+    {
         using var tail = new MemoryStream("a"u8.ToArray());
         using var strict = new BoundedNdjsonFrameReader(tail, maxFrameBytes: 1, requireTrailingNewline: true);
         await Assert.That(async () => await strict.ReadNextFrameAsync()).Throws<InvalidDataException>();
