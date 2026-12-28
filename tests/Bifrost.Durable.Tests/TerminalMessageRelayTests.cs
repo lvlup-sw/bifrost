@@ -49,11 +49,11 @@ public sealed class TerminalMessageRelayTests
         var receipt = await CommitReceiptAsync(database.DataSource, schema, "first");
 
         var lostAcknowledgement = new RecordingEmitter { FailAfterSend = true };
-        var messages = Messages(lostAcknowledgement);
+        await using var messages = database.Messages(lostAcknowledgement);
         await using (var first = Relay(messages, lostAcknowledgement, database.DataSource, schema, TimeSpan.FromMilliseconds(1)))
         {
             first.StartRecovery();
-            await first.DrainAsync(Deadline());
+            await DrainRelayAsync(first);
         }
 
         await Assert.That(lostAcknowledgement.Sent.Select(sent => sent.Identity).Distinct()).IsEquivalentTo([receipt.Id.ToString("N")]);
@@ -62,10 +62,11 @@ public sealed class TerminalMessageRelayTests
         await Assert.That(attempts).IsEqualTo(lostAcknowledgement.Sent.Count);
 
         var emitter = new RecordingEmitter();
-        await using (var second = Relay(Messages(emitter), emitter, database.DataSource, schema))
+        await using var secondCatalog = database.Messages(emitter);
+        await using (var second = Relay(secondCatalog, emitter, database.DataSource, schema))
         {
             second.StartRecovery();
-            await second.DrainAsync(Deadline());
+            await DrainRelayAsync(second);
         }
 
         await Assert.That(emitter.Sent.Select(sent => sent.Identity)).IsEquivalentTo([receipt.Id.ToString("N")]);
@@ -73,10 +74,11 @@ public sealed class TerminalMessageRelayTests
         await Assert.That(await RelayStateAsync(database.DataSource, schema, receipt.Id)).IsEqualTo(((short)1, attempts + 1));
 
         var late = new RecordingEmitter();
-        await using (var third = Relay(Messages(late), late, database.DataSource, schema))
+        await using var thirdCatalog = database.Messages(late);
+        await using (var third = Relay(thirdCatalog, late, database.DataSource, schema))
         {
             third.StartRecovery();
-            await third.DrainAsync(Deadline());
+            await DrainRelayAsync(third);
         }
 
         await Assert.That(late.Sent).IsEmpty();
@@ -98,10 +100,11 @@ public sealed class TerminalMessageRelayTests
         await Assert.That(claimed.Select(claim => claim.EmissionId)).IsEquivalentTo([receipt.Id]);
 
         var emitter = new RecordingEmitter();
-        await using (var other = Relay(Messages(emitter), emitter, database.DataSource, schema))
+        await using var otherCatalog = database.Messages(emitter);
+        await using (var other = Relay(otherCatalog, emitter, database.DataSource, schema))
         {
             other.StartRecovery();
-            await other.DrainAsync(Deadline());
+            await DrainRelayAsync(other);
             await Assert.That(emitter.Sent).IsEmpty();
             await Assert.That(other.RecoveryArmed).IsTrue();
         }
@@ -135,6 +138,120 @@ public sealed class TerminalMessageRelayTests
         await Assert.That(sent).IsEqualTo(1);
     }
 
+    /// <summary>Repeated wakes during a claim release every drainer after the next committed receipt settles.</summary>
+    [Test]
+    public async Task WakesDuringAnActiveSendRelayTheNextCommitOnce()
+    {
+        await using var database = await RelayDatabase.CreateAsync();
+        string schema = "relay" + Guid.NewGuid().ToString("N")[..12];
+        var first = await CommitReceiptAsync(database.DataSource, schema, "active");
+        var barrier = new SendBarrier();
+        var emitter = new RecordingEmitter { BeforeAcknowledgement = barrier.WaitAsync };
+        await using var messages = database.Messages(emitter);
+        await using var relay = Relay(messages, emitter, database.DataSource, schema);
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
+        relay.Wake();
+        WorkflowEmissionReceipt second;
+        Task drain;
+        try
+        {
+            await barrier.Entered.Task.WaitAsync(timeout.Token);
+            second = await CommitReceiptAsync(database.DataSource, schema, "next");
+            for (int index = 0; index < 32; index++)
+            {
+                relay.Wake();
+            }
+
+            drain = Task.WhenAll(Enumerable.Range(0, 16).Select(_ => relay.DrainAsync(timeout.Token)));
+            await Assert.That(drain.IsCompleted).IsFalse();
+        }
+        finally
+        {
+            barrier.Release.TrySetResult();
+        }
+
+        await drain.WaitAsync(timeout.Token);
+        await relay.StopAsync().WaitAsync(timeout.Token);
+        await Assert.That(emitter.Sent.Select(item => item.Identity)).IsEquivalentTo([first.Id.ToString("N"), second.Id.ToString("N")]);
+        await Assert.That(await RelayStateAsync(database.DataSource, schema, second.Id)).IsEqualTo(((short)1, 1));
+    }
+
+    /// <summary>Shutdown joins an active send and cancels waiters for work left to the next host.</summary>
+    [Test]
+    public async Task ConcurrentStopsFinishTheCurrentClaimAndReleasePendingDrainers()
+    {
+        await using var database = await RelayDatabase.CreateAsync();
+        string schema = "relay" + Guid.NewGuid().ToString("N")[..12];
+        var receipt = await CommitReceiptAsync(database.DataSource, schema, "shutdown");
+        var barrier = new SendBarrier();
+        var emitter = new RecordingEmitter { BeforeAcknowledgement = barrier.WaitAsync };
+        await using var messages = database.Messages(emitter);
+        await using var relay = Relay(messages, emitter, database.DataSource, schema);
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
+        relay.Wake();
+        Task drain;
+        Task closing;
+        try
+        {
+            await barrier.Entered.Task.WaitAsync(timeout.Token);
+            relay.Wake();
+            drain = relay.DrainAsync(timeout.Token);
+            closing = Task.WhenAll(relay.StopAsync(), relay.StopAsync());
+            await Assert.That(closing.IsCompleted).IsFalse();
+        }
+        finally
+        {
+            barrier.Release.TrySetResult();
+        }
+
+        await closing.WaitAsync(timeout.Token);
+        await Assert.That(async () => await drain).Throws<TaskCanceledException>();
+        await Assert.That(timeout.IsCancellationRequested).IsFalse();
+        await Assert.That(await RelayStateAsync(database.DataSource, schema, receipt.Id)).IsEqualTo(((short)1, 1));
+        long stopped = relay.Statements;
+        relay.Wake();
+        relay.StartRecovery();
+        await Assert.That(relay.Statements).IsEqualTo(stopped);
+    }
+
+    /// <summary>A pulse observed before polling is visible across the wait boundary and a stopped worker can restart.</summary>
+    [Test]
+    public async Task TransportPublishesPulsesBeforeTheWorkerWaitsAndCanRestartAfterStop()
+    {
+        await using var database = await RelayDatabase.CreateAsync();
+        string schema = "relay" + Guid.NewGuid().ToString("N")[..12];
+        string key = "internal_msg:" + schema;
+        var notifier = PostgresWakeNotifier.Shared(database.DataSource).Notifier;
+        using var transport = new PostgresDurableMessageTransport(database.DataSource, schema,
+            NullLogger<PostgresDurableMessageTransport>.Instance, customDispatcher: static (_, _, _, _, _) => Task.CompletedTask);
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
+        long observed = notifier.ReadEpoch(key);
+        transport.Pulse();
+        await Assert.That(await notifier.WaitForWakeAsync(key, observed, TimeSpan.FromMinutes(1), timeout.Token)).IsTrue();
+        await transport.StartAsync(timeout.Token);
+        await transport.StartAsync(timeout.Token);
+        await Assert.That(transport.IsRunning).IsTrue();
+        await Task.WhenAll(transport.StopAsync(timeout.Token), transport.StopAsync(timeout.Token));
+        await Assert.That(transport.IsRunning).IsFalse();
+        await transport.StartAsync(timeout.Token);
+        await Assert.That(transport.IsRunning).IsTrue();
+        await transport.StopAsync(timeout.Token);
+        await Assert.That(transport.IsRunning).IsFalse();
+    }
+
+    private sealed class SendBarrier
+    {
+        internal TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal Task WaitAsync(CancellationToken cancellationToken)
+        {
+            this.Entered.TrySetResult();
+            return this.Release.Task.WaitAsync(cancellationToken);
+        }
+    }
+
     private static async Task<(long IdleStatements, int Sent)> MeasureIdleAsync(RelayDatabase database, TimeSpan? sweep)
     {
         string schema = "relay" + Guid.NewGuid().ToString("N")[..12];
@@ -142,34 +259,31 @@ public sealed class TerminalMessageRelayTests
         NpgsqlDataSource counted = counter.DataSource;
         var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
         var emitter = new RecordingEmitter();
+        await using var messages = database.Messages(emitter);
         await using var relay = new TerminalMessageRelay(
-            Messages(emitter), emitter, counted, schema, clock, NullLogger.Instance, sweepInterval: sweep);
+            messages, emitter, counted, schema, clock, NullLogger.Instance, sweepInterval: sweep);
 
         relay.StartRecovery();
-        await relay.DrainAsync(Deadline());
+        await DrainRelayAsync(relay);
         long afterStartup = counter.Exchanges;
         await Assert.That(afterStartup).IsEqualTo(2L);
 
         await CommitReceiptAsync(database.DataSource, schema, "woken");
         relay.Wake();
-        await relay.DrainAsync(Deadline());
+        await DrainRelayAsync(relay);
         await Assert.That(emitter.Sent.Count).IsEqualTo(1);
         long afterWake = counter.Exchanges;
 
         clock.Advance(TimeSpan.FromDays(1));
-        await relay.DrainAsync(Deadline());
+        await DrainRelayAsync(relay);
         return (counter.Exchanges - afterWake, emitter.Sent.Count);
     }
 
-    private static CancellationToken Deadline() =>
-        new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30))).Token;
-
-    private static DurableTerminalMessages Messages(ITerminalOutboxEmitter emitter) =>
-        new(
-            [new TerminalMessageCodec(MessageSchema, 1, Digest(MessageSchema),
-                (JsonTypeInfo<RelayProbeMessage>)JsonSerializerOptions.Web.GetTypeInfo(typeof(RelayProbeMessage)))],
-            emitter,
-            new ServiceCollection().BuildServiceProvider());
+    private static async Task DrainRelayAsync(TerminalMessageRelay relay)
+    {
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
+        await relay.DrainAsync(timeout.Token);
+    }
 
     private static TerminalMessageRelay Relay(
         DurableTerminalMessages messages, ITerminalOutboxEmitter emitter, NpgsqlDataSource dataSource, string schema, TimeSpan? lease = null) =>
@@ -213,6 +327,8 @@ public sealed class TerminalMessageRelayTests
 
         internal bool FailAfterSend { get; init; }
 
+        internal Func<CancellationToken, Task>? BeforeAcknowledgement { get; init; }
+
         public Uri ValidateRoute(Type messageType, string schema) => Destination;
 
         public Task ConfigureTransportAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
@@ -221,14 +337,19 @@ public sealed class TerminalMessageRelayTests
             ReadOnlyMemory<byte> expectedBodyUtf8, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
-        public Task<IOutboxFlushHandle> StageInTransactionAsync(NpgsqlTransaction transaction, IWorkflowTerminalMessage message,
+        public async Task<IOutboxFlushHandle> StageInTransactionAsync(NpgsqlTransaction transaction, IWorkflowTerminalMessage message,
             Uri expectedDestination, ReadOnlyMemory<byte> expectedBodyUtf8, Func<ValueTask>? observeEnvelopeStaged = null,
             CancellationToken cancellationToken = default)
         {
             this.SentQueue.Enqueue((message.EmissionId.ToString("N"), expectedBodyUtf8.ToArray()));
+            if (this.BeforeAcknowledgement is { } acknowledge)
+            {
+                await acknowledge(cancellationToken);
+            }
+
             return this.FailAfterSend
                 ? throw new IOException("The acknowledgement of the send was lost.")
-                : Task.FromResult<IOutboxFlushHandle>(new NoFlush());
+                : new NoFlush();
         }
 
         private sealed class NoFlush : IOutboxFlushHandle
@@ -240,6 +361,7 @@ public sealed class TerminalMessageRelayTests
     /// <summary>A private database with the allocator and workflow stores.</summary>
     private sealed class RelayDatabase : IAsyncDisposable
     {
+        private readonly ServiceProvider services = new ServiceCollection().BuildServiceProvider();
         private readonly string adminConnection;
         private readonly string name;
 
@@ -254,6 +376,13 @@ public sealed class TerminalMessageRelayTests
         internal string ConnectionString { get; }
 
         internal NpgsqlDataSource DataSource { get; }
+
+        internal DurableTerminalMessages Messages(ITerminalOutboxEmitter emitter) =>
+            new(
+                [new TerminalMessageCodec(MessageSchema, 1, Digest(MessageSchema),
+                    (JsonTypeInfo<RelayProbeMessage>)JsonSerializerOptions.Web.GetTypeInfo(typeof(RelayProbeMessage)))],
+                emitter,
+                this.services);
 
         internal static async Task<RelayDatabase> CreateAsync()
         {
@@ -299,6 +428,7 @@ public sealed class TerminalMessageRelayTests
 
         public async ValueTask DisposeAsync()
         {
+            await this.services.DisposeAsync();
             await this.DataSource.DisposeAsync();
             await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.adminConnection);
             var connection = connectionScope.Connection;

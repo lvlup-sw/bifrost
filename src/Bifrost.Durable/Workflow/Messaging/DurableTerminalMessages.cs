@@ -1,5 +1,4 @@
 using System.Collections.Frozen;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
@@ -51,12 +50,10 @@ public sealed record WorkflowEmissionReceipt(Guid Id, CompletionReceipt Completi
     {
         ArgumentNullException.ThrowIfNull(context);
         var receipt = await SqlDeliveryAndEmissionStore.LoadEmissionAsync(context, emissionId, cancellationToken);
-        Span<byte> bodyDigest = stackalloc byte[SHA256.HashSizeInBytes];
-        SHA256.HashData(body.Span, bodyDigest);
         bool payloadMatches = false;
         if (receipt is not null &&
             receipt.Completion.EmissionId == emissionId &&
-            receipt.PayloadDigest == Convert.ToHexStringLower(bodyDigest))
+            receipt.PayloadDigest == Utf8Sha256.HexLower(body.Span))
         {
             int expectedByteCount = Encoding.UTF8.GetByteCount(receipt.Payload);
             if (body.Span.Length == expectedByteCount)
@@ -112,6 +109,7 @@ internal sealed class DurableTerminalMessages : IAsyncDisposable
     private readonly FrozenDictionary<(string, int, string), TerminalMessageCodec> catalog;
     private readonly ITerminalOutboxEmitter outboxEmitter;
     private readonly Lazy<TerminalMessageRelay> relay;
+    private readonly IServiceProvider services;
 
     /// <summary>Initializes the catalog and a relay that starts at the first wake or at coordinator startup.</summary>
     public DurableTerminalMessages(IEnumerable<TerminalMessageCodec> codecs, ITerminalOutboxEmitter outboxEmitter, IServiceProvider services)
@@ -121,14 +119,17 @@ internal sealed class DurableTerminalMessages : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(services);
         this.catalog = codecs.ToFrozenDictionary(codec => (codec.Schema, codec.Version, codec.Digest));
         this.outboxEmitter = outboxEmitter;
-        this.relay = new Lazy<TerminalMessageRelay>(() => new TerminalMessageRelay(
-            this,
-            outboxEmitter,
-            DurableWorkflowRegistration.DataSource(services),
-            SqlDeliveryAndEmissionStore.SchemaOf(services.GetRequiredService<VisitAndResultStore>()),
-            services.GetService<TimeProvider>() ?? TimeProvider.System,
-            (services.GetService<ILoggerFactory>() ?? NullLoggerFactory.Instance).CreateLogger<TerminalMessageRelay>()));
+        this.services = services;
+        this.relay = new(this.CreateRelay);
     }
+
+    private TerminalMessageRelay CreateRelay() => new(
+        this,
+        this.outboxEmitter,
+        DurableWorkflowRegistration.DataSource(this.services),
+        SqlDeliveryAndEmissionStore.SchemaOf(this.services.GetRequiredService<VisitAndResultStore>()),
+        this.services.GetService<TimeProvider>() ?? TimeProvider.System,
+        (this.services.GetService<ILoggerFactory>() ?? NullLoggerFactory.Instance).CreateLogger<TerminalMessageRelay>());
 
     /// <summary>Gets the relay of this host.</summary>
     internal TerminalMessageRelay Relay => this.relay.Value;
@@ -229,25 +230,20 @@ internal sealed class DurableTerminalMessages : IAsyncDisposable
             throw new InvalidDataException("A terminal projection must preserve its emission identity.");
         }
 
-        using var buffer = new ArrayPoolBufferWriter<byte>();
         var serializerOptions = codec.Json.Options;
-        using (var json = new Utf8JsonWriter(buffer, new JsonWriterOptions
+        using var json = PooledJsonWriterScope.Rent(new JsonWriterOptions
         {
             Encoder = serializerOptions.Encoder,
             Indented = serializerOptions.WriteIndented,
             IndentCharacter = serializerOptions.IndentCharacter,
             IndentSize = serializerOptions.IndentSize,
             NewLine = serializerOptions.NewLine,
-        }))
-        {
-            JsonSerializer.Serialize(json, message, codec.Json);
-        }
-
-        var writtenBytes = buffer.WrittenSpan.ToArray();
-        Span<byte> payloadDigest = stackalloc byte[SHA256.HashSizeInBytes];
-        SHA256.HashData(writtenBytes, payloadDigest);
+        });
+        JsonSerializer.Serialize(json.Writer, message, codec.Json);
+        json.Writer.Flush();
+        var writtenBytes = json.WrittenSpan;
         var receipt = new WorkflowEmissionReceipt(id, completion, codec.Schema, codec.Version, codec.Digest,
-            Convert.ToHexStringLower(payloadDigest), Encoding.UTF8.GetString(writtenBytes))
+            Utf8Sha256.HexLower(writtenBytes), Encoding.UTF8.GetString(writtenBytes))
         {
             Arm = arrival.Arm,
         };
