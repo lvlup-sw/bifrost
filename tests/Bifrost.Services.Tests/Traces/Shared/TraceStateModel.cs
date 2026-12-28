@@ -111,6 +111,7 @@ public static class TraceStateModel
         {
             var definition = document.Workflows.Single(w => w.Name == workflow);
             string? current = definition.Entry;
+            string terminal = "Success";
             var loops = new Dictionary<string, int>();
             while (current is not null)
             {
@@ -196,25 +197,7 @@ public static class TraceStateModel
 
                     case "fork":
                         expiredStreak = 0;
-                        var armStates = new List<long>();
-                        string join = node.Next!;
-                        foreach (string arm in node.Arms)
-                        {
-                            var armRun = ExecuteFrom(workflow, arm, state, join);
-                            if (armRun.Terminal != "Success")
-                            {
-                                return (armRun.Terminal, state);
-                            }
-
-                            armStates.Add(armRun.State);
-                        }
-
-                        var joinNode = FindJoinNode(definition, join);
-                        Tags.Add("node:" + joinNode.Kind);
-                        Visit(workflow, joinNode.Key);
-                        var sum = SumArmStates(armStates);
-                        state = joinNode.Merge == "seed-plus-sum" ? (state + sum) % Modulus : sum;
-                        current = joinNode.Next;
+                        (terminal, state, current) = ExecuteFork(workflow, node, state);
                         break;
 
                     case "firstchild":
@@ -228,20 +211,29 @@ public static class TraceStateModel
                 }
             }
 
-            return ("Success", state);
+            return (terminal, state);
 
-            static long SumArmStates(List<long> armStates)
+            (string Terminal, long State, string? Next) ExecuteFork(string workflow, TraceNode node, long state)
             {
-                long sum = armStates.Aggregate(0L, (acc, v) => (acc + v) % Modulus);
+                var armStates = new List<long>();
+                string join = node.Next!;
+                foreach (string arm in node.Arms)
+                {
+                    var armRun = ExecuteFrom(workflow, arm, state, join);
+                    if (armRun.Terminal != "Success")
+                    {
+                        return (armRun.Terminal, state, null);
+                    }
 
-                return sum;
-            }
+                    armStates.Add(armRun.State);
+                }
 
-            static TraceNode FindJoinNode(TraceWorkflow definition, string join)
-            {
                 var joinNode = definition.Nodes.Single(n => n.Key == join);
-
-                return joinNode;
+                Tags.Add("node:" + joinNode.Kind);
+                Visit(workflow, joinNode.Key);
+                long sum = armStates.Aggregate(0L, static (acc, v) => (acc + v) % Modulus);
+                long mergedState = joinNode.Merge == "seed-plus-sum" ? (state + sum) % Modulus : sum;
+                return ("Success", mergedState, joinNode.Next);
             }
 
             static void ProcessCases(long state, TraceNode node, ref string? current, ref bool matchedCase)

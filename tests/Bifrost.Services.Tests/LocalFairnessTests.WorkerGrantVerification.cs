@@ -427,21 +427,14 @@ public sealed partial class LocalFairnessTests
         dispatcher.SetPoolConcurrencyTarget("documents", 0);
 
         var preloadTasks = new Task<int>[preloadTotal];
-        int preloadIdx = 0;
-        for (int t = 0; t < tenantCount; t++)
+        for (int id = 0; id < preloadTotal; id++)
         {
-            string tenantName = $"tenant-{t}";
-            for (int k = 0; k < keysPerTenant; k++)
-            {
-                string keyName = $"key-{k}";
-                for (int i = 0; i < preloadPerScope; i++)
-                {
-                    int id = preloadIdx++;
-                    var adm = dispatcher.TryDispatch(job, new(tenantName, Guid.NewGuid(), new($"pre-{id}"), deadline, new Turn(keyName, id, false)));
-                    await Assert.That(adm.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
-                    preloadTasks[id] = (adm.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion;
-                }
-            }
+            int scope = id / preloadPerScope;
+            string tenantName = $"tenant-{scope / keysPerTenant}";
+            string keyName = $"key-{scope % keysPerTenant}";
+            var adm = dispatcher.TryDispatch(job, new(tenantName, Guid.NewGuid(), new($"pre-{id}"), deadline, new Turn(keyName, id, false)));
+            await Assert.That(adm.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
+            preloadTasks[id] = (adm.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion;
         }
 
         using var sharedSurvivingCts = new CancellationTokenSource();
@@ -461,7 +454,7 @@ public sealed partial class LocalFairnessTests
             release.TrySetResult();
         }
 
-        var producerTasks = Enumerable.Range(0, producers).Select(p => Task.Run(async () =>
+        async Task ProduceAsync(int p)
         {
             for (int i = 0; i < livePerProducer; i++)
             {
@@ -471,45 +464,53 @@ public sealed partial class LocalFairnessTests
                 var req = new LocalDispatchRequest<Turn>(tenantName, Guid.NewGuid(), new($"live-{id}"), deadline, new Turn(keyName, id, false));
                 if ((i % 19) == 0)
                 {
-                    var cancelledAdm = dispatcher.TryDispatchValue(job, req, midCancelCts.Token);
-                    if (p == 0 && i == 38)
-                    {
-                        await midCancelCts.CancelAsync();
-                    }
-
-                    if (cancelledAdm.Outcome == LocalAdmissionOutcome.Cancelled)
-                    {
-                        await Assert.That(midCancelCts.IsCancellationRequested).IsTrue();
-                    }
-                    else
-                    {
-                        await Assert.That(cancelledAdm.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
-                        try
-                        {
-                            int res = await cancelledAdm.Ticket.Completion;
-                            await Assert.That(res).IsEqualTo(id + 1000);
-                        }
-                        catch (OperationCanceledException)
-                        {
-                        }
-                    }
+                    await TryCancelAsync(req, id, cancelNow: p == 0 && i == 38);
+                    continue;
                 }
-                else if ((i & 1) == 0)
+
+                if ((i & 1) == 0)
                 {
                     var valAdm = dispatcher.TryDispatchValue(job, req, sharedSurvivingCts.Token);
                     await Assert.That(valAdm.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
                     await Assert.That(await valAdm.Ticket.Completion).IsEqualTo(id + 1000);
-                    await Assert.That(Volatile.Read(ref executions[id])).IsEqualTo(1);
                 }
                 else
                 {
                     var taskAdm = dispatcher.TryDispatch(job, req, sharedSurvivingCts.Token);
                     await Assert.That(taskAdm.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
                     await Assert.That(await taskAdm.Ticket!.Completion.WaitAsync(ct)).IsEqualTo(id + 1000);
-                    await Assert.That(Volatile.Read(ref executions[id])).IsEqualTo(1);
                 }
+
+                await Assert.That(Volatile.Read(ref executions[id])).IsEqualTo(1);
             }
-        }, ct)).ToArray();
+        }
+
+        async ValueTask TryCancelAsync(LocalDispatchRequest<Turn> req, int id, bool cancelNow)
+        {
+            var cancelledAdm = dispatcher.TryDispatchValue(job, req, midCancelCts.Token);
+            if (cancelNow)
+            {
+                await midCancelCts.CancelAsync();
+            }
+
+            if (cancelledAdm.Outcome == LocalAdmissionOutcome.Cancelled)
+            {
+                await Assert.That(midCancelCts.IsCancellationRequested).IsTrue();
+                return;
+            }
+
+            await Assert.That(cancelledAdm.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
+            try
+            {
+                int res = await cancelledAdm.Ticket.Completion;
+                await Assert.That(res).IsEqualTo(id + 1000);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        }
+
+        var producerTasks = DispatchRace.Start(producers, ProduceAsync, ct);
 
         await Task.WhenAll(producerTasks).WaitAsync(ct);
         await Assert.That(await probe.Ticket.Completion.AsTask().WaitAsync(ct)).IsEqualTo(probeId + 1000);

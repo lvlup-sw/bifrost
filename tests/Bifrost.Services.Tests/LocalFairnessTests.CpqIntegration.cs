@@ -151,57 +151,59 @@ public sealed partial class LocalFairnessTests
         var ownedCts = new ConcurrentBag<CancellationTokenSource>();
         using var startGate = new ManualResetEventSlim();
 
+        void Produce(int p)
+        {
+            startGate.Wait(ct);
+            int baseId = p * perProducer;
+            for (int offset = 0; offset < perProducer; offset++)
+            {
+                int id = baseId + offset;
+                bool willCancel = (id & 1) == 0;
+                cancellable[id] = willCancel;
+                CancellationToken token = CancellationToken.None;
+                CancellationTokenSource? itemCts = null;
+                if (willCancel)
+                {
+                    itemCts = new CancellationTokenSource();
+                    ownedCts.Add(itemCts);
+                    token = itemCts.Token;
+                }
+
+                var kind = (id % 3) switch
+                {
+                    0 => PoolWorkClass.Interactive,
+                    1 => PoolWorkClass.Default,
+                    _ => PoolWorkClass.Batch,
+                };
+                var admission = dispatcher.TryDispatch(
+                    job,
+                    new($"t-{id & 3}", Guid.NewGuid(), new($"op-{id}"), deadline, id, kind),
+                    token);
+                if (admission.Outcome != LocalAdmissionOutcome.Accepted)
+                {
+                    throw new InvalidOperationException($"Unexpected admission outcome: {admission.Outcome}");
+                }
+
+                completions[id] = admission.Ticket!.Completion;
+                if (itemCts is null)
+                {
+                    continue;
+                }
+
+                if ((id & 3) == 0)
+                {
+                    itemCts.Cancel();
+                }
+                else
+                {
+                    cancelQueue.Enqueue(itemCts);
+                }
+            }
+        }
+
         try
         {
-            var producerTasks = Enumerable.Range(0, producers).Select(p => Task.Run(() =>
-            {
-                startGate.Wait(ct);
-                int baseId = p * perProducer;
-                for (int offset = 0; offset < perProducer; offset++)
-                {
-                    int id = baseId + offset;
-                    bool willCancel = (id & 1) == 0;
-                    cancellable[id] = willCancel;
-                    CancellationToken token = CancellationToken.None;
-                    CancellationTokenSource? itemCts = null;
-                    if (willCancel)
-                    {
-                        itemCts = new CancellationTokenSource();
-                        ownedCts.Add(itemCts);
-                        token = itemCts.Token;
-                    }
-
-                    var kind = (id % 3) switch
-                    {
-                        0 => PoolWorkClass.Interactive,
-                        1 => PoolWorkClass.Default,
-                        _ => PoolWorkClass.Batch,
-                    };
-                    var admission = dispatcher.TryDispatch(
-                        job,
-                        new($"t-{id & 3}", Guid.NewGuid(), new($"op-{id}"), deadline, id, kind),
-                        token);
-                    if (admission.Outcome != LocalAdmissionOutcome.Accepted)
-                    {
-                        throw new InvalidOperationException($"Unexpected admission outcome: {admission.Outcome}");
-                    }
-
-                    completions[id] = admission.Ticket!.Completion;
-                    if (itemCts is null)
-                    {
-                        continue;
-                    }
-
-                    if ((id & 3) == 0)
-                    {
-                        itemCts.Cancel();
-                    }
-                    else
-                    {
-                        cancelQueue.Enqueue(itemCts);
-                    }
-                }
-            }, ct)).ToArray();
+            var producerTasks = DispatchRace.Start(producers, Produce, ct);
 
             var cancellerTask = Task.Run(async () =>
             {

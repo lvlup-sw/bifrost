@@ -82,17 +82,16 @@ public sealed partial class LocalFairnessTests
         for (int i = 0; i < tickets.Length; ++i)
         {
             await Assert.That(starts[i]).IsLessThanOrEqualTo(1);
-            if (tickets[i].IsCanceled)
-            {
-                var error = await Assert.ThrowsAsync<TaskCanceledException>(async () => await tickets[i]);
-                await Assert.That(error!.CancellationToken).IsEqualTo(caller.Token);
-                ++cancelled;
-            }
-            else
+            if (!tickets[i].IsCanceled)
             {
                 await Assert.That(await tickets[i].WaitAsync(Timeout)).IsEqualTo(i);
                 await Assert.That(starts[i]).IsEqualTo(1);
+                continue;
             }
+
+            var error = await Assert.ThrowsAsync<TaskCanceledException>(async () => await tickets[i]);
+            await Assert.That(error!.CancellationToken).IsEqualTo(caller.Token);
+            ++cancelled;
         }
 
         if (cancelCaller != abortPool)
