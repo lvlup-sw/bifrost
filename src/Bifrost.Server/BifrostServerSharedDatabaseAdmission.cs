@@ -192,8 +192,6 @@ public sealed class BifrostServerSharedDatabaseAdmission
             return element.Clone();
         }
 
-        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(value, WireOptions);
-        using var doc = JsonDocument.Parse(bytes);
-        return doc.RootElement.Clone();
+        return JsonSerializer.SerializeToElement(value, WireOptions);
     }
 }
