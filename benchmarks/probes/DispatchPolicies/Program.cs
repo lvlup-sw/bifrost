@@ -88,7 +88,7 @@ static int[] KeysForPolicy(bool shallow, Policy policy)
 
 static async Task RunContendedModeAsync(StreamWriter output, int block, int rounds)
 {
-    output.WriteLine("block,round,scenario,api,ordering,threads,workers,tenants,ops,elapsed_ms,ops_per_sec,allocated_bytes,bytes_per_op,completed_work_items");
+    await output.WriteLineAsync("block,round,scenario,api,ordering,threads,workers,tenants,ops,elapsed_ms,ops_per_sec,allocated_bytes,bytes_per_op,completed_work_items");
     var scenarios = ContendedTrial.Scenarios;
     for (int round = 0; round < rounds; ++round)
     {
@@ -96,17 +96,17 @@ static async Task RunContendedModeAsync(StreamWriter output, int block, int roun
         foreach (var scenario in ordered)
         {
             var c = await ContendedTrial.Run(scenario);
-            output.WriteLine($"{block},{round},{c.Scenario},{c.Api},{c.Ordering},{c.Threads},{c.Workers},{c.Tenants},{c.Ops},{c.ElapsedMs:F6},{c.OpsPerSec:F2},{c.AllocatedBytes},{c.BytesPerOp:F2},{c.CompletedWorkItems}");
+            await output.WriteLineAsync($"{block},{round},{c.Scenario},{c.Api},{c.Ordering},{c.Threads},{c.Workers},{c.Tenants},{c.Ops},{c.ElapsedMs:F6},{c.OpsPerSec:F2},{c.AllocatedBytes},{c.BytesPerOp:F2},{c.CompletedWorkItems}");
         }
 
-        output.Flush();
+        await output.FlushAsync();
     }
 }
 
 static async Task RunMultitenantModeAsync(StreamWriter output, int block, int rounds)
 {
     const int mtCount = 65_536;
-    output.WriteLine("block,round,workers,tenants,keys,policy,count,drain_ms,total_ms,submit_ms,submit_bytes,drain_bytes,completed_work_items,gc_pause_ms,gen0,gen1,gen2");
+    await output.WriteLineAsync("block,round,workers,tenants,keys,policy,count,drain_ms,total_ms,submit_ms,submit_bytes,drain_bytes,completed_work_items,gc_pause_ms,gen0,gen1,gen2");
     var mtCells = (from workers in new[] { 4, 16 }
                    from tenants in new[] { 1, 2, 8 }
                    from policy in new[] { Policy.Relaxed, Policy.KeyedRelaxed }
@@ -118,16 +118,16 @@ static async Task RunMultitenantModeAsync(StreamWriter output, int block, int ro
         foreach (var (workers, tenants, policy, keys) in ordered)
         {
             var r = await Trial.Run(mtCount, workers, keys, policy, (11 * block + round * 7) & 63, false, 0, true, tenants);
-            output.WriteLine($"{block},{round},{workers},{tenants},{keys},{policy},{mtCount},{r.Drain:F6},{r.Total:F6},{r.Submit:F6},{r.SubmitBytes},{r.DrainBytes},{r.CompletedWorkItems},{r.Pause:F6},{r.Gen0},{r.Gen1},{r.Gen2}");
+            await output.WriteLineAsync($"{block},{round},{workers},{tenants},{keys},{policy},{mtCount},{r.Drain:F6},{r.Total:F6},{r.Submit:F6},{r.SubmitBytes},{r.DrainBytes},{r.CompletedWorkItems},{r.Pause:F6},{r.Gen0},{r.Gen1},{r.Gen2}");
         }
 
-        output.Flush();
+        await output.FlushAsync();
     }
 }
 
 static async Task RunSaturationModeAsync(StreamWriter output, int block, int rounds)
 {
-    output.WriteLine("block,round,scenario,threads,ops,elapsed_ms,ops_per_sec,allocated_bytes,bytes_per_op,completed_work_items");
+    await output.WriteLineAsync("block,round,scenario,threads,ops,elapsed_ms,ops_per_sec,allocated_bytes,bytes_per_op,completed_work_items");
     var scenarios = new[]
     {
         "reject-keyed-ref-1t",
@@ -145,10 +145,10 @@ static async Task RunSaturationModeAsync(StreamWriter output, int block, int rou
         foreach (var scenario in ordered)
         {
             var s = await SaturationTrial.Run(scenario);
-            output.WriteLine($"{block},{round},{scenario},{s.Threads},{s.Ops},{s.ElapsedMs:F6},{s.OpsPerSec:F2},{s.AllocatedBytes},{s.BytesPerOp:F2},{s.CompletedWorkItems}");
+            await output.WriteLineAsync($"{block},{round},{scenario},{s.Threads},{s.Ops},{s.ElapsedMs:F6},{s.OpsPerSec:F2},{s.AllocatedBytes},{s.BytesPerOp:F2},{s.CompletedWorkItems}");
         }
 
-        output.Flush();
+        await output.FlushAsync();
     }
 }
 
@@ -220,9 +220,13 @@ static class Trial
         var binding = new WorkerBindings(compiled.Worker, compiled.Digest).Bind(job, "bench.worker", Handle).Build();
         var limits = new Dictionary<string, LocalPoolLimits>
         {
-            [pool.Key] = new(count, count, workers, policy == Policy.Keyed ? TimeSpan.Zero : TimeSpan.FromMinutes(1))
+            [pool.Key] = new()
             {
-                FairnessKey = keys > 0 ? new(count, workers) : null,
+                Pending = count,
+                PendingPerTenant = count,
+                Concurrency = workers,
+                InteractiveBoost = policy == Policy.Keyed ? TimeSpan.Zero : TimeSpan.FromMinutes(1),
+                FairnessKey = keys > 0 ? new() { Pending = count, Concurrency = workers } : null,
                 RelaxedStripeCount = ResolveRelaxedStripeCount(shallow, clients, policy),
             }
         };
@@ -329,10 +333,14 @@ static class SaturationTrial
             .Bind(job, "bench.worker", static (_, item, _) => ValueTask.FromResult(item.Id)).Build();
         var limits = new Dictionary<string, LocalPoolLimits>
         {
-            [pool.Key] = new(cap, cap, 4, TimeSpan.FromMinutes(1))
+            [pool.Key] = new()
             {
-                FairnessKey = watermark ? null : new(cap, 4),
-                PriorityAdmission = watermark ? new(0.5, 0.75, 1.0) : null,
+                Pending = cap,
+                PendingPerTenant = cap,
+                Concurrency = 4,
+                InteractiveBoost = TimeSpan.FromMinutes(1),
+                FairnessKey = watermark ? null : new() { Pending = cap, Concurrency = 4 },
+                PriorityAdmission = watermark ? new() { Batch = 0.5, Default = 0.75, Interactive = 1.0 } : null,
             },
         };
         await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, binding, compiled.Digest, limits, null, null, null,
@@ -378,9 +386,13 @@ static class SaturationTrial
             .Bind(job, "bench.worker", static (_, item, _) => ValueTask.FromResult(item.Id)).Build();
         var limits = new Dictionary<string, LocalPoolLimits>
         {
-            [pool.Key] = new(cap, cap, 4, TimeSpan.FromMinutes(1))
+            [pool.Key] = new()
             {
-                FairnessKey = new(cap, 4),
+                Pending = cap,
+                PendingPerTenant = cap,
+                Concurrency = 4,
+                InteractiveBoost = TimeSpan.FromMinutes(1),
+                FairnessKey = new() { Pending = cap, Concurrency = 4 },
             },
         };
         await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, binding, compiled.Digest, limits, null, null, null,
@@ -466,7 +478,13 @@ static class SaturationTrial
             .Bind(job, "bench.worker", static (_, id, _) => ValueTask.FromResult(id + 1)).Build();
         var limits = new Dictionary<string, LocalPoolLimits>
         {
-            [pool.Key] = new(waiters, waiters, 4, TimeSpan.Zero),
+            [pool.Key] = new()
+            {
+                Pending = waiters,
+                PendingPerTenant = waiters,
+                Concurrency = 4,
+                InteractiveBoost = TimeSpan.Zero,
+            },
         };
         await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, binding, compiled.Digest, limits, null, null, null, []);
         dispatcher.SetPoolConcurrencyTarget(pool.Key, 0);
@@ -626,7 +644,13 @@ static class ContendedTrial
             .Bind(job, "bench.worker", static (_, id, _) => ValueTask.FromResult(id + 17)).Build();
         var limits = new Dictionary<string, LocalPoolLimits>
         {
-            [pool.Key] = new(batch, batch, 4, ordering == PoolOrdering.FirstInFirstOut ? TimeSpan.Zero : TimeSpan.FromMinutes(1)),
+            [pool.Key] = new()
+            {
+                Pending = batch,
+                PendingPerTenant = batch,
+                Concurrency = 4,
+                InteractiveBoost = ordering == PoolOrdering.FirstInFirstOut ? TimeSpan.Zero : TimeSpan.FromMinutes(1),
+            },
         };
         await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, binding, compiled.Digest, limits, null, null, null, []);
 
@@ -926,7 +950,13 @@ static class ContendedTrial
             .Bind(job, "bench.worker", static (_, id, _) => ValueTask.FromResult(id + 17)).Build();
         var limits = new Dictionary<string, LocalPoolLimits>
         {
-            [pool.Key] = new(ops, ops, workers, ordering == PoolOrdering.FirstInFirstOut ? TimeSpan.Zero : TimeSpan.FromMinutes(1)),
+            [pool.Key] = new()
+            {
+                Pending = ops,
+                PendingPerTenant = ops,
+                Concurrency = workers,
+                InteractiveBoost = ordering == PoolOrdering.FirstInFirstOut ? TimeSpan.Zero : TimeSpan.FromMinutes(1),
+            },
         };
         await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, binding, compiled.Digest, limits, null, null, null, []);
 

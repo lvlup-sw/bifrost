@@ -16,7 +16,6 @@ using BenchmarkDotNet.Toolchains.InProcess.Emit;
 using Bifrost.Contracts;
 
 using Bifrost.Postgres;
-using Marten;
 
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -30,8 +29,6 @@ using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
-
-using Wolverine.Runtime;
 
 namespace Bifrost.Durable.Benchmarks;
 
@@ -50,7 +47,7 @@ public class ManagedAllocatorProbe : IDisposable
     private NpgsqlConnection? connection;
     private PostgresAllocator allocator = null!;
     private DurableOutcomeWriter outcomeWriter = null!;
-    private IDocumentSession visitDocumentSession = null!;
+    private VisitAndResultSession visitDocumentSession = null!;
     private DurableStandaloneJobStore standaloneStore = null!;
     private RemoteJobPrincipal samplePrincipal = null!;
     private JobKeyV1 sampleJobKey = null!;
@@ -173,14 +170,18 @@ public class ManagedAllocatorProbe : IDisposable
         this.request4KiB = this.request103B with { Payload = this.rawJson4KiB };
         byte[] request103Fingerprint = CallFingerprint(this.request103B);
 
-        this.keyedExactLimits = new AllocationLimits(32, 16)
+        this.keyedExactLimits = new AllocationLimits
         {
-            FairnessKey = new DurableFairnessLimits(2048, 8),
+            Pool = 32,
+            PerTenant = 16,
+            FairnessKey = new DurableFairnessLimits { Pending = 2048, Concurrency = 8 },
         };
 
-        this.keyedRelaxedLimits = new AllocationLimits(32, 16)
+        this.keyedRelaxedLimits = new AllocationLimits
         {
-            FairnessKey = new DurableFairnessLimits(2048, 8),
+            Pool = 32,
+            PerTenant = 16,
+            FairnessKey = new DurableFairnessLimits { Pending = 2048, Concurrency = 8 },
             RelaxedPriority = new DurableRelaxedPriority(4, 16),
         };
 
@@ -232,17 +233,6 @@ public class ManagedAllocatorProbe : IDisposable
 
         this.connection = await WorkflowConnectionScope.OpenRetainedAsync(this.dataSource);
 
-        var serviceProvider = Substitute.For<IServiceProvider>();
-        var wolverineRuntime = Substitute.For<IWolverineRuntime>();
-        wolverineRuntime.Services.Returns(serviceProvider);
-        var documentStore = Substitute.For<IDocumentStore>();
-        var transactions = new WorkflowTransactions(
-            this.dataSource,
-            documentStore,
-            wolverineRuntime,
-            NullLogger<WorkflowTransactions>.Instance);
-        this.outcomeWriter = new DurableOutcomeWriter(transactions, this.allocator, new AcceptAllResultReader());
-
         var route = new DurableJobRoute(new string('a', 64), jobVersionKey, Pool, this.keyedRelaxedLimits);
         var visitDoc = new WorkflowVisitDocument(
             invocationId,
@@ -251,9 +241,14 @@ public class ManagedAllocatorProbe : IDisposable
         {
             Origin = new StandaloneOrigin(new JobStartKeyV1(1, this.sampleJobKey, "delivery-1"), "actor-bench", "{}"),
         };
-        this.visitDocumentSession = Substitute.For<IDocumentSession>();
-        this.visitDocumentSession.LoadAsync<WorkflowVisitDocument>(invocationId, Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<WorkflowVisitDocument?>(visitDoc));
+        var documentStore = new VisitAndResultStore("bench", new VisitFixture(visitDoc));
+        this.visitDocumentSession = documentStore.LightweightSession();
+        var transactions = new WorkflowTransactions(
+            this.dataSource,
+            documentStore,
+            Substitute.For<IServiceProvider>(),
+            NullLogger<WorkflowTransactions>.Instance);
+        this.outcomeWriter = new DurableOutcomeWriter(transactions, this.allocator, new AcceptAllResultReader());
 
         this.standaloneStore = new DurableStandaloneJobStore(
             transactions,
@@ -269,9 +264,19 @@ public class ManagedAllocatorProbe : IDisposable
             TimeSpan.FromMinutes(5));
     }
 
+    private sealed class VisitFixture(WorkflowVisitDocument visit) : VisitAndResultStore.ITestRecordOverride
+    {
+        public T? TryLoad<T>(string key, Guid guidId) where T : class =>
+            guidId == visit.Id ? visit as T : null;
+
+        public void Store(string kind, string key, Guid guidId, object? entity, bool deleted) =>
+            throw new InvalidOperationException("The allocation probe rolls back all pending writes.");
+    }
+
     [GlobalCleanup]
     public void Dispose()
     {
+        this.visitDocumentSession?.Dispose();
         this.connection?.Dispose();
         this.pooledDataSource?.Dispose();
         this.dataSource?.Dispose();
@@ -416,6 +421,8 @@ public class ManagedAllocatorProbe : IDisposable
     [Benchmark]
     public async Task<OutcomeResult> OutcomeWriter_DecideInTx_4KiB()
     {
+        // Each iteration starts from the same awaiting-outcome visit. The transaction never commits.
+        this.visitDocumentSession.EjectAllPendingChanges();
         this.Server.OutcomeResultIs4KiB = true;
         await using var tx = await this.Connection.BeginTransactionAsync();
         await using var ctx = new WorkflowTransactionContext(
@@ -449,7 +456,7 @@ public class ManagedAllocatorProbe : IDisposable
         return await this.allocator.RecordWorkflowIntentAsync(
             tx,
             this.request103B,
-            new WorkflowPendingLimits(256, 256),
+            new WorkflowPendingLimits { Pool = 256, PerTenant = 256 },
             5,
             this.keyedRelaxedLimits,
             CancellationToken.None);
@@ -1473,6 +1480,13 @@ public class ManagedAllocatorProbe : IDisposable
                 return new RowSpec([], [], "DELETE 1");
             }
 
+            if (sql.Contains("INSERT INTO bifrost_allocation.intent", StringComparison.Ordinal))
+            {
+                this.IsRecordIntentLookup = false;
+                // The allocator inserts under the generation lock and returns zero for a fresh intent.
+                return new RowSpec([OidInt8], [[EncodeInt8(0L)]], "SELECT 1");
+            }
+
             if (sql.Contains("SELECT generation FROM bifrost_allocation.generation", StringComparison.Ordinal))
             {
                 return new RowSpec([OidInt8], [[EncodeInt8(1L)]], "SELECT 1");
@@ -1483,6 +1497,28 @@ public class ManagedAllocatorProbe : IDisposable
                 return new RowSpec(
                     [OidInt8, OidInt2, OidText, OidText, OidTimestampTz, OidInt8, OidUuid],
                     [[null, null, null, null, null, EncodeInt8(1L), EncodeUuid(this.sampleWorkId)]],
+                    "SELECT 1");
+            }
+
+            // The fused first outcome includes the invocation after the five journal columns.
+            if (sql.Contains("revised.invocation_id FROM revised", StringComparison.Ordinal))
+            {
+                int[] oids = [OidInt8, OidInt2, OidText, OidText, OidTimestampTz, OidUuid];
+                if (!executePhase)
+                {
+                    return new RowSpec(oids, [], "SELECT 0");
+                }
+
+                return new RowSpec(
+                    oids,
+                    [[
+                        EncodeInt8(1L),
+                        boundParams[2],
+                        boundParams[3] is { Length: > 0 } reference ? reference : null,
+                        boundParams[4] is { Length: > 0 } reason ? reason : null,
+                        EncodeTimestamp(this.sampleRequest.Deadline.UtcDateTime.AddMinutes(-4)),
+                        EncodeUuid(this.sampleRequest.InvocationId),
+                    ]],
                     "SELECT 1");
             }
 
@@ -1521,12 +1557,6 @@ public class ManagedAllocatorProbe : IDisposable
                     "SELECT 1");
             }
 
-            if (sql.Contains("INSERT INTO bifrost_allocation.intent", StringComparison.Ordinal))
-            {
-                this.IsRecordIntentLookup = false;
-                return new RowSpec([], [], "INSERT 0 1");
-            }
-
             if (sql.Contains("SELECT clock_timestamp() >= $9,", StringComparison.Ordinal))
             {
                 return new RowSpec(
@@ -1535,8 +1565,8 @@ public class ManagedAllocatorProbe : IDisposable
                     "SELECT 1");
             }
 
-            if (sql.Contains("SELECT (SELECT count(*) FROM (", StringComparison.Ordinal)
-                && sql.Contains("LIMIT $9) AS open_rows) >= $9", StringComparison.Ordinal))
+            if (sql.Contains("SELECT (p.active_count", StringComparison.Ordinal)
+                && sql.Contains("LIMIT $9) AS open_rows)) >= $9", StringComparison.Ordinal))
             {
                 return new RowSpec([OidBool], [[EncodeBool(this.Saturated)]], "SELECT 1");
             }
@@ -1627,7 +1657,7 @@ public class ManagedAllocatorProbe : IDisposable
                     "SELECT 1");
             }
 
-            if (sql.Contains("SELECT count(*) < $3 AND count(*) FILTER", StringComparison.Ordinal))
+            if (sql.Contains("SELECT COALESCE(sum(weight) FILTER (WHERE counts_pool), 0) < $3", StringComparison.Ordinal))
             {
                 return new RowSpec(
                     [OidBool, OidBool, OidBool, OidBool],

@@ -175,7 +175,13 @@ static async Task<Timing> Dispatch(string mode, int workers, bool profileGc)
     var bindings = new WorkerBindings(compiled.Worker, compiled.Digest).Bind(job, "bench.worker", static (_, i, _) => ValueTask.FromResult(i + 17)).Build();
     var limits = new Dictionary<string, LocalPoolLimits>
     {
-        [pool.Key] = new(count, count, workers, TimeSpan.FromMinutes(1))
+        [pool.Key] = new()
+        {
+            Pending = count,
+            PendingPerTenant = count,
+            Concurrency = workers,
+            InteractiveBoost = TimeSpan.FromMinutes(1),
+        },
     };
     await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, bindings, compiled.Digest, limits, null, null, null, []);
     dispatcher.SetPoolConcurrencyTarget(pool.Key, 0);
@@ -342,9 +348,13 @@ static async Task<ActiveTiming> ActiveCancel(string mode, ActivePolicy policy, i
         .Bind(job, "bench.worker", static (_, item, _) => ValueTask.FromResult(item.Id + 17)).Build();
     var limits = new Dictionary<string, LocalPoolLimits>
     {
-        [pool.Key] = new(count, count, workers, policy == ActivePolicy.Keyed ? TimeSpan.Zero : TimeSpan.FromMinutes(1))
+        [pool.Key] = new()
         {
-            FairnessKey = keys > 0 ? new(count, workers) : null,
+            Pending = count,
+            PendingPerTenant = count,
+            Concurrency = workers,
+            InteractiveBoost = policy == ActivePolicy.Keyed ? TimeSpan.Zero : TimeSpan.FromMinutes(1),
+            FairnessKey = keys > 0 ? new() { Pending = count, Concurrency = workers } : null,
         },
     };
     await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, bindings, compiled.Digest, limits, null, null, null,
@@ -464,7 +474,13 @@ static async Task<ContendedCancelTiming> ContendedCancel(string scenario, PoolOr
         .Bind(job, "bench.worker", static (_, i, _) => ValueTask.FromResult(i + 17)).Build();
     var limits = new Dictionary<string, LocalPoolLimits>
     {
-        [pool.Key] = new(ops, ops, workers, ordering == PoolOrdering.FirstInFirstOut ? TimeSpan.Zero : TimeSpan.FromMinutes(1)),
+        [pool.Key] = new()
+        {
+            Pending = ops,
+            PendingPerTenant = ops,
+            Concurrency = workers,
+            InteractiveBoost = ordering == PoolOrdering.FirstInFirstOut ? TimeSpan.Zero : TimeSpan.FromMinutes(1),
+        },
     };
     await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, bindings, compiled.Digest, limits, null, null, null, []);
     dispatcher.SetPoolConcurrencyTarget(pool.Key, 0);
