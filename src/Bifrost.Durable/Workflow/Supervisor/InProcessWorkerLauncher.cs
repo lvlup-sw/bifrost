@@ -63,6 +63,7 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
     private readonly TimeProvider clock;
     private readonly VisitAndResultStore? outputs;
     private readonly ILogger<InProcessWorkerLauncher> logger;
+    private readonly Lock admission = new();
     private readonly ConcurrentDictionary<Guid, Launch> launches = new();
     private readonly ConcurrentDictionary<Guid, DateTimeOffset> stopped = new();
     private readonly CancellationTokenSource disposal = new();
@@ -135,16 +136,37 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
             return Observe(restored);
         }
 
-        var remaining = request.ExecutionDeadline - this.clock.GetUtcNow();
-        if (remaining <= TimeSpan.Zero || !await this.VerifyAuthorityAsync(authority, request.LaunchId, cancellationToken))
+        if (request.ExecutionDeadline <= this.clock.GetUtcNow() || !await this.VerifyAuthorityAsync(authority, request.LaunchId, cancellationToken))
         {
             return new(IsolatedWorkerState.Unknown);
         }
 
-        using var candidate = ResourceAcquisition.Own(new Launch(request, this.disposal.Token));
-        candidate.Value.ArmDeadline(remaining);
+        return this.AdmitVerified(request, authority);
+    }
+
+    // Verification can outlive the deadline or a stop. Publish the candidate and check the stop
+    // together so a stop either bars this start or sees its completion and waits for it.
+    internal IsolatedWorkerObservation AdmitVerified(IsolatedWorkerRequest request, SupervisedClaim authority)
+    {
+        using var candidate = ResourceAcquisition.Own(new Launch(request, this.disposal.Token, this.clock));
         var running = candidate.Value;
-        if (!this.launches.TryAdd(request.LaunchId, running))
+        if (!running.TryArmDeadline())
+        {
+            return new(IsolatedWorkerState.Unknown);
+        }
+
+        bool admitted;
+        lock (this.admission)
+        {
+            if (this.stopped.ContainsKey(request.LaunchId))
+            {
+                return Stopped();
+            }
+
+            admitted = this.launches.TryAdd(request.LaunchId, running);
+        }
+
+        if (!admitted)
         {
             return this.launches.TryGetValue(request.LaunchId, out var competing)
                 ? Observe(competing)
@@ -161,7 +183,7 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
     {
         ArgumentNullException.ThrowIfNull(launch);
         ArgumentNullException.ThrowIfNull(stop);
-        return this.StopCoreAsync(launch.LaunchId, cancellationToken);
+        return this.StopCoreAsync(launch.Request, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -207,15 +229,22 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
         return true;
     }
 
-    private async ValueTask<IsolatedWorkerObservation> StopCoreAsync(Guid launchId, CancellationToken cancellationToken)
+    private async ValueTask<IsolatedWorkerObservation> StopCoreAsync(IsolatedWorkerRequest request, CancellationToken cancellationToken)
     {
-        if (!this.launches.TryGetValue(launchId, out var launch))
+        var retainUntil = this.clock.GetUtcNow() + RetainedStop;
+        Launch? launch;
+        lock (this.admission)
         {
-            this.stopped.TryAdd(launchId, this.clock.GetUtcNow() + RetainedStop);
+            this.launches.TryGetValue(request.LaunchId, out launch);
+            var deadline = launch?.Request.ExecutionDeadline ?? request.ExecutionDeadline;
+            this.stopped.TryAdd(request.LaunchId, launch is null && retainUntil > deadline ? retainUntil : deadline);
+        }
+
+        if (launch is null)
+        {
             return Stopped();
         }
 
-        this.stopped.TryAdd(launchId, launch.Request.ExecutionDeadline);
         await launch.CancelAsync();
         var execution = launch.Execution;
         try
@@ -394,10 +423,11 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
 
     private sealed record CompletedOutput(Guid LaunchId, Guid EffectId, string ActivationId, string ExecutableDigest, JsonElement Value);
 
-    private sealed class Launch(IsolatedWorkerRequest request, CancellationToken disposalToken) : IDisposable
+    private sealed class Launch(IsolatedWorkerRequest request, CancellationToken disposalToken, TimeProvider clock) : IDisposable
     {
         private readonly DeadlineScope.Cutoff lifetime = new(disposalToken);
         private readonly TaskCompletionSource completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private ITimer? deadlineTimer;
         private CompletedOutput? completed;
         private Execution.JobDeferredException? deferral;
 
@@ -409,9 +439,51 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
 
         public Execution.JobDeferredException? Deferral => Volatile.Read(ref this.deferral);
 
-        public void ArmDeadline(TimeSpan remaining) => this.lifetime.Arm(remaining);
+        public bool TryArmDeadline()
+        {
+            var remaining = this.Request.ExecutionDeadline - clock.GetUtcNow();
+            if (remaining <= TimeSpan.Zero || this.lifetime.Token.IsCancellationRequested)
+            {
+                return false;
+            }
 
-        public void Dispose() => this.lifetime.Dispose();
+            if (ReferenceEquals(clock, TimeProvider.System) && remaining <= DeadlineScope.MaxTimerDuration)
+            {
+                this.lifetime.Arm(remaining);
+                return true;
+            }
+
+            this.deadlineTimer = clock.CreateTimer(static state => ((Launch)state!).OnDeadlineTick(), this,
+                Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            return this.deadlineTimer.Change(NextDelay(remaining), Timeout.InfiniteTimeSpan);
+        }
+
+        public void Dispose()
+        {
+            Interlocked.Exchange(ref this.deadlineTimer, null)?.Dispose();
+            this.lifetime.Dispose();
+        }
+
+        private static TimeSpan NextDelay(TimeSpan remaining) =>
+            remaining > DeadlineScope.MaxTimerDuration ? DeadlineScope.MaxTimerDuration : remaining;
+
+        private void OnDeadlineTick()
+        {
+            try
+            {
+                var remaining = this.Request.ExecutionDeadline - clock.GetUtcNow();
+                if (remaining > TimeSpan.Zero)
+                {
+                    this.deadlineTimer?.Change(NextDelay(remaining), Timeout.InfiniteTimeSpan);
+                    return;
+                }
+
+                this.lifetime.CancelNow();
+            }
+            catch (ObjectDisposedException) when (Volatile.Read(ref this.deadlineTimer) is null)
+            {
+            }
+        }
 
         public async Task CancelAsync()
         {
@@ -434,12 +506,17 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
 
         private async Task RunAsync(InProcessWorkerLauncher owner, SupervisedClaim claim, ActivityContext parent)
         {
-            using var lifetime = this.lifetime;
-            var token = lifetime.Token;
+            using var lifetime = this;
+            var token = this.lifetime.Token;
             try
             {
                 owner.LogPolicy?.Report(owner.logger, this.Request, false);
                 await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+                if (clock.GetUtcNow() >= this.Request.ExecutionDeadline)
+                {
+                    this.lifetime.CancelNow();
+                }
+
                 token.ThrowIfCancellationRequested();
                 await DurableTracing.TraceInProcessAsync(parent, this.Request, (launch: this, owner, claim, token),
                     static args => args.launch.ExecuteAsync(args.owner, args.claim, args.token));
