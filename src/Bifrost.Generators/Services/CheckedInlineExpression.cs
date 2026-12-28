@@ -1069,25 +1069,8 @@ internal sealed partial class DeclarationInterpreter
             : value;
     }
 
-    private static bool IsNullSuppressedSyntax(SyntaxNode syntax)
-    {
-        var unwrappedTarget = syntax is ExpressionSyntax expression
-            ? RoslynUnwrap.Parens(expression)
-            : syntax;
-        foreach (var ancestor in syntax.Ancestors())
-        {
-            if (ancestor is ParenthesizedExpressionSyntax)
-            {
-                continue;
-            }
-
-            return ancestor is PostfixUnaryExpressionSyntax postfix
-                && postfix.IsKind(SyntaxKind.SuppressNullableWarningExpression)
-                && ReferenceEquals(RoslynUnwrap.Parens(postfix.Operand), unwrappedTarget);
-        }
-
-        return false;
-    }
+    private static bool IsNullSuppressedSyntax(SyntaxNode syntax) =>
+        RoslynUnwrap.OutwardParens(syntax).Parent.IsKind(SyntaxKind.SuppressNullableWarningExpression);
 
     private CheckedInlineExpression.Node LowerValue(
         IOperation operation,
