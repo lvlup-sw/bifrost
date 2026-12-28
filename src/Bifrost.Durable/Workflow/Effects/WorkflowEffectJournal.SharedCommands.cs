@@ -4,6 +4,7 @@ using System.Text;
 
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
+using Bifrost.Postgres;
 using Bifrost.Transport;
 using Npgsql;
 
@@ -128,14 +129,26 @@ public sealed partial class WorkflowEffectJournal
                         SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,greatest(clock_timestamp(),$13::timestamptz),
                                $14::timestamptz,$15::timestamptz,$16::uuid,$17::text[],$18
                         ON CONFLICT DO NOTHING
-                        """, tenant, command.Queue, command.BusinessKey, id, command.Partition, command.Deployment,
-                        digest, command.AttemptLimit, command.Retention,
-                        timing?.Revision ?? 0L, timing?.InitialBackoff ?? TimeSpan.Zero, timing?.MaximumBackoff ?? TimeSpan.Zero,
-                        (object?)timing?.EligibleAt?.UtcDateTime ?? DBNull.Value,
-                        (object?)timing?.LatestStart?.UtcDateTime ?? DBNull.Value,
-                        (object?)timing?.ExecutionCutoff?.UtcDateTime ?? DBNull.Value,
-                        (object?)command.Provider?.Authority ?? DBNull.Value, budgets.Length == 0 ? DBNull.Value : resources,
-                        command.Provider?.Interactive ?? false);
+                        """);
+                    PgParamBuilder.For(insert.Parameters)
+                        .Text(tenant)
+                        .Text(command.Queue)
+                        .Text(command.BusinessKey)
+                        .Uuid(id)
+                        .Text(command.Partition)
+                        .Text(command.Deployment)
+                        .Bytea(digest)
+                        .Int(command.AttemptLimit)
+                        .Interval(command.Retention)
+                        .BigInt(timing?.Revision ?? 0L)
+                        .Interval(timing?.InitialBackoff ?? TimeSpan.Zero)
+                        .Interval(timing?.MaximumBackoff ?? TimeSpan.Zero)
+                        .TimestampTz(timing?.EligibleAt?.UtcDateTime)
+                        .TimestampTz(timing?.LatestStart?.UtcDateTime)
+                        .TimestampTz(timing?.ExecutionCutoff?.UtcDateTime)
+                        .Uuid(command.Provider?.Authority)
+                        .TextArray(budgets.Length == 0 ? null : resources)
+                        .Bool(command.Provider?.Interactive ?? false);
                     await insert.ExecuteNonQueryAsync(token);
                     await using var find = Command(context.Transaction, $"""
                         SELECT {ReceiptColumns}, c.request_digest, c.expires_at <= clock_timestamp(),c.provider_keys,c.interactive
@@ -299,7 +312,10 @@ public sealed partial class WorkflowEffectJournal
                 SELECT {ReceiptColumns} FROM bifrost_effects.shared_command c WHERE tenant=$1 AND queue=$2 AND command_id=$3
                 """))
             {
-                Add(read, [tenant, queue, commandId]);
+                PgParamBuilder.For(read.Parameters)
+                    .Text(tenant)
+                    .Text(queue)
+                    .Uuid(commandId);
                 await using var reader = await read.ExecuteReaderAsync(cancellationToken);
                 if (!await reader.ReadAsync(cancellationToken)) throw new KeyNotFoundException("No matching command was found.");
                 var receipt = ReadReceipt(reader);
@@ -328,7 +344,11 @@ public sealed partial class WorkflowEffectJournal
             JOIN bifrost_effects.shared_command c USING (tenant, command_id)
             WHERE c.tenant=$1 AND c.queue=$2 AND c.command_id=$3 AND c.status='succeeded'
             """);
-        Add(read, [tenant, queue, commandId, maximumBytes]);
+        PgParamBuilder.For(read.Parameters)
+            .Text(tenant)
+            .Text(queue)
+            .Uuid(commandId)
+            .Int(maximumBytes);
         await using var reader = await read.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken)) return null;
         var row = Bifrost.Postgres.PgRowReader.Over(reader);

@@ -6,6 +6,7 @@ using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 
 namespace Bifrost.Durable.Workflow.Effects;
@@ -269,7 +270,12 @@ public sealed partial class WorkflowEffectJournal
               ON c.tenant = p.tenant AND c.case_id = p.case_id AND c.work_id = p.work_id
             WHERE c.tenant = $1 AND c.scope = $2 AND c.generation = $3 AND c.invocation_id = $4 AND c.case_id = $5 AND c.kind = 3
             """, connection, tx);
-        Add(command, address.Tenant, address.Scope, address.Generation, address.InvocationId, caseId);
+        PgParamBuilder.For(command.Parameters)
+            .Text(address.Tenant)
+            .Text(address.Scope)
+            .BigInt(address.Generation)
+            .Uuid(address.InvocationId)
+            .Uuid(caseId);
         await using var row = await command.ExecuteReaderAsync(cancellationToken);
         if (!await row.ReadAsync(cancellationToken))
         {

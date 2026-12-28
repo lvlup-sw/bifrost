@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
+using Bifrost.Postgres;
 using Bifrost.Services;
 
 namespace Bifrost.Durable.Workflow.Effects;
@@ -74,7 +75,14 @@ public sealed partial class WorkflowEffectJournal
                 FROM bifrost_effects.shared_command
                 WHERE tenant=$1 AND queue=$2 AND command_id=$3 AND owner=$4 AND revision=$5 AND status='sending'
                 """);
-            Add(inspect, [tenant, group.Queue, owner.CommandId, ownerId, owner.Revision, scope, member.Key]);
+            PgParamBuilder.For(inspect.Parameters)
+                .Text(tenant)
+                .Text(group.Queue)
+                .Uuid(owner.CommandId)
+                .Uuid(ownerId)
+                .BigInt(owner.Revision)
+                .Text(scope)
+                .Text(member.Key);
             TimeSpan remaining;
             await using (var reader = await inspect.ExecuteReaderAsync(cancellationToken))
             {

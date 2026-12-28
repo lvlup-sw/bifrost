@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Security.Claims;
 
 using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.Workflow.Effects;
@@ -124,7 +125,13 @@ public sealed partial class WorkflowEffectJournal
                 granted_at=CASE WHEN d.expired OR $3 IS NOT NULL THEN NULL ELSE $2 END,
                 wait_reason=CASE WHEN NOT coalesce(d.expired,false) THEN $3 END
             FROM decision d WHERE c.command_id=$1 RETURNING c.status
-            """, id, now, (object?)reason ?? DBNull.Value, wake == default ? now : wake, lease);
+            """);
+        PgParamBuilder.For(finalize.Parameters)
+            .Uuid(id)
+            .TimestampTz(now)
+            .Text(reason)
+            .TimestampTz(wake == default ? now : wake)
+            .Interval(lease);
         if (await finalize.ExecuteScalarAsync(token) is not "sending") return false;
         foreach (var bucket in buckets)
         {

@@ -254,7 +254,13 @@ public sealed partial class WorkflowEffectJournal(
             WHERE tenant = $1 AND scope = $2 AND generation = $3 AND invocation_id = $4
             ORDER BY created_at, case_id LIMIT $5 OFFSET $6
             """, connectionScope.Connection);
-        Add(command, address.Tenant, address.Scope, address.Generation, address.InvocationId, limit, offset);
+        PgParamBuilder.For(command.Parameters)
+            .Text(address.Tenant)
+            .Text(address.Scope)
+            .BigInt(address.Generation)
+            .Uuid(address.InvocationId)
+            .Int(limit)
+            .Int(offset);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var cases = new List<WorkflowEffectCase>();
         while (await reader.ReadAsync(cancellationToken))
@@ -321,7 +327,7 @@ public sealed partial class WorkflowEffectJournal(
                 AND work_id = $5 AND lease_id = $6 AND outcome_kind IS NULL
             FOR NO KEY UPDATE
             """);
-        Bifrost.Postgres.PgParamBuilder.For(locked.Parameters)
+        PgParamBuilder.For(locked.Parameters)
             .Text(address.Tenant)
             .Text(address.Scope)
             .BigInt(address.Generation)
@@ -332,11 +338,11 @@ public sealed partial class WorkflowEffectJournal(
         batch.BatchCommands.Add(new NpgsqlBatchCommand("SELECT clock_timestamp()"));
         await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
         DateTime? expiry = await reader.ReadAsync(cancellationToken)
-            ? Bifrost.Postgres.PgRowReader.Over(reader).StructOrNull<DateTime>(0)
+            ? PgRowReader.Over(reader).StructOrNull<DateTime>(0)
             : null;
         _ = await reader.NextResultAsync(cancellationToken);
         _ = await reader.ReadAsync(cancellationToken);
-        var now = Bifrost.Postgres.PgRowReader.Over(reader).Value<DateTime>(0);
+        var now = PgRowReader.Over(reader).Value<DateTime>(0);
         return expiry is { } value && value > now;
     }
 
@@ -424,7 +430,7 @@ public sealed partial class WorkflowEffectJournal(
             SET revision = revision + 1, observation = $3, evidence = $4, proof_revision = $5, owner = $6
             WHERE tenant = $1 AND case_id = $2
             """, existing.Address.Tenant, existing.Id, evidence.Kind, evidence.Value);
-        Bifrost.Postgres.PgParamBuilder.For(update.Parameters)
+        PgParamBuilder.For(update.Parameters)
             .BigInt(evidence.ProofRevision)
             .Text(owner);
         await update.ExecuteNonQueryAsync(cancellationToken);
@@ -441,7 +447,7 @@ public sealed partial class WorkflowEffectJournal(
             VALUES ($1, $2, $3, $4, $5, $6, $7)
             """, effect.Address.Tenant, effect.Id, effect.Revision);
         var evidence = effect.Observation is { } observed ? Encode(observed) : null;
-        Bifrost.Postgres.PgParamBuilder.For(command.Parameters)
+        PgParamBuilder.For(command.Parameters)
             .Uuid(leaseId)
             .SmallInt(evidence?.Kind)
             .Text(evidence?.Value)
@@ -458,14 +464,19 @@ public sealed partial class WorkflowEffectJournal(
             WHERE tenant = $1 AND scope = $2 AND generation = $3 AND invocation_id = $4 AND case_id = $5
             """;
         await using var command = new NpgsqlCommand(write ? Read + " FOR UPDATE" : Read, connection, transaction);
-        Add(command, address.Tenant, address.Scope, address.Generation, address.InvocationId, id);
+        PgParamBuilder.For(command.Parameters)
+            .Text(address.Tenant)
+            .Text(address.Scope)
+            .BigInt(address.Generation)
+            .Uuid(address.InvocationId)
+            .Uuid(id);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken) ? ReadCase(reader, address) : null;
     }
 
     private static StoredCase ReadCase(NpgsqlDataReader reader, DispatchAddress address)
     {
-        var row = Bifrost.Postgres.PgRowReader.Over(reader);
+        var row = PgRowReader.Over(reader);
         short kind = row.Int16(0);
         DateTimeOffset created = row.DateTimeOffset(11);
         WorkflowEffectIntent? intent = kind == Admission
@@ -625,39 +636,13 @@ public sealed partial class WorkflowEffectJournal(
 
         using var setup = ResourceAcquisition.Own(new NpgsqlCommand(sql, connection, transaction));
         var command = setup.Value;
-        Add(command, parameters);
-        return setup.Transfer();
-    }
-
-    private static void Add(NpgsqlCommand command, params object[] parameters)
-    {
-        var builder = Bifrost.Postgres.PgParamBuilder.For(command.Parameters);
+        var arguments = PgParamBuilder.For(command.Parameters);
         foreach (var parameter in parameters)
         {
-            AddPositionalParameter(builder, parameter);
+            arguments.Dynamic(parameter);
         }
-    }
 
-    private static void AddPositionalParameter(Bifrost.Postgres.PgParamBuilder builder, object? parameter)
-    {
-        _ = parameter switch
-        {
-            null or DBNull => builder.Custom<object>(null),
-            string text => builder.Text(text),
-            Guid guid => builder.Uuid(guid),
-            long int64 => builder.BigInt(int64),
-            int int32 => builder.Int(int32),
-            short int16 => builder.SmallInt(int16),
-            bool flag => builder.Bool(flag),
-            decimal number => builder.Numeric(number),
-            double float64 => builder.Double(float64),
-            TimeSpan interval => builder.Interval(interval),
-            DateTimeOffset dto => builder.TimestampTz(dto),
-            DateTime dt => builder.TimestampTz(dt),
-            byte[] bytes => builder.Bytea(bytes),
-            string[] texts => builder.TextArray(texts),
-            _ => throw new NotSupportedException($"Unsupported SQL parameter type '{parameter.GetType().FullName}'."),
-        };
+        return setup.Transfer();
     }
 
     internal sealed record ObservationValue(short Kind, string Value, long? ProofRevision = null);

@@ -166,6 +166,42 @@ public sealed class PostgresPrimitiveIntegrationTests
     }
 
     [Test]
+    public async Task ScalarTypesRemainPinnedAcrossNullsAndNonUtcOffsets()
+    {
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
+        await using var source = CreatePool(database.ConnectionString);
+        await using var command = source.CreateCommand("""
+            SELECT pg_typeof($1)::text, pg_typeof($2)::text, pg_typeof($3)::text, pg_typeof($4)::text,
+                   pg_typeof($5)::text, pg_typeof($6)::text, pg_typeof($7)::text,
+                   $1, $2, $3, $4, $5, $6, $7
+            """);
+        var instant = new DateTimeOffset(2024, 2, 29, 12, 34, 56, TimeSpan.FromHours(5.5));
+        PgParamBuilder.For(command.Parameters)
+            .Text(null)
+            .Int(null)
+            .TimestampTz(instant)
+            .TimestampTz((DateTimeOffset?)null)
+            .Interval(null)
+            .Bytea((byte[]?)null)
+            .TextArray(null);
+
+        await using var reader = await command.ExecuteReaderAsync();
+        await Assert.That(await reader.ReadAsync()).IsTrue();
+        var row = PgRowReader.Over(reader);
+        var types = (row.String(0), row.String(1), row.String(2), row.String(3), row.String(4), row.String(5), row.String(6));
+        var utc = row.DateTimeUtc(9);
+        var offset = row.DateTimeOffset(9).Offset;
+        bool nulls = row.StringOrNull(7) is null && row.Int32OrNull(8) is null && row.DateTimeOffsetOrNull(10) is null
+            && row.TimeSpanOrNull(11) is null && row.BytesOrNull(12) is null && row.ClassOrNull<string[]>(13) is null;
+
+        await Assert.That(types).IsEqualTo(("text", "integer", "timestamp with time zone", "timestamp with time zone",
+            "interval", "bytea", "text[]"));
+        await Assert.That(utc).IsEqualTo(instant.UtcDateTime);
+        await Assert.That(offset).IsEqualTo(TimeSpan.Zero);
+        await Assert.That(nulls).IsTrue();
+    }
+
+    [Test]
     public async Task TypedArraysTransmitOnlyTheActiveSlotsIncludingSqlNulls()
     {
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
