@@ -151,7 +151,7 @@ public class ComparerExceptionSafetyTests
                 {
                     Capacity = bounded ? 160 : null, StripeCount = 1, BufferCapacity = bufferCapacity, Comparer = createComparer?.Invoke(comparer),
                 });
-                ProcessPrefix(createPriority, createElement, operations, prefix, comparer, queue);
+                ReplayPrefix(createPriority, createElement, operations, prefix, comparer, queue);
                 var before = queue.ToArray().OrderBy(x => x.Priority).ToArray();
                 var stripe = queue.SubQueuesForTest[0];
                 uint version = stripe.DebugTopVersionForTest;
@@ -160,7 +160,7 @@ public class ComparerExceptionSafetyTests
                 bool threw = false;
                 try
                 {
-                    HandleApply(createPriority, createElement, operations, prefix, comparer, queue);
+                    RunFaultingOperation(createPriority, createElement, operations, prefix, comparer, queue);
                 }
                 catch (ComparisonFailure)
                 {
@@ -187,23 +187,23 @@ public class ComparerExceptionSafetyTests
                 else Check(queue.TryEnqueue(createElement(161), createPriority(161, comparer)), "unbounded admission");
             }
 
-            static void ProcessPrefix(
+            static void ReplayPrefix(
                 Func<int, InjectedComparer, TPriority> createPriority,
                 Func<int, TElement> createElement,
                 (bool Push, int Key)[] operations,
                 int prefix,
-                InjectedComparer? comparer,
+                InjectedComparer comparer,
                 ConcurrentPriorityQueue<TElement, TPriority> queue)
             {
                 for (int i = 0; i < prefix; i++) Apply(queue, operations[i], i, key => createPriority(key, comparer), createElement);
             }
 
-            static void HandleApply(
+            static void RunFaultingOperation(
                 Func<int, InjectedComparer, TPriority> createPriority,
                 Func<int, TElement> createElement,
                 (bool Push, int Key)[] operations,
                 int prefix,
-                InjectedComparer? comparer,
+                InjectedComparer comparer,
                 ConcurrentPriorityQueue<TElement, TPriority> queue)
             {
                 Apply(queue, operations[prefix], prefix, key => createPriority(key, comparer), createElement);

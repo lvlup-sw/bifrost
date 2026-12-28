@@ -138,7 +138,7 @@ public class ThreadChurnTests
 
         for (int batchStart = 0; batchStart < TotalShortLivedThreads; batchStart += BatchSize)
         {
-            ProcessTotalShortLivedThreads(queue, produced, consumed, observedHandles, batchStart);
+            RunThreadBatch(queue, produced, consumed, observedHandles, batchStart);
         }
 
         while (queue.TryDequeue(out long element, out _))
@@ -167,11 +167,11 @@ public class ThreadChurnTests
             "the consumed multiset must equal the produced multiset exactly");
         await Assert.That(queue.IsEmpty).IsTrue();
 
-        static void ProcessTotalShortLivedThreads(
-            ConcurrentPriorityQueue<long, long>? queue,
-            ConcurrentBag<long>? produced,
-            ConcurrentBag<long>? consumed,
-            ConcurrentDictionary<int, byte>? observedHandles,
+        static void RunThreadBatch(
+            ConcurrentPriorityQueue<long, long> queue,
+            ConcurrentBag<long> produced,
+            ConcurrentBag<long> consumed,
+            ConcurrentDictionary<int, byte> observedHandles,
             int batchStart)
         {
             int batchCount = Math.Min(BatchSize, TotalShortLivedThreads - batchStart);
@@ -182,7 +182,7 @@ public class ThreadChurnTests
                 int threadIndex = batchStart + b;
                 batch[b] = new Thread(() =>
                 {
-                    HandleObserveCurrentHandle(queue, produced, consumed, observedHandles, threadIndex);
+                    ChurnQueue(queue, produced, consumed, observedHandles, threadIndex);
                 })
                 { IsBackground = true, Name = $"churn-producer-{threadIndex}" };
             }
@@ -197,11 +197,11 @@ public class ThreadChurnTests
                 thread.Join();
             }
 
-            static void HandleObserveCurrentHandle(
-                ConcurrentPriorityQueue<long, long>? queue,
-                ConcurrentBag<long>? produced,
-                ConcurrentBag<long>? consumed,
-                ConcurrentDictionary<int, byte>? observedHandles,
+            static void ChurnQueue(
+                ConcurrentPriorityQueue<long, long> queue,
+                ConcurrentBag<long> produced,
+                ConcurrentBag<long> consumed,
+                ConcurrentDictionary<int, byte> observedHandles,
                 int threadIndex)
             {
                 ObserveCurrentHandle(observedHandles);

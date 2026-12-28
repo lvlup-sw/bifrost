@@ -80,13 +80,13 @@ public sealed class IntegerBoundsTests
         {
             foreach (var (member, property) in schema["properties"]?.AsObject() ?? [])
             {
-                ProcessMath(faults, ref integers, model, member, property);
+                CheckIntegerBounds(faults, ref integers, model, member, property);
             }
         }
 
         return integers;
 
-        static void ProcessMath(List<string> faults, ref int integers, string model, string member, JsonNode property)
+        static void CheckIntegerBounds(List<string> faults, ref int integers, string model, string member, JsonNode? property)
         {
             var integer = (string?)property!["type"] == "integer" ? property
                 : (string?)property["type"] == "array" && (string?)property["items"]?["type"] == "integer" ? property["items"]

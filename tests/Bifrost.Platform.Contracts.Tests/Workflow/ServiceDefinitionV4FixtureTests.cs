@@ -583,7 +583,7 @@ public sealed partial class ServiceDefinitionV4FixtureTests
 
         foreach (var entry in entries)
         {
-            ProcessEntry(faults, pinned, programs, covered, entry);
+            CollectPinnedSchemas(faults, pinned, programs, covered, entry);
         }
 
         foreach (var entry in entries.Where(e => (string)e!["root"]! == "ServiceSchemaAdapterV4"))
@@ -613,12 +613,12 @@ public sealed partial class ServiceDefinitionV4FixtureTests
 
         return faults;
 
-        static void ProcessEntry(
+        static void CollectPinnedSchemas(
             List<string> faults,
             Dictionary<string, string> pinned,
             (string Digest, JsonNode Document)[] programs,
             Dictionary<string, HashSet<string>> covered,
-            JsonNode entry)
+            JsonNode? entry)
         {
             var name = (string)entry!["name"]!;
             var paths = covered[name] = new HashSet<string>(StringComparer.Ordinal);

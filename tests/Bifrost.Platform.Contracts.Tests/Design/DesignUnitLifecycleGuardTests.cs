@@ -440,13 +440,13 @@ public class DesignUnitLifecycleGuardTests
             var holding = assignments.First(facts => LifecycleGuardEvaluator.Holds(transition.Guard, facts));
             foreach (var fact in FactsRead(transition.Guard))
             {
-                var without = ProcessFact(holding, fact);
+                var without = OmitFact(holding, fact);
                 await Assert.That(LifecycleGuardEvaluator.Holds(transition.Guard, without)).IsFalse()
                     .Because($"{Name(transition)} holds without {fact}");
             }
         }
 
-        static Dictionary<string, object>? ProcessFact(IReadOnlyDictionary<string, object> holding, string? fact)
+        static Dictionary<string, object> OmitFact(IReadOnlyDictionary<string, object> holding, string? fact)
         {
             var without = holding.Where(entry => entry.Key != fact).ToDictionary(entry => entry.Key, entry => entry.Value, StringComparer.Ordinal);
 

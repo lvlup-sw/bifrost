@@ -81,7 +81,7 @@ public class SandboxGuaranteeTests
 
         foreach (var armName in armNames)
         {
-            await ProcessArmNameAsync(armName);
+            await CheckInertFieldsAsync(armName);
         }
 
         var checkNodeType = typeof(ContractsMarker).Assembly
@@ -105,7 +105,7 @@ public class SandboxGuaranteeTests
             .Because("an executable-ish fixture (kind: exec, command: ...) must fail to bind — "
                      + "there is no CheckNode arm that admits a command.");
 
-        static async ValueTask ProcessArmNameAsync(string armName)
+        static async ValueTask CheckInertFieldsAsync(string? armName)
         {
             var arm = await EventSchemas.LoadAsync(armName!);
             var props = arm.GetProperty("properties");

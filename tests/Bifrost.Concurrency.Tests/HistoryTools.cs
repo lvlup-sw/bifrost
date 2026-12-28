@@ -180,13 +180,13 @@ internal static class HistoryReducer
     {
         if (value == 0)
         {
-            return;
+            yield break;
         }
 
         yield return 0;
-        if (!(Magnitude(value) > 1))
+        if (Magnitude(value) <= 1)
         {
-            return;
+            yield break;
         }
 
         yield return Math.Sign(value);
