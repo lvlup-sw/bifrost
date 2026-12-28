@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Security.Cryptography;
 
 using Npgsql;
@@ -6,6 +5,7 @@ using NpgsqlTypes;
 
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 
 namespace Bifrost.Durable.Allocation;
 
@@ -181,7 +181,7 @@ public sealed partial class PostgresAllocator
     {
         await using (var lockShards = new NpgsqlCommand(LockPoolShardsSql, transaction.Connection, transaction))
         {
-            lockShards.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = pool });
+            PgParamBuilder.For(lockShards.Parameters).Text(pool);
             await using var reader = await lockShards.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
@@ -190,16 +190,13 @@ public sealed partial class PostgresAllocator
 
         string? key = limits.FairnessKey is null ? null : fairnessKey;
         await using var command = new NpgsqlCommand(DueRetryHasPlaceSql, transaction.Connection, transaction);
-        command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = pool });
-        command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = tenant });
-        command.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Uuid, TypedValue = workId });
-        command.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer, TypedValue = limits.PerTenant });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = (object?)key ?? DBNull.Value });
-        command.Parameters.Add(new NpgsqlParameter<int>
-        {
-            NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer,
-            TypedValue = limits.FairnessKey?.Concurrency ?? 0,
-        });
+        PgParamBuilder.For(command.Parameters)
+            .Text(pool)
+            .Text(tenant)
+            .Uuid(workId)
+            .Int(limits.PerTenant)
+            .Text(key)
+            .Int(limits.FairnessKey?.Concurrency ?? 0);
         return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 
@@ -956,9 +953,7 @@ public sealed partial class PostgresAllocator
         }
 
         string laneKey = request.FairnessKey ?? string.Empty;
-        int initialStripe = limits.FirstInFirstOut ? -10002
-            : limits.VirtualPriority?.PoolWide == true ? -10001
-            : stripeCount > 1 ? -stripeCount : 0;
+        int initialStripe = ComputeInitialStripe(limits, stripeCount);
         await using var reserve = Command(transaction, ReserveWorkflowPendingSql);
         AddTextParam(reserve, request.Tenant);
         AddGuidParam(reserve, request.InvocationId);
@@ -999,6 +994,21 @@ public sealed partial class PostgresAllocator
         return recorded;
     }
 
+    internal static int ComputeInitialStripe(AllocationLimits limits, int stripeCount)
+    {
+        if (limits.FirstInFirstOut)
+        {
+            return -10002;
+        }
+
+        if (limits.VirtualPriority?.PoolWide == true)
+        {
+            return -10001;
+        }
+
+        return stripeCount > 1 ? -stripeCount : 0;
+    }
+
     private static async Task<(bool Exists, bool Configured)> VerifyWorkflowPoolAsync(
         NpgsqlTransaction transaction, string sql, string pool, WorkflowPendingLimits pending, int relaxedVersion, int sizingInput,
         bool explicitSizing, int stripeCount, string orderingIdentity, DurableFairnessLimits? fairness, CancellationToken cancellationToken)
@@ -1020,7 +1030,7 @@ public sealed partial class PostgresAllocator
             return (false, false);
         }
 
-        return (true, !await reader.IsDBNullAsync(0, cancellationToken) && reader.GetBoolean(0));
+        return (true, PgRowReader.Over(reader).BooleanOrNull(0) == true);
     }
 
     // An idle poll can beat the first admission. Distinguish an absent pool from an incompatible one in the same snapshot.
@@ -1054,8 +1064,7 @@ public sealed partial class PostgresAllocator
         NpgsqlTransaction transaction, string pool, RelaxedDispatchTopology? topology, string orderingIdentity,
         CancellationToken cancellationToken, bool lockPool, DurableFairnessLimits? fairness = null, bool skipBusyPool = false)
     {
-        var sql = !lockPool ? CheckWorkflowTopologyUnlockedSql :
-            skipBusyPool ? CheckWorkflowTopologyLockedSql + " SKIP LOCKED" : CheckWorkflowTopologyLockedSql;
+        var sql = SelectWorkflowTopologySql(lockPool, skipBusyPool);
         await using var check = Command(transaction, sql);
         AddTextParam(check, pool);
         AddIntParam(check, topology is null ? 0 : RelaxedDispatchTopology.AlgorithmVersion);
@@ -1070,10 +1079,23 @@ public sealed partial class PostgresAllocator
         }
 
         await using var reader = await check.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken)) return null;
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return null;
+        }
 
-        string? lastTenant = await reader.IsDBNullAsync(0, cancellationToken) ? null : reader.GetString(0);
-        return new(lastTenant, reader.GetInt64(1));
+        var row = PgRowReader.Over(reader);
+        return new(row.StringOrNull(0), row.Int64(1));
+    }
+
+    private static string SelectWorkflowTopologySql(bool lockPool, bool skipBusyPool)
+    {
+        if (!lockPool)
+        {
+            return CheckWorkflowTopologyUnlockedSql;
+        }
+
+        return skipBusyPool ? CheckWorkflowTopologyLockedSql + " SKIP LOCKED" : CheckWorkflowTopologyLockedSql;
     }
 
     internal static async ValueTask<bool> MatchesPendingRequestAsync(
@@ -1152,19 +1174,20 @@ public sealed partial class PostgresAllocator
                 return (null, new(AdmissionStatus.Full));
             }
 
+            var r = PgRowReader.Over(row);
             deadline = AsUtc(row.GetDateTime(0));
-            key = await row.IsDBNullAsync(1, cancellationToken) ? null : row.GetString(1);
-            captureRank?.Invoke(row.GetInt64(2));
+            key = r.StringOrNull(1);
+            captureRank?.Invoke(r.Int64(2));
             if (includeFacts)
             {
-                string intentPool = row.GetString(2);
-                string operationKey = row.GetString(3);
+                string intentPool = r.String(2);
+                string operationKey = r.String(3);
                 byte[] requestFingerprint = new byte[SHA256.HashSizeInBytes];
                 _ = row.GetBytes(4, 0, requestFingerprint, 0, SHA256.HashSizeInBytes);
-                DateTimeOffset? firstGrantAfter = await row.IsDBNullAsync(5, cancellationToken)
+                DateTimeOffset? firstGrantAfter = r.IsNull(5)
                     ? null
                     : AsUtc(row.GetDateTime(5));
-                bool pendingEligible = row.GetBoolean(6);
+                bool pendingEligible = r.Boolean(6);
                 facts = new PendingIntentFacts(
                     winner.Tenant,
                     winner.InvocationId,
@@ -1314,11 +1337,11 @@ public sealed partial class PostgresAllocator
             return;
         }
 
-        var tenants = new string[count];
-        var scopes = new string[count];
-        var generations = new long[count];
-        var invocations = new Guid[count];
-        var operations = new string[count];
+        using var tenants = PooledUnnestColumn<string>.Rent(count);
+        using var scopes = PooledUnnestColumn<string>.Rent(count);
+        using var generations = PooledUnnestColumn<long>.Rent(count);
+        using var invocations = PooledUnnestColumn<Guid>.Rent(count);
+        using var operations = PooledUnnestColumn<string>.Rent(count);
         for (int i = 0; i < count; i++)
         {
             var item = scheduled[i];
@@ -1330,11 +1353,12 @@ public sealed partial class PostgresAllocator
         }
 
         await using var close = Command(transaction, CloseScheduledPendingSql);
-        close.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenants });
-        close.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = scopes });
-        close.Parameters.Add(new NpgsqlParameter<long[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, TypedValue = generations });
-        close.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = invocations });
-        close.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = operations });
+        PgParamBuilder.For(close.Parameters)
+            .Array(NpgsqlDbType.Text, tenants)
+            .Array(NpgsqlDbType.Text, scopes)
+            .Array(NpgsqlDbType.Bigint, generations)
+            .Array(NpgsqlDbType.Uuid, invocations)
+            .Array(NpgsqlDbType.Text, operations);
         await close.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -1346,23 +1370,24 @@ public sealed partial class PostgresAllocator
         AddTextParam(delete, request.Tenant);
         AddGuidParam(delete, request.InvocationId);
         var position = await delete.ExecuteScalarAsync(cancellationToken);
-
-        if (granted is { } limits && position is long admittedPosition)
+        if (granted is not { } limits || position is not long admittedPosition)
         {
-            if (limits.RotatesFairnessKeys && request.FairnessKey is { } key)
-            {
-                await using var rotate = Command(transaction, RotateWorkflowKeyTurnSql);
-                AddTextParam(rotate, request.Pool);
-                AddTextParam(rotate, request.Tenant);
-                AddTextParam(rotate, key);
-                await rotate.ExecuteNonQueryAsync(cancellationToken);
-            }
-
-            await using var advance = Command(transaction, AdvanceWorkflowPoolSql);
-            AddTextParam(advance, request.Pool);
-            AddTextParam(advance, request.Tenant);
-            AddLongParam(advance, admittedPosition);
-            await advance.ExecuteNonQueryAsync(cancellationToken);
+            return;
         }
+
+        if (limits.RotatesFairnessKeys && request.FairnessKey is { } key)
+        {
+            await using var rotate = Command(transaction, RotateWorkflowKeyTurnSql);
+            AddTextParam(rotate, request.Pool);
+            AddTextParam(rotate, request.Tenant);
+            AddTextParam(rotate, key);
+            await rotate.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await using var advance = Command(transaction, AdvanceWorkflowPoolSql);
+        AddTextParam(advance, request.Pool);
+        AddTextParam(advance, request.Tenant);
+        AddLongParam(advance, admittedPosition);
+        await advance.ExecuteNonQueryAsync(cancellationToken);
     }
 }

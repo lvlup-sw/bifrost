@@ -86,17 +86,22 @@ public static partial class PostgresScheduleRegistration
             {
                 foreach (var policy in settings.Policies)
                 {
-                    try
-                    {
-                        await journal.SweepRetentionAsync(policy, settings.BatchSize, stoppingToken);
-                    }
-                    catch (Exception error) when (!stoppingToken.IsCancellationRequested)
-                    {
-                        LogRetentionRetry(logger, error.GetType().Name);
-                    }
+                    await this.SweepPolicySafeAsync(policy, stoppingToken);
                 }
             }
             while (await timer.WaitForNextTickAsync(stoppingToken));
+        }
+
+        private async Task SweepPolicySafeAsync(PostgresScheduleRetentionPolicy policy, CancellationToken stoppingToken)
+        {
+            try
+            {
+                await journal.SweepRetentionAsync(policy, settings.BatchSize, stoppingToken);
+            }
+            catch (Exception error) when (!stoppingToken.IsCancellationRequested)
+            {
+                LogRetentionRetry(logger, error.GetType().Name);
+            }
         }
 
         [LoggerMessage(Level = LogLevel.Warning, Message = "The schedule retention sweep will retry after {ErrorType}")]

@@ -1,5 +1,6 @@
 using System.Text.Json;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.Workflow.Recovery;
@@ -58,8 +59,8 @@ public sealed class RecoveryPartition
         ArgumentException.ThrowIfNullOrWhiteSpace(revision);
         ArgumentOutOfRangeException.ThrowIfLessThan(duration, TimeSpan.FromMilliseconds(1));
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxAttempts);
-        await using var db = await this.source.OpenConnectionAsync(cancellationToken);
-        await using var tx = await db.BeginTransactionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.source, cancellationToken);
+        await using var tx = await connectionScope.Connection.BeginTransactionAsync(cancellationToken);
         await using var ensure = this.Command(tx, """
             INSERT INTO bifrost_partition.owner(tenant, partition) VALUES ($1, $2) ON CONFLICT DO NOTHING
             """);
@@ -70,13 +71,18 @@ public sealed class RecoveryPartition
             WHERE tenant=$1 AND partition=$2 AND (token IS NULL OR expires_at <= clock_timestamp())
             RETURNING generation, expires_at
             """);
-        take.Parameters.AddWithValue(id);
-        take.Parameters.AddWithValue(duration);
-        take.Parameters.AddWithValue(revision);
+        PgParamBuilder.For(take.Parameters)
+            .Uuid(id)
+            .Interval(duration)
+            .Text(revision);
         RecoveryLease lease;
         await using (var row = await take.ExecuteReaderAsync(cancellationToken))
         {
-            if (!await row.ReadAsync(cancellationToken)) return null;
+            if (!await row.ReadAsync(cancellationToken))
+            {
+                return null;
+            }
+
             lease = new(this.tenant, this.partition, revision, row.GetInt64(0), id, row.GetDateTime(1));
         }
 
@@ -87,9 +93,14 @@ public sealed class RecoveryPartition
             SET attempts=r.attempts+1, last_attempt=clock_timestamp()
             WHERE r.attempts < r.ceiling AND r.ceiling=$4
             """);
-        budget.Parameters.AddWithValue(revision);
-        budget.Parameters.AddWithValue(maxAttempts);
-        if (await budget.ExecuteNonQueryAsync(cancellationToken) != 1) return null;
+        PgParamBuilder.For(budget.Parameters)
+            .Text(revision)
+            .Int(maxAttempts);
+        if (await budget.ExecuteNonQueryAsync(cancellationToken) != 1)
+        {
+            return null;
+        }
+
         await tx.CommitAsync(cancellationToken);
         return lease;
     }
@@ -103,9 +114,10 @@ public sealed class RecoveryPartition
             FROM bifrost_partition.revision r JOIN bifrost_partition.owner o USING (tenant,partition)
             WHERE tenant=$1 AND partition=$2 AND r.revision=$3
             """);
-        query.Parameters.AddWithValue(this.tenant);
-        query.Parameters.AddWithValue(this.partition);
-        query.Parameters.AddWithValue(revision);
+        PgParamBuilder.For(query.Parameters)
+            .Text(this.tenant)
+            .Text(this.partition)
+            .Text(revision);
         return await query.ExecuteScalarAsync(cancellationToken) is true;
     }
 
@@ -117,7 +129,11 @@ public sealed class RecoveryPartition
         while (true)
         {
             var lease = await this.AcquireAsync(revision, duration, maxAttempts, cancellationToken);
-            if (lease is not null || await this.IsQuarantinedAsync(revision, cancellationToken)) return lease;
+            if (lease is not null || await this.IsQuarantinedAsync(revision, cancellationToken))
+            {
+                return lease;
+            }
+
             await Task.Delay(Random.Shared.Next(50, 151), cancellationToken);
         }
     }
@@ -129,7 +145,11 @@ public sealed class RecoveryPartition
         ArgumentNullException.ThrowIfNull(failed);
         ArgumentException.ThrowIfNullOrWhiteSpace(actor);
         ArgumentException.ThrowIfNullOrWhiteSpace(reason);
-        if (failed.Tenant != this.tenant || failed.Partition != this.partition) return false;
+        if (failed.Tenant != this.tenant || failed.Partition != this.partition)
+        {
+            return false;
+        }
+
         await using var sql = this.source.CreateCommand("""
             WITH locked AS (
                 SELECT * FROM bifrost_partition.owner WHERE tenant=$1 AND partition=$2 AND revision=$3
@@ -142,13 +162,14 @@ public sealed class RecoveryPartition
             INSERT INTO bifrost_partition.release(tenant,partition,revision,generation,actor,reason)
             SELECT tenant,partition,revision,$4,$6,$7 FROM cleared
             """);
-        sql.Parameters.AddWithValue(this.tenant);
-        sql.Parameters.AddWithValue(this.partition);
-        sql.Parameters.AddWithValue(failed.Revision);
-        sql.Parameters.AddWithValue(failed.Generation);
-        sql.Parameters.AddWithValue(failed.Token);
-        sql.Parameters.AddWithValue(actor);
-        sql.Parameters.AddWithValue(reason);
+        PgParamBuilder.For(sql.Parameters)
+            .Text(this.tenant)
+            .Text(this.partition)
+            .Text(failed.Revision)
+            .BigInt(failed.Generation)
+            .Uuid(failed.Token)
+            .Text(actor)
+            .Text(reason);
         return await sql.ExecuteNonQueryAsync(cancellationToken) == 1;
     }
 
@@ -159,17 +180,26 @@ public sealed class RecoveryPartition
     {
         ArgumentNullException.ThrowIfNull(lease);
         ArgumentNullException.ThrowIfNull(compile);
-        if (lease.Tenant != this.tenant || lease.Partition != this.partition) return false;
+        if (lease.Tenant != this.tenant || lease.Partition != this.partition)
+        {
+            return false;
+        }
+
         var body = await compile(lease.Revision, cancellationToken);
-        if (body.ValueKind != JsonValueKind.Object) throw new JsonException("Expected a compiled definition.");
+        if (body.ValueKind != JsonValueKind.Object)
+        {
+            throw new JsonException("Expected a compiled definition.");
+        }
+
         return await this.SettleAsync(lease, async (tx, ct) =>
         {
             await using var write = this.Command(tx, """
                 INSERT INTO bifrost_partition.definition(tenant,partition,revision,compiled) VALUES ($1,$2,$3,$4::jsonb)
                 ON CONFLICT(tenant,partition) DO UPDATE SET revision=excluded.revision,compiled=excluded.compiled
                 """);
-            write.Parameters.AddWithValue(lease.Revision);
-            write.Parameters.AddWithValue(body.GetRawText());
+            PgParamBuilder.For(write.Parameters)
+                .Text(lease.Revision)
+                .Text(body.GetRawText());
             await write.ExecuteNonQueryAsync(ct);
         }, cancellationToken);
     }
@@ -180,8 +210,9 @@ public sealed class RecoveryPartition
         await using var read = this.source.CreateCommand("""
             SELECT compiled::text FROM bifrost_partition.definition WHERE tenant=$1 AND partition=$2
             """);
-        read.Parameters.AddWithValue(this.tenant);
-        read.Parameters.AddWithValue(this.partition);
+        PgParamBuilder.For(read.Parameters)
+            .Text(this.tenant)
+            .Text(this.partition);
         return await read.ExecuteScalarAsync(cancellationToken) is string body ? JsonSerializer.Deserialize<JsonElement>(body) : null;
     }
 
@@ -191,27 +222,41 @@ public sealed class RecoveryPartition
     {
         ArgumentNullException.ThrowIfNull(lease);
         ArgumentNullException.ThrowIfNull(decide);
-        if (lease.Tenant != this.tenant || lease.Partition != this.partition) return false;
-        await using var db = await this.source.OpenConnectionAsync(cancellationToken);
-        await using var tx = await db.BeginTransactionAsync(cancellationToken);
+        if (lease.Tenant != this.tenant || lease.Partition != this.partition)
+        {
+            return false;
+        }
+
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.source, cancellationToken);
+        await using var tx = await connectionScope.Connection.BeginTransactionAsync(cancellationToken);
         const string fence = """
             WHERE tenant=$1 AND partition=$2 AND generation=$3 AND token=$4 AND revision=$5 AND expires_at > clock_timestamp()
             """;
         await using var check = this.Command(tx, "SELECT 1 FROM bifrost_partition.owner " + fence + " FOR UPDATE");
-        check.Parameters.AddWithValue(lease.Generation);
-        check.Parameters.AddWithValue(lease.Token);
-        check.Parameters.AddWithValue(lease.Revision);
-        if (await check.ExecuteScalarAsync(cancellationToken) is null) return false;
+        PgParamBuilder.For(check.Parameters)
+            .BigInt(lease.Generation)
+            .Uuid(lease.Token)
+            .Text(lease.Revision);
+        if (await check.ExecuteScalarAsync(cancellationToken) is null)
+        {
+            return false;
+        }
+
         await decide(tx, cancellationToken);
         await using var finish = this.Command(tx, "UPDATE bifrost_partition.owner SET token=NULL, expires_at=NULL " + fence);
-        finish.Parameters.AddWithValue(lease.Generation);
-        finish.Parameters.AddWithValue(lease.Token);
-        finish.Parameters.AddWithValue(lease.Revision);
-        if (await finish.ExecuteNonQueryAsync(cancellationToken) != 1) return false;
+        PgParamBuilder.For(finish.Parameters)
+            .BigInt(lease.Generation)
+            .Uuid(lease.Token)
+            .Text(lease.Revision);
+        if (await finish.ExecuteNonQueryAsync(cancellationToken) != 1)
+        {
+            return false;
+        }
+
         await using var reset = this.Command(tx, """
             DELETE FROM bifrost_partition.revision WHERE tenant=$1 AND partition=$2 AND revision=$3
             """);
-        reset.Parameters.AddWithValue(lease.Revision);
+        PgParamBuilder.For(reset.Parameters).Text(lease.Revision);
         await reset.ExecuteNonQueryAsync(cancellationToken);
         await tx.CommitAsync(cancellationToken);
         return true;
@@ -220,8 +265,9 @@ public sealed class RecoveryPartition
     private NpgsqlCommand Command(NpgsqlTransaction tx, string sql)
     {
         var command = new NpgsqlCommand(sql, tx.Connection, tx);
-        command.Parameters.AddWithValue(this.tenant);
-        command.Parameters.AddWithValue(this.partition);
+        PgParamBuilder.For(command.Parameters)
+            .Text(this.tenant)
+            .Text(this.partition);
         return command;
     }
 }

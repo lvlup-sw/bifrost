@@ -1,6 +1,8 @@
 using System.Diagnostics.Metrics;
 using System.Text;
 
+using Bifrost.Conventions;
+using Bifrost.Postgres;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
@@ -137,13 +139,9 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
         await this.AdmitAsync(epoch, cancellationToken);
         ServerState? stale;
         bool restored;
-        try
+        using (var leave = new InFlightLeaveScope(this))
         {
             (stale, restored) = await this.CheckAsync(epoch, cancellationToken);
-        }
-        finally
-        {
-            this.Leave();
         }
 
         return stale is null ? restored : throw await this.RefuseStaleAsync(epoch, cancellationToken);
@@ -151,38 +149,46 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
 
     private async Task AdmitAsync(RecoveryEpoch epoch, CancellationToken cancellationToken)
     {
-        while (true)
+        while (this.TryEnterInFlightOrGetRenewal(epoch) is { } wait)
         {
-            Task wait;
-            lock (this.sync)
+            await this.WaitRenewalAsync(wait, cancellationToken);
+        }
+    }
+
+    private TaskCompletionSource? TryEnterInFlightOrGetRenewal(RecoveryEpoch epoch)
+    {
+        lock (this.sync)
+        {
+            if (this.renewal is not null)
             {
-                if (this.renewal is null)
-                {
-                    if (this.current is null)
-                    {
-                        throw new RecoveryGateException("The managed recovery gate has not joined an epoch.");
-                    }
-
-                    if (this.current != epoch)
-                    {
-                        Refusals.Add(1);
-                        throw new RecoveryGateException("The mutation belongs to a different recovery epoch.");
-                    }
-
-                    this.inFlight++;
-                    return;
-                }
-
-                wait = this.renewal.Task;
+                return this.renewal;
             }
 
-            await this.WaitRenewalAsync(wait, cancellationToken);
+            if (this.current is null)
+            {
+                throw new RecoveryGateException("The managed recovery gate has not joined an epoch.");
+            }
+
+            if (this.current != epoch)
+            {
+                Refusals.Add(1);
+                throw new RecoveryGateException("The mutation belongs to a different recovery epoch.");
+            }
+
+            this.inFlight++;
+            return null;
         }
     }
 
     /// <summary>Gets the longest time that a caller waits for a renewal: twice the drain timeout and 30 seconds.</summary>
     private TimeSpan RenewalBound =>
         this.options.DrainTimeout + this.options.DrainTimeout + TimeSpan.FromSeconds(30);
+
+    private Task WaitRenewalAsync(TaskCompletionSource renewal, CancellationToken cancellationToken)
+    {
+        Task[] tasks = [renewal.Task];
+        return this.WaitRenewalAsync(Task.WhenAll(tasks), cancellationToken);
+    }
 
     /// <summary>Waits for a renewal that another caller runs, and refuses the caller when the renewal passes its bound.</summary>
     private async Task WaitRenewalAsync(Task renewal, CancellationToken cancellationToken)
@@ -238,8 +244,9 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
               AND pg_catalog.split_part(COALESCE(system_identifier, ''), '/', 2) = {Timeline}
             FOR SHARE
             """, transaction.Connection, transaction);
-        command.Parameters.AddWithValue(epoch.Installation);
-        command.Parameters.AddWithValue(epoch.Value);
+        PgParamBuilder.For(command.Parameters)
+            .Text(epoch.Installation)
+            .BigInt(epoch.Value);
         object? row;
         try
         {
@@ -256,7 +263,9 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
             await using var cluster = new NpgsqlCommand(
                 "SELECT system_identifier::text FROM pg_catalog.pg_control_system()", transaction.Connection, transaction);
             if (await cluster.ExecuteScalarAsync(cancellationToken) as string != expected)
+            {
                 row = null;
+            }
         }
 
         if (row is not string)
@@ -264,6 +273,13 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
             Refusals.Add(1);
             throw new RecoveryGateException("The managed recovery epoch moved before the mutation committed.");
         }
+    }
+
+    [MustScopeResource]
+    [ResourcePrimitive]
+    private readonly struct InFlightLeaveScope(ManagedRecoveryRuntimeGate owner) : IDisposable
+    {
+        public void Dispose() => owner.Leave();
     }
 
     internal sealed class ManagedPermit(ManagedRecoveryRuntimeGate owner, RecoveryEpoch epoch) : IRecoveryMutationPermit

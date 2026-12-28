@@ -7,9 +7,9 @@
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Globalization;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Bifrost.Buffers;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Execution.Continuation;
@@ -186,7 +186,7 @@ internal sealed class ServerProgramPlanner
 /// </summary>
 internal sealed class ServerProgram
 {
-    private static readonly JsonElement EmptySettings = JsonDocument.Parse("{}").RootElement.Clone();
+    private static readonly JsonElement EmptySettings = DetachedJson.ParseElement("{}");
 
     private readonly PortableFunctions functions;
 
@@ -487,10 +487,14 @@ internal sealed class ServerProgram
             run, node, Guid.CreateVersion7(), invocationId, job.Key, job.InputSchema, job.ResultSchema, invocationId.ToString("N"), DateTimeOffset.MaxValue, []);
         var payload = new EmbeddedKernelStepPayload(
             run, new WorkflowActivationInputs(now, "{}"), null, null, expectedRevision, state, loops, intent, Guid.Empty, string.Empty, Attempt: 1);
-        return EmbeddedWorkflowKernelStore.PlanKernelCompensationOutcome(
-            this.Catalog, routes: null, defaultPool, payload, staged, outcome, result, pending, now, undone) is { } step
-            ? (invalid is { } record ? step with { Marks = [.. step.Marks, record] } : step, outcome)
-            : null;
+        if (EmbeddedWorkflowKernelStore.PlanKernelCompensationOutcome(
+            this.Catalog, routes: null, defaultPool, payload, staged, outcome, result, pending, now, undone) is not { } step)
+        {
+            return null;
+        }
+
+        var markedStep = invalid is { } record ? step with { Marks = [.. step.Marks, record] } : step;
+        return (markedStep, outcome);
     }
 
     /// <summary>
@@ -611,7 +615,7 @@ internal sealed class ServerProgram
     }
 
     private static string Derived(string digest, string part, VersionedKey job) =>
-        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"bifrost.published/{digest}/{part}/{job.Name}@{job.Version}")));
+        Utf8Sha256.HexLower($"bifrost.published/{digest}/{part}/{job.Name}@{job.Version}");
 
     /// <summary>
     /// The bindings of a published program. A format 4 program has no binding of the host: each function is an

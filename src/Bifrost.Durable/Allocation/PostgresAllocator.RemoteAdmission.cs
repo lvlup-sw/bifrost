@@ -6,6 +6,7 @@
 
 using System.Data;
 using System.Globalization;
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.Allocation;
@@ -131,13 +132,12 @@ public sealed partial class PostgresAllocator
                 throw new InvalidOperationException("admit_remote_v1 returned no admission row.");
             }
 
-            string rawStatus = reader.GetString(0);
-            Guid invocationId = reader.GetGuid(1);
-            Guid? workId = await reader.IsDBNullAsync(2, cancellationToken) ? null : reader.GetGuid(2);
-            DateTimeOffset? admittedAt = await reader.IsDBNullAsync(3, cancellationToken)
-                ? null
-                : await reader.GetFieldValueAsync<DateTimeOffset>(3, cancellationToken);
-            var serverVersion = new RemoteAdmissionContractVersion(reader.GetInt32(4), reader.GetInt32(5));
+            var row = PgRowReader.Over(reader);
+            string rawStatus = row.String(0);
+            Guid invocationId = row.Guid(1);
+            Guid? workId = row.GuidOrNull(2);
+            DateTimeOffset? admittedAt = row.DateTimeOffsetOrNull(3);
+            var serverVersion = new RemoteAdmissionContractVersion(row.Int32(4), row.Int32(5));
             IntentStatus status = rawStatus switch
             {
                 "Recorded" => IntentStatus.Recorded,

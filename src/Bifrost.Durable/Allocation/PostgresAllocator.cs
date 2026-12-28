@@ -1,6 +1,7 @@
+using Bifrost.Buffers;
+using Bifrost.Postgres;
 using Bifrost.Schema;
 
-using System.Buffers;
 using System.Data;
 using System.Numerics;
 using System.Runtime.CompilerServices;
@@ -8,7 +9,6 @@ using System.Security.Cryptography;
 using System.Text;
 
 using Npgsql;
-using NpgsqlTypes;
 
 using Bifrost.Execution;
 
@@ -526,20 +526,19 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
             if (await reader.ReadAsync(cancellationToken))
             {
-                string? lastTenant = await reader.IsDBNullAsync(0, cancellationToken)
-                    ? null
-                    : reader.GetString(0);
-                maybeCursor = new PoolRotationCursor(lastTenant, reader.GetInt64(1));
+                var row = PgRowReader.Over(reader);
+                maybeCursor = new PoolRotationCursor(row.StringOrNull(0), row.Int64(1));
             }
 
             if (maybeCursor.HasValue &&
                 await reader.NextResultAsync(cancellationToken) &&
                 await reader.ReadAsync(cancellationToken))
             {
-                available = reader.GetBoolean(0);
-                expired = reader.GetBoolean(1);
-                invalidPolicy = reader.GetBoolean(2);
-                tooLong = reader.GetBoolean(3);
+                var row = PgRowReader.Over(reader);
+                available = row.Boolean(0);
+                expired = row.Boolean(1);
+                invalidPolicy = row.Boolean(2);
+                tooLong = row.Boolean(3);
             }
         }
 
@@ -589,8 +588,9 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         await using (var allocation = await allocate.ExecuteReaderAsync(cancellationToken))
         {
             await allocation.ReadAsync(cancellationToken);
-            admissionTime = await allocation.IsDBNullAsync(0, cancellationToken) ? null : allocation.GetDateTime(0);
-            invalidPolicy = allocation.GetBoolean(1);
+            var row = PgRowReader.Over(allocation);
+            admissionTime = row.IsNull(0) ? null : allocation.GetDateTime(0);
+            invalidPolicy = row.Boolean(1);
         }
 
         if (admissionTime is not { } admittedAt)
@@ -638,7 +638,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             AddFairnessKey(inspect, request.FairnessKey);
             AddNullableTimestampParam(inspect, request.FirstGrantAfter);
             AddTextParam(inspect, limits.OrderingIdentity);
-            AddIntParam(inspect, !topologyValid ? -1 : preboundTopology is null ? 0 : RelaxedDispatchTopology.AlgorithmVersion);
+            AddIntParam(inspect, ResolvePreboundTopologyVersion(topologyValid, preboundTopology));
             AddIntParam(inspect, preboundTopology?.SizingInput ?? 0);
             AddBoolParam(inspect, preboundTopology?.ExplicitSizing ?? false);
             AddIntParam(inspect, preboundTopology?.StripeCount ?? 0);
@@ -656,26 +656,27 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             }
 
             await reader.ReadAsync(cancellationToken);
-            bool hasExisting = reader.GetBoolean(0);
+            var row = PgRowReader.Over(reader);
+            bool hasExisting = row.Boolean(0);
             if (hasExisting)
             {
-                bool matches = reader.GetBoolean(1);
+                bool matches = row.Boolean(1);
                 if (!matches)
                 {
                     return new(AdmissionStatus.Conflict);
                 }
 
-                bool pruned = reader.GetBoolean(2);
+                bool pruned = row.Boolean(2);
                 if (pruned)
                 {
                     return new(AdmissionStatus.Pruned);
                 }
 
-                if (!await reader.IsDBNullAsync(4, cancellationToken))
+                if (!row.IsNull(4))
                 {
                     return new(
                         AdmissionStatus.Duplicate,
-                        new AllocationReceipt(reader.GetGuid(3), reader.GetGuid(4), AsUtc(reader.GetDateTime(5))));
+                        new AllocationReceipt(row.Guid(3), row.Guid(4), AsUtc(reader.GetDateTime(5))));
                 }
             }
 
@@ -691,10 +692,10 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
 
             topology = topologyValid ? preboundTopology : limits.RelaxedPriority?.Bind();
             ValidateFairnessPolicyInputs(request, limits.FairnessKey);
-            bool poolValid = reader.GetBoolean(6);
-            bool expired = reader.GetBoolean(7);
-            bool invalidPolicy = reader.GetBoolean(8);
-            bool tooLong = reader.GetBoolean(9);
+            bool poolValid = row.Boolean(6);
+            bool expired = row.Boolean(7);
+            bool invalidPolicy = row.Boolean(8);
+            bool tooLong = row.Boolean(9);
             if (poolValid)
             {
                 if (tooLong)
@@ -751,6 +752,16 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             topology,
             cursor,
             cancellationToken);
+    }
+
+    private static int ResolvePreboundTopologyVersion(bool topologyValid, RelaxedDispatchTopology? preboundTopology)
+    {
+        if (!topologyValid)
+        {
+            return -1;
+        }
+
+        return preboundTopology is null ? 0 : RelaxedDispatchTopology.AlgorithmVersion;
     }
 
     private async Task<AdmissionResult> AdmitCoreAsync(
@@ -848,8 +859,8 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             return null;
         }
 
-        string? lastTenant = await reader.IsDBNullAsync(0, cancellationToken) ? null : reader.GetString(0);
-        return new PoolRotationCursor(lastTenant, reader.GetInt64(1));
+        var row = PgRowReader.Over(reader);
+        return new PoolRotationCursor(row.StringOrNull(0), row.Int64(1));
     }
 
     private static async Task<AdmissionResult?> TryDeferWithoutPoolLockAsync(
@@ -939,11 +950,13 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             throw new ArgumentException("The request and its pool must agree on fairness keying.", nameof(request));
         }
 
-        if (limits is { } keyed)
+        if (limits is not { } keyed)
         {
-            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(keyed.Pending);
-            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(keyed.Concurrency);
+            return;
         }
+
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(keyed.Pending);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(keyed.Concurrency);
     }
 
     // Grant and rotation only need identity, admission deadlines and key. Keep payloads on the server.
@@ -1034,8 +1047,9 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         await using (var allocation = await allocate.ExecuteReaderAsync(cancellationToken))
         {
             await allocation.ReadAsync(cancellationToken);
-            admissionTime = await allocation.IsDBNullAsync(0, cancellationToken) ? null : allocation.GetDateTime(0);
-            invalidPolicy = allocation.GetBoolean(1);
+            var row = PgRowReader.Over(allocation);
+            admissionTime = row.IsNull(0) ? null : allocation.GetDateTime(0);
+            invalidPolicy = row.Boolean(1);
         }
 
         if (admissionTime is not { } admittedAt)
@@ -1096,11 +1110,12 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
             await reader.ReadAsync(cancellationToken);
-            tooLong = reader.GetBoolean(0);
-            expired = reader.GetBoolean(1);
-            invalidPolicy = reader.GetBoolean(2);
-            available = reader.GetBoolean(3);
-            admissionTime = await reader.IsDBNullAsync(4, cancellationToken) ? null : reader.GetDateTime(4);
+            var row = PgRowReader.Over(reader);
+            tooLong = row.Boolean(0);
+            expired = row.Boolean(1);
+            invalidPolicy = row.Boolean(2);
+            available = row.Boolean(3);
+            admissionTime = row.IsNull(4) ? null : reader.GetDateTime(4);
         }
 
         if (tooLong)
@@ -1221,14 +1236,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             return null;
         }
 
-        bool matches = reader.GetBoolean(3);
-        bool pruned = reader.GetBoolean(4);
-        return new IntentSnapshot(
-            matches,
-            matches && pruned,
-            matches && !pruned && !await reader.IsDBNullAsync(1, cancellationToken)
-                ? ReadReceipt(reader)
-                : null);
+        return ReadIntentSnapshot(reader);
     }
 
     private static async Task<(long? Generation, IntentSnapshot? Existing)> LockGenerationAndFindIntentAsync(
@@ -1262,17 +1270,21 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         if (await reader.NextResultAsync(cancellationToken) &&
             await reader.ReadAsync(cancellationToken))
         {
-            bool matches = reader.GetBoolean(3);
-            bool pruned = reader.GetBoolean(4);
-            existing = new IntentSnapshot(
-                matches,
-                matches && pruned,
-                matches && !pruned && !await reader.IsDBNullAsync(1, cancellationToken)
-                    ? ReadReceipt(reader)
-                    : null);
+            existing = ReadIntentSnapshot(reader);
         }
 
         return (generation, existing);
+    }
+
+    private static IntentSnapshot ReadIntentSnapshot(NpgsqlDataReader reader)
+    {
+        var row = PgRowReader.Over(reader);
+        bool matches = row.Boolean(3);
+        bool pruned = row.Boolean(4);
+        AllocationReceipt? receipt = matches && !pruned && !row.IsNull(1)
+            ? ReadReceipt(reader)
+            : null;
+        return new IntentSnapshot(matches, matches && pruned, receipt);
     }
 
     internal static void WriteFingerprint(AllocationRequest request, Span<byte> destination)
@@ -1327,92 +1339,133 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             return;
         }
 
-        byte[] rented = ArrayPool<byte>.Shared.Rent(maxBytes);
-        try
-        {
-            int written = Encoding.UTF8.GetBytes(payload, rented);
-            SHA256.HashData(rented.AsSpan(0, written), destination);
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(rented);
-        }
+        using var lease = PooledArrayLease<byte>.Rent(maxBytes);
+        int rentedWritten = Encoding.UTF8.GetBytes(payload, lease.Span);
+        SHA256.HashData(lease.Span[..rentedWritten], destination);
     }
 
-    private static void AddFairnessKey(NpgsqlCommand command, string? key)
-    {
-        if (key is null)
-        {
-            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = DBNull.Value });
-            return;
-        }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void AddFairnessKey(NpgsqlCommand command, string? key) =>
+        PgParamBuilder.For(command.Parameters).Text(key);
 
-        AddTextParam(command, key);
-    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void AddFairnessKey(NpgsqlBatchCommand command, string? key) =>
+        PgParamBuilder.For(command.Parameters).Text(key);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void AddTextParam(NpgsqlCommand command, string value) =>
-        command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = value });
+        PgParamBuilder.For(command.Parameters).Text(value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void AddTextParam(NpgsqlBatchCommand command, string value) =>
+        PgParamBuilder.For(command.Parameters).Text(value);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void AddIntParam(NpgsqlCommand command, int value) =>
-        command.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = value });
+        PgParamBuilder.For(command.Parameters).Int(value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void AddIntParam(NpgsqlBatchCommand command, int value) =>
+        PgParamBuilder.For(command.Parameters).Int(value);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void AddLongParam(NpgsqlCommand command, long value) =>
-        command.Parameters.Add(new NpgsqlParameter<long> { NpgsqlDbType = NpgsqlDbType.Bigint, TypedValue = value });
+        PgParamBuilder.For(command.Parameters).BigInt(value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void AddLongParam(NpgsqlBatchCommand command, long value) =>
+        PgParamBuilder.For(command.Parameters).BigInt(value);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void AddShortParam(NpgsqlCommand command, short value) =>
-        command.Parameters.Add(new NpgsqlParameter<short> { NpgsqlDbType = NpgsqlDbType.Smallint, TypedValue = value });
+        PgParamBuilder.For(command.Parameters).SmallInt(value);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void AddBoolParam(NpgsqlCommand command, bool value) =>
-        command.Parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = value });
+        PgParamBuilder.For(command.Parameters).Bool(value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void AddBoolParam(NpgsqlBatchCommand command, bool value) =>
+        PgParamBuilder.For(command.Parameters).Bool(value);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void AddGuidParam(NpgsqlCommand command, Guid value) =>
-        command.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = value });
+        PgParamBuilder.For(command.Parameters).Uuid(value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void AddGuidParam(NpgsqlBatchCommand command, Guid value) =>
+        PgParamBuilder.For(command.Parameters).Uuid(value);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void AddByteaParam(NpgsqlCommand command, byte[] value) =>
-        command.Parameters.Add(new NpgsqlParameter<byte[]> { NpgsqlDbType = NpgsqlDbType.Bytea, TypedValue = value });
+        PgParamBuilder.For(command.Parameters).Bytea(value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void AddByteaParam(NpgsqlBatchCommand command, byte[] value) =>
+        PgParamBuilder.For(command.Parameters).Bytea(value);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void AddTimestampParam(NpgsqlCommand command, DateTimeOffset value) =>
-        command.Parameters.Add(new NpgsqlParameter<DateTime> { NpgsqlDbType = NpgsqlDbType.TimestampTz, TypedValue = value.UtcDateTime });
+        PgParamBuilder.For(command.Parameters).TimestampTz(value.UtcDateTime);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void AddNullableTimestampParam(NpgsqlCommand command, DateTimeOffset? value)
-    {
-        if (value is { } present)
-        {
-            AddTimestampParam(command, present);
-            return;
-        }
+    private static void AddTimestampParam(NpgsqlBatchCommand command, DateTimeOffset value) =>
+        PgParamBuilder.For(command.Parameters).TimestampTz(value.UtcDateTime);
 
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = DBNull.Value });
-    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void AddNullableTimestampParam(NpgsqlCommand command, DateTimeOffset? value) =>
+        PgParamBuilder.For(command.Parameters).TimestampTz(value?.UtcDateTime);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void AddNullableTimestampParam(NpgsqlBatchCommand command, DateTimeOffset? value) =>
+        PgParamBuilder.For(command.Parameters).TimestampTz(value?.UtcDateTime);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void AddIntervalParam(NpgsqlCommand command, TimeSpan value) =>
-        command.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = value });
+        PgParamBuilder.For(command.Parameters).Interval(value);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void AddNullableIntervalParam(NpgsqlCommand command, TimeSpan? value)
-    {
-        if (value is { } present)
-        {
-            AddIntervalParam(command, present);
-            return;
-        }
+    private static void AddIntervalParam(NpgsqlBatchCommand command, TimeSpan value) =>
+        PgParamBuilder.For(command.Parameters).Interval(value);
 
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = DBNull.Value });
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void AddNullableIntervalParam(NpgsqlCommand command, TimeSpan? value) =>
+        PgParamBuilder.For(command.Parameters).Interval(value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void AddNullableIntervalParam(NpgsqlBatchCommand command, TimeSpan? value) =>
+        PgParamBuilder.For(command.Parameters).Interval(value);
+
+    private static void AppendPositionalParameters(NpgsqlParameterCollection target, ReadOnlySpan<object> parameters)
+    {
+        var builder = PgParamBuilder.For(target);
+        foreach (object parameter in parameters)
+        {
+            AppendPositionalParameter(builder, parameter);
+        }
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void AddArraySegmentParam<T>(NpgsqlCommand command, NpgsqlDbType elementDbType, ArraySegment<T> segment) =>
-        command.Parameters.Add(new NpgsqlParameter<ArraySegment<T>> { NpgsqlDbType = NpgsqlDbType.Array | elementDbType, TypedValue = segment });
+    private static void AppendPositionalParameter(PgParamBuilder builder, object parameter)
+    {
+        _ = parameter switch
+        {
+            string s => builder.Text(s),
+            int i => builder.Int(i),
+            long l => builder.BigInt(l),
+            short sh => builder.SmallInt(sh),
+            bool b => builder.Bool(b),
+            Guid g => builder.Uuid(g),
+            DateTimeOffset dto => builder.TimestampTz(dto.UtcDateTime),
+            DateTime dt => builder.TimestampTz(dt),
+            TimeSpan ts => builder.Interval(ts),
+            double d => builder.Double(d),
+            float f => builder.Real(f),
+            decimal m => builder.Numeric(m),
+            byte[] bytes => builder.Bytea(bytes),
+            string[] arr => builder.TextArray(arr),
+            _ => builder.Custom(parameter),
+        };
+    }
 
     private static void ValidateKey(string value, string parameter)
     {
@@ -1453,73 +1506,6 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
 
     private static DateTimeOffset AsUtc(DateTime value) => new(value, TimeSpan.Zero);
 
-    private static void AddFairnessKey(NpgsqlBatchCommand command, string? key)
-    {
-        if (key is null)
-        {
-            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = DBNull.Value });
-            return;
-        }
-
-        AddTextParam(command, key);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void AddTextParam(NpgsqlBatchCommand command, string value) =>
-        command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = value });
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void AddIntParam(NpgsqlBatchCommand command, int value) =>
-        command.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = value });
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void AddLongParam(NpgsqlBatchCommand command, long value) =>
-        command.Parameters.Add(new NpgsqlParameter<long> { NpgsqlDbType = NpgsqlDbType.Bigint, TypedValue = value });
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void AddBoolParam(NpgsqlBatchCommand command, bool value) =>
-        command.Parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = value });
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void AddGuidParam(NpgsqlBatchCommand command, Guid value) =>
-        command.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = value });
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void AddByteaParam(NpgsqlBatchCommand command, byte[] value) =>
-        command.Parameters.Add(new NpgsqlParameter<byte[]> { NpgsqlDbType = NpgsqlDbType.Bytea, TypedValue = value });
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void AddTimestampParam(NpgsqlBatchCommand command, DateTimeOffset value) =>
-        command.Parameters.Add(new NpgsqlParameter<DateTime> { NpgsqlDbType = NpgsqlDbType.TimestampTz, TypedValue = value.UtcDateTime });
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void AddNullableTimestampParam(NpgsqlBatchCommand command, DateTimeOffset? value)
-    {
-        if (value is { } present)
-        {
-            AddTimestampParam(command, present);
-            return;
-        }
-
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = DBNull.Value });
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void AddIntervalParam(NpgsqlBatchCommand command, TimeSpan value) =>
-        command.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = value });
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void AddNullableIntervalParam(NpgsqlBatchCommand command, TimeSpan? value)
-    {
-        if (value is { } present)
-        {
-            AddIntervalParam(command, present);
-            return;
-        }
-
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = DBNull.Value });
-    }
-
     private static NpgsqlBatch Batch(NpgsqlTransaction transaction)
     {
         ArgumentNullException.ThrowIfNull(transaction);
@@ -1547,11 +1533,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
     private static NpgsqlCommand Command(NpgsqlTransaction transaction, string sql, params object[] parameters)
     {
         var command = Command(transaction, sql);
-        foreach (var parameter in parameters)
-        {
-            command.Parameters.AddWithValue(parameter);
-        }
-
+        AppendPositionalParameters(command.Parameters, parameters);
         return command;
     }
 
@@ -1570,11 +1552,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
     private static NpgsqlCommand ReadCommand(NpgsqlTransaction transaction, string sql, params object[] parameters)
     {
         var command = ReadCommand(transaction, sql);
-        foreach (var parameter in parameters)
-        {
-            command.Parameters.AddWithValue(parameter);
-        }
-
+        AppendPositionalParameters(command.Parameters, parameters);
         return command;
     }
 

@@ -7,10 +7,12 @@
 using System.Collections.Immutable;
 using System.Text.Json;
 
+using Bifrost.Buffers;
 using Bifrost.Contracts;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Npgsql;
 
@@ -42,7 +44,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         CancellationToken cancellationToken)
     {
         await using var lockCmd = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", connection, transaction);
-        lockCmd.Parameters.AddWithValue($"workflow-delivery-{deliveryId:N}");
+        PgParamBuilder.For(lockCmd.Parameters).Text($"workflow-delivery-{deliveryId:N}");
         await lockCmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -66,8 +68,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             """,
             connection,
             transaction);
-        genCmd.Parameters.AddWithValue(tenant);
-        genCmd.Parameters.AddWithValue(scope);
+        PgParamBuilder.For(genCmd.Parameters).Text(tenant).Text(scope);
         if (await genCmd.ExecuteScalarAsync(cancellationToken) is not DateTime nowUtc)
         {
             return null;
@@ -111,43 +112,31 @@ internal static partial class EmbeddedWorkflowKernelStore
             """,
             connection,
             transaction);
-        genCmd.Parameters.AddWithValue(tenant);
-        genCmd.Parameters.AddWithValue(scope);
-        genCmd.Parameters.AddWithValue(generation);
-        if (await genCmd.ExecuteScalarAsync(cancellationToken) is not DateTime nowUtc)
+        PgParamBuilder.For(genCmd.Parameters).Text(tenant).Text(scope).BigInt(generation);
+        DateTime? resolvedUtc = await genCmd.ExecuteScalarAsync(cancellationToken) as DateTime?;
+        if (resolvedUtc is null && followUpActivation is not null)
         {
-            if (followUpActivation is null)
-            {
-                return null;
-            }
-
-            await using var join = new NpgsqlCommand(
-                """
-                SELECT clock_timestamp()
-                FROM bifrost_allocation.generation AS g
-                WHERE g.tenant = $1 AND g.scope = $2 AND g.generation = $3
-                  AND (SELECT bool_and(wr.service_schema = $4 AND wr.deployment_id = $5
-                            AND wr.workflow_name <> $6 AND wr.status = 'Succeeded')
-                       FROM bifrost_server.workflow_run AS wr
-                       WHERE wr.tenant = g.tenant AND wr.scope = g.scope AND wr.generation = g.generation)
-                """, connection, transaction);
-            join.Parameters.AddWithValue(tenant);
-            join.Parameters.AddWithValue(scope);
-            join.Parameters.AddWithValue(generation);
-            join.Parameters.AddWithValue(serviceSchema);
-            join.Parameters.AddWithValue(followUpActivation);
-            join.Parameters.AddWithValue(workflowName);
-            if (await join.ExecuteScalarAsync(cancellationToken) is not DateTime followUpTime)
-            {
-                return null;
-            }
-
-            nowUtc = followUpTime;
+            resolvedUtc = await TryResolveFollowUpGenerationTimestampAsync(
+                connection,
+                transaction,
+                tenant,
+                scope,
+                generation,
+                serviceSchema,
+                followUpActivation,
+                workflowName,
+                cancellationToken);
         }
 
+        if (resolvedUtc is not { } nowUtc)
+        {
+            return null;
+        }
+
+        var recordedAt = new DateTimeOffset(DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc));
         if (generation == 1)
         {
-            return new DateTimeOffset(DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc));
+            return recordedAt;
         }
 
         var prior = await TryReadKernelRunAsync(
@@ -159,53 +148,9 @@ internal static partial class EmbeddedWorkflowKernelStore
             workflowVersion,
             scope,
             cancellationToken);
-        if (prior is not null &&
-            prior.Generation < generation &&
-            prior.Origin is { DeliveryId: { } priorDeliveryId, Service: { } priorService, StateSchema: { } priorSchema } &&
-            !string.IsNullOrEmpty(prior.OperationKey) &&
-            await SqlDeliveryAndEmissionStore.LoadDeliveryAsync(connection, transaction, serviceSchema, priorDeliveryId, cancellationToken) is null)
+        if (prior is not null && prior.Generation < generation)
         {
-            var priorRun = new WorkflowRunIdentity(
-                prior.Tenant,
-                prior.Scope,
-                prior.Generation,
-                new VersionedKey(prior.WorkflowName, prior.WorkflowVersion),
-                prior.GraphDigest)
-            {
-                ActivationId = prior.ActivationId,
-            };
-            var priorReceipt = new WorkflowStartReceipt(
-                prior.Tenant,
-                prior.Scope,
-                prior.Generation,
-                priorService,
-                prior.WorkflowName,
-                prior.WorkflowVersion,
-                prior.GraphDigest,
-                prior.ActivationId)
-            {
-                FirstInvocation = prior.Origin.FirstInvocationId,
-            };
-            JsonElement? initialState = prior.Origin.SubmittedState is { ValueKind: not JsonValueKind.Undefined } submitted
-                ? submitted.Clone()
-                : null;
-            if (initialState is null && !string.IsNullOrEmpty(prior.InitialStateJson))
-            {
-                using var parsed = JsonDocument.Parse(prior.InitialStateJson);
-                initialState = parsed.RootElement.Clone();
-            }
-
-            await SqlDeliveryAndEmissionStore.InsertDeliveryAsync(
-                connection,
-                transaction,
-                serviceSchema,
-                new WorkflowDeliveryDocument(priorDeliveryId, priorRun, prior.OperationKey, priorSchema, priorService)
-                {
-                    InitialState = initialState,
-                    AdmissionVersion = 1,
-                    AdmissionReceipt = priorReceipt,
-                },
-                cancellationToken);
+            await EnsurePriorDeliveryRecordedAsync(connection, transaction, serviceSchema, prior, cancellationToken);
         }
 
         await SupersedeKernelRunsInScopeAsync(
@@ -224,7 +169,144 @@ internal static partial class EmbeddedWorkflowKernelStore
             generation - 1,
             cancellationToken);
 
-        await using (var recordSupersede = new NpgsqlCommand(
+        await RecordGenerationSupersedeEventsAsync(
+            connection,
+            transaction,
+            tenant,
+            workflowName,
+            workflowVersion,
+            scope,
+            generation,
+            recordedAt,
+            cancellationToken);
+
+        await using var deletePrior = new NpgsqlCommand(
+            """
+            DELETE FROM bifrost_server.workflow_run
+            WHERE tenant = $1
+              AND workflow_name = $2
+              AND workflow_version = $3
+              AND scope = $4
+              AND generation < $5
+            """,
+            connection,
+            transaction);
+        PgParamBuilder.For(deletePrior.Parameters)
+            .Text(tenant)
+            .Text(workflowName)
+            .Int(workflowVersion)
+            .Text(scope)
+            .BigInt(generation);
+        await deletePrior.ExecuteNonQueryAsync(cancellationToken);
+
+        return recordedAt;
+    }
+
+    private static async Task<DateTime?> TryResolveFollowUpGenerationTimestampAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
+        string tenant,
+        string scope,
+        long generation,
+        string serviceSchema,
+        string followUpActivation,
+        string workflowName,
+        CancellationToken cancellationToken)
+    {
+        await using var join = new NpgsqlCommand(
+            """
+            SELECT clock_timestamp()
+            FROM bifrost_allocation.generation AS g
+            WHERE g.tenant = $1 AND g.scope = $2 AND g.generation = $3
+              AND (SELECT bool_and(wr.service_schema = $4 AND wr.deployment_id = $5
+                        AND wr.workflow_name <> $6 AND wr.status = 'Succeeded')
+                   FROM bifrost_server.workflow_run AS wr
+                   WHERE wr.tenant = g.tenant AND wr.scope = g.scope AND wr.generation = g.generation)
+            """,
+            connection,
+            transaction);
+        PgParamBuilder.For(join.Parameters)
+            .Text(tenant)
+            .Text(scope)
+            .BigInt(generation)
+            .Text(serviceSchema)
+            .Text(followUpActivation)
+            .Text(workflowName);
+        return await join.ExecuteScalarAsync(cancellationToken) as DateTime?;
+    }
+
+    private static async Task EnsurePriorDeliveryRecordedAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
+        string serviceSchema,
+        StoredKernelRunRow prior,
+        CancellationToken cancellationToken)
+    {
+        if (prior.Origin is not { DeliveryId: { } priorDeliveryId, Service: { } priorService, StateSchema: { } priorSchema } ||
+            string.IsNullOrEmpty(prior.OperationKey))
+        {
+            return;
+        }
+
+        if (await SqlDeliveryAndEmissionStore.LoadDeliveryAsync(connection, transaction, serviceSchema, priorDeliveryId, cancellationToken) is not null)
+        {
+            return;
+        }
+
+        var priorRun = new WorkflowRunIdentity(
+            prior.Tenant,
+            prior.Scope,
+            prior.Generation,
+            new VersionedKey(prior.WorkflowName, prior.WorkflowVersion),
+            prior.GraphDigest)
+        {
+            ActivationId = prior.ActivationId,
+        };
+        var priorReceipt = new WorkflowStartReceipt(
+            prior.Tenant,
+            prior.Scope,
+            prior.Generation,
+            priorService,
+            prior.WorkflowName,
+            prior.WorkflowVersion,
+            prior.GraphDigest,
+            prior.ActivationId)
+        {
+            FirstInvocation = prior.Origin.FirstInvocationId,
+        };
+        JsonElement? initialState = prior.Origin.SubmittedState is { ValueKind: not JsonValueKind.Undefined } submitted
+            ? submitted.Clone()
+            : null;
+        if (initialState is null && !string.IsNullOrEmpty(prior.InitialStateJson))
+        {
+            initialState = DetachedJson.ParseElement(prior.InitialStateJson);
+        }
+
+        await SqlDeliveryAndEmissionStore.InsertDeliveryAsync(
+            connection,
+            transaction,
+            serviceSchema,
+            new WorkflowDeliveryDocument(priorDeliveryId, priorRun, prior.OperationKey, priorSchema, priorService)
+            {
+                InitialState = initialState,
+                AdmissionVersion = 1,
+                AdmissionReceipt = priorReceipt,
+            },
+            cancellationToken);
+    }
+
+    private static async Task RecordGenerationSupersedeEventsAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
+        string tenant,
+        string workflowName,
+        int workflowVersion,
+        string scope,
+        long generation,
+        DateTimeOffset recordedAt,
+        CancellationToken cancellationToken)
+    {
+        await using var recordSupersede = new NpgsqlCommand(
             """
             INSERT INTO bifrost_server.workflow_operator_event
                 (tenant, workflow_name, workflow_version, scope, action, actor, reason,
@@ -240,36 +322,15 @@ internal static partial class EmbeddedWorkflowKernelStore
               AND wr.generation < $5
             """,
             connection,
-            transaction))
-        {
-            recordSupersede.Parameters.AddWithValue(tenant);
-            recordSupersede.Parameters.AddWithValue(workflowName);
-            recordSupersede.Parameters.AddWithValue(workflowVersion);
-            recordSupersede.Parameters.AddWithValue(scope);
-            recordSupersede.Parameters.AddWithValue(generation);
-            recordSupersede.Parameters.AddWithValue(new DateTimeOffset(DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc)));
-            await recordSupersede.ExecuteNonQueryAsync(cancellationToken);
-        }
-
-        await using var deletePrior = new NpgsqlCommand(
-            """
-            DELETE FROM bifrost_server.workflow_run
-            WHERE tenant = $1
-              AND workflow_name = $2
-              AND workflow_version = $3
-              AND scope = $4
-              AND generation < $5
-            """,
-            connection,
             transaction);
-        deletePrior.Parameters.AddWithValue(tenant);
-        deletePrior.Parameters.AddWithValue(workflowName);
-        deletePrior.Parameters.AddWithValue(workflowVersion);
-        deletePrior.Parameters.AddWithValue(scope);
-        deletePrior.Parameters.AddWithValue(generation);
-        await deletePrior.ExecuteNonQueryAsync(cancellationToken);
-
-        return new DateTimeOffset(DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc));
+        PgParamBuilder.For(recordSupersede.Parameters)
+            .Text(tenant)
+            .Text(workflowName)
+            .Int(workflowVersion)
+            .Text(scope)
+            .BigInt(generation)
+            .TimestampTz(recordedAt);
+        await recordSupersede.ExecuteNonQueryAsync(cancellationToken);
     }
 
     /// <summary>Use the original delivery to bind a retained checkpoint to its service, graph and activation.</summary>
@@ -282,14 +343,17 @@ internal static partial class EmbeddedWorkflowKernelStore
             FROM bifrost_server.workflow_delivery_receipt
             WHERE service_schema = $1 AND tenant = $2 AND scope = $3 AND generation = $4
               AND workflow_name = $5 AND workflow_version = $6 AND payload->'Run'->>'GraphDigest' = $7
-            """, connection, transaction);
-        command.Parameters.AddWithValue(schema);
-        command.Parameters.AddWithValue(run.Tenant);
-        command.Parameters.AddWithValue(run.Scope);
-        command.Parameters.AddWithValue(run.Generation);
-        command.Parameters.AddWithValue(run.Workflow.Name);
-        command.Parameters.AddWithValue(run.Workflow.Version);
-        command.Parameters.AddWithValue(run.GraphDigest);
+            """,
+            connection,
+            transaction);
+        PgParamBuilder.For(command.Parameters)
+            .Text(schema)
+            .Text(run.Tenant)
+            .Text(run.Scope)
+            .BigInt(run.Generation)
+            .Text(run.Workflow.Name)
+            .Int(run.Workflow.Version)
+            .Text(run.GraphDigest);
         if (await command.ExecuteScalarAsync(cancellationToken) is not string pin ||
             (run.ActivationId is not null && run.ActivationId != pin))
         {
@@ -323,21 +387,20 @@ internal static partial class EmbeddedWorkflowKernelStore
             """,
             connection,
             transaction);
-        cmd.Parameters.AddWithValue(runId);
-        cmd.Parameters.AddWithValue(run.Generation);
+        PgParamBuilder.For(cmd.Parameters).Uuid(runId).BigInt(run.Generation);
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
         {
             return null;
         }
 
-        long revision = reader.GetInt64(0);
-        string? node = await reader.IsDBNullAsync(1, cancellationToken) ? null : reader.GetString(1);
-        string stateJson = reader.GetString(2);
-        string loopsJson = await reader.IsDBNullAsync(3, cancellationToken) ? "{}" : reader.GetString(3);
-        DateTimeOffset startedAt = new(DateTime.SpecifyKind(reader.GetDateTime(4), DateTimeKind.Utc));
-        using var parsedState = JsonDocument.Parse(stateJson);
-        JsonElement state = parsedState.RootElement.Clone();
+        var row = PgRowReader.Over(reader);
+        long revision = row.Int64(0);
+        string? node = row.StringOrNull(1);
+        string stateJson = row.String(2);
+        string loopsJson = row.StringOrNull(3) ?? "{}";
+        DateTimeOffset startedAt = new(row.DateTimeUtc(4), TimeSpan.Zero);
+        JsonElement state = DetachedJson.ParseElement(stateJson);
         var loops = string.IsNullOrWhiteSpace(loopsJson) || loopsJson == "{}"
             ? ImmutableDictionary<string, int>.Empty
             : JsonSerializer.Deserialize(loopsJson, DurableDefaultJsonContext.Default.ImmutableDictionaryStringInt32)
@@ -385,14 +448,12 @@ internal static partial class EmbeddedWorkflowKernelStore
             return true;
         }
 
-        await using (var poolLock = new NpgsqlCommand(
+        await using var poolLock = new NpgsqlCommand(
             "SELECT 1 FROM bifrost_allocation.pool WHERE pool = $1 FOR NO KEY UPDATE",
             connection,
-            transaction))
-        {
-            poolLock.Parameters.AddWithValue(pool);
-            await poolLock.ExecuteNonQueryAsync(cancellationToken);
-        }
+            transaction);
+        PgParamBuilder.For(poolLock.Parameters).Text(pool);
+        await poolLock.ExecuteNonQueryAsync(cancellationToken);
 
         await using var capCmd = new NpgsqlCommand(
             """
@@ -407,10 +468,11 @@ internal static partial class EmbeddedWorkflowKernelStore
             """,
             connection,
             transaction);
-        capCmd.Parameters.AddWithValue(pool);
-        capCmd.Parameters.AddWithValue(tenant);
-        capCmd.Parameters.AddWithValue(poolLimit);
-        capCmd.Parameters.AddWithValue(tenantLimit);
+        PgParamBuilder.For(capCmd.Parameters)
+            .Text(pool)
+            .Text(tenant)
+            .Int(poolLimit)
+            .Int(tenantLimit);
         return await capCmd.ExecuteScalarAsync(cancellationToken) is true;
     }
 
@@ -432,7 +494,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         Effects.WorkflowPreAdmissionClosure closure,
         CancellationToken cancellationToken)
     {
-        var connection = transaction.Connection!;
+        var connection = transaction.Connection
+            ?? throw new InvalidOperationException("Pre-admission closure requires an active transaction connection.");
         var kernelRow = await TryReadKernelRunAsync(
             dataSource,
             connection,
@@ -460,7 +523,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         }
 
         long nextRevision = checked(snapshot.Revision + 1);
-        await using (var updateCmd = new NpgsqlCommand(
+        await using var updateCmd = new NpgsqlCommand(
             """
             UPDATE bifrost_server.workflow_run
             SET revision = $6,
@@ -478,19 +541,18 @@ internal static partial class EmbeddedWorkflowKernelStore
               AND revision = $7
             """,
             connection,
-            transaction))
+            transaction);
+        PgParamBuilder.For(updateCmd.Parameters)
+            .Text(run.Tenant)
+            .Text(run.Workflow.Name)
+            .Int(run.Workflow.Version)
+            .Text(run.Scope)
+            .BigInt(run.Generation)
+            .Int((int)nextRevision)
+            .Int((int)snapshot.Revision);
+        if (await updateCmd.ExecuteNonQueryAsync(cancellationToken) != 1)
         {
-            updateCmd.Parameters.AddWithValue(run.Tenant);
-            updateCmd.Parameters.AddWithValue(run.Workflow.Name);
-            updateCmd.Parameters.AddWithValue(run.Workflow.Version);
-            updateCmd.Parameters.AddWithValue(run.Scope);
-            updateCmd.Parameters.AddWithValue(run.Generation);
-            updateCmd.Parameters.AddWithValue((int)nextRevision);
-            updateCmd.Parameters.AddWithValue((int)snapshot.Revision);
-            if (await updateCmd.ExecuteNonQueryAsync(cancellationToken) != 1)
-            {
-                return null;
-            }
+            return null;
         }
 
         await using var delQueue = new NpgsqlCommand(
@@ -503,10 +565,11 @@ internal static partial class EmbeddedWorkflowKernelStore
             """,
             connection,
             transaction);
-        delQueue.Parameters.AddWithValue(run.Tenant);
-        delQueue.Parameters.AddWithValue(run.Workflow.Name);
-        delQueue.Parameters.AddWithValue(run.Workflow.Version);
-        delQueue.Parameters.AddWithValue(run.Scope);
+        PgParamBuilder.For(delQueue.Parameters)
+            .Text(run.Tenant)
+            .Text(run.Workflow.Name)
+            .Int(run.Workflow.Version)
+            .Text(run.Scope);
         await delQueue.ExecuteNonQueryAsync(cancellationToken);
         return nextRevision;
     }

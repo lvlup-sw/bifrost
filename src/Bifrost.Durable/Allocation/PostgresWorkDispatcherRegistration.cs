@@ -11,6 +11,7 @@ using Microsoft.Extensions.Logging;
 
 using Npgsql;
 
+using Bifrost.Conventions;
 using Bifrost.Durable.Hosting;
 using Bifrost.Durable.Workflow;
 
@@ -218,6 +219,7 @@ public static partial class PostgresWorkDispatcherRegistration
             }
         }
 
+        [RetryPolicy]
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
             var backoff = retryDelay > TimeSpan.FromMilliseconds(50) ? retryDelay : TimeSpan.FromMilliseconds(250);
@@ -225,15 +227,7 @@ public static partial class PostgresWorkDispatcherRegistration
             {
                 try
                 {
-                    if (deferred is not null)
-                    {
-                        await deferred.InitializeAsync(stoppingToken);
-                        await this.WarmAsync(stoppingToken);
-                        stoppingToken.ThrowIfCancellationRequested();
-                        if (!deferred.TryOpen()) return;
-                    }
-
-                    await dispatcher.RunAsync(stoppingToken);
+                    await this.RunDispatcherOnceAsync(stoppingToken);
                     return;
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -245,10 +239,7 @@ public static partial class PostgresWorkDispatcherRegistration
                     deferred?.Close();
                     LogDispatcherFault(logger, pool, error);
                     await Task.Delay(backoff, stoppingToken);
-                    if (deferred is not null)
-                    {
-                        backoff = TimeSpan.FromMilliseconds(Math.Min(5000, backoff.TotalMilliseconds * 2));
-                    }
+                    backoff = this.NextBackoff(backoff);
                 }
                 finally
                 {
@@ -256,6 +247,27 @@ public static partial class PostgresWorkDispatcherRegistration
                 }
             }
         }
+
+        private async Task RunDispatcherOnceAsync(CancellationToken stoppingToken)
+        {
+            if (deferred is not null)
+            {
+                await deferred.InitializeAsync(stoppingToken);
+                await this.WarmAsync(stoppingToken);
+                stoppingToken.ThrowIfCancellationRequested();
+                if (!deferred.TryOpen())
+                {
+                    return;
+                }
+            }
+
+            await dispatcher.RunAsync(stoppingToken);
+        }
+
+        private TimeSpan NextBackoff(TimeSpan current) =>
+            deferred is null
+                ? current
+                : TimeSpan.FromMilliseconds(Math.Min(5000, current.TotalMilliseconds * 2));
 
         [LoggerMessage(
             EventId = 1205,

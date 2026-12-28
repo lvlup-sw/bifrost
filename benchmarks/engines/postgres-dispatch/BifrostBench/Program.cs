@@ -479,7 +479,9 @@ internal static partial class Program
         {
             if (runTask.IsCompleted)
             {
-                await runTask;
+                Task[] warmupTasks = [runTask];
+                await Task.WhenAll(warmupTasks);
+                return;
             }
 
             await Task.Delay(5);

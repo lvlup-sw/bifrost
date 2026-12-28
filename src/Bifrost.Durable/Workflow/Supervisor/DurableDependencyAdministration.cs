@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Bifrost.Execution;
+using Bifrost.Postgres;
 
 namespace Bifrost.Durable.Workflow.Supervisor;
 
@@ -109,13 +110,14 @@ public static class DurableDependencyAdministration
                 WHERE i.tenant=$2 AND i.scope=$3 AND i.generation=$4 AND i.invocation_id=$5 AND i.work_id=$6
                     AND i.lease_id=$7 AND i.lease_expires_at>clock_timestamp() AND i.outcome_kind IS NULL
                 """);
-            check.Parameters.AddWithValue(key);
-            check.Parameters.AddWithValue(claim.Address.Tenant);
-            check.Parameters.AddWithValue(claim.Address.Scope);
-            check.Parameters.AddWithValue(claim.Address.Generation);
-            check.Parameters.AddWithValue(claim.Address.InvocationId);
-            check.Parameters.AddWithValue(claim.WorkId);
-            check.Parameters.AddWithValue(claim.LeaseId);
+            var p = PgParamBuilder.For(check.Parameters);
+            p.Text(key);
+            p.Text(claim.Address.Tenant);
+            p.Text(claim.Address.Scope);
+            p.BigInt(claim.Address.Generation);
+            p.Uuid(claim.Address.InvocationId);
+            p.Uuid(claim.WorkId);
+            p.Uuid(claim.LeaseId);
             if (await check.ExecuteScalarAsync(cancellationToken) is not false) return;
 
             await Task.Delay(TimeSpan.FromMilliseconds(delay), cancellationToken);
@@ -129,7 +131,7 @@ public static class DurableDependencyAdministration
             ? "SELECT pg_advisory_xact_lock(hashtextextended($1, 76332))"
             : "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 76332))",
             transaction.Connection, transaction);
-        command.Parameters.AddWithValue(key);
+        PgParamBuilder.For(command.Parameters).Text(key);
         return command;
     }
 }

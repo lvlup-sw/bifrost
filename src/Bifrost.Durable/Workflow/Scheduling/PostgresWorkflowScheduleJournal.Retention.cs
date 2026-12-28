@@ -1,5 +1,4 @@
-using Npgsql;
-using NpgsqlTypes;
+using Bifrost.Postgres;
 
 namespace Bifrost.Durable.Workflow.Scheduling;
 
@@ -47,9 +46,10 @@ public sealed partial class PostgresWorkflowScheduleJournal
         await using (var command = this.dataSource.CreateCommand(RetentionSelection))
         {
             BindScope(command, policy.Scope);
-            command.Parameters.AddWithValue(policy.AutomaticHistoryLimit);
-            command.Parameters.AddWithValue(NpgsqlDbType.Interval, policy.ManualReceiptRetention);
-            command.Parameters.AddWithValue(batchSize);
+            PgParamBuilder.For(command.Parameters)
+                .Int(policy.AutomaticHistoryLimit)
+                .Interval(policy.ManualReceiptRetention)
+                .Int(batchSize);
             await using var rows = await command.ExecuteReaderAsync(cancellationToken);
             while (await rows.ReadAsync(cancellationToken))
             {

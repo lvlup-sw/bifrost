@@ -5,6 +5,7 @@
 // =============================================================================
 
 using Bifrost.Conventions;
+using Bifrost.Postgres;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -208,9 +209,10 @@ internal abstract partial class WorkflowKernel
             throw new InvalidOperationException("start_children_v1 returned no row.");
         }
 
-        WaitInputCode code = ReadCode(reader.GetInt16(0));
-        RunRevision? revision = await reader.IsDBNullAsync(1, cancellationToken) ? null : RunRevision.From(reader.GetInt32(1));
-        DateTimeOffset now = await reader.IsDBNullAsync(2, cancellationToken) ? default : await reader.GetFieldValueAsync<DateTimeOffset>(2, cancellationToken);
+        var row = PgRowReader.Over(reader);
+        WaitInputCode code = ReadCode(row.Int16(0));
+        RunRevision? revision = row.Int32OrNull(1) is { } rev ? RunRevision.From(rev) : null;
+        DateTimeOffset now = row.DateTimeOffsetOrNull(2) ?? default;
         var facts = new WaitInputFacts(null, revision, now, null, null);
         if (code != WaitInputCode.Applied)
         {
@@ -223,7 +225,7 @@ internal abstract partial class WorkflowKernel
             throw new InvalidOperationException("start_children_v1 started children and returned no revision.");
         }
 
-        return new StoredChildrenStartResult(code, facts, new StartedChildren(applied, now, reader.GetInt32(3)), null);
+        return new StoredChildrenStartResult(code, facts, new StartedChildren(applied, now, row.Int32(3)), null);
     }
 
     /// <summary>
@@ -368,15 +370,24 @@ internal abstract partial class WorkflowKernel
         }
 
         /// <summary>Returns the reason for which PostgreSQL cannot store the child, or null.</summary>
-        internal string? FindFault() =>
-            HasNul(this.ItemKey) || HasNul(this.DeploymentId) || HasNul(this.GraphDigest) || HasNul(this.Node) || HasNul(this.EffectScope)
-                || HasNul(this.Pool) || HasNul(this.StateSchema)
-                ? "A child has text with the NUL character."
-                : !IsStorableJson(this.StateJson) || (this.StagedJson is { Length: > 0 } stagedJson && !IsStorableJson(stagedJson))
-                    || (this.LoopsJson is { Length: > 0 } loopsJson && !IsStorableJson(loopsJson))
-                    || (this.OriginJson is { Length: > 0 } originJson && !IsStorableJson(originJson))
-                    ? "A child has JSON that PostgreSQL cannot store."
-                    : null;
+        internal string? FindFault()
+        {
+            if (HasNul(this.ItemKey) || HasNul(this.DeploymentId) || HasNul(this.GraphDigest) || HasNul(this.Node) || HasNul(this.EffectScope)
+                || HasNul(this.Pool) || HasNul(this.StateSchema))
+            {
+                return "A child has text with the NUL character.";
+            }
+
+            if (!IsStorableJson(this.StateJson)
+                || (this.StagedJson is { Length: > 0 } stagedJson && !IsStorableJson(stagedJson))
+                || (this.LoopsJson is { Length: > 0 } loopsJson && !IsStorableJson(loopsJson))
+                || (this.OriginJson is { Length: > 0 } originJson && !IsStorableJson(originJson)))
+            {
+                return "A child has JSON that PostgreSQL cannot store.";
+            }
+
+            return null;
+        }
 
         private static ChildCallId RequireCall(ChildCallId call)
         {

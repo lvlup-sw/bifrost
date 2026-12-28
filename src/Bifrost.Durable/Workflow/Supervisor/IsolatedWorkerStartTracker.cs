@@ -173,11 +173,13 @@ public sealed class IsolatedWorkerStartTracker : IAsyncDisposable
         List<Task> pending = [cancelTask];
         foreach (var entry in this.active)
         {
-            if (this.active.TryRemove(entry.Key, out var tracked))
+            if (!this.active.TryRemove(entry.Key, out var tracked))
             {
-                tracked.CancelAndDisposeWhenDone();
-                pending.Add(tracked.Task);
+                continue;
             }
+
+            tracked.CancelAndDisposeWhenDone();
+            pending.Add(tracked.Task);
         }
 
         try
@@ -279,11 +281,10 @@ public sealed class IsolatedWorkerStartTracker : IAsyncDisposable
             return null;
         }
 
-        var cts = CancellationTokenSource.CreateLinkedTokenSource(this.shutdown.Token);
-        var created = new TrackedStart(cts, deadline, this.clock);
+        var created = TrackedStart.Create(this.shutdown.Token, deadline, this.clock);
         if (!this.active.TryAdd(launchId, created))
         {
-            cts.Dispose();
+            created.DisposeCtsSafely();
             return this.active.TryGetValue(launchId, out existing) ? existing : null;
         }
 
@@ -335,6 +336,7 @@ public sealed class IsolatedWorkerStartTracker : IAsyncDisposable
         tracked.CancelAndDisposeWhenDone();
     }
 
+    [Bifrost.Conventions.ResourcePrimitive]
     private sealed class TrackedStart(CancellationTokenSource cts, DateTimeOffset deadline, TimeProvider clock)
     {
         private readonly TaskCompletionSource<IsolatedWorkerObservation> completion =
@@ -344,6 +346,9 @@ public sealed class IsolatedWorkerStartTracker : IAsyncDisposable
         private int ctsDisposed;
 
         public Task<IsolatedWorkerObservation> Task => this.completion.Task;
+
+        public static TrackedStart Create(CancellationToken shutdownToken, DateTimeOffset deadline, TimeProvider clock) =>
+            new(CancellationTokenSource.CreateLinkedTokenSource(shutdownToken), deadline, clock);
 
         public bool TryGetResult([NotNullWhen(true)] out IsolatedWorkerObservation? observation)
         {
@@ -399,11 +404,13 @@ public sealed class IsolatedWorkerStartTracker : IAsyncDisposable
 
         public void DisposeCtsSafely()
         {
-            if (Interlocked.Exchange(ref this.ctsDisposed, 1) == 0)
+            if (Interlocked.Exchange(ref this.ctsDisposed, 1) != 0)
             {
-                this.deadlineTimer?.Dispose();
-                cts.Dispose();
+                return;
             }
+
+            this.deadlineTimer?.Dispose();
+            cts.Dispose();
         }
 
         private void OnDeadlineTick()

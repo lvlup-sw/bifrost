@@ -1,16 +1,15 @@
 using Bifrost.Schema;
 
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
 using Npgsql;
-using NpgsqlTypes;
 
+using Bifrost.Buffers;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
 using Bifrost.Execution.Scheduling;
+using Bifrost.Postgres;
 using Bifrost.Services.Scheduling;
 
 namespace Bifrost.Durable.Workflow.Scheduling;
@@ -60,8 +59,8 @@ public sealed partial class PostgresWorkflowScheduleJournal(
     /// <returns>A task completing when both schemas are committed.</returns>
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+        await using var transaction = await connectionScope.Connection.BeginTransactionAsync(cancellationToken);
         await this.allocator.InitializeAsync(transaction, cancellationToken);
         await SchemaMigrator.ApplyAsync("scheduler", SchemaMigrator.CurrentTarget("scheduler"), transaction, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
@@ -107,7 +106,8 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         var recoveryScope = GetRecoveryScope(scope);
         await using var permit = await this.EnterRecoveryAsync(recoveryScope, RecoveryMutation.Ingress,
             import?.Decision ?? OperationId(fingerprint), cancellationToken);
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await this.LockScheduleCapacityAsync(connection, transaction, scope.Service, permit, cancellationToken);
         var current = await ReadScheduleAsync(connection, transaction, scope, cancellationToken);
@@ -120,44 +120,14 @@ public sealed partial class PostgresWorkflowScheduleJournal(
 
         if (import is not null)
         {
-            await using var reserve = new NpgsqlCommand("""
-                INSERT INTO bifrost_schedule.portable_handover (service, tenant, schedule_key, source_key, decision, request_digest, cleanup_fenced)
-                VALUES ($1, $2, $3, $4, $5, $6, true) ON CONFLICT DO NOTHING
-                """, connection, transaction);
-            BindScope(reserve, scope);
-            reserve.Parameters.AddWithValue(import.SourceKey);
-            reserve.Parameters.AddWithValue(import.Decision);
-            reserve.Parameters.AddWithValue(import.RequestDigest);
-            if (await reserve.ExecuteNonQueryAsync(cancellationToken) == 0)
+            var (completed, importOutcome, frozen) = await TryReserveImportAsync(
+                connection, transaction, scope, import, current, permit, cancellationToken);
+            if (completed)
             {
-                await using var replay = new NpgsqlCommand("""
-                    SELECT cleanup_fenced FROM bifrost_schedule.portable_handover WHERE source_key = $1 AND decision = $2 AND request_digest = $3
-                    """, connection, transaction);
-                replay.Parameters.AddWithValue(import.SourceKey);
-                replay.Parameters.AddWithValue(import.Decision);
-                replay.Parameters.AddWithValue(import.RequestDigest);
-                var fenced = await replay.ExecuteScalarAsync(cancellationToken);
-                if (fenced is false && await import.FenceLegacyCleanup(transaction, cancellationToken))
-                {
-                    await using var mark = new NpgsqlCommand("UPDATE bifrost_schedule.portable_handover SET cleanup_fenced = true WHERE source_key = $1", connection, transaction);
-                    mark.Parameters.AddWithValue(import.SourceKey);
-                    await mark.ExecuteNonQueryAsync(cancellationToken);
-                    await CommitProtectedAsync(transaction, permit, cancellationToken);
-                    return ScheduleRegistrationOutcome.Duplicate;
-                }
-
-                await RecordNoMutationAsync(permit);
-                return fenced is true ? ScheduleRegistrationOutcome.Duplicate : ScheduleRegistrationOutcome.Conflict;
+                return importOutcome;
             }
 
-            var frozen = current is null ? await import.FenceAndPrepare(transaction, cancellationToken) : null;
-            if (frozen is null)
-            {
-                await RecordNoMutationAsync(permit);
-                return ScheduleRegistrationOutcome.Conflict;
-            }
-
-            proposed = frozen;
+            proposed = frozen!;
         }
 
         if (expected is { } version)
@@ -182,46 +152,122 @@ public sealed partial class PostgresWorkflowScheduleJournal(
 
         if (!await UpsertCalendarAsync(transaction, proposed, fingerprint, cancellationToken))
         {
-            await using var select = new NpgsqlCommand(
-                """
-                SELECT generation, fingerprint, body->'Schedule'->>'GraphDigest'
-                FROM bifrost_schedule.schedule WHERE service = $1 AND tenant = $2 AND schedule_key = $3
-                """, connection, transaction);
-            BindScope(select, scope);
-            long storedGeneration;
-            string storedFingerprint;
-            string? storedDigest;
-            await using (var row = await select.ExecuteReaderAsync(cancellationToken))
-            {
-                if (!await row.ReadAsync(cancellationToken))
-                {
-                    throw new InvalidOperationException("The conflicting schedule generation disappeared.");
-                }
-
-                storedGeneration = row.GetInt64(0);
-                storedFingerprint = row.GetString(1);
-                storedDigest = await row.IsDBNullAsync(2, cancellationToken) ? null : row.GetString(2);
-            }
-
-            if (storedGeneration == generation && expected is null && import is null && storedDigest is not null &&
-                ScheduleOccurrenceCalculator.DiffersOnlyInGraphDigest(storedFingerprint, storedDigest, proposed.Schedule))
-            {
-                await RebindAsync(connection, transaction, scope, generation, storedFingerprint, fingerprint, proposed.Schedule.GraphDigest,
-                    cancellationToken);
-                await CommitProtectedAsync(transaction, permit, cancellationToken);
-                return ScheduleRegistrationOutcome.Rebound;
-            }
-
-            var outcome = storedGeneration > generation
-                ? ScheduleRegistrationOutcome.Superseded
-                : storedFingerprint == fingerprint ? ScheduleRegistrationOutcome.Duplicate : ScheduleRegistrationOutcome.Conflict;
-            await RecordNoMutationAsync(permit);
-            return outcome;
+            return await ResolveUpsertConflictAsync(
+                connection, transaction, scope, generation, expected, import, fingerprint, proposed.Schedule, permit, cancellationToken);
         }
 
         await this.AdvanceCalendarAsync(transaction, scope, generation, cancellationToken);
         await CommitProtectedAsync(transaction, permit, cancellationToken);
         return ScheduleRegistrationOutcome.Registered;
+    }
+
+    private static async Task<(bool Completed, ScheduleRegistrationOutcome Outcome, WorkflowScheduleState? Frozen)> TryReserveImportAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
+        ScheduleScope scope,
+        ScheduleImport import,
+        WorkflowScheduleState? current,
+        IRecoveryMutationPermit? permit,
+        CancellationToken cancellationToken)
+    {
+        await using var reserve = new NpgsqlCommand("""
+            INSERT INTO bifrost_schedule.portable_handover (service, tenant, schedule_key, source_key, decision, request_digest, cleanup_fenced)
+            VALUES ($1, $2, $3, $4, $5, $6, true) ON CONFLICT DO NOTHING
+            """, connection, transaction);
+        BindScope(reserve, scope);
+        PgParamBuilder.For(reserve.Parameters)
+            .Text(import.SourceKey)
+            .Uuid(import.Decision)
+            .Text(import.RequestDigest);
+        if (await reserve.ExecuteNonQueryAsync(cancellationToken) == 0)
+        {
+            await using var replay = new NpgsqlCommand("""
+                SELECT cleanup_fenced FROM bifrost_schedule.portable_handover WHERE source_key = $1 AND decision = $2 AND request_digest = $3
+                """, connection, transaction);
+            PgParamBuilder.For(replay.Parameters)
+                .Text(import.SourceKey)
+                .Uuid(import.Decision)
+                .Text(import.RequestDigest);
+            var fenced = await replay.ExecuteScalarAsync(cancellationToken);
+            if (fenced is false && await import.FenceLegacyCleanup(transaction, cancellationToken))
+            {
+                await using var mark = new NpgsqlCommand("UPDATE bifrost_schedule.portable_handover SET cleanup_fenced = true WHERE source_key = $1", connection, transaction);
+                PgParamBuilder.For(mark.Parameters).Text(import.SourceKey);
+                await mark.ExecuteNonQueryAsync(cancellationToken);
+                await CommitProtectedAsync(transaction, permit, cancellationToken);
+                return (true, ScheduleRegistrationOutcome.Duplicate, null);
+            }
+
+            await RecordNoMutationAsync(permit);
+            var replayOutcome = fenced is true ? ScheduleRegistrationOutcome.Duplicate : ScheduleRegistrationOutcome.Conflict;
+            return (true, replayOutcome, null);
+        }
+
+        var frozen = current is null ? await import.FenceAndPrepare(transaction, cancellationToken) : null;
+        if (frozen is null)
+        {
+            await RecordNoMutationAsync(permit);
+            return (true, ScheduleRegistrationOutcome.Conflict, null);
+        }
+
+        return (false, default, frozen);
+    }
+
+    private static async Task<ScheduleRegistrationOutcome> ResolveUpsertConflictAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
+        ScheduleScope scope,
+        long generation,
+        ScheduleVersion? expected,
+        ScheduleImport? import,
+        string fingerprint,
+        WorkflowSchedule proposedSchedule,
+        IRecoveryMutationPermit? permit,
+        CancellationToken cancellationToken)
+    {
+        await using var select = new NpgsqlCommand(
+            """
+            SELECT generation, fingerprint, body->'Schedule'->>'GraphDigest'
+            FROM bifrost_schedule.schedule WHERE service = $1 AND tenant = $2 AND schedule_key = $3
+            """, connection, transaction);
+        BindScope(select, scope);
+        long storedGeneration;
+        string storedFingerprint;
+        string? storedDigest;
+        await using (var row = await select.ExecuteReaderAsync(cancellationToken))
+        {
+            if (!await row.ReadAsync(cancellationToken))
+            {
+                throw new InvalidOperationException("The conflicting schedule generation disappeared.");
+            }
+
+            var pg = PgRowReader.Over(row);
+            storedGeneration = pg.Int64(0);
+            storedFingerprint = pg.String(1);
+            storedDigest = pg.StringOrNull(2);
+        }
+
+        if (storedGeneration == generation && expected is null && import is null && storedDigest is not null &&
+            ScheduleOccurrenceCalculator.DiffersOnlyInGraphDigest(storedFingerprint, storedDigest, proposedSchedule))
+        {
+            await RebindAsync(connection, transaction, scope, generation, storedFingerprint, fingerprint, proposedSchedule.GraphDigest,
+                cancellationToken);
+            await CommitProtectedAsync(transaction, permit, cancellationToken);
+            return ScheduleRegistrationOutcome.Rebound;
+        }
+
+        ScheduleRegistrationOutcome outcome;
+        if (storedGeneration > generation)
+        {
+            outcome = ScheduleRegistrationOutcome.Superseded;
+        }
+        else
+        {
+            outcome = storedFingerprint == fingerprint ? ScheduleRegistrationOutcome.Duplicate : ScheduleRegistrationOutcome.Conflict;
+        }
+
+        await RecordNoMutationAsync(permit);
+        return outcome;
     }
 
     private static async Task<bool> UpsertCalendarAsync(NpgsqlTransaction transaction, WorkflowScheduleState proposed,
@@ -240,8 +286,9 @@ public sealed partial class PostgresWorkflowScheduleJournal(
             WHERE s.generation < EXCLUDED.generation
             """, connection, transaction);
         BindScope(register, scope);
-        register.Parameters.AddWithValue(generation);
-        register.Parameters.AddWithValue(fingerprint);
+        PgParamBuilder.For(register.Parameters)
+            .BigInt(generation)
+            .Text(fingerprint);
         Timestamp(register, proposed.Wake?.DueAt);
         Json(register, JsonSerializer.Serialize(proposed, ScheduleJsonContext.Default.WorkflowScheduleState));
         return await register.ExecuteNonQueryAsync(cancellationToken) == 1;
@@ -260,7 +307,7 @@ public sealed partial class PostgresWorkflowScheduleJournal(
             WHERE service = $1 AND tenant = $2 AND schedule_key = $3 AND generation < $4 AND disposition = 0
             """, connection, transaction);
         BindScope(retire, scope);
-        retire.Parameters.AddWithValue(generation);
+        PgParamBuilder.For(retire.Parameters).BigInt(generation);
         await retire.ExecuteNonQueryAsync(cancellationToken);
         await using var held = new NpgsqlCommand("""
             SELECT EXISTS(SELECT 1 FROM bifrost_schedule.occurrence
@@ -292,7 +339,7 @@ public sealed partial class PostgresWorkflowScheduleJournal(
     private async Task<List<ScheduleWake>> ReadDuePageAsync(
         string service, DateTimeOffset now, ScheduleWake? after, int limit, CancellationToken cancellationToken)
     {
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
         await using var command = new NpgsqlCommand(
             """
             SELECT tenant, schedule_key, generation, next_at, COALESCE((body->>'Revision')::bigint, 0)
@@ -300,13 +347,14 @@ public sealed partial class PostgresWorkflowScheduleJournal(
             WHERE service = $1 AND next_at <= $2
               AND ($3 IS NULL OR (next_at, tenant, schedule_key) > ($3, $4, $5))
             ORDER BY next_at, tenant, schedule_key LIMIT $6
-            """, connection);
-        command.Parameters.AddWithValue(service);
+            """, connectionScope.Connection);
+        PgParamBuilder.For(command.Parameters).Text(service);
         Timestamp(command, now);
         Timestamp(command, after?.DueAt);
-        command.Parameters.AddWithValue(after?.Scope.Tenant ?? string.Empty);
-        command.Parameters.AddWithValue(after?.Scope.Key ?? string.Empty);
-        command.Parameters.AddWithValue(limit);
+        PgParamBuilder.For(command.Parameters)
+            .Text(after?.Scope.Tenant ?? string.Empty)
+            .Text(after?.Scope.Key ?? string.Empty)
+            .Int(limit);
         await using var row = await command.ExecuteReaderAsync(cancellationToken);
         var result = new List<ScheduleWake>();
         while (await row.ReadAsync(cancellationToken))
@@ -333,7 +381,8 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         var id = ScheduleOccurrenceCalculator.OccurrenceId(wake.Scope, wake.Generation, wake.DueAt);
         await using var permit = await this.EnterRecoveryAsync(GetRecoveryScope(wake.Scope), RecoveryMutation.WorkflowWrite,
             OperationId(id), cancellationToken);
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await this.LockScheduleCapacityAsync(connection, transaction, wake.Scope.Service, permit, cancellationToken);
         await using var select = new NpgsqlCommand(
@@ -343,7 +392,7 @@ public sealed partial class PostgresWorkflowScheduleJournal(
             FOR NO KEY UPDATE
             """, connection, transaction);
         BindScope(select, wake.Scope);
-        select.Parameters.AddWithValue(wake.Generation);
+        PgParamBuilder.For(select.Parameters).BigInt(wake.Generation);
         Timestamp(select, wake.DueAt);
         if (await select.ExecuteScalarAsync(cancellationToken) is not string body)
         {
@@ -379,10 +428,11 @@ public sealed partial class PostgresWorkflowScheduleJournal(
                 SELECT bifrost_schedule.record_change($1,$2,$3,'Missed',$4,$5,missed => $6,policy => $7)
                 """, connection, transaction);
             BindScope(missed, wake.Scope);
-            missed.Parameters.AddWithValue(wake.Generation);
-            missed.Parameters.AddWithValue(wake.Revision);
-            missed.Parameters.AddWithValue(plan.NewlyMissed);
-            missed.Parameters.AddWithValue(state.Schedule.Definition.Missed.ToString());
+            PgParamBuilder.For(missed.Parameters)
+                .BigInt(wake.Generation)
+                .BigInt(wake.Revision)
+                .BigInt(plan.NewlyMissed)
+                .Text(state.Schedule.Definition.Missed.ToString());
             await missed.ExecuteNonQueryAsync(cancellationToken);
         }
 
@@ -423,24 +473,45 @@ public sealed partial class PostgresWorkflowScheduleJournal(
                     (service, tenant, schedule_key, id, generation, nominal_at, deadline, available_at, body, is_manual, disposition, workflow_owner, reason, observed_at, scheduler)
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, statement_timestamp(), nullif(current_setting('application_name'),'')) ON CONFLICT (id) DO NOTHING
                 """);
-            command.Parameters.AddWithValue(occurrence.Scope.Service);
-            command.Parameters.AddWithValue(occurrence.Scope.Tenant);
-            command.Parameters.AddWithValue(occurrence.Scope.Key);
-            command.Parameters.AddWithValue(occurrence.Id);
-            command.Parameters.AddWithValue(occurrence.Generation);
-            command.Parameters.AddWithValue(occurrence.NominalAt);
-            command.Parameters.AddWithValue(hold ? DateTimeOffset.MaxValue : occurrence.AdmissionDeadline);
-            command.Parameters.AddWithValue(hold ? DateTimeOffset.MaxValue : now);
-            command.Parameters.AddWithValue(NpgsqlDbType.Jsonb, JsonSerializer.Serialize(occurrence, ScheduleJsonContext.Default.WorkflowOccurrence));
-            command.Parameters.AddWithValue(isManual);
-            command.Parameters.AddWithValue((short)(skip ? WorkflowOccurrenceStatus.Rejected :
-                reserve ? WorkflowOccurrenceStatus.Pending : WorkflowOccurrenceStatus.Throttled));
-            command.Parameters.AddWithValue(NpgsqlDbType.Boolean, own ? state.Schedule.Definition.Target == Bifrost.Services.ScheduleTargetKind.Workflow : DBNull.Value);
-            command.Parameters.AddWithValue(NpgsqlDbType.Text, skip ? "OverlapSkipped" : hold ? "OverlapPending" : DBNull.Value);
+            bool? workflowOwner = own ? state.Schedule.Definition.Target == Bifrost.Services.ScheduleTargetKind.Workflow : null;
+            PgParamBuilder.For(command.Parameters)
+                .Text(occurrence.Scope.Service)
+                .Text(occurrence.Scope.Tenant)
+                .Text(occurrence.Scope.Key)
+                .Text(occurrence.Id)
+                .BigInt(occurrence.Generation)
+                .TimestampTz(occurrence.NominalAt)
+                .TimestampTz(hold ? DateTimeOffset.MaxValue : occurrence.AdmissionDeadline)
+                .TimestampTz(hold ? DateTimeOffset.MaxValue : now)
+                .Jsonb(JsonSerializer.Serialize(occurrence, ScheduleJsonContext.Default.WorkflowOccurrence))
+                .Bool(isManual)
+                .SmallInt((short)ResolveRecordedStatus(skip, reserve))
+                .Bool(workflowOwner)
+                .Text(ResolveOverlapReason(skip, hold));
             batch.BatchCommands.Add(command);
         }
 
         return await batch.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private static WorkflowOccurrenceStatus ResolveRecordedStatus(bool skip, bool reserve)
+    {
+        if (skip)
+        {
+            return WorkflowOccurrenceStatus.Rejected;
+        }
+
+        return reserve ? WorkflowOccurrenceStatus.Pending : WorkflowOccurrenceStatus.Throttled;
+    }
+
+    private static string? ResolveOverlapReason(bool skip, bool hold)
+    {
+        if (skip)
+        {
+            return "OverlapSkipped";
+        }
+
+        return hold ? "OverlapPending" : null;
     }
 
     private static WorkflowScheduleLimits ValidateLimits(WorkflowScheduleLimits limits)
@@ -454,7 +525,7 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         IRecoveryMutationPermit? permit, CancellationToken cancellationToken)
     {
         await using var gate = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended($1, 801147))", connection, transaction);
-        gate.Parameters.AddWithValue(service);
+        PgParamBuilder.For(gate.Parameters).Text(service);
         await gate.ExecuteNonQueryAsync(cancellationToken);
 
         await using var policy = new NpgsqlCommand("""
@@ -469,12 +540,13 @@ public sealed partial class PostgresWorkflowScheduleJournal(
                       = ($2, $3, $4, $5, $6)
             )
             """, connection, transaction);
-        policy.Parameters.AddWithValue(service);
-        policy.Parameters.AddWithValue(this.limits.SchedulesPerTenant);
-        policy.Parameters.AddWithValue(this.limits.SchedulesPerService);
-        policy.Parameters.AddWithValue(this.limits.PendingPerTenant);
-        policy.Parameters.AddWithValue(this.limits.PendingPerService);
-        policy.Parameters.AddWithValue(this.limits.ManualSlotsPerService);
+        PgParamBuilder.For(policy.Parameters)
+            .Text(service)
+            .Int(this.limits.SchedulesPerTenant)
+            .Int(this.limits.SchedulesPerService)
+            .Int(this.limits.PendingPerTenant)
+            .Int(this.limits.PendingPerService)
+            .Int(this.limits.ManualSlotsPerService);
         if (await policy.ExecuteScalarAsync(cancellationToken) is not true)
         {
             await RecordNoMutationAsync(permit);
@@ -489,9 +561,10 @@ public sealed partial class PostgresWorkflowScheduleJournal(
             SELECT count(*), count(*) FILTER (WHERE tenant = $2)
             FROM bifrost_schedule.schedule WHERE service = $1 AND COALESCE((body->>'Lifecycle')::integer, 0) <> $3
             """, connection, transaction);
-        command.Parameters.AddWithValue(scope.Service);
-        command.Parameters.AddWithValue(scope.Tenant);
-        command.Parameters.AddWithValue((int)ScheduleLifecycle.Removed);
+        PgParamBuilder.For(command.Parameters)
+            .Text(scope.Service)
+            .Text(scope.Tenant)
+            .Int((int)ScheduleLifecycle.Removed);
         await using var row = await command.ExecuteReaderAsync(cancellationToken);
         await row.ReadAsync(cancellationToken);
         return row.GetInt64(0) < this.limits.SchedulesPerService && row.GetInt64(1) < this.limits.SchedulesPerTenant;
@@ -504,8 +577,9 @@ public sealed partial class PostgresWorkflowScheduleJournal(
             SELECT count(*), count(*) FILTER (WHERE tenant = $2), count(*) FILTER (WHERE is_manual)
             FROM bifrost_schedule.occurrence WHERE service = $1 AND disposition = 0
             """, connection, transaction);
-        command.Parameters.AddWithValue(scope.Service);
-        command.Parameters.AddWithValue(scope.Tenant);
+        PgParamBuilder.For(command.Parameters)
+            .Text(scope.Service)
+            .Text(scope.Tenant);
         await using var row = await command.ExecuteReaderAsync(cancellationToken);
         await row.ReadAsync(cancellationToken);
         return (ScheduleDeliveryRules.AvailableDeliveries(this.limits, row.GetInt64(0), row.GetInt64(1)), row.GetInt64(2));
@@ -515,8 +589,7 @@ public sealed partial class PostgresWorkflowScheduleJournal(
     public static RecoveryScope GetRecoveryScope(ScheduleScope scope)
     {
         ArgumentNullException.ThrowIfNull(scope);
-        return new(scope.Tenant, "schedule-" + Convert.ToHexStringLower(
-            SHA256.HashData(Encoding.UTF8.GetBytes($"{scope.Service}\0{scope.Tenant}\0{scope.Key}"))));
+        return new(scope.Tenant, "schedule-" + Utf8Sha256.HexLower($"{scope.Service}\0{scope.Tenant}\0{scope.Key}"));
     }
 
     // Moves the stored schedule and its undelivered occurrences to the new digest; the cursor, wake and revision stay as they were.
@@ -532,10 +605,11 @@ public sealed partial class PostgresWorkflowScheduleJournal(
             WHERE service = $1 AND tenant = $2 AND schedule_key = $3 AND generation = $4 AND fingerprint = $7
             """, connection, transaction);
         BindScope(schedule, scope);
-        schedule.Parameters.AddWithValue(generation);
-        schedule.Parameters.AddWithValue(fingerprint);
-        schedule.Parameters.AddWithValue(graphDigest);
-        schedule.Parameters.AddWithValue(storedFingerprint);
+        PgParamBuilder.For(schedule.Parameters)
+            .BigInt(generation)
+            .Text(fingerprint)
+            .Text(graphDigest)
+            .Text(storedFingerprint);
         if (await schedule.ExecuteNonQueryAsync(cancellationToken) != 1)
         {
             throw new InvalidOperationException("The schedule changed while it was being rebound.");
@@ -548,8 +622,9 @@ public sealed partial class PostgresWorkflowScheduleJournal(
             WHERE service = $1 AND tenant = $2 AND schedule_key = $3 AND generation = $4 AND disposition = 0
             """, connection, transaction);
         BindScope(occurrences, scope);
-        occurrences.Parameters.AddWithValue(generation);
-        occurrences.Parameters.AddWithValue(graphDigest);
+        PgParamBuilder.For(occurrences.Parameters)
+            .BigInt(generation)
+            .Text(graphDigest);
         await occurrences.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -574,18 +649,18 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         }
     }
 
-    private static void BindScope(NpgsqlCommand command, ScheduleScope scope)
-    {
-        command.Parameters.AddWithValue(scope.Service);
-        command.Parameters.AddWithValue(scope.Tenant);
-        command.Parameters.AddWithValue(scope.Key);
-    }
+    private static void BindScope(NpgsqlCommand command, ScheduleScope scope) =>
+        PgParamBuilder.For(command.Parameters)
+            .Text(scope.Service)
+            .Text(scope.Tenant)
+            .Text(scope.Key);
 
     private static void Timestamp(NpgsqlCommand command, DateTimeOffset? value) =>
-        command.Parameters.AddWithValue(NpgsqlDbType.TimestampTz,
-            value is { } instant ? ScheduleOccurrenceCalculator.CanonicalUtc(instant) : DBNull.Value);
+        PgParamBuilder.For(command.Parameters)
+            .TimestampTz(value is { } instant ? ScheduleOccurrenceCalculator.CanonicalUtc(instant) : null);
 
-    private static void Json(NpgsqlCommand command, string body) => command.Parameters.AddWithValue(NpgsqlDbType.Jsonb, body);
+    private static void Json(NpgsqlCommand command, string body) =>
+        PgParamBuilder.For(command.Parameters).Jsonb(body);
 
     private static DateTimeOffset ReadUtc(NpgsqlDataReader reader, int column) => new(reader.GetDateTime(column), TimeSpan.Zero);
 

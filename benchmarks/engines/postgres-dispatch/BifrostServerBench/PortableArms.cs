@@ -180,7 +180,7 @@ internal static partial class Program
     }
 
     private static (JsonElement Result, SpeculativeContinuationV1? Continuation) ExecutePortableLocalJob(
-        StepExecutionRequest request,
+        Bifrost.Durable.Workflow.StepExecutionRequest request,
         StepContinuationContextV1? continuation,
         JsonElement? input)
     {

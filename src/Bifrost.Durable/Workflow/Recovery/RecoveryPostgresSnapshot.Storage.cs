@@ -1,5 +1,5 @@
 using System.Collections.Immutable;
-using System.Text.Json;
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.Workflow.Recovery;
@@ -50,43 +50,7 @@ internal static partial class RecoveryPostgresSnapshot
         var entries = ImmutableArray.CreateBuilder<string>();
         var seenSchemas = new HashSet<string>(StringComparer.Ordinal);
         var installed = new List<string>();
-        await using (var discovery = new NpgsqlBatch(snapshot.Connection, snapshot))
-        {
-            var schemaState = new NpgsqlBatchCommand(SchemaStateQuery);
-            schemaState.Parameters.AddWithValue(schemas.ToArray());
-            discovery.BatchCommands.Add(schemaState);
-            discovery.BatchCommands.Add(new NpgsqlBatchCommand("""
-                SELECT n.nspname FROM pg_namespace n
-                 WHERE n.nspname IN ('bifrost_allocation', 'bifrost_effects', 'bifrost_schedule')
-                  AND to_regclass(format('%I.migration', n.nspname)) IS NOT NULL
-                 ORDER BY n.nspname COLLATE "C"
-                """));
-
-            await using var rows = await discovery.ExecuteReaderAsync(cancellationToken);
-            while (await rows.ReadAsync(cancellationToken))
-            {
-                string text = rows.GetString(0);
-                entries.Add(text);
-                using var row = Parse(text, "snapshot-migration-state-invalid");
-                if (row.RootElement[0].GetString() == "schema")
-                {
-                    seenSchemas.Add(row.RootElement[1].GetString()!);
-                }
-            }
-
-            if (!seenSchemas.SetEquals(schemas))
-            {
-                throw new RecoveryAssemblyFailure("snapshot-migration-coverage-incomplete", kind: RecoveryReferenceKind.MigrationManifest);
-            }
-
-            if (await rows.NextResultAsync(cancellationToken))
-            {
-                while (await rows.ReadAsync(cancellationToken))
-                {
-                    installed.Add(rows.GetString(0));
-                }
-            }
-        }
+        await ReadDiscoveredSchemasAndInstalledAsync(snapshot, schemas, entries, seenSchemas, installed, cancellationToken);
 
         if (!installed.Contains("bifrost_allocation", StringComparer.Ordinal) || !installed.All(seenSchemas.Contains))
         {
@@ -108,85 +72,10 @@ internal static partial class RecoveryPostgresSnapshot
             efStores.Add("workflow");
         }
 
-        var presentHistoryStores = new List<string>(efStores.Count);
-        await using (var details = new NpgsqlBatch(snapshot.Connection, snapshot))
-        {
-            foreach (string schema in installed)
-            {
-                details.BatchCommands.Add(new NpgsqlBatchCommand(
-                    $"SELECT jsonb_build_array('migration', '{schema}', version)::text FROM {QuoteIdentifier(schema)}.migration ORDER BY version"));
-            }
-
-            foreach (string store in efStores)
-            {
-                var exists = new NpgsqlBatchCommand("SELECT to_regclass($1) IS NOT NULL");
-                exists.Parameters.AddWithValue($"bifrost_{store}_history.history");
-                details.BatchCommands.Add(exists);
-            }
-
-            await using var reader = await details.ExecuteReaderAsync(cancellationToken);
-            for (int i = 0; i < installed.Count; i++)
-            {
-                if (i > 0 && !await reader.NextResultAsync(cancellationToken))
-                {
-                    throw new RecoveryAssemblyFailure("snapshot-migration-coverage-incomplete", kind: RecoveryReferenceKind.MigrationManifest);
-                }
-
-                bool any = false;
-                while (await reader.ReadAsync(cancellationToken))
-                {
-                    any = true;
-                    entries.Add(reader.GetString(0));
-                }
-
-                if (!any)
-                {
-                    throw new RecoveryAssemblyFailure("snapshot-migration-coverage-incomplete", kind: RecoveryReferenceKind.MigrationManifest);
-                }
-            }
-
-            foreach (string store in efStores)
-            {
-                if (await reader.NextResultAsync(cancellationToken) &&
-                    await reader.ReadAsync(cancellationToken) &&
-                    reader.GetBoolean(0))
-                {
-                    presentHistoryStores.Add(store);
-                }
-            }
-        }
-
-        bool workflowHistoryVerified = false;
-        if (presentHistoryStores.Count > 0)
-        {
-            await using var historyBatch = new NpgsqlBatch(snapshot.Connection, snapshot);
-            foreach (string store in presentHistoryStores)
-            {
-                historyBatch.BatchCommands.Add(new NpgsqlBatchCommand(
-                    $"SELECT jsonb_build_array('ef-migration', '{store}', \"MigrationId\", \"ProductVersion\")::text FROM bifrost_{store}_history.history ORDER BY \"MigrationId\" COLLATE \"C\""));
-            }
-
-            await using var items = await historyBatch.ExecuteReaderAsync(cancellationToken);
-            for (int i = 0; i < presentHistoryStores.Count; i++)
-            {
-                if (i > 0 && !await items.NextResultAsync(cancellationToken))
-                {
-                    break;
-                }
-
-                bool anyRows = false;
-                while (await items.ReadAsync(cancellationToken))
-                {
-                    anyRows = true;
-                    entries.Add(items.GetString(0));
-                }
-
-                if (anyRows && string.Equals(presentHistoryStores[i], "workflow", StringComparison.Ordinal))
-                {
-                    workflowHistoryVerified = true;
-                }
-            }
-        }
+        var presentHistoryStores = await ReadLegacyMigrationsAndProbeHistoryAsync(
+            snapshot, installed, efStores, entries, cancellationToken);
+        bool workflowHistoryVerified = presentHistoryStores.Count > 0 &&
+            await ReadEfHistoryEntriesAsync(snapshot, presentHistoryStores, entries, cancellationToken);
 
         if (seenSchemas.Contains("bifrost_server") && !workflowHistoryVerified)
         {
@@ -194,5 +83,149 @@ internal static partial class RecoveryPostgresSnapshot
         }
 
         return $"[\"bifrost-recovery-schema-v1\",{string.Join(',', entries)}]";
+    }
+
+    private static async Task ReadDiscoveredSchemasAndInstalledAsync(
+        NpgsqlTransaction snapshot,
+        ImmutableArray<string> schemas,
+        ImmutableArray<string>.Builder entries,
+        HashSet<string> seenSchemas,
+        List<string> installed,
+        CancellationToken cancellationToken)
+    {
+        await using var discovery = new NpgsqlBatch(snapshot.Connection, snapshot);
+        var schemaState = new NpgsqlBatchCommand(SchemaStateQuery);
+        PgParamBuilder.For(schemaState.Parameters).TextArray([.. schemas]);
+        discovery.BatchCommands.Add(schemaState);
+        discovery.BatchCommands.Add(new NpgsqlBatchCommand("""
+            SELECT n.nspname FROM pg_namespace n
+             WHERE n.nspname IN ('bifrost_allocation', 'bifrost_effects', 'bifrost_schedule')
+              AND to_regclass(format('%I.migration', n.nspname)) IS NOT NULL
+             ORDER BY n.nspname COLLATE "C"
+            """));
+
+        await using var rows = await discovery.ExecuteReaderAsync(cancellationToken);
+        while (await rows.ReadAsync(cancellationToken))
+        {
+            string text = rows.GetString(0);
+            entries.Add(text);
+            using var row = Parse(text, "snapshot-migration-state-invalid");
+            if (row.RootElement[0].GetString() == "schema")
+            {
+                seenSchemas.Add(row.RootElement[1].GetString()!);
+            }
+        }
+
+        if (!seenSchemas.SetEquals(schemas))
+        {
+            throw new RecoveryAssemblyFailure("snapshot-migration-coverage-incomplete", kind: RecoveryReferenceKind.MigrationManifest);
+        }
+
+        if (!await rows.NextResultAsync(cancellationToken))
+        {
+            return;
+        }
+
+        while (await rows.ReadAsync(cancellationToken))
+        {
+            installed.Add(rows.GetString(0));
+        }
+    }
+
+    private static async Task<List<string>> ReadLegacyMigrationsAndProbeHistoryAsync(
+        NpgsqlTransaction snapshot,
+        List<string> installed,
+        List<string> efStores,
+        ImmutableArray<string>.Builder entries,
+        CancellationToken cancellationToken)
+    {
+        var presentHistoryStores = new List<string>(efStores.Count);
+        await using var details = new NpgsqlBatch(snapshot.Connection, snapshot);
+        foreach (string schema in installed)
+        {
+            var migrationTable = PgIdentifier.Qualify(schema, "migration");
+            details.BatchCommands.Add(new NpgsqlBatchCommand(
+                $"SELECT jsonb_build_array('migration', '{schema}', version)::text FROM {migrationTable.Sql} ORDER BY version"));
+        }
+
+        foreach (string store in efStores)
+        {
+            var exists = new NpgsqlBatchCommand("SELECT to_regclass($1) IS NOT NULL");
+            PgParamBuilder.For(exists.Parameters).Text($"bifrost_{store}_history.history");
+            details.BatchCommands.Add(exists);
+        }
+
+        await using var reader = await details.ExecuteReaderAsync(cancellationToken);
+        for (int i = 0; i < installed.Count; i++)
+        {
+            if (i > 0 && !await reader.NextResultAsync(cancellationToken))
+            {
+                throw new RecoveryAssemblyFailure("snapshot-migration-coverage-incomplete", kind: RecoveryReferenceKind.MigrationManifest);
+            }
+
+            if (await DrainResultStringsAsync(reader, entries, cancellationToken) == 0)
+            {
+                throw new RecoveryAssemblyFailure("snapshot-migration-coverage-incomplete", kind: RecoveryReferenceKind.MigrationManifest);
+            }
+        }
+
+        foreach (string store in efStores)
+        {
+            if (await reader.NextResultAsync(cancellationToken) &&
+                await reader.ReadAsync(cancellationToken) &&
+                reader.GetBoolean(0))
+            {
+                presentHistoryStores.Add(store);
+            }
+        }
+
+        return presentHistoryStores;
+    }
+
+    private static async Task<bool> ReadEfHistoryEntriesAsync(
+        NpgsqlTransaction snapshot,
+        List<string> presentHistoryStores,
+        ImmutableArray<string>.Builder entries,
+        CancellationToken cancellationToken)
+    {
+        bool workflowHistoryVerified = false;
+        await using var historyBatch = new NpgsqlBatch(snapshot.Connection, snapshot);
+        foreach (string store in presentHistoryStores)
+        {
+            historyBatch.BatchCommands.Add(new NpgsqlBatchCommand(
+                $"SELECT jsonb_build_array('ef-migration', '{store}', \"MigrationId\", \"ProductVersion\")::text FROM bifrost_{store}_history.history ORDER BY \"MigrationId\" COLLATE \"C\""));
+        }
+
+        await using var items = await historyBatch.ExecuteReaderAsync(cancellationToken);
+        for (int i = 0; i < presentHistoryStores.Count; i++)
+        {
+            if (i > 0 && !await items.NextResultAsync(cancellationToken))
+            {
+                break;
+            }
+
+            int rowCount = await DrainResultStringsAsync(items, entries, cancellationToken);
+            if (rowCount > 0 && string.Equals(presentHistoryStores[i], "workflow", StringComparison.Ordinal))
+            {
+                workflowHistoryVerified = true;
+            }
+        }
+
+        return workflowHistoryVerified;
+    }
+
+    private static async Task<int> DrainResultStringsAsync(
+        NpgsqlDataReader reader,
+        ImmutableArray<string>.Builder entries,
+        CancellationToken cancellationToken)
+    {
+        int count = 0;
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            count++;
+            entries.Add(reader.GetString(0));
+        }
+
+        return count;
     }
 }

@@ -41,8 +41,8 @@ public static class WorkflowEffectRegistration
         await using var scope = services.CreateAsyncScope();
         var source = DurableWorkflowRegistration.DataSource(scope.ServiceProvider);
         var allocator = scope.ServiceProvider.GetRequiredService<PostgresAllocator>();
-        await using var connection = await source.OpenConnectionAsync(cancellationToken);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using var connectionScope = await Bifrost.Postgres.WorkflowConnectionScope.OpenAsync(source, cancellationToken);
+        await using var transaction = await connectionScope.Connection.BeginTransactionAsync(cancellationToken);
         await allocator.InitializeAsync(transaction, cancellationToken);
         await WorkflowEffectJournal.InitializeAsync(transaction, cancellationToken);
         await transaction.CommitAsync(cancellationToken);

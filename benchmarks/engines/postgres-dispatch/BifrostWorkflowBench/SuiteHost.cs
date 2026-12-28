@@ -689,8 +689,8 @@ internal static class SuiteDriver
 
     private static bool IsRunOpen(StoredRun run) => run.Status is "Running" or "Waiting";
 
-    private static (string, string, bool, int) RunFact(StoredRun run) => (run.Branch, run.Path, IsRunOpen(run), run.Value);
+    private static (string Branch, string Path, bool Open, int Value) RunFact(StoredRun run) => (run.Branch, run.Path, IsRunOpen(run), run.Value);
 
-    private static IEnumerable<(string, string, bool, int)> BranchFacts(List<StoredRun> stored, string branch) =>
+    private static IEnumerable<(string Branch, string Path, bool Open, int Value)> BranchFacts(List<StoredRun> stored, string branch) =>
         stored.Where(run => run.Branch == branch).Select(RunFact);
 }

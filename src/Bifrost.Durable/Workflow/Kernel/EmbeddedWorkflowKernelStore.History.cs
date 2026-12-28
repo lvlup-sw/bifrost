@@ -1,6 +1,7 @@
-using Npgsql;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
+using Npgsql;
 
 namespace Bifrost.Durable.Workflow;
 
@@ -286,10 +287,11 @@ internal static partial class EmbeddedWorkflowKernelStore
         }
 
         await using var cmd = new NpgsqlCommand(KernelRunHeaderByRunIdSql, connection, transaction);
-        cmd.Parameters.AddWithValue(serviceSchema);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(scope);
-        cmd.Parameters.AddWithValue(runId);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(serviceSchema)
+            .Text(tenant)
+            .Text(scope)
+            .Uuid(runId);
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
         {
@@ -297,7 +299,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         }
 
         var row = await ReadStoredKernelRunColumnsAsync(reader, 0, cancellationToken);
-        return row with { DerivedHistory = reader.GetBoolean(24) };
+        return row with { DerivedHistory = PgRowReader.Over(reader).Boolean(24) };
     }
 
     /// <summary>Reads one page of the derived history of a kernel run, or null when the scope does not contain the run.</summary>
@@ -346,34 +348,50 @@ internal static partial class EmbeddedWorkflowKernelStore
     {
         var entries = new List<WorkflowHistoryEntry>();
         await using var cmd = new NpgsqlCommand(KernelHistorySql, connection, transaction);
-        cmd.Parameters.AddWithValue(header.RunId);
-        cmd.Parameters.AddWithValue(afterExclusive);
-        cmd.Parameters.AddWithValue(take);
+        PgParamBuilder.For(cmd.Parameters)
+            .Uuid(header.RunId)
+            .BigInt(afterExclusive)
+            .Int(take);
         await using var rows = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await rows.ReadAsync(cancellationToken))
         {
-            string kind = rows.GetString(2);
-            int rowRevision = rows.GetInt32(1);
-            string? detail = await rows.IsDBNullAsync(7, cancellationToken) ? null : rows.GetString(7);
+            var row = PgRowReader.Over(rows);
+            string kind = row.String(2);
+            int rowRevision = row.Int32(1);
+            string? detail = row.StringOrNull(7);
             if (kind == "Terminal")
             {
-                kind = detail is { Length: > 0 }
-                    ? WorkflowHistoryReader.KernelTerminalUpdateKind(null, detail)
-                    : rowRevision < header.Revision ? "WorkflowSucceeded" : WorkflowHistoryReader.KernelTerminalUpdateKind(classified, header.Status);
+                kind = ResolveDerivedTerminalKind(header, classified, rowRevision, detail);
                 detail = null;
             }
 
             entries.Add(new WorkflowHistoryEntry(
-                Sequence: rows.GetInt64(0),
+                Sequence: row.Int64(0),
                 Kind: kind,
-                Node: rows.GetString(3),
-                OccurredAt: await rows.GetFieldValueAsync<DateTimeOffset>(4, cancellationToken),
-                OccurrenceId: rows.GetGuid(5),
-                Attempt: await rows.IsDBNullAsync(6, cancellationToken) ? null : rows.GetInt32(6),
+                Node: row.String(3),
+                OccurredAt: row.DateTimeOffset(4),
+                OccurrenceId: row.Guid(5),
+                Attempt: row.Int32OrNull(6),
                 Detail: detail));
         }
 
         return entries;
+    }
+
+    private static string ResolveDerivedTerminalKind(
+        StoredKernelRunRow header,
+        WorkflowRunStatus? classified,
+        int rowRevision,
+        string? detail)
+    {
+        if (!string.IsNullOrEmpty(detail))
+        {
+            return WorkflowHistoryReader.KernelTerminalUpdateKind(null, detail);
+        }
+
+        return rowRevision < header.Revision
+            ? "WorkflowSucceeded"
+            : WorkflowHistoryReader.KernelTerminalUpdateKind(classified, header.Status);
     }
 
     private const string SupersededKernelHistorySql = """
@@ -594,21 +612,23 @@ internal static partial class EmbeddedWorkflowKernelStore
     {
         var entries = new List<WorkflowHistoryEntry>();
         await using var cmd = new NpgsqlCommand(SupersededKernelHistorySql, connection, transaction);
-        cmd.Parameters.AddWithValue(runId);
-        cmd.Parameters.AddWithValue(serviceSchema);
-        cmd.Parameters.AddWithValue(run.Tenant);
-        cmd.Parameters.AddWithValue(run.Workflow.Name);
-        cmd.Parameters.AddWithValue(run.Workflow.Version);
-        cmd.Parameters.AddWithValue(run.Scope);
-        cmd.Parameters.AddWithValue(run.Generation);
-        cmd.Parameters.AddWithValue(startedAt);
-        cmd.Parameters.AddWithValue(afterExclusive);
-        cmd.Parameters.AddWithValue(take);
+        PgParamBuilder.For(cmd.Parameters)
+            .Uuid(runId)
+            .Text(serviceSchema)
+            .Text(run.Tenant)
+            .Text(run.Workflow.Name)
+            .Int(run.Workflow.Version)
+            .Text(run.Scope)
+            .BigInt(run.Generation)
+            .TimestampTz(startedAt)
+            .BigInt(afterExclusive)
+            .Int(take);
         await using var rows = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await rows.ReadAsync(cancellationToken))
         {
-            string kind = rows.GetString(2);
-            string? detail = await rows.IsDBNullAsync(7, cancellationToken) ? null : rows.GetString(7);
+            var row = PgRowReader.Over(rows);
+            string kind = row.String(2);
+            string? detail = row.StringOrNull(7);
             if (kind == "Terminal")
             {
                 kind = "WorkflowSuperseded";
@@ -616,12 +636,12 @@ internal static partial class EmbeddedWorkflowKernelStore
             }
 
             entries.Add(new WorkflowHistoryEntry(
-                Sequence: rows.GetInt64(0),
+                Sequence: row.Int64(0),
                 Kind: kind,
-                Node: rows.GetString(3),
-                OccurredAt: await rows.GetFieldValueAsync<DateTimeOffset>(4, cancellationToken),
-                OccurrenceId: rows.GetGuid(5),
-                Attempt: await rows.IsDBNullAsync(6, cancellationToken) ? null : rows.GetInt32(6),
+                Node: row.String(3),
+                OccurredAt: row.DateTimeOffset(4),
+                OccurrenceId: row.Guid(5),
+                Attempt: row.Int32OrNull(6),
                 Detail: detail));
         }
 

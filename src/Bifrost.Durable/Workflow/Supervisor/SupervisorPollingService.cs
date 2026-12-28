@@ -1,5 +1,8 @@
 using System.Data;
+using Bifrost.Concurrency;
+using Bifrost.Conventions;
 using Bifrost.Durable;
+using Bifrost.Postgres;
 
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -72,58 +75,55 @@ internal sealed partial class SupervisorPollingService(
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(policy.Interval, clock);
-        IDisposable? ownership = null;
+        using var ownershipHolder = new DrainOwnershipHolder(drain);
+        do
+        {
+            if (await this.RunPollCycleAsync(ownershipHolder, stoppingToken))
+            {
+                return;
+            }
+        }
+        while (await timer.WaitForNextTickAsync(stoppingToken));
+    }
+
+    private async Task<bool> RunPollCycleAsync(DrainOwnershipHolder ownershipHolder, CancellationToken stoppingToken)
+    {
         try
         {
-            do
+            using var maintenance = drain?.TryBeginMaintenance();
+            if (drain is not null && maintenance is null)
             {
-                try
-                {
-                    using var maintenance = drain?.TryBeginMaintenance();
-                    if (drain is not null && maintenance is null) continue;
-                    try
-                    {
-                        await this.TickAsync(stoppingToken);
-                    }
-                    finally
-                    {
-                        if (this.claims.Count > 0)
-                        {
-                            ownership ??= drain?.TryBeginMaintenance();
-                        }
-                        else
-                        {
-                            ownership?.Dispose();
-                            ownership = null;
-                        }
-                    }
-
-                    progress?.Completed();
-                    if (drain is { Stopping.IsCancellationRequested: true } && this.claims.Count == 0)
-                    {
-                        this.drained.TrySetResult();
-                        return;
-                    }
-                }
-                catch (WorkflowCommitUncertainException error)
-                {
-                    LogPollFailure(logger, error);
-                }
-                catch (NpgsqlException error) when (error.IsTransient)
-                {
-                    LogPollFailure(logger, error);
-                }
-                catch (Exception error) when (!stoppingToken.IsCancellationRequested)
-                {
-                    LogTickFailure(logger, error);
-                }
+                return false;
             }
-            while (await timer.WaitForNextTickAsync(stoppingToken));
+
+            await this.RunSyncedTickAsync(ownershipHolder, stoppingToken);
+            progress?.Completed();
+            if (drain is { Stopping.IsCancellationRequested: true } && this.claims.Count == 0)
+            {
+                this.drained.TrySetResult();
+                return true;
+            }
         }
-        finally
+        catch (WorkflowCommitUncertainException error)
         {
-            ownership?.Dispose();
+            LogPollFailure(logger, error);
         }
+        catch (NpgsqlException error) when (error.IsTransient)
+        {
+            LogPollFailure(logger, error);
+        }
+        catch (Exception error) when (!stoppingToken.IsCancellationRequested)
+        {
+            LogTickFailure(logger, error);
+        }
+
+        return false;
+    }
+
+    private async Task RunSyncedTickAsync(DrainOwnershipHolder ownershipHolder, CancellationToken stoppingToken)
+    {
+        using var sync = new TickOwnershipSyncScope(this, ownershipHolder);
+        await this.TickAsync(stoppingToken);
     }
 
     // A graceful stop gives the owned claims back, so another replica reclaims them on its next poll instead of after the
@@ -132,15 +132,7 @@ internal sealed partial class SupervisorPollingService(
     {
         if (drain is not null)
         {
-            drain.BeginDrain();
-            using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, drain.Cutoff);
-            try
-            {
-                await this.drained.Task.WaitAsync(stop.Token);
-            }
-            catch (OperationCanceledException) when (stop.IsCancellationRequested)
-            {
-            }
+            await this.WaitForDrainAsync(drain, cancellationToken);
         }
 
         await base.StopAsync(cancellationToken);
@@ -169,6 +161,19 @@ internal sealed partial class SupervisorPollingService(
         }
     }
 
+    private async Task WaitForDrainAsync(Hosting.DurableWorkerDrain activeDrain, CancellationToken cancellationToken)
+    {
+        activeDrain.BeginDrain();
+        using var stop = DeadlineScope.Link(cancellationToken, activeDrain.Cutoff);
+        try
+        {
+            await this.drained.Task.WaitAsync(stop.Token);
+        }
+        catch (OperationCanceledException) when (stop.Token.IsCancellationRequested)
+        {
+        }
+    }
+
     // In-process launches end first. While one still runs, every lease is kept and lapses as after a crash, so no other
     // replica starts a second copy beside it. Returns the number of leases expired, or null when they are kept.
     internal static async Task<int?> GiveBackAsync(IServiceProvider services, IReadOnlyCollection<SupervisedClaim> claims,
@@ -176,8 +181,7 @@ internal sealed partial class SupervisorPollingService(
     {
         if (services.GetService<InProcessWorkerLauncher>() is { } inProcess)
         {
-            using var bounded = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            bounded.CancelAfter(inProcessWait);
+            using var bounded = DeadlineScope.Start(cancellationToken, inProcessWait);
             if (!await inProcess.ShutdownAsync(bounded.Token))
             {
                 return null;
@@ -230,22 +234,7 @@ internal sealed partial class SupervisorPollingService(
 
         var owned = this.claims.Values.ToArray();
         var duration = provider.GetRequiredService<SupervisorLimits>().HeartbeatLease;
-        var targets = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (var pool in owned.Select(item => item.Pool).Distinct(StringComparer.Ordinal))
-        {
-            if (provider.GetKeyedService<IWorkerTarget>(pool) is { } scaler)
-            {
-                try
-                {
-                    targets[pool] = await scaler.GetTargetAsync(pool, cancellationToken);
-                }
-                catch (Exception error) when (error is not OperationCanceledException)
-                {
-                    targets[pool] = -1;
-                    LogPollFailure(logger, error);
-                }
-            }
-        }
+        var targets = await this.ReadOwnedTargetsAsync(provider, owned, cancellationToken);
 
         var results = new System.Collections.Concurrent.ConcurrentQueue<(SupervisedClaim Previous, string Pool, bool Release, SupervisedClaim? Next)>();
         await Parallel.ForEachAsync(owned, new ParallelOptions { MaxDegreeOfParallelism = AdvanceBatchSize, CancellationToken = cancellationToken },
@@ -253,7 +242,7 @@ internal sealed partial class SupervisorPollingService(
             {
                 try
                 {
-                    results.Enqueue(await AdvanceAsync(item.Lease, item.Pool));
+                    results.Enqueue(await this.AdvanceOwnedClaimAsync(item.Lease, item.Pool, owned, targets, duration, pools, cancellationToken));
                 }
                 catch (Exception error) when (!cancellationToken.IsCancellationRequested)
                 {
@@ -266,59 +255,12 @@ internal sealed partial class SupervisorPollingService(
             if (result.Next is { } next) this.claims[next.WorkId] = (next, result.Pool);
         }
 
-        async Task<(SupervisedClaim Previous, string Pool, bool Release, SupervisedClaim? Next)> AdvanceAsync(SupervisedClaim claim, string pool)
-        {
-            await using var worker = scopes.CreateAsyncScope();
-            var slot = worker.ServiceProvider.GetRequiredService<SupervisorRefillSlot>();
-            if (drain is not { IsAccepting: false } && owned.Count(item => item.Pool == pool) <= targets.GetValueOrDefault(pool, policy.MaxOwned))
-            {
-                slot.ReleasingWork = claim.WorkId;
-                slot.Duration = duration;
-                slot.Pools = pools;
-            }
-
-            try
-            {
-                var advanced = await worker.ServiceProvider.GetRequiredService<AttemptSupervisor>()
-                    .AdvanceAsync(claim, cancellationToken);
-                bool release = slot.Replacement is not null || advanced.Disposition is SupervisorDisposition.Committed or SupervisorDisposition.LeaseLost
-                    or SupervisorDisposition.ScheduledRecheck or SupervisorDisposition.Throttled;
-                return (claim, pool, release, slot.Replacement);
-            }
-            catch (RecoveryGateException)
-            {
-                return (claim, pool, true, slot.Replacement);
-            }
-        }
-
-        if (drain is { IsAccepting: false } || this.claims.Count >= policy.MaxOwned)
+        if (drain is { IsAccepting: false } || this.claims.Count >= policy.MaxOwned || pools.Length == 0)
         {
             return;
         }
 
-        if (pools.Length == 0)
-        {
-            return;
-        }
-
-        var remaining = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (var pool in pools)
-        {
-            if (provider.GetKeyedService<IWorkerTarget>(pool) is { } scaler)
-            {
-                try
-                {
-                    var target = await scaler.GetTargetAsync(pool, cancellationToken);
-                    remaining[pool] = Math.Max(0, target - this.claims.Values.Count(owned => owned.Pool == pool));
-                }
-                catch (Exception error) when (error is not OperationCanceledException)
-                {
-                    remaining[pool] = 0;
-                    LogPollFailure(logger, error);
-                }
-            }
-        }
-
+        var remaining = await this.ReadRemainingCapacityAsync(provider, pools, cancellationToken);
         var available = pools.Where(pool => remaining.GetValueOrDefault(pool, 1) > 0).ToArray();
         if (available.Length == 0)
         {
@@ -339,31 +281,9 @@ internal sealed partial class SupervisorPollingService(
         foreach (var candidate in candidates)
         {
             this.after = candidate.WorkId;
-            try
+            if (await this.TryClaimCandidateAsync(supervisor, candidate, remaining, cancellationToken))
             {
-                if (remaining.GetValueOrDefault(candidate.Pool, 1) == 0)
-                {
-                    continue;
-                }
-
-                if (await supervisor.ClaimCompatibleAsync(candidate, this.roles, cancellationToken) is not { } claim)
-                {
-                    continue;
-                }
-
-                this.claims[claim.WorkId] = (claim, candidate.Pool);
-                if (remaining.TryGetValue(candidate.Pool, out var slots))
-                {
-                    remaining[candidate.Pool] = slots - 1;
-                }
-
-                if (this.claims.Count == policy.MaxOwned)
-                {
-                    break;
-                }
-            }
-            catch (RecoveryGateException)
-            {
+                break;
             }
         }
 
@@ -372,28 +292,194 @@ internal sealed partial class SupervisorPollingService(
         foreach (string pool in available)
         {
             int slots = Math.Min(policy.MaxOwned - this.claims.Count, remaining.GetValueOrDefault(pool, policy.MaxOwned));
-            if (slots > 0 && await dispatcher.GrantBatchAndClaimAsync(pool, this.roles, leaseDuration, slots, cancellationToken) is { } batch)
-            {
-                foreach (var claim in batch)
-                {
-                    this.claims.Add(claim.WorkId, (claim, pool));
-                }
+            await this.FillPoolSlotsAsync(dispatcher, pool, leaseDuration, slots, cancellationToken);
+        }
+    }
 
+    private async Task<Dictionary<string, int>> ReadOwnedTargetsAsync(
+        IServiceProvider provider,
+        (SupervisedClaim Lease, string Pool)[] owned,
+        CancellationToken cancellationToken)
+    {
+        var targets = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var pool in owned.Select(item => item.Pool).Distinct(StringComparer.Ordinal))
+        {
+            if (provider.GetKeyedService<IWorkerTarget>(pool) is not { } scaler)
+            {
                 continue;
             }
 
-            for (int slot = 0; slot < slots; slot++)
+            try
             {
-                try
-                {
-                    var claim = await dispatcher.GrantAndClaimAsync(pool, this.roles, leaseDuration, cancellationToken);
-                    if (claim is null) break;
-                    this.claims.Add(claim.WorkId, (claim, pool));
-                }
-                catch (RecoveryGateException)
+                targets[pool] = await scaler.GetTargetAsync(pool, cancellationToken);
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                targets[pool] = -1;
+                LogPollFailure(logger, error);
+            }
+        }
+
+        return targets;
+    }
+
+    private async Task<Dictionary<string, int>> ReadRemainingCapacityAsync(
+        IServiceProvider provider,
+        string[] pools,
+        CancellationToken cancellationToken)
+    {
+        var remaining = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var pool in pools)
+        {
+            if (provider.GetKeyedService<IWorkerTarget>(pool) is not { } scaler)
+            {
+                continue;
+            }
+
+            try
+            {
+                var target = await scaler.GetTargetAsync(pool, cancellationToken);
+                remaining[pool] = Math.Max(0, target - this.CountClaimsInPool(pool));
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                remaining[pool] = 0;
+                LogPollFailure(logger, error);
+            }
+        }
+
+        return remaining;
+    }
+
+    private int CountClaimsInPool(string pool)
+    {
+        int count = 0;
+        foreach (var entry in this.claims.Values)
+        {
+            if (entry.Pool == pool)
+            {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
+    private static int CountOwnedInPool((SupervisedClaim Lease, string Pool)[] owned, string pool)
+    {
+        int count = 0;
+        for (int i = 0; i < owned.Length; i++)
+        {
+            if (owned[i].Pool == pool)
+            {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
+    private async Task<(SupervisedClaim Previous, string Pool, bool Release, SupervisedClaim? Next)> AdvanceOwnedClaimAsync(
+        SupervisedClaim claim,
+        string pool,
+        (SupervisedClaim Lease, string Pool)[] owned,
+        Dictionary<string, int> targets,
+        TimeSpan duration,
+        string[] pools,
+        CancellationToken cancellationToken)
+    {
+        await using var worker = scopes.CreateAsyncScope();
+        var slot = worker.ServiceProvider.GetRequiredService<SupervisorRefillSlot>();
+        if (drain is not { IsAccepting: false } && CountOwnedInPool(owned, pool) <= targets.GetValueOrDefault(pool, policy.MaxOwned))
+        {
+            slot.ReleasingWork = claim.WorkId;
+            slot.Duration = duration;
+            slot.Pools = pools;
+        }
+
+        try
+        {
+            var advanced = await worker.ServiceProvider.GetRequiredService<AttemptSupervisor>()
+                .AdvanceAsync(claim, cancellationToken);
+            bool release = slot.Replacement is not null || advanced.Disposition is SupervisorDisposition.Committed or SupervisorDisposition.LeaseLost
+                or SupervisorDisposition.ScheduledRecheck or SupervisorDisposition.Throttled;
+            return (claim, pool, release, slot.Replacement);
+        }
+        catch (RecoveryGateException)
+        {
+            return (claim, pool, true, slot.Replacement);
+        }
+    }
+
+    private async ValueTask<bool> TryClaimCandidateAsync(
+        AttemptSupervisor supervisor,
+        SupervisionCandidate candidate,
+        Dictionary<string, int> remaining,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (remaining.GetValueOrDefault(candidate.Pool, 1) == 0)
+            {
+                return false;
+            }
+
+            if (await supervisor.ClaimCompatibleAsync(candidate, this.roles, cancellationToken) is not { } claim)
+            {
+                return false;
+            }
+
+            this.claims[claim.WorkId] = (claim, candidate.Pool);
+            if (remaining.TryGetValue(candidate.Pool, out var slots))
+            {
+                remaining[candidate.Pool] = slots - 1;
+            }
+
+            return this.claims.Count == policy.MaxOwned;
+        }
+        catch (RecoveryGateException)
+        {
+            return false;
+        }
+    }
+
+    private async Task FillPoolSlotsAsync(
+        DurableDispatcher dispatcher,
+        string pool,
+        TimeSpan leaseDuration,
+        int slots,
+        CancellationToken cancellationToken)
+    {
+        if (slots <= 0)
+        {
+            return;
+        }
+
+        if (await dispatcher.GrantBatchAndClaimAsync(pool, this.roles, leaseDuration, slots, cancellationToken) is { } batch)
+        {
+            foreach (var claim in batch)
+            {
+                this.claims.Add(claim.WorkId, (claim, pool));
+            }
+
+            return;
+        }
+
+        for (int slot = 0; slot < slots; slot++)
+        {
+            try
+            {
+                var claim = await dispatcher.GrantAndClaimAsync(pool, this.roles, leaseDuration, cancellationToken);
+                if (claim is null)
                 {
                     break;
                 }
+
+                this.claims.Add(claim.WorkId, (claim, pool));
+            }
+            catch (RecoveryGateException)
+            {
+                break;
             }
         }
     }
@@ -401,9 +487,41 @@ internal sealed partial class SupervisorPollingService(
     private async Task<IReadOnlyList<SupervisionCandidate>> ReadAsync(
         IServiceProvider provider, string[] pools, CancellationToken cancellationToken)
     {
-        await using var connection = await DurableWorkflowRegistration.DataSource(provider).OpenConnectionAsync(cancellationToken);
-        await using var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        await using var scope = await WorkflowConnectionScope.OpenAsync(DurableWorkflowRegistration.DataSource(provider), cancellationToken);
+        await using var tx = await scope.Connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         return await PostgresAllocator.ReadSupervisionCandidatesAsync(tx, pools, this.after, policy.ScanBatch, cancellationToken);
+    }
+
+    [MustScopeResource]
+    [ResourcePrimitive]
+    private sealed class DrainOwnershipHolder(Hosting.DurableWorkerDrain? drain) : IDisposable
+    {
+        private IDisposable? ownership;
+
+        public void SyncWithClaimCount(int claimCount)
+        {
+            if (claimCount > 0)
+            {
+                this.ownership ??= drain?.TryBeginMaintenance();
+                return;
+            }
+
+            this.ownership?.Dispose();
+            this.ownership = null;
+        }
+
+        public void Dispose()
+        {
+            this.ownership?.Dispose();
+            this.ownership = null;
+        }
+    }
+
+    [MustScopeResource]
+    [ResourcePrimitive]
+    private readonly struct TickOwnershipSyncScope(SupervisorPollingService owner, DrainOwnershipHolder holder) : IDisposable
+    {
+        public void Dispose() => holder.SyncWithClaimCount(owner.claims.Count);
     }
 
     [LoggerMessage(EventId = 1221, Level = LogLevel.Information,

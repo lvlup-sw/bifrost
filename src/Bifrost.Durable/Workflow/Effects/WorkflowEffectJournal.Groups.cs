@@ -84,11 +84,8 @@ public sealed partial class WorkflowEffectJournal
             }
 
             if (remaining <= TimeSpan.Zero) throw new TimeoutException("Group lease elapsed.");
-            using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            budget.CancelAfter(remaining);
             var invocation = new GroupInvocation(owner.CommandId, member.Key, owner.Deployment, owner.Attempts, $"{scope}/{member.Key}");
-            budget.Token.ThrowIfCancellationRequested();
-            var outcome = await execute(invocation, budget.Token);
+            var outcome = await ExecuteGroupMemberAsync(execute, invocation, remaining, cancellationToken);
             if (outcome.Failure is { } reason)
             {
                 var failed = await this.FailSharedAsync(principal, group.Queue, owner, reason, outcome.RetryAfter, cancellationToken);
@@ -115,5 +112,23 @@ public sealed partial class WorkflowEffectJournal
         var result = await this.FinishSharedAsync(principal, group.Queue, owner, successor.ToByteArray(), null,
             TimeSpan.Zero, successor, cancellationToken);
         return new(result, successor);
+    }
+
+    private static async ValueTask<GroupMemberResult> ExecuteGroupMemberAsync(
+        Func<GroupInvocation, CancellationToken, ValueTask<GroupMemberResult>> execute,
+        GroupInvocation invocation,
+        TimeSpan remaining,
+        CancellationToken cancellationToken)
+    {
+        using var budget = Bifrost.Concurrency.DeadlineScope.Start(cancellationToken, remaining);
+        try
+        {
+            budget.Token.ThrowIfCancellationRequested();
+            return await execute(invocation, budget.Token);
+        }
+        catch (OperationCanceledException ex)
+        {
+            throw budget.Translate(ex, "Group lease elapsed.");
+        }
     }
 }

@@ -305,61 +305,78 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
             return Unknown();
         }
 
-        IRecoveryMutationPermit? permit = null;
-        bool accepted = false;
-        int requested = 0;
-        try
+        await using var permitBox = new RecoveryPermitBox();
+        var observed = await invoke(
+            ct => this.TryAcceptInvocationAsync(launch, claim, start, retirement, permitBox, ct),
+            cancellationToken);
+        if (start && observed is { State: IsolatedWorkerState.Deferred, RecheckAt: not null } &&
+            (!permitBox.Requested ||
+                (observed.ExternalReference is null && observed.RecoveryEpoch == this.recovery?.Epoch)))
         {
-            var observed = await invoke(async ct =>
-            {
-                if (Interlocked.Exchange(ref requested, 1) != 0 ||
-                    !await this.authority.ValidateAsync(launch, claim, start, retirement, ct))
-                {
-                    return false;
-                }
-
-                if (this.recovery is { } session)
-                {
-                    permit = await session.EnterAsync(SupervisorStore.Scope(launch.Request.Address), RecoveryMutation.WorkerLaunch,
-                        launch.Id, ct);
-                }
-
-                accepted = true;
-                return true;
-            }, cancellationToken);
-            if (start && observed is { State: IsolatedWorkerState.Deferred, RecheckAt: not null } &&
-                (Volatile.Read(ref requested) == 0 ||
-                    (observed.ExternalReference is null && observed.RecoveryEpoch == this.recovery?.Epoch)))
-            {
-                if (permit is not null)
-                {
-                    await permit.RecordNoMutationAsync(CancellationToken.None);
-                }
-
-                return observed;
-            }
-
-            if (!accepted || observed.RecoveryEpoch != this.recovery?.Epoch ||
-                (start ? observed.State is IsolatedWorkerState.Missing or IsolatedWorkerState.Unknown : observed.State != IsolatedWorkerState.Stopped))
-            {
-                return Unknown();
-            }
-
-            if (permit is not null)
-            {
-                await permit.RecordCommittedAsync(CancellationToken.None);
-            }
-
+            await permitBox.RecordNoMutationAsync();
             return observed;
         }
-        finally
+
+        if (!permitBox.Accepted || observed.RecoveryEpoch != this.recovery?.Epoch ||
+            (start ? observed.State is IsolatedWorkerState.Missing or IsolatedWorkerState.Unknown : observed.State != IsolatedWorkerState.Stopped))
         {
-            if (permit is not null)
-            {
-                await permit.DisposeAsync();
-            }
+            return Unknown();
         }
+
+        await permitBox.RecordCommittedAsync();
+        return observed;
+    }
+
+    private async ValueTask<bool> TryAcceptInvocationAsync(
+        WorkflowSupervisorLaunch launch,
+        SupervisedClaim? claim,
+        bool start,
+        RecoveryScope? retirement,
+        RecoveryPermitBox permitBox,
+        CancellationToken ct)
+    {
+        if (!permitBox.TryMarkRequested() ||
+            !await this.authority.ValidateAsync(launch, claim, start, retirement, ct))
+        {
+            return false;
+        }
+
+        if (this.recovery is { } session)
+        {
+            permitBox.Permit = await session.EnterAsync(
+                SupervisorStore.Scope(launch.Request.Address),
+                RecoveryMutation.WorkerLaunch,
+                launch.Id,
+                ct);
+        }
+
+        permitBox.Accepted = true;
+        return true;
     }
 
     private static IsolatedWorkerObservation Unknown() => new(IsolatedWorkerState.Unknown);
+
+    [Bifrost.Conventions.MustScopeResource]
+    [Bifrost.Conventions.ResourcePrimitive]
+    private sealed class RecoveryPermitBox : IAsyncDisposable
+    {
+        private int requested;
+
+        public IRecoveryMutationPermit? Permit { get; set; }
+
+        public bool Accepted { get; set; }
+
+        public bool Requested => Volatile.Read(ref this.requested) != 0;
+
+        public bool TryMarkRequested() => Interlocked.Exchange(ref this.requested, 1) == 0;
+
+        public ValueTask RecordNoMutationAsync() =>
+            this.Permit is { } active ? active.RecordNoMutationAsync(CancellationToken.None) : ValueTask.CompletedTask;
+
+        public ValueTask RecordCommittedAsync() =>
+            this.Permit is { } active ? active.RecordCommittedAsync(CancellationToken.None) : ValueTask.CompletedTask;
+
+        public ValueTask DisposeAsync() =>
+            this.Permit is { } active ? active.DisposeAsync() : ValueTask.CompletedTask;
+    }
 }

@@ -7,6 +7,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 
+using Bifrost.Concurrency;
 using Bifrost.Durable.Allocation;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -48,11 +49,31 @@ internal sealed partial class InProcessStepExecutor(
             return await this.InvokeAsync(request, cancellationToken);
         }
 
-        using var cutoff = CancellationTokenSource.CreateLinkedTokenSource(drain.Cutoff, cancellationToken);
+        using var cutoff = DeadlineScope.Link(drain.Cutoff, cancellationToken);
+        var cutoffToken = cutoff.Token;
         var attempt = new CancellationTokenSource();
-        var running = Task.Run(async () =>
+        var running = this.LaunchDrainingAttempt(drain, request, attempt, cancellationToken);
+        var completed = await this.WaitForAttemptAsync(running, request, attempt, cutoffToken);
+        if (completed is not null)
         {
-            using var activity = drain.TryBeginActivity();
+            return completed;
+        }
+
+        _ = ObserveRetiredAsync(attempt, running);
+        return new StepExecutionOutcome
+        {
+            Outcome = new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "InProcessAttemptRetired"),
+        };
+    }
+
+    private Task<StepExecutionOutcome> LaunchDrainingAttempt(
+        Hosting.DurableWorkerDrain activeDrain,
+        StepExecutionRequest request,
+        CancellationTokenSource attempt,
+        CancellationToken cancellationToken) =>
+        Task.Run(async () =>
+        {
+            using var activity = activeDrain.TryBeginActivity();
             if (activity is null || attempt.IsCancellationRequested || cancellationToken.IsCancellationRequested)
             {
                 return new StepExecutionOutcome
@@ -65,55 +86,86 @@ internal sealed partial class InProcessStepExecutor(
 
             return await this.InvokeAsync(request, attempt.Token);
         }, CancellationToken.None);
+
+    private async ValueTask<StepExecutionOutcome?> WaitForAttemptAsync(
+        Task<StepExecutionOutcome> running,
+        StepExecutionRequest request,
+        CancellationTokenSource attempt,
+        CancellationToken cutoffToken)
+    {
         try
         {
-            while (true)
-            {
-                var budget = request.ExecutionDeadline - this.clock.GetUtcNow();
-                if (budget <= TimeSpan.Zero || cutoff.IsCancellationRequested) break;
-                try
-                {
-                    var outcome = await running.WaitAsync(
-                        budget < MaxCancelDelay ? budget : MaxCancelDelay, this.clock, cutoff.Token);
-                    if (this.DeadlineElapsed(request) || cutoff.IsCancellationRequested) break;
-                    attempt.Dispose();
-                    return outcome;
-                }
-                catch (TimeoutException) when (!running.IsFaulted)
-                {
-                    continue;
-                }
-            }
+            return await this.WaitLoopAsync(running, request, attempt, cutoffToken);
         }
-        catch (OperationCanceledException) when (cutoff.IsCancellationRequested)
+        catch (OperationCanceledException) when (cutoffToken.IsCancellationRequested)
         {
+            return null;
         }
         catch
         {
             attempt.Dispose();
             throw;
         }
+    }
 
-        _ = ObserveRetiredAsync();
-        return new StepExecutionOutcome
+    private async ValueTask<StepExecutionOutcome?> WaitLoopAsync(
+        Task<StepExecutionOutcome> running,
+        StepExecutionRequest request,
+        CancellationTokenSource attempt,
+        CancellationToken cutoffToken)
+    {
+        while (true)
         {
-            Outcome = new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "InProcessAttemptRetired"),
-        };
-
-        async Task ObserveRetiredAsync()
-        {
-            using (attempt)
+            var budget = request.ExecutionDeadline - this.clock.GetUtcNow();
+            if (budget <= TimeSpan.Zero || cutoffToken.IsCancellationRequested)
             {
-                try
-                {
-#pragma warning disable VSTHRD003
-                    await Task.WhenAll(attempt.CancelAsync(), running);
-#pragma warning restore VSTHRD003
-                }
-                catch (Exception)
-                {
-                }
+                return null;
             }
+
+            var chunk = budget < MaxCancelDelay ? budget : MaxCancelDelay;
+            var (finished, outcome) = await this.TryWaitChunkAsync(running, chunk, cutoffToken);
+            if (!finished)
+            {
+                continue;
+            }
+
+            if (this.DeadlineElapsed(request) || cutoffToken.IsCancellationRequested)
+            {
+                return null;
+            }
+
+            attempt.Dispose();
+            return outcome;
+        }
+    }
+
+    private async ValueTask<(bool Finished, StepExecutionOutcome? Outcome)> TryWaitChunkAsync(
+        Task<StepExecutionOutcome> running,
+        TimeSpan chunk,
+        CancellationToken cutoffToken)
+    {
+        try
+        {
+            var outcome = await running.WaitAsync(chunk, this.clock, cutoffToken);
+            return (true, outcome);
+        }
+        catch (TimeoutException) when (!running.IsFaulted)
+        {
+            return (false, null);
+        }
+    }
+
+    private static async Task ObserveRetiredAsync(CancellationTokenSource attempt, Task<StepExecutionOutcome> running)
+    {
+        using var ownedAttempt = attempt;
+        try
+        {
+#pragma warning disable VSTHRD003
+            await Task.WhenAll(ownedAttempt.CancelAsync(), running);
+#pragma warning restore VSTHRD003
+        }
+        catch (Exception)
+        {
         }
     }
 
@@ -145,45 +197,17 @@ internal sealed partial class InProcessStepExecutor(
             return DeadlineElapsedOutcome();
         }
 
-        var cancelDelay = remaining < MaxCancelDelay ? remaining : MaxCancelDelay;
-        using var deadlineCts = cancellationToken.CanBeCanceled
-            ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
-            : new CancellationTokenSource();
-        var attemptToken = deadlineCts.Token;
+        using var deadline = DeadlineScope.Start(cancellationToken, remaining, this.clock);
+        var attemptToken = deadline.Token;
 
         try
         {
-            JsonElement output = default;
-            if (!DurableTracing.Source.HasListeners())
-            {
-                ValueTask<JsonElement> vt = this.handlers.InvokeAsync(workerRequest, attemptToken);
-                if (!vt.IsCompleted)
-                {
-                    deadlineCts.CancelAfter(cancelDelay);
-                }
-
-                output = await vt;
-            }
-            else
-            {
-                var parentContext = Activity.Current?.Context ?? default;
-                await DurableTracing.TraceInProcessAsync(
-                    parentContext,
-                    workerRequest,
-                    async () =>
-                    {
-                        ValueTask<JsonElement> vt = this.handlers.InvokeAsync(workerRequest, attemptToken);
-                        if (!vt.IsCompleted)
-                        {
-                            deadlineCts.CancelAfter(cancelDelay);
-                        }
-
-                        output = await vt;
-                    });
-            }
+            JsonElement output = !DurableTracing.Source.HasListeners()
+                ? await this.handlers.InvokeAsync(workerRequest, attemptToken)
+                : await this.InvokeTracedAsync(workerRequest, attemptToken);
 
             cancellationToken.ThrowIfCancellationRequested();
-            if (deadlineCts.IsCancellationRequested || this.DeadlineElapsed(request))
+            if (deadline.Token.IsCancellationRequested || this.DeadlineElapsed(request))
             {
                 return DeadlineElapsedOutcome();
             }
@@ -198,7 +222,7 @@ internal sealed partial class InProcessStepExecutor(
         {
             throw;
         }
-        catch (Execution.JobDeferredException deferred) when (!deadlineCts.IsCancellationRequested && !this.DeadlineElapsed(request))
+        catch (Execution.JobDeferredException deferred) when (!deadline.Token.IsCancellationRequested && !this.DeadlineElapsed(request))
         {
             return new StepExecutionOutcome
             {
@@ -207,7 +231,7 @@ internal sealed partial class InProcessStepExecutor(
                 YieldReason = deferred.Reason,
             };
         }
-        catch (OperationCanceledException) when (deadlineCts.IsCancellationRequested)
+        catch (OperationCanceledException) when (deadline.Token.IsCancellationRequested)
         {
             return DeadlineElapsedOutcome();
         }
@@ -244,6 +268,17 @@ internal sealed partial class InProcessStepExecutor(
                 Outcome = new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: error.GetType().Name),
             };
         }
+    }
+
+    private async ValueTask<JsonElement> InvokeTracedAsync(IsolatedWorkerRequest workerRequest, CancellationToken attemptToken)
+    {
+        JsonElement output = default;
+        var parentContext = Activity.Current?.Context ?? default;
+        await DurableTracing.TraceInProcessAsync(
+            parentContext,
+            workerRequest,
+            async () => output = await this.handlers.InvokeAsync(workerRequest, attemptToken));
+        return output;
     }
 
     private static StepExecutionOutcome DeadlineElapsedOutcome() => new()

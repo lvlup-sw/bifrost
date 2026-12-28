@@ -100,35 +100,10 @@ internal sealed partial class SupervisorStore
                 var started = group.Started?.ToHashSet();
                 foreach (var item in members)
                 {
-                    if (started is not null)
+                    if (await TryActivateBatchMemberAsync(context, item, started, now, ct))
                     {
-                        if (!started.Contains(item.Id)) continue;
+                        active.Add(new(item.Id, JsonElement.Parse(item.Payload)));
                     }
-                    else if (!item.Pending)
-                    {
-                        continue;
-                    }
-                    else if (item.CancelRequested || item.Receipt.AdmissionDeadline <= now)
-                    {
-                        await SqlSupervisorAndBatchStore.StoreBatchItemAsync(
-                            context,
-                            item with
-                            {
-                                Pending = false, State = item.CancelRequested ? JobStateV1.Cancelled : JobStateV1.Failed,
-                                Reason = item.CancelRequested ? "cancelled" : "expired",
-                            },
-                            ct);
-                        continue;
-                    }
-                    else
-                    {
-                        await SqlSupervisorAndBatchStore.StoreBatchItemAsync(
-                            context,
-                            item with { State = JobStateV1.Running, Attempts = checked(item.Attempts + 1) },
-                            ct);
-                    }
-
-                    active.Add(new(item.Id, JsonElement.Parse(item.Payload)));
                 }
 
                 if (started is null)
@@ -142,4 +117,42 @@ internal sealed partial class SupervisorStore
 
                 return new(id, group.Key, active.ToImmutable());
             }, token);
+
+    private static async ValueTask<bool> TryActivateBatchMemberAsync(
+        WorkflowTransactionContext context,
+        WorkflowBatchItem item,
+        HashSet<Guid>? started,
+        DateTimeOffset now,
+        CancellationToken ct)
+    {
+        if (started is not null)
+        {
+            return started.Contains(item.Id);
+        }
+
+        if (!item.Pending)
+        {
+            return false;
+        }
+
+        if (item.CancelRequested || item.Receipt.AdmissionDeadline <= now)
+        {
+            await SqlSupervisorAndBatchStore.StoreBatchItemAsync(
+                context,
+                item with
+                {
+                    Pending = false,
+                    State = item.CancelRequested ? JobStateV1.Cancelled : JobStateV1.Failed,
+                    Reason = item.CancelRequested ? "cancelled" : "expired",
+                },
+                ct);
+            return false;
+        }
+
+        await SqlSupervisorAndBatchStore.StoreBatchItemAsync(
+            context,
+            item with { State = JobStateV1.Running, Attempts = checked(item.Attempts + 1) },
+            ct);
+        return true;
+    }
 }

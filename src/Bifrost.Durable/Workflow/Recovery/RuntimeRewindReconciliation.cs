@@ -70,16 +70,18 @@ internal static class RuntimeRewindReconciliation
         for (int i = 0; i < enumCount; i++)
         {
             var item = evidence.Enumerations[i];
-            if (item.Authority is not null)
+            if (item.Authority is null)
             {
-                if (enumerationsByAuthority.TryGetValue(item.Authority, out var existing))
-                {
-                    enumerationsByAuthority[item.Authority] = (existing.First, existing.Count + 1);
-                }
-                else
-                {
-                    enumerationsByAuthority.Add(item.Authority, (item, 1));
-                }
+                continue;
+            }
+
+            if (enumerationsByAuthority.TryGetValue(item.Authority, out var existing))
+            {
+                enumerationsByAuthority[item.Authority] = (existing.First, existing.Count + 1);
+            }
+            else
+            {
+                enumerationsByAuthority.Add(item.Authority, (item, 1));
             }
         }
 

@@ -1,3 +1,4 @@
+using Bifrost.Concurrency;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -38,8 +39,8 @@ internal sealed class InitializeWorkerDependency(WorkerDependency dependency,
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, drain.Stopping);
-        while (!stop.IsCancellationRequested)
+        using var stop = DeadlineScope.Link(stoppingToken, drain.Stopping);
+        while (!stop.Token.IsCancellationRequested)
         {
             var observed = await initialize(stop.Token);
             if (observed is null)

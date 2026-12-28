@@ -373,15 +373,7 @@ internal sealed class WorkflowProgramResolver
             view = catalog.Active is { } active
                 ? new StartView(this.clock.GetTimestamp(), active.Digest.Value, active.ActivationId, active.Retired, active.Bytes)
                 : new StartView(this.clock.GetTimestamp(), null, null, false, null);
-            if (this.ReadInvalidationStamp(tenant) == stamp)
-            {
-                this.pointers[key] = view;
-                if (this.ReadInvalidationStamp(tenant) != stamp)
-                {
-                    ((ICollection<KeyValuePair<(string Tenant, ProgramService Service), StartView>>)this.pointers)
-                        .Remove(KeyValuePair.Create(key, view));
-                }
-            }
+            this.TryCacheStartView(this.pointers, key, tenant, stamp, view);
         }
 
         return this.Ready(tenant, view);
@@ -413,15 +405,7 @@ internal sealed class WorkflowProgramResolver
             view = catalog.Programs.FirstOrDefault(entry => entry.Digest == digest) is { } entry
                 ? new StartView(this.clock.GetTimestamp(), entry.Digest.Value, null, entry.Retired, entry.Bytes)
                 : new StartView(this.clock.GetTimestamp(), null, null, false, null);
-            if (this.ReadInvalidationStamp(tenant) == stamp)
-            {
-                this.retirements[key] = view;
-                if (this.ReadInvalidationStamp(tenant) != stamp)
-                {
-                    ((ICollection<KeyValuePair<(string Tenant, string Digest), StartView>>)this.retirements)
-                        .Remove(KeyValuePair.Create(key, view));
-                }
-            }
+            this.TryCacheStartView(this.retirements, key, tenant, stamp, view);
         }
 
         return this.Ready(tenant, view, activationId);
@@ -469,6 +453,26 @@ internal sealed class WorkflowProgramResolver
     internal (long All, long Tenant) ReadInvalidationStamp(string tenant) =>
         (Volatile.Read(ref this.allInvalidations), this.tenantInvalidations.GetValueOrDefault(tenant));
 
+    private void TryCacheStartView<TKey>(
+        ConcurrentDictionary<TKey, StartView> cache,
+        TKey key,
+        string tenant,
+        (long All, long Tenant) stamp,
+        StartView view)
+        where TKey : notnull
+    {
+        if (this.ReadInvalidationStamp(tenant) != stamp)
+        {
+            return;
+        }
+
+        cache[key] = view;
+        if (this.ReadInvalidationStamp(tenant) != stamp)
+        {
+            ((ICollection<KeyValuePair<TKey, StartView>>)cache).Remove(KeyValuePair.Create(key, view));
+        }
+    }
+
     private ProgramStartResolution Ready(string tenant, StartView view, string? activationIdOverride = null)
     {
         if (view.Digest is not { } digest)
@@ -481,13 +485,21 @@ internal sealed class WorkflowProgramResolver
             return new ProgramStartResolution.Retired();
         }
 
-        ResolvedProgram? program = this.published.TryGetValue((tenant, digest), out var held)
-            ? held
-            : view.Bytes is { } bytes ? this.Admit(tenant, digest, bytes) : null;
+        ResolvedProgram? program = this.ResolveViewProgram(tenant, digest, view.Bytes);
         string? effectiveActivationId = activationIdOverride ?? view.ActivationId;
         return program is not null && effectiveActivationId is not null
             ? new ProgramStartResolution.Ready(program, effectiveActivationId)
             : new ProgramStartResolution.NoProgram();
+    }
+
+    private ResolvedProgram? ResolveViewProgram(string tenant, string digest, byte[]? bytes)
+    {
+        if (this.published.TryGetValue((tenant, digest), out var held))
+        {
+            return held;
+        }
+
+        return bytes is not null ? this.Admit(tenant, digest, bytes) : null;
     }
 
     private bool IsStale(StartView view) => this.clock.GetElapsedTime(view.ReadAt) >= StartRefreshWindow;

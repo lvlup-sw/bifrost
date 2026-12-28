@@ -4,9 +4,11 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using Npgsql;
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
+using Npgsql;
+using NpgsqlTypes;
 
 namespace Bifrost.Durable.Workflow.Recovery;
 
@@ -41,7 +43,8 @@ internal static partial class RecoveryPostgresSnapshot
     internal static async Task<SnapshotReferences> ReadAsync(NpgsqlDataSource source, RecoverySnapshotWitness witness,
         IRecoveryInventoryAssemblyAuthority authority, CancellationToken cancellationToken)
     {
-        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var snapshot = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
         await InitializeReadOnlyAndCheckPositionAsync(connection, snapshot, witness, cancellationToken);
         var definitions = await ReadComponentsAsync(snapshot, witness, cancellationToken);
@@ -50,7 +53,7 @@ internal static partial class RecoveryPostgresSnapshot
         var receipts = new List<ResultReceipt>();
         await using (var readResults = Command(snapshot, "SELECT payload::text FROM bifrost_allocation.work_result WHERE service_schema = $1"))
         {
-            readResults.Parameters.AddWithValue(witness.Enrollment.DocumentSchema);
+            PgParamBuilder.For(readResults.Parameters).Text(witness.Enrollment.DocumentSchema);
             await using var results = await readResults.ExecuteReaderAsync(cancellationToken);
             while (await results.ReadAsync(cancellationToken))
             {
@@ -79,15 +82,7 @@ internal static partial class RecoveryPostgresSnapshot
                 string digest = ReadText(payload.RootElement, "Digest", digestDiagnostic, insensitive: true);
                 var jsonMember = ReadMember(payload.RootElement, "Json", digestDiagnostic, insensitive: true);
                 var payloadMember = ReadMember(payload.RootElement, "Payload", digestDiagnostic, insensitive: true);
-                bool validDigest = jsonMember.ValueKind == JsonValueKind.String && jsonMember.GetString() is { Length: > 0 } legacyJson
-                    ? DigestEquals(legacyJson, digest)
-                    : jsonMember.ValueKind == JsonValueKind.String && payloadMember.ValueKind != JsonValueKind.Undefined
-                        ? CanonicalJsonDigest.MatchesHex(payloadMember, digest)
-                        : throw new RecoveryAssemblyFailure(digestDiagnostic, address.Tenant);
-                if (!validDigest)
-                {
-                    throw new RecoveryAssemblyFailure(digestDiagnostic, address.Tenant);
-                }
+                VerifyResultPayloadDigest(address.Tenant, digest, jsonMember, payloadMember, digestDiagnostic);
 
                 receipts.Add(new(address, work, revision, digest));
                 resultSchemas.Add(resultSchema);
@@ -125,6 +120,33 @@ internal static partial class RecoveryPostgresSnapshot
         await CheckPositionAsync(snapshot, witness, cancellationToken);
         await snapshot.CommitAsync(cancellationToken);
         return new(definitions, registrations.ToImmutable());
+    }
+
+    private static void VerifyResultPayloadDigest(
+        string tenant,
+        string digest,
+        JsonElement jsonMember,
+        JsonElement payloadMember,
+        string digestDiagnostic)
+    {
+        bool validDigest;
+        if (jsonMember.ValueKind == JsonValueKind.String && jsonMember.GetString() is { Length: > 0 } legacyJson)
+        {
+            validDigest = DigestEquals(legacyJson, digest);
+        }
+        else if (jsonMember.ValueKind == JsonValueKind.String && payloadMember.ValueKind != JsonValueKind.Undefined)
+        {
+            validDigest = CanonicalJsonDigest.MatchesHex(payloadMember, digest);
+        }
+        else
+        {
+            throw new RecoveryAssemblyFailure(digestDiagnostic, tenant);
+        }
+
+        if (!validDigest)
+        {
+            throw new RecoveryAssemblyFailure(digestDiagnostic, tenant);
+        }
     }
 
     private static async Task VerifyResultReceiptsAsync(NpgsqlTransaction tx, List<ResultReceipt> receipts, CancellationToken cancellationToken)
@@ -173,13 +195,13 @@ internal static partial class RecoveryPostgresSnapshot
         for (int offset = 0; offset < receipts.Count; offset += 512)
         {
             int count = Math.Min(512, receipts.Count - offset);
-            var tenants = new string[count];
-            var workIds = new Guid[count];
-            var revisions = new long[count];
-            var digests = new string[count];
-            var scopes = new string[count];
-            var generations = new long[count];
-            var invocationIds = new Guid[count];
+            using var tenants = PooledUnnestColumn<string>.Rent(count);
+            using var workIds = PooledUnnestColumn<Guid>.Rent(count);
+            using var revisions = PooledUnnestColumn<long>.Rent(count);
+            using var digests = PooledUnnestColumn<string>.Rent(count);
+            using var scopes = PooledUnnestColumn<string>.Rent(count);
+            using var generations = PooledUnnestColumn<long>.Rent(count);
+            using var invocationIds = PooledUnnestColumn<Guid>.Rent(count);
             for (int i = 0; i < count; i++)
             {
                 var row = receipts[offset + i];
@@ -193,14 +215,15 @@ internal static partial class RecoveryPostgresSnapshot
             }
 
             await using var command = Command(tx, verifySql);
-            command.Parameters.AddWithValue(tenants);
-            command.Parameters.AddWithValue(workIds);
-            command.Parameters.AddWithValue(revisions);
-            command.Parameters.AddWithValue(digests);
-            command.Parameters.AddWithValue(scopes);
-            command.Parameters.AddWithValue(generations);
-            command.Parameters.AddWithValue(invocationIds);
-            command.Parameters.AddWithValue((short)AllocationOutcomeKind.Succeeded);
+            PgParamBuilder.For(command.Parameters)
+                .Array(NpgsqlDbType.Text, tenants)
+                .Array(NpgsqlDbType.Uuid, workIds)
+                .Array(NpgsqlDbType.Bigint, revisions)
+                .Array(NpgsqlDbType.Text, digests)
+                .Array(NpgsqlDbType.Text, scopes)
+                .Array(NpgsqlDbType.Bigint, generations)
+                .Array(NpgsqlDbType.Uuid, invocationIds)
+                .SmallInt((short)AllocationOutcomeKind.Succeeded);
             if (await command.ExecuteScalarAsync(cancellationToken) is not long matched || matched != count)
             {
                 throw new RecoveryAssemblyFailure("result-outcome-uncovered");
@@ -235,23 +258,24 @@ internal static partial class RecoveryPostgresSnapshot
 
     private static async Task ValidatePositionRowAsync(NpgsqlDataReader row, RecoverySnapshotWitness witness, CancellationToken cancellationToken)
     {
-        if (!await row.ReadAsync(cancellationToken) || row.GetString(0) != witness.Target.Position.SystemIdentifier
-            || row.GetString(1) != witness.Instance || !row.GetBoolean(2) || await row.IsDBNullAsync(5, cancellationToken))
+        var pg = PgRowReader.Over(row);
+        if (!await row.ReadAsync(cancellationToken) || pg.String(0) != witness.Target.Position.SystemIdentifier
+            || pg.String(1) != witness.Instance || !pg.Boolean(2) || pg.IsNull(5))
         {
             throw new RecoveryAssemblyFailure("snapshot-position-mismatch");
         }
 
         bool isolated = witness.Role == RecoverySnapshotRole.Isolated;
-        if (row.GetBoolean(3) != isolated || row.GetBoolean(4) != isolated ||
-            !uint.TryParse(row.GetString(6), isolated ? NumberStyles.None : NumberStyles.AllowHexSpecifier,
+        if (pg.Boolean(3) != isolated || pg.Boolean(4) != isolated ||
+            !uint.TryParse(pg.String(6), isolated ? NumberStyles.None : NumberStyles.AllowHexSpecifier,
                 CultureInfo.InvariantCulture, out uint timeline) || timeline == 0)
         {
             throw new RecoveryAssemblyFailure("snapshot-position-mismatch");
         }
 
-        var current = new RecoveryPosition(row.GetString(0), timeline, row.GetString(5));
-        if (isolated ? current != witness.Target.Position || row.GetString(7) != (witness.Target.NamedPoint ?? string.Empty)
-                || !row.GetBoolean(8) || !row.GetBoolean(9)
+        var current = new RecoveryPosition(pg.String(0), timeline, pg.String(5));
+        if (isolated ? current != witness.Target.Position || pg.String(7) != (witness.Target.NamedPoint ?? string.Empty)
+                || !pg.Boolean(8) || !pg.Boolean(9)
             : !current.IsAtLeast(witness.Target.Position))
         {
             throw new RecoveryAssemblyFailure("snapshot-position-mismatch");
@@ -347,8 +371,6 @@ internal static partial class RecoveryPostgresSnapshot
     }
 
     private static NpgsqlCommand Command(NpgsqlTransaction transaction, string sql) => new(sql, transaction.Connection, transaction);
-
-    private static string QuoteIdentifier(string name) => $"\"{name}\"";
 
     [GeneratedRegex(@"\A[a-z_][a-z0-9_]{0,62}\z", RegexOptions.CultureInvariant)]
     private static partial Regex Identifier();

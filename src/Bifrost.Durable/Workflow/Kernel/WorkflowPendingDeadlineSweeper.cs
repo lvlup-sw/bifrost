@@ -6,17 +6,19 @@
 
 using System.Collections.Immutable;
 using System.Text.Json;
+using Bifrost.Buffers;
 using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Durable.Workflow.Registry;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Npgsql;
-using NpgsqlTypes;
 
 namespace Bifrost.Durable.Workflow;
 
@@ -139,7 +141,7 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
         SELECT EXISTS (SELECT 1 FROM settled_run)
         """;
 
-    // A job-only dispatcher can share a database with workflows without access to their schema.
+    /// <summary>Indicates whether the workflow schema store is registered for this host.</summary>
     private readonly bool hasWorkflowStore = stores.Any(store => store.Name == "workflow");
     private readonly bool hasDispatcherRole = registrations.Any(role => role.Role == ServiceRole.Dispatcher);
 
@@ -177,24 +179,42 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
         {
             while (await timer.WaitForNextTickAsync(stoppingToken))
             {
-                try
-                {
-                    using var maintenance = drain?.TryBeginMaintenance();
-                    if (drain is not null && (maintenance is null || !drain.IsAccepting)) continue;
-                    await this.SweepOverdueAsync(dataSource, documents, stoppingToken);
-                }
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                if (!await this.RunSweepTickAsync(dataSource, documents, drain, stoppingToken))
                 {
                     return;
-                }
-                catch (Exception error)
-                {
-                    LogSweepFailure(logger, error);
                 }
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
+        }
+    }
+
+    private async ValueTask<bool> RunSweepTickAsync(
+        NpgsqlDataSource dataSource,
+        VisitAndResultStore documents,
+        Hosting.DurableWorkerDrain? drain,
+        CancellationToken stoppingToken)
+    {
+        try
+        {
+            using var maintenance = drain?.TryBeginMaintenance();
+            if (drain is not null && (maintenance is null || !drain.IsAccepting))
+            {
+                return true;
+            }
+
+            await this.SweepOverdueAsync(dataSource, documents, stoppingToken);
+            return true;
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            return false;
+        }
+        catch (Exception error)
+        {
+            LogSweepFailure(logger, error);
+            return true;
         }
     }
 
@@ -210,118 +230,209 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
             return 0;
         }
 
-        int settled = 0;
-        DateTimeOffset cutoff;
-        await using (var cutoffCmd = dataSource.CreateCommand(SelectCutoffSql))
-        {
-            object? rawCutoff = await cutoffCmd.ExecuteScalarAsync(cancellationToken);
-            cutoff = rawCutoff switch
-            {
-                DateTimeOffset dto => dto,
-                DateTime dt => new DateTimeOffset(DateTime.SpecifyKind(dt, DateTimeKind.Utc)),
-                _ => clock.GetUtcNow(),
-            };
-        }
+        DateTimeOffset cutoff = await this.ReadSweepCutoffAsync(dataSource, cancellationToken);
+        var withoutVisit = new List<DispatchAddress>();
+        int settled = await SweepOverduePendingRowsAsync(
+            dataSource,
+            documents,
+            dispatcher,
+            cutoff,
+            withoutVisit,
+            cancellationToken);
 
+        settled += await this.SweepKernelOverdueIfPresentAsync(
+            dataSource,
+            documents.Options.DatabaseSchemaName,
+            cutoff,
+            withoutVisit,
+            scope.ServiceProvider,
+            cancellationToken);
+
+        return settled;
+    }
+
+    private async ValueTask<DateTimeOffset> ReadSweepCutoffAsync(
+        NpgsqlDataSource dataSource,
+        CancellationToken cancellationToken)
+    {
+        await using var cutoffCmd = dataSource.CreateCommand(SelectCutoffSql);
+        object? rawCutoff = await cutoffCmd.ExecuteScalarAsync(cancellationToken);
+        return rawCutoff switch
+        {
+            DateTimeOffset dto => dto,
+            DateTime dt => new DateTimeOffset(DateTime.SpecifyKind(dt, DateTimeKind.Utc)),
+            _ => clock.GetUtcNow(),
+        };
+    }
+
+    private static async Task<int> SweepOverduePendingRowsAsync(
+        NpgsqlDataSource dataSource,
+        VisitAndResultStore documents,
+        DurableDispatcher dispatcher,
+        DateTimeOffset cutoff,
+        List<DispatchAddress> withoutVisit,
+        CancellationToken cancellationToken)
+    {
+        int settled = 0;
         bool hasCursor = false;
         DateTimeOffset cursorDeadline = default;
         long cursorPosition = 0;
         var overdue = new List<DispatchAddress>(64);
-        var withoutVisit = new List<DispatchAddress>();
         while (true)
         {
-            overdue.Clear();
-            await using (var cmd = dataSource.CreateCommand(hasCursor ? SelectNextOverduePendingPageSql : SelectFirstOverduePendingPageSql))
-            {
-                cmd.Parameters.AddWithValue(cutoff);
-                if (hasCursor)
-                {
-                    cmd.Parameters.AddWithValue(cursorDeadline);
-                    cmd.Parameters.AddWithValue(cursorPosition);
-                }
-
-                await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-                while (await reader.ReadAsync(cancellationToken))
-                {
-                    cursorDeadline = await reader.GetFieldValueAsync<DateTimeOffset>(0, cancellationToken);
-                    cursorPosition = reader.GetInt64(1);
-                    hasCursor = true;
-                    overdue.Add(new DispatchAddress(
-                        reader.GetString(2),
-                        reader.GetString(3),
-                        reader.GetInt64(4),
-                        reader.GetGuid(5)));
-                }
-            }
-
+            (hasCursor, cursorDeadline, cursorPosition) = await ReadOverduePendingPageAsync(
+                dataSource,
+                cutoff,
+                hasCursor,
+                cursorDeadline,
+                cursorPosition,
+                overdue,
+                cancellationToken);
             if (overdue.Count == 0)
             {
                 break;
             }
 
-            await using var query = documents.QuerySession();
-            var visits = await query.LoadManyAsync<WorkflowVisitDocument>(cancellationToken, overdue.Select(a => a.InvocationId));
-            var byId = new Dictionary<Guid, WorkflowVisitDocument>(visits.Count);
-            foreach (var visit in visits)
-            {
-                byId[visit.Id] = visit;
-            }
-
-            foreach (var address in overdue)
-            {
-                if (!byId.TryGetValue(address.InvocationId, out var visit))
-                {
-                    withoutVisit.Add(address);
-                    continue;
-                }
-
-                var result = await dispatcher.AdmitAsync(
-                    new DurableAdmissionMessage(address, visit.WakeAt, visit.WakeToken),
-                    incoming: null,
-                    cancellationToken);
-                if (result.Status != AdmissionStatus.UnknownInvocation)
-                {
-                    settled++;
-                }
-            }
-
+            settled += await AdmitOverduePendingPageAsync(
+                documents,
+                dispatcher,
+                overdue,
+                withoutVisit,
+                cancellationToken);
             if (overdue.Count < 64)
             {
                 break;
             }
         }
 
-        if (this.hasWorkflowStore && await EmbeddedWorkflowKernelStore.IsWorkflowSchemaPresentAsync(dataSource, cancellationToken))
+        return settled;
+    }
+
+    private static async ValueTask<(bool HasCursor, DateTimeOffset CursorDeadline, long CursorPosition)> ReadOverduePendingPageAsync(
+        NpgsqlDataSource dataSource,
+        DateTimeOffset cutoff,
+        bool hasCursor,
+        DateTimeOffset cursorDeadline,
+        long cursorPosition,
+        List<DispatchAddress> overdue,
+        CancellationToken cancellationToken)
+    {
+        overdue.Clear();
+        await using var cmd = dataSource.CreateCommand(
+            hasCursor ? SelectNextOverduePendingPageSql : SelectFirstOverduePendingPageSql);
+        var parameters = PgParamBuilder.For(cmd.Parameters).TimestampTz(cutoff);
+        if (hasCursor)
         {
-            settled += await SweepOverdueKernelQueueAsync(
-                dataSource,
-                documents.Options.DatabaseSchemaName,
-                cutoff,
-                scope.ServiceProvider.GetService<WorkflowActivationCatalog>(),
-                scope.ServiceProvider.GetService<WorkflowProgramResolver>(),
-                scope.ServiceProvider.GetService<DurableDispatchRoutes>(),
-                scope.ServiceProvider.GetService<WorkflowTransactions>(),
-                cancellationToken,
-                logger);
-            if (!this.SettlementsLeftUnstamped)
+            parameters.TimestampTz(cursorDeadline).BigInt(cursorPosition);
+        }
+
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var row = PgRowReader.Over(reader);
+            cursorDeadline = row.DateTimeOffset(0);
+            cursorPosition = row.Int64(1);
+            hasCursor = true;
+            overdue.Add(new DispatchAddress(
+                row.String(2),
+                row.String(3),
+                row.Int64(4),
+                row.Guid(5)));
+        }
+
+        return (hasCursor, cursorDeadline, cursorPosition);
+    }
+
+    private static async ValueTask<int> AdmitOverduePendingPageAsync(
+        VisitAndResultStore documents,
+        DurableDispatcher dispatcher,
+        List<DispatchAddress> overdue,
+        List<DispatchAddress> withoutVisit,
+        CancellationToken cancellationToken)
+    {
+        var invocationIds = new Guid[overdue.Count];
+        for (int i = 0; i < overdue.Count; i++)
+        {
+            invocationIds[i] = overdue[i].InvocationId;
+        }
+
+        await using var query = documents.QuerySession();
+        var visits = await query.LoadManyAsync<WorkflowVisitDocument>(cancellationToken, invocationIds);
+        var byId = new Dictionary<Guid, WorkflowVisitDocument>(visits.Count);
+        foreach (var visit in visits)
+        {
+            byId[visit.Id] = visit;
+        }
+
+        int settled = 0;
+        foreach (var address in overdue)
+        {
+            if (!byId.TryGetValue(address.InvocationId, out var visit))
             {
-                _ = await EmbeddedWorkflowKernelStore.StampHeldSettlementsAsync(dataSource, documents.Options.DatabaseSchemaName, cancellationToken);
+                withoutVisit.Add(address);
+                continue;
             }
 
-            if (withoutVisit.Count > 0 && !this.KernelCarriersLeftAlone)
+            var result = await dispatcher.AdmitAsync(
+                new DurableAdmissionMessage(address, visit.WakeAt, visit.WakeToken),
+                incoming: null,
+                cancellationToken);
+            if (result.Status != AdmissionStatus.UnknownInvocation)
             {
-                settled += await SweepLapsedKernelCarriersAsync(
-                    dataSource,
-                    documents.Options.DatabaseSchemaName,
-                    withoutVisit,
-                    cutoff,
-                    scope.ServiceProvider.GetService<WorkflowActivationCatalog>(),
-                    scope.ServiceProvider.GetService<WorkflowProgramResolver>(),
-                    scope.ServiceProvider.GetService<DurableDispatchRoutes>(),
-                    scope.ServiceProvider.GetService<WorkflowTransactions>(),
-                    cancellationToken,
-                    logger);
+                settled++;
             }
+        }
+
+        return settled;
+    }
+
+    private async ValueTask<int> SweepKernelOverdueIfPresentAsync(
+        NpgsqlDataSource dataSource,
+        string serviceSchema,
+        DateTimeOffset cutoff,
+        List<DispatchAddress> withoutVisit,
+        IServiceProvider serviceProvider,
+        CancellationToken cancellationToken)
+    {
+        if (!this.hasWorkflowStore || !await EmbeddedWorkflowKernelStore.IsWorkflowSchemaPresentAsync(dataSource, cancellationToken))
+        {
+            return 0;
+        }
+
+        var activations = serviceProvider.GetService<WorkflowActivationCatalog>();
+        var programs = serviceProvider.GetService<WorkflowProgramResolver>();
+        var routes = serviceProvider.GetService<DurableDispatchRoutes>();
+        var transactions = serviceProvider.GetService<WorkflowTransactions>();
+
+        int settled = await SweepOverdueKernelQueueAsync(
+            dataSource,
+            serviceSchema,
+            cutoff,
+            activations,
+            programs,
+            routes,
+            transactions,
+            cancellationToken,
+            logger);
+
+        if (!this.SettlementsLeftUnstamped)
+        {
+            _ = await EmbeddedWorkflowKernelStore.StampHeldSettlementsAsync(dataSource, serviceSchema, cancellationToken);
+        }
+
+        if (withoutVisit.Count > 0 && !this.KernelCarriersLeftAlone)
+        {
+            settled += await SweepLapsedKernelCarriersAsync(
+                dataSource,
+                serviceSchema,
+                withoutVisit,
+                cutoff,
+                activations,
+                programs,
+                routes,
+                transactions,
+                cancellationToken,
+                logger);
         }
 
         return settled;
@@ -353,95 +464,170 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
         var lapsed = await EmbeddedWorkflowKernelStore.ReadLapsedCarriersAsync(dataSource, serviceSchema, overdue, cancellationToken);
         foreach (var carrier in lapsed)
         {
-            try
-            {
-                if (carrier.Row is { } row && !string.Equals(row.ServiceSchema, serviceSchema, StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                if (carrier.Row is not { Carried: true } carried)
-                {
-                    if (await EmbeddedWorkflowKernelStore.RetireLapsedCarrierAsync(dataSource, serviceSchema, carrier, cancellationToken))
-                    {
-                        settled++;
-                    }
-
-                    continue;
-                }
-
-                var candidate = new OverdueKernelQueueCandidate(
-                    carrier.Pool,
-                    0,
-                    carrier.Address.InvocationId,
-                    carrier.Run.Tenant,
-                    carrier.Run.WorkflowName,
-                    carrier.Run.WorkflowVersion,
-                    carrier.Run.Scope,
-                    carried.DeploymentId,
-                    carried.GraphDigest,
-                    carried.CurrentNode,
-                    carried.EffectScope,
-                    carried.StagedJson,
-                    carried.RunOriginJson,
-                    carried.StartedAt,
-                    carried.StateJson,
-                    carried.LoopsJson,
-                    carried.Generation,
-                    carried.Revision);
-                var planned = PlanOverdueQueuedStartFailure(candidate, cutoff, activations, programs, routes);
-                if (planned.LeaveAlone || planned.Transition is not { } transition || activations is null ||
-                    (transition.NextIntent is { } next && routes?.Find(carried.GraphDigest, next.Job) is { } nextRoute &&
-                        EmbeddedWorkflowKernelService.NeedsCarrier(nextRoute.Limits) &&
-                        (transactions?.EmbeddedKernel is not { } embedded ||
-                            !embedded.TryGetPoolKernel(transition.TargetPool ?? carrier.Pool, out _))))
-                {
-                    continue;
-                }
-
-                var applied = await EmbeddedWorkflowKernelStore.CommitOverdueKernelContinuationAsync(
-                    dataSource,
-                    serviceSchema,
-                    carrier.Pool,
-                    carrier.Run.Tenant,
-                    new Kernel.WorkflowKernel.Run(
-                        carrier.Run.WorkflowName,
-                        carrier.Run.WorkflowVersion,
-                        carrier.Run.Scope,
-                        carried.DeploymentId,
-                        carried.GraphDigest,
-                        carried.Generation),
-                    carried.Revision,
-                    carried.RunOriginJson,
-                    transition,
-                    activations,
-                    routes,
-                    transactions,
-                    cutoff,
-                    cancellationToken,
-                    Kernel.WorkflowKernel.InvocationId.From(carrier.Address.InvocationId));
-                if (!applied.Applied)
-                {
-                    continue;
-                }
-
-                if (transactions is not null)
-                {
-                    EmbeddedWorkflowKernelStore.NotifyKernelAfterTransitionCommit(transactions, applied);
-                }
-
-                settled++;
-            }
-            catch (Exception error) when (error is not OperationCanceledException)
-            {
-                if (logger is not null)
-                {
-                    LogSweepFailure(logger, error);
-                }
-            }
+            settled += await SweepSingleLapsedCarrierAsync(
+                dataSource,
+                serviceSchema,
+                carrier,
+                cutoff,
+                activations,
+                programs,
+                routes,
+                transactions,
+                cancellationToken,
+                logger);
         }
 
         return settled;
+    }
+
+    private static async ValueTask<int> SweepSingleLapsedCarrierAsync(
+        NpgsqlDataSource dataSource,
+        string serviceSchema,
+        WorkflowKernel.LapsedCarrier carrier,
+        DateTimeOffset cutoff,
+        WorkflowActivationCatalog? activations,
+        WorkflowProgramResolver? programs,
+        DurableDispatchRoutes? routes,
+        WorkflowTransactions? transactions,
+        CancellationToken cancellationToken,
+        ILogger? logger)
+    {
+        try
+        {
+            return await SweepSingleLapsedCarrierCoreAsync(
+                dataSource,
+                serviceSchema,
+                carrier,
+                cutoff,
+                activations,
+                programs,
+                routes,
+                transactions,
+                cancellationToken);
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            if (logger is not null)
+            {
+                LogSweepFailure(logger, error);
+            }
+
+            return 0;
+        }
+    }
+
+    private static async ValueTask<int> SweepSingleLapsedCarrierCoreAsync(
+        NpgsqlDataSource dataSource,
+        string serviceSchema,
+        WorkflowKernel.LapsedCarrier carrier,
+        DateTimeOffset cutoff,
+        WorkflowActivationCatalog? activations,
+        WorkflowProgramResolver? programs,
+        DurableDispatchRoutes? routes,
+        WorkflowTransactions? transactions,
+        CancellationToken cancellationToken)
+    {
+        if (carrier.Row is { } row && !string.Equals(row.ServiceSchema, serviceSchema, StringComparison.Ordinal))
+        {
+            return 0;
+        }
+
+        if (carrier.Row is not { Carried: true } carried)
+        {
+            bool retired = await EmbeddedWorkflowKernelStore.RetireLapsedCarrierAsync(
+                dataSource,
+                serviceSchema,
+                carrier,
+                cancellationToken);
+            return retired ? 1 : 0;
+        }
+
+        var candidate = new OverdueKernelQueueCandidate(
+            carrier.Pool,
+            0,
+            carrier.Address.InvocationId,
+            carrier.Run.Tenant,
+            carrier.Run.WorkflowName,
+            carrier.Run.WorkflowVersion,
+            carrier.Run.Scope,
+            carried.DeploymentId,
+            carried.GraphDigest,
+            carried.CurrentNode,
+            carried.EffectScope,
+            carried.StagedJson,
+            carried.RunOriginJson,
+            carried.StartedAt,
+            carried.StateJson,
+            carried.LoopsJson,
+            carried.Generation,
+            carried.Revision);
+        var planned = PlanOverdueQueuedStartFailure(candidate, cutoff, activations, programs, routes);
+        if (activations is null ||
+            !CanCommitLapsedCarrierTransition(planned, carried.GraphDigest, carrier.Pool, routes, transactions, out var transition))
+        {
+            return 0;
+        }
+
+        var applied = await EmbeddedWorkflowKernelStore.CommitOverdueKernelContinuationAsync(
+            dataSource,
+            serviceSchema,
+            carrier.Pool,
+            carrier.Run.Tenant,
+            new Kernel.WorkflowKernel.Run(
+                carrier.Run.WorkflowName,
+                carrier.Run.WorkflowVersion,
+                carrier.Run.Scope,
+                carried.DeploymentId,
+                carried.GraphDigest,
+                carried.Generation),
+            carried.Revision,
+            carried.RunOriginJson,
+            transition,
+            activations,
+            routes,
+            transactions,
+            cutoff,
+            cancellationToken,
+            Kernel.WorkflowKernel.InvocationId.From(carrier.Address.InvocationId));
+        if (!applied.Applied)
+        {
+            return 0;
+        }
+
+        if (transactions is not null)
+        {
+            EmbeddedWorkflowKernelStore.NotifyKernelAfterTransitionCommit(transactions, applied);
+        }
+
+        return 1;
+    }
+
+    private static bool CanCommitLapsedCarrierTransition(
+        OverduePlan planned,
+        string graphDigest,
+        string carrierPool,
+        DurableDispatchRoutes? routes,
+        WorkflowTransactions? transactions,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out DurableCoordinator.EmbeddedKernelTransition? transition)
+    {
+        transition = planned.Transition;
+        if (planned.LeaveAlone || transition is null)
+        {
+            transition = null;
+            return false;
+        }
+
+        if (transition.NextIntent is { } next &&
+            routes?.Find(graphDigest, next.Job) is { } nextRoute &&
+            EmbeddedWorkflowKernelService.NeedsCarrier(nextRoute.Limits) &&
+            (transactions?.EmbeddedKernel is not { } embedded ||
+                !embedded.TryGetPoolKernel(transition.TargetPool ?? carrierPool, out _)))
+        {
+            transition = null;
+            return false;
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -468,156 +654,32 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
 
         while (true)
         {
-            batch.Clear();
-            await using (var readConn = await dataSource.OpenConnectionAsync(cancellationToken))
-            await using (var cmd = new NpgsqlCommand(SelectOverdueKernelQueueSql, readConn))
-            {
-                cmd.Parameters.AddWithValue(serviceSchema);
-                cmd.Parameters.AddWithValue(cutoff);
-                cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)cursorPool ?? DBNull.Value });
-                cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = cursorPool is not null ? cursorSeq : DBNull.Value });
-
-                await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-                while (await reader.ReadAsync(cancellationToken))
-                {
-                    string pool = reader.GetString(0);
-                    long seq = reader.GetInt64(1);
-                    cursorPool = pool;
-                    cursorSeq = seq;
-                    batch.Add(new OverdueKernelQueueCandidate(
-                        pool,
-                        seq,
-                        reader.GetGuid(2),
-                        reader.GetString(3),
-                        reader.GetString(4),
-                        reader.GetInt32(5),
-                        reader.GetString(6),
-                        reader.GetString(7),
-                        reader.GetString(8),
-                        await reader.IsDBNullAsync(9, cancellationToken) ? null : reader.GetString(9),
-                        await reader.IsDBNullAsync(10, cancellationToken) ? null : reader.GetString(10),
-                        await reader.IsDBNullAsync(11, cancellationToken) ? null : reader.GetString(11),
-                        await reader.IsDBNullAsync(12, cancellationToken) ? null : reader.GetString(12),
-                        await reader.GetFieldValueAsync<DateTimeOffset>(13, cancellationToken),
-                        reader.GetString(14),
-                        reader.GetString(15),
-                        reader.GetInt64(16),
-                        reader.GetInt32(17)));
-                }
-            }
-
+            (cursorPool, cursorSeq) = await ReadOverdueKernelQueuePageAsync(
+                dataSource,
+                serviceSchema,
+                cutoff,
+                cursorPool,
+                cursorSeq,
+                batch,
+                cancellationToken);
             if (batch.Count == 0)
             {
                 break;
             }
 
-            NpgsqlConnection? settleConn = null;
-            try
+            for (int i = 0; i < batch.Count; i++)
             {
-                for (int i = 0; i < batch.Count; i++)
-                {
-                    var candidate = batch[i];
-                    try
-                    {
-                        var planned = PlanOverdueQueuedStartFailure(
-                            candidate,
-                            cutoff,
-                            activations,
-                            programs,
-                            routes);
-                        if (planned.LeaveAlone)
-                        {
-                            continue;
-                        }
-
-                        if (!planned.ShouldSettle)
-                        {
-                            if (planned.Transition is { } contTransition && activations is not null)
-                            {
-                                if (settleConn is not null)
-                                {
-                                    await settleConn.DisposeAsync();
-                                    settleConn = null;
-                                }
-
-                                var kernelRun = new Kernel.WorkflowKernel.Run(
-                                    candidate.WorkflowName,
-                                    candidate.WorkflowVersion,
-                                    candidate.Scope,
-                                    candidate.DeploymentId,
-                                    candidate.GraphDigest,
-                                    candidate.Generation);
-                                var applied = await EmbeddedWorkflowKernelStore.CommitOverdueKernelContinuationAsync(
-                                    dataSource,
-                                    serviceSchema,
-                                    candidate.Pool,
-                                    candidate.Tenant,
-                                    kernelRun,
-                                    candidate.Revision,
-                                    candidate.RunOriginJson,
-                                    contTransition,
-                                    activations,
-                                    routes,
-                                    transactions,
-                                    cutoff,
-                                    cancellationToken);
-                                if (!applied.Applied)
-                                {
-                                    continue;
-                                }
-
-                                if (transactions is not null)
-                                {
-                                    EmbeddedWorkflowKernelStore.NotifyKernelAfterTransitionCommit(transactions, applied);
-                                }
-
-                                settled++;
-                            }
-
-                            continue;
-                        }
-
-                        settleConn ??= await dataSource.OpenConnectionAsync(cancellationToken);
-                        await using var fence = await Kernel.WorkflowKernel.EnterFenceAsync(
-                            Recovery.KernelRecoveryFence.Of(dataSource),
-                            cancellationToken);
-                        await using var settleCmd = new NpgsqlCommand(SettleOverdueKernelQueueRowSql, settleConn);
-                        settleCmd.Parameters.AddWithValue(candidate.Pool);
-                        settleCmd.Parameters.AddWithValue(candidate.QueuedSeq);
-                        settleCmd.Parameters.AddWithValue(candidate.Tenant);
-                        settleCmd.Parameters.AddWithValue(candidate.WorkflowName);
-                        settleCmd.Parameters.AddWithValue(candidate.WorkflowVersion);
-                        settleCmd.Parameters.AddWithValue(candidate.Scope);
-                        settleCmd.Parameters.AddWithValue(planned.Status);
-                        settleCmd.Parameters.AddWithValue(serviceSchema);
-                        settleCmd.Parameters.AddWithValue(planned.StateJson);
-                        settleCmd.Parameters.AddWithValue(planned.LoopsJson);
-                        if (await fence.ScalarStatementAsync(settleCmd, cancellationToken) is true)
-                        {
-                            settled++;
-                        }
-                    }
-                    catch (Exception error) when (error is not OperationCanceledException)
-                    {
-                        if (logger is not null)
-                        {
-                            LogSweepFailure(logger, error);
-                        }
-
-                        if (settleConn is not null && settleConn.FullState != System.Data.ConnectionState.Open)
-                        {
-                            await settleConn.DisposeAsync();
-                            settleConn = null;
-                        }
-                    }
-                }
-            }
-            finally
-            {
-                if (settleConn is not null)
-                {
-                    await settleConn.DisposeAsync();
-                }
+                settled += await SettleOverdueQueueCandidateSafeAsync(
+                    dataSource,
+                    serviceSchema,
+                    batch[i],
+                    cutoff,
+                    activations,
+                    programs,
+                    routes,
+                    transactions,
+                    cancellationToken,
+                    logger);
             }
 
             if (batch.Count < 64)
@@ -627,6 +689,197 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
         }
 
         return settled;
+    }
+
+    private static async ValueTask<(string? CursorPool, long CursorSeq)> ReadOverdueKernelQueuePageAsync(
+        NpgsqlDataSource dataSource,
+        string serviceSchema,
+        DateTimeOffset cutoff,
+        string? cursorPool,
+        long cursorSeq,
+        List<OverdueKernelQueueCandidate> batch,
+        CancellationToken cancellationToken)
+    {
+        batch.Clear();
+        await using var readScope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        await using var cmd = new NpgsqlCommand(SelectOverdueKernelQueueSql, readScope.Connection);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(serviceSchema)
+            .TimestampTz(cutoff)
+            .Text(cursorPool)
+            .BigInt(cursorPool is not null ? cursorSeq : null);
+
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var row = PgRowReader.Over(reader);
+            string pool = row.String(0);
+            long seq = row.Int64(1);
+            cursorPool = pool;
+            cursorSeq = seq;
+            batch.Add(new OverdueKernelQueueCandidate(
+                pool,
+                seq,
+                row.Guid(2),
+                row.String(3),
+                row.String(4),
+                row.Int32(5),
+                row.String(6),
+                row.String(7),
+                row.String(8),
+                row.StringOrNull(9),
+                row.StringOrNull(10),
+                row.StringOrNull(11),
+                row.StringOrNull(12),
+                row.DateTimeOffset(13),
+                row.String(14),
+                row.String(15),
+                row.Int64(16),
+                row.Int32(17)));
+        }
+
+        return (cursorPool, cursorSeq);
+    }
+
+    private static async ValueTask<int> SettleOverdueQueueCandidateSafeAsync(
+        NpgsqlDataSource dataSource,
+        string serviceSchema,
+        OverdueKernelQueueCandidate candidate,
+        DateTimeOffset cutoff,
+        WorkflowActivationCatalog? activations,
+        WorkflowProgramResolver? programs,
+        DurableDispatchRoutes? routes,
+        WorkflowTransactions? transactions,
+        CancellationToken cancellationToken,
+        ILogger? logger)
+    {
+        try
+        {
+            return await SettleOverdueQueueCandidateCoreAsync(
+                dataSource,
+                serviceSchema,
+                candidate,
+                cutoff,
+                activations,
+                programs,
+                routes,
+                transactions,
+                cancellationToken);
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            if (logger is not null)
+            {
+                LogSweepFailure(logger, error);
+            }
+
+            return 0;
+        }
+    }
+
+    private static async ValueTask<int> SettleOverdueQueueCandidateCoreAsync(
+        NpgsqlDataSource dataSource,
+        string serviceSchema,
+        OverdueKernelQueueCandidate candidate,
+        DateTimeOffset cutoff,
+        WorkflowActivationCatalog? activations,
+        WorkflowProgramResolver? programs,
+        DurableDispatchRoutes? routes,
+        WorkflowTransactions? transactions,
+        CancellationToken cancellationToken)
+    {
+        var planned = PlanOverdueQueuedStartFailure(
+            candidate,
+            cutoff,
+            activations,
+            programs,
+            routes);
+        if (planned.LeaveAlone)
+        {
+            return 0;
+        }
+
+        if (!planned.ShouldSettle)
+        {
+            return await CommitOverdueCandidateContinuationAsync(
+                dataSource,
+                serviceSchema,
+                candidate,
+                planned.Transition,
+                activations,
+                routes,
+                transactions,
+                cutoff,
+                cancellationToken);
+        }
+
+        await using var settleScope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        await using var fence = await Kernel.WorkflowKernel.EnterFenceAsync(
+            Recovery.KernelRecoveryFence.Of(dataSource),
+            cancellationToken);
+        await using var settleCmd = new NpgsqlCommand(SettleOverdueKernelQueueRowSql, settleScope.Connection);
+        PgParamBuilder.For(settleCmd.Parameters)
+            .Text(candidate.Pool)
+            .BigInt(candidate.QueuedSeq)
+            .Text(candidate.Tenant)
+            .Text(candidate.WorkflowName)
+            .Int(candidate.WorkflowVersion)
+            .Text(candidate.Scope)
+            .Text(planned.Status)
+            .Text(serviceSchema)
+            .Text(planned.StateJson)
+            .Text(planned.LoopsJson);
+        return await fence.ScalarStatementAsync(settleCmd, cancellationToken) is true ? 1 : 0;
+    }
+
+    private static async ValueTask<int> CommitOverdueCandidateContinuationAsync(
+        NpgsqlDataSource dataSource,
+        string serviceSchema,
+        OverdueKernelQueueCandidate candidate,
+        DurableCoordinator.EmbeddedKernelTransition? contTransition,
+        WorkflowActivationCatalog? activations,
+        DurableDispatchRoutes? routes,
+        WorkflowTransactions? transactions,
+        DateTimeOffset cutoff,
+        CancellationToken cancellationToken)
+    {
+        if (contTransition is null || activations is null)
+        {
+            return 0;
+        }
+
+        var kernelRun = new Kernel.WorkflowKernel.Run(
+            candidate.WorkflowName,
+            candidate.WorkflowVersion,
+            candidate.Scope,
+            candidate.DeploymentId,
+            candidate.GraphDigest,
+            candidate.Generation);
+        var applied = await EmbeddedWorkflowKernelStore.CommitOverdueKernelContinuationAsync(
+            dataSource,
+            serviceSchema,
+            candidate.Pool,
+            candidate.Tenant,
+            kernelRun,
+            candidate.Revision,
+            candidate.RunOriginJson,
+            contTransition,
+            activations,
+            routes,
+            transactions,
+            cutoff,
+            cancellationToken);
+        if (!applied.Applied)
+        {
+            return 0;
+        }
+
+        if (transactions is not null)
+        {
+            EmbeddedWorkflowKernelStore.NotifyKernelAfterTransitionCommit(transactions, applied);
+        }
+
+        return 1;
     }
 
     private static OverduePlan PlanOverdueQueuedStartFailure(
@@ -668,8 +921,7 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
             ? null
             : JsonSerializer.Deserialize(candidate.StagedJson, DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch);
 
-        using var stateDoc = JsonDocument.Parse(candidate.StateJson);
-        JsonElement state = stateDoc.RootElement.Clone();
+        JsonElement state = DetachedJson.ParseElement(candidate.StateJson);
         var loops = string.IsNullOrWhiteSpace(candidate.LoopsJson) || candidate.LoopsJson == "{}"
             ? ImmutableDictionary<string, int>.Empty
             : JsonSerializer.Deserialize(candidate.LoopsJson, DurableDefaultJsonContext.Default.ImmutableDictionaryStringInt32)

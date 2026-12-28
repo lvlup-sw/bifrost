@@ -3,6 +3,7 @@ using NpgsqlTypes;
 
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 
 namespace Bifrost.Durable.Allocation;
 
@@ -115,7 +116,7 @@ public sealed partial class PostgresAllocator
                 ON g.tenant = ci.tenant AND g.scope = ci.scope AND g.generation = ci.generation
             ORDER BY ci.work_id
             LIMIT $3
-            """, pools.ToArray(), after, limit);
+            """, pools as string[] ?? [.. pools], after, limit);
         await using var rows = await command.ExecuteReaderAsync(cancellationToken);
         var candidates = new List<SupervisionCandidate>();
         while (await rows.ReadAsync(cancellationToken))
@@ -130,16 +131,36 @@ public sealed partial class PostgresAllocator
     internal static async Task<int> ExpireOwnedLeasesAsync(
         NpgsqlDataSource source, IReadOnlyCollection<SupervisedClaim> claims, CancellationToken cancellationToken)
     {
-        await using var command = source.CreateCommand("""
+        int count = claims.Count;
+        if (count == 0)
+        {
+            return 0;
+        }
+
+        using var tenants = PooledUnnestColumn<string>.Rent(count);
+        using var workIds = PooledUnnestColumn<Guid>.Rent(count);
+        using var leaseIds = PooledUnnestColumn<Guid>.Rent(count);
+        int index = 0;
+        foreach (var claim in claims)
+        {
+            tenants[index] = claim.Address.Tenant;
+            workIds[index] = claim.WorkId;
+            leaseIds[index] = claim.LeaseId;
+            index++;
+        }
+
+        await using var scope = await WorkflowConnectionScope.OpenAsync(source, cancellationToken);
+        await using var command = new NpgsqlCommand("""
             UPDATE bifrost_allocation.intent AS i
             SET lease_expires_at = clock_timestamp()
             FROM unnest($1::text[], $2::uuid[], $3::uuid[]) AS owned(tenant, work_id, lease_id)
             WHERE i.tenant = owned.tenant AND i.work_id = owned.work_id AND i.lease_id = owned.lease_id
                 AND i.lease_expires_at > clock_timestamp() AND i.outcome_kind IS NULL
-            """);
-        command.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = claims.Select(claim => claim.Address.Tenant).ToArray() });
-        command.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = claims.Select(claim => claim.WorkId).ToArray() });
-        command.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = claims.Select(claim => claim.LeaseId).ToArray() });
+            """, scope.Connection);
+        PgParamBuilder.For(command.Parameters)
+            .Array(NpgsqlDbType.Text, tenants)
+            .Array(NpgsqlDbType.Uuid, workIds)
+            .Array(NpgsqlDbType.Uuid, leaseIds);
         return await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -198,18 +219,18 @@ public sealed partial class PostgresAllocator
         TimeSpan duration,
         CancellationToken cancellationToken)
     {
-        if (claims.Count == 0)
+        int count = claims.Count;
+        if (count == 0)
         {
             return [];
         }
 
-        int count = claims.Count;
-        var tenants = new string[count];
-        var scopes = new string[count];
-        var generations = new long[count];
-        var invocations = new Guid[count];
-        var workIds = new Guid[count];
-        var leaseIds = new Guid[count];
+        using var tenants = PooledUnnestColumn<string>.Rent(count);
+        using var scopes = PooledUnnestColumn<string>.Rent(count);
+        using var generations = PooledUnnestColumn<long>.Rent(count);
+        using var invocations = PooledUnnestColumn<Guid>.Rent(count);
+        using var workIds = PooledUnnestColumn<Guid>.Rent(count);
+        using var leaseIds = PooledUnnestColumn<Guid>.Rent(count);
         for (int i = 0; i < count; i++)
         {
             var item = claims[i];
@@ -221,45 +242,64 @@ public sealed partial class PostgresAllocator
             leaseIds[i] = item.LeaseId;
         }
 
-        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
-        await using var command = new NpgsqlCommand(RenewLeaseBatchSql, connection);
-        command.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenants });
-        command.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = scopes });
-        command.Parameters.Add(new NpgsqlParameter<long[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, TypedValue = generations });
-        command.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = invocations });
-        command.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = workIds });
-        command.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = leaseIds });
-        command.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = duration });
+        await using var scope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        await using var command = new NpgsqlCommand(RenewLeaseBatchSql, scope.Connection);
+        PgParamBuilder.For(command.Parameters)
+            .Array(NpgsqlDbType.Text, tenants)
+            .Array(NpgsqlDbType.Text, scopes)
+            .Array(NpgsqlDbType.Bigint, generations)
+            .Array(NpgsqlDbType.Uuid, invocations)
+            .Array(NpgsqlDbType.Uuid, workIds)
+            .Array(NpgsqlDbType.Uuid, leaseIds)
+            .Interval(duration);
 
-        var renewed = new HashSet<Guid>(count);
-        List<SupervisedClaim>? busy = null;
-        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+        var (renewed, busy) = await ReadRenewLeaseBatchResultsAsync(command, claims, cancellationToken);
+        if (busy is null)
         {
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                if (await reader.IsDBNullAsync(1, cancellationToken))
-                {
-                    (busy ??= []).Add(claims[checked((int)reader.GetInt64(0) - 1)]);
-                }
-                else
-                {
-                    renewed.Add(reader.GetGuid(1));
-                }
-            }
+            return renewed;
         }
 
-        if (busy is not null)
-        {
-            foreach (var claim in busy)
-            {
-                if (await RetryBusyRenewalAsync(connection, claim, duration, cancellationToken))
-                {
-                    renewed.Add(claim.WorkId);
-                }
-            }
-        }
-
+        await RetryBusyRenewalsAsync(scope.Connection, busy, renewed, duration, cancellationToken);
         return renewed;
+    }
+
+    private static async Task<(HashSet<Guid> Renewed, List<SupervisedClaim>? Busy)> ReadRenewLeaseBatchResultsAsync(
+        NpgsqlCommand command,
+        IReadOnlyList<SupervisedClaim> claims,
+        CancellationToken cancellationToken)
+    {
+        var renewed = new HashSet<Guid>(claims.Count);
+        List<SupervisedClaim>? busy = null;
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var row = PgRowReader.Over(reader);
+            if (row.GuidOrNull(1) is { } renewedWorkId)
+            {
+                renewed.Add(renewedWorkId);
+                continue;
+            }
+
+            (busy ??= []).Add(claims[checked((int)row.Int64(0) - 1)]);
+        }
+
+        return (renewed, busy);
+    }
+
+    private static async Task RetryBusyRenewalsAsync(
+        NpgsqlConnection connection,
+        List<SupervisedClaim> busy,
+        HashSet<Guid> renewed,
+        TimeSpan duration,
+        CancellationToken cancellationToken)
+    {
+        foreach (var claim in busy)
+        {
+            if (await RetryBusyRenewalAsync(connection, claim, duration, cancellationToken))
+            {
+                renewed.Add(claim.WorkId);
+            }
+        }
     }
 
     /// <summary>Recheck the generation and acquire the intent before sampling the expiry clock.</summary>
