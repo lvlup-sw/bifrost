@@ -52,10 +52,17 @@ public sealed partial class ServerWorkflowRuntime
 
     internal async Task WaitForRecoveredTasksAsync(CancellationToken cancellationToken)
     {
-        Task[] snapshot = [.. this.activeRecoveredTasks.Values.Select(static grant => grant.Completion.Task)];
-        if (snapshot.Length == 0)
+        var grants = this.activeRecoveredTasks.Values;
+        if (grants.Count == 0)
         {
             return;
+        }
+
+        var snapshot = new Task[grants.Count];
+        int index = 0;
+        foreach (var grant in grants)
+        {
+            snapshot[index++] = grant.Completion.Task;
         }
 
         await Task.WhenAll(snapshot).WaitAsync(cancellationToken);
