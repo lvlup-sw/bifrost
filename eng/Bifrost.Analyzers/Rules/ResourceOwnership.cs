@@ -127,6 +127,11 @@ internal sealed class ResourceOwnership
     private bool Classify(ITypeSymbol type)
     {
         var effective = RoslynSymbols.UnwrapNullable(type) ?? type;
+        if (effective is ITypeParameterSymbol parameter)
+        {
+            return this.RequiresScopedTypeArgument(parameter, new HashSet<ITypeParameterSymbol>(SymbolEqualityComparer.Default));
+        }
+
         if (effective is not INamedTypeSymbol named)
         {
             return this.IsDisposable(effective);
@@ -143,6 +148,26 @@ internal sealed class ResourceOwnership
             || TypeNames.Attribute(definition, MustScopeAttribute) is not null
             || TypeNames.Attribute(definition, "Bifrost.Schema.Conventions.MustScopeResourceAttribute") is not null
             || (this.required.Count != 0 && this.required.Contains(TypeNames.FullName(definition)));
+    }
+
+    // AllInterfaces omits directly constrained interfaces on a type parameter. Follow type-parameter
+    // constraints as well, guarding against cycles while the user's generic declaration is incomplete.
+    private bool RequiresScopedTypeArgument(ITypeParameterSymbol parameter, HashSet<ITypeParameterSymbol> visited)
+    {
+        if (!visited.Add(parameter))
+        {
+            return false;
+        }
+
+        foreach (var constraint in parameter.ConstraintTypes)
+        {
+            if (constraint is ITypeParameterSymbol other ? this.RequiresScopedTypeArgument(other, visited) : this.NeedsScope(constraint))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private bool IsDisposable(ITypeSymbol type)

@@ -26,8 +26,8 @@ namespace Bifrost.Analyzers.Rules;
 /// or its block tests for such a type or reads a member of one, such as <c>SqlState</c> or <c>IsTransient</c>. A call
 /// in the filter or the block that takes the exception also counts when it calls a classifier: a method of a declared
 /// retry owner, such as <c>PostgresTransientRetry.IsTransientFault</c>, or a method of the same compilation whose own
-/// body tests for a Postgres fault. So a predicate such as <c>IsTransient(ex)</c> does not hide the retry. The rule
-/// reads the body of the called method only; it does not follow the calls of that body.
+/// body tests for a Postgres fault. Follow calls that forward the exception, visiting each method once so mutually
+/// recursive predicates and calls to a shared classifier cannot hide a retry or exhaust the stack.
 /// </para>
 /// <para>
 /// The clause lets the loop run again when the end of its block is reachable, or when it leaves the block with
@@ -127,11 +127,11 @@ internal sealed class CanonicalPostgresPlumbingRetryLoop
             return null;
         }
 
-        return this.FaultIn(clause.Filter?.FilterExpression, model, follow: true, cancellationToken)
-            ?? this.FaultIn(clause.Block, model, follow: true, cancellationToken);
+        return this.FaultIn(clause.Filter?.FilterExpression, model, pending: null, cancellationToken)
+            ?? this.FaultIn(clause.Block, model, pending: null, cancellationToken);
     }
 
-    private string? FaultIn(SyntaxNode? node, SemanticModel model, bool follow, CancellationToken cancellationToken)
+    private string? FaultIn(SyntaxNode? node, SemanticModel model, Queue<IMethodSymbol>? pending, CancellationToken cancellationToken)
     {
         var root = node is null ? null : model.GetOperation(node, cancellationToken);
         if (root is null)
@@ -141,7 +141,7 @@ internal sealed class CanonicalPostgresPlumbingRetryLoop
 
         foreach (var operation in root.DescendantsAndSelf())
         {
-            var fault = this.FaultOf(operation, model, follow, cancellationToken);
+            var fault = this.FaultOf(operation, model, pending, cancellationToken);
             if (fault is not null)
             {
                 return fault;
@@ -151,7 +151,7 @@ internal sealed class CanonicalPostgresPlumbingRetryLoop
         return null;
     }
 
-    private string? FaultOf(IOperation operation, SemanticModel model, bool follow, CancellationToken cancellationToken)
+    private string? FaultOf(IOperation operation, SemanticModel model, Queue<IMethodSymbol>? pending, CancellationToken cancellationToken)
     {
         var tested = TestedType(operation);
         if (CanonicalPostgresPlumbingSymbols.IsOrDerivesFrom(tested, this.symbols.Faults))
@@ -159,12 +159,19 @@ internal sealed class CanonicalPostgresPlumbingRetryLoop
             return Display(tested);
         }
 
-        if (!follow || operation is not IInvocationOperation call || !this.TakesAFault(call))
+        if (operation is not IInvocationOperation call || !this.TakesAFault(call))
         {
             return null;
         }
 
-        return this.ClassifiedFault(call.TargetMethod.OriginalDefinition, model, cancellationToken);
+        var method = call.TargetMethod.OriginalDefinition;
+        if (pending is null)
+        {
+            return this.ClassifiedFault(method, model, cancellationToken);
+        }
+
+        pending.Enqueue(method);
+        return null;
     }
 
     /// <summary>Tells whether a call takes an exception that can be a Postgres fault: a caught <c>Exception</c>, not an <c>object</c>.</summary>
@@ -184,20 +191,44 @@ internal sealed class CanonicalPostgresPlumbingRetryLoop
 
     private string? ClassifiedFault(IMethodSymbol method, SemanticModel model, CancellationToken cancellationToken)
     {
-        if (this.owners.Count != 0 && method.ContainingType is { } owner && this.owners.Contains(TypeNames.FullName(owner)))
-        {
-            return TypeNames.FullName(owner) + "." + method.Name;
-        }
-
         if (!this.classifiers.TryGetValue(method, out var known))
         {
-            known = this.classifiers.GetOrAdd(method, this.BodyFault(method, model, cancellationToken));
+            known = this.classifiers.GetOrAdd(method, this.FindFault(method, model, cancellationToken));
         }
 
         return known.Length == 0 ? null : known;
     }
 
-    private string BodyFault(IMethodSymbol method, SemanticModel model, CancellationToken cancellationToken)
+    private string FindFault(IMethodSymbol root, SemanticModel model, CancellationToken cancellationToken)
+    {
+        var pending = new Queue<IMethodSymbol>();
+        var visited = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        pending.Enqueue(root);
+        while (pending.Count != 0)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var method = pending.Dequeue();
+            if (!visited.Add(method))
+            {
+                continue;
+            }
+
+            if (this.owners.Count != 0 && method.ContainingType is { } owner && this.owners.Contains(TypeNames.FullName(owner)))
+            {
+                return TypeNames.FullName(owner) + "." + method.Name;
+            }
+
+            var found = this.BodyFault(method, model, pending, cancellationToken);
+            if (found.Length != 0)
+            {
+                return found;
+            }
+        }
+
+        return string.Empty;
+    }
+
+    private string BodyFault(IMethodSymbol method, SemanticModel model, Queue<IMethodSymbol> pending, CancellationToken cancellationToken)
     {
         if (!SymbolEqualityComparer.Default.Equals(method.ContainingAssembly, model.Compilation.Assembly)
             || !RoslynSymbols.TryGetFirstSyntax<SyntaxNode>(method, cancellationToken, out var declaration))
@@ -213,7 +244,7 @@ internal sealed class CanonicalPostgresPlumbingRetryLoop
         }
 
         var bodyModel = declaration.SyntaxTree == model.SyntaxTree ? model : model.Compilation.GetSemanticModel(declaration.SyntaxTree);
-        return this.FaultIn(body, bodyModel, follow: false, cancellationToken) ?? string.Empty;
+        return this.FaultIn(body, bodyModel, pending, cancellationToken) ?? string.Empty;
     }
 
     private static ITypeSymbol? TestedType(IOperation operation) => operation switch

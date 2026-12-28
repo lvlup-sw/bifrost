@@ -533,8 +533,9 @@ public sealed class ZeroArrowControlFlowRuleTests
 
         await Assert.That(result.CompilerErrors).IsEmpty();
         var reported = result.Diagnostics.Where(diagnostic => !diagnostic.IsSuppressed).ToList();
-        await Assert.That(reported.Select(diagnostic => diagnostic.Id)).IsEquivalentTo([BfiCatalog.Bfi000]);
-        await Assert.That(Message(reported[0])).Contains("disables " + BfiCatalog.Bfi019 + " with #pragma");
+        await Assert.That(reported.Select(diagnostic => diagnostic.Id)).IsEquivalentTo([BfiCatalog.Bfi000, BfiCatalog.Bfi019]);
+        var guard = reported.Single(diagnostic => diagnostic.Id == BfiCatalog.Bfi000);
+        await Assert.That(Message(guard)).Contains("disables " + BfiCatalog.Bfi019 + " with #pragma");
     }
 
     /// <summary>Generated source is not authored: the same text fails in a source file and is not checked under <c>obj/</c>.</summary>

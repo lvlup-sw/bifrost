@@ -133,6 +133,34 @@ public sealed class CanonicalPostgresPlumbingRuleTests
         await Assert.That(run.Findings[0].Message).Contains(RetryEntry);
     }
 
+    [Test]
+    public async Task ForwardedExceptionClassifiersAreCheckedAcrossCycles()
+    {
+        var run = await RunAsync("""
+            namespace Fixture;
+            public static class Caller
+            {
+                private static bool First(Exception error) => Second(error);
+                private static bool Second(Exception error) => First(error) || Classify(error);
+                private static bool Classify(Exception error) => error is PostgresException { SqlState: "40001" };
+                private static bool Other(Exception error) => Other(error);
+
+                public static void Run()
+                {
+                    while (true)
+                    {
+                        try { return; }
+                        catch (Exception ex) when (First(ex)) { continue; }
+                        catch (Exception ex) when (Other(ex)) { continue; }
+                    }
+                }
+            }
+            """);
+
+        await Assert.That(run.Ids).IsEquivalentTo([BfiCatalog.Bfi020]);
+        await Assert.That(run.Findings.Single().Message).Contains("'retry loop over Npgsql.PostgresException'");
+    }
+
     /// <summary>Each loop kind counts, and a <c>break</c> that only leaves a <c>switch</c> does not leave the loop.</summary>
     /// <param name="open">The loop header and the statements before the <c>try</c>.</param>
     /// <param name="close">The statements after the catch.</param>
@@ -1202,7 +1230,7 @@ public sealed class CanonicalPostgresPlumbingRuleTests
         await Assert.That(found).Contains("WorkflowConnectionScope " + BfiCatalog.Bfi011 + " NpgsqlDataSource.OpenConnectionAsync");
         await Assert.That(found).Contains("PostgresNotificationSession " + BfiCatalog.Bfi001 + " NpgsqlConnection.WaitAsync");
         await Assert.That(found).Contains("PostgresNotificationSession " + BfiCatalog.Bfi001 + " NpgsqlConnection.Notification");
-        await Assert.That(found).Contains("PostgresTransientRetry " + BfiCatalog.Bfi020 + " retry loop over System.Data.Common.DbException");
+        await Assert.That(found).Contains("PostgresTransientRetry " + BfiCatalog.Bfi020 + " retry loop over Npgsql.PostgresException");
         await Assert.That(found.Where(entry => entry.Contains("AddWithValue", StringComparison.Ordinal) || entry.Contains("NpgsqlCommandBuilder", StringComparison.Ordinal)).ToList()).IsEmpty();
     }
 
