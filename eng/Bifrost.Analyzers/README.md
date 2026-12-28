@@ -92,7 +92,15 @@ No checks yet. It will reject raw `ArrayPool` rentals, buffer writer clones, unb
 
 ### BFI022, `CanonicalJsonBufferRule`
 
-No checks yet. It will reject thread-static and direct `Utf8JsonWriter` use, ad-hoc canonical JSON and cloned document roots outside the canonical JSON owners.
+Active for every project under `src/`. It has three clauses, and each has its own owner list and its own replacement text in `scopes.json`. The shared `owners` key must stay empty, so no entry exempts a type from all three.
+
+| Clause | It rejects | Owners (`lists`) | Replacement (`settings`) |
+|---|---|---|---|
+| Writer | `new Utf8JsonWriter(...)`. A `[ThreadStatic]` field, a `[field: ThreadStatic]` auto-property or a `ThreadLocal<T>` field that holds a `Utf8JsonWriter` or an `IBufferWriter<byte>` implementation, also in an array, a tuple or a holder class of the same assembly | `writerOwners` | `writerEntryPoint` |
+| Sort | A library sort (`Sort`, `Order`, `OrderBy...`, `ToSorted...`, `ToImmutableSorted...`) or a sorted collection over `JsonProperty` values, over a sequence from `JsonElement.EnumerateObject()` that keeps the property or its name, or over a local that the same method fills with property names | `sortOwners` | `sortEntryPoint` |
+| Detach | `JsonElement.Clone()` on the `RootElement` of a document that the same method got from a static factory of `JsonDocument`, directly or through a local | `detachOwners` | `detachEntryPoint` |
+
+A sort of the values of an object, a clone of a nested element, and a clone of the root of a document that a parameter or a field supplies are valid. The checks read one method body: a sequence that another method fills, and a sort that is written by hand, are out of reach.
 
 ### BFI023, `CancellationAndDeadlineScopeRule`
 
