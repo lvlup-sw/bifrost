@@ -102,14 +102,13 @@ internal readonly struct WorkflowConnectionScope : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(dataSource);
         ArgumentOutOfRangeException.ThrowIfNegative(count);
-        var scopes = new WorkflowConnectionScope[count];
         var tasks = new Task[count];
-        var batch = new Batch(scopes);
+        var batch = new Batch(count);
         try
         {
             for (int index = 0; index < count; index++)
             {
-                tasks[index] = OpenSlotAsync(scopes, index, dataSource, cancellationToken);
+                tasks[index] = batch.OpenSlotAsync(index, dataSource, cancellationToken);
             }
 
             await Task.WhenAll(tasks);
@@ -122,31 +121,29 @@ internal readonly struct WorkflowConnectionScope : IAsyncDisposable
         }
     }
 
-    private static async Task OpenSlotAsync(
-        WorkflowConnectionScope[] scopes,
-        int index,
-        NpgsqlDataSource dataSource,
-        CancellationToken cancellationToken)
-    {
-        scopes[index] = await OpenAsync(dataSource, cancellationToken);
-    }
-
     /// <summary>Owns all the slots of a bounded pool warm-up, including partially opened batches.</summary>
     [MustScopeResource]
     [ResourcePrimitive]
-    internal readonly struct Batch(WorkflowConnectionScope[] scopes) : IAsyncDisposable
+    internal readonly struct Batch(int count) : IAsyncDisposable
     {
-        internal int Count => scopes.Length;
+        private readonly WorkflowConnectionScope[] scopes = new WorkflowConnectionScope[count];
 
-        internal NpgsqlConnection this[int index] => scopes[index].Connection;
+        internal int Count => this.scopes.Length;
+
+        internal NpgsqlConnection this[int index] => this.scopes[index].Connection;
+
+        internal async Task OpenSlotAsync(int index, NpgsqlDataSource dataSource, CancellationToken cancellationToken)
+        {
+            this.scopes[index] = await OpenAsync(dataSource, cancellationToken);
+        }
 
         /// <inheritdoc/>
         public ValueTask DisposeAsync()
         {
-            var tasks = new Task[scopes.Length];
-            for (int index = 0; index < scopes.Length; index++)
+            var tasks = new Task[this.scopes.Length];
+            for (int index = 0; index < this.scopes.Length; index++)
             {
-                tasks[index] = scopes[index].DisposeAsync().AsTask();
+                tasks[index] = this.scopes[index].DisposeAsync().AsTask();
             }
 
             return new ValueTask(Task.WhenAll(tasks));

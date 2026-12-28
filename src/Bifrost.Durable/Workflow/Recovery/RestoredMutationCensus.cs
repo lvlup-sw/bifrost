@@ -123,8 +123,16 @@ internal static class RestoredMutationCensus
     private static async Task ReadReceiptsAsync(NpgsqlTransaction restored, RecoveryScopeEvidence evidence,
         IReadOnlyCollection<RecoveryRewindPermit> permits, Dictionary<Guid, RestoredReceipt> receipts, bool ingress, CancellationToken cancellationToken)
     {
-        var relevant = permits.Where(permit => permit.RequiresWorkloadReceipt && (permit.Mutation == RecoveryMutation.Ingress) == ingress);
-        int count = relevant.Count();
+        using var buffer = PooledUnnestColumn<Guid>.Rent(permits.Count);
+        int count = 0;
+        foreach (var permit in permits)
+        {
+            if (permit.RequiresWorkloadReceipt && (permit.Mutation == RecoveryMutation.Ingress) == ingress)
+            {
+                buffer[count++] = permit.PermitId;
+            }
+        }
+
         if (count == 0)
         {
             return;
@@ -141,13 +149,7 @@ internal static class RestoredMutationCensus
             }
         }
 
-        using var permitIds = PooledUnnestColumn<Guid>.Rent(count);
-        int index = 0;
-        foreach (var permit in relevant)
-        {
-            permitIds[index++] = permit.PermitId;
-        }
-
+        using var permitIds = PooledUnnestColumn<Guid>.WrapBorrowed(buffer.Segment.Array ?? Array.Empty<Guid>(), count);
         const string Select = "SELECT permit_id, epoch, operation_id, (installation = $2 AND tenant = $3 AND scope = $4) IS TRUE, ";
         const string Match = " WHERE permit_id = ANY($1)";
         string sql = ingress
