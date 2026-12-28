@@ -9,6 +9,8 @@ using EffectScope = (string Tenant, string EffectScope);
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
+using Bifrost.Concurrency;
+
 namespace Bifrost.Execution;
 
 /// <summary>Identifies a memoized sub-step scoped to an authorized tenant and stable effect root.</summary>
@@ -222,7 +224,7 @@ public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
         }
 
         this.effectsCount--;
-        foreach (var pair in entries) pair.Value.Operation?.Gate.Dispose();
+        foreach (var pair in entries) pair.Value.Operation?.Dispose();
         this.UntrackGuidScopeIfAbsentLocked(key);
     }
 
@@ -303,17 +305,27 @@ public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
 
     // Pin the supplier and schema even if the callback throws. A schema-less ordinary
     // memo must never satisfy a metered read or overwrite a pending operation.
-    internal OperationMemo BindOperation(AttemptStepKey key, string dependency, string schemaId)
+    internal ValueTask<AsyncMutex.Lease> AcquireOperationAsync(
+        AttemptStepKey key, string dependency, string schemaId, CancellationToken token, out OperationMemo memo)
     {
         var steps = this.GetSteps((key.Tenant, key.EffectScope));
-        var entry = steps.GetOrAdd(key.StepKey, static (_, binding) =>
-            new Entry(default, binding.Schema, new OperationMemo(binding.Dependency)), (Dependency: dependency, Schema: schemaId));
+        if (!steps.TryGetValue(key.StepKey, out var entry))
+        {
+            using var candidate = ResourceAcquisition.Own(new OperationMemo(dependency));
+            entry = steps.GetOrAdd(key.StepKey, new Entry(default, schemaId, candidate.Value));
+            if (ReferenceEquals(entry.Operation, candidate.Value))
+            {
+                candidate.CommitTo(steps);
+            }
+        }
+
         if (entry.Operation is not { } operation || operation.Dependency != dependency || entry.SchemaId != schemaId)
         {
             throw new InvalidOperationException("The step was bound to a different operation or schema.");
         }
 
-        return operation;
+        memo = operation;
+        return operation.Gate.AcquireAsync(token);
     }
 
     private static void RequireOrdinaryStep(Entry entry)
@@ -322,11 +334,13 @@ public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
             throw new InvalidOperationException("The step is reserved for a metered operation.");
     }
 
-    internal sealed class OperationMemo(string dependency)
+    internal sealed class OperationMemo(string dependency) : IDisposable
     {
         internal string Dependency { get; } = dependency;
-        internal SemaphoreSlim Gate { get; } = new(1, 1);
+        internal AsyncMutex Gate { get; } = new();
         internal JsonElement? Result { get; set; }
+
+        public void Dispose() => this.Gate.Dispose();
     }
 
     private readonly record struct Entry(JsonElement Value, string? SchemaId, OperationMemo? Operation = null);

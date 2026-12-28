@@ -57,7 +57,18 @@ internal sealed class LocalOperations(InMemoryAttemptStepMemoizer memoizer)
         FrozenDictionary<string, LocalDependency> resources, Func<JobAttemptContext, TInput, CancellationToken, ValueTask<TResult>> handler,
         LocalPool? pool = null, string fairnessKey = "")
     {
-        return (context, input, token) => this.RunBoundAsync(resources, handler, pool, fairnessKey, context, input, token);
+        return new BoundOperation<TInput, TResult>(this, resources, handler, pool, fairnessKey).InvokeAsync;
+    }
+
+    private sealed class BoundOperation<TInput, TResult>(
+        LocalOperations owner,
+        FrozenDictionary<string, LocalDependency> resources,
+        Func<JobAttemptContext, TInput, CancellationToken, ValueTask<TResult>> handler,
+        LocalPool? pool,
+        string fairnessKey)
+    {
+        internal ValueTask<TResult> InvokeAsync(JobAttemptContext context, TInput input, CancellationToken token) =>
+            owner.RunBoundAsync(resources, handler, pool, fairnessKey, context, input, token);
     }
 
     private async ValueTask<TResult> RunBoundAsync<TInput, TResult>(
@@ -185,9 +196,7 @@ internal sealed class LocalOperations(InMemoryAttemptStepMemoizer memoizer)
             var signal = linked.Token;
             var key = new AttemptStepKey(issued.Tenant, issued.EffectId.ToString("N"), stepKey);
             signal.ThrowIfCancellationRequested();
-            var memo = owner.Memoizer.BindOperation(key, dependency, schemaId);
-            await memo.Gate.WaitAsync(signal);
-            using var gateScope = new MemoGateScope(memo.Gate);
+            using var gate = await owner.Memoizer.AcquireOperationAsync(key, dependency, schemaId, signal, out var memo);
             if (memo.Result is { } cached) return AttemptStepMemoizerRunner.DeserializeStepValue(cached, typeInfo);
 
             signal.ThrowIfCancellationRequested();
@@ -243,13 +252,6 @@ internal sealed class LocalOperations(InMemoryAttemptStepMemoizer memoizer)
                     }
                 }
             }
-        }
-
-        [Bifrost.Conventions.MustScopeResource]
-        [Bifrost.Conventions.ResourcePrimitive]
-        private readonly struct MemoGateScope(SemaphoreSlim gate) : IDisposable
-        {
-            public void Dispose() => gate.Release();
         }
 
         [Bifrost.Conventions.MustScopeResource]
