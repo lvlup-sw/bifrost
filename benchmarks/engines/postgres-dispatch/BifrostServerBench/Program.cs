@@ -1225,20 +1225,20 @@ internal static partial class Program
     {
         string? sql = Environment.GetEnvironmentVariable("BIFROST_BENCH_WHATIF") switch
         {
-            "nocounters" => """
+            "nocounters" => CommentPrefix + """
                 ALTER TABLE bifrost_allocation.intent DISABLE TRIGGER log_inserted_work;
                 ALTER TABLE bifrost_allocation.intent DISABLE TRIGGER log_admitted_work;
                 """,
-            "nocounters-nofk" => """
+            "nocounters-nofk" => CommentPrefix + """
                 ALTER TABLE bifrost_allocation.intent DISABLE TRIGGER log_inserted_work;
                 ALTER TABLE bifrost_allocation.intent DISABLE TRIGGER log_admitted_work;
                 ALTER TABLE bifrost_allocation.intent DROP CONSTRAINT intent_tenant_scope_fkey;
                 """,
-            "fastexit" => """
+            "fastexit" => CommentPrefix + """
                 CREATE OR REPLACE FUNCTION bifrost_allocation.log_inserted_work() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RETURN NULL; END $f$;
                 CREATE OR REPLACE FUNCTION bifrost_allocation.log_admitted_work() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RETURN NULL; END $f$;
                 """,
-            "bare-carrier" => """
+            "bare-carrier" => CommentPrefix + """
                 DO $w$
                 DECLARE r record;
                 BEGIN
@@ -1254,12 +1254,12 @@ internal static partial class Program
                 END
                 $w$;
                 """,
-            "no-checkpoints" => """
+            "no-checkpoints" => CommentPrefix + """
                 CREATE FUNCTION bifrost_server.whatif_skip_row() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RETURN NULL; END $f$;
                 CREATE TRIGGER whatif_skip BEFORE INSERT ON bifrost_server.workflow_checkpoint
                     FOR EACH ROW EXECUTE FUNCTION bifrost_server.whatif_skip_row();
                 """,
-            "bare-carrier-no-checkpoints" => """
+            "bare-carrier-no-checkpoints" => CommentPrefix + """
                 DO $w$
                 DECLARE r record;
                 BEGIN
@@ -1288,7 +1288,7 @@ internal static partial class Program
 
         await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(harnessConn);
         var conn = connScope.Connection;
-        await using var cmd = new NpgsqlCommand(CommentPrefix + sql, conn);
+        await using var cmd = new NpgsqlCommand(sql, conn);
         await cmd.ExecuteNonQueryAsync();
         await Console.Error.WriteLineAsync("what-if applied: " + Environment.GetEnvironmentVariable("BIFROST_BENCH_WHATIF"));
     }
@@ -1353,10 +1353,7 @@ internal static partial class Program
             await flush.ExecuteNonQueryAsync();
         }
 
-        string walSyncExpr = conn.PostgreSqlVersion.Major >= 18
-            ? "(SELECT coalesce(sum(fsyncs), 0)::bigint FROM pg_stat_io WHERE object = 'wal' AND context = 'normal')"
-            : "(SELECT wal_sync::bigint FROM pg_stat_wal)";
-        string sql = $"""
+        const string CountersSql = $"""
             SELECT
                 (SELECT coalesce(sum(calls), 0)::bigint FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid
                  WHERE d.datname = @db AND s.query NOT LIKE '%{HarnessTag}%'),
@@ -1365,8 +1362,10 @@ internal static partial class Program
                 (SELECT coalesce(sum(total_exec_time + total_plan_time), 0)::float8 FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid
                  WHERE d.datname = @db AND s.query NOT LIKE '%{HarnessTag}%'),
                 (SELECT xact_commit::bigint FROM pg_stat_database WHERE datname = @db),
-                {walSyncExpr}
             """;
+        string sql = conn.PostgreSqlVersion.Major >= 18
+            ? CountersSql + " (SELECT coalesce(sum(fsyncs), 0)::bigint FROM pg_stat_io WHERE object = 'wal' AND context = 'normal')"
+            : CountersSql + " (SELECT wal_sync::bigint FROM pg_stat_wal)";
         await using var cmd = new NpgsqlCommand(sql, conn);
         Bifrost.Postgres.PgParamBuilder.For(cmd.Parameters).Text("db", dbName);
         await using var r = await cmd.ExecuteReaderAsync();

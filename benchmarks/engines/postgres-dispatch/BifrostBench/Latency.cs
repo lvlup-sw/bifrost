@@ -190,42 +190,47 @@ internal static partial class Program
         bool usePriority = !limits.FirstInFirstOut && !virtualRank;
         int stripeCount = limits.RelaxedPriority is { } rp ? (rp.StripeCount ?? Math.Max(4, rp.SelectorCount * 4)) : 0;
         int initialStripe = ResolveInitialStripe(limits, stripeCount);
-        string laneKeyExpr = keyed ? "'k' || (u.idx % 8)::text" : "''";
-        string fairnessExpr = keyed ? "g.lane_key" : "NULL";
-        string prioExpr = usePriority ? "(u.idx % 5)::integer" : "0";
-        string vtExpr = virtualRank ? "(EXTRACT(EPOCH FROM clock_timestamp()) * 1000000)::bigint" : "NULL::bigint";
-        string rankExpr = ResolveRankExpression(virtualRank, usePriority);
-        string emptyJson = "'{}'";
-        string sql = CommentPrefix + $"""
-            WITH gen AS MATERIALIZED (
-                SELECT u.vid, u.idx,
-                       {laneKeyExpr} AS lane_key,
-                       {prioExpr} AS prio,
-                       {vtExpr} AS vt
+        var sql = new StringBuilder(CommentPrefix)
+            .Append("WITH gen AS MATERIALIZED (SELECT u.vid, u.idx, ")
+            .Append(keyed ? "'k' || (u.idx % 8)::text" : "''")
+            .Append(" AS lane_key, ")
+            .Append(usePriority ? "(u.idx % 5)::integer" : "0")
+            .Append(" AS prio, ")
+            .Append(virtualRank ? "(EXTRACT(EPOCH FROM clock_timestamp()) * 1000000)::bigint" : "NULL::bigint")
+            .AppendLine(" AS vt")
+            .AppendLine("""
                 FROM unnest($1::uuid[], $2::int[]) AS u(vid, idx)
             ), ins_intent AS (
                 INSERT INTO bifrost_allocation.intent
                     (tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload, deadline, fairness_key)
-                SELECT 'tenant', g.vid, 'scope-bench-pool', 1, 'bench-pool', 'lat-' || g.idx::text, $3, {emptyJson}, $4,
-                       {fairnessExpr}
+                SELECT 'tenant', g.vid, 'scope-bench-pool', 1, 'bench-pool', 'lat-' || g.idx::text, $3, '{}', $4,
+            """)
+            .AppendLine(keyed ? "g.lane_key" : "NULL")
+            .AppendLine("""
                 FROM gen AS g
                 RETURNING invocation_id
             ), ins_pending AS (
                 INSERT INTO bifrost_allocation.workflow_pending
                     (tenant, invocation_id, pool, priority, virtual_time, dispatch_key, dispatch_stripe, dispatch_rank, dispatch_scope, dispatch_generation, dispatch_deadline)
-                SELECT 'tenant', g.vid, 'bench-pool', g.prio, g.vt, g.lane_key, {initialStripe.ToString(CultureInfo.InvariantCulture)}, {rankExpr}, 'scope-bench-pool', 1, $4
+                SELECT 'tenant', g.vid, 'bench-pool', g.prio, g.vt, g.lane_key, $5,
+            """)
+            .Append(ResolveRankExpression(virtualRank, usePriority))
+            .AppendLine(", 'scope-bench-pool', 1, $4")
+            .AppendLine("""
                 FROM gen AS g JOIN ins_intent AS ii ON ii.invocation_id = g.vid
                 ORDER BY g.idx
                 RETURNING 1
             )
-            SELECT {(notify ? "pg_notify('bifrost_pool_wake', 'bench-pool')" : "1")}
-            WHERE EXISTS (SELECT 1 FROM ins_pending)
-            """;
-        var cmd = new NpgsqlCommand(sql, conn);
+            """)
+            .AppendLine(notify ? "SELECT pg_notify('bifrost_pool_wake', 'bench-pool')" : "SELECT 1")
+            .Append("WHERE EXISTS (SELECT 1 FROM ins_pending)");
+        var cmd = new NpgsqlCommand(sql.ToString(), conn);
         PgParamBuilder.For(cmd.Parameters).AddReusableColumn<Guid>(NpgsqlTypes.NpgsqlDbType.Uuid);
         PgParamBuilder.For(cmd.Parameters).AddReusableColumn<int>(NpgsqlTypes.NpgsqlDbType.Integer);
-        cmd.Parameters.Add(new NpgsqlParameter<byte[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bytea, TypedValue = SHA256.HashData(Encoding.UTF8.GetBytes("{}")) });
-        cmd.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.TimestampTz, TypedValue = DateTimeOffset.UtcNow.AddHours(3).ToUniversalTime() });
+        PgParamBuilder.For(cmd.Parameters)
+            .Bytea(SHA256.HashData("{}"u8))
+            .TimestampTz(DateTimeOffset.UtcNow.AddHours(3))
+            .Int(initialStripe);
         await cmd.PrepareAsync();
         return cmd;
     }
