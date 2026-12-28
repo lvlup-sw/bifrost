@@ -684,9 +684,7 @@ internal static partial class EmbeddedWorkflowKernelStore
 
                     break;
                 case KernelParentWake.Review review:
-                    var reviewed = (await host.Kernel.ApplyWaitInputsAsync(
-                        [review.Wake], host.Options(host.Pool, waitForLock: false), cancellationToken))[0];
-                    code = reviewed.Code;
+                    code = await ApplyKernelParentReviewAsync(host, review, cancellationToken);
                     if (code == WorkflowKernel.WaitInputCode.Applied)
                     {
                         return;
@@ -756,6 +754,11 @@ internal static partial class EmbeddedWorkflowKernelStore
             : WorkflowKernel.WaitInput.ChildWake(key, visit, call: null, proposal));
     }
 
+    /// <summary>Sends the wake that moves a parent to review.</summary>
+    private static async Task<WorkflowKernel.WaitInputCode> ApplyKernelParentReviewAsync(
+        KernelWaitHost host, KernelParentWake.Review review, CancellationToken cancellationToken) =>
+        (await host.Kernel.ApplyWaitInputsAsync([review.Wake], host.Options(host.Pool, waitForLock: false), cancellationToken))[0].Code;
+
     /// <summary>
     /// Plans the first rollback step of a parent whose child or fork arm failed while the parent has ledger entries that
     /// are not rolled back, or whose fork an operator rollback waits for.
@@ -798,7 +801,9 @@ internal static partial class EmbeddedWorkflowKernelStore
 
     /// <summary>
     /// Starts the rollback that <see cref="PlanKernelRollbackAtWake"/> plans. The step commits as one call of
-    /// <c>commit_transition_v1</c>, which closes the link or the barrier of the parent in the same commit.
+    /// <c>commit_transition_v1</c>, which closes the link or the barrier of the parent in the same commit. A compensation
+    /// function that fails would fail the same way at each serve of the run-ready row, so the parent goes to review
+    /// instead (DR-5).
     /// </summary>
     /// <returns>The result code of the call, so the wake can send the same plan again when the parent is busy.</returns>
     private static async Task<WorkflowKernel.WaitInputCode> BeginKernelRollbackAtWakeAsync(
@@ -813,9 +818,19 @@ internal static partial class EmbeddedWorkflowKernelStore
         var recorded = view.VisitStatus == "Quiescing"
             ? await ReadRecordedKernelRollbackAsync(host.DataSource, identity, cancellationToken)
             : null;
-        if (PlanKernelRollbackAtWake(host.Activations, host.Routes, host.Pool, identity, view, rollback, recorded) is not { } step)
+        KernelRollbackStep step;
+        try
         {
-            return WorkflowKernel.WaitInputCode.NotFound;
+            if (PlanKernelRollbackAtWake(host.Activations, host.Routes, host.Pool, identity, view, rollback, recorded) is not { } planned)
+            {
+                return WorkflowKernel.WaitInputCode.NotFound;
+            }
+
+            step = planned;
+        }
+        catch (Exception failure) when (failure is not OperationCanceledException && view is { Visit: not null, Node: not null, StateJson: not null })
+        {
+            return await ApplyKernelParentReviewAsync(host, ReviewKernelParentWake(identity, view, failure), cancellationToken);
         }
 
         var unwound = await CommitKernelTransitionAsync(

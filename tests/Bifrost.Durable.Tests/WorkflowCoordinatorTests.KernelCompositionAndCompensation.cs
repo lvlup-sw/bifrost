@@ -186,6 +186,8 @@ public sealed partial class WorkflowCoordinatorTests
                         ? throw new NonRetryableJobException("step-2-boom")
                         : ValueTask.FromResult(input + 20);
                 }),
+                ("other-job", static (_, input, _, _) => ValueTask.FromResult(input)),
+                ("undo-job", static (_, input, _, _) => ValueTask.FromResult(input)),
             ],
             kernelLeaseDuration: TimeSpan.FromSeconds(2),
             proveAllCompensableVisits: true,
@@ -249,6 +251,121 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await DropMultiPoolRowsAndSchemasAsync(connection, prefix, [pool]);
         }
+    }
+
+    /// <summary>
+    /// A compensation job succeeds, and then its reducer throws or the synchronous compensation of the next entry throws.
+    /// The run goes to <c>ReviewRequired</c> with the evidence, and the compensation job runs one time. When the reducer ran,
+    /// its state and the mark of its entry commit with the review, so nothing undoes that step again. When the reducer
+    /// threw, its entry stays pending and the evidence holds the result of the job.
+    /// </summary>
+    /// <remarks>
+    /// Kill probe: when the exception of the plan leaves the step, nothing commits. The lease of the compensation step ends,
+    /// and recovery runs the compensation job that succeeded again: the wait stops at that second run.
+    /// </remarks>
+    /// <param name="path">The call site: <c>in-process</c>, <c>carried</c> or <c>detached</c>.</param>
+    /// <param name="scenario">The function that fails: <c>next-undo</c> or <c>reducer</c>.</param>
+    /// <returns>A task that completes when the test ends.</returns>
+    [Test]
+    [Arguments("in-process", "next-undo")]
+    [Arguments("in-process", "reducer")]
+    [Arguments("carried", "next-undo")]
+    [Arguments("carried", "reducer")]
+    [Arguments("detached", "next-undo")]
+    public async Task ACompensationFunctionThatFailsAfterACompensationJobMovesTheRunToReviewAsync(string path, string scenario)
+    {
+        int undoJobs = 0;
+        await using var bench = await FailingUndoBench.StartAsync(
+            (binding, args, context) => binding.Id == "kundo.comp.apply" && scenario == "reducer"
+                ? throw new InvalidOperationException("undo-reducer-boom")
+                : InvokeFailingUndoBindings(binding, args, context, "throws"),
+            other: static (_, _, _, _) => throw new NonRetryableJobException("step-3-boom"),
+            undo: (_, ordinal, _, _) =>
+            {
+                Interlocked.Increment(ref undoJobs);
+                return ValueTask.FromResult(ordinal);
+            },
+            admissionWindow: path == "in-process" ? null : TimeSpan.FromHours(1));
+        bench.Kernel.CarriedOutcomesDetached = path == "detached";
+        var run = await bench.StartAsync("failing-undo-job");
+
+        string expected = scenario == "reducer"
+            ? "ReviewRequired state=45 0:step-2:DecisionFailed: InvalidOperationException: undo-reducer-boom:2 ledger=step-1:false,step-2:false"
+            : "ReviewRequired state=452 0:step-2:DecisionFailed: InvalidOperationException: undo-step-1-boom:- ledger=step-1:false,step-2:true";
+        await bench.AssertReviewAsync(run, expected + " rollbacks=1:false queued=0 slots=0 leases=0 intents=0", () => Volatile.Read(ref undoJobs) > 1);
+        await Assert.That(Volatile.Read(ref undoJobs)).IsEqualTo(1);
+        var history = bench.Services.GetRequiredService<WorkflowHistoryReader>();
+        var document = await history.ReadRunAsync(run, bench.Token);
+        await Assert.That(document?.Rollback is { Completed: false }).IsTrue().Because("the rollback stays open and visible");
+        await Assert.That(document?.Rollback?.ActiveSequence).IsNull().Because("no compensation job is active");
+    }
+
+    /// <summary>
+    /// The rollback that a parent begins at its wake fails to plan, because a synchronous compensation throws: after a child
+    /// failed, after a fork arm failed, and after the last arm of a fork that an operator rollback waits for. The parent goes
+    /// to <c>ReviewRequired</c> with the evidence, the entries stay pending, and no wake stays in the queue.
+    /// </summary>
+    /// <remarks>
+    /// Kill probe: when the exception of the plan leaves the wake, nothing commits. The run-ready row of the parent is served
+    /// again after its claim ends, and the compensation function runs again: the wait stops at that second call.
+    /// </remarks>
+    /// <param name="scenario">The wake: <c>child</c>, <c>fork</c> or <c>quiesce</c>.</param>
+    /// <returns>A task that completes when the test ends.</returns>
+    [Test]
+    [Arguments("child")]
+    [Arguments("fork")]
+    [Arguments("quiesce")]
+    public async Task ACompensationFunctionThatFailsAtTheWakeOfAParentMovesTheParentToReviewAsync(string scenario)
+    {
+        int undoCalls = 0;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var bench = await FailingUndoBench.StartAsync(
+            (binding, args, context) =>
+            {
+                if (binding.Id == "kundo.undo1")
+                {
+                    Interlocked.Increment(ref undoCalls);
+                }
+
+                return InvokeFailingUndoBindings(binding, args, context, "throws");
+            },
+            other: async (_, input, _, token) =>
+            {
+                if (scenario != "quiesce")
+                {
+                    throw new NonRetryableJobException("other-boom");
+                }
+
+                entered.TrySetResult();
+                await release.Task.WaitAsync(token);
+                return input;
+            },
+            undo: static (_, ordinal, _, _) => ValueTask.FromResult(ordinal));
+        var run = await bench.StartAsync(scenario == "child" ? "failing-undo-child" : "failing-undo-fork");
+        if (scenario == "quiesce")
+        {
+            await entered.Task.WaitAsync(bench.Token);
+            await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                async token => await ScalarTextAsync(
+                    bench.Connection, "SELECT count(*)::text FROM bifrost_server.workflow_compensation_ledger WHERE tenant = $1", token, bench.Tenant) == "1",
+                TimeSpan.FromSeconds(15),
+                bench.Token);
+            var rollback = await bench.Services.GetRequiredService<DurableCoordinator>().RollbackWorkflowAsync(
+                run,
+                new DurableRollbackRequest(
+                    Guid.NewGuid(), "operator", new HashSet<string>(StringComparer.Ordinal) { DurableCoordinator.CompensationGrant }, "operator-rollback"),
+                bench.Token);
+            await Assert.That(rollback.Rollback?.QuiescingForkId).IsNotNull().Because(rollback.Reason ?? "the fork still had a running arm");
+            release.SetResult();
+        }
+
+        string expected = scenario == "child"
+            ? "ReviewRequired state=25 4:call:DecisionFailed: InvalidOperationException: undo-step-1-boom:- ledger=step-1:false rollbacks=-"
+            : "ReviewRequired state=5 5:split:DecisionFailed: InvalidOperationException: undo-step-1-boom:- ledger=a-arm:false rollbacks="
+                + (scenario == "quiesce" ? "1:false" : "-");
+        await bench.AssertReviewAsync(run, expected + " queued=0 slots=0 leases=0 intents=0", () => Volatile.Read(ref undoCalls) > 1);
+        await Assert.That(Volatile.Read(ref undoCalls)).IsEqualTo(1);
     }
 
     [Test]
@@ -1395,13 +1512,15 @@ public sealed partial class WorkflowCoordinatorTests
         };
 
     /// <summary>
-    /// Compiles a run of three steps whose first two steps have a synchronous compensation, and a parent that calls it.
+    /// Compiles a run of three steps whose first two steps have a synchronous compensation, a parent that calls it, a run
+    /// whose second step has a compensation job, and two parents whose rollback begins at the wake of a child or of a fork.
     /// </summary>
     private static CompiledService CompileKernelFailingUndoService()
     {
         var definition = Service.Create("kernel-failing-undo");
         var number = new Schema<int>(Schema);
-        var forward = definition.Job("forward-job", 1, number, number).In(definition.Pool("logical")).Recovery(JobRecovery.Idempotent).Handler("kundo.fwd");
+        var pool = definition.Pool("logical");
+        var forward = definition.Job("forward-job", 1, number, number).In(pool).Recovery(JobRecovery.Idempotent).Handler("kundo.fwd");
         var saga = definition.Workflow("failing-undo-saga", 1, number)
             .Dispatch(
                 "step-1",
@@ -1422,6 +1541,60 @@ public sealed partial class WorkflowCoordinatorTests
             .Subworkflow("call", saga, "kundo.id", KCompIdentity, "kundo.rep", KCompReplace, next: "parent-done")
             .End("parent-done");
 
+        var other = definition.Job("other-job", 1, number, number).In(pool).Recovery(JobRecovery.Idempotent).Handler("kundo.other");
+        var undo = definition.Job("undo-job", 1, number, number).In(pool).Recovery(JobRecovery.Idempotent).Handler("kundo.undo");
+        definition.Workflow("failing-undo-job", 1, number)
+            .Dispatch(
+                "step-1",
+                forward,
+                d => d.Request("kundo.id", KCompIdentity).Deadline("kundo.dl", KCompMaxDeadline).OnSuccess("kundo.rep", KCompReplace, "step-2"),
+                p => p.Compensate("undo-step-1", "kundo.undo1", KCompSagaSync2))
+            .Dispatch(
+                "step-2",
+                forward,
+                d => d.Request("kundo.id", KCompIdentity).Deadline("kundo.dl", KCompMaxDeadline).OnSuccess("kundo.rep", KCompReplace, "step-3"),
+                p => p.CompensateJob(
+                    "undo-step-2",
+                    undo,
+                    "kundo.comp.req",
+                    KCompSagaReq,
+                    onSuccessBinding: "kundo.comp.apply",
+                    onSuccess: KCompSagaApply,
+                    deadlineBinding: "kundo.comp.dl",
+                    deadline: KCompSagaDeadline))
+            .Dispatch(
+                "step-3",
+                other,
+                d => d.Request("kundo.id", KCompIdentity).Deadline("kundo.dl", KCompMaxDeadline).OnSuccess("kundo.rep", KCompReplace, "done"))
+            .End("done");
+        var leaf = definition.Workflow("failing-leaf", 1, number)
+            .Dispatch(
+                "leaf-step",
+                other,
+                d => d.Request("kundo.id", KCompIdentity).Deadline("kundo.dl", KCompMaxDeadline).OnSuccess("kundo.rep", KCompReplace, "leaf-done"))
+            .End("leaf-done");
+        definition.Workflow("failing-undo-child", 1, number)
+            .Dispatch(
+                "step-1",
+                forward,
+                d => d.Request("kundo.id", KCompIdentity).Deadline("kundo.dl", KCompMaxDeadline).OnSuccess("kundo.rep", KCompReplace, "call"),
+                p => p.Compensate("undo-step-1", "kundo.undo1", KCompSagaSync2))
+            .Subworkflow("call", leaf, "kundo.id", KCompIdentity, "kundo.rep", KCompReplace, next: "done")
+            .End("done");
+        definition.Workflow("failing-undo-fork", 1, number)
+            .Fork("split", "a-arm", "b-arm")
+            .Dispatch(
+                "a-arm",
+                forward,
+                d => d.Request("kundo.id", KCompIdentity).Deadline("kundo.dl", KCompMaxDeadline).OnSuccess("kundo.rep", KCompReplace, "join"),
+                p => p.Compensate("undo-a", "kundo.undo1", KCompSagaSync2))
+            .Dispatch(
+                "b-arm",
+                other,
+                d => d.Request("kundo.id", KCompIdentity).Deadline("kundo.dl", KCompMaxDeadline).OnSuccess("kundo.rep", KCompReplace, "join"))
+            .JoinAll("join", "done", "kundo.merge", Merge, "a-arm", "b-arm")
+            .End("done");
+
         var compiled = ServiceCompiler.Compile(definition.Build());
         return compiled.Service ?? throw new InvalidOperationException(string.Join(Environment.NewLine, compiled.Diagnostics));
     }
@@ -1439,6 +1612,9 @@ public sealed partial class WorkflowCoordinatorTests
             "kundo.dl.past" => JsonSerializer.SerializeToElement(DateTimeOffset.UtcNow.AddMinutes(-5)),
             "kundo.undo1" => scenario == "no-state" ? default : throw new InvalidOperationException("undo-step-1-boom"),
             "kundo.undo2" => args[0],
+            "kundo.comp.req" => Json((int)args[1].GetProperty("sequence").GetInt64()),
+            "kundo.comp.dl" => JsonSerializer.SerializeToElement(DateTimeOffset.UtcNow.AddMinutes(5)),
+            "kundo.comp.apply" => Json((args[0].GetInt32() * 10) + args[1].GetInt32()),
             _ => throw new InvalidOperationException(binding.Id),
         };
 
@@ -1615,6 +1791,136 @@ public sealed partial class WorkflowCoordinatorTests
             {
                 return;
             }
+        }
+    }
+
+    /// <summary>One host of the service of <see cref="CompileKernelFailingUndoService"/>, with its own tenant and pool.</summary>
+    private sealed class FailingUndoBench : IAsyncDisposable
+    {
+        private readonly CancellationTokenSource timeout = new(TimeSpan.FromSeconds(60));
+        private readonly string prefix;
+        private readonly NpgsqlDataSource source;
+        private readonly IHost host;
+        private readonly AsyncServiceScope scope;
+
+        private FailingUndoBench(string connection, string prefix, NpgsqlDataSource source, IHost host)
+        {
+            this.Connection = connection;
+            this.prefix = prefix;
+            this.source = source;
+            this.host = host;
+            this.scope = host.Services.CreateAsyncScope();
+        }
+
+        public CancellationToken Token => this.timeout.Token;
+
+        public string Connection { get; }
+
+        public string Tenant => "tenant-" + this.prefix;
+
+        public IServiceProvider Services => this.scope.ServiceProvider;
+
+        public EmbeddedWorkflowKernelService Kernel => this.host.Services.GetRequiredService<EmbeddedWorkflowKernelService>();
+
+        private string Pool => "undo-pool-" + this.prefix;
+
+        public static async Task<FailingUndoBench> StartAsync(
+            Func<BindingReference, ImmutableArray<JsonElement>, WorkflowActivationContext, JsonElement> bindings,
+            Func<IServiceProvider, int, JobAttemptContext, CancellationToken, ValueTask<int>> other,
+            Func<IServiceProvider, int, JobAttemptContext, CancellationToken, ValueTask<int>> undo,
+            TimeSpan? admissionWindow = null)
+        {
+            string connection = Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
+            string prefix = "kundo" + Guid.NewGuid().ToString("N")[..12];
+            var source = NpgsqlDataSource.Create(connection);
+            var bench = new FailingUndoBench(connection, prefix, source, BuildKernelCompositionHost(
+                source,
+                CompileKernelFailingUndoService(),
+                prefix,
+                "tenant-" + prefix,
+                "undo-pool-" + prefix,
+                useWorkflowKernel: true,
+                bindings,
+                [
+                    ("forward-job", static (_, input, _, _) => ValueTask.FromResult(input + 20)),
+                    ("other-job", other),
+                    ("undo-job", undo),
+                ],
+                kernelLeaseDuration: TimeSpan.FromSeconds(2),
+                proveAllCompensableVisits: true,
+                admissionWindow: admissionWindow));
+            try
+            {
+                await bench.host.Services.MigrateBifrostWorkflowStorageAsync(bench.Token);
+                await bench.host.StartAsync(bench.Token);
+                return bench;
+            }
+            catch
+            {
+                await bench.DisposeAsync();
+                throw;
+            }
+        }
+
+        /// <summary>Starts a run with the state 5 and gives its identity.</summary>
+        public async Task<WorkflowRunIdentity> StartAsync(string workflow)
+        {
+            var started = (WorkflowStartResult<int>.Accepted)await this.Services.GetRequiredService<IWorkflowRunClient>().StartAsync(
+                new WorkflowHandle<int>("kernel-failing-undo", workflow, 1, Schema), 5, workflow + "-1", this.Token);
+            await using var cmd = this.source.CreateCommand(
+                "SELECT generation, graph_digest, deployment_id FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2");
+            cmd.Parameters.AddWithValue(this.Tenant);
+            cmd.Parameters.AddWithValue(started.Receipt.Scope);
+            await using var reader = await cmd.ExecuteReaderAsync(this.Token);
+            await reader.ReadAsync(this.Token);
+            return new WorkflowRunIdentity(
+                this.Tenant, started.Receipt.Scope, reader.GetInt64(0), new VersionedKey(workflow, 1), reader.GetString(1))
+            {
+                ActivationId = reader.GetString(2),
+            };
+        }
+
+        /// <summary>Waits for the review of the run or for <paramref name="repeated"/>, and checks the stored facts before and after a sweep.</summary>
+        public async Task AssertReviewAsync(WorkflowRunIdentity run, string expected, Func<bool> repeated)
+        {
+            const string Facts =
+                """
+                SELECT concat_ws(' ',
+                    wr.status,
+                    'state=' || (SELECT c.state_envelope::text FROM bifrost_server.workflow_checkpoint AS c
+                                 WHERE c.run_id = wr.run_id ORDER BY c.revision DESC LIMIT 1),
+                    (SELECT string_agg(f.input_kind || ':' || f.node_key || ':' || f.reason || ':' || COALESCE(f.evidence->>'result', '-'), ',')
+                     FROM bifrost_server.workflow_decision_failure AS f WHERE f.run_id = wr.run_id),
+                    'ledger=' || (SELECT string_agg(l.node_key || ':' || l.rolled_back::text, ',' ORDER BY l.node_key)
+                                  FROM bifrost_server.workflow_compensation_ledger AS l WHERE l.tenant = $1),
+                    'rollbacks=' || COALESCE((SELECT count(*) || ':' || bool_or(rb.completed)::text
+                                              FROM bifrost_server.workflow_rollback AS rb WHERE rb.run_id = wr.run_id HAVING count(*) > 0), '-'),
+                    'queued=' || (SELECT count(*) FROM bifrost_server.workflow_queue AS q WHERE q.tenant = $1),
+                    'slots=' || (SELECT count(*) FROM bifrost_server.workflow_slot AS s WHERE s.tenant = $1),
+                    'leases=' || (SELECT count(*) FROM bifrost_server.workflow_run AS r WHERE r.tenant = $1 AND r.lease_id IS NOT NULL),
+                    'intents=' || (SELECT count(*) FROM bifrost_allocation.intent AS i WHERE i.tenant = $1 AND i.outcome_kind IS NULL))
+                FROM bifrost_server.workflow_run AS wr
+                WHERE wr.tenant = $1 AND wr.scope = $2
+                """;
+            await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                async token => repeated() || await ScalarTextAsync(
+                    this.Connection, "SELECT status FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2", token, this.Tenant, run.Scope) == "ReviewRequired",
+                TimeSpan.FromSeconds(20),
+                this.Token);
+            await Assert.That(await ScalarTextAsync(this.Connection, Facts, this.Token, this.Tenant, run.Scope)).IsEqualTo(expected);
+            await this.Kernel.SweepPoolAsync(this.Pool, reclaimExpired: true, this.Token, checkTimedHorizon: true);
+            await Assert.That(await ScalarTextAsync(this.Connection, Facts, this.Token, this.Tenant, run.Scope)).IsEqualTo(expected)
+                .Because("a review is not planned again");
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await this.scope.DisposeAsync();
+            await this.host.StopAsync(CancellationToken.None);
+            this.host.Dispose();
+            await this.source.DisposeAsync();
+            await DropMultiPoolRowsAndSchemasAsync(this.Connection, this.prefix, [this.Pool]);
+            this.timeout.Dispose();
         }
     }
 
