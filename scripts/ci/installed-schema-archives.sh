@@ -15,7 +15,7 @@ for role in Quartz Durable; do
 done
 quartz="$scratch/Bifrost.Quartz.Tests"
 durable="$scratch/Bifrost.Durable.Tests"
-cp "$root/eng/Bifrost.Analyzers/Markers/TestConventionMarkers.cs" "$quartz/"
+cp "$root/eng/Bifrost.Analyzers/Markers/TestConventionMarkers.cs" "$root/tests/Shared/DeterministicLatch.cs" "$quartz/"
 cp "$root"/tests/Bifrost.Quartz.Tests/*.cs "$quartz/"
 cp -r "$root/tests/Bifrost.Quartz.Tests/Fixtures" "$quartz/"
 cp "$root/tests/Shared/AsyncResourceStack.WebApp.cs" "$durable/"
