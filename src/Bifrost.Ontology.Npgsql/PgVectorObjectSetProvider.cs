@@ -266,7 +266,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
 
         var table = ResolveTableName(source, _graph);
         var translation = ExpressionTranslator.Translate(source);
-        var from = $"SELECT id, data FROM {SqlGenerator.QuoteIdentifier(_options.Schema)}.{SqlGenerator.QuoteIdentifier(table)}";
+        var from = $"SELECT id, data FROM {SqlGenerator.QualifyTable(_options.Schema, table)}";
         var sql = translation.WhereClause is { } condition ? $"{from} WHERE {condition}" : from;
         return (sql, translation.Parameters);
     }
@@ -1363,7 +1363,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
 
         await using var connectionScope = await WorkflowConnectionScope.OpenAsync(_dataSource, cancellationToken);
 
-        var qualifiedTable = $"{SqlGenerator.QuoteIdentifier(_options.Schema)}.{SqlGenerator.QuoteIdentifier(tableName)}";
+        var qualifiedTable = SqlGenerator.QualifyTable(_options.Schema, tableName);
         var copyColumns = hasEmbedding
             ? $"{qualifiedTable} (id, data, embedding)"
             : $"{qualifiedTable} (id, data)";

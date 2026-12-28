@@ -164,15 +164,14 @@ public class PgVectorObjectSetProviderTests
         const string descriptorName = "trading_documents";
 
         var tableName = PgVectorObjectSetProvider.ResolveTableNameForDescriptor(descriptorName);
-        var qualifiedTable =
-            $"{SqlGenerator.QuoteIdentifier("public")}.{SqlGenerator.QuoteIdentifier(tableName)}";
+        var qualifiedTable = SqlGenerator.QualifyTable("public", tableName);
         var copyColumnsNoEmbedding = $"{qualifiedTable} (id, data)";
         var copyColumnsWithEmbedding = $"{qualifiedTable} (id, data, embedding)";
         var copyCommandNoEmbedding = $"COPY {copyColumnsNoEmbedding} FROM STDIN (FORMAT BINARY)";
         var copyCommandWithEmbedding = $"COPY {copyColumnsWithEmbedding} FROM STDIN (FORMAT BINARY)";
 
         await Assert.That(tableName).IsEqualTo("trading_documents");
-        await Assert.That(qualifiedTable).IsEqualTo("\"public\".\"trading_documents\"");
+        await Assert.That(qualifiedTable.Sql).IsEqualTo("\"public\".\"trading_documents\"");
         await Assert.That(copyCommandNoEmbedding)
             .IsEqualTo("COPY \"public\".\"trading_documents\" (id, data) FROM STDIN (FORMAT BINARY)");
         await Assert.That(copyCommandWithEmbedding)
