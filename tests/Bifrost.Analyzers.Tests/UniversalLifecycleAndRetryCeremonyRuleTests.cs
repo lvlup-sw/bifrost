@@ -229,6 +229,69 @@ public sealed class UniversalLifecycleAndRetryCeremonyRuleTests
     }
 
     [Test]
+    public async Task OnlyTheBclLookupWithoutAFallbackBorrowsFromTheReadOnlyDictionary()
+    {
+        var result = await AnalyzerHarness.RunAsync(
+            """
+            using System.Collections.Generic;
+            using System.IO;
+
+            public static class Reader
+            {
+                public static void Read(IReadOnlyDictionary<int, MemoryStream> entries, MemoryStream fallback)
+                {
+                    var borrowed = entries.GetValueOrDefault(1);
+                    var alsoBorrowed = CollectionExtensions.GetValueOrDefault(entries, 2);
+                    var unknown = entries.GetValueOrDefault(3, fallback);
+                    var other = Other.CollectionExtensions.GetValueOrDefault(entries, 4);
+                }
+            }
+
+            namespace Other
+            {
+                public static class CollectionExtensions
+                {
+                    public static TValue GetValueOrDefault<TKey, TValue>(this IReadOnlyDictionary<TKey, TValue> map, TKey key)
+                        where TValue : new() => new TValue();
+                }
+            }
+            """,
+            AnalyzerHarness.Scope(BfiCatalog.Bfi011, string.Empty));
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        var reported = result.Diagnostics.Select(diagnostic => diagnostic.Location.SourceTree?.GetText()
+            .ToString(diagnostic.Location.SourceSpan) ?? string.Empty).ToList();
+        await Assert.That(reported).IsEquivalentTo(
+            ["entries.GetValueOrDefault(3, fallback)", "Other.CollectionExtensions.GetValueOrDefault(entries, 4)"]);
+    }
+
+    [Test]
+    public async Task ASourceExtensionWithTheExactBclNameCannotImpersonateADictionaryRead()
+    {
+        var result = await AnalyzerHarness.RunAsync(
+            """
+            namespace System.Collections.Generic;
+            public static class CollectionExtensions
+            {
+                public static TValue GetValueOrDefault<TKey, TValue>(this IReadOnlyDictionary<TKey, TValue> map, TKey key)
+                    where TValue : new() => new TValue();
+            }
+
+            public static class Reader
+            {
+                public static void Read(IReadOnlyDictionary<int, System.IO.MemoryStream> entries)
+                {
+                    var leaked = CollectionExtensions.GetValueOrDefault(entries, 1);
+                }
+            }
+            """,
+            AnalyzerHarness.Scope(BfiCatalog.Bfi011, string.Empty));
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi011]);
+    }
+
+    [Test]
     public async Task AFluentBuilderMayBorrowTheOriginalOptionsButCannotHideAnAcquisition()
     {
         var result = await AnalyzerHarness.RunAsync(
