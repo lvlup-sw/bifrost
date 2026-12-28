@@ -8,6 +8,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Hosting;
+using Bifrost.Postgres;
 using Bifrost.Schema;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -43,12 +44,13 @@ public sealed partial class BifrostServerTests
         var grace = scope.CheckpointGrace ?? throw new InvalidOperationException("Expected the server recovery grace.");
         await Assert.That(grace).IsEqualTo(TimeSpan.FromMilliseconds(375));
         var source = scope.Source;
-        await using var connection = await source.OpenConnectionAsync(token);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source, token);
+        var connection = connectionScope.Connection;
         await using (var tx = await connection.BeginTransactionAsync(token))
         {
             foreach (var store in new[] { "allocator", "effects", "workflow" })
                 await SchemaMigrator.ApplyAsync(store, SchemaMigrator.CurrentTarget(store), tx, token);
-            await tx.CommitAsync(token);
+            await FencedCommit.CommitOnceAsync(tx, token);
         }
 
         await using var seed = source.CreateCommand("""
@@ -66,7 +68,7 @@ public sealed partial class BifrostServerTests
             )
             SELECT updated_at FROM run
             """);
-        seed.Parameters.AddWithValue(stagedOnRun);
+        PgParamBuilder.For(seed.Parameters).Bool(stagedOnRun);
         var updated = (DateTime)(await seed.ExecuteScalarAsync(token) ?? throw new InvalidOperationException("Missing checkpoint."));
         var scheduled = await WorkflowWakePlan.ReadAsync(scope, null, token) as WorkflowWakePlan.Scheduled
             ?? throw new InvalidOperationException("Missing checkpoint wake.");
@@ -165,13 +167,14 @@ public sealed partial class BifrostServerTests
             });
         });
 
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
-        await using var connection = await source.OpenConnectionAsync(token);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source, token);
+        var connection = connectionScope.Connection;
         await using (var tx = await connection.BeginTransactionAsync(token))
         {
             foreach (var store in new[] { "allocator", "effects", "workflow" })
                 await SchemaMigrator.ApplyAsync(store, SchemaMigrator.CurrentTarget(store), tx, token);
-            await tx.CommitAsync(token);
+            await FencedCommit.CommitOnceAsync(tx, token);
         }
 
         var frames = new List<int[]>();
@@ -310,7 +313,7 @@ public sealed partial class BifrostServerTests
             InitialState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { waiting = true }, WireOptions)),
         }, token);
         await Assert.That(run.Status).IsEqualTo(ServerWorkflowRunStatus.Waiting);
-        await using var source = NpgsqlDataSource.Create(database);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(database);
         await using var notify = source.CreateCommand("NOTIFY timer_committed");
         await notify.ExecuteNonQueryAsync(token);
         await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);

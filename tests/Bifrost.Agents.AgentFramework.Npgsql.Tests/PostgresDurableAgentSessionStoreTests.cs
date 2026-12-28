@@ -12,6 +12,7 @@ using System.Text.Json;
 
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution;
+using Bifrost.Postgres;
 using Bifrost.Schema;
 using Bifrost.Services;
 
@@ -32,7 +33,7 @@ public sealed class PostgresDurableAgentSessionStoreTests
     public async Task LeaseDurationBelowMinimumThrowsAndRegistrationInvokesConfigureOnce()
     {
         const string unusedConnectionString = "Host=127.0.0.1;Database=bifrost_unused;Pooling=false";
-        await using var dataSource = NpgsqlDataSource.Create(unusedConnectionString);
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(unusedConnectionString);
 
         await Assert.That(() => new PostgresDurableAgentSessionStore(
                 dataSource,
@@ -113,7 +114,7 @@ public sealed class PostgresDurableAgentSessionStoreTests
     public async Task StaleWriterFailsRevisionCheckAndLeavesNewerCommittedSessionIntact()
     {
         await using var testDb = await DisposableDatabase.CreateAsync();
-        await using var dataSource = NpgsqlDataSource.Create(testDb.ConnectionString);
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(testDb.ConnectionString);
         await Assert.That(() => new PostgresDurableAgentSessionStore(
                 dataSource,
                 options => options.LeaseDuration = TimeSpan.FromMilliseconds(29)))
@@ -138,13 +139,14 @@ public sealed class PostgresDurableAgentSessionStoreTests
             await takeoverStore.CheckOutAsync(session);
         });
 
-        await using (var connection = await dataSource.OpenConnectionAsync())
+        await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource))
         await using (var expire = new NpgsqlCommand(
             "UPDATE bifrost_effects.agent_session SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE tenant = $1 AND session_id = $2",
-            connection))
+            connectionScope.Connection))
         {
-            expire.Parameters.AddWithValue(session.Tenant);
-            expire.Parameters.AddWithValue(session.SessionId);
+            PgParamBuilder.For(expire.Parameters)
+                .Text(session.Tenant)
+                .Text(session.SessionId);
             int expiredRows = await expire.ExecuteNonQueryAsync();
             await Assert.That(expiredRows).IsEqualTo(1);
         }
@@ -188,13 +190,14 @@ public sealed class PostgresDurableAgentSessionStoreTests
         await RunBifrostSchemaAsync(toolDll, testDb.ConnectionString, "apply", "allocator", SchemaMigrator.CurrentTarget("allocator"));
         await RunBifrostSchemaAsync(toolDll, testDb.ConnectionString, "apply", "effects", SchemaMigrator.CurrentTarget("effects"));
 
-        await using var dataSource = NpgsqlDataSource.Create(testDb.ConnectionString);
-        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(testDb.ConnectionString);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
         await using (var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
         {
             var plan = await SchemaMigrator.PlanAsync("effects", tx);
             await Assert.That(plan.State).IsEqualTo("current");
-            await tx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx);
         }
 
         await using (var checkTable = new NpgsqlCommand("SELECT pg_catalog.to_regclass('bifrost_effects.agent_session') IS NOT NULL", connection))
@@ -223,12 +226,13 @@ public sealed class PostgresDurableAgentSessionStoreTests
 
     private static async Task MigrateAllocatorAndSessionsAsync(string connectionString, PostgresDurableAgentSessionStore sessionStore)
     {
-        await using var adminSource = NpgsqlDataSource.Create(connectionString);
-        await using var connection = await adminSource.OpenConnectionAsync();
+        await using var adminSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(adminSource);
+        var connection = connectionScope.Connection;
         await using var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
         await new PostgresAllocator().InitializeAsync(tx);
         await sessionStore.InitializeAsync(tx);
-        await tx.CommitAsync();
+        await FencedCommit.CommitOnceAsync(tx);
     }
 
     private static JobAttemptContext NewAttemptContext(string tenant)
@@ -306,9 +310,9 @@ public sealed class PostgresDurableAgentSessionStoreTests
             string baseConn = Environment.GetEnvironmentVariable(DatabaseVariable) ?? throw new InvalidOperationException("Expected non-null value.");
             var adminBuilder = new NpgsqlConnectionStringBuilder(baseConn) { Database = "postgres", Pooling = false };
             string dbName = $"agent_sess_{Guid.NewGuid():N}";
-            await using (var adminConn = new NpgsqlConnection(adminBuilder.ConnectionString))
+            await using (var adminConnScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(adminBuilder.ConnectionString))
             {
-                await adminConn.OpenAsync();
+                var adminConn = adminConnScope.Connection;
                 await using var create = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), adminConn);
                 await create.ExecuteNonQueryAsync();
             }
@@ -319,8 +323,8 @@ public sealed class PostgresDurableAgentSessionStoreTests
 
         public async ValueTask DisposeAsync()
         {
-            await using var adminConn = new NpgsqlConnection(adminConnectionString);
-            await adminConn.OpenAsync();
+            await using var adminConnScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(adminConnectionString);
+            var adminConn = adminConnScope.Connection;
             await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{databaseName}\" WITH (FORCE)", adminConn);
             await drop.ExecuteNonQueryAsync();
         }

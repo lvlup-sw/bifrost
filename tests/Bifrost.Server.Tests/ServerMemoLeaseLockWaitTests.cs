@@ -17,6 +17,7 @@ using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
+using Bifrost.Postgres;
 using Microsoft.Extensions.Time.Testing;
 using Bifrost.Server.Sdk;
 using Bifrost.Services;
@@ -974,7 +975,7 @@ public sealed class ServerMemoLeaseLockWaitTests
             this.server = server;
             this.releaseStep = releaseStep;
             this.role = role;
-            this.workload = NpgsqlDataSource.Create(role.ConnectionString);
+            this.workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(role.ConnectionString);
             this.Codec = codec;
             this.leaseToken = leaseToken;
             this.Claims = claims;
@@ -1099,7 +1100,8 @@ public sealed class ServerMemoLeaseLockWaitTests
         /// <summary>Runs the statement from before the fix, with the parameters that the store binds, as the workload role.</summary>
         public async Task<LeaseFenceStatus> RunSqlFromBeforeTheFixAsync(ServerMemoWriteRequest request, CancellationToken cancellationToken)
         {
-            await using NpgsqlConnection connection = await this.workload.OpenConnectionAsync(cancellationToken);
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.workload, cancellationToken);
+            var connection = connectionScope.Connection;
             await using NpgsqlCommand command = new(SqlFromBeforeTheFix.FencedWriteMemo, connection);
             command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = this.Claims.Tenant });
             command.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = this.Claims.InvocationId });
@@ -1150,14 +1152,16 @@ public sealed class ServerMemoLeaseLockWaitTests
         /// </summary>
         public async Task<LeaseFenceStatus> RunEffectLeaseSqlFromBeforeTheFixAsync(CancellationToken cancellationToken)
         {
-            await using NpgsqlConnection connection = await this.workload.OpenConnectionAsync(cancellationToken);
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.workload, cancellationToken);
+            var connection = connectionScope.Connection;
             await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
             await using NpgsqlCommand command = new(SqlFromBeforeTheFix.LockActiveLease, connection, transaction);
-            command.Parameters.AddWithValue(this.Claims.Tenant);
-            command.Parameters.AddWithValue(this.Claims.InvocationId);
-            command.Parameters.AddWithValue(this.Claims.Generation);
-            command.Parameters.AddWithValue(this.Claims.WorkId);
-            command.Parameters.AddWithValue(this.Claims.LeaseId);
+            PgParamBuilder.For(command.Parameters)
+                .Text(this.Claims.Tenant)
+                .Uuid(this.Claims.InvocationId)
+                .BigInt(this.Claims.Generation)
+                .Uuid(this.Claims.WorkId)
+                .Uuid(this.Claims.LeaseId);
             bool accepted;
             await using (NpgsqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken))
             {
@@ -1170,7 +1174,8 @@ public sealed class ServerMemoLeaseLockWaitTests
 
         public async Task<StoredEffects> ReadEffectsAsync()
         {
-            await using NpgsqlConnection connection = await this.workload.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.workload);
+            var connection = connectionScope.Connection;
             await using NpgsqlCommand command = new(
                 """
                 SELECT
@@ -1180,7 +1185,7 @@ public sealed class ServerMemoLeaseLockWaitTests
                      FROM bifrost_effects.review_case WHERE tenant = $1)
                 """,
                 connection);
-            command.Parameters.AddWithValue(Tenant);
+            PgParamBuilder.For(command.Parameters).Text(Tenant);
             await using NpgsqlDataReader reader = await command.ExecuteReaderAsync();
             await reader.ReadAsync();
             return new StoredEffects(reader.GetInt64(0), reader.GetInt64(1), reader.GetString(2));
@@ -1188,7 +1193,8 @@ public sealed class ServerMemoLeaseLockWaitTests
 
         public async Task<StoredRows> ReadRowsAsync()
         {
-            await using NpgsqlConnection connection = await this.workload.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.workload);
+            var connection = connectionScope.Connection;
             List<string> memos = [];
             await using (NpgsqlCommand memoCommand = new(
                 "SELECT step_key || '=' || payload::text FROM bifrost_effects.attempt_step_memo ORDER BY tenant, effect_scope, step_key",
@@ -1209,8 +1215,8 @@ public sealed class ServerMemoLeaseLockWaitTests
             }
 
             return new StoredRows(memos, new LeaseRow(
-                await leaseReader.IsDBNullAsync(0) ? null : leaseReader.GetGuid(0),
-                await leaseReader.IsDBNullAsync(1) ? null : leaseReader.GetFieldValue<DateTimeOffset>(1)));
+                PgRowReader.Over(leaseReader).GuidOrNull(0),
+                PgRowReader.Over(leaseReader).DateTimeOffsetOrNull(1)));
         }
 
         public Task InvalidateProofAsync(bool staleProof) => ExecuteAsync(

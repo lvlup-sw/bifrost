@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.Data;
+using Bifrost.Postgres;
 using Bifrost.Schema;
 using Npgsql;
 
@@ -24,7 +25,7 @@ public sealed class WorkflowStoreTests
         Skip.When(string.IsNullOrEmpty(baseConn), "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn!);
-        await using var dataSource = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
 
         await ServerWorkflowRuntime.InitializeStorageAsync(dataSource);
         await ServerWorkflowRuntime.InitializeStorageAsync(dataSource);
@@ -61,7 +62,7 @@ public sealed class WorkflowStoreTests
         Skip.When(string.IsNullOrEmpty(baseConn), "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn!);
-        await using var dataSource = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         await ServerWorkflowRuntime.InitializeStorageAsync(dataSource);
         await ExecuteAsync(
             dataSource,
@@ -98,7 +99,7 @@ public sealed class WorkflowStoreTests
         Skip.When(string.IsNullOrEmpty(baseConn), "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn!);
-        await using var dataSource = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         await ServerWorkflowRuntime.InitializeStorageAsync(dataSource);
         await ExecuteAsync(dataSource, change);
 
@@ -116,7 +117,7 @@ public sealed class WorkflowStoreTests
         Skip.When(string.IsNullOrEmpty(baseConn), "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn!);
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         await ServerWorkflowRuntime.InitializeStorageAsync(source);
         await ExecuteAsync(source, """
             INSERT INTO bifrost_allocation.pool (pool, workflow_capacity, workflow_tenant_capacity, virtual_policy)
@@ -131,25 +132,28 @@ public sealed class WorkflowStoreTests
                 ARRAY[gen_random_uuid()], ARRAY[gen_random_uuid()], ARRAY[gen_random_uuid()],
                 'race', 10, 10, 2, 1, interval '1 minute', 1)
             """;
-        await using var first = await source.OpenConnectionAsync();
-        await using var second = await source.OpenConnectionAsync();
+        await using var firstScope = await WorkflowConnectionScope.OpenAsync(source);
+        var first = firstScope.Connection;
+        await using var secondScope = await WorkflowConnectionScope.OpenAsync(source);
+        var second = secondScope.Connection;
         await using var tx = await first.BeginTransactionAsync();
         await using var owner = new NpgsqlCommand(admit, first, tx);
-        owner.Parameters.AddWithValue("run-one");
+        PgParamBuilder.For(owner.Parameters).Text("run-one");
         await Assert.That(await owner.ExecuteScalarAsync() is true).IsTrue();
         await using var waiter = new NpgsqlCommand(admit, second);
-        waiter.Parameters.AddWithValue("run-two");
+        PgParamBuilder.For(waiter.Parameters).Text("run-two");
         var pending = waiter.ExecuteScalarAsync();
         await using var blocked = source.CreateCommand("SELECT $1 = ANY(pg_blocking_pids($2))");
-        blocked.Parameters.AddWithValue(first.ProcessID);
-        blocked.Parameters.AddWithValue(second.ProcessID);
+        PgParamBuilder.For(blocked.Parameters)
+            .Int(first.ProcessID)
+            .Int(second.ProcessID);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         while (await blocked.ExecuteScalarAsync(timeout.Token) is not true)
         {
             await Task.Delay(10, timeout.Token);
         }
 
-        await tx.CommitAsync();
+        await FencedCommit.CommitOnceAsync(tx);
         await Assert.That(await pending is false).IsTrue();
         await Assert.That(await ScalarAsync<long>(source, "SELECT count(*) FROM bifrost_server.workflow_slot")).IsEqualTo(1L);
         await Assert.That(await ScalarAsync<int>(source, "SELECT active_count FROM bifrost_allocation.pool WHERE pool = 'race'")).IsEqualTo(1);
@@ -157,7 +161,8 @@ public sealed class WorkflowStoreTests
 
     private static async Task<SchemaPlan> PlanAsync(NpgsqlDataSource dataSource)
     {
-        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
         return await SchemaMigrator.PlanAsync("workflow", transaction);
     }
@@ -191,9 +196,9 @@ public sealed class WorkflowStoreTests
         public static async Task<PrivateDatabase> CreateAsync(string baseConnectionString)
         {
             string dbName = $"bifrost_srv_{Guid.NewGuid():N}";
-            await using (var conn = new NpgsqlConnection(baseConnectionString))
+            await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConnectionString))
             {
-                await conn.OpenAsync();
+                var conn = connScope.Connection;
                 await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), conn);
                 await cmd.ExecuteNonQueryAsync();
             }
@@ -207,13 +212,10 @@ public sealed class WorkflowStoreTests
 
         public async ValueTask DisposeAsync()
         {
-            await using (var c = new NpgsqlConnection(this.ConnectionString))
-            {
-                NpgsqlConnection.ClearPool(c);
-            }
+            WorkflowConnectionScope.ClearPool(this.ConnectionString);
 
-            await using var conn = new NpgsqlConnection(this.adminConnectionString);
-            await conn.OpenAsync();
+            await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.adminConnectionString);
+            var conn = connScope.Connection;
             await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{this.dbName}\" WITH (FORCE)", conn);
             await drop.ExecuteNonQueryAsync();
         }

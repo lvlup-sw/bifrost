@@ -4,6 +4,8 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Postgres;
+
 namespace Bifrost.Server.Tests;
 
 /// <summary>The reads of the server that find a run from the scope of its carrier intent, and a run that has no intent.</summary>
@@ -37,9 +39,10 @@ public sealed partial class WorkflowKernelProtocolSqlTests
             UPDATE bifrost_allocation.intent SET scope = 'wf:' || $1 || '@' || $2::text || ':' || $3 WHERE work_id = kt.u(102)
             """))
         {
-            rename.Parameters.AddWithValue(workflow);
-            rename.Parameters.AddWithValue(version);
-            rename.Parameters.AddWithValue(scope);
+            PgParamBuilder.For(rename.Parameters)
+                .Text(workflow)
+                .Int(version)
+                .Text(scope);
             await rename.ExecuteNonQueryAsync();
         }
 

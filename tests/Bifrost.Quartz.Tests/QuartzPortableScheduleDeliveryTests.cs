@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Npgsql;
 using TUnit.Assertions.Enums;
 
@@ -13,16 +14,16 @@ public sealed partial class QuartzWakeTests
         var ct = timeout.Token;
         var database = "portable_delivery_" + Guid.NewGuid().ToString("N");
         var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
-        await using var admin = NpgsqlDataSource.Create(settings.ConnectionString);
+        await using var admin = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings.ConnectionString);
         await RunFixtureSqlAsync(admin, Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(database), ct);
         try
         {
             settings.Database = database;
-            await using var fixture = NpgsqlDataSource.Create(settings.ConnectionString);
+            await using var fixture = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings.ConnectionString);
             await SeedPortableScheduleFixtureAsync(fixture, ct);
             await SeedPortableDeliveryFixtureAsync(fixture, ct);
             settings.Options = "-c default_transaction_read_only=on";
-            await using var readOnly = NpgsqlDataSource.Create(settings.ConnectionString);
+            await using var readOnly = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings.ConnectionString);
             var reader = new PortableScheduleDeliveryReader(readOnly);
             var source = new PortableScheduleSource("bifrost_v3_handover_fixture",
                 Guid.Parse("a499a276-fc1c-4358-a6f4-e0559275898b"), "tenant-a", "plain",

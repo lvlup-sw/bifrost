@@ -12,6 +12,7 @@ using System.Text.Json;
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
+using Bifrost.Postgres;
 using Bifrost.Server.Sdk;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -117,8 +118,8 @@ public sealed class ServerSharedDatabaseAdmissionTests
             }));
         await Assert.That(reg.StatusCode).IsEqualTo(HttpStatusCode.Created);
 
-        await using var domainConn = new NpgsqlConnection(db.ConnectionString);
-        await domainConn.OpenAsync();
+        await using var domainConnScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString);
+        var domainConn = domainConnScope.Connection;
         await using (var domainDdl = new NpgsqlCommand(
             """
             CREATE SCHEMA IF NOT EXISTS app_domain;
@@ -266,7 +267,7 @@ public sealed class ServerSharedDatabaseAdmissionTests
             await Assert.That(wfReceipt.ServerVersion).IsEqualTo(new RemoteAdmissionContractVersion(1, 1));
 
             await SetServerContractVersionAsync(commitTx, 1, 0);
-            await commitTx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(commitTx);
         }
 
         string auditedOrder = await jobCompletedTcs.Task.WaitAsync(TimeSpan.FromSeconds(10));
@@ -354,7 +355,7 @@ public sealed class ServerSharedDatabaseAdmissionTests
         }
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
-        await using var dataSource = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         await ServerWorkflowRuntime.InitializeStorageAsync(
             dataSource,
             CancellationToken.None,
@@ -363,8 +364,10 @@ public sealed class ServerSharedDatabaseAdmissionTests
             tenantPendingCapacity: 1);
 
         var admission = new BifrostServerSharedDatabaseAdmission(defaultPool: "cap-one-pool");
-        await using var conn1 = await dataSource.OpenConnectionAsync();
-        await using var conn2 = await dataSource.OpenConnectionAsync();
+        await using var conn1Scope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var conn1 = conn1Scope.Connection;
+        await using var conn2Scope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var conn2 = conn2Scope.Connection;
 
         await using var tx1 = await conn1.BeginTransactionAsync(IsolationLevel.ReadCommitted);
         var first = await admission.AdmitJobAsync(
@@ -398,11 +401,11 @@ public sealed class ServerSharedDatabaseAdmissionTests
         }
         finally
         {
-            await tx1.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx1);
         }
 
         RemoteAdmissionReceipt second = await secondTask.WaitAsync(TimeSpan.FromSeconds(10));
-        await tx2.CommitAsync();
+        await FencedCommit.CommitOnceAsync(tx2);
 
         await Assert.That(second.Status).IsEqualTo(IntentStatus.PendingOverloaded);
 
@@ -421,7 +424,7 @@ public sealed class ServerSharedDatabaseAdmissionTests
         }
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
-        await using var dataSource = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         await ServerWorkflowRuntime.InitializeStorageAsync(
             dataSource,
             CancellationToken.None,
@@ -430,8 +433,10 @@ public sealed class ServerSharedDatabaseAdmissionTests
             tenantPendingCapacity: 1);
 
         var admission = new BifrostServerSharedDatabaseAdmission(defaultPool: "cap-rr-pool");
-        await using var conn1 = await dataSource.OpenConnectionAsync();
-        await using var conn2 = await dataSource.OpenConnectionAsync();
+        await using var conn1Scope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var conn1 = conn1Scope.Connection;
+        await using var conn2Scope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var conn2 = conn2Scope.Connection;
 
         await using var tx1 = await conn1.BeginTransactionAsync(IsolationLevel.RepeatableRead);
         var first = await admission.AdmitJobAsync(
@@ -465,7 +470,7 @@ public sealed class ServerSharedDatabaseAdmissionTests
         }
         finally
         {
-            await tx1.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx1);
         }
 
         PostgresException? serializationError = null;
@@ -494,7 +499,7 @@ public sealed class ServerSharedDatabaseAdmissionTests
         {
             await using var cmd = dataSource.CreateCommand(
                 "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted)");
-            cmd.Parameters.AddWithValue(pid);
+            PgParamBuilder.For(cmd.Parameters).Int(pid);
             if (await cmd.ExecuteScalarAsync(deadline.Token) is true)
             {
                 return;
@@ -671,9 +676,9 @@ public sealed class ServerSharedDatabaseAdmissionTests
                 Pooling = false,
             };
             string dbName = "bifrost_adm_" + Guid.NewGuid().ToString("N")[..12];
-            await using (var conn = new NpgsqlConnection(adminBuilder.ConnectionString))
+            await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(adminBuilder.ConnectionString))
             {
-                await conn.OpenAsync();
+                var conn = connScope.Connection;
                 await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), conn);
                 await cmd.ExecuteNonQueryAsync();
             }
@@ -687,13 +692,10 @@ public sealed class ServerSharedDatabaseAdmissionTests
 
         public async ValueTask DisposeAsync()
         {
-            using (var pooled = new NpgsqlConnection(this.ConnectionString))
-            {
-                NpgsqlConnection.ClearPool(pooled);
-            }
+            WorkflowConnectionScope.ClearPool(this.ConnectionString);
 
-            await using var conn = new NpgsqlConnection(this.adminConnectionString);
-            await conn.OpenAsync();
+            await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.adminConnectionString);
+            var conn = connScope.Connection;
             await using var cmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{this.dbName}\" WITH (FORCE)", conn);
             await cmd.ExecuteNonQueryAsync();
         }

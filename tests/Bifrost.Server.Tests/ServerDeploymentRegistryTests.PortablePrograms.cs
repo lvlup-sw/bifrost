@@ -11,6 +11,7 @@ using System.Text;
 using System.Text.Json;
 using Bifrost.Client;
 using Bifrost.Contracts.Generated;
+using Bifrost.Postgres;
 using Bifrost.Server.Sdk;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -343,7 +344,7 @@ public sealed partial class ServerDeploymentRegistryTests
             .AddScheme<AuthenticationSchemeOptions, SdkBearerAuthHandler>(ClientAuthScheme, static _ => { });
         builder.Services.AddAuthorization(static authorization =>
             authorization.AddPolicy(ProgramPolicy, static policy => policy.RequireClaim("grant", "programs.publish")));
-        var sourceBuilder = new NpgsqlDataSourceBuilder(connectionString);
+        var sourceBuilder = BifrostNpgsqlDataSourceDefaults.CreateBuilder(connectionString);
         if (counter is not null)
         {
             var loggers = LoggerFactory.Create(logging => logging.SetMinimumLevel(LogLevel.Trace).AddProvider(counter));
@@ -356,7 +357,7 @@ public sealed partial class ServerDeploymentRegistryTests
             builder.Services.AddSingleton(clock);
         }
 
-        var source = sourceBuilder.Build();
+        var source = BifrostNpgsqlDataSourceDefaults.BuildConfigured(sourceBuilder);
         builder.Services.AddBifrostServer(_ => source, opts =>
         {
             opts.UseInsecureDevelopmentDefaults();
@@ -401,11 +402,11 @@ public sealed partial class ServerDeploymentRegistryTests
 
     private static async Task<string> DecisionFailuresAsync(string connectionString)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await using var read = new NpgsqlCommand(
             "SELECT coalesce(string_agg(node_key || ': ' || reason, ' | '), 'none') FROM bifrost_server.workflow_decision_failure WHERE tenant = $1", connection);
-        read.Parameters.AddWithValue(PortableTenant);
+        PgParamBuilder.For(read.Parameters).Text(PortableTenant);
         return (string)(await read.ExecuteScalarAsync())!;
     }
 
@@ -612,20 +613,20 @@ public sealed partial class ServerDeploymentRegistryTests
     /// <summary>Runs the query of a sql rule and says whether the rule fires.</summary>
     private static async Task<bool> AlertFiresAsync(string connectionString, AlertRule rule)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await using var read = new NpgsqlCommand(rule.Query, connection);
         return (double)(await read.ExecuteScalarAsync())! > rule.Threshold;
     }
 
     private static async Task ExecuteAlertSetupAsync(string connectionString, string sql, params object[] values)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await using var command = new NpgsqlCommand(sql, connection);
         foreach (object value in values)
         {
-            command.Parameters.AddWithValue(value);
+            PgParamBuilder.For(command.Parameters).Dynamic(value);
         }
 
         await command.ExecuteNonQueryAsync();

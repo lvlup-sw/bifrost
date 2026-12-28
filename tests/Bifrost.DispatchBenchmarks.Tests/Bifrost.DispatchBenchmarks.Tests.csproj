@@ -11,12 +11,9 @@
 
   <ItemGroup>
     <Compile Include="../../src/Shared/Buffers/PooledArrayLease.cs" Link="Shared/PooledArrayLease.cs" />
-    <Compile Include="../../src/Shared/Postgres/PooledUnnestColumn.cs" Link="Shared/PooledUnnestColumn.cs" />
-    <Compile Include="../../src/Shared/Postgres/PgParamBuilder.cs" Link="Shared/PgParamBuilder.cs" />
-    <Compile Include="../../src/Shared/Postgres/PgRowReader.cs" Link="Shared/PgRowReader.cs" />
     <PackageReference Include="Npgsql" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
     <PackageReference Include="TUnit" />
   </ItemGroup>
-
+  <Import Project="../../src/Shared/Postgres/Consumer.props" />
 </Project>

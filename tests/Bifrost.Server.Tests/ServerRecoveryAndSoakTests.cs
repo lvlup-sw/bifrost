@@ -14,6 +14,7 @@ using System.Text.Json.Serialization.Metadata;
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
+using Bifrost.Postgres;
 using Bifrost.Server.Sdk;
 using Bifrost.Testing;
 using Microsoft.AspNetCore.Builder;
@@ -120,10 +121,10 @@ public sealed class ServerRecoveryAndSoakTests
         }), token);
         await Assert.That(start.StatusCode).IsEqualTo(HttpStatusCode.Created);
         var credentials = await entered.Task.WaitAsync(token);
-        await using var observer = new NpgsqlConnection(db.ConnectionString);
-        await observer.OpenAsync(token);
-        await using var blocker = new NpgsqlConnection(db.ConnectionString);
-        await blocker.OpenAsync(token);
+        await using var observerScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString, token);
+        var observer = observerScope.Connection;
+        await using var blockerScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString, token);
+        var blocker = blockerScope.Connection;
         await using var tx = await blocker.BeginTransactionAsync(token);
         await using var hold = new NpgsqlCommand("LOCK TABLE bifrost_effects.review_case IN SHARE MODE", blocker, tx);
         await hold.ExecuteNonQueryAsync(token);
@@ -157,7 +158,7 @@ public sealed class ServerRecoveryAndSoakTests
             }
         }
 
-        await tx.CommitAsync(token);
+        await FencedCommit.CommitOnceAsync(tx, token);
         await Assert.That((await permit).Response?.Disposition).IsEqualTo(EffectPermitDispositionV1.Granted);
 
         if (invalidState)
@@ -172,7 +173,7 @@ public sealed class ServerRecoveryAndSoakTests
         await Assert.That(Volatile.Read(ref nextCalls)).IsEqualTo(0);
         await using var outcome = new NpgsqlCommand(
             "SELECT outcome_kind FROM bifrost_allocation.intent WHERE work_id = $1", observer);
-        outcome.Parameters.AddWithValue(Guid.Parse(credentials.WorkId));
+        PgParamBuilder.For(outcome.Parameters).Uuid(Guid.Parse(credentials.WorkId));
         object? recorded;
         while ((recorded = await outcome.ExecuteScalarAsync(token)) is not short)
         {
@@ -188,7 +189,7 @@ public sealed class ServerRecoveryAndSoakTests
                 SELECT EXISTS (SELECT 1 FROM pg_stat_activity
                     WHERE datname = current_database() AND wait_event_type = 'Lock' AND strpos(query, $1) > 0)
                 """, observer);
-            blocked.Parameters.AddWithValue(fragment);
+            PgParamBuilder.For(blocked.Parameters).Text(fragment);
             while (await blocked.ExecuteScalarAsync(token) is not true)
             {
                 await Task.Delay(10, token);
@@ -252,10 +253,10 @@ public sealed class ServerRecoveryAndSoakTests
         var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
         runtime.RegisterWorkflowRoute("dep-kernel-nocheck", ServerWorkflowRuntime.EmptyGraphDigest, "kernel-nocheck", 1);
 
-        await using var observer = new NpgsqlConnection(db.ConnectionString);
-        await observer.OpenAsync(token);
-        await using var blocker = new NpgsqlConnection(db.ConnectionString);
-        await blocker.OpenAsync(token);
+        await using var observerScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString, token);
+        var observer = observerScope.Connection;
+        await using var blockerScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString, token);
+        var blocker = blockerScope.Connection;
         await using var lockTx = await blocker.BeginTransactionAsync(token);
         await using (var lockCmd = new NpgsqlCommand("LOCK TABLE bifrost_effects.review_case IN ACCESS EXCLUSIVE MODE", blocker, lockTx))
         {
@@ -330,7 +331,7 @@ public sealed class ServerRecoveryAndSoakTests
             }
         }
 
-        await lockTx.CommitAsync(token);
+        await FencedCommit.CommitOnceAsync(lockTx, token);
 
         var carrierSettled = await runtime.AttachWorkflowAsync("tenant-c", "kernel-nocheck", 1, "carrier-run-1", token);
         await Assert.That(carrierSettled?.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
@@ -746,8 +747,8 @@ public sealed class ServerRecoveryAndSoakTests
             }));
         await Assert.That(awakeResp.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
 
-        await using var conn = new NpgsqlConnection(db.ConnectionString);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString);
+        var conn = connScope.Connection;
         await using var verifyCmd = new NpgsqlCommand(
             """
             SELECT
@@ -756,8 +757,9 @@ public sealed class ServerRecoveryAndSoakTests
                 (SELECT count(*) FROM bifrost_server.workflow_signal WHERE tenant = $1 AND scope = $2)
             """,
             conn);
-        verifyCmd.Parameters.AddWithValue(zombie.Tenant);
-        verifyCmd.Parameters.AddWithValue(zombie.Scope);
+        PgParamBuilder.For(verifyCmd.Parameters)
+            .Text(zombie.Tenant)
+            .Text(zombie.Scope);
         await using var reader = await verifyCmd.ExecuteReaderAsync();
         await Assert.That(await reader.ReadAsync()).IsTrue();
         await Assert.That(reader.GetInt64(0)).IsEqualTo(0L);
@@ -1052,10 +1054,10 @@ public sealed class ServerRecoveryAndSoakTests
 
         async Task<int> ScalarAsync(string sql)
         {
-            await using var connection = new NpgsqlConnection(db.ConnectionString);
-            await connection.OpenAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString);
+            var connection = connectionScope.Connection;
             await using var command = new NpgsqlCommand(sql, connection);
-            command.Parameters.AddWithValue(tenant);
+            PgParamBuilder.For(command.Parameters).Text(tenant);
             return Convert.ToInt32(await command.ExecuteScalarAsync() ?? 0, CultureInfo.InvariantCulture);
         }
     }
@@ -1170,9 +1172,9 @@ public sealed class ServerRecoveryAndSoakTests
             await serverOne.App.StopAsync(stopServerOne.Token);
         }
 
-        await using (var forceExpireConn = new NpgsqlConnection(db.ConnectionString))
+        await using (var forceExpireConnScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString))
         {
-            await forceExpireConn.OpenAsync();
+            var forceExpireConn = forceExpireConnScope.Connection;
 
             await using (var formCmd = new NpgsqlCommand(
                 """
@@ -1215,8 +1217,8 @@ public sealed class ServerRecoveryAndSoakTests
         barrier.Interrupt();
         await serverOne.DisposeAsync();
 
-        await using var finalConn = new NpgsqlConnection(db.ConnectionString);
-        await finalConn.OpenAsync();
+        await using var finalConnScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString);
+        var finalConn = finalConnScope.Connection;
         await using var finalCmd = new NpgsqlCommand(
             """
             SELECT (SELECT count(*)::int FROM bifrost_server.workflow_slot),
@@ -1245,8 +1247,8 @@ public sealed class ServerRecoveryAndSoakTests
         var endpoint = new Uri("http://127.0.0.1:1");
         await using var server = await StartServerHostAsync(db.ConnectionString, endpoint);
         var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
-        await using var connection = new NpgsqlConnection(db.ConnectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString);
+        var connection = connectionScope.Connection;
         await using (var seed = new NpgsqlCommand(
             """
             INSERT INTO bifrost_server.workflow_run
@@ -1304,8 +1306,9 @@ public sealed class ServerRecoveryAndSoakTests
             FROM bifrost_server.workflow_run
             """, connection))
         {
-            seed.Parameters.AddWithValue("state", JsonSerializer.Serialize(MakeStateEnvelope(JsonSerializer.SerializeToElement(new { value = 0 })), WireOptions));
-            seed.Parameters.AddWithValue("dispatch", JsonSerializer.Serialize(MakeDispatch("job", new StepValue(0), "first"), WireOptions));
+            PgParamBuilder.For(seed.Parameters)
+                .Text("state", JsonSerializer.Serialize(MakeStateEnvelope(JsonSerializer.SerializeToElement(new { value = 0 })), WireOptions))
+                .Text("dispatch", JsonSerializer.Serialize(MakeDispatch("job", new StepValue(0), "first"), WireOptions));
             await seed.ExecuteNonQueryAsync();
         }
 
@@ -1384,8 +1387,8 @@ public sealed class ServerRecoveryAndSoakTests
         long expectedCumulativeRuns,
         int windowIndex)
     {
-        await using var conn = new NpgsqlConnection(connectionString);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var conn = connScope.Connection;
         await using var checkCmd = new NpgsqlCommand(
             """
             SELECT
@@ -1402,7 +1405,7 @@ public sealed class ServerRecoveryAndSoakTests
             WHERE wr.tenant = $1
             """,
             conn);
-        checkCmd.Parameters.AddWithValue(tenant);
+        PgParamBuilder.For(checkCmd.Parameters).Text(tenant);
         await using var reader = await checkCmd.ExecuteReaderAsync();
         await Assert.That(await reader.ReadAsync()).IsTrue();
         long anomalous = reader.GetInt64(0);
@@ -1605,9 +1608,9 @@ public sealed class ServerRecoveryAndSoakTests
             await Assert.That(wfStartResp.StatusCode).IsEqualTo(HttpStatusCode.Created);
             await parkedCancelStep.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-            await using (var midConn = new NpgsqlConnection(db.ConnectionString))
+            await using (var midConnScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString))
             {
-                await midConn.OpenAsync();
+                var midConn = midConnScope.Connection;
                 await using var midCmd = new NpgsqlCommand(
                     """
                     SELECT (SELECT active_count FROM bifrost_allocation.pool WHERE pool = $1),
@@ -1619,7 +1622,7 @@ public sealed class ServerRecoveryAndSoakTests
                            (SELECT count(*)::integer FROM bifrost_server.workflow_slot WHERE pool = $1 AND scope = 'scope-cancel-zow')
                     """,
                     midConn);
-                midCmd.Parameters.AddWithValue(defaultPool);
+                PgParamBuilder.For(midCmd.Parameters).Text(defaultPool);
                 await using var mid = await midCmd.ExecuteReaderAsync();
                 await Assert.That(await mid.ReadAsync()).IsTrue();
                 int midActive = mid.GetInt32(0);
@@ -1635,14 +1638,14 @@ public sealed class ServerRecoveryAndSoakTests
             await Assert.That(pauseResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
             releaseCancelStep.TrySetResult(true);
 
-            await using var verifyConn = new NpgsqlConnection(db.ConnectionString);
-            await verifyConn.OpenAsync();
+            await using var verifyConnScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString);
+            var verifyConn = verifyConnScope.Connection;
             for (int spin = 0; spin < 100; spin++)
             {
                 await using var actCmd = new NpgsqlCommand(
                     "SELECT coalesce((SELECT active_count FROM bifrost_allocation.pool WHERE pool = $1), 0)",
                     verifyConn);
-                actCmd.Parameters.AddWithValue(defaultPool);
+                PgParamBuilder.For(actCmd.Parameters).Text(defaultPool);
                 if ((int)(await actCmd.ExecuteScalarAsync())! == 0)
                 {
                     break;
@@ -1662,7 +1665,7 @@ public sealed class ServerRecoveryAndSoakTests
                     (SELECT count(*) FROM bifrost_server.workflow_run WHERE lease_id IS NOT NULL OR lease_expires_at IS NOT NULL)
                 """,
                 verifyConn);
-            finalCmd.Parameters.AddWithValue(defaultPool);
+            PgParamBuilder.For(finalCmd.Parameters).Text(defaultPool);
             await using var reader = await finalCmd.ExecuteReaderAsync();
             await Assert.That(await reader.ReadAsync()).IsTrue();
             await Assert.That(reader.GetInt32(0)).IsEqualTo(0);
@@ -1750,8 +1753,8 @@ public sealed class ServerRecoveryAndSoakTests
                 });
             await parked.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-            await using var conn = new NpgsqlConnection(db.ConnectionString);
-            await conn.OpenAsync();
+            await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString);
+            var conn = connScope.Connection;
 
             const string EnsureShardsSql = """
                 SELECT bifrost_allocation.ensure_pool_shards(
@@ -1764,7 +1767,7 @@ public sealed class ServerRecoveryAndSoakTests
                 "UPDATE bifrost_allocation.pool SET relaxed_version = 1, relaxed_sizing_input = 8, relaxed_explicit = true, relaxed_stripes = 8 WHERE pool = $1",
                 conn))
             {
-                relax.Parameters.AddWithValue(pool);
+                PgParamBuilder.For(relax.Parameters).Text(pool);
                 await Assert.That(await relax.ExecuteNonQueryAsync()).IsEqualTo(1);
             }
 
@@ -1772,7 +1775,7 @@ public sealed class ServerRecoveryAndSoakTests
             try
             {
                 await using var ensure = new NpgsqlCommand(EnsureShardsSql, conn);
-                ensure.Parameters.AddWithValue(pool);
+                PgParamBuilder.For(ensure.Parameters).Text(pool);
                 await ensure.ExecuteScalarAsync();
             }
             catch (PostgresException error)
@@ -1792,7 +1795,7 @@ public sealed class ServerRecoveryAndSoakTests
                 """,
                 conn))
             {
-                counts.Parameters.AddWithValue(pool);
+                PgParamBuilder.For(counts.Parameters).Text(pool);
                 await using var reader = await counts.ExecuteReaderAsync();
                 await Assert.That(await reader.ReadAsync()).IsTrue();
                 await Assert.That(reader.GetInt32(0)).IsEqualTo(1).Because("the refusal changed no count");
@@ -1807,7 +1810,7 @@ public sealed class ServerRecoveryAndSoakTests
             await Assert.That(settled?.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
 
             await using var ensureAgain = new NpgsqlCommand(EnsureShardsSql, conn);
-            ensureAgain.Parameters.AddWithValue(pool);
+            PgParamBuilder.For(ensureAgain.Parameters).Text(pool);
             await Assert.That((int)(await ensureAgain.ExecuteScalarAsync())!).IsGreaterThanOrEqualTo(1);
         }
         finally
@@ -1924,9 +1927,9 @@ public sealed class ServerRecoveryAndSoakTests
 
         _ = await barrier.Reached.WaitAsync(TimeSpan.FromSeconds(10));
 
-        await using (var permitConn = new NpgsqlConnection(db.ConnectionString))
+        await using (var permitConnScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString))
         {
-            await permitConn.OpenAsync();
+            var permitConn = permitConnScope.Connection;
             await using var permitCmd = new NpgsqlCommand(
                 """
                 SELECT (SELECT count(*)::int FROM bifrost_server.workflow_slot),
@@ -1969,15 +1972,15 @@ public sealed class ServerRecoveryAndSoakTests
         string connectionString,
         string tenant)
     {
-        await using var conn = new NpgsqlConnection(connectionString);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var conn = connScope.Connection;
 
         for (int spin = 0; spin < 100; spin++)
         {
             await using var openCmd = new NpgsqlCommand(
                 "SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = $1 AND outcome_kind IS NULL",
                 conn);
-            openCmd.Parameters.AddWithValue(tenant);
+            PgParamBuilder.For(openCmd.Parameters).Text(tenant);
             long openCount = (long)(await openCmd.ExecuteScalarAsync())!;
             if (openCount == 0L)
             {
@@ -1999,7 +2002,7 @@ public sealed class ServerRecoveryAndSoakTests
         foreach (string sql in pruneStatements)
         {
             await using var pruneCmd = new NpgsqlCommand(sql, conn);
-            pruneCmd.Parameters.AddWithValue(tenant);
+            PgParamBuilder.For(pruneCmd.Parameters).Text(tenant);
             await pruneCmd.ExecuteNonQueryAsync();
         }
 
@@ -2043,8 +2046,8 @@ public sealed class ServerRecoveryAndSoakTests
         int workflowVersion,
         string scope)
     {
-        await using var conn = new NpgsqlConnection(connectionString);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var conn = connScope.Connection;
         await using var cmd = new NpgsqlCommand(
             """
             SELECT COALESCE((
@@ -2055,10 +2058,11 @@ public sealed class ServerRecoveryAndSoakTests
             WHERE wr.tenant = $1 AND wr.workflow_name = $2 AND wr.workflow_version = $3 AND wr.scope = $4
             """,
             conn);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(workflowName);
-        cmd.Parameters.AddWithValue(workflowVersion);
-        cmd.Parameters.AddWithValue(scope);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(tenant)
+            .Text(workflowName)
+            .Int(workflowVersion)
+            .Text(scope);
         string raw = (string)(await cmd.ExecuteScalarAsync())!;
         using var doc = JsonDocument.Parse(raw);
         return doc.RootElement.EnumerateArray().Select(e => e.GetString()!).ToArray();
@@ -2194,7 +2198,7 @@ public sealed class ServerRecoveryAndSoakTests
         var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
         runtime.AdmitThroughAllocatorOnly = carrier;
         runtime.RegisterWorkflowRoute("dep-lost", new string('1', 64), "lost-flow", 1);
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         runtime.AfterAttemptLostProbe = async ct =>
         {
             await using var live = source.CreateCommand(
@@ -2229,7 +2233,7 @@ public sealed class ServerRecoveryAndSoakTests
     {
         Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
         await using var db = await PrivateDatabase.CreateAsync(GetBaseConnectionString()!);
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         var attempts = new ConcurrentQueue<int>();
         int failures = 0;
         await using var workerApp = await StartSdkWorkerAsync(
@@ -2398,9 +2402,9 @@ public sealed class ServerRecoveryAndSoakTests
             },
             WireOptions);
 
-        await using (var seedConn = new NpgsqlConnection(db.ConnectionString))
+        await using (var seedConnScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString))
         {
-            await seedConn.OpenAsync();
+            var seedConn = seedConnScope.Connection;
             await using (var poolCmd = new NpgsqlCommand(
                 """
                 INSERT INTO bifrost_allocation.pool (pool, active_count, workflow_capacity, workflow_tenant_capacity, virtual_policy)
@@ -2553,8 +2557,8 @@ public sealed class ServerRecoveryAndSoakTests
         var capViolations = new List<string>();
         Task sampler = Task.Run(async () =>
         {
-            await using var conn = new NpgsqlConnection(db.ConnectionString);
-            await conn.OpenAsync();
+            await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString);
+            var conn = connScope.Connection;
             await using var cmd = new NpgsqlCommand(
                 """
                 SELECT coalesce((SELECT active_count FROM bifrost_allocation.pool WHERE pool = 'default'), 0),
@@ -2682,9 +2686,9 @@ public sealed class ServerRecoveryAndSoakTests
         long earliestQueued = queuedRunFirstStepTicks.Values.Min();
         await Assert.That(firstPending).IsLessThan(earliestQueued);
 
-        await using (var endConn = new NpgsqlConnection(db.ConnectionString))
+        await using (var endConnScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString))
         {
-            await endConn.OpenAsync();
+            var endConn = endConnScope.Connection;
             await using var endCmd = new NpgsqlCommand(
                 "SELECT (SELECT count(*)::int FROM bifrost_server.workflow_queue), (SELECT count(*)::int FROM bifrost_server.workflow_slot), (SELECT active_count FROM bifrost_allocation.pool WHERE pool = 'default')",
                 endConn);
@@ -2752,8 +2756,8 @@ public sealed class ServerRecoveryAndSoakTests
         int poolLockWaits = 0;
         Task watcher = Task.Run(async () =>
         {
-            await using var watchConn = new NpgsqlConnection(db.ConnectionString);
-            await watchConn.OpenAsync();
+            await using var watchConnScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString);
+            var watchConn = watchConnScope.Connection;
             await using var watchCmd = new NpgsqlCommand(
                 """
                 SELECT count(*)::int
@@ -2813,8 +2817,8 @@ public sealed class ServerRecoveryAndSoakTests
                 }
             }))).WaitAsync(TimeSpan.FromMinutes(2));
 
-            await using var waitConn = new NpgsqlConnection(db.ConnectionString);
-            await waitConn.OpenAsync();
+            await using var waitConnScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString);
+            var waitConn = waitConnScope.Connection;
             await using var countCmd = new NpgsqlCommand(
                 "SELECT count(*)::int FROM bifrost_server.workflow_run WHERE status = 'Succeeded' AND revision = 4",
                 waitConn);
@@ -2888,7 +2892,7 @@ public sealed class ServerRecoveryAndSoakTests
 
         var initEnvelope = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { v = 0 }, WireOptions));
         var unpooledStatsBuilder = new NpgsqlConnectionStringBuilder(db.ConnectionString) { Pooling = false };
-        await using (var migrationSource = NpgsqlDataSource.Create(unpooledStatsBuilder.ConnectionString))
+        await using (var migrationSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(unpooledStatsBuilder.ConnectionString))
         {
             await ServerWorkflowRuntime.InitializeStorageAsync(
                 migrationSource,
@@ -2898,8 +2902,8 @@ public sealed class ServerRecoveryAndSoakTests
                 131_072);
         }
 
-        await using var statsConn = new NpgsqlConnection(unpooledStatsBuilder.ConnectionString);
-        await statsConn.OpenAsync();
+        await using var statsConnScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(unpooledStatsBuilder.ConnectionString);
+        var statsConn = statsConnScope.Connection;
 
         var serverApp = await StartServerHostWithPoolCapacityAsync(
             db.ConnectionString,
@@ -3003,10 +3007,7 @@ public sealed class ServerRecoveryAndSoakTests
         using var periodicSweepCts = new CancellationTokenSource();
         await runtime.RecoverInFlightWorkflowsAsync(periodicSweepCts.Token);
         serverApp.App.Services.GetRequiredService<NpgsqlDataSource>().Clear();
-        using (var clearWarmConn = new NpgsqlConnection(db.ConnectionString))
-        {
-            NpgsqlConnection.ClearPool(clearWarmConn);
-        }
+        WorkflowConnectionScope.ClearPool(db.ConnectionString);
 
         await Task.Delay(50);
 
@@ -3124,10 +3125,7 @@ public sealed class ServerRecoveryAndSoakTests
 
         serverDisposed = true;
         await serverApp.DisposeAsync();
-        using (var clearEndConn = new NpgsqlConnection(db.ConnectionString))
-        {
-            NpgsqlConnection.ClearPool(clearEndConn);
-        }
+        WorkflowConnectionScope.ClearPool(db.ConnectionString);
 
         await Task.Delay(50);
 
@@ -3256,14 +3254,15 @@ public sealed class ServerRecoveryAndSoakTests
             """,
             statsConn))
         {
-            seedCarrier.Parameters.AddWithValue(carrierRunId);
-            seedCarrier.Parameters.AddWithValue(ServerWorkflowRuntime.EmptyGraphDigest);
-            seedCarrier.Parameters.AddWithValue(stagedS2Json);
-            seedCarrier.Parameters.AddWithValue(stateJson);
-            seedCarrier.Parameters.AddWithValue(carrierWorkId);
-            seedCarrier.Parameters.AddWithValue(carrierInvId);
-            seedCarrier.Parameters.AddWithValue(carrierPayloadJson);
-            seedCarrier.Parameters.AddWithValue(carrierLeaseId);
+            PgParamBuilder.For(seedCarrier.Parameters)
+                .Uuid(carrierRunId)
+                .Text(ServerWorkflowRuntime.EmptyGraphDigest)
+                .Text(stagedS2Json)
+                .Text(stateJson)
+                .Uuid(carrierWorkId)
+                .Uuid(carrierInvId)
+                .Text(carrierPayloadJson)
+                .Uuid(carrierLeaseId);
             await seedCarrier.ExecuteNonQueryAsync();
         }
 
@@ -3313,10 +3312,11 @@ public sealed class ServerRecoveryAndSoakTests
             """,
             statsConn))
         {
-            seedUnadmitted.Parameters.AddWithValue(unadmittedRunId);
-            seedUnadmitted.Parameters.AddWithValue(ServerWorkflowRuntime.EmptyGraphDigest);
-            seedUnadmitted.Parameters.AddWithValue(stagedS2Json);
-            seedUnadmitted.Parameters.AddWithValue(stateJson);
+            PgParamBuilder.For(seedUnadmitted.Parameters)
+                .Uuid(unadmittedRunId)
+                .Text(ServerWorkflowRuntime.EmptyGraphDigest)
+                .Text(stagedS2Json)
+                .Text(stateJson);
             await seedUnadmitted.ExecuteNonQueryAsync();
         }
 
@@ -3430,19 +3430,20 @@ public sealed class ServerRecoveryAndSoakTests
             VALUES ($1, $8, $11, $12, 'sweep-flow', 1, $2, clock_timestamp())
             """,
             conn);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(scope);
-        cmd.Parameters.AddWithValue(runId);
-        cmd.Parameters.AddWithValue(ServerWorkflowRuntime.EmptyGraphDigest);
-        cmd.Parameters.AddWithValue(stateJson);
-        cmd.Parameters.AddWithValue(effectScope);
-        cmd.Parameters.AddWithValue(stagedJson);
-        cmd.Parameters.AddWithValue(workId);
-        cmd.Parameters.AddWithValue(leaseId);
-        cmd.Parameters.AddWithValue(priorAttempt);
-        cmd.Parameters.AddWithValue(invId);
-        cmd.Parameters.AddWithValue(pool);
-        cmd.Parameters.AddWithValue(expired);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(tenant)
+            .Text(scope)
+            .Uuid(runId)
+            .Text(ServerWorkflowRuntime.EmptyGraphDigest)
+            .Text(stateJson)
+            .Text(effectScope)
+            .Text(stagedJson)
+            .Uuid(workId)
+            .Uuid(leaseId)
+            .Int(priorAttempt)
+            .Uuid(invId)
+            .Text(pool)
+            .Bool(expired);
         await cmd.ExecuteNonQueryAsync();
     }
 
@@ -3509,9 +3510,9 @@ public sealed class ServerRecoveryAndSoakTests
         public static async Task<PrivateDatabase> CreateAsync(string baseConnectionString)
         {
             string dbName = $"bifrost_rec_{Guid.NewGuid():N}";
-            await using (var conn = new NpgsqlConnection(baseConnectionString))
+            await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConnectionString))
             {
-                await conn.OpenAsync();
+                var conn = connScope.Connection;
                 await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), conn);
                 await cmd.ExecuteNonQueryAsync();
             }
@@ -3525,13 +3526,10 @@ public sealed class ServerRecoveryAndSoakTests
 
         public async ValueTask DisposeAsync()
         {
-            using (var pooled = new NpgsqlConnection(this.ConnectionString))
-            {
-                NpgsqlConnection.ClearPool(pooled);
-            }
+            WorkflowConnectionScope.ClearPool(this.ConnectionString);
 
-            await using var conn = new NpgsqlConnection(this.adminConnectionString);
-            await conn.OpenAsync();
+            await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.adminConnectionString);
+            var conn = connScope.Connection;
             await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{this.dbName}\" WITH (FORCE)", conn);
             await drop.ExecuteNonQueryAsync();
         }

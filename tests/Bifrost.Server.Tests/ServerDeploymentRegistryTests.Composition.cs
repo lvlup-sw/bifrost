@@ -8,6 +8,7 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
 using Bifrost.Durable.Workflow;
+using Bifrost.Postgres;
 using Bifrost.Server.Sdk;
 using Bifrost.Tests.Shared;
 using Microsoft.Extensions.DependencyInjection;
@@ -407,9 +408,9 @@ public sealed partial class ServerDeploymentRegistryTests
         await using var worker = await StartCompositionWorkerAsync((_, ct) => new ValueTask(release.Task.WaitAsync(ct)));
         string workflows = workflow == "fork-flow" ? ForkFlow(4, asEntry: true) : SubworkflowFlow(asEntry: true);
         string settled = workflow == "fork-flow" ? ArmOutcomes : SettledLinks;
-        await using (var holder = new NpgsqlConnection(db.ConnectionString))
+        await using (var holderScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString))
         {
-            await holder.OpenAsync();
+            var holder = holderScope.Connection;
             await using var first = await StartRetryHostAsync(db.ConnectionString, worker, workflows, static opts => opts.StepLeaseDuration = TimeSpan.FromSeconds(3));
             await first.App.Services.GetRequiredService<ServerWorkflowRuntime>()
                 .StartWorkflowAsync(PortableTenant, PortableStart(workflow, "restarted", count: 5));
@@ -417,7 +418,7 @@ public sealed partial class ServerDeploymentRegistryTests
             await using (var lockParent = new NpgsqlCommand(
                 "SELECT 1 FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = 'restarted' FOR UPDATE", holder, hold))
             {
-                lockParent.Parameters.AddWithValue(PortableTenant);
+                PgParamBuilder.For(lockParent.Parameters).Text(PortableTenant);
                 await lockParent.ExecuteNonQueryAsync();
             }
 
@@ -831,7 +832,7 @@ public sealed partial class ServerDeploymentRegistryTests
         await using var server = await StartRetryHostAsync(
             db.ConnectionString, worker, string.Join(',', sizes.Select(static arms => Flow(FlowOf(arms), "split", ForkNodes(arms, "finish")))), static opts => opts.DefaultPoolCapacity = 64);
         var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
-        await using var observer = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var observer = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         foreach (int arms in sizes)
         {
             await RunAsync(arms, "warm");
@@ -868,7 +869,7 @@ public sealed partial class ServerDeploymentRegistryTests
             await using var read = observer.CreateCommand(sql);
             if (argument is not null)
             {
-                read.Parameters.AddWithValue(argument);
+                PgParamBuilder.For(read.Parameters).Text(argument);
             }
 
             return await read.ExecuteScalarAsync();
@@ -1044,8 +1045,8 @@ public sealed partial class ServerDeploymentRegistryTests
     /// </summary>
     private static async Task SettleAgainAsync(string connectionString)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await using var command = new NpgsqlCommand(
             """
             SELECT count(bifrost_server.kernel_side_records_v1(
@@ -1063,7 +1064,7 @@ public sealed partial class ServerDeploymentRegistryTests
             WHERE r.tenant = $1
             """,
             connection);
-        command.Parameters.AddWithValue(PortableTenant);
+        PgParamBuilder.For(command.Parameters).Text(PortableTenant);
         await Assert.That((long)(await command.ExecuteScalarAsync())!).IsEqualTo(2L);
     }
 

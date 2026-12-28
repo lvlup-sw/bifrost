@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Npgsql;
 
 using Bifrost.Durable.Workflow.Scheduling;
@@ -17,7 +18,7 @@ public sealed partial class QuartzWakeTests
         var ct = timeout.Token;
         var name = "portable_transfer_" + Guid.NewGuid().ToString("N");
         var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(ConnectionVariable)!);
-        await using var admin = NpgsqlDataSource.Create(settings.ConnectionString);
+        await using var admin = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings.ConnectionString);
         await RunFixtureSqlAsync(admin, Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(name), ct);
         var writerRole = "old_" + Guid.NewGuid().ToString("N");
         var group = "group_" + Guid.NewGuid().ToString("N");
@@ -29,7 +30,7 @@ public sealed partial class QuartzWakeTests
         try
         {
             settings.Database = name;
-            await using var database = NpgsqlDataSource.Create(settings.ConnectionString);
+            await using var database = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings.ConnectionString);
             await SeedPortableScheduleFixtureAsync(database, ct);
             await SeedPortableDeliveryFixtureAsync(database, ct);
             var journal = new PostgresWorkflowScheduleJournal(database);
@@ -95,7 +96,7 @@ public sealed partial class QuartzWakeTests
             var first = installer.ApplyAsync(transfer, ct);
             await authority.Locked.Task.WaitAsync(ct);
             settings.ApplicationName = "stale_" + Guid.NewGuid().ToString("N");
-            await using var staleConnection = NpgsqlDataSource.Create(settings.ConnectionString);
+            await using var staleConnection = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings.ConnectionString);
             var staleWriter = RunFixtureSqlAsync(staleConnection,
                 $"""
                 SET ROLE {writerRole};

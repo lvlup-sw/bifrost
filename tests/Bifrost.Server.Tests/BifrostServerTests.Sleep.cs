@@ -7,6 +7,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Bifrost.Contracts.Generated;
+using Bifrost.Postgres;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
@@ -164,8 +165,8 @@ public sealed partial class BifrostServerTests
             await WaitVisitGuard.InstallAsync(db.ConnectionString);
 
             using var waitCts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-            await using var listener = new NpgsqlConnection(db.ConnectionString);
-            await listener.OpenAsync(waitCts.Token);
+            await using var listenerScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString, waitCts.Token);
+            var listener = listenerScope.Connection;
             await using var subscribe = new NpgsqlCommand(
                 """
                 CREATE FUNCTION notify_cooldown() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -209,8 +210,8 @@ public sealed partial class BifrostServerTests
             await WaitVisitGuard.RemoveAsync(db.ConnectionString);
         }
 
-        await using var probe = new NpgsqlConnection(db.ConnectionString);
-        await probe.OpenAsync();
+        await using var probeScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString);
+        var probe = probeScope.Connection;
         await using var release = new NpgsqlCommand(
             """
             WITH due AS (
@@ -229,8 +230,9 @@ public sealed partial class BifrostServerTests
               AND q.invocation_id = due.timer_id AND q.queue_kind = 2 AND q.not_before > clock_timestamp()
             """,
             probe);
-        release.Parameters.AddWithValue(tenant);
-        release.Parameters.AddWithValue(scope);
+        PgParamBuilder.For(release.Parameters)
+            .Text(tenant)
+            .Text(scope);
         await Assert.That(await release.ExecuteNonQueryAsync()).IsEqualTo(1);
 
         await using (var server2 = await StartServerHostAsync(db.ConnectionString, workerApp.BaseUri))
@@ -251,8 +253,8 @@ public sealed partial class BifrostServerTests
             await Assert.That(Volatile.Read(ref stepExecutions)).IsEqualTo(1);
             await Assert.That(Volatile.Read(ref sleepWakeEvaluations)).IsEqualTo(3);
 
-            await using var verifyConn = new NpgsqlConnection(db.ConnectionString);
-            await verifyConn.OpenAsync(attachCts.Token);
+            await using var verifyConnScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString, attachCts.Token);
+            var verifyConn = verifyConnScope.Connection;
             await using var qCmd = new NpgsqlCommand("SELECT count(*) FROM bifrost_server.workflow_queue", verifyConn);
             long remainingQueue = (long)((await qCmd.ExecuteScalarAsync(attachCts.Token)) ?? throw new InvalidOperationException("Expected non-null value."));
             await Assert.That(remainingQueue).IsEqualTo(0L);

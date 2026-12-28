@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Npgsql;
 
 using Bifrost.Services;
@@ -16,12 +17,12 @@ public sealed partial class QuartzWakeTests
         var ct = timeout.Token;
         var database = "portable_snapshot_" + Guid.NewGuid().ToString("N");
         var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
-        await using var admin = NpgsqlDataSource.Create(settings.ConnectionString);
+        await using var admin = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings.ConnectionString);
         await RunFixtureSqlAsync(admin, Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(database), ct);
         try
         {
             settings.Database = database;
-            await using var writer = NpgsqlDataSource.Create(settings.ConnectionString);
+            await using var writer = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings.ConnectionString);
             await SeedPortableScheduleFixtureAsync(writer, ct);
             await SeedPortableDeliveryFixtureAsync(writer, ct);
             await RunFixtureSqlAsync(writer, """
@@ -37,7 +38,7 @@ public sealed partial class QuartzWakeTests
                 """, ct);
 
             settings.ApplicationName = $"portable-snapshot-{Guid.NewGuid():N}";
-            await using var source = NpgsqlDataSource.Create(settings.ConnectionString);
+            await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings.ConnectionString);
             var reader = new PortableScheduleHandoverSnapshotReader(source);
             var identity = new PortableScheduleSource("bifrost_v3_handover_fixture",
                 Guid.Parse("a499a276-fc1c-4358-a6f4-e0559275898b"), "tenant-a", "snapshot",
@@ -49,7 +50,8 @@ public sealed partial class QuartzWakeTests
                     "UTC", MissedOccurrencePolicy.Coalesce, null, new("report.request", [PlatformSchemas.Occurrence], "report.input")),
                 new('a', 64), anchor, TimeSpan.FromMinutes(1) - TimeSpan.FromMicroseconds(1), TimeSpan.FromMinutes(5));
 
-            await using var connection = await writer.OpenConnectionAsync(ct);
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(writer, ct);
+            var connection = connectionScope.Connection;
             await using var transaction = await connection.BeginTransactionAsync(ct);
             await using (var tableLock = new NpgsqlCommand("""
                 LOCK TABLE bifrost_v3_handover_fixture.occurrence IN ACCESS EXCLUSIVE MODE
@@ -74,7 +76,7 @@ public sealed partial class QuartzWakeTests
                 await advance.ExecuteNonQueryAsync(ct);
             }
 
-            await transaction.CommitAsync(ct);
+            await FencedCommit.CommitOnceAsync(transaction, ct);
             var before = await capture;
             await Assert.That(before.Coverage).IsEqualTo(PortableScheduleSnapshotCoverage.RetainedCurrentRevision);
             await Assert.That(before.Timing.Compatibility).IsEqualTo(PortableScheduleCompatibility.EquivalentTiming);
@@ -131,7 +133,7 @@ public sealed partial class QuartzWakeTests
                     AND locks.relation = 'bifrost_v3_handover_fixture.occurrence'::regclass
             )
             """);
-        command.Parameters.AddWithValue(applicationName);
+        PgParamBuilder.For(command.Parameters).Text(applicationName);
         while (await command.ExecuteScalarAsync(ct) is not true)
         {
             await Task.Delay(TimeSpan.FromMilliseconds(10), ct);

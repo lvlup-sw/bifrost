@@ -1,6 +1,7 @@
 using System;
 using System.Text.Json;
 using System.Threading.Tasks;
+using Bifrost.Postgres;
 using global::Npgsql;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -362,7 +363,7 @@ internal sealed class EdgeFailureModeNpgsqlHarness : IAsyncDisposable
     public static async Task<EdgeFailureModeNpgsqlHarness> CreateAsync(
         string connectionString, OntologyGraph graph)
     {
-        var dataSource = NpgsqlDataSource.Create(connectionString);
+        var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString);
         var harness = new EdgeFailureModeNpgsqlHarness(dataSource, graph);
         try
         {
@@ -407,7 +408,7 @@ internal sealed class EdgeFailureModeNpgsqlHarness : IAsyncDisposable
             _schema, hop.SourceTable, hop.SourceKeyProperty, hop.JunctionTable, hop.TargetTable);
 
         await using var cmd = _dataSource.CreateCommand($"SELECT count(*) FROM ({sql}) sub;");
-        cmd.Parameters.AddWithValue("srcId", sourceId);
+        PgParamBuilder.For(cmd.Parameters).Text("srcId", sourceId);
         var scalar = await cmd.ExecuteScalarAsync();
         return Convert.ToInt64(scalar);
     }
@@ -451,7 +452,7 @@ internal sealed class EdgeFailureModeNpgsqlHarness : IAsyncDisposable
         await using var cmd = _dataSource.CreateCommand(sql);
         foreach (var (name, value) in parameters)
         {
-            cmd.Parameters.AddWithValue(name, value);
+            PgParamBuilder.For(cmd.Parameters).Dynamic(name, value);
         }
 
         await cmd.ExecuteNonQueryAsync();

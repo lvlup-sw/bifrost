@@ -6,6 +6,7 @@
 
 using System.Diagnostics;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -94,7 +95,7 @@ public sealed partial class QuartzWakeTests
         {
             await using var database = await QuartzPasswordAuthentication.CreateDatabaseAsync(token);
             var connection = new NpgsqlConnectionStringBuilder(database.ConnectionString) { Pooling = true };
-            await using var source = NpgsqlDataSource.Create(connection.ConnectionString);
+            await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection.ConnectionString);
             var journal = new PostgresWorkflowScheduleJournal(source);
             await journal.InitializeAsync(token);
             foreach (var schedule in inputs) await journal.RegisterAsync(schedule, token);
@@ -161,7 +162,7 @@ public sealed partial class QuartzWakeTests
     public async Task FactoryWithoutConnectionStringWakesTheJournal()
     {
         using var time = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable)!);
         var journal = new PostgresWorkflowScheduleJournal(source);
         await journal.InitializeAsync(time.Token);
         var due = new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
@@ -212,7 +213,7 @@ public sealed partial class QuartzWakeTests
     public async Task ChangedWakeIntervalReschedulesTheStoredPoll()
     {
         using var time = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable)!);
         var journal = new PostgresWorkflowScheduleJournal(source);
         await journal.InitializeAsync(time.Token);
         var options = new QuartzWakeOptions
@@ -247,7 +248,7 @@ public sealed partial class QuartzWakeTests
     public async Task ForeignPollTriggerStillStopsTheHost()
     {
         using var time = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable)!);
         var journal = new PostgresWorkflowScheduleJournal(source);
         await journal.InitializeAsync(time.Token);
         var options = new QuartzWakeOptions
@@ -309,11 +310,11 @@ public sealed partial class QuartzWakeTests
         await host.Services.MigrateBifrostWorkflowStorageAsync(time.Token);
         await host.Services.MigrateBifrostWorkflowStorageAsync(time.Token);
 
-        await using (var connection = new NpgsqlConnection(connectionString))
+        await using (var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString, time.Token))
         {
-            await connection.OpenAsync(time.Token);
+            var connection = connectionScope.Connection;
             await using var exists = new NpgsqlCommand("SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1)", connection);
-            exists.Parameters.AddWithValue(schema);
+            PgParamBuilder.For(exists.Parameters).Text(schema);
             await Assert.That((bool)(await exists.ExecuteScalarAsync(time.Token))!).IsEqualTo(provision);
         }
 

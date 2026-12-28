@@ -12,6 +12,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using Bifrost.Client;
 using Bifrost.Contracts.Generated;
+using Bifrost.Postgres;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -208,14 +209,14 @@ public sealed partial class BifrostServerTests
         var approve = new ApprovalDecisionRequestV1 { DecisionId = Guid.NewGuid().ToString("D"), Outcome = ApprovalOutcomeV1.Approved };
         string route = $"/bifrost/v1/approvals/{approvalId:D}/decisions";
 
-        await using (var holder = new NpgsqlConnection(db.ConnectionString))
+        await using (var holderScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString))
         {
-            await holder.OpenAsync();
+            var holder = holderScope.Connection;
             await using var hold = await holder.BeginTransactionAsync();
             if (held)
             {
                 await using var take = new NpgsqlCommand("SELECT 1 FROM bifrost_server.workflow_run WHERE tenant = $1 FOR UPDATE", holder, hold);
-                take.Parameters.AddWithValue(Owner);
+                PgParamBuilder.For(take.Parameters).Text(Owner);
                 await Assert.That(await take.ExecuteScalarAsync()).IsEqualTo(1);
             }
 
@@ -300,28 +301,29 @@ public sealed partial class BifrostServerTests
                 InitialState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { stage = "pending" }, WireOptions)),
             });
         await Assert.That(started.CurrentNode).IsEqualTo("manager-approval");
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await using var read = new NpgsqlCommand(
             "SELECT approval_id FROM bifrost_server.workflow_approval WHERE tenant = $1 AND scope = $2 AND status = 'Pending'", connection);
-        read.Parameters.AddWithValue(tenant);
-        read.Parameters.AddWithValue(scope);
+        PgParamBuilder.For(read.Parameters)
+            .Text(tenant)
+            .Text(scope);
         return (Guid)(await read.ExecuteScalarAsync())!;
     }
 
     private static async Task<string?> ApprovalStatusAsync(string connectionString, Guid approvalId)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await using var read = new NpgsqlCommand("SELECT status FROM bifrost_server.workflow_approval WHERE approval_id = $1", connection);
-        read.Parameters.AddWithValue(approvalId);
+        PgParamBuilder.For(read.Parameters).Uuid(approvalId);
         return await read.ExecuteScalarAsync() as string;
     }
 
     private static async Task<long> CountProgramsAsync(string connectionString)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await using var count = new NpgsqlCommand("SELECT count(*) FROM bifrost_server.portable_program", connection);
         return (long)(await count.ExecuteScalarAsync())!;
     }

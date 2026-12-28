@@ -6,6 +6,7 @@
 
 using System.Data;
 using Bifrost.Durable.Allocation;
+using Bifrost.Postgres;
 using Bifrost.Schema;
 using Npgsql;
 
@@ -27,7 +28,7 @@ public sealed class WorkflowStoreUpgradeTests
     public async Task InstallingTheWakeReaderKeepsTheExistingWorkflowRunHeap()
     {
         await using var db = await UpgradeDatabase.CreateAsync();
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         await InstallReleasedStoreAsync(source, "20261225000011_OperationsRunTrigger");
         await ExecuteAsync(source, Seed);
         const string heap = "SELECT pg_relation_filenode('bifrost_server.workflow_run')::bigint";
@@ -44,7 +45,7 @@ public sealed class WorkflowStoreUpgradeTests
     public async Task PopulatedV410StoreKeepsItsRunsAndSignalsThroughTheUpgrade()
     {
         await using var db = await UpgradeDatabase.CreateAsync();
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         await InstallReleasedStoreAsync(source);
 
         var released = await PlanAsync(source);
@@ -107,7 +108,7 @@ public sealed class WorkflowStoreUpgradeTests
     public async Task StoreWithDeliveriesTakesTheDeliveryIndexAndKeepsItsRows(string installed)
     {
         await using var db = await UpgradeDatabase.CreateAsync();
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         await InstallReleasedStoreAsync(source, installed);
         await ExecuteAsync(source, Seed);
         await ExecuteAsync(source, """
@@ -176,35 +177,38 @@ public sealed class WorkflowStoreUpgradeTests
 
     private static async Task InstallReleasedStoreAsync(NpgsqlDataSource source, string migration = LastReleasedMigration)
     {
-        await using var connection = await source.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source);
+        var connection = connectionScope.Connection;
         await using (var allocatorTx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
         {
             await new PostgresAllocator().InitializeAsync(allocatorTx, CancellationToken.None);
-            await allocatorTx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(allocatorTx);
         }
 
         await using (var effectsTx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
         {
             await SchemaMigrator.ApplyAsync("effects", SchemaMigrator.CurrentTarget("effects"), effectsTx);
-            await effectsTx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(effectsTx);
         }
 
         await using var workflowTx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
         await SchemaMigrator.ApplyAsync("workflow", migration, workflowTx);
-        await workflowTx.CommitAsync();
+        await FencedCommit.CommitOnceAsync(workflowTx);
     }
 
     private static async Task ApplyCurrentAsync(NpgsqlDataSource dataSource, string store)
     {
-        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
         await SchemaMigrator.ApplyAsync(store, SchemaMigrator.CurrentTarget(store), transaction);
-        await transaction.CommitAsync();
+        await FencedCommit.CommitOnceAsync(transaction);
     }
 
     private static async Task<SchemaPlan> PlanAsync(NpgsqlDataSource dataSource)
     {
-        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
         return await SchemaMigrator.PlanAsync("workflow", transaction);
     }
@@ -269,9 +273,9 @@ public sealed class WorkflowStoreUpgradeTests
                 ? value
                 : throw new InvalidOperationException("Set BIFROST_ALLOCATION_TEST_CONN: a database case that does not run is a failure.");
             string name = $"bifrost_upg_{Guid.NewGuid():N}";
-            await using (var admin = new NpgsqlConnection(baseConnection))
+            await using (var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConnection))
             {
-                await admin.OpenAsync();
+                var admin = adminScope.Connection;
                 await using var create = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(name), admin);
                 await create.ExecuteNonQueryAsync();
             }
@@ -282,13 +286,10 @@ public sealed class WorkflowStoreUpgradeTests
 
         public async ValueTask DisposeAsync()
         {
-            await using (var pooled = new NpgsqlConnection(this.ConnectionString))
-            {
-                NpgsqlConnection.ClearPool(pooled);
-            }
+            WorkflowConnectionScope.ClearPool(this.ConnectionString);
 
-            await using var admin = new NpgsqlConnection(this.adminConnectionString);
-            await admin.OpenAsync();
+            await using var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.adminConnectionString);
+            var admin = adminScope.Connection;
             await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{this.name}\" WITH (FORCE)", admin);
             await drop.ExecuteNonQueryAsync();
         }

@@ -12,6 +12,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Microsoft.AspNetCore.Builder;
@@ -468,9 +469,9 @@ public sealed class BifrostHandlerSdkRemediationTests
     private static async Task<PrivateDb> CreatePrivateDatabaseAsync(string baseConn)
     {
         string dbName = $"bifrost_sdk_rem_{Guid.NewGuid():N}";
-        await using (var conn = new NpgsqlConnection(baseConn))
+        await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConn))
         {
-            await conn.OpenAsync();
+            var conn = connScope.Connection;
             await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), conn);
             await cmd.ExecuteNonQueryAsync();
         }
@@ -531,13 +532,10 @@ public sealed class BifrostHandlerSdkRemediationTests
 
         public async ValueTask DisposeAsync()
         {
-            using (var pooled = new NpgsqlConnection(connectionString))
-            {
-                NpgsqlConnection.ClearPool(pooled);
-            }
+            WorkflowConnectionScope.ClearPool(connectionString);
 
-            await using var conn = new NpgsqlConnection(adminConn);
-            await conn.OpenAsync();
+            await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(adminConn);
+            var conn = connScope.Connection;
             await using var cmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{dbName}\" WITH (FORCE)", conn);
             await cmd.ExecuteNonQueryAsync();
         }

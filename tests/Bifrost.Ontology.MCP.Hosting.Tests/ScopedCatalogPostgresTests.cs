@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using global::Npgsql;
 
 using Microsoft.Extensions.DependencyInjection;
@@ -27,7 +28,7 @@ public sealed partial class ProviderBoundDispatchTests
     {
         var connection = Environment.GetEnvironmentVariable(SkipIfNoPostgresAttribute.ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
         var schema = $"mcp_scope_{Guid.NewGuid():N}";
-        await using var source = NpgsqlDataSource.Create(connection);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
         await using var create = source.CreateCommand($"CREATE SCHEMA \"{schema}\";");
         await create.ExecuteNonQueryAsync();
         try

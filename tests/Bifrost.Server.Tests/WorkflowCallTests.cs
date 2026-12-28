@@ -3,6 +3,7 @@ using System.Net;
 using System.Security.Cryptography;
 using Bifrost.Client;
 using Bifrost.Contracts.Generated;
+using Bifrost.Postgres;
 using Bifrost.Server.Sdk;
 using Npgsql;
 
@@ -19,8 +20,8 @@ public sealed partial class ServerRemediationClustersTests
         await WithCallsAsync(async (db, client, wire, start) =>
         {
             var blocked = start with { Scope = "blocked" };
-            await using var connection = new NpgsqlConnection(db.ConnectionString);
-            await connection.OpenAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString);
+            var connection = connectionScope.Connection;
             await using (var transaction = await connection.BeginTransactionAsync())
             {
                 await using var hold = new NpgsqlCommand("LOCK TABLE bifrost_server.workflow_run IN SHARE MODE", connection, transaction);
@@ -92,8 +93,8 @@ public sealed partial class ServerRemediationClustersTests
             await Assert.ThrowsAsync<HttpRequestException>(() => client.StartWorkflowAsync(start, policy));
             await Assert.That(wire.Committed).IsEqualTo(6);
             await Assert.That(wire.Deadlines.Count).IsEqualTo(7);
-            await using var connection = new NpgsqlConnection(db.ConnectionString);
-            await connection.OpenAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString);
+            var connection = connectionScope.Connection;
             await using var count = new NpgsqlCommand("SELECT count(*) FROM bifrost_server.workflow_run", connection);
             await Assert.That((long)((await count.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."))).IsEqualTo(1L);
         });

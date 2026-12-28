@@ -1,4 +1,5 @@
 using Bifrost.Contracts;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Npgsql;
@@ -79,20 +80,21 @@ internal static class ScheduledVisitProof
             throw new InvalidOperationException("Scheduled visit failure injection did not fire.");
         }
         catch (IOException failure) when (failure.Message == "scheduled-visit-rollback") {}
-        await using var read = new NpgsqlConnection(database);
-        await read.OpenAsync(ct);
+        await using var readScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(database, ct);
+        var read = readScope.Connection;
         var invocation = new Guid(Convert.FromHexString(pending.Occurrence.Id[..32]));
         await using var check = new NpgsqlCommand("""
             SELECT NOT EXISTS(SELECT FROM bifrost_allocation.visit_record WHERE service_schema=$2 AND invocation_id=$1)
                 AND NOT EXISTS(SELECT FROM bifrost_allocation.intent WHERE invocation_id=$1)
             """,read);
-        check.Parameters.AddWithValue(invocation);
-        check.Parameters.AddWithValue(pool + "doc");
+        PgParamBuilder.For(check.Parameters)
+            .Uuid(invocation)
+            .Text(pool + "doc");
         if (await check.ExecuteScalarAsync(ct) is not true) throw new InvalidOperationException("Failed schedule settlement left an issuance or allocation.");
         if ((await installed.DeliverAsync(journal,pending,DateTimeOffset.UtcNow,delay,ct))?.Status != AdmissionStatus.Full)
             throw new InvalidOperationException("Expected reversible schedule capacity rejection.");
         var older = await Trigger("scheduled-old", false);
-        await using (var legacySource = NpgsqlDataSource.Create(database))
+        await using (var legacySource = BifrostNpgsqlDataSourceDefaults.CreatePooled(database))
         {
             var legacyJournal = new PostgresWorkflowScheduleJournal(legacySource);
             var legacyRoute = routes.Single(route => route.Job.Name == job.Key.Job);

@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 
 using Npgsql;
@@ -22,9 +23,9 @@ public sealed partial class QuartzWakeTests
     [IndependentControlRequired]
     public async Task ProtectedQuartzDrainsInFlightWritesAndRejectsOldLoginsAfterFence()
     {
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
         var controlConnection = Environment.GetEnvironmentVariable(IndependentConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
-        await using var owner = NpgsqlDataSource.Create(controlConnection);
+        await using var owner = BifrostNpgsqlDataSourceDefaults.CreatePooled(controlConnection);
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
         var ct = timeout.Token;
         var schema = $"quartz_{Guid.NewGuid():N}";
@@ -80,8 +81,8 @@ public sealed partial class QuartzWakeTests
             await host.StopAsync(ct);
         }
 
-        await using var oldConnection = new NpgsqlConnection(oldOptions.ConnectionString);
-        await oldConnection.OpenAsync(ct);
+        await using var oldConnectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(oldOptions.ConnectionString, ct);
+        var oldConnection = oldConnectionScope.Connection;
         await using var transaction = await oldConnection.BeginTransactionAsync(ct);
         await using (var write = new NpgsqlCommand($"INSERT INTO {schema}.qrtz_locks VALUES ('fixture', 'before-pause')", oldConnection, transaction))
         {
@@ -91,7 +92,7 @@ public sealed partial class QuartzWakeTests
         var pausing = recovery.PauseClaimsAsync(issued, ct);
         await Task.Delay(150, ct);
         await Assert.That(pausing.IsCompleted).IsFalse();
-        await transaction.CommitAsync(ct);
+        await FencedCommit.CommitOnceAsync(transaction, ct);
         await Assert.That((await pausing).Phase).IsEqualTo(RecoveryRuntimePhase.Paused);
         await AssertLoginRefusedAsync(oldConnection, "paused");
 
@@ -150,7 +151,7 @@ public sealed partial class QuartzWakeTests
         async Task AssertLoginRefusedAsync(NpgsqlConnection connection, string label)
         {
             await using var rejected = new NpgsqlCommand($"INSERT INTO {schema}.qrtz_locks VALUES ('fixture', $1)", connection);
-            rejected.Parameters.AddWithValue(label);
+            PgParamBuilder.For(rejected.Parameters).Text(label);
             var error = await Assert.ThrowsAsync<PostgresException>(() => rejected.ExecuteNonQueryAsync(ct));
             await Assert.That(error!.SqlState).IsEqualTo(PostgresErrorCodes.InsufficientPrivilege);
         }

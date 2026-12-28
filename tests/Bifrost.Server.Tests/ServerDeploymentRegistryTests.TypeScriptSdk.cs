@@ -14,6 +14,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
+using Bifrost.Postgres;
 using Bifrost.Server.Sdk;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -720,21 +721,22 @@ public sealed partial class ServerDeploymentRegistryTests
 
     private static async Task<Guid> PendingApprovalAsync(string connectionString, string tenant, string scope)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await using var read = new NpgsqlCommand(
             "SELECT approval_id FROM bifrost_server.workflow_approval WHERE tenant = $1 AND scope = $2 AND status = 'Pending'", connection);
-        read.Parameters.AddWithValue(tenant);
-        read.Parameters.AddWithValue(scope);
+        PgParamBuilder.For(read.Parameters)
+            .Text(tenant)
+            .Text(scope);
         return (Guid)(await read.ExecuteScalarAsync() ?? throw new InvalidOperationException("The run has no pending approval."));
     }
 
     private static async Task<long> CountAsync(string connectionString, string sql, string tenant)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await using var count = new NpgsqlCommand(sql, connection);
-        count.Parameters.AddWithValue(tenant);
+        PgParamBuilder.For(count.Parameters).Text(tenant);
         return (long)(await count.ExecuteScalarAsync())!;
     }
 

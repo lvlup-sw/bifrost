@@ -8,6 +8,7 @@ using System.Text.Json;
 using Bifrost.Contracts;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Durable.Workflow.Supervisor.Runner;
+using Bifrost.Postgres;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
@@ -175,8 +176,8 @@ public sealed class PrDeliveryFenceTests
         public static async Task<TestDatabase> CreateAsync()
         {
             var database = new TestDatabase(Environment.GetEnvironmentVariable(ConnectionVariable)!);
-            await using var connection = new NpgsqlConnection(database.admin.ConnectionString);
-            await connection.OpenAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(database.admin.ConnectionString);
+            var connection = connectionScope.Connection;
             await using var command = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(database.name), connection);
             await command.ExecuteNonQueryAsync();
             return database;
@@ -185,8 +186,8 @@ public sealed class PrDeliveryFenceTests
         public async ValueTask DisposeAsync()
         {
             NpgsqlConnection.ClearAllPools();
-            await using var connection = new NpgsqlConnection(this.admin.ConnectionString);
-            await connection.OpenAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.admin.ConnectionString);
+            var connection = connectionScope.Connection;
             await using var command = new NpgsqlCommand($"DROP DATABASE IF EXISTS {this.name} WITH (FORCE)", connection);
             await command.ExecuteNonQueryAsync();
         }

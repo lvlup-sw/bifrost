@@ -1,5 +1,6 @@
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Routes;
 using Npgsql;
@@ -80,10 +81,11 @@ internal static class WorkflowConsumption
 
         await using var insert = new NpgsqlCommand(
             "INSERT INTO invoices (id, run_id) VALUES ($1, $2)", connection, transaction);
-        insert.Parameters.AddWithValue(invoice.Id);
-        insert.Parameters.AddWithValue(accepted.Id.Value);
+        PgParamBuilder.For(insert.Parameters)
+            .Text(invoice.Id)
+            .Text(accepted.Id.Value);
         await insert.ExecuteNonQueryAsync(ct);
-        await transaction.CommitAsync(ct);
+        await FencedCommit.CommitOnceAsync(transaction, ct);
         await accepted.AfterCommitAsync();
         return accepted.Id;
     }

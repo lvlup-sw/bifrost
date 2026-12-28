@@ -17,6 +17,7 @@ using Bifrost.Client;
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
+using Bifrost.Postgres;
 using Bifrost.Server.Sdk;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -483,9 +484,9 @@ public sealed partial class ServerRemediationClustersTests
         await Assert.That(job1Conflict.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
 
         var sharedAdmission = new BifrostServerSharedDatabaseAdmission(defaultPool: "unprovisioned-pool");
-        await using (var conn = new NpgsqlConnection(db.ConnectionString))
+        await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString))
         {
-            await conn.OpenAsync();
+            var conn = connScope.Connection;
             await using var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted);
             var poolEx = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
             {
@@ -571,13 +572,13 @@ public sealed partial class ServerRemediationClustersTests
         await Assert.That(TestValue.Required(mismatchPermit.Response).Disposition).IsEqualTo(EffectPermitDispositionV1.QuarantinedReviewRequired);
         await Assert.That(await stepStore.HasUnconfirmedExternalEffectsAsync("tenant-fence", invA, workA)).IsTrue();
 
-        await using (var verifyConn = new NpgsqlConnection(db.ConnectionString))
+        await using (var verifyConnScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString))
         {
-            await verifyConn.OpenAsync();
+            var verifyConn = verifyConnScope.Connection;
             await using var reviewCountCmd = new NpgsqlCommand(
                 "SELECT count(*) FROM bifrost_effects.review_case WHERE tenant = 'tenant-fence' AND invocation_id = $1 AND observation = 1",
                 verifyConn);
-            reviewCountCmd.Parameters.AddWithValue(invA);
+            PgParamBuilder.For(reviewCountCmd.Parameters).Uuid(invA);
             long reviewCount = (long)((await reviewCountCmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
             await Assert.That(reviewCount).IsEqualTo(1L);
         }
@@ -754,9 +755,9 @@ public sealed partial class ServerRemediationClustersTests
 
         if (keyedRelaxedPool)
         {
-            await using (var initConn = new NpgsqlConnection(db.ConnectionString))
+            await using (var initConnScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString))
             {
-                await initConn.OpenAsync();
+                var initConn = initConnScope.Connection;
                 await using var initTx = await initConn.BeginTransactionAsync();
                 await new PostgresAllocator().InitializeAsync(initTx);
                 await using var seedPool = new NpgsqlCommand(
@@ -768,7 +769,7 @@ public sealed partial class ServerRemediationClustersTests
                     initConn,
                     initTx);
                 await seedPool.ExecuteNonQueryAsync();
-                await initTx.CommitAsync();
+                await FencedCommit.CommitOnceAsync(initTx);
             }
 
             var limits = new AllocationLimits
@@ -907,8 +908,8 @@ public sealed partial class ServerRemediationClustersTests
                 }
             }
 
-            await using var verifyConn = new NpgsqlConnection(db.ConnectionString);
-            await verifyConn.OpenAsync();
+            await using var verifyConnScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString);
+            var verifyConn = verifyConnScope.Connection;
             await using var verifyCmd = new NpgsqlCommand(
                 """
                 SELECT (SELECT count(*)::int FROM bifrost_allocation.intent WHERE tenant = 'tenant-permit-batch' AND outcome_kind = 4 AND result_reference IS NULL AND outcome_reason = 'UnconfirmedExternalEffectPermit'),
@@ -1033,8 +1034,8 @@ public sealed partial class ServerRemediationClustersTests
         Guid workId,
         Guid leaseId)
     {
-        await using var conn = new NpgsqlConnection(connectionString);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var conn = connScope.Connection;
         await using (var genCmd = new NpgsqlCommand(
             """
             INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
@@ -1043,9 +1044,10 @@ public sealed partial class ServerRemediationClustersTests
             """,
             conn))
         {
-            genCmd.Parameters.AddWithValue(tenant);
-            genCmd.Parameters.AddWithValue(scope);
-            genCmd.Parameters.AddWithValue(generation);
+            PgParamBuilder.For(genCmd.Parameters)
+                .Text(tenant)
+                .Text(scope)
+                .BigInt(generation);
             await genCmd.ExecuteNonQueryAsync();
         }
 
@@ -1061,14 +1063,15 @@ public sealed partial class ServerRemediationClustersTests
             )
             """,
             conn);
-        intentCmd.Parameters.AddWithValue(tenant);
-        intentCmd.Parameters.AddWithValue(invocationId);
-        intentCmd.Parameters.AddWithValue(scope);
-        intentCmd.Parameters.AddWithValue(generation);
-        intentCmd.Parameters.AddWithValue("op-" + invocationId.ToString("N"));
-        intentCmd.Parameters.AddWithValue(new byte[32]);
-        intentCmd.Parameters.AddWithValue(workId);
-        intentCmd.Parameters.AddWithValue(leaseId);
+        PgParamBuilder.For(intentCmd.Parameters)
+            .Text(tenant)
+            .Uuid(invocationId)
+            .Text(scope)
+            .BigInt(generation)
+            .Text("op-" + invocationId.ToString("N"))
+            .Bytea(new byte[32])
+            .Uuid(workId)
+            .Uuid(leaseId);
         await intentCmd.ExecuteNonQueryAsync();
     }
 
@@ -1114,9 +1117,9 @@ public sealed partial class ServerRemediationClustersTests
     private static async Task<PrivateDb> CreatePrivateDatabaseAsync(string baseConn)
     {
         string dbName = $"bifrost_srv_rem_{Guid.NewGuid():N}";
-        await using (var conn = new NpgsqlConnection(baseConn))
+        await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConn))
         {
-            await conn.OpenAsync();
+            var conn = connScope.Connection;
             await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), conn);
             await cmd.ExecuteNonQueryAsync();
         }
@@ -1175,13 +1178,10 @@ public sealed partial class ServerRemediationClustersTests
 
         public async ValueTask DisposeAsync()
         {
-            using (var pooled = new NpgsqlConnection(connectionString))
-            {
-                NpgsqlConnection.ClearPool(pooled);
-            }
+            WorkflowConnectionScope.ClearPool(connectionString);
 
-            await using var conn = new NpgsqlConnection(adminConn);
-            await conn.OpenAsync();
+            await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(adminConn);
+            var conn = connScope.Connection;
             await using var cmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{dbName}\" WITH (FORCE)", conn);
             await cmd.ExecuteNonQueryAsync();
         }

@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using global::Npgsql;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -21,7 +22,7 @@ public sealed class ScopedKnowledgeNpgsqlTests
     {
         var connectionString = Environment.GetEnvironmentVariable(SkipIfNoPostgresAttribute.ConnectionEnvVar);
         var schema = $"knowledge_{Guid.NewGuid():N}";
-        await using var bootstrap = NpgsqlDataSource.Create(connectionString!);
+        await using var bootstrap = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString!);
         await using var create = bootstrap.CreateCommand($"CREATE SCHEMA \"{schema}\";");
         await create.ExecuteNonQueryAsync();
         try

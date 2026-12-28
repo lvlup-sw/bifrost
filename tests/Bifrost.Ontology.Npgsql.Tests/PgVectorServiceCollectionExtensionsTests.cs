@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using Bifrost.Ontology.Embeddings;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -14,7 +15,7 @@ public class PgVectorServiceCollectionExtensionsTests
     // Use a dummy connection string; the data source won't actually connect in these tests.
     private static NpgsqlDataSource CreateDataSource()
     {
-        var builder = new NpgsqlDataSourceBuilder("Host=localhost;Database=test_dummy");
+        var builder = BifrostNpgsqlDataSourceDefaults.CreateBuilder("Host=localhost;Database=test_dummy");
         return builder.Build();
     }
 

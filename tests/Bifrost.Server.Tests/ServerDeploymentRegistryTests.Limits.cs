@@ -6,6 +6,7 @@
 
 using System.Collections.Concurrent;
 using System.Globalization;
+using Bifrost.Postgres;
 using Bifrost.Server.Sdk;
 using Bifrost.Tests.Shared;
 using Microsoft.Extensions.DependencyInjection;
@@ -362,9 +363,9 @@ public sealed partial class ServerDeploymentRegistryTests
             SELECT (SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1 AND lease_expires_at > clock_timestamp())
                  + (SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = $1 AND outcome_kind IS NULL AND lease_expires_at > clock_timestamp())
             """;
-        await using var source = NpgsqlDataSource.Create(connectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString);
         await using var command = source.CreateCommand(live);
-        command.Parameters.AddWithValue(PortableTenant);
+        PgParamBuilder.For(command.Parameters).Text(PortableTenant);
         while (Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture) > 0)
         {
             await Task.Delay(1, cancellationToken);

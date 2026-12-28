@@ -10,6 +10,7 @@ using System.Net.Http.Headers;
 using System.Text.Json;
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
+using Bifrost.Postgres;
 using Bifrost.Server.Sdk;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -476,7 +477,7 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
         var baseConn = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN");
         Skip.When(string.IsNullOrEmpty(baseConn), "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
         await using var db = await PrivateDatabase.CreateAsync(baseConn!);
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         await ServerWorkflowRuntime.InitializeStorageAsync(source, defaultPool: "default");
         await ServerWorkflowRuntime.InitializeStorageAsync(source, defaultPool: "default");
         var limits = new Bifrost.Durable.Allocation.AllocationLimits
@@ -533,8 +534,8 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
         var dispatcher = server.App.Services.GetRequiredKeyedService<Bifrost.Durable.Allocation.PostgresWorkDispatcher>("default");
         var executor = server.App.Services.GetRequiredService<HttpStepExecutor>();
 
-        await using var conn = new NpgsqlConnection(db.ConnectionString);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString);
+        var conn = connScope.Connection;
         await using var install = new NpgsqlCommand(
             """
             CREATE TABLE legacy_writes (relation_name text);
@@ -1001,9 +1002,9 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
         public static async Task<PrivateDatabase> CreateAsync(string baseConnectionString)
         {
             string dbName = $"bifrost_fused_{Guid.NewGuid():N}";
-            await using (var conn = new NpgsqlConnection(baseConnectionString))
+            await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConnectionString))
             {
-                await conn.OpenAsync();
+                var conn = connScope.Connection;
                 await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), conn);
                 await cmd.ExecuteNonQueryAsync();
             }
@@ -1014,13 +1015,10 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
 
         public async ValueTask DisposeAsync()
         {
-            using (var pooled = new NpgsqlConnection(this.ConnectionString))
-            {
-                NpgsqlConnection.ClearPool(pooled);
-            }
+            WorkflowConnectionScope.ClearPool(this.ConnectionString);
 
-            await using var conn = new NpgsqlConnection(this.adminConnectionString);
-            await conn.OpenAsync();
+            await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.adminConnectionString);
+            var conn = connScope.Connection;
             await using var cmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{this.dbName}\" WITH (FORCE)", conn);
             await cmd.ExecuteNonQueryAsync();
         }

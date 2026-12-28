@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
   <ItemGroup>
+    <Compile Include="../Shared/DeliveryPostgres.cs" Link="Shared/DeliveryPostgres.cs" />
     <PackageReference Include="LevelUp.Bifrost.Durable.Wolverine" />
     <PackageReference Include="LevelUp.Bifrost.WorkerRunner.Docker" />
     <ProjectReference Include="../PrDelivery.Catalog/PrDelivery.Catalog.csproj" />

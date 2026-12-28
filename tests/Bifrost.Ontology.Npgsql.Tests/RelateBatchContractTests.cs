@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using global::Npgsql;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -29,7 +30,7 @@ public class RelateBatchContractTests
         var embedding = Substitute.For<IEmbeddingProvider>();
         embedding.Dimensions.Returns(3);
 
-        await using var dataSource = NpgsqlDataSource.Create(
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(
             "Host=unreachable.invalid;Database=none;Username=none;Password=none");
 
         var provider = new PgVectorObjectSetProvider(

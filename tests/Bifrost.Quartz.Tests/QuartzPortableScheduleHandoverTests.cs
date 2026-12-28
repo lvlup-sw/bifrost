@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Npgsql;
 
 using Bifrost.Services;
@@ -15,15 +16,15 @@ public sealed partial class QuartzWakeTests
         var ct = timeout.Token;
         var database = "portable_handover_" + Guid.NewGuid().ToString("N");
         var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
-        await using var admin = NpgsqlDataSource.Create(settings.ConnectionString);
+        await using var admin = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings.ConnectionString);
         await RunFixtureSqlAsync(admin, Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(database), ct);
         try
         {
             settings.Database = database;
-            await using var fixture = NpgsqlDataSource.Create(settings.ConnectionString);
+            await using var fixture = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings.ConnectionString);
             await SeedPortableScheduleFixtureAsync(fixture, ct);
             settings.Options = "-c default_transaction_read_only=on";
-            await using var readOnly = NpgsqlDataSource.Create(settings.ConnectionString);
+            await using var readOnly = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings.ConnectionString);
             var reader = new PortableScheduleHandoverReader(readOnly);
             var anchor = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
             var first = anchor.AddMinutes(1);
@@ -133,12 +134,12 @@ public sealed partial class QuartzWakeTests
         var ct = timeout.Token;
         var database = "portable_collation_" + Guid.NewGuid().ToString("N");
         var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
-        await using var admin = NpgsqlDataSource.Create(settings.ConnectionString);
+        await using var admin = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings.ConnectionString);
         await RunFixtureSqlAsync(admin, Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(database), ct);
         try
         {
             settings.Database = database;
-            await using var fixture = NpgsqlDataSource.Create(settings.ConnectionString);
+            await using var fixture = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings.ConnectionString);
             await SeedPortableScheduleFixtureAsync(fixture, ct, caseInsensitive: true);
             await RunFixtureSqlAsync(fixture, """
                 UPDATE bifrost_v3_handover_fixture.schedule_revision SET schedule_id = 'PLAIN', tenant = 'TENANT-A'
@@ -146,7 +147,7 @@ public sealed partial class QuartzWakeTests
                 """, ct);
 
             settings.Options = "-c default_transaction_read_only=on";
-            await using var readOnly = NpgsqlDataSource.Create(settings.ConnectionString);
+            await using var readOnly = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings.ConnectionString);
             var reader = new PortableScheduleHandoverReader(readOnly);
             var source = new PortableScheduleSource("bifrost_v3_handover_fixture",
                 Guid.Parse("a499a276-fc1c-4358-a6f4-e0559275898b"), "tenant-a", "plain",
@@ -189,12 +190,12 @@ public sealed partial class QuartzWakeTests
         var ct = timeout.Token;
         var database = "portable_cron_" + Guid.NewGuid().ToString("N");
         var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
-        await using var admin = NpgsqlDataSource.Create(settings.ConnectionString);
+        await using var admin = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings.ConnectionString);
         await RunFixtureSqlAsync(admin, Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(database), ct);
         try
         {
             settings.Database = database;
-            await using var fixture = NpgsqlDataSource.Create(settings.ConnectionString);
+            await using var fixture = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings.ConnectionString);
             await SeedPortableScheduleFixtureAsync(fixture, ct);
             await RunFixtureSqlAsync(fixture, """
                 INSERT INTO bifrost_v3_handover_fixture.schedule_revision (tenant, schedule_id, generation, version, pool, definition)
@@ -214,7 +215,7 @@ public sealed partial class QuartzWakeTests
                     ('long-cron', '2026-06-20 16:30:00Z', 4097)) AS cursors(schedule_id, clock, ordinal);
                 """, ct);
             settings.Options = "-c default_transaction_read_only=on";
-            await using var readOnly = NpgsqlDataSource.Create(settings.ConnectionString);
+            await using var readOnly = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings.ConnectionString);
             var reader = new PortableScheduleHandoverReader(readOnly);
             var source = new PortableScheduleSource("bifrost_v3_handover_fixture",
                 Guid.Parse("a499a276-fc1c-4358-a6f4-e0559275898b"), "tenant-a", "utc-cron",

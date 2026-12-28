@@ -18,6 +18,7 @@ using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Schema;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -89,7 +90,7 @@ public sealed class WolverineDurableMessagingTests
             return;
         }
 
-        await using var dataSource = NpgsqlDataSource.Create(connStr);
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(connStr);
         await EnsureAllocatorMigratedAsync(dataSource);
 
         string serviceSchema = "drs_" + Guid.NewGuid().ToString("N")[..16];
@@ -172,7 +173,8 @@ public sealed class WolverineDurableMessagingTests
                 NullLogger<PostgresDurableMessageTransport>.Instance,
                 customDispatcher: async (_, kind, payload, env, ct) =>
                 {
-                    await using var c = await dataSource.OpenConnectionAsync(ct);
+                    await using var cScope = await WorkflowConnectionScope.OpenAsync(dataSource, ct);
+                    var c = cScope.Connection;
                     await using var t = await c.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
                     using var verifyTransport = new PostgresDurableMessageTransport(
                         dataSource,
@@ -180,11 +182,12 @@ public sealed class WolverineDurableMessagingTests
                         NullLogger<PostgresDurableMessageTransport>.Instance);
                     await verifyTransport.MarkHandledAsync(c, t, env, DateTimeOffset.UtcNow.AddMinutes(5), ct);
                     dispatched.Enqueue($"{kind}:{payload.Length}");
-                    await t.CommitAsync(ct);
+                    await FencedCommit.CommitOnceAsync(t, ct);
                 });
 
-            await using (var c1 = await dataSource.OpenConnectionAsync())
+            await using (var c1Scope = await WorkflowConnectionScope.OpenAsync(dataSource))
             {
+                var c1 = c1Scope.Connection;
                 await using (var rbTx = await c1.BeginTransactionAsync(IsolationLevel.ReadCommitted))
                 {
                     var rbOutbox = await transport.EnlistAsync(rbTx);
@@ -198,7 +201,7 @@ public sealed class WolverineDurableMessagingTests
                 {
                     var okOutbox = await transport.EnlistAsync(okTx);
                     await okOutbox.SendAsync(new DurableAdmissionMessage(intent.Address));
-                    await okTx.CommitAsync();
+                    await FencedCommit.CommitOnceAsync(okTx);
                 }
 
                 await Assert.That(await transport.DrainOnceAsync()).IsEqualTo(1);
@@ -209,7 +212,7 @@ public sealed class WolverineDurableMessagingTests
                 await using (var hTx1 = await c1.BeginTransactionAsync(IsolationLevel.ReadCommitted))
                 {
                     await transport.MarkHandledAsync(c1, hTx1, dupEnv, DateTimeOffset.UtcNow.AddMinutes(5));
-                    await hTx1.CommitAsync();
+                    await FencedCommit.CommitOnceAsync(hTx1);
                 }
 
                 await using (var hTx2 = await c1.BeginTransactionAsync(IsolationLevel.ReadCommitted))
@@ -367,12 +370,13 @@ public sealed class WolverineDurableMessagingTests
             await Assert.That(received.End).IsEqualTo("done");
             await Assert.That(collector.FirstEnvelope).IsNotNull();
             await Assert.That(collector.FirstEnvelope!.DeduplicationId).IsEqualTo(received.EmissionId.ToString("N"));
-            await using (var relayState = NpgsqlDataSource.Create(connStr))
+            await using (var relayState = BifrostNpgsqlDataSourceDefaults.CreatePooled(connStr))
             {
                 await using var stateCommand = relayState.CreateCommand(
                     "SELECT relay_state FROM bifrost_server.workflow_emission_receipt WHERE service_schema = $1 AND emission_id = $2");
-                stateCommand.Parameters.AddWithValue(schemas.Documents);
-                stateCommand.Parameters.AddWithValue(received.EmissionId);
+                PgParamBuilder.For(stateCommand.Parameters)
+                    .Text(schemas.Documents)
+                    .Uuid(received.EmissionId);
                 await Assert.That(await stateCommand.ExecuteScalarAsync()).IsEqualTo((object)(short)1);
             }
 
@@ -381,9 +385,9 @@ public sealed class WolverineDurableMessagingTests
                 received.EmissionId, new Uri("postgresql://bifrost/test"), ReadOnlyMemory<byte>.Empty, PersistedInInbox: true);
             await Assert.That(inbox.IsValidIncoming(portable)).IsFalse();
 
-            await using (var conn = new NpgsqlConnection(connStr))
+            await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connStr))
             {
-                await conn.OpenAsync();
+                var conn = connScope.Connection;
                 await using var tx = await conn.BeginTransactionAsync();
                 var original = collector.FirstEnvelope!;
                 await using var duplicate = new NpgsqlCommand(
@@ -393,14 +397,14 @@ public sealed class WolverineDurableMessagingTests
                     """,
                     conn,
                     tx);
-                duplicate.Parameters.AddWithValue(original.Id);
+                PgParamBuilder.For(duplicate.Parameters).Uuid(original.Id);
                 await Assert.That(await duplicate.ExecuteNonQueryAsync()).IsEqualTo(1);
                 duplicate.CommandText = $"""
                     INSERT INTO "{schemas.Messages}".wolverine_incoming_envelopes
                     SELECT (jsonb_populate_record(i, jsonb_build_object('received_at', $2::text, 'status', 'Incoming'))).*
                     FROM "{schemas.Messages}".wolverine_incoming_envelopes i WHERE id = $1
                     """;
-                duplicate.Parameters.AddWithValue((original.Destination ?? throw new InvalidOperationException("Expected non-null value.")).ToString());
+                PgParamBuilder.For(duplicate.Parameters).Text((original.Destination ?? throw new InvalidOperationException("Expected non-null value.")).ToString());
                 await Assert.That(await duplicate.ExecuteNonQueryAsync()).IsEqualTo(1);
                 var delivery = new DurableMessageEnvelope(original.Id, original.Destination, NativeEnvelope: original);
                 await inbox.MarkHandledAsync(conn, tx, delivery, DateTimeOffset.UtcNow.AddMinutes(5));
@@ -472,15 +476,17 @@ public sealed class WolverineDurableMessagingTests
 
     private static async Task EnsureAllocatorMigratedAsync(NpgsqlDataSource dataSource)
     {
-        await using var conn = await dataSource.OpenConnectionAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var conn = connScope.Connection;
         await using var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted);
         await SchemaMigrator.ApplyAsync("allocator", SchemaMigrator.CurrentTarget("allocator"), tx);
-        await tx.CommitAsync();
+        await FencedCommit.CommitOnceAsync(tx);
     }
 
     private static async Task CleanupServiceSchemaRowsAsync(NpgsqlDataSource dataSource, string serviceSchema)
     {
-        await using var conn = await dataSource.OpenConnectionAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var conn = connScope.Connection;
         foreach (string table in new[]
         {
             "bifrost_allocation.visit_record",
@@ -490,15 +496,15 @@ public sealed class WolverineDurableMessagingTests
         })
         {
             await using var cmd = new NpgsqlCommand($"DELETE FROM {table} WHERE service_schema = $1", conn);
-            cmd.Parameters.AddWithValue(serviceSchema);
+            PgParamBuilder.For(cmd.Parameters).Text(serviceSchema);
             await cmd.ExecuteNonQueryAsync();
         }
     }
 
     private static async Task DropSchemasAsync(string connStr, DurableWorkflowSchemas schemas)
     {
-        await using var conn = new NpgsqlConnection(connStr);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connStr);
+        var conn = connScope.Connection;
         foreach (string s in new[] { schemas.Documents, schemas.Messages, schemas.Queues })
         {
             await using var cmd = new NpgsqlCommand($"DROP SCHEMA IF EXISTS \"{s}\" CASCADE", conn);
@@ -519,7 +525,7 @@ public sealed class WolverineDurableMessagingTests
             if (await reg.ExecuteScalarAsync() is true)
             {
                 await using var del = new NpgsqlCommand($"DELETE FROM {table} WHERE service_schema = $1", conn);
-                del.Parameters.AddWithValue(schemas.Documents);
+                PgParamBuilder.For(del.Parameters).Text(schemas.Documents);
                 await del.ExecuteNonQueryAsync();
             }
         }

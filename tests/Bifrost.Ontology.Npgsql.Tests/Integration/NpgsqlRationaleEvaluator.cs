@@ -5,6 +5,7 @@ using Bifrost.Ontology;
 using Bifrost.Ontology.Descriptors;
 using Bifrost.Ontology.Npgsql.Internal;
 using Bifrost.Ontology.Tests.Integration;
+using Bifrost.Postgres;
 
 namespace Bifrost.Ontology.Npgsql.Tests.Integration;
 
@@ -97,7 +98,7 @@ internal sealed class NpgsqlRationaleEvaluator : IRationaleEvaluator
     {
         var results = new List<RationaleNode>();
         using var cmd = _dataSource.CreateCommand(sql);
-        cmd.Parameters.AddWithValue("srcId", sourceId);
+        PgParamBuilder.For(cmd.Parameters).Text("srcId", sourceId);
         using var reader = cmd.ExecuteReader();
         while (reader.Read())
         {
