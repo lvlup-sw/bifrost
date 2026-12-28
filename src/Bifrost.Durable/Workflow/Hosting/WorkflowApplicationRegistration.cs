@@ -175,6 +175,7 @@ public sealed class PostgresWorkflowBuilder
         {
             older.Add(new BoundDeployment(item.Service, item.Deployment, item.Deployment.Compile(item.Service, serializers, retained: true)));
         }
+
         var activations = new WorkflowActivationCatalog(current.Activation, older.Select(item => item.Bound.Activation));
         var catalogs = new Dictionary<string, WorkflowSignalCatalog>(StringComparer.Ordinal)
         {

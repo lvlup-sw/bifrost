@@ -26,7 +26,7 @@ public sealed class DurablePeerMailbox : IAsyncDisposable
         this.peer = peer;
         this.connect = connect;
         this.mailbox = Channel.CreateBounded<Pending>(new BoundedChannelOptions(capacity) { SingleReader = true });
-        this.pump.StartLoop(this, static (owner, token) => owner.PumpAsync(token));
+        _ = this.pump.StartLoop(this, static (owner, token) => owner.PumpAsync(token));
     }
 
     /// <summary>Tries to own the peer without waiting for its previous owner. Returns null when another worker owns it.</summary>
@@ -90,7 +90,7 @@ public sealed class DurablePeerMailbox : IAsyncDisposable
     private async Task PumpAsync(CancellationToken stopping)
     {
         await using var scope = new PumpSessionScope(this);
-        await foreach (var pending in this.mailbox.Reader.ReadAllAsync())
+        await foreach (var pending in this.mailbox.Reader.ReadAllAsync(CancellationToken.None))
         {
             if (!await this.ProcessPendingExchangeAsync(scope, pending, stopping))
             {

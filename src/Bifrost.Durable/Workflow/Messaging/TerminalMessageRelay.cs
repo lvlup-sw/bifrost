@@ -212,7 +212,7 @@ internal sealed partial class TerminalMessageRelay : IAsyncDisposable
     [RetryPolicy]
     private async Task RunAsync(CancellationToken stoppingToken)
     {
-        while (await this.signal.WaitForNextAsync(this.served) >= 0)
+        while (await this.signal.WaitForNextAsync(this.served, CancellationToken.None) >= 0)
         {
             long target;
             bool recover;

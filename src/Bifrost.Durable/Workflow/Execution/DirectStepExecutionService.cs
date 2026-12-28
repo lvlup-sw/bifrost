@@ -508,6 +508,7 @@ internal sealed partial class DirectStepExecutionService(
         {
             effectPlan = null;
         }
+
         int maxAttempts = Math.Max(1, intent.AuthoredRetry?.MaxAttempts ?? 1);
         int currentAttempt = Math.Max(1, item.Attempt);
         Guid effectId = visit.InheritedEffectId ?? claim.WorkId;

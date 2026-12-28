@@ -682,28 +682,28 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
     {
         var committed = await transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null,
             Scope(claim.Address), (transactions, owner: this, claim, launchId, observation),
-        static async Task<WorkflowSupervisorLaunch?> (state, context, cancellationToken) =>
-        {
-            var (transactions, owner, claim, launchId, observation) = state;
-            var now = await RenewAsync(context, claim, null, cancellationToken);
-            var launch = now is null ? null : await owner.LoadLaunchForUpdateAsync(context, launchId, cancellationToken);
-            if (launch is null || launch.WorkId != claim.WorkId || launch.Phase == SupervisorLaunchPhase.Closed)
+            static async Task<WorkflowSupervisorLaunch?> (state, context, cancellationToken) =>
             {
-                return null;
-            }
+                var (transactions, owner, claim, launchId, observation) = state;
+                var now = await RenewAsync(context, claim, null, cancellationToken);
+                var launch = now is null ? null : await owner.LoadLaunchForUpdateAsync(context, launchId, cancellationToken);
+                if (launch is null || launch.WorkId != claim.WorkId || launch.Phase == SupervisorLaunchPhase.Closed)
+                {
+                    return null;
+                }
 
-            var detail = WorkerFailure.Validate(observation.Failure, launch.Id);
-            if (detail is not null && transactions.FailureCodes is { } policy) detail = policy.Apply(detail);
-            var marked = launch with
-            {
-                Failure = launch.Failure ?? detail,
-                FinalFailureReason = launch.FinalFailureReason ??
-                    (observation.IsFinalFailure ? BoundFinalReason(observation.FailureReason) : null),
-            };
-            if (marked == launch) return launch;
-            await SqlSupervisorAndBatchStore.StoreLaunchAsync(context, marked, cancellationToken);
-            return marked;
-        }, cancellationToken);
+                var detail = WorkerFailure.Validate(observation.Failure, launch.Id);
+                if (detail is not null && transactions.FailureCodes is { } policy) detail = policy.Apply(detail);
+                var marked = launch with
+                {
+                    Failure = launch.Failure ?? detail,
+                    FinalFailureReason = launch.FinalFailureReason ??
+                        (observation.IsFinalFailure ? BoundFinalReason(observation.FailureReason) : null),
+                };
+                if (marked == launch) return launch;
+                await SqlSupervisorAndBatchStore.StoreLaunchAsync(context, marked, cancellationToken);
+                return marked;
+            }, cancellationToken);
         if (committed?.Failure is { } failure && transactions.Diagnostics is { } diagnostics)
         {
             try
@@ -946,59 +946,59 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
         SupervisedClaim claim, Guid launchId, DateTimeOffset retryAt, string? reason, CancellationToken cancellationToken) =>
         transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, claim.Address.InvocationId, null,
             Scope(claim.Address), (limits, owner: this, claim, launchId, retryAt, reason),
-        static async Task<WorkflowSupervisorLaunch?> (state, context, cancellationToken) =>
-        {
-            var (limits, owner, claim, launchId, retryAt, reason) = state;
-            var now = await RenewAsync(context, claim, null, cancellationToken);
-            var launch = now is null ? null : await owner.LoadLaunchForUpdateAsync(context, launchId, cancellationToken);
-            if (launch?.Request.Address != claim.Address || launch.WorkId != claim.WorkId || launch.Budget != limits.Budget ||
-                launch.Phase != SupervisorLaunchPhase.Reserved)
+            static async Task<WorkflowSupervisorLaunch?> (state, context, cancellationToken) =>
             {
-                return null;
-            }
+                var (limits, owner, claim, launchId, retryAt, reason) = state;
+                var now = await RenewAsync(context, claim, null, cancellationToken);
+                var launch = now is null ? null : await owner.LoadLaunchForUpdateAsync(context, launchId, cancellationToken);
+                if (launch?.Request.Address != claim.Address || launch.WorkId != claim.WorkId || launch.Budget != limits.Budget ||
+                    launch.Phase != SupervisorLaunchPhase.Reserved)
+                {
+                    return null;
+                }
 
-            if (launch is { DependencyKey: { } dependency, DependencyHeld: true })
-            {
-                await DurableDependencyAdministration.LockAsync(context.Transaction, dependency, cancellationToken);
-            }
+                if (launch is { DependencyKey: { } dependency, DependencyHeld: true })
+                {
+                    await DurableDependencyAdministration.LockAsync(context.Transaction, dependency, cancellationToken);
+                }
 
-            now = await RenewAsync(context, claim, null, cancellationToken);
-            if (now is null)
-            {
-                return null;
-            }
+                now = await RenewAsync(context, claim, null, cancellationToken);
+                if (now is null)
+                {
+                    return null;
+                }
 
-            bool uncertain = launch.Metered && await CloseOperationsAsync(context, launch, now.Value, cancellationToken);
-            var at = retryAt > now ? retryAt : now.Value;
-            bool expired = launch.ExternalDeadline is { } deadline && at >= deadline;
-            var closed = launch with
-            {
-                Phase = SupervisorLaunchPhase.Closed,
-                ClosedAt = now,
-                Deferred = !uncertain,
-                RetryAt = expired || uncertain ? null : at,
-                ActualSpend = 0,
-                Outcome = ResolveDeferredOutcome(uncertain, expired),
-                Reason = ResolveDeferredReason(uncertain, expired),
-                WaitReason = reason ?? launch.WaitReason,
-            };
-            closed = await RecordDependencyTransitionAsync(context, closed, now.Value, cancellationToken);
-            await RecordSupervisorStateAsync(context.Transaction, closed, cancellationToken);
-            if (!launch.Metered && launch is { DependencyKey: { } key, DependencyHeld: true })
-            {
-                await RefundDependencyAsync(context, key, now.Value, cancellationToken);
-            }
+                bool uncertain = launch.Metered && await CloseOperationsAsync(context, launch, now.Value, cancellationToken);
+                var at = retryAt > now ? retryAt : now.Value;
+                bool expired = launch.ExternalDeadline is { } deadline && at >= deadline;
+                var closed = launch with
+                {
+                    Phase = SupervisorLaunchPhase.Closed,
+                    ClosedAt = now,
+                    Deferred = !uncertain,
+                    RetryAt = expired || uncertain ? null : at,
+                    ActualSpend = 0,
+                    Outcome = ResolveDeferredOutcome(uncertain, expired),
+                    Reason = ResolveDeferredReason(uncertain, expired),
+                    WaitReason = reason ?? launch.WaitReason,
+                };
+                closed = await RecordDependencyTransitionAsync(context, closed, now.Value, cancellationToken);
+                await RecordSupervisorStateAsync(context.Transaction, closed, cancellationToken);
+                if (!launch.Metered && launch is { DependencyKey: { } key, DependencyHeld: true })
+                {
+                    await RefundDependencyAsync(context, key, now.Value, cancellationToken);
+                }
 
-            if (!expired && !uncertain)
-            {
-                await PostgresAllocator.ReleaseForExternalRecheckAsync(context.Transaction, claim.Address.Tenant, claim.WorkId,
-                    claim.LeaseId, at, cancellationToken);
-            }
+                if (!expired && !uncertain)
+                {
+                    await PostgresAllocator.ReleaseForExternalRecheckAsync(context.Transaction, claim.Address.Tenant, claim.WorkId,
+                        claim.LeaseId, at, cancellationToken);
+                }
 
-            await owner.StoreClosureAsync(context, launch, closed, 0, cancellationToken);
-            await context.ObserveWriteAsync("supervisor-launch-deferred", cancellationToken);
-            return closed;
-        }, cancellationToken);
+                await owner.StoreClosureAsync(context, launch, closed, 0, cancellationToken);
+                await context.ObserveWriteAsync("supervisor-launch-deferred", cancellationToken);
+                return closed;
+            }, cancellationToken);
 
     private static AllocationOutcomeKind? ResolveDeferredOutcome(bool uncertain, bool expired)
     {

@@ -125,32 +125,32 @@ public sealed partial class WorkflowEffectJournal
         _ = Encode(observation);
         return transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, address.InvocationId, null,
             new RecoveryScope(address.Tenant, address.Scope), (owner: this, anchor, caseId, expectedRevision, observation, address),
-        static async (state, context, cancellationToken) =>
-        {
-            var (owner, anchor, caseId, expectedRevision, observation, address) = state;
-            var tx = context.Transaction;
-            var active = await PostgresAllocator.LockGenerationAsync(tx, address.Tenant, address.Scope, cancellationToken);
-            var existing = await ReadAsync(tx.Connection!, tx, address, caseId, true, cancellationToken);
-            if (active is null || active < address.Generation || existing is null || existing.Kind != Publication ||
-                await ReadSavedPublicationAsync(tx.Connection!, tx, address, caseId, cancellationToken) != anchor)
+            static async (state, context, cancellationToken) =>
             {
-                return new WorkflowEffectResult(WorkflowEffectDisposition.Ineligible);
-            }
+                var (owner, anchor, caseId, expectedRevision, observation, address) = state;
+                var tx = context.Transaction;
+                var active = await PostgresAllocator.LockGenerationAsync(tx, address.Tenant, address.Scope, cancellationToken);
+                var existing = await ReadAsync(tx.Connection!, tx, address, caseId, true, cancellationToken);
+                if (active is null || active < address.Generation || existing is null || existing.Kind != Publication ||
+                    await ReadSavedPublicationAsync(tx.Connection!, tx, address, caseId, cancellationToken) != anchor)
+                {
+                    return new WorkflowEffectResult(WorkflowEffectDisposition.Ineligible);
+                }
 
-            if (existing.Case.Revision != expectedRevision ||
-                existing.Case.Observation is not (null or WorkflowEffectObservation.Unknown))
-            {
-                return new(WorkflowEffectDisposition.Conflict, existing.Case);
-            }
+                if (existing.Case.Revision != expectedRevision ||
+                    existing.Case.Observation is not (null or WorkflowEffectObservation.Unknown))
+                {
+                    return new(WorkflowEffectDisposition.Conflict, existing.Case);
+                }
 
-            if (!owner.Accepts(existing.Case, observation))
-            {
-                return new(WorkflowEffectDisposition.Ineligible);
-            }
+                if (!owner.Accepts(existing.Case, observation))
+                {
+                    return new(WorkflowEffectDisposition.Ineligible);
+                }
 
-            var recorded = await RecordAsync(context, existing.Case, observation, null, existing.Case.Owner, cancellationToken);
-            return new(WorkflowEffectDisposition.Recorded, recorded);
-        }, cancellationToken);
+                var recorded = await RecordAsync(context, existing.Case, observation, null, existing.Case.Owner, cancellationToken);
+                return new(WorkflowEffectDisposition.Recorded, recorded);
+            }, cancellationToken);
     }
 
     /// <summary>A superseded generation may reconcile an authorized send. Only the active generation can authorize a new one.</summary>

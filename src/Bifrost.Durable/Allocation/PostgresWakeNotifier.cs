@@ -309,7 +309,7 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
     {
         try
         {
-            await task;
+            await task.WaitAsync(CancellationToken.None);
         }
         catch (OperationCanceledException)
         {
@@ -818,7 +818,10 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
             CancellationToken cancellationToken)
         {
             using var setup = ResourceAcquisition.Own(Rent());
-            return setup.TransferTo(setup.Value.Arm(state, observedEpoch, fallbackDelay, cancellationToken));
+            var waiter = setup.Value;
+            var pending = waiter.Arm(state, observedEpoch, fallbackDelay, cancellationToken);
+            setup.CommitTo(waiter);
+            return pending;
         }
 
         public void Dispose()

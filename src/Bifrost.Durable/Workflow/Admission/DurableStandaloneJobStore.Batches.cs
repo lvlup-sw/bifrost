@@ -211,7 +211,12 @@ public sealed partial class DurableStandaloneJobStore
         return issued;
     }
 
-    private enum FlushResult { Skipped, Deferred, Issued }
+    private enum FlushResult
+    {
+        Skipped,
+        Deferred,
+        Issued,
+    }
 
     /// <summary>Unsupported and quarantined groups do not consume the caller's dispatch budget.</summary>
     private async Task<FlushResult> FlushCandidateAsync(WorkflowBatchGroup candidate, CancellationToken token)

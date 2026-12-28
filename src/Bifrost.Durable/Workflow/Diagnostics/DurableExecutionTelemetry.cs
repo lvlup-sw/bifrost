@@ -114,7 +114,7 @@ internal static class DurableExecutionTelemetry
     // Preserve the original committed outcome even if a listener fails.
     internal static async Task<OutcomeResult> ObserveOutcomeAsync(Task<OutcomeResult> work)
     {
-        var result = await work;
+        var result = await work.WaitAsync(CancellationToken.None);
         RecordOutcome(result);
         return result;
     }

@@ -5920,7 +5920,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         {
             try
             {
-                await task;
+                await task.WaitAsync(CancellationToken.None);
             }
             catch (Exception error) when (error is OperationCanceledException or AggregateException or InvalidOperationException or NpgsqlException)
             {

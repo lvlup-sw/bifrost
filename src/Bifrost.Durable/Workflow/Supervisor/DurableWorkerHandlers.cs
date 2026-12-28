@@ -375,6 +375,7 @@ public sealed class DurableWorkerHandlers
         {
             return InvokeBatchAsync(scopes, claim, request, handler, context, cancellationToken);
         }
+
         if (handler.Job.OperationDependencies.IsDefaultOrEmpty)
             return handler.Invoke(context, request.Input, cancellationToken);
         if (scopes is null || claim is null || handler.Policy is null || this.stepMemoizer is not PostgresAttemptStepMemoizer)
