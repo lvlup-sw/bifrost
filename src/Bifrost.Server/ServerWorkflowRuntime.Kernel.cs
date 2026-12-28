@@ -186,6 +186,10 @@ public sealed partial class ServerWorkflowRuntime
     {
         private readonly DispatcherKernelWorkerPool workerPool = new(lane.Dispatcher);
 
+        protected override CancellationToken LifetimeToken => runtime.Detached.Token;
+
+        protected override void TrackDetached(Task task) => runtime.Detached.Track(task);
+
         protected override int EffectiveLowDepthBypassThreshold =>
             LaneRoundMinimumStarts == 4 ? ServerLowDepthBypassThreshold : LaneRoundMinimumStarts;
 

@@ -457,6 +457,7 @@ internal sealed class ServerProgram
     /// <param name="pending">The ledger entries that are not rolled back, in rollback order.</param>
     /// <param name="defaultPool">The pool of a compensation job of the program.</param>
     /// <param name="now">The recorded instant of the plan.</param>
+    /// <param name="undone">Gets the state and the ledger mark of the undo that ran, before the next step is planned.</param>
     /// <returns>The next step and the outcome that it follows, or null when the program does not hold the compensation.</returns>
     internal (EmbeddedWorkflowKernelStore.KernelRollbackStep Step, AllocationOutcome Outcome)? PlanCompensationOutcome(
         WorkflowRunIdentity run,
@@ -470,7 +471,8 @@ internal sealed class ServerProgram
         DurableTypedResult? result,
         IReadOnlyList<EmbeddedWorkflowKernelStore.KernelLedgerItem> pending,
         string defaultPool,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        Action<JsonElement, WorkflowKernel.KernelSideRecord>? undone = null)
     {
         if (this.Activation.FindWorkflow(run.Workflow) is not { } table
             || !table.Nodes.TryGetValue(node, out var definition)
@@ -486,7 +488,7 @@ internal sealed class ServerProgram
         var payload = new EmbeddedKernelStepPayload(
             run, new WorkflowActivationInputs(now, "{}"), null, null, expectedRevision, state, loops, intent, Guid.Empty, string.Empty, Attempt: 1);
         return EmbeddedWorkflowKernelStore.PlanKernelCompensationOutcome(
-            this.Catalog, routes: null, defaultPool, payload, staged, outcome, result, pending, now) is { } step
+            this.Catalog, routes: null, defaultPool, payload, staged, outcome, result, pending, now, undone) is { } step
             ? (invalid is { } record ? step with { Marks = [.. step.Marks, record] } : step, outcome)
             : null;
     }

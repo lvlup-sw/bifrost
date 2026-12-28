@@ -1148,6 +1148,8 @@ internal static partial class EmbeddedWorkflowKernelStore
     /// Plans the step after a compensation ran. A success runs the reducer of the compensation, marks its entry and gives
     /// the next rollback step. A failure with attempts left dispatches the same compensation again after its delay. Any
     /// other failure ends the run, and the rollback stays open. It runs the functions of the program and reads no store.
+    /// <paramref name="undone"/> gets the reduced state and the mark of the entry before the next step is planned, so a
+    /// caller that moves a failed plan to review commits the undo that ran.
     /// </summary>
     /// <returns>The step, or null when the program does not hold the compensation of <paramref name="compStaged"/>.</returns>
     internal static KernelRollbackStep? PlanKernelCompensationOutcome(
@@ -1159,7 +1161,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         AllocationOutcome outcome,
         DurableTypedResult? typedResult,
         IReadOnlyList<KernelLedgerItem> pending,
-        DateTimeOffset nowUtc)
+        DateTimeOffset nowUtc,
+        Action<JsonElement, WorkflowKernel.KernelSideRecord>? undone = null)
     {
         var run = payload.RunIdentity;
         int expectedRevision = payload.ExpectedRunRevision;
@@ -1191,9 +1194,15 @@ internal static partial class EmbeddedWorkflowKernelStore
             Guid? entryRun = compStaged.CompensationEntryRunId;
             long? entryStep = compStaged.CompensationStepOrd;
             var rest = pending.Where(item => !(item.StepOrd == entryStep && (entryRun is null || item.EntryRun == entryRun))).ToArray();
+            WorkflowKernel.KernelSideRecord? mark = entryStep is { } done ? WorkflowKernel.KernelSideRecord.LedgerRolledBack(done, entryRun) : null;
+            if (mark is { } entry)
+            {
+                undone?.Invoke(nextState, entry);
+            }
+
             return PlanKernelRollbackStep(
                 execution, routes, defaultPool, run, expectedRevision, nextState, payload.LoopIterations, rest, rollback, nowUtc,
-                marks: entryStep is { } done ? [WorkflowKernel.KernelSideRecord.LedgerRolledBack(done, entryRun)] : null);
+                marks: mark is { } undoneEntry ? [undoneEntry] : null);
         }
 
         if (outcome.Kind == AllocationOutcomeKind.Failed && currentAttempt < (compDispatch.Retry?.MaxAttempts ?? 1))

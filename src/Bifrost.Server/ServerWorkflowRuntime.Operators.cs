@@ -771,7 +771,7 @@ public sealed partial class ServerWorkflowRuntime
         ArgumentNullException.ThrowIfNull(request);
         var key = WorkflowKernel.RunKey.From(tenant, request.WorkflowName, request.WorkflowVersion ?? 1, request.Scope);
         var held = await ReviewResolution.ReadAsync(this.dataSource, string.Empty, key, cancellationToken);
-        if (ReviewResolution.Precheck(held, request.ExpectedGeneration) is { } early)
+        if (ReviewResolution.PrecheckMigration(held, request.ExpectedGeneration) is { } early)
         {
             return await ReviewResolution.ReplayOrAsync(
                 this.dataSource, key, ReviewResolution.MigrateAction, request.ExpectedGeneration, actor, request.TargetDigest, early, cancellationToken);

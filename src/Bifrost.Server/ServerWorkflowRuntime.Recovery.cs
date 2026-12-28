@@ -8,6 +8,7 @@ using System.Collections.Concurrent;
 using System.Data;
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
@@ -60,6 +61,7 @@ public sealed partial class ServerWorkflowRuntime
         await Task.WhenAll(snapshot).WaitAsync(cancellationToken);
     }
 
+    /// <exception cref="DueWaitNotServedException">The pass is complete, and one due wait stays for a later sweep.</exception>
     internal Task RecoverInFlightWorkflowsAsync(CancellationToken cancellationToken) =>
         this.RecoverInFlightWorkflowsAsync(cancellationToken, pageSize: 64);
 
@@ -70,10 +72,18 @@ public sealed partial class ServerWorkflowRuntime
         cancellationToken.ThrowIfCancellationRequested();
         int effectivePageSize = Math.Max(1, pageSize);
         bool explicitSweep = !cancellationToken.CanBeCanceled;
+        DueWaitNotServedException? unserved = null;
         if (explicitSweep || this.AnyLaneHasQueuedWaiters() || Stopwatch.GetElapsedTime(this.lastWaitScanTicks) >= TimeSpan.FromSeconds(1))
         {
             this.lastWaitScanTicks = Stopwatch.GetTimestamp();
-            await this.DrainDueTimedWaitsAsync(cancellationToken, refreshHorizon: true);
+            try
+            {
+                await this.DrainDueTimedWaitsAsync(cancellationToken, refreshHorizon: true);
+            }
+            catch (DueWaitNotServedException error)
+            {
+                unserved = error;
+            }
         }
 
         TimeSpan idleQueueInterval = TimeSpan.FromMilliseconds(
@@ -166,6 +176,11 @@ public sealed partial class ServerWorkflowRuntime
             {
                 Interlocked.Exchange(ref this.scannedNonFusedCheckpointEpoch, currentNonFusedEpoch);
             }
+        }
+
+        if (unserved is not null)
+        {
+            ExceptionDispatchInfo.Throw(unserved);
         }
     }
 

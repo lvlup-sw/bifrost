@@ -60,6 +60,11 @@ public sealed partial class ServerWorkflowRuntime
 
     private static JsonSerializerOptions WireOptions => ServerWireJson.Options;
 
+    private static readonly Action<ILogger, Exception?> WakeTimerFaulted = LoggerMessage.Define(
+        LogLevel.Warning,
+        new EventId(5413, "WakeTimerFaulted"),
+        "The wake timer could not serve each due wait. The recovery sweep serves the rest.");
+
     private static readonly Action<ILogger, Guid, Exception?> StepFaulted = LoggerMessage.Define<Guid>(
         LogLevel.Warning,
         new EventId(5412, "StepFaulted"),
@@ -984,7 +989,21 @@ public sealed partial class ServerWorkflowRuntime
     /// step loop commits no outcome of a step that was in flight, because a transport error after the disposal of the
     /// executor is not a business outcome. The step keeps its lease, and the next owner recovers it from that lease.
     /// </summary>
-    internal void MarkLifecycleStopped() => Volatile.Write(ref this.lifecycleStopped, 1);
+    internal void MarkLifecycleStopped()
+    {
+        Volatile.Write(ref this.lifecycleStopped, 1);
+        this.Detached.Cancellation.Cancel();
+    }
+
+    /// <summary>
+    /// Waits for the detached work of the kernels and of the wake timer: the lane drains, the busy retries and the due-wait
+    /// sweeps. The mark of the stop ends their waits, so none of them acts for a stopped host (U-18).
+    /// </summary>
+    internal Task WaitForDetachedTasksAsync(CancellationToken cancellationToken) =>
+        this.Detached.DrainAsync().WaitAsync(cancellationToken);
+
+    /// <summary>Gets the owner of the detached work of the kernels and of the wake timer.</summary>
+    internal EmbeddedWorkflowKernelService.KernelGeneration Detached { get; } = new();
 
     /// <summary>Gets a value indicating whether the host stopped or its executor is disposed, so that no step outcome commits.</summary>
     private bool HostStopped =>
@@ -1793,6 +1812,7 @@ public sealed partial class ServerWorkflowRuntime
                     InputUtf8 = ReadOnlyMemory<byte>.Empty,
                     ResultSchema = contract?.ResultSchemaId ?? "bifrost.json",
                     ExecutionDeadline = currentLease.ExpiresAt,
+                    ExecutionBudget = this.options.StepLeaseDuration,
                     ExpectedRunRevision = currentPayload.ContinuationContext?.ExpectedRunRevision,
                 };
 
@@ -1812,7 +1832,6 @@ public sealed partial class ServerWorkflowRuntime
                     omitSpeculativeEchoOnContinue = false;
                 }
 
-                    ExecutionBudget = this.options.StepLeaseDuration,
                 StepExecutionOutcome stepOutcome;
                 if (routeRefusal is not null)
                 {
@@ -4105,7 +4124,20 @@ public sealed partial class ServerWorkflowRuntime
             stopToken = this.timerStopCts.Token;
         }
 
-        _ = Task.Run(() => this.DrainDueTimedWaitsAsync(stopToken), CancellationToken.None);
+        this.Detached.Run(() => this.ServeDueWaitsAsync(stopToken));
+    }
+
+    /// <summary>Serves the due waits of a wake timer. Nothing awaits this task, so it logs a failure. The recovery sweep serves the wait later.</summary>
+    private async Task ServeDueWaitsAsync(CancellationToken stopToken)
+    {
+        try
+        {
+            await this.DrainDueTimedWaitsAsync(stopToken);
+        }
+        catch (Exception error) when (error is DueWaitNotServedException or NpgsqlException or InvalidOperationException or TimeoutException)
+        {
+            WakeTimerFaulted(this.Logger, error);
+        }
     }
 
     internal static StagedDispatchIntentV1? DeserializeStoredStagedDispatch(string json)
