@@ -102,7 +102,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             slot.LoopsJsons[i] = entry.Continuation.LoopsJson;
             slot.NextEffectScopes[i] = nextEffectScope;
             slot.StagedJsons[i] = entry.Continuation.StagedJson;
-            slot.NextLeaseIds[i] = FastUuidV7.Create();
+            slot.NextLeaseIds[i] = Guid.CreateVersion7();
             slot.NextPayloads[i] = entry.Continuation.CreatePayload(entry.Run, expectedRev + 1, carrierInvId, nextEffectId, nextEffectScope);
         }
 
@@ -512,7 +512,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             loopsJsons[i] = entry.Continuation.LoopsJson;
             nextEffectScopes[i] = nextEffectScope;
             stagedJsons[i] = entry.Continuation.StagedJson;
-            nextLeaseIds[i] = FastUuidV7.Create();
+            nextLeaseIds[i] = Guid.CreateVersion7();
             nextPayloadObjects[i] = hydratedNextPayload;
         }
 

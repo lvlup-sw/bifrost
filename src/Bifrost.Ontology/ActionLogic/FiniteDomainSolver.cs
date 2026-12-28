@@ -51,8 +51,8 @@ internal static class FiniteDomainSolver
     /// <summary>
     /// Upper bound on one satisfiability decision, in characters of the
     /// memoization keys its search builds plus a per-key overhead. The search
-    /// has no clause learning, so without a bound a small formula can force it
-    /// to enumerate and memoize exponentially many partial assignments.
+    /// learns clauses, but the problem stays exponential in the worst case, so
+    /// without a bound a small formula can still force an unbounded search.
     /// </summary>
     private const long MaxSearchCost = 1L << 22;
 

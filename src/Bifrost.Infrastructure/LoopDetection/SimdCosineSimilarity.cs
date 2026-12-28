@@ -69,7 +69,7 @@ public static class SimdCosineSimilarity
         }
 
         var denomProduct = normLeft * normRight;
-        if (usedSimd && (denomProduct <= 0.0 || !double.IsFinite(denomProduct) || !double.IsFinite(dot)))
+        if (usedSimd && (denomProduct <= 0.0 || !double.IsFinite(denomProduct) || !double.IsFinite(dot) || dot == 0.0))
         {
             ComputeScalar(ref leftRef, ref rightRef, 0, length, out dot, out normLeft, out normRight);
             denomProduct = normLeft * normRight;
@@ -267,7 +267,7 @@ public static class SimdCosineSimilarity
         }
 
         double dot = ComputeDotSimd(left, right);
-        if (!double.IsFinite(dot))
+        if (!double.IsFinite(dot) || dot == 0.0)
         {
             dot = ComputeScalarDotDouble(left, right);
             if (!double.IsFinite(dot))

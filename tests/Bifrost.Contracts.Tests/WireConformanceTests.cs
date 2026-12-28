@@ -98,7 +98,7 @@ public sealed class WireConformanceTests
     }
 
     [Test]
-    public void WireJson_ValidatesWritesAndRejectsDuplicateKeys()
+    public async Task WireJson_ValidatesWritesAndRejectsDuplicateKeys()
     {
         var request = new JobRequestV1(
             SchemaVersion: 1,
@@ -123,6 +123,10 @@ public sealed class WireConformanceTests
         ExpectJsonException(
             () => WireJson.Deserialize<JobKeyV1>("""{"service":"orders","job":"send","job":"other","version":1}"""u8.ToArray()),
             "duplicate JSON property names on read");
+        int input = wireBytes.AsSpan().IndexOf("[1,3]"u8);
+        byte[] invalidName = [.. wireBytes[..input], .. "{\""u8, 0xFF, .. "\":1}"u8, .. wireBytes[(input + 5)..]];
+        await Assert.That(() => WireJson.Deserialize<JobRequestV1>(invalidName)).Throws<InvalidOperationException>()
+            .Because("a property name of an opaque value must be UTF-8");
     }
 
     [Test]

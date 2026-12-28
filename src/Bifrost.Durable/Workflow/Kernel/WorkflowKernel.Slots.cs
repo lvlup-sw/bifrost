@@ -1482,7 +1482,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     canDirect[i] = true;
                     directCandidateCount++;
                     step1WorkIds[i] = FastUuidV7.Create();
-                    step1LeaseIds[i] = FastUuidV7.Create();
+                    step1LeaseIds[i] = Guid.CreateVersion7();
                     step1HydratedPayloads[i] = entry.Continuation.CreatePayload(entry.Run, 1, invId, effectId, effectScope);
                     continue;
                 }

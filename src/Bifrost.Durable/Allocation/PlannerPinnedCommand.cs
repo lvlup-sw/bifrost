@@ -32,7 +32,8 @@ internal sealed class PlannerPinnedCommand : IAsyncDisposable
     /// <param name="alreadyPinnedInFunction">
     /// <see langword="true"/> when <paramref name="sql"/> invokes a PostgreSQL function whose <c>proconfig</c>
     /// already pins <c>enable_seqscan = off</c> and <c>jit = off</c>, allowing single-portal execution without
-    /// mutating session state on <c>NoResetOnClose</c> connections.
+    /// mutating session state on <c>NoResetOnClose</c> connections. The statement can also call a function without
+    /// pins that reads one row of a small table by its key, as <c>allow_grant</c> does, because its plan needs none.
     /// </param>
     public PlannerPinnedCommand(
         string sql,

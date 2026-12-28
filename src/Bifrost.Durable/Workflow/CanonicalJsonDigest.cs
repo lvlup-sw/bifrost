@@ -10,6 +10,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Unicode;
 
 namespace Bifrost.Durable.Workflow;
 
@@ -426,7 +427,7 @@ internal static class CanonicalJsonDigest
     private static void WriteCanonicalProperty(Utf8JsonWriter writer, JsonProperty prop)
     {
         ReadOnlySpan<byte> rawName = JsonMarshal.GetRawUtf8PropertyName(prop);
-        if (rawName.IndexOf((byte)'\\') < 0)
+        if (rawName.IndexOf((byte)'\\') < 0 && Utf8.IsValid(rawName))
         {
             writer.WritePropertyName(rawName);
         }
