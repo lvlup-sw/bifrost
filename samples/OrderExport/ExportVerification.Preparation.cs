@@ -17,6 +17,11 @@ internal static partial class ExportVerification
             [new("c", 3), new("a", 1), new("a", 2), new("b", 4)], ct);
         foreach (var (mode, preview, approve) in new[] { ("approved", true, true), ("rejected", true, false), ("direct", false, false) })
         {
+            await VerifyModeAsync(mode, preview, approve);
+        }
+
+        async Task VerifyModeAsync(string mode, bool preview, bool approve)
+        {
             var run = new WorkflowRunIdentity(Tenant, $"warehouse:{suffix}:{mode}", 1, OrderExportDefinition.Preparation, graph.Digest);
             var initial = new PrepareExportState(new(mode, 1, DateTimeOffset.UtcNow.AddMinutes(2), source.Identity, source.Rows), preview);
             int before = runner.Starts;
@@ -70,7 +75,7 @@ internal static partial class ExportVerification
                         (await publisher.PublishAsync(run, false, false, ct)).Disposition == PublicationDisposition.Waiting &&
                         !Directory.Exists(publishedDirectory) && runner.Starts == before + 1, "Rejection must close without a write visit or publication.");
                     Console.WriteLine("Preview rejected. One preview handler ran. No write job or published CSV.");
-                    continue;
+                    return;
                 }
 
                 write = await WaitForCursorAsync(runtime, run, "write", ct);

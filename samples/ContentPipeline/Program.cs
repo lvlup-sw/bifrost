@@ -112,30 +112,11 @@ try
     Console.WriteLine($"Published At: {currentState.PublishedAt}");
     Console.WriteLine();
 
-    Console.WriteLine("===========================================");
-    Console.WriteLine("             AUDIT TRAIL");
-    Console.WriteLine("===========================================");
-    foreach (var entry in currentState.AuditEntries)
-    {
-        Console.WriteLine($"[{entry.Timestamp:yyyy-MM-dd HH:mm:ss}] {entry.Action}");
-        Console.WriteLine($"  Actor: {entry.Actor}");
-        if (entry.Details != null)
-        {
-            Console.WriteLine($"  Details: {entry.Details}");
-        }
-
-        Console.WriteLine();
-    }
+    PrintAuditTrail(currentState);
 
     if (reject)
     {
-        if (currentState.HumanDecision?.Approved != false || currentState.PublishedUrl is not null ||
-            currentState.PublishedAt is not null || currentState.AuditEntries.Any(entry => entry.Action == "Content Published"))
-        {
-            throw new InvalidOperationException("Rejected content passed the publication gate.");
-        }
-
-        Console.WriteLine("Publication skipped after rejection.");
+        VerifyRejection(currentState);
         return;
     }
 
@@ -174,6 +155,35 @@ try
 finally
 {
     await host.StopAsync();
+}
+
+static void PrintAuditTrail(ContentState currentState)
+{
+    Console.WriteLine("===========================================");
+    Console.WriteLine("             AUDIT TRAIL");
+    Console.WriteLine("===========================================");
+    foreach (var entry in currentState.AuditEntries)
+    {
+        Console.WriteLine($"[{entry.Timestamp:yyyy-MM-dd HH:mm:ss}] {entry.Action}");
+        Console.WriteLine($"  Actor: {entry.Actor}");
+        if (entry.Details != null)
+        {
+            Console.WriteLine($"  Details: {entry.Details}");
+        }
+
+        Console.WriteLine();
+    }
+}
+
+static void VerifyRejection(ContentState currentState)
+{
+    if (currentState.HumanDecision?.Approved != false || currentState.PublishedUrl is not null ||
+        currentState.PublishedAt is not null || currentState.AuditEntries.Any(entry => entry.Action == "Content Published"))
+    {
+        throw new InvalidOperationException("Rejected content passed the publication gate.");
+    }
+
+    Console.WriteLine("Publication skipped after rejection.");
 }
 
 async Task<ContentState> RunAsync(TypedJob<ContentState, ContentState> job, ContentState state)

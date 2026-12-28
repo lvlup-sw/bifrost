@@ -56,6 +56,15 @@ internal sealed partial class ParityScenario
             var directReceipt = direct.Receipt ?? throw new InvalidOperationException($"Direct PostgreSQL admission ended as {direct.Status}.");
             Require(await CompleteAsync(directReceipt, "direct") == Hash("direct"), "The direct PostgreSQL job failed.");
 
+            await RunScheduleAsync();
+        }
+        finally
+        {
+            await host.StopAsync(CancellationToken.None);
+        }
+
+        async Task RunScheduleAsync()
+        {
             var version = await this.InstallAsync(journal, journal, graph, anchor, ct);
             WorkflowOccurrenceReceipt? held = null;
             try
@@ -67,20 +76,18 @@ internal sealed partial class ParityScenario
                 }
 
                 var occurrence = await this.TriggerAsync(journal, version, requestId, reject: full, report: true, ct);
-                if (occurrence.WorkId is not null)
+                if (occurrence.WorkId is null)
                 {
-                    var receipt = await FindScheduledReceiptAsync(occurrence);
-                    PrintSuccess(await CompleteAsync(receipt, occurrence.Occurrence.Id));
+                    return;
                 }
+
+                var receipt = await FindScheduledReceiptAsync(occurrence);
+                PrintSuccess(await CompleteAsync(receipt, occurrence.Occurrence.Id));
             }
             finally
             {
                 await ReleaseResourcesAsync(ct, source, allocator, job, worker, route, held);
             }
-        }
-        finally
-        {
-            await host.StopAsync(CancellationToken.None);
         }
 
         async Task<AllocationReceipt> FindScheduledReceiptAsync(WorkflowOccurrenceReceipt occurrence)

@@ -61,20 +61,7 @@ try
     }
     else
     {
-        var request = command == "originate"
-            ? await WorkflowJobProducer.IssueAsync(http, args[3], await File.ReadAllBytesAsync(args[4], stopping), stopping)
-            : WireJson.Deserialize<JobRequestV1>(await File.ReadAllBytesAsync(args[3], stopping));
-
-        if (command == "approve-invoice")
-        {
-            await ApprovedInvoiceProducer.EnqueueAsync(host.Services, request, stopping);
-        }
-        else
-        {
-            await SqliteOutboxProducer.EnqueueAsync(host.Services, request, stopping);
-        }
-
-        Console.WriteLine($"Queued visit {request.InvocationId}");
+        await QueueVisitAsync(stopping);
     }
 
     if (command == "run" || foreground)
@@ -91,3 +78,21 @@ finally
 }
 
 return 0;
+
+async Task QueueVisitAsync(CancellationToken stopping)
+{
+    var request = command == "originate"
+        ? await WorkflowJobProducer.IssueAsync(http, args[3], await File.ReadAllBytesAsync(args[4], stopping), stopping)
+        : WireJson.Deserialize<JobRequestV1>(await File.ReadAllBytesAsync(args[3], stopping));
+
+    if (command == "approve-invoice")
+    {
+        await ApprovedInvoiceProducer.EnqueueAsync(host.Services, request, stopping);
+    }
+    else
+    {
+        await SqliteOutboxProducer.EnqueueAsync(host.Services, request, stopping);
+    }
+
+    Console.WriteLine($"Queued visit {request.InvocationId}");
+}
