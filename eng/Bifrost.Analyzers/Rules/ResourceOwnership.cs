@@ -50,7 +50,8 @@ internal sealed class ResourceOwnership
     {
         var operation = context.Operation;
         if (operation.IsImplicit || operation.Type is not { } type || !this.NeedsScope(type)
-            || IsBorrowedService(operation) || this.Transferred(operation))
+            || IsBorrowed(operation) || this.Transferred(operation)
+            || ResourceTransfer.TryProve(operation, context.ContainingSymbol))
         {
             return;
         }
@@ -63,6 +64,37 @@ internal sealed class ResourceOwnership
             context.ContainingSymbol?.Name ?? "caller",
             this.entryPoint);
     }
+
+    private static bool IsBorrowed(IOperation operation)
+    {
+        if (operation is not IInvocationOperation invocation)
+        {
+            return false;
+        }
+
+        return IsBorrowedService(invocation)
+            || ReturnsReceiver(invocation)
+            || IsAtomicRead(invocation.TargetMethod);
+    }
+
+    private static bool IsAtomicRead(IMethodSymbol method) =>
+        method.Name switch
+        {
+            "Read" => TypeNames.FullName(method.ContainingType) == "System.Threading.Volatile",
+            "Exchange" or "CompareExchange" => TypeNames.FullName(method.ContainingType) == "System.Threading.Interlocked",
+            _ => false,
+        };
+
+    /// <summary>These APIs return their receiver. The receiver itself still has to reach an owner.</summary>
+    private static bool ReturnsReceiver(IInvocationOperation call) =>
+        call.Instance is not null && (call.TargetMethod.Name switch
+        {
+            "EnsureSuccessStatusCode" => TypeNames.FullName(call.TargetMethod.ContainingType) == "System.Net.Http.HttpResponseMessage",
+            "SetTag" or "AddTag" or "SetStatus" or "AddBaggage" or "SetBaggage" or "AddEvent" or "AddException"
+                or "SetStartTime" or "SetEndTime" or "SetParentId" or "Start" or "SetIdFormat" =>
+                TypeNames.FullName(call.TargetMethod.ContainingType) == "System.Diagnostics.Activity",
+            _ => false,
+        });
 
     private static bool IsBorrowedService(IOperation operation) =>
         operation is IInvocationOperation
@@ -109,6 +141,7 @@ internal sealed class ResourceOwnership
         return this.IsDisposable(effective)
             || definition.Name == "SlotReservation"
             || TypeNames.Attribute(definition, MustScopeAttribute) is not null
+            || TypeNames.Attribute(definition, "Bifrost.Schema.Conventions.MustScopeResourceAttribute") is not null
             || (this.required.Count != 0 && this.required.Contains(TypeNames.FullName(definition)));
     }
 
@@ -145,6 +178,8 @@ internal sealed class ResourceOwnership
         {
             IReturnOperation or IArgumentOperation or IUsingDeclarationOperation => true,
             IUsingOperation scope => scope.Resources == current,
+            IForEachLoopOperation loop => loop.Collection == current && IsDisposableEnumerator(value.Type),
+            IAssignmentOperation { Target: IParameterReferenceOperation { Parameter.RefKind: RefKind.Out } } => true,
             IFieldInitializerOperation initializer => this.OwnedBy(initializer.InitializedFields[0]),
             IPropertyInitializerOperation initializer => this.OwnedBy(initializer.InitializedProperties[0]),
             IAssignmentOperation { Target: IMemberReferenceOperation member } => this.OwnedBy(member.Member),
@@ -153,15 +188,48 @@ internal sealed class ResourceOwnership
         };
     }
 
-    private bool OwnedBy(ISymbol member) =>
-        !member.IsStatic && member.ContainingType is { } owner && this.IsDisposable(owner);
+    private bool OwnedBy(ISymbol member)
+    {
+        if (member.IsStatic || member.ContainingType is not { } owner)
+        {
+            return false;
+        }
+
+        if (this.IsDisposable(owner))
+        {
+            return true;
+        }
+
+        return owner.ContainingType is { } outer && this.IsDisposable(outer)
+            && UniversalLifecycleAndRetryCeremonyRule.IsPrimitive(outer);
+    }
+
+    private static bool IsDisposableEnumerator(ITypeSymbol? type)
+    {
+        if (type is not { IsValueType: true })
+        {
+            return false;
+        }
+
+        foreach (var contract in type.AllInterfaces)
+        {
+            if (contract.SpecialType == SpecialType.System_Collections_IEnumerator)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     private static bool CarriesValue(IOperation value) =>
         value.Parent switch
         {
             IConversionOperation or IParenthesizedOperation or ICoalesceOperation or ITupleOperation => true,
             IConditionalOperation condition => condition.WhenTrue == value || condition.WhenFalse == value,
-            IConditionalAccessOperation access => access.WhenNotNull == value,
+            IConditionalAccessOperation access => access.WhenNotNull == value
+                || (access.WhenNotNull is IInvocationOperation call && ReturnsReceiver(call)),
+            IInvocationOperation invocation => invocation.Instance == value && ReturnsReceiver(invocation),
             ISwitchExpressionArmOperation arm => arm.Value == value,
             ISwitchExpressionOperation => value is ISwitchExpressionArmOperation,
             IVariableInitializerOperation or IVariableDeclaratorOperation or IVariableDeclarationOperation or IVariableDeclarationGroupOperation => true,

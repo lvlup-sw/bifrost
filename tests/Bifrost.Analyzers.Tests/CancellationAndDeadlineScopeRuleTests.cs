@@ -340,6 +340,45 @@ public sealed partial class CancellationAndDeadlineScopeRuleTests
                     }
                 }
 
+                public async Task TimeoutOnlyCleanup(CancellationToken ct, TimeSpan timeout)
+                {
+                    using var deadline = DeadlineScope.Start(ct, timeout);
+                    try
+                    {
+                        await Task.Delay(1, deadline.Token);
+                    }
+                    catch (OperationCanceledException ex) when (deadline.Translate(ex) is TimeoutException)
+                    {
+                    }
+                }
+
+                public async Task TranslationOfAnotherException(CancellationToken ct, TimeSpan timeout)
+                {
+                    using var deadline = DeadlineScope.Start(ct, timeout);
+                    try
+                    {
+                        await Task.Delay(1, deadline.Token); /*23*/
+                    }
+                    catch (OperationCanceledException ex)
+                    {
+                        throw deadline.Translate(new OperationCanceledException(ex.Message));
+                    }
+                }
+
+                public async Task UnusedTranslator(CancellationToken ct, TimeSpan timeout)
+                {
+                    using var deadline = DeadlineScope.Start(ct, timeout);
+                    try
+                    {
+                        await Task.Delay(1, deadline.Token); /*23*/
+                    }
+                    catch (OperationCanceledException ex)
+                    {
+                        Exception Translate() => deadline.Translate(ex);
+                        throw;
+                    }
+                }
+
                 public async Task TranslatedInABaseCatchWhoseFilterNamesCancellation(CancellationToken ct, TimeSpan timeout)
                 {
                     using var deadline = DeadlineScope.Start(ct, timeout);

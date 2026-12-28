@@ -28,8 +28,8 @@ namespace Bifrost.Analyzers.Rules;
 /// or without a <c>when</c> filter, or when its type is a base of it (or the clause has no type) and its <c>when</c>
 /// filter names <c>OperationCanceledException</c>. A derived type such as <c>TaskCanceledException</c> does not count,
 /// because it does not catch every cancellation. A <c>Translate</c> call that stands alone as a statement, or whose
-/// result goes to a discard, does not count. The read may be in a lambda or a local function inside the block: the
-/// check is lexical, as the plan asks.
+/// result goes to a discard, does not count. A bounded cleanup may handle just the timeout by testing the
+/// translated exception in the filter. Other cancellations still propagate to the caller.
 /// </para>
 /// <para>
 /// <b>The holders.</b> The plan names a local declared from <c>DeadlineScope.Start</c>. The rule reads this in the
@@ -166,8 +166,8 @@ internal sealed class CancellationAndDeadlineScopeLock
     }
 
     private static bool UsesResult(InvocationExpressionSyntax call) =>
-        call.Parent is not ExpressionStatementSyntax
-        && call.Parent is not AssignmentExpressionSyntax { Left: IdentifierNameSyntax { Identifier.ValueText: "_" } };
+        RoslynUnwrap.OutwardTransparentRoot(call).Parent is not (ExpressionStatementSyntax
+            or AssignmentExpressionSyntax { Left: IdentifierNameSyntax { Identifier.ValueText: "_" } });
 
     private void Report(OperationAnalysisContext context, string text) =>
         this.reporter.Report(
@@ -287,7 +287,7 @@ internal sealed class CancellationAndDeadlineScopeLock
     {
         foreach (var clause in attempt.Catches)
         {
-            if (this.CatchesCancellation(clause, model, cancellationToken) && CallsTranslate(clause.Block, holder, model, cancellationToken))
+            if (this.CatchesCancellation(clause, model, cancellationToken) && this.CallsTranslate(clause, holder, model, cancellationToken))
             {
                 return true;
             }
@@ -325,13 +325,46 @@ internal sealed class CancellationAndDeadlineScopeLock
         return false;
     }
 
-    private static bool CallsTranslate(BlockSyntax block, ISymbol holder, SemanticModel model, CancellationToken cancellationToken)
+    private bool CallsTranslate(CatchClauseSyntax clause, ISymbol holder, SemanticModel model, CancellationToken cancellationToken)
     {
-        foreach (var node in block.DescendantNodes())
+        if (clause.Declaration is null || model.GetDeclaredSymbol(clause.Declaration, cancellationToken) is not { } caught)
         {
-            if (node is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: TranslateName } access } call
+            return false;
+        }
+
+        if (clause.Filter is { } filter
+            && model.GetOperation(filter.FilterExpression, cancellationToken) is IIsTypeOperation test
+            && test.TypeOperand is INamedTypeSymbol timeout && TypeNames.FullName(timeout) == "System.TimeoutException"
+            && this.TranslatesCaught(RoslynUnwrap.AllConversions(test.ValueOperand), holder, caught))
+        {
+            return true;
+        }
+
+        foreach (var node in clause.Block.DescendantNodes(static n => n is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax or CatchClauseSyntax)))
+        {
+            if (node is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: TranslateName } } call
                 && UsesResult(call)
-                && SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(access.Expression, cancellationToken).Symbol, holder))
+                && this.TranslatesCaught(model.GetOperation(call, cancellationToken), holder, caught))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private bool TranslatesCaught(IOperation? operation, ISymbol holder, ISymbol caught)
+    {
+        if (operation is not IInvocationOperation { TargetMethod.Name: TranslateName } call
+            || !this.IsScope(call.TargetMethod.ContainingType)
+            || !SymbolEqualityComparer.Default.Equals(Holder(call.Instance), holder))
+        {
+            return false;
+        }
+
+        foreach (var argument in call.Arguments)
+        {
+            if (argument.Parameter?.Ordinal == 0 && SymbolEqualityComparer.Default.Equals(Holder(argument.Value), caught))
             {
                 return true;
             }

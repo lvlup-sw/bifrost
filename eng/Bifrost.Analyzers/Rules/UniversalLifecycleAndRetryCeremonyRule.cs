@@ -98,8 +98,13 @@ internal static class UniversalLifecycleAndRetryCeremonyRule
         return false;
     }
 
-    private static bool IsPrimitive(INamedTypeSymbol? owner) =>
-        owner is not null && (TypeNames.Attribute(owner, Primitive) is not null || TypeNames.Attribute(owner, GeneratorPrimitive) is not null);
+    /// <summary>Checks the marker, including its source-linked namespace in the schema and generator.</summary>
+    /// <param name="owner">The containing type.</param>
+    /// <returns>Whether the type owns paired setup and teardown.</returns>
+    internal static bool IsPrimitive(INamedTypeSymbol? owner) =>
+        owner is not null && (TypeNames.Attribute(owner, Primitive) is not null
+            || TypeNames.Attribute(owner, GeneratorPrimitive) is not null
+            || TypeNames.Attribute(owner, "Bifrost.Schema.Conventions.ResourcePrimitiveAttribute") is not null);
 
     /// <summary>
     /// A release need not be named Dispose. Removing a subscription, restoring state, draining asynchronous work
@@ -194,8 +199,11 @@ internal static class UniversalLifecycleAndRetryCeremonyRule
     }
 
     private static bool IsPolicy(ISymbol? member) =>
-        member is not null && (TypeNames.Attribute(member, Policy) is not null
-            || (member.ContainingType is { } owner && TypeNames.Attribute(owner, Policy) is not null));
+        member is not null && (HasPolicy(member) || (member.ContainingType is { } owner && HasPolicy(owner)));
+
+    private static bool HasPolicy(ISymbol symbol) =>
+        TypeNames.Attribute(symbol, Policy) is not null
+        || TypeNames.Attribute(symbol, "Bifrost.Schema.Conventions.RetryPolicyAttribute") is not null;
 
     private static bool IsPolicyFilter(SyntaxNodeAnalysisContext context, CatchFilterClauseSyntax? filter) =>
         filter is not null && IsGate(context.SemanticModel.GetOperation(filter.FilterExpression, context.CancellationToken));

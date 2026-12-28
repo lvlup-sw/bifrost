@@ -146,16 +146,6 @@ internal sealed class CancellationAndDeadlineScopeTaskStores
         this.Report(context, this.CreationStore(context.Operation, context.CancellationToken));
     }
 
-    private static IOperation? Consumer(IOperation operation)
-    {
-        var current = operation.Parent;
-        while (current is IParenthesizedOperation or IConversionOperation)
-        {
-            current = current.Parent;
-        }
-
-        return current;
-    }
 
     private static IOperation? InitializedCreation(IOperation implicitReceiver)
     {
@@ -350,7 +340,7 @@ internal sealed class CancellationAndDeadlineScopeTaskStores
             return "a collection that a member initializer fills";
         }
 
-        var consumer = Consumer(creation);
+        var consumer = RoslynUnwrap.FirstConsumingParent(creation, includeExplicitConversions: true);
         if (consumer is IArgumentOperation { Parent: IInvocationOperation call } && this.IsCombinator(call.TargetMethod))
         {
             return null;
