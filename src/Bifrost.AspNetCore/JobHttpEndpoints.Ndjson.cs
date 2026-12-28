@@ -28,11 +28,13 @@ public static partial class JobHttpEndpoints
         bool hasNdjsonToken = false;
         for (int i = 0; i < acceptHeader.Count; i++)
         {
-            if (acceptHeader[i]?.Contains("ndjson", StringComparison.OrdinalIgnoreCase) == true)
+            if (acceptHeader[i]?.Contains("ndjson", StringComparison.OrdinalIgnoreCase) != true)
             {
-                hasNdjsonToken = true;
-                break;
+                continue;
             }
+
+            hasNdjsonToken = true;
+            break;
         }
 
         if (!hasNdjsonToken)
@@ -58,14 +60,11 @@ public static partial class JobHttpEndpoints
                     hasNdjson = true;
                 }
             }
-            else if (media.MediaType.Equals(JsonMediaType, StringComparison.OrdinalIgnoreCase))
-            {
-                if (!hasJson || quality > jsonQuality)
-                {
-                    jsonQuality = quality;
-                    hasJson = true;
-                }
-            }
+            else if (media.MediaType.Equals(JsonMediaType, StringComparison.OrdinalIgnoreCase) && (!hasJson || quality > jsonQuality))
+                 {
+                     jsonQuality = quality;
+                     hasJson = true;
+                 }
         }
 
         return hasNdjson && (!hasJson || ndjsonQuality > jsonQuality);
@@ -116,11 +115,13 @@ public static partial class JobHttpEndpoints
             var newline = buffer.GetSpan(1);
             newline[0] = (byte)'\n';
             buffer.Advance(1);
-            if (buffer.WrittenCount >= 16_384)
+            if (!(buffer.WrittenCount >= 16_384))
             {
-                await response.Body.WriteAsync(buffer.WrittenMemory, cancellationToken);
-                buffer.Reset();
+                continue;
             }
+
+            await response.Body.WriteAsync(buffer.WrittenMemory, cancellationToken);
+            buffer.Reset();
         }
 
         if (buffer.WrittenCount > 0)

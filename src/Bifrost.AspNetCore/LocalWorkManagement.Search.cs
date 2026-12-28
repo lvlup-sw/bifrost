@@ -104,15 +104,17 @@ internal sealed partial class LocalWorkManagement
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 after = item.WorkId;
-                if (access.Allows(principal, job, pool, LocalManagementOperation.Read, item.Origin?.Scope, item))
+                if (!access.Allows(principal, job, pool, LocalManagementOperation.Read, item.Origin?.Scope, item))
                 {
-                    if (hits.Count == limit)
-                    {
-                        return new(hits, Guid.ParseExact(hits[^1].Receipt.WorkId, "N"));
-                    }
-
-                    hits.Add(Status(job, item));
+                    continue;
                 }
+
+                if (hits.Count == limit)
+                {
+                    return new(hits, Guid.ParseExact(hits[^1].Receipt.WorkId, "N"));
+                }
+
+                hits.Add(Status(job, item));
             }
 
             if (batch.Count < 65)

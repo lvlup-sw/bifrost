@@ -98,11 +98,13 @@ internal static class ChannelCoalesceReader
     {
         while (await reader.WaitToReadAsync(cancellationToken))
         {
-            if (reader.TryRead(out T? item))
+            if (!reader.TryRead(out T? item))
             {
-                destination.Add(item);
-                return true;
+                continue;
             }
+
+            destination.Add(item);
+            return true;
         }
 
         return false;

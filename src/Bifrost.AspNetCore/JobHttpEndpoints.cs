@@ -603,12 +603,9 @@ public static partial class JobHttpEndpoints
         int maxBytes,
         CancellationToken cancellationToken)
     {
-        if (request.ContentLength is { } contentLength)
+        if (request.ContentLength is { } contentLength && (contentLength > maxBytes || contentLength < 0))
         {
-            if (contentLength > maxBytes || contentLength < 0)
-            {
-                return PooledRequestBody.TooLarge;
-            }
+            return PooledRequestBody.TooLarge;
         }
 
         int maxRentBytes = (int)Math.Min((long)maxBytes + 1L, Array.MaxLength);
@@ -668,11 +665,13 @@ public static partial class JobHttpEndpoints
                 }
 
                 total += read;
-                if (total > maxBytes)
+                if (!(total > maxBytes))
                 {
-                    ClearAndReturn(buffer, total);
-                    return PooledRequestBody.TooLarge;
+                    continue;
                 }
+
+                ClearAndReturn(buffer, total);
+                return PooledRequestBody.TooLarge;
             }
 
             if (total == 0)

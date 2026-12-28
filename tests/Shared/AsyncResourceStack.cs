@@ -131,12 +131,14 @@ internal sealed partial class AsyncResourceStack : IAsyncDisposable
         {
             try
             {
-                if (!process.HasExited)
+                if (process.HasExited)
                 {
-                    process.Kill(entireProcessTree: true);
-                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                    await process.WaitForExitAsync(cts.Token);
+                    return;
                 }
+
+                process.Kill(entireProcessTree: true);
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                await process.WaitForExitAsync(cts.Token);
             }
             catch (InvalidOperationException)
             {
@@ -185,9 +187,10 @@ internal sealed partial class AsyncResourceStack : IAsyncDisposable
         {
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(errors[0]).Throw();
         }
-        else if (errors is { Count: > 1 })
-        {
-            throw new AggregateException("One or more test fixture teardown actions failed.", errors);
-        }
+
+        if (errors is { Count: > 1 })
+   {
+       throw new AggregateException("One or more test fixture teardown actions failed.", errors);
+   }
     }
 }

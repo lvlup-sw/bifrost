@@ -400,17 +400,19 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
             _client = null;
         }
 
-        if (client is not null)
+        if (client is null)
         {
-            try
-            {
-                await client.DisposeAsync();
-            }
-            catch (Exception ex)
-            {
-                Trace.WriteLine(
-                    $"AGAG004 swallowed dispose failure on McpToolSource: {ex.GetType().Name}: {ex.Message}");
-            }
+            return;
+        }
+
+        try
+        {
+            await client.DisposeAsync();
+        }
+        catch (Exception ex)
+        {
+            Trace.WriteLine(
+                $"AGAG004 swallowed dispose failure on McpToolSource: {ex.GetType().Name}: {ex.Message}");
         }
     }
 

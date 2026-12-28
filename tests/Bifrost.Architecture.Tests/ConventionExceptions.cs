@@ -52,10 +52,12 @@ internal static class ConventionExceptions
             foreach (var item in scoped.EnumerateArray())
             {
                 var name = item.GetString();
-                if (!string.IsNullOrWhiteSpace(name))
+                if (string.IsNullOrWhiteSpace(name))
                 {
-                    projects.Add("src/" + name);
+                    continue;
                 }
+
+                projects.Add("src/" + name);
             }
         }
 
@@ -446,10 +448,12 @@ internal static class ConventionExceptions
 
             foreach (var (name, value) in new[] { ("boundary", e.Boundary), ("module", e.Module), ("reason", e.Reason), ("compensatingCheck", e.CompensatingCheck) })
             {
-                if (string.IsNullOrWhiteSpace(value))
+                if (!string.IsNullOrWhiteSpace(value))
                 {
-                    problems.Add($"{e.Id} has an empty {name}");
+                    continue;
                 }
+
+                problems.Add($"{e.Id} has an empty {name}");
             }
         }
 

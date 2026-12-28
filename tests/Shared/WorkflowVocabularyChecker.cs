@@ -101,26 +101,26 @@ internal sealed class WorkflowVocabularyChecker(JsonNode rules)
         }
 
         var route = receiverType.ContainingNamespace?.ToDisplayString() == Routes;
-        if (route || IsDeclaration(receiverType) || IsDeclaration(result))
+        if (!(route || IsDeclaration(receiverType) || IsDeclaration(result)))
         {
-            if (IsAsync(result) || (this.Forbidden(name) &&
-                !(route && this.Exempt(Routes, $"{receiverType.ToDisplayString(Shape)}.{name}"))))
-            {
-                return true;
-            }
-
-            if (receiver == Workflow)
-            {
-                return method is null ? name != "Flow" || result.ToDisplayString(Identity) != Workflow + "Plan" :
-                    !this.declarations["Workflow<TState>"].Contains(name) || !IsPlanResult(result);
-            }
-
-            return route && receiverType.Name.EndsWith("Route", StringComparison.Ordinal) && method != null &&
-                (!this.declarations["Routes.*Route"].Contains(name) ||
-                    (!method.ReturnsVoid && result.ContainingNamespace?.ToDisplayString() != Routes));
+            return false;
         }
 
-        return false;
+        if (IsAsync(result) || (this.Forbidden(name) &&
+            !(route && this.Exempt(Routes, $"{receiverType.ToDisplayString(Shape)}.{name}"))))
+        {
+            return true;
+        }
+
+        if (receiver == Workflow)
+        {
+            return method is null ? name != "Flow" || result.ToDisplayString(Identity) != Workflow + "Plan" :
+                !this.declarations["Workflow<TState>"].Contains(name) || !IsPlanResult(result);
+        }
+
+        return route && receiverType.Name.EndsWith("Route", StringComparison.Ordinal) && method != null &&
+            (!this.declarations["Routes.*Route"].Contains(name) ||
+                (!method.ReturnsVoid && result.ContainingNamespace?.ToDisplayString() != Routes));
     }
 
     private static bool IsHandleMember(ISymbol member) => member switch

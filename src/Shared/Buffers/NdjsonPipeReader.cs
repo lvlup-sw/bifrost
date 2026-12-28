@@ -61,11 +61,13 @@ internal sealed class NdjsonPipeReader : IAsyncDisposable
                 return line;
             }
 
-            if (result.IsCompleted)
+            if (!result.IsCompleted)
             {
-                this.completed = true;
-                return null;
+                continue;
             }
+
+            this.completed = true;
+            return null;
         }
 
         return null;

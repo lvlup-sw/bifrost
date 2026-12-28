@@ -58,10 +58,12 @@ public sealed class ServiceRoleDependencyTests
             {
                 string include = reference.Attribute("Include")!.Value.Replace('\\', Path.DirectorySeparatorChar);
                 var absolute = Path.GetFullPath(include, Path.GetDirectoryName(path)!);
-                if (projects.Add(Path.GetFileNameWithoutExtension(absolute)))
+                if (!projects.Add(Path.GetFileNameWithoutExtension(absolute)))
                 {
-                    pending.Enqueue(absolute);
+                    continue;
                 }
+
+                pending.Enqueue(absolute);
             }
 
             foreach (var reference in project.Descendants().Where(element =>
@@ -69,10 +71,12 @@ public sealed class ServiceRoleDependencyTests
             {
                 bool isPrivateAll = string.Equals(reference.Attribute("PrivateAssets")?.Value, "all", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(reference.Element(reference.Name.Namespace + "PrivateAssets")?.Value, "all", StringComparison.OrdinalIgnoreCase);
-                if (!isPrivateAll && reference.Attribute("Include") is { } name)
+                if (!(!isPrivateAll && reference.Attribute("Include") is { } name))
                 {
-                    libraries.Add(name.Value);
+                    continue;
                 }
+
+                libraries.Add(name.Value);
             }
         }
 

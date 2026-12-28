@@ -95,13 +95,13 @@ internal sealed class EpochStampedCache<TKey, TValue>
             return false;
         }
 
-        if (!this.IsCurrent(key, sampled))
+        if (this.IsCurrent(key, sampled))
         {
-            this.entries.TryRemove(new KeyValuePair<TKey, CacheEntry>(key, candidate));
-            return false;
+            return true;
         }
 
-        return true;
+        this.entries.TryRemove(new KeyValuePair<TKey, CacheEntry>(key, candidate));
+        return false;
     }
 
     /// <summary>Invalidates a single key, blocking any in-flight load sampled before this call.</summary>
