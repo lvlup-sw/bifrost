@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 
+using Bifrost.Concurrency;
 using Bifrost.Postgres;
 using Npgsql;
 
@@ -154,12 +155,13 @@ public sealed class TaskLogJournal
 
         NpgsqlCommand Command(string sql)
         {
-            var command = new NpgsqlCommand(sql, connection, tx);
+            using var setup = ResourceAcquisition.Own(new NpgsqlCommand(sql, connection, tx));
+            var command = setup.Value;
             PgParamBuilder.For(command.Parameters)
                 .Text(this.deployment)
                 .Text(this.tenant)
                 .Uuid(task.LaunchId);
-            return command;
+            return setup.Transfer();
         }
 
         void Bind(NpgsqlCommand command)

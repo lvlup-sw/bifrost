@@ -1,3 +1,4 @@
+using Bifrost.Concurrency;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Bifrost.Execution;
@@ -127,11 +128,12 @@ public static class DurableDependencyAdministration
 
     private static NpgsqlCommand Mutex(NpgsqlTransaction transaction, string key, bool wait)
     {
-        var command = new NpgsqlCommand(wait
+        using var setup = ResourceAcquisition.Own(new NpgsqlCommand(wait
             ? "SELECT pg_advisory_xact_lock(hashtextextended($1, 76332))"
             : "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 76332))",
-            transaction.Connection, transaction);
+            transaction.Connection, transaction));
+        var command = setup.Value;
         PgParamBuilder.For(command.Parameters).Text(key);
-        return command;
+        return setup.Transfer();
     }
 }

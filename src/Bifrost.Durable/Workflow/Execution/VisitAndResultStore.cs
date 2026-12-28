@@ -8,6 +8,7 @@ using System.Data;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using Bifrost.Concurrency;
 using Bifrost.Execution.Continuation;
 using Bifrost.Postgres;
 using Npgsql;
@@ -63,18 +64,11 @@ public sealed class VisitAndResultStore
         NpgsqlConnection connection,
         CancellationToken cancellationToken)
     {
-        var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
-        try
-        {
-            await using var command = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, transaction);
-            await command.ExecuteNonQueryAsync(cancellationToken);
-            return transaction;
-        }
-        catch
-        {
-            await transaction.DisposeAsync();
-            throw;
-        }
+        await using var setup = ResourceAcquisition.OwnAsync(
+            await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken));
+        await using var command = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, setup.Value);
+        await command.ExecuteNonQueryAsync(cancellationToken);
+        return setup.Transfer();
     }
 
     internal ITestRecordOverride? TestOverride { get; }

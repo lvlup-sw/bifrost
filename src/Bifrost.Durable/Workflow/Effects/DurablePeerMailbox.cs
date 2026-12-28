@@ -44,27 +44,21 @@ public sealed class DurablePeerMailbox : IAsyncDisposable
         var settings = new NpgsqlConnectionStringBuilder(store.ConnectionString);
         if (settings.Pooling || settings.Multiplexing || settings.NoResetOnClose)
             throw new ArgumentException("Peer ownership requires a dedicated, unpooled database session.", nameof(store));
-        var connectionScope = await WorkflowConnectionScope.OpenDedicatedAsync(store, cancellationToken);
-        try
+        await using var setup = ResourceAcquisition.OwnAsync(
+            await WorkflowConnectionScope.OpenDedicatedAsync(store, cancellationToken));
+        await using var acquire = new NpgsqlCommand("""
+            SELECT pg_try_advisory_lock(hashtextextended($1, 721035)) FROM bifrost_effects.provider_authority WHERE id=$2
+            """, setup.Value.Connection);
+        PgParamBuilder.For(acquire.Parameters)
+            .Text(peer)
+            .Uuid(authority);
+        var acquired = await acquire.ExecuteScalarAsync(cancellationToken);
+        if (acquired is null)
         {
-            await using var acquire = new NpgsqlCommand("""
-                SELECT pg_try_advisory_lock(hashtextextended($1, 721035)) FROM bifrost_effects.provider_authority WHERE id=$2
-                """, connectionScope.Connection);
-            PgParamBuilder.For(acquire.Parameters)
-                .Text(peer)
-                .Uuid(authority);
-            var acquired = await acquire.ExecuteScalarAsync(cancellationToken);
-            if (acquired is null) throw new InvalidOperationException("Unexpected provider authority.");
-            if (acquired is true) return new(connectionScope, peer, capacity, connect);
-        }
-        catch
-        {
-            await connectionScope.DisposeAsync();
-            throw;
+            throw new InvalidOperationException("Unexpected provider authority.");
         }
 
-        await connectionScope.DisposeAsync();
-        return null;
+        return acquired is true ? setup.TransferTo(new DurablePeerMailbox(setup.Value, peer, capacity, connect)) : null;
     }
 
     /// <summary>Queues one exchange. Rejects overflow immediately. The exchange owns the stream only until it returns.</summary>

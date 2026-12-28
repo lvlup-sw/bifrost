@@ -6,6 +6,7 @@
 
 using System.Diagnostics;
 using System.Globalization;
+using Bifrost.Concurrency;
 using Bifrost.Conventions;
 using Bifrost.Durable.Allocation;
 using Bifrost.Postgres;
@@ -1304,7 +1305,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
     private NpgsqlCommand CreateCrossPoolHandoffCommand(NpgsqlConnection connection, CrossPoolHandoffFlushState state)
     {
-        var cmd = new NpgsqlCommand { Connection = connection };
+        using var setup = ResourceAcquisition.Own(new NpgsqlCommand { Connection = connection });
+        var cmd = setup.Value;
         PgParamBuilder.For(cmd.Parameters)
             .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(state.Ords))
             .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(state.Tenants))
@@ -1345,7 +1347,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             cmd.CommandText = withSideRecords ? HandOffCrossPoolWithSideRecordsCallSql : HandOffCrossPoolCallSql;
         }
 
-        return cmd;
+        return setup.Transfer();
     }
 
     private async ValueTask ReadCrossPoolHandoffRowsAsync(

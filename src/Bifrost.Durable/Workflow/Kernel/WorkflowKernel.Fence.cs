@@ -4,6 +4,7 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
+using Bifrost.Concurrency;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Postgres;
@@ -311,8 +312,10 @@ internal abstract partial class WorkflowKernel
             this.bucketClaim = bucketClaim;
         }
 
+        private static readonly Lazy<FencedCall> Unfenced = new(static () => new FencedCall(null, null, null));
+
         /// <summary>Gets the call of a data source with no fence. It sends each command as it is.</summary>
-        internal static FencedCall None { get; } = new(null, null, null);
+        internal static FencedCall None => Unfenced.Value;
 
         /// <summary>Gets the managed epoch that a kernel function takes in its own arguments, or null.</summary>
         internal RecoveryEpochClaim? Claim => this.claim;
@@ -627,23 +630,18 @@ internal abstract partial class WorkflowKernel
             NpgsqlConnection connection = command.Connection
                 ?? throw new InvalidOperationException("A fenced kernel call needs a connection.");
             bool implicitTransaction = command.Transaction is null;
-            var batch = new NpgsqlBatch(connection, command.Transaction);
             try
             {
-                int body = this.PopulateFencedBatch(batch, command, function, pinned);
-                NpgsqlDataReader reader = await batch.ExecuteReaderAsync(cancellationToken);
-                await SkipPrefixResultSetsAsync(reader, body, cancellationToken);
-                return new FencedReader(reader, batch, this.permit is not null && implicitTransaction ? this : null, body);
+                await using var batch = ResourceAcquisition.OwnAsync(new NpgsqlBatch(connection, command.Transaction));
+                int body = this.PopulateFencedBatch(batch.Value, command, function, pinned);
+                await using var reader = ResourceAcquisition.OwnAsync(await batch.Value.ExecuteReaderAsync(cancellationToken));
+                await SkipPrefixResultSetsAsync(reader.Value, body, cancellationToken);
+                var owner = this.permit is not null && implicitTransaction ? this : null;
+                return batch.TransferTo(reader.TransferTo(new FencedReader(reader.Value, batch.Value, owner, body)));
             }
             catch (PostgresException error)
             {
-                await batch.DisposeAsync();
                 await this.HandleFencedBatchPostgresErrorAsync(error, implicitTransaction, cancellationToken);
-                throw;
-            }
-            catch
-            {
-                await batch.DisposeAsync();
                 throw;
             }
         }
@@ -689,17 +687,9 @@ internal abstract partial class WorkflowKernel
 
         private static async ValueTask SkipPrefixResultSetsAsync(NpgsqlDataReader reader, int count, CancellationToken cancellationToken)
         {
-            try
+            for (int skipped = 0; skipped < count; skipped++)
             {
-                for (int skipped = 0; skipped < count; skipped++)
-                {
-                    await reader.NextResultAsync(cancellationToken);
-                }
-            }
-            catch
-            {
-                await reader.DisposeAsync();
-                throw;
+                await reader.NextResultAsync(cancellationToken);
             }
         }
 

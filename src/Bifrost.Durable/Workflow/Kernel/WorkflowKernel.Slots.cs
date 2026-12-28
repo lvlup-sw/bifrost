@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.Diagnostics;
+using Bifrost.Concurrency;
 using Bifrost.Conventions;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Recovery;
@@ -1978,9 +1979,10 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         NpgsqlTransaction? advanceTx,
         SlotBatchFlushState state)
     {
-        var cmd = advanceTx is null
+        using var setup = ResourceAcquisition.Own(advanceTx is null
             ? new NpgsqlCommand { Connection = connection }
-            : new NpgsqlCommand { Connection = connection, Transaction = advanceTx };
+            : new NpgsqlCommand { Connection = connection, Transaction = advanceTx });
+        var cmd = setup.Value;
         List<int>? kernelTerminals = state.KernelTerminals;
         PopulateTerminalBatchParameters(
             cmd.Parameters,
@@ -2023,7 +2025,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         cmd.CommandText = state.SideRecords is not null && state.SideRecords.TryAddParameters(cmd.Parameters, kernelTerminals)
             ? AdvanceLeasesWithSideRecordsCallSql
             : AdvanceLeasesCallSql;
-        return cmd;
+        return setup.Transfer();
     }
 
     private async Task<int> ReadAdvanceLeasesResponseAsync(
