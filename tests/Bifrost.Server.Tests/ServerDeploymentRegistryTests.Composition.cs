@@ -7,6 +7,7 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
+using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Postgres;
 using Bifrost.Server.Sdk;
@@ -816,6 +817,58 @@ public sealed partial class ServerDeploymentRegistryTests
         await Assert.That(Wakes() - wakes).IsEqualTo(2L).Because(log);
 
         long Wakes() => counter.Count("read_workflow_snapshots_v1(") + counter.Count("apply_wait_inputs_v1(");
+    }
+
+    /// <summary>
+    /// A child whose sweep finds each place of the pool taken starts when the places are free again. The pump of the
+    /// dispatcher takes the whole window for the time of one claim, so this occurs in an idle pool. The host runs without
+    /// recovery sweeps, so no poll starts the child.
+    /// </summary>
+    [Test]
+    public async Task AChildThatFindsNoFreePlaceStartsWhenThePlacesAreFree()
+    {
+        await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
+        await using var worker = await StartCompositionWorkerAsync(static (_, _) => ValueTask.CompletedTask);
+        await using var server = await StartRetryHostAsync(
+            db.ConnectionString,
+            worker,
+            SubworkflowFlow(asEntry: true) + "," + Flow("leaf-flow", "call", Call("call", "child-flow", "finish")),
+            static opts => opts.EnableBackgroundRecovery = false);
+        var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        var dispatcher = server.App.Services.GetRequiredKeyedService<PostgresWorkDispatcher>("default");
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using (await TakeEachPlaceAsync(dispatcher, limit.Token))
+        {
+            await runtime.StartWorkflowAsync(PortableTenant, PortableStart("leaf-flow", "crowded", count: 5));
+            await runtime.DrainDueTimedWaitsAsync(limit.Token);
+            while (!runtime.IsTimedSweepQuiescent)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(5), limit.Token);
+            }
+
+            await Assert.That(await CountAsync(db.ConnectionString, QueueRows, PortableTenant)).IsEqualTo(1L);
+        }
+
+        var finished = await AttachAsync(runtime, "leaf-flow", "crowded", seconds: 10);
+
+        await Assert.That(finished.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded).Because(await DecisionFailuresAsync(db.ConnectionString));
+        await AssertNothingIsHeldAsync(db.ConnectionString);
+    }
+
+    /// <summary>Takes the whole window of an idle dispatcher in one reservation, between two claims of its pump.</summary>
+    private static async Task<SlotReservation> TakeEachPlaceAsync(PostgresWorkDispatcher dispatcher, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            var places = dispatcher.ReserveDirectSlots(16);
+            if (places.Count == 16)
+            {
+                return places;
+            }
+
+            places.Dispose();
+            await Task.Delay(TimeSpan.FromMilliseconds(5), cancellationToken);
+        }
     }
 
     /// <summary>

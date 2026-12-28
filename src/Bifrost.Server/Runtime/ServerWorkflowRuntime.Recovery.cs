@@ -30,6 +30,12 @@ public sealed partial class ServerWorkflowRuntime
     private static readonly TimeSpan UnlisteningUnadmittedScanInterval = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan PeriodicUnadmittedSafetyScanInterval = TimeSpan.FromMinutes(5);
 
+    /// <summary>The longest time between two reads of the free places while a queued run waits for one. The read costs no exchange.</summary>
+    private static readonly TimeSpan PlaceRecheckInterval = TimeSpan.FromSeconds(1);
+
+    /// <summary>The delay of the sweep after a place becomes free. It limits the sweeps of a pool that stays full.</summary>
+    private static readonly TimeSpan PlaceSweepDelay = TimeSpan.FromMilliseconds(15);
+
     private readonly ConcurrentDictionary<Guid, RecoveredGrant> activeRecoveredTasks = new();
     internal bool HasActiveRecovery => !this.activeRecoveredTasks.IsEmpty;
     internal TimeSpan CheckpointGrace => TimeSpan.FromMilliseconds(Math.Clamp(this.options.StepLeaseDuration.TotalMilliseconds, 250.0, 2000.0));
@@ -263,6 +269,7 @@ public sealed partial class ServerWorkflowRuntime
         int freeSlots = lane.Dispatcher.AvailableDirectSlots;
         if (freeSlots == 0)
         {
+            this.SweepWhenPlaceFrees(lane);
             return;
         }
 
@@ -272,6 +279,7 @@ public sealed partial class ServerWorkflowRuntime
         {
             if (reservation.IsEmpty)
             {
+                this.SweepWhenPlaceFrees(lane);
                 return;
             }
 
@@ -327,6 +335,41 @@ public sealed partial class ServerWorkflowRuntime
                     this.StartRecoveredGrantTask(recoveredLease.LeaseId, step.Grant, recoveredLease.LeaseId, cancellationToken, lane);
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// Keeps the hint of a queued run whose sweep found no free place. The pump of the dispatcher reserves the whole window
+    /// for each claim, so an idle pool also has no free place for the time of one exchange, and the end of that claim takes
+    /// nothing from the queue. One wait for each pool sweeps again when a place is free.
+    /// </summary>
+    private void SweepWhenPlaceFrees(ServerPoolLane lane)
+    {
+        if (!lane.Kernel.HasPotentialQueuedWaiters || !lane.TryBeginPlaceWait())
+        {
+            return;
+        }
+
+        if (!this.Detached.Run((Owner: this, Lane: lane), static (state, _) => state.Owner.SweepAfterPlaceReleaseAsync(state.Lane)))
+        {
+            lane.EndPlaceWait();
+        }
+    }
+
+    private async Task SweepAfterPlaceReleaseAsync(ServerPoolLane lane)
+    {
+        CancellationToken stopToken = this.resources.StopToken;
+        while (!stopToken.IsCancellationRequested &&
+               lane.Kernel.HasPotentialQueuedWaiters &&
+               lane.Dispatcher.AvailableDirectSlots == 0)
+        {
+            await lane.Dispatcher.WaitForDirectSlotReleaseAsync(PlaceRecheckInterval, stopToken);
+        }
+
+        lane.EndPlaceWait();
+        if (lane.Kernel.HasPotentialQueuedWaiters)
+        {
+            this.ArmLocalWakeTimer(this.clock.GetUtcNow() + PlaceSweepDelay, notifyPeers: false);
         }
     }
 

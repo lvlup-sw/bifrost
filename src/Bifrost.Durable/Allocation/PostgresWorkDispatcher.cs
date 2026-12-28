@@ -205,6 +205,21 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         waiter?.TrySetResult(true);
     }
 
+    /// <summary>
+    /// Gives back window places that a pump claim reserved and did not use. An idle pump holds its whole window while its
+    /// claim is in PostgreSQL, so a sweep that finds no place then waits for this signal.
+    /// </summary>
+    private void ReturnUnusedPumpSlots(PumpState state, int unused)
+    {
+        if (unused <= 0)
+        {
+            return;
+        }
+
+        Interlocked.Add(ref state.OutstandingLeases, -unused);
+        this.PulseDirectSlotWaiters();
+    }
+
     // The drain barrier needs a committed lease to return an unstarted grant safely.
     /// <summary>Initializes a dispatcher bound to one physical PostgreSQL pool and policy configuration.</summary>
     /// <param name="dataSource">Data source for the allocator PostgreSQL database.</param>
@@ -2079,7 +2094,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         }
 
         RefundCompletionBudget(ctx.State, (effectiveDesired - ctx.GrantBuffer.Count) + (finishedNow - appliedNow));
-        Interlocked.Add(ref ctx.State.OutstandingLeases, ctx.GrantBuffer.Count - effectiveDesired - finishedNow);
+        this.ReturnUnusedPumpSlots(ctx.State, effectiveDesired - ctx.GrantBuffer.Count + finishedNow);
         if (appliedNow > 0)
         {
             this.RecordCompletions(appliedNow);
@@ -2095,7 +2110,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         return !(ctx.GrantBuffer.Count == 0 && effectiveDesired > 0 && ctx.StopWhenDrained && Volatile.Read(ref ctx.State.OutstandingLeases) == 0);
     }
 
-    private static async Task<(int AppliedNow, int EffectiveDesiredGrants)> ExecuteBatchHandoffOrCompleteCallAsync(
+    private async Task<(int AppliedNow, int EffectiveDesiredGrants)> ExecuteBatchHandoffOrCompleteCallAsync(
         BatchPumpContext ctx,
         int desiredGrants,
         bool knownNoPending,
@@ -2103,7 +2118,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
     {
         if (desiredGrants > 0 && !knownNoPending)
         {
-            using var handoffGuard = new DirectReservationSettlementScope(ctx.State, desiredGrants);
+            using var handoffGuard = new DirectReservationSettlementScope(this, ctx.State, desiredGrants);
             int applied = await ctx.Session.ExecuteHandoffAsync(
                 ctx.PendingCompletions,
                 desiredGrants,
@@ -2117,7 +2132,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         if (desiredGrants > 0)
         {
             RefundCompletionBudget(ctx.State, desiredGrants);
-            Interlocked.Add(ref ctx.State.OutstandingLeases, -desiredGrants);
+            this.ReturnUnusedPumpSlots(ctx.State, desiredGrants);
         }
 
         int fastApplied = await ctx.Session.ExecuteFastOrCompleteAsync(ctx.PendingCompletions, CancellationToken.None);
@@ -2207,7 +2222,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         }
 
         ctx.GrantBuffer.Clear();
-        using var grantSettlement = new GrantReservationSettlementScope(ctx, wanted);
+        using var grantSettlement = new GrantReservationSettlementScope(this, ctx, wanted);
         bool useMixedRecoveryFloor = this.limits.Capacity is null &&
             wanted >= 2 &&
             this.options.RecoverySelectionFloor > 0 &&
@@ -2560,11 +2575,13 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
     [ResourcePrimitive]
     private readonly struct GrantReservationSettlementScope : IDisposable
     {
+        private readonly PostgresWorkDispatcher? dispatcher;
         private readonly BatchPumpContext? ctx;
         private readonly int wanted;
 
-        public GrantReservationSettlementScope(BatchPumpContext ctx, int wanted)
+        public GrantReservationSettlementScope(PostgresWorkDispatcher dispatcher, BatchPumpContext ctx, int wanted)
         {
+            this.dispatcher = dispatcher;
             this.ctx = ctx;
             this.wanted = wanted;
             ctx.CurrentGrantSettled = false;
@@ -2579,7 +2596,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
 
             active.CurrentGrantSettled = true;
             RefundCompletionBudget(active.State, this.wanted - retainedBudget);
-            Interlocked.Add(ref active.State.OutstandingLeases, retainedLeases - this.wanted);
+            this.dispatcher?.ReturnUnusedPumpSlots(active.State, this.wanted - retainedLeases);
         }
 
         public void Dispose() => this.Settle(retainedBudget: 0, retainedLeases: 0);
@@ -2587,7 +2604,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
 
     [MustScopeResource]
     [ResourcePrimitive]
-    private sealed class DirectReservationSettlementScope(PumpState state, int wanted) : IDisposable
+    private sealed class DirectReservationSettlementScope(PostgresWorkDispatcher dispatcher, PumpState state, int wanted) : IDisposable
     {
         private bool settled;
 
@@ -2602,7 +2619,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
 
             this.settled = true;
             RefundCompletionBudget(state, wanted);
-            Interlocked.Add(ref state.OutstandingLeases, -wanted);
+            dispatcher.ReturnUnusedPumpSlots(state, wanted);
         }
     }
 
@@ -2844,7 +2861,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         if (outcome.Kind == AllocationOutcomeKind.None)
         {
             RefundCompletionBudget(state, 1);
-            Interlocked.Decrement(ref state.OutstandingLeases);
+            this.ReturnUnusedPumpSlots(state, 1);
             state.PumpWake.Pulse();
             return;
         }

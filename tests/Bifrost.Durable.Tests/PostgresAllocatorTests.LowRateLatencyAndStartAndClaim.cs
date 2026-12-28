@@ -9,6 +9,58 @@ namespace Bifrost.Durable.Tests;
 
 public sealed partial class PostgresAllocatorTests
 {
+    /// <summary>
+    /// An idle pump holds its whole window while its claim is in PostgreSQL. The end of that claim gives the places back
+    /// and wakes a caller that found no free place, before the time limit of the caller ends.
+    /// </summary>
+    [Test]
+    public async Task AnEmptyPumpClaimWakesTheCallerThatWaitsForAPlace()
+    {
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
+        string pool = $"pump-window-{Guid.NewGuid():N}";
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
+        await InTransactionAsync(connection, async tx =>
+        {
+            await this.allocator.InitializeAsync(tx);
+            return true;
+        });
+        await using var dispatcher = new PostgresWorkDispatcher(
+            dataSource,
+            pool,
+            new AllocationLimits { Pool = 4, PerTenant = 4, FirstInFirstOut = true },
+            static (_, _) => ValueTask.FromResult(Success),
+            new PostgresWorkDispatcherOptions { WorkerCount = 2, PrefetchPerWorker = 1, PollDelay = TimeSpan.FromMilliseconds(20) });
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var stop = new CancellationTokenSource();
+        Task run = dispatcher.RunAsync(stop.Token);
+        while (dispatcher.AvailableDirectSlots <= 0)
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(5), limit.Token);
+        }
+
+        Task released;
+        await using (var held = await connection.BeginTransactionAsync(limit.Token))
+        {
+            await using var hold = new NpgsqlCommand("LOCK TABLE bifrost_allocation.workflow_pending IN ACCESS EXCLUSIVE MODE", connection, held);
+            await hold.ExecuteNonQueryAsync(limit.Token);
+            while (dispatcher.AvailableDirectSlots != 0)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(5), limit.Token);
+            }
+
+            released = dispatcher.WaitForDirectSlotReleaseAsync(TimeSpan.FromMinutes(5), limit.Token);
+            await Assert.That(released.IsCompleted).IsFalse();
+            await held.RollbackAsync(limit.Token);
+        }
+
+        await released.WaitAsync(TimeSpan.FromSeconds(10));
+
+        await stop.CancelAsync();
+        await run;
+    }
+
     [Test]
     public async Task WakeClaimFusesSynchronousHandlerIntoSingleCommitAndSupportsAsyncHandlers()
     {

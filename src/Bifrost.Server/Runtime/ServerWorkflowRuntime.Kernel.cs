@@ -148,6 +148,15 @@ public sealed partial class ServerWorkflowRuntime
         /// <remarks>Only the timed sweep of the host reads and writes it, under its gate.</remarks>
         internal bool RetryDue { get; set; }
 
+        private int placeWait;
+
+        /// <summary>Starts the one wait of the pool for a free place.</summary>
+        /// <returns>False when a wait runs, and its end sweeps the queue.</returns>
+        internal bool TryBeginPlaceWait() => Interlocked.CompareExchange(ref this.placeWait, 1, 0) == 0;
+
+        /// <summary>Ends the wait, so that the next sweep that finds no place starts a new one.</summary>
+        internal void EndPlaceWait() => Volatile.Write(ref this.placeWait, 0);
+
         /// <summary>Gets the pending limits of the pool.</summary>
         internal WorkflowPendingLimits PendingLimits => this.limits.Pending;
 
