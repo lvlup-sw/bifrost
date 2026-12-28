@@ -84,6 +84,18 @@ internal readonly struct WorkflowConnectionScope : IAsyncDisposable
         return await dataSource.OpenConnectionAsync(cancellationToken);
     }
 
+    /// <summary>
+    /// A prepared dispatcher session checks the caller's active pool holds before checkout.
+    /// The session owner then keeps the connection across independent dispatch turns.
+    /// </summary>
+    internal static async ValueTask<WorkflowConnectionScope> OpenRetainedScopeAsync(
+        NpgsqlDataSource dataSource,
+        CancellationToken cancellationToken = default)
+    {
+        var connection = await OpenRetainedAsync(dataSource, cancellationToken);
+        return new WorkflowConnectionScope(connection, ownsConnection: true, default);
+    }
+
     /// <summary>Opens an observation session that a benchmark retains across measurement phases.</summary>
     internal static async ValueTask<NpgsqlConnection> OpenRetainedAsync(
         string connectionString,
@@ -190,11 +202,8 @@ internal readonly struct WorkflowConnectionScope : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
-        var builder = new NpgsqlConnectionStringBuilder(connectionString)
-        {
-            Pooling = false,
-            NoResetOnClose = false,
-        };
+        var builder = new NpgsqlConnectionStringBuilder(connectionString);
+        BifrostNpgsqlDataSourceDefaults.ApplyDedicatedSession(builder);
 
         var connection = await OpenConnectionCoreAsync(builder.ConnectionString, cancellationToken);
         return new WorkflowConnectionScope(connection, ownsConnection: true, default);
@@ -209,6 +218,12 @@ internal readonly struct WorkflowConnectionScope : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(dedicatedDataSource);
+        var settings = new NpgsqlConnectionStringBuilder(dedicatedDataSource.ConnectionString);
+        if (settings.Pooling || settings.Multiplexing)
+        {
+            throw new ArgumentException("A dedicated session requires an unpooled, non-multiplexed source.", nameof(dedicatedDataSource));
+        }
+
         NpgsqlConnection conn = await dedicatedDataSource.OpenConnectionAsync(cancellationToken);
         return new WorkflowConnectionScope(conn, ownsConnection: true, default);
     }

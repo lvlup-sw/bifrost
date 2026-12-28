@@ -98,11 +98,17 @@ internal static class BifrostNpgsqlDataSourceDefaults
     public static NpgsqlDataSourceBuilder ConfigureDedicatedSession(NpgsqlDataSourceBuilder builder)
     {
         ArgumentNullException.ThrowIfNull(builder);
-        var csb = builder.ConnectionStringBuilder;
-        csb.Pooling = false;
-        csb.NoResetOnClose = false;
-        csb.MaxAutoPrepare = 0;
+        ApplyDedicatedSession(builder.ConnectionStringBuilder);
         return builder;
+    }
+
+    /// <summary>Session state must live on one physical socket that closes with the owner.</summary>
+    internal static void ApplyDedicatedSession(NpgsqlConnectionStringBuilder settings)
+    {
+        settings.Multiplexing = false;
+        settings.Pooling = false;
+        settings.NoResetOnClose = false;
+        settings.MaxAutoPrepare = 0;
     }
 
     /// <summary>Builds a pooled data source without changing the caller's settings object.</summary>

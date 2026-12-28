@@ -26,9 +26,27 @@ public sealed class PostgresPrimitiveIntegrationTests
         {
             await Task.Yield();
             await Assert.That(() => CheckoutAsync(source)).Throws<PoolReentrancyException>();
+            await Assert.That(() => RetainedCheckoutAsync(source)).Throws<PoolReentrancyException>();
         }
 
+        await RetainedCheckoutAsync(source);
         await CheckoutAsync(source);
+    }
+
+    [Test]
+    public async Task DedicatedSessionsRejectPoolBypassesAndNeverMultiplex()
+    {
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
+        await using var pooled = CreatePool(database.ConnectionString);
+        await Assert.That(() => DedicatedCheckoutAsync(pooled)).Throws<ArgumentException>();
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreateDedicated(
+            database.ConnectionString, static builder => builder.ConnectionStringBuilder.Multiplexing = true);
+        var settings = new NpgsqlConnectionStringBuilder(source.ConnectionString);
+        await Assert.That(settings.Pooling).IsFalse();
+        await Assert.That(settings.Multiplexing).IsFalse();
+        await Assert.That(settings.NoResetOnClose).IsFalse();
+        await Assert.That(settings.MaxAutoPrepare).IsZero();
+        await DedicatedCheckoutAsync(source);
     }
 
     [Test]
@@ -267,6 +285,16 @@ public sealed class PostgresPrimitiveIntegrationTests
     private static async Task CheckoutAsync(NpgsqlDataSource source)
     {
         await using var checkout = await WorkflowConnectionScope.OpenAsync(source);
+    }
+
+    private static async Task RetainedCheckoutAsync(NpgsqlDataSource source)
+    {
+        await using var checkout = await WorkflowConnectionScope.OpenRetainedScopeAsync(source);
+    }
+
+    private static async Task DedicatedCheckoutAsync(NpgsqlDataSource source)
+    {
+        await using var checkout = await WorkflowConnectionScope.OpenDedicatedAsync(source);
     }
 
     private static async ValueTask ListenAsync(NpgsqlConnection connection, CancellationToken token)

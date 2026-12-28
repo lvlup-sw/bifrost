@@ -273,7 +273,9 @@ public sealed class ProgramRegistryTests
     /// keeps its view and still starts on version 1, so a listener that dropped nothing fails the first check.
     /// </remarks>
     [Test]
-    public async Task ACatalogNotificationDropsTheStartViewOfItsTenantBeforeTheRefreshWindowEnds()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ACatalogNotificationDropsTheStartViewOfItsTenantBeforeTheRefreshWindowEnds(bool dedicated)
     {
         await using var bench = await Bench.CreateAsync();
         var registry = bench.Registry(AllowAll);
@@ -283,7 +285,17 @@ public sealed class ProgramRegistryTests
         var clock = new FrozenClock();
         var listened = new WorkflowProgramResolver(null, registry, clock);
         var unlistened = new WorkflowProgramResolver(null, registry, clock);
-        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(bench.ConnectionString);
+        var primaryProbe = new CatalogConnectionProbe();
+        var dedicatedProbe = new CatalogConnectionProbe();
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(bench.ConnectionString, primaryProbe.Configure);
+        await using var listenerSource = dedicated
+            ? BifrostNpgsqlDataSourceDefaults.CreateDedicated(bench.ConnectionString, dedicatedProbe.Configure)
+            : null;
+        if (listenerSource is not null)
+        {
+            PostgresWakeNotifier.BindDedicatedListenerDataSource(source, listenerSource);
+        }
+
         using var listener = new WorkflowCatalogChangeListener(listened, source);
         var invalidated = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         listener.Invalidated += tenant => invalidated.TrySetResult(tenant);
@@ -291,6 +303,8 @@ public sealed class ProgramRegistryTests
         try
         {
             await listener.WhenListening().WaitAsync(TimeSpan.FromSeconds(30));
+            await Assert.That(primaryProbe.Opened).IsEqualTo(!dedicated);
+            await Assert.That(dedicatedProbe.Opened).IsEqualTo(dedicated);
             var listenedBefore = StartDigest(await listened.ResolveStartAsync("t", Orders, CancellationToken.None));
             var unlistenedBefore = StartDigest(await unlistened.ResolveStartAsync("t", Orders, CancellationToken.None));
 
@@ -311,6 +325,25 @@ public sealed class ProgramRegistryTests
         finally
         {
             await listener.StopAsync(CancellationToken.None);
+        }
+    }
+
+    /// <summary>A listener built from a source's redacted connection string would lose this callback.</summary>
+    private sealed class CatalogConnectionProbe
+    {
+        private bool opened;
+
+        internal bool Opened => Volatile.Read(ref this.opened);
+
+        internal void Configure(NpgsqlDataSourceBuilder builder) =>
+            builder.UsePhysicalConnectionInitializer(this.Observe, this.ObserveAsync);
+
+        private void Observe(NpgsqlConnection connection) => Volatile.Write(ref this.opened, true);
+
+        private Task ObserveAsync(NpgsqlConnection connection)
+        {
+            this.Observe(connection);
+            return Task.CompletedTask;
         }
     }
 

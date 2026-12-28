@@ -326,9 +326,8 @@ public static class DurableWorkflowRegistration
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
         string normalizedConnectionString = ApplyDefaultDataSourceSettings(connectionString).ConnectionString;
-        string listenerConnectionString = BuildUnpooledListenerConnectionString(normalizedConnectionString);
         services.AddKeyedSingleton<NpgsqlDataSource>(
-            ListenerDataSource, new ManagedSourceFactory(listenerConnectionString).CreateListener);
+            ListenerDataSource, new ManagedSourceFactory(normalizedConnectionString).CreateListener);
         return normalizedConnectionString;
     }
 
@@ -628,17 +627,6 @@ public static class DurableWorkflowRegistration
     internal static void ApplyDefaultDataSourceSettings(NpgsqlConnectionStringBuilder builder) =>
         BifrostNpgsqlDataSourceDefaults.ApplyDefaults(builder);
 
-    private static string BuildUnpooledListenerConnectionString(string connectionString)
-    {
-        var builder = new NpgsqlConnectionStringBuilder(connectionString)
-        {
-            Pooling = false,
-            NoResetOnClose = false,
-            MaxAutoPrepare = 0,
-        };
-        return builder.ConnectionString;
-    }
-
     private static void ValidateSchema(string schema)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(schema);
@@ -683,9 +671,7 @@ public static class DurableWorkflowRegistration
         public ConfiguredWorkflowDataSources(NpgsqlDataSourceBuilder builder)
         {
             using var setup = ResourceAcquisition.Own(BifrostNpgsqlDataSourceDefaults.BuildConfigured(builder));
-            builder.ConnectionStringBuilder.Pooling = false;
-            builder.ConnectionStringBuilder.NoResetOnClose = false;
-            builder.ConnectionStringBuilder.MaxAutoPrepare = 0;
+            BifrostNpgsqlDataSourceDefaults.ConfigureDedicatedSession(builder);
             this.listener = BifrostNpgsqlDataSourceDefaults.BuildConfigured(builder);
             this.primary = setup.Transfer();
         }

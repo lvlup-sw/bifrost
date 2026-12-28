@@ -1584,7 +1584,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
     private async Task<WarmSessions?> OpenBatchSessionAsync(bool warmPlpgsqlPlans, CancellationToken cancellationToken)
     {
         await using var openScope = new BatchSessionOpenScope(
-            await WorkflowConnectionScope.OpenDedicatedAsync(this.dataSource, cancellationToken));
+            await WorkflowConnectionScope.OpenRetainedScopeAsync(this.dataSource, cancellationToken));
         var session = await PreparedBatchSession.CreateAsync(
             openScope.Connection,
             this.pool,
@@ -1604,7 +1604,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
     {
         int desiredShards = Math.Min(this.options.MaxShardSessions, this.targetWindow);
         await using var primaryScope = new BatchSessionOpenScope(
-            await WorkflowConnectionScope.OpenDedicatedAsync(this.dataSource, cancellationToken));
+            await WorkflowConnectionScope.OpenRetainedScopeAsync(this.dataSource, cancellationToken));
         int actualShards = await this.EnsurePoolShardsAsync(primaryScope.Connection, desiredShards, cancellationToken);
         if (actualShards <= 0)
         {
@@ -1784,7 +1784,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         int expectedShards,
         CancellationToken cancellationToken)
     {
-        shardScope.SetConnection(slot, await WorkflowConnectionScope.OpenDedicatedAsync(this.dataSource, cancellationToken));
+        shardScope.SetConnection(slot, await WorkflowConnectionScope.OpenRetainedScopeAsync(this.dataSource, cancellationToken));
         NpgsqlConnection conn = shardScope.Connections[slot].Connection;
         await PostgresAllocator.PrepareStatementAsync(
             conn,
@@ -1840,7 +1840,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
     {
         if (shard > 0)
         {
-            shardScope.SetConnection(shard, await WorkflowConnectionScope.OpenDedicatedAsync(this.dataSource, cancellationToken));
+            shardScope.SetConnection(shard, await WorkflowConnectionScope.OpenRetainedScopeAsync(this.dataSource, cancellationToken));
         }
 
         shardScope.SetSession(shard, await PreparedShardSession.CreateAsync(
@@ -2974,7 +2974,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         }
 
         await using var primaryScope = new BatchSessionOpenScope(
-            await WorkflowConnectionScope.OpenDedicatedAsync(this.dataSource, cancellationToken));
+            await WorkflowConnectionScope.OpenRetainedScopeAsync(this.dataSource, cancellationToken));
         int desiredShards = Math.Min(this.options.MaxShardSessions, this.targetWindow);
         int actualShards = await this.WaitForPoolShardsOrStopAsync(
             primaryScope.Connection,

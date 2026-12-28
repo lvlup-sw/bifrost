@@ -5,6 +5,7 @@
 // =============================================================================
 
 using Bifrost.Conventions;
+using Bifrost.Durable.Allocation;
 using Bifrost.Postgres;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -24,8 +25,8 @@ namespace Bifrost.Durable.Workflow.Registry;
 /// starts to listen. The refresh window of the resolver stays the bound when the listener cannot connect.
 /// </para>
 /// <para>
-/// A data source with a pool of two sessions or fewer gets no listener: one session would stay held by the listener.
-/// The resolver then reads the catalog again after its refresh window.
+/// Managed stores provide a dedicated listener source with the same authentication callbacks as the primary.
+/// Caller-provided stores can lend a pooled session. Pools of two or fewer continue to rely on the refresh window.
 /// </para>
 /// </remarks>
 internal sealed partial class WorkflowCatalogChangeListener : BackgroundService
@@ -124,8 +125,9 @@ internal sealed partial class WorkflowCatalogChangeListener : BackgroundService
     /// </summary>
     private async Task ListenAsync(CancellationToken stoppingToken)
     {
+        PostgresWakeNotifier.TryGetDedicatedListenerDataSource(this.dataSource, out var listenerSource);
         await using var session = await PostgresNotificationSession.ConnectAsync(
-            this.dataSource.ConnectionString,
+            listenerSource ?? this.dataSource,
             ExecuteListenCommandAsync,
             this.OnNotification,
             ExecuteUnlistenCommandAsync,
