@@ -229,8 +229,12 @@ public sealed class TenantScopedWorkflowInspectionSource : IWorkflowInspectionSo
         var filteredSlices = new List<WorkflowInspectedPoolSlice>();
         foreach (var slice in store.Slices)
         {
-            if (string.Equals(slice.Tenant, tenant, StringComparison.Ordinal)) filteredSlices.Add(slice);
+            if (string.Equals(slice.Tenant, tenant, StringComparison.Ordinal))
+            {
+                filteredSlices.Add(slice);
+            }
         }
+
         return new WorkflowInspectedPoolStore(store.Pools, filteredSlices);
     }
 

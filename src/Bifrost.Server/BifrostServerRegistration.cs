@@ -55,7 +55,6 @@ public static partial class BifrostServerRegistration
 
     private static JsonSerializerOptions WireOptions => ServerWireJson.Options;
 
-
     /// <summary>
     /// Registers <c>Bifrost.Server</c> services backed by a PostgreSQL data source created from <paramref name="connectionString"/>
     /// with Bifrost's <c>NoResetOnClose</c> and auto-prepare defaults.

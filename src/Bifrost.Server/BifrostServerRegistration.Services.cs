@@ -212,12 +212,7 @@ public static partial class BifrostServerRegistration
             new PoolRegistration(options, options.DefaultPool, cap, isDefault: true).Register(services);
             foreach (string pool in this.additionalPools)
             {
-                if (string.Equals(pool, options.DefaultPool, StringComparison.Ordinal))
-                {
-                    throw new ArgumentException($"The pool '{pool}' is the default pool. Add only other pools.", nameof(options));
-                }
-
-                new PoolRegistration(options, pool, options.AdditionalPools[pool], isDefault: false).Register(services);
+                PoolRegistration.Additional(options, pool).Register(services);
             }
         }
 
@@ -333,6 +328,16 @@ public static partial class BifrostServerRegistration
 
     private sealed class PoolRegistration(BifrostServerOptions options, string pool, int capacity, bool isDefault)
     {
+        public static PoolRegistration Additional(BifrostServerOptions options, string pool)
+        {
+            if (string.Equals(pool, options.DefaultPool, StringComparison.Ordinal))
+            {
+                throw new ArgumentException($"The pool '{pool}' is the default pool. Add only other pools.", nameof(options));
+            }
+
+            return new PoolRegistration(options, pool, options.AdditionalPools[pool], isDefault: false);
+        }
+
         public void Register(IServiceCollection services)
         {
             if (!isDefault && options.DeferredStartupSystemIdentifier is not null)
@@ -410,7 +415,9 @@ public static partial class BifrostServerRegistration
 
             object source = existing.ImplementationFactory is { } factory
                 ? factory(provider)
-                : ActivatorUtilities.GetServiceOrCreateInstance(provider, existing.ImplementationType!);
+                : ActivatorUtilities.GetServiceOrCreateInstance(
+                    provider,
+                    existing.ImplementationType ?? throw new InvalidOperationException("The inspection source registration has no implementation."));
             return new InnerInspectionHolder((IWorkflowInspectionSource)source);
         }
     }

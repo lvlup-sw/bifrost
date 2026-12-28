@@ -3506,14 +3506,11 @@ public sealed partial class ServerWorkflowRuntime
             return !this.TimersDisposed;
         }
 
-        internal async ValueTask StopTimersAsync()
-        {
-            if (!this.TakeTimer(out var held))
-            {
-                await this.stopped.Task;
-                return;
-            }
+        internal ValueTask StopTimersAsync() =>
+            this.TakeTimer(out var held) ? this.DrainTimerAsync(held) : new ValueTask(this.stopped.Task);
 
+        private async ValueTask DrainTimerAsync(ITimer? held)
+        {
             try
             {
                 await using var timer = held;
