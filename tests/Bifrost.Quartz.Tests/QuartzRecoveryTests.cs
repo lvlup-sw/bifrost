@@ -39,13 +39,14 @@ public sealed partial class QuartzWakeTests
         var issued = await recovery.InitializeAsync(schema, ct);
         var journal = new PostgresWorkflowScheduleJournal(workload);
         await journal.InitializeAsync(ct);
-        await using (var setup = owner.CreateCommand($"""
-            CREATE SCHEMA {PgIdentifier.Quote(schema)};
-            {Bifrost.Tests.Shared.AsyncResourceStack.CreateRoleSql(oldLogin, $"LOGIN PASSWORD '{oldPassword}'")};
-            {Bifrost.Tests.Shared.AsyncResourceStack.CreateRoleSql(newLogin, $"LOGIN PASSWORD '{newPassword}'")};
-            GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO {oldLogin}, {newLogin};
-            """))
+        await using (var admin = await WorkflowConnectionScope.OpenAsync(owner, ct))
+        await using (var setup = new NpgsqlBatch(admin.Connection))
         {
+            setup.BatchCommands.Add(new NpgsqlBatchCommand($"CREATE SCHEMA {PgIdentifier.Quote(schema)}"));
+            setup.BatchCommands.Add(new NpgsqlBatchCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateRoleSql(oldLogin, $"LOGIN PASSWORD '{oldPassword}'")));
+            setup.BatchCommands.Add(new NpgsqlBatchCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateRoleSql(newLogin, $"LOGIN PASSWORD '{newPassword}'")));
+            setup.BatchCommands.Add(new NpgsqlBatchCommand(
+                $"GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO {PgIdentifier.Quote(oldLogin)}, {PgIdentifier.Quote(newLogin)}"));
             await setup.ExecuteNonQueryAsync(ct);
         }
 

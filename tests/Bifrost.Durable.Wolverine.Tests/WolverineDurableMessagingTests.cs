@@ -392,7 +392,7 @@ public sealed class WolverineDurableMessagingTests
                 var original = collector.FirstEnvelope!;
                 await using var duplicate = new NpgsqlCommand(
                     $"""
-                    UPDATE "{schemas.Messages}".wolverine_incoming_envelopes
+                    UPDATE {PgIdentifier.Quote(schemas.Messages)}.wolverine_incoming_envelopes
                     SET received_at = 'local://other-listener' WHERE id = $1
                     """,
                     conn,
@@ -400,9 +400,9 @@ public sealed class WolverineDurableMessagingTests
                 PgParamBuilder.For(duplicate.Parameters).Uuid(original.Id);
                 await Assert.That(await duplicate.ExecuteNonQueryAsync()).IsEqualTo(1);
                 duplicate.CommandText = $"""
-                    INSERT INTO "{schemas.Messages}".wolverine_incoming_envelopes
+                    INSERT INTO {PgIdentifier.Quote(schemas.Messages)}.wolverine_incoming_envelopes
                     SELECT (jsonb_populate_record(i, jsonb_build_object('received_at', $2::text, 'status', 'Incoming'))).*
-                    FROM "{schemas.Messages}".wolverine_incoming_envelopes i WHERE id = $1
+                    FROM {PgIdentifier.Quote(schemas.Messages)}.wolverine_incoming_envelopes i WHERE id = $1
                     """;
                 PgParamBuilder.For(duplicate.Parameters).Text((original.Destination ?? throw new InvalidOperationException("Expected non-null value.")).ToString());
                 await Assert.That(await duplicate.ExecuteNonQueryAsync()).IsEqualTo(1);
@@ -487,12 +487,12 @@ public sealed class WolverineDurableMessagingTests
     {
         await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource);
         var conn = connScope.Connection;
-        foreach (string table in new[]
+        foreach (var table in new[]
         {
-            "bifrost_allocation.visit_record",
-            "bifrost_allocation.work_result",
-            "bifrost_allocation.internal_message",
-            "bifrost_allocation.handled_message",
+            PgIdentifier.Qualify("bifrost_allocation", "visit_record"),
+            PgIdentifier.Qualify("bifrost_allocation", "work_result"),
+            PgIdentifier.Qualify("bifrost_allocation", "internal_message"),
+            PgIdentifier.Qualify("bifrost_allocation", "handled_message"),
         })
         {
             await using var cmd = new NpgsqlCommand($"DELETE FROM {table} WHERE service_schema = $1", conn);
@@ -511,17 +511,18 @@ public sealed class WolverineDurableMessagingTests
             await cmd.ExecuteNonQueryAsync();
         }
 
-        foreach (string table in new[]
+        foreach (var table in new[]
         {
-            "bifrost_allocation.visit_record",
-            "bifrost_allocation.work_result",
-            "bifrost_allocation.internal_message",
-            "bifrost_allocation.handled_message",
-            "bifrost_allocation.supervisor_budget",
-            "bifrost_allocation.supervisor_launch",
+            PgIdentifier.Qualify("bifrost_allocation", "visit_record"),
+            PgIdentifier.Qualify("bifrost_allocation", "work_result"),
+            PgIdentifier.Qualify("bifrost_allocation", "internal_message"),
+            PgIdentifier.Qualify("bifrost_allocation", "handled_message"),
+            PgIdentifier.Qualify("bifrost_allocation", "supervisor_budget"),
+            PgIdentifier.Qualify("bifrost_allocation", "supervisor_launch"),
         })
         {
-            await using var reg = new NpgsqlCommand($"SELECT to_regclass('{table}') IS NOT NULL", conn);
+            await using var reg = new NpgsqlCommand("SELECT to_regclass($1) IS NOT NULL", conn);
+            PgParamBuilder.For(reg.Parameters).Text(table.Sql);
             if (await reg.ExecuteScalarAsync() is true)
             {
                 await using var del = new NpgsqlCommand($"DELETE FROM {table} WHERE service_schema = $1", conn);

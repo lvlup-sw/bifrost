@@ -1011,9 +1011,25 @@ public sealed class ServerMemoLeaseLockWaitTests
 
         public async Task LockLeaseAsync(NpgsqlTransaction tx, CancellationToken cancellationToken)
         {
-            await using var command = new NpgsqlCommand($"SELECT 1 {this.LeaseRowSql} FOR UPDATE", tx.Connection, tx);
+            var sql = this.carrierLease
+                ? "SELECT 1 FROM bifrost_allocation.intent WHERE tenant=$1 AND work_id=$2 FOR UPDATE"
+                : "SELECT 1 FROM bifrost_server.workflow_run WHERE tenant=$1 AND scope=$2 FOR UPDATE";
+            await using var command = new NpgsqlCommand(sql, tx.Connection, tx);
+            this.BindLease(command);
             var locked = await command.ExecuteScalarAsync(cancellationToken);
             await Assert.That(locked is 1).IsTrue();
+        }
+
+        private void BindLease(NpgsqlCommand command)
+        {
+            var parameters = PgParamBuilder.For(command.Parameters).Text(Tenant);
+            if (this.carrierLease)
+            {
+                parameters.Uuid(this.Claims.WorkId);
+                return;
+            }
+
+            parameters.Text(Scope);
         }
 
         private string LeaseRowSql => this.carrierLease
@@ -1208,7 +1224,11 @@ public sealed class ServerMemoLeaseLockWaitTests
                 }
             }
 
-            await using NpgsqlCommand leaseCommand = new($"SELECT lease_id, lease_expires_at {this.LeaseRowSql}", connection);
+            var sql = this.carrierLease
+                ? "SELECT lease_id, lease_expires_at FROM bifrost_allocation.intent WHERE tenant=$1 AND work_id=$2"
+                : "SELECT lease_id, lease_expires_at FROM bifrost_server.workflow_run WHERE tenant=$1 AND scope=$2";
+            await using NpgsqlCommand leaseCommand = new(sql, connection);
+            this.BindLease(leaseCommand);
             await using NpgsqlDataReader leaseReader = await leaseCommand.ExecuteReaderAsync();
             if (!await leaseReader.ReadAsync())
             {

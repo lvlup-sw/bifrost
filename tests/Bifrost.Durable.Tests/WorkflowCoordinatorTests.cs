@@ -967,7 +967,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             var sql = "SELECT " + (audit ? "audit" : "decide") +
                 " FROM public.bifrost_fixture_review_grant WHERE tenant=$1 AND actor=$2 AND work_id=$3 AND case_id=$4" +
-                (audit ? string.Empty : " FOR SHARE");
+                (audit ? "" : " FOR SHARE");
             await using var grant = new NpgsqlCommand(sql, tx.Connection, tx);
             PgParamBuilder.For(grant.Parameters)
                 .Text(principal.TenantId)

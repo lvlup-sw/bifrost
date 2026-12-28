@@ -34,7 +34,7 @@ public sealed partial class WorkflowCoordinatorTests
         var client = NewProducer(fixture.Coordinator, tenant, policy);
         await using var scope = fixture.OpenEffectScope();
         var runs = RunClient(scope.ServiceProvider, tenant);
-        var table = fixture.OwnedSchema + "doc.invoice_payment";
+        var table = PgIdentifier.Qualify(fixture.OwnedSchema + "doc", "invoice_payment");
         await fixture.ExecuteEffectFixtureSqlAsync($"CREATE TABLE {table}(invoice text PRIMARY KEY)");
         await using var connectionScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
         var connection = connectionScope.Connection;
@@ -114,7 +114,7 @@ public sealed partial class WorkflowCoordinatorTests
             services.GetRequiredService<WorkflowActivationCatalog>(), services.GetRequiredService<DurableDispatchRoutes>());
         var policy = new ProducerPolicy();
         var caller = NewProducer(coordinator, tenant, policy);
-        var table = fixture.OwnedSchema + "doc.invoice_payment";
+        var table = PgIdentifier.Qualify(fixture.OwnedSchema + "doc", "invoice_payment");
         await fixture.ExecuteEffectFixtureSqlAsync($"CREATE TABLE {table}(invoice text PRIMARY KEY, locator text)");
         await using var connectionScope = await WorkflowConnectionScope.OpenAsync(proxied, timeout.Token);
         var connection = connectionScope.Connection;

@@ -101,8 +101,8 @@ public sealed partial class WorkflowCoordinatorTests
                     return value + 10;
                 }))
             {
-                string ledgerTable = schema + "doc.order_ledger";
-                await fixture.ExecuteEffectFixtureSqlAsync($"CREATE SCHEMA IF NOT EXISTS {schema}doc; CREATE TABLE {ledgerTable}(order_key text PRIMARY KEY, run_id text NOT NULL)");
+                var ledgerTable = PgIdentifier.Qualify(schema + "doc", "order_ledger");
+                await fixture.ExecuteEffectFixtureSqlAsync($"CREATE SCHEMA IF NOT EXISTS {PgIdentifier.Quote(schema + "doc")}; CREATE TABLE {ledgerTable}(order_key text PRIMARY KEY, run_id text NOT NULL)");
                 var client = new DurableWorkflowClient(fixture.Coordinator, policy, principal, JsonSerializerOptions.Web);
                 await using var scope = fixture.OpenEffectScope();
                 var runs = RunClient(scope.ServiceProvider, tenant);
@@ -262,8 +262,8 @@ public sealed partial class WorkflowCoordinatorTests
             var started = (WorkflowStartResult.Accepted)await client.StartWorkflowAsync(handle, 5, "sig-run-1");
             var runIdentity = IdentityFromReceipt(started.Receipt);
 
-            string auditTable = schema + "doc.signal_audit";
-            await fixture.ExecuteEffectFixtureSqlAsync($"CREATE SCHEMA IF NOT EXISTS {schema}doc; CREATE TABLE {auditTable}(delivery text PRIMARY KEY)");
+            var auditTable = PgIdentifier.Qualify(schema + "doc", "signal_audit");
+            await fixture.ExecuteEffectFixtureSqlAsync($"CREATE SCHEMA IF NOT EXISTS {PgIdentifier.Quote(schema + "doc")}; CREATE TABLE {auditTable}(delivery text PRIMARY KEY)");
             await using var connScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
             var conn = connScope.Connection;
 

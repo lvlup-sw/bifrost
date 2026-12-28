@@ -163,8 +163,8 @@ public sealed partial class WorkflowCoordinatorTests
         await using var create = new NpgsqlCommand("CREATE TEMP TABLE downstream(business_key uuid PRIMARY KEY)", effects);
         await create.ExecuteNonQueryAsync(token);
         await using var receipts = new NpgsqlCommand($"""
-            SELECT m.work,m.successor FROM "{schema}".operator_member m
-            JOIN "{schema}".operator_batch b ON b.id=m.batch WHERE b.environment=$1 AND m.result='Succeeded'
+            SELECT m.work,m.successor FROM {PgIdentifier.Quote(schema)}.operator_member m
+            JOIN {PgIdentifier.Quote(schema)}.operator_batch b ON b.id=m.batch WHERE b.environment=$1 AND m.result='Succeeded'
             """, effects);
         PgParamBuilder.For(receipts.Parameters).Uuid(queue.Environment);
         var successors = new Dictionary<Guid, Guid>();

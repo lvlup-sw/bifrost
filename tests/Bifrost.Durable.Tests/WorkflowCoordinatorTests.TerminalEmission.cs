@@ -52,15 +52,15 @@ public sealed partial class WorkflowCoordinatorTests
             await CrashAtAsync(crash with { Cut = cut }, connection);
             bool committed = cut == "AfterCommit";
             await Assert.That(await CountEmissionReceiptsAsync()).IsEqualTo(committed ? 1L : 0L);
-            await Assert.That(await CountEmissionReceiptsAsync("relay_state = 0 AND relay_attempts = 0")).IsEqualTo(committed ? 1L : 0L);
-            await Assert.That(await CountKernelApprovalAsync("decision_id IS NOT NULL")).IsEqualTo(committed ? 1L : 0L);
-            await Assert.That(await CountKernelRunAsync("revision = 2")).IsEqualTo(committed ? 1L : 0L);
+            await Assert.That(await CountEmissionReceiptsAsync(relayed: false)).IsEqualTo(committed ? 1L : 0L);
+            await Assert.That(await CountKernelApprovalAsync()).IsEqualTo(committed ? 1L : 0L);
+            await Assert.That(await CountKernelRunAsync()).IsEqualTo(committed ? 1L : 0L);
             await Assert.That(await OutgoingAsync(new ProbePatchAuthorized(default, open.Run, 0, "", default, default, "", "", "")))
                 .IsEqualTo(0L);
         }
 
         await CrashAtAsync(crash with { Cut = "case-commit" }, connection);
-        await Assert.That(await CountEmissionReceiptsAsync("relay_state = 1")).IsEqualTo(1L);
+        await Assert.That(await CountEmissionReceiptsAsync(relayed: true)).IsEqualTo(1L);
         await Assert.That(await CountProbeAsync(nameof(ProbePublicationIntent))).IsEqualTo(1L);
         await Assert.That(await CountProbeAsync(nameof(ProbeCase))).IsEqualTo(1L);
         await Assert.That(await CountProbeAsync(nameof(ProbePublisherDelivery))).IsEqualTo(0L);
@@ -86,7 +86,7 @@ public sealed partial class WorkflowCoordinatorTests
         using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(60)));
         await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
             async _ =>
-                await CountAsync("msg.wolverine_incoming_envelopes", "status = 'Handled' AND message_type = $1", messageType) >= 3 &&
+                await CountEnvelopesAsync(messageType, incoming: true) >= 3 &&
                 await CountProbeAsync(nameof(ProbePublisherDelivery)) > 0,
             TestTiming.Deadline(TimeSpan.FromSeconds(60)),
             timeout.Token);
@@ -107,34 +107,38 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(relayed.Select(delivery => delivery.DeduplicationId!).Distinct()).IsEquivalentTo([crash.Emission.ToString("N")]);
         await Assert.That(relayed.Select(delivery => delivery.EmissionId).Distinct()).IsEquivalentTo([crash.Emission]);
 
-        Task<long> OutgoingAsync(object payload) => CountAsync("msg.wolverine_outgoing_envelopes", "message_type = $1",
-            new Envelope(payload).MessageType!);
+        Task<long> OutgoingAsync(object payload) => CountEnvelopesAsync(new Envelope(payload).MessageType!, incoming: false);
 
-        async Task<long> CountEmissionReceiptsAsync(string predicate = "TRUE")
+        async Task<long> CountEmissionReceiptsAsync(bool? relayed = null)
         {
             await using var inspect = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
-            await using var command = inspect.CreateCommand(
-                $"SELECT count(*) FROM bifrost_server.workflow_emission_receipt WHERE service_schema = $1 AND ({predicate})");
+            const string CountReceipts = "SELECT count(*) FROM bifrost_server.workflow_emission_receipt WHERE service_schema = $1";
+            await using var command = inspect.CreateCommand(relayed switch
+            {
+                true => CountReceipts + " AND relay_state = 1",
+                false => CountReceipts + " AND relay_state = 0 AND relay_attempts = 0",
+                null => CountReceipts,
+            });
             PgParamBuilder.For(command.Parameters).Text(schema + "doc");
             return (long)(await command.ExecuteScalarAsync())!;
         }
 
-        async Task<long> CountKernelApprovalAsync(string predicate)
+        async Task<long> CountKernelApprovalAsync()
         {
             await using var inspect = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
             await using var command = inspect.CreateCommand(
-                $"SELECT count(*) FROM bifrost_server.workflow_approval WHERE tenant = $1 AND scope = $2 AND ({predicate})");
+                "SELECT count(*) FROM bifrost_server.workflow_approval WHERE tenant = $1 AND scope = $2 AND decision_id IS NOT NULL");
             PgParamBuilder.For(command.Parameters)
                 .Text(open.Run.Tenant)
                 .Text(open.Run.Scope);
             return (long)(await command.ExecuteScalarAsync())!;
         }
 
-        async Task<long> CountKernelRunAsync(string predicate)
+        async Task<long> CountKernelRunAsync()
         {
             await using var inspect = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
             await using var command = inspect.CreateCommand(
-                $"SELECT count(*) FROM bifrost_server.workflow_run WHERE service_schema = $1 AND ({predicate})");
+                "SELECT count(*) FROM bifrost_server.workflow_run WHERE service_schema = $1 AND revision = 2");
             PgParamBuilder.For(command.Parameters).Text(schema + "doc");
             return (long)(await command.ExecuteScalarAsync())!;
         }
@@ -148,15 +152,14 @@ public sealed partial class WorkflowCoordinatorTests
             return (long)(await command.ExecuteScalarAsync())!;
         }
 
-        async Task<long> CountAsync(string table, string predicate = "TRUE", params object[] arguments)
+        async Task<long> CountEnvelopesAsync(string messageType, bool incoming)
         {
             await using var inspect = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
-            await using var command = inspect.CreateCommand($"SELECT count(*) FROM {schema}{table} WHERE {predicate}");
-            foreach (var argument in arguments)
-            {
-                PgParamBuilder.For(command.Parameters).Dynamic(argument);
-            }
-
+            var messages = PgIdentifier.Quote(schema + "msg");
+            await using var command = inspect.CreateCommand(incoming
+                ? $"SELECT count(*) FROM {messages}.wolverine_incoming_envelopes WHERE status = 'Handled' AND message_type = $1"
+                : $"SELECT count(*) FROM {messages}.wolverine_outgoing_envelopes WHERE message_type = $1");
+            PgParamBuilder.For(command.Parameters).Text(messageType);
             return (long)(await command.ExecuteScalarAsync())!;
         }
     }

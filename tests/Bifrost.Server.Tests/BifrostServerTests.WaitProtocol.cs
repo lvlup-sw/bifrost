@@ -552,17 +552,17 @@ public sealed partial class BifrostServerTests
         }
 
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        string[] tables =
+        QualifiedPgObject[] tables =
         [
-            "bifrost_server.workflow_run",
-            "bifrost_server.workflow_signal_cursor",
-            "bifrost_server.workflow_approval",
-            "bifrost_server.workflow_timer",
-            "bifrost_server.workflow_signal",
+            PgIdentifier.Qualify("bifrost_server", "workflow_run"),
+            PgIdentifier.Qualify("bifrost_server", "workflow_signal_cursor"),
+            PgIdentifier.Qualify("bifrost_server", "workflow_approval"),
+            PgIdentifier.Qualify("bifrost_server", "workflow_timer"),
+            PgIdentifier.Qualify("bifrost_server", "workflow_signal"),
         ];
         try
         {
-            foreach (string table in tables)
+            foreach (var table in tables)
             {
                 await using var take = new NpgsqlCommand(
                     $"SELECT 1 FROM {table} WHERE tenant = $1 AND workflow_name = $2 AND scope = $3 FOR UPDATE NOWAIT",

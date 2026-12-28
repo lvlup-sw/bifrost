@@ -675,7 +675,8 @@ public sealed partial class WorkflowCoordinatorTests
             {
                 await using var connectionLeaseScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.role.ConnectionString);
                 var connection = connectionLeaseScope.Connection;
-                await using NpgsqlCommand command = new("SELECT supervisor_waiting " + this.RowSql, connection);
+                await using NpgsqlCommand command = new("SELECT supervisor_waiting FROM bifrost_allocation.intent WHERE tenant=$1 AND work_id=$2", connection);
+                PgParamBuilder.For(command.Parameters).Text(this.Tenant).Uuid(this.WorkId);
                 return await command.ExecuteScalarAsync() as bool?;
             }
 
@@ -706,16 +707,17 @@ public sealed partial class WorkflowCoordinatorTests
                 await using var connectionLeaseScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.role.ConnectionString);
                 var connection = connectionLeaseScope.Connection;
                 await using NpgsqlCommand command = new(
-                    $"""
+                    """
                     SELECT i.generation, i.lease_id, i.lease_expires_at, i.external_recheck_at, i.supervisor_retry_at, i.fast_claim, i.fast_lease_id,
                            (SELECT count(*) FROM bifrost_allocation.attempt_event AS a WHERE a.tenant = i.tenant AND a.work_id = i.work_id),
                            (SELECT max(wr.attempt)::bigint FROM bifrost_server.workflow_run AS wr WHERE wr.tenant = i.tenant),
                            (SELECT count(*) FROM bifrost_allocation.open_work AS o WHERE o.tenant = i.tenant AND o.work_id = i.work_id),
                            (SELECT coalesce(max(p.active_count), -1) FROM bifrost_allocation.pool AS p WHERE p.pool = i.pool)
                     FROM bifrost_allocation.intent AS i
-                    WHERE i.tenant = '{this.Tenant}' AND i.work_id = '{this.WorkId}'
+                    WHERE i.tenant = $1 AND i.work_id = $2
                     """,
                     connection);
+                PgParamBuilder.For(command.Parameters).Text(this.Tenant).Uuid(this.WorkId);
                 await using NpgsqlDataReader reader = await command.ExecuteReaderAsync();
                 if (!await reader.ReadAsync())
                 {
@@ -910,12 +912,13 @@ public sealed partial class WorkflowCoordinatorTests
                     $"""
                     SELECT (SELECT count(*) FROM bifrost_server.workflow_run AS wr WHERE wr.tenant = $1),
                            (SELECT i.payload LIKE '{Bifrost.Durable.Workflow.Kernel.CarrierIntent.KernelPayloadPrefix}%' FROM bifrost_allocation.intent AS i WHERE i.tenant = $1 AND i.work_id = $2),
-                           (SELECT count(*) FROM bifrost_allocation.visit_record AS v WHERE v.service_schema = '{this.Prefix}doc')
+                           (SELECT count(*) FROM bifrost_allocation.visit_record AS v WHERE v.service_schema = $3)
                     """,
                     connection);
                 PgParamBuilder.For(command.Parameters)
                     .Text(this.Tenant)
-                    .Uuid(this.WorkId);
+                    .Uuid(this.WorkId)
+                    .Text(this.Prefix + "doc");
                 await using NpgsqlDataReader route = await command.ExecuteReaderAsync();
                 if (!await route.ReadAsync() || route.GetInt64(0) != 1 || PgRowReader.Over(route).IsNull(1) || !route.GetBoolean(1) || route.GetInt64(2) != 0)
                 {
