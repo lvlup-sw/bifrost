@@ -57,7 +57,7 @@ internal static class RoslynHelperHygieneUnwrapShapes
     /// <returns>The shape. Only the first wrapper test of one pattern has a shape, so <c>is A or B</c> reports once.</returns>
     public static Shape ShapeOf(IOperation test, RoslynHelperHygieneSymbols roslyn)
     {
-        if (!IsFirstWrapperTestOfItsPattern(test, roslyn))
+        if (!IsFirstWrapperTestOfItsPattern(test, roslyn) || IsProjectedKind(test))
         {
             return Shape.None;
         }
@@ -278,6 +278,13 @@ internal static class RoslynHelperHygieneUnwrapShapes
 
         return null;
     }
+
+    // A lowered expression tree may store a Roslyn enum without storing any Roslyn operations.
+    // RoslynUnwrap cannot consume such nodes. The Kind property of a real operation belongs to IOperation.
+    private static bool IsProjectedKind(IOperation test) =>
+        test is IFieldReferenceOperation { Field.ContainingType.Name: nameof(OperationKind) } kind
+        && RoslynUnwrap.AllConversions(KindSubject(kind)) is IPropertyReferenceOperation { Property.Name: "Kind" } property
+        && TypeNames.FullName(property.Property.ContainingType) != "Microsoft.CodeAnalysis.IOperation";
 
     /// <summary>
     /// Finds the operation that consumes a kind constant. A second step passes the explicit cast of

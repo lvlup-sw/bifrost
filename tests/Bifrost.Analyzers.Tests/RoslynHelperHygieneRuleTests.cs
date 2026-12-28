@@ -339,6 +339,25 @@ public sealed class RoslynHelperHygieneRuleTests
         await AssertOneAsync(probe, wrapper, "recursion guarded by a test of " + wrapper, "RoslynUnwrap.");
     }
 
+    [Test]
+    public async Task AProjectedTreeWithAnOperationKindIsNotARoslynOperation()
+    {
+        var probe = await ProbeAsync("""
+            public sealed record Lowered(OperationKind Kind, Lowered Child);
+            public static Lowered Walk(Lowered node)
+            {
+                while (node.Kind == OperationKind.Conversion)
+                {
+                    node = node.Child;
+                }
+
+                return node;
+            }
+            """);
+
+        await AssertNoneAsync(probe);
+    }
+
     /// <summary>
     /// A wrapper test that does not drive a walk is valid: one test, one step outside a loop, a classification in a
     /// loop, a strip of a variable of one iteration, a search that returns the wrapper, and a walk over other nodes

@@ -292,7 +292,8 @@ internal static partial class BitsetAndGraphWalkRule
             return;
         }
 
-        var touched = walks.Model(visited.Type) ?? TouchedModel(callable, model, walks, cancellation);
+        var touched = walks.Model(visited.Type) ?? RecursiveArgument(call, model, walks, cancellation)
+            ?? TouchedModel(callable, model, walks, cancellation);
         if (touched is null)
         {
             return;
@@ -396,6 +397,23 @@ internal static partial class BitsetAndGraphWalkRule
         _ => Array.Empty<ParameterSyntax>(),
     };
 
+    private static string? RecursiveArgument(
+        InvocationExpressionSyntax call,
+        SemanticModel model,
+        BitsetAndGraphWalkScope walks,
+        CancellationToken cancellation)
+    {
+        foreach (var argument in call.ArgumentList.Arguments)
+        {
+            if (walks.Model(model.GetTypeInfo(argument.Expression, cancellation).Type) is { } name)
+            {
+                return name;
+            }
+        }
+
+        return null;
+    }
+
     /// <summary>
     /// Finds the first model type that the declaration or the body of a callable names: the type of an expression,
     /// of a declared variable or parameter, or a type name. This is how a walk over string ids is tied to the model
@@ -405,10 +423,22 @@ internal static partial class BitsetAndGraphWalkRule
     {
         foreach (var node in root.DescendantNodesAndSelf(inner => inner == root || inner is not BaseTypeDeclarationSyntax))
         {
-            if (walks.Model(TypeAt(node, model, cancellation)) is { } found)
+            var type = TypeAt(node, model, cancellation);
+            var found = walks.Model(type);
+            if (found is null)
             {
-                return found;
+                continue;
             }
+
+            // Reading a property's Type or a method's ContainingType is ordinary semantic analysis. For
+            // Roslyn symbols, require a symbol carried by the worklist, visited state, recursive argument
+            // or a model collection used for key lookup. A scalar metadata read alone is not a graph.
+            if (found == nameof(ITypeSymbol) && type is not (IArrayTypeSymbol or INamedTypeSymbol { IsGenericType: true }))
+            {
+                continue;
+            }
+
+            return found;
         }
 
         return null;

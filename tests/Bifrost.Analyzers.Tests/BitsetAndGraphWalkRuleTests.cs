@@ -545,6 +545,40 @@ public sealed class BitsetAndGraphWalkRuleTests
         await AssertOneAsync(result, source, "pending.Pop()", "Stack<(INamedTypeSymbol Symbol, int Depth)> worklist with visited set 'seen' over ITypeSymbol");
     }
 
+    [Test]
+    public async Task ReadingScalarTypeMetadataDoesNotTurnAParserOrSolverIntoATypeGraph()
+    {
+        var result = await RunAsync("""
+            using System.Collections.Generic;
+            namespace Fixture;
+            public static class Parser
+            {
+                private static ITypeSymbol? ReadType(int token) => null;
+                public static int Parse(int token, HashSet<int> resolving)
+                {
+                    if (!resolving.Add(token) || ReadType(token) == null) return 0;
+                    return Parse(token - 1, resolving);
+                }
+
+                public static void Walk()
+                {
+                    var seen = new HashSet<int>();
+                    var pending = new Stack<int>();
+                    pending.Push(1);
+                    while (pending.Count != 0)
+                    {
+                        var item = pending.Pop();
+                        if (!seen.Add(item)) continue;
+                        ITypeSymbol? type = ReadType(item);
+                    }
+                }
+            }
+            """);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Diagnostics).IsEmpty();
+    }
+
     /// <summary>
     /// Integer and string worklists that name no model type stay free, and so does a model worklist without a visited
     /// set: a dictionary that is only written is a result, one that is only read is a lookup table, and a set that
