@@ -278,14 +278,16 @@ public sealed partial class ServerWorkflowRuntime
             expectedRevision,
             input,
             transition,
-            transaction => this.StartChildrenAsync(tenant, run, expectedRevision + 1, children, transition.WaitPool, claim: null, transaction, cancellationToken),
+            (owner: this, tenant, run, expectedRevision, children, transition, cancellationToken),
+            static async (state, transaction) => (await state.owner.StartChildrenAsync(
+                state.tenant, state.run, state.expectedRevision + 1, state.children, state.transition.WaitPool, claim: null, transaction, state.cancellationToken), null),
             cancellationToken);
         if (applied.Code == WorkflowKernel.WaitInputCode.Applied)
         {
             this.HintStartedChildren(children);
         }
 
-        return applied;
+        return (applied.Code, applied.Now, false);
     }
 
     /// <summary>
@@ -293,11 +295,12 @@ public sealed partial class ServerWorkflowRuntime
     /// call was planned before, so no function of the program runs while the transaction is open. Neither call commits when
     /// one of them is refused.
     /// </summary>
-    private async ValueTask<(WorkflowKernel.WaitInputCode Code, DateTimeOffset Now, bool NextWaitsForSignal)> ApplyInputThenAsync(
+    private async ValueTask<(WorkflowKernel.WaitInputCode Code, DateTimeOffset Now, Action? Committed)> ApplyInputThenAsync<TState>(
         int expectedRevision,
         WorkflowKernel.WaitInput input,
         ServerTransition transition,
-        Func<NpgsqlTransaction, ValueTask<WorkflowKernel.WaitInputCode>> follow,
+        TState state,
+        Func<TState, NpgsqlTransaction, ValueTask<(WorkflowKernel.WaitInputCode Code, Action? Committed)>> follow,
         CancellationToken cancellationToken)
     {
         var proposed = input.WithProposal(
@@ -318,18 +321,19 @@ public sealed partial class ServerWorkflowRuntime
                 WaitForLock = true,
             },
             cancellationToken))[0];
-        if (applied.Code == WorkflowKernel.WaitInputCode.Applied)
+        if (applied.Code != WorkflowKernel.WaitInputCode.Applied)
         {
-            var followed = await follow(transaction);
-            if (followed == WorkflowKernel.WaitInputCode.Applied)
-            {
-                await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
-            }
-
-            return (followed, applied.Facts.Now, false);
+            return (applied.Code, applied.Facts.Now, null);
         }
 
-        return (applied.Code, applied.Facts.Now, false);
+        var followed = await follow(state, transaction);
+        if (followed.Code != WorkflowKernel.WaitInputCode.Applied)
+        {
+            return (followed.Code, applied.Facts.Now, null);
+        }
+
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
+        return (followed.Code, applied.Facts.Now, followed.Committed);
     }
 
     /// <summary>Makes the resident payload of a claimed child or arm that has no dispatch at its first position.</summary>
@@ -435,20 +439,13 @@ public sealed partial class ServerWorkflowRuntime
             {
                 var wakeInput = wake ?? throw new InvalidOperationException("Parent wake transition requires a WaitInput.");
                 (code, _, bool nextWaitsForSignal) = await this.ApplyDecidedInputAsync(due.Tenant, run, stored.Revision, wakeInput, transition, cancellationToken, maxAttempts: 1);
-                if (nextWaitsForSignal)
-                {
-                    await this.OfferStoredSignalsAsync(due.Tenant, run.WorkflowName, run.WorkflowVersion, run.Scope, cancellationToken);
-                }
+                await OfferNextSignalsAsync(due, cancellationToken, run, nextWaitsForSignal);
             }
             else if (refill is not null)
             {
                 code = await this.StartChildrenAsync(
                     due.Tenant, run, stored.Revision, refill, pool: null, claim: null, transaction: null, cancellationToken, waitForLock: false);
-                if (code == WorkflowKernel.WaitInputCode.Applied)
-                {
-                    this.HintStartedChildren(refill);
-                    this.HintRunReadyRows();
-                }
+                HintCommittedChildren(refill, code);
             }
             else if (rollback is var (step, close))
             {
@@ -457,10 +454,7 @@ public sealed partial class ServerWorkflowRuntime
             else if (wake is not null)
             {
                 code = (await this.kernel.ApplyWaitInputsAsync([wake], this.WaitInputOptions(), cancellationToken))[0].Code;
-                if (code == WorkflowKernel.WaitInputCode.Applied)
-                {
-                    this.PulseAttachWaiters(due.Tenant, run.WorkflowName, run.WorkflowVersion, run.Scope);
-                }
+                NotifyCommittedParent(due, run, code);
             }
             else
             {
@@ -477,6 +471,39 @@ public sealed partial class ServerWorkflowRuntime
         }
 
         return true;
+
+        void HintCommittedChildren(
+            EmbeddedWorkflowKernelStore.KernelCompositionPlan.Start refill,
+            WorkflowKernel.WaitInputCode code)
+        {
+            if (code != WorkflowKernel.WaitInputCode.Applied)
+            {
+                return;
+            }
+
+            this.HintStartedChildren(refill);
+            this.HintRunReadyRows();
+        }
+
+        void NotifyCommittedParent(WorkflowKernel.DueSleepCursor due, WorkflowKernel.Run run, WorkflowKernel.WaitInputCode code)
+        {
+            if (code == WorkflowKernel.WaitInputCode.Applied)
+            {
+                this.PulseAttachWaiters(due.Tenant, run.WorkflowName, run.WorkflowVersion, run.Scope);
+            }
+        }
+
+        async ValueTask OfferNextSignalsAsync(
+            WorkflowKernel.DueSleepCursor due,
+            CancellationToken cancellationToken,
+            WorkflowKernel.Run run,
+            bool nextWaitsForSignal)
+        {
+            if (nextWaitsForSignal)
+            {
+                await this.OfferStoredSignalsAsync(due.Tenant, run.WorkflowName, run.WorkflowVersion, run.Scope, cancellationToken);
+            }
+        }
     }
 
     /// <summary>
