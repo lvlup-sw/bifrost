@@ -6,6 +6,7 @@
 
 using Bifrost.Conventions.Shared;
 using Bifrost.Postgres;
+using Bifrost.Tests.Shared;
 using Microsoft.Extensions.Time.Testing;
 using Npgsql;
 using NpgsqlTypes;
@@ -187,14 +188,14 @@ public sealed class PostgresPrimitiveIntegrationTests
         await using var scope = await WorkflowConnectionScope.OpenAsync(source);
         await using var first = await scope.BeginRepeatableAttemptAsync();
         var copy = first;
-        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ready = new DeterministicLatch();
         var attempts = new Task<bool>[16];
         for (int index = 0; index < attempts.Length; index++)
         {
-            attempts[index] = TryCommitAsync(copy, ready.Task);
+            attempts[index] = TryCommitAsync(copy, ready);
         }
 
-        ready.SetResult();
+        ready.Release();
         var outcomes = await Task.WhenAll(attempts);
         await Assert.That(outcomes.Count(static sent => sent)).IsEqualTo(1);
         await Assert.That(first.CommitAttempted).IsTrue();
@@ -212,9 +213,9 @@ public sealed class PostgresPrimitiveIntegrationTests
             copy = next;
         }
 
-        static async Task<bool> TryCommitAsync(ScopedPgTransaction transaction, Task ready)
+        static async Task<bool> TryCommitAsync(ScopedPgTransaction transaction, DeterministicLatch ready)
         {
-            await ready;
+            await ready.WaitAsync(TimeSpan.FromSeconds(10));
             try
             {
                 await FencedCommit.CommitAsync(transaction);
