@@ -62,6 +62,19 @@ internal sealed class PortableBudget
     /// <summary>Gets the bytes that are left.</summary>
     internal long RemainingBytes => PortableLimits.MaximumBytes - this.Bytes;
 
+    /// <summary>Restores the host budget after a synchronous fold over expired dispatches.</summary>
+    internal static RolloverScope TrackRollovers() => new(current);
+
+    [Bifrost.Conventions.MustScopeResource]
+    [Bifrost.Conventions.ResourcePrimitive]
+    internal readonly struct RolloverScope(PortableBudget? original) : IDisposable
+    {
+        /// <summary>The next hop starts a fresh transition. Earlier charges stay on the previous budget.</summary>
+        internal void Restart() => current = new PortableBudget();
+
+        public void Dispose() => current = original;
+    }
+
     /// <summary>Begins the budget of a transition on this thread. Dispose the result when the transition ends.</summary>
     /// <returns>The scope of the budget.</returns>
     public static Scope Begin() => new PortableBudget().Enter();
