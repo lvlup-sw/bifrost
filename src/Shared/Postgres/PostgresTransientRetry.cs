@@ -50,107 +50,180 @@ internal readonly struct ScopedPgTransaction : IAsyncDisposable
     internal ScopedPgTransaction(NpgsqlTransaction transaction)
     {
         ArgumentNullException.ThrowIfNull(transaction);
-        this.box = TransactionStateBox.Rent(transaction);
-        this.generation = this.box.Generation;
+        this.box = TransactionStateBox.Rent(transaction, out this.generation);
     }
 
     /// <summary>Gets the underlying <see cref="NpgsqlTransaction"/> for command/batch enlistment.</summary>
-    public NpgsqlTransaction Transaction =>
-        this.ActiveState.Transaction ?? throw new ObjectDisposedException(nameof(ScopedPgTransaction));
+    public NpgsqlTransaction Transaction => this.Owner.ReadTransaction(this.generation);
 
     /// <summary>Gets a value indicating whether <c>COMMIT</c> was attempted on this transaction.</summary>
-    public bool CommitAttempted => this.CurrentState is { CommitAttempted: true };
+    public bool CommitAttempted => this.Stage is Phase.Sending or Phase.Committed or Phase.Rejected or Phase.Uncertain;
 
-    /// <summary>Gets a value indicating whether a <c>COMMIT</c> attempt failed with ambiguous server-side state.</summary>
-    public bool IsCommitUncertain => this.CurrentState is { CommitUncertain: true };
+    /// <summary>Gets a value indicating whether a <c>COMMIT</c> attempt has an ambiguous server-side state.</summary>
+    public bool IsCommitUncertain => this.Stage is Phase.Sending or Phase.Uncertain;
 
-    internal bool RetrySafe => this.CurrentState is { CommitAttempted: false } or { RolledBack: true };
+    internal bool RetrySafe => this.Stage is Phase.Open or Phase.RollingBack or Phase.NoCommit or Phase.Rejected;
 
-    private TransactionStateBox? CurrentState => this.box?.Generation == this.generation ? this.box : null;
+    private Phase? Stage => this.box?.ReadPhase(this.generation);
 
-    private TransactionStateBox ActiveState => this.CurrentState ?? throw new ObjectDisposedException(nameof(ScopedPgTransaction));
+    private TransactionStateBox Owner => this.box ?? throw new ObjectDisposedException(nameof(ScopedPgTransaction));
 
     /// <summary>Rolls back the transaction before a commit attempt.</summary>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>A task representing the rollback operation.</returns>
-    public ValueTask RollbackAsync(CancellationToken cancellationToken = default)
+    public async ValueTask RollbackAsync(CancellationToken cancellationToken = default)
     {
-        return new ValueTask(this.Transaction.RollbackAsync(cancellationToken));
+        using var rollback = new Completion(this, commit: false);
+        await rollback.Transaction.RollbackAsync(cancellationToken);
     }
 
-    /// <summary>Disposes the underlying transaction and recycles the state box.</summary>
+    /// <summary>Disposes the underlying transaction after any outstanding commit or rollback.</summary>
     /// <returns>A task representing asynchronous disposal.</returns>
-    public ValueTask DisposeAsync() => this.CurrentState?.DisposeAndReturnAsync() ?? default;
+    public ValueTask DisposeAsync() => this.box?.DisposeAndReturnAsync(this.generation) ?? default;
 
-    internal void MarkCommitStarting()
+    private enum Phase
     {
-        var state = this.ActiveState;
-        if (state.CommitAttempted || state.Transaction is null)
+        Open,
+        Sending,
+        Committed,
+        Rejected,
+        Uncertain,
+        RollingBack,
+        NoCommit,
+    }
+
+    /// <summary>
+    /// A single copy wins the right to finish a transaction. Disposing a pending commit records
+    /// uncertainty unless the server supplied a definitive result.
+    /// </summary>
+    [MustScopeResource]
+    [ResourcePrimitive]
+    internal readonly struct Completion : IDisposable
+    {
+        private readonly ScopedPgTransaction owner;
+
+        internal Completion(ScopedPgTransaction owner, bool commit)
         {
-            throw new InvalidOperationException("Cannot commit a disposed transaction or make a second commit attempt.");
+            this.owner = owner;
+            owner.Owner.Begin(owner.generation, commit);
         }
 
-        state.CommitAttempted = true;
-        state.CommitUncertain = true;
+        internal NpgsqlTransaction Transaction => this.owner.Owner.ReadTransaction(this.owner.generation, finishing: true);
+
+        internal void Confirm() => this.owner.Owner.Finish(this.owner.generation, Phase.Committed);
+
+        internal void Reject() => this.owner.Owner.Finish(this.owner.generation, Phase.Rejected);
+
+        public void Dispose() => this.owner.box?.Finish(this.owner.generation, Phase.Uncertain);
     }
 
-    internal void MarkCommitSucceeded() => this.ActiveState.CommitUncertain = false;
-
-    internal void MarkDefiniteServerRollback()
-    {
-        var state = this.ActiveState;
-        state.RolledBack = true;
-        state.CommitUncertain = false;
-    }
-
+    /// <summary>
+    /// The generation check and the operation it protects share the same lock. A stale copy can
+    /// neither authorize work on the next rental nor retire it after an asynchronous handoff.
+    /// </summary>
     private sealed class TransactionStateBox
     {
         [ThreadStatic]
         private static TransactionStateBox? cached;
 
-        public NpgsqlTransaction? Transaction;
-        public bool CommitAttempted;
-        public bool CommitUncertain;
-        public bool RolledBack;
-        public long Generation;
-        private int disposed;
+        private readonly Lock gate = new();
+        private NpgsqlTransaction? transaction;
+        private long generation;
+        private Phase phase;
+        private bool disposing;
+        private TaskCompletionSource? waitForCompletion;
 
-        public static TransactionStateBox Rent(NpgsqlTransaction transaction)
+        public static TransactionStateBox Rent(NpgsqlTransaction transaction, out long generation)
         {
-            var instance = cached;
-            if (instance is not null)
+            var instance = cached ?? new TransactionStateBox();
+            cached = null;
+            lock (instance.gate)
             {
-                cached = null;
-            }
-            else
-            {
-                instance = new TransactionStateBox();
+                generation = ++instance.generation;
+                instance.transaction = transaction;
+                instance.phase = Phase.Open;
+                instance.disposing = false;
             }
 
-            instance.Generation++;
-            instance.Transaction = transaction;
-            instance.RolledBack = false;
-            instance.CommitAttempted = false;
-            instance.CommitUncertain = false;
-            Volatile.Write(ref instance.disposed, 0);
             return instance;
         }
 
-        public async ValueTask DisposeAndReturnAsync()
+        public Phase? ReadPhase(long generation)
         {
-            if (Interlocked.Exchange(ref this.disposed, 1) != 0)
+            lock (this.gate)
             {
-                return;
+                return this.generation == generation ? this.phase : null;
+            }
+        }
+
+        public NpgsqlTransaction ReadTransaction(long generation, bool finishing = false)
+        {
+            lock (this.gate)
+            {
+                bool available = finishing ? this.phase is Phase.Sending or Phase.RollingBack : !this.disposing;
+                return available && this.generation == generation && this.transaction is { } active
+                    ? active
+                    : throw new ObjectDisposedException(nameof(ScopedPgTransaction));
+            }
+        }
+
+        public void Begin(long generation, bool commit)
+        {
+            lock (this.gate)
+            {
+                ObjectDisposedException.ThrowIf(this.generation != generation || this.disposing, typeof(ScopedPgTransaction));
+                if (this.phase != Phase.Open)
+                {
+                    throw new InvalidOperationException("Cannot finish a transaction more than once.");
+                }
+
+                this.phase = commit ? Phase.Sending : Phase.RollingBack;
+            }
+        }
+
+        public void Finish(long generation, Phase outcome)
+        {
+            TaskCompletionSource? release;
+            lock (this.gate)
+            {
+                if (this.generation != generation || this.phase is not (Phase.Sending or Phase.RollingBack))
+                {
+                    return;
+                }
+
+                this.phase = this.phase == Phase.RollingBack ? Phase.NoCommit : outcome;
+                release = this.waitForCompletion;
+                this.waitForCompletion = null;
             }
 
-            var tx = this.Transaction;
-            this.Transaction = null;
-            if (tx is not null)
+            release?.TrySetResult();
+        }
+
+        public async ValueTask DisposeAndReturnAsync(long generation)
+        {
+            NpgsqlTransaction tx;
+            Task ready;
+            lock (this.gate)
             {
-                await tx.DisposeAsync();
+                if (this.generation != generation || this.disposing || this.transaction is null)
+                {
+                    return;
+                }
+
+                this.disposing = true;
+                tx = this.transaction;
+                ready = this.phase is Phase.Sending or Phase.RollingBack
+                    ? (this.waitForCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously)).Task
+                    : Task.CompletedTask;
             }
 
-            cached ??= this;
+            await ready;
+            await tx.DisposeAsync();
+            this.transaction = null;
+            if (generation < long.MaxValue)
+            {
+                cached ??= this;
+            }
         }
     }
 }
@@ -184,15 +257,15 @@ internal static class FencedCommit
         ScopedPgTransaction transaction,
         CancellationToken cancellationToken = default)
     {
-        transaction.MarkCommitStarting();
+        using var commit = new ScopedPgTransaction.Completion(transaction, commit: true);
         try
         {
-            await transaction.Transaction.CommitAsync(cancellationToken);
-            transaction.MarkCommitSucceeded();
+            await commit.Transaction.CommitAsync(cancellationToken);
+            commit.Confirm();
         }
         catch (PostgresException pgEx) when (PostgresTransientRetry.IsDefiniteServerRollbackSqlState(pgEx.SqlState))
         {
-            transaction.MarkDefiniteServerRollback();
+            commit.Reject();
             throw;
         }
     }
@@ -208,16 +281,16 @@ internal static class FencedCommit
         ScopedPgTransaction transaction,
         CancellationToken cancellationToken = default)
     {
-        transaction.MarkCommitStarting();
+        using var commit = new ScopedPgTransaction.Completion(transaction, commit: true);
         try
         {
-            await transaction.Transaction.CommitAsync(cancellationToken);
-            transaction.MarkCommitSucceeded();
+            await commit.Transaction.CommitAsync(cancellationToken);
+            commit.Confirm();
             return (PgCommitOutcome.Committed, null);
         }
         catch (PostgresException pgEx) when (PostgresTransientRetry.IsDefiniteServerRollbackSqlState(pgEx.SqlState))
         {
-            transaction.MarkDefiniteServerRollback();
+            commit.Reject();
             return (PgCommitOutcome.RolledBack, pgEx);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)

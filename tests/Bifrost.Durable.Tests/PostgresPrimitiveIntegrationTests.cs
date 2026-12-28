@@ -74,10 +74,77 @@ public sealed class PostgresPrimitiveIntegrationTests
         var retry = PostgresTransientRetry.Start(2);
         var error = new PostgresException("serialization", "ERROR", "ERROR", PostgresErrorCodes.SerializationFailure);
         await Assert.That(retry.ShouldRetry(error, copy)).IsTrue();
-        tx.MarkCommitStarting();
+        using var sending = new ScopedPgTransaction.Completion(tx, commit: true);
         await Assert.That(copy.IsCommitUncertain).IsTrue();
         await Assert.That(retry.ShouldRetry(error, copy)).IsFalse();
         await Assert.That(() => FencedCommit.CommitAsync(copy).AsTask()).Throws<InvalidOperationException>();
+    }
+
+    [Test]
+    public async Task OnlyOneCopyCanAuthorizeACommitAndOldRentalsCannotTouchTheNextAttempt()
+    {
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
+        await using var source = CreatePool(database.ConnectionString);
+        await using var scope = await WorkflowConnectionScope.OpenAsync(source);
+        await using var first = await scope.BeginRepeatableAttemptAsync();
+        var copy = first;
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempts = new Task<bool>[16];
+        for (int index = 0; index < attempts.Length; index++)
+        {
+            attempts[index] = TryCommitAsync(copy, ready.Task);
+        }
+
+        ready.SetResult();
+        var outcomes = await Task.WhenAll(attempts);
+        await Assert.That(outcomes.Count(static sent => sent)).IsEqualTo(1);
+        await Assert.That(first.CommitAttempted).IsTrue();
+        await Assert.That(first.IsCommitUncertain).IsFalse();
+        await first.DisposeAsync();
+
+        for (int cycle = 0; cycle < 3; cycle++)
+        {
+            await using var next = await scope.BeginRepeatableAttemptAsync();
+            await Assert.That(() => FencedCommit.CommitAsync(copy).AsTask()).Throws<ObjectDisposedException>();
+            await copy.DisposeAsync();
+            await Assert.That(next.CommitAttempted).IsFalse();
+            await FencedCommit.CommitAsync(next);
+            copy = next;
+        }
+
+        static async Task<bool> TryCommitAsync(ScopedPgTransaction transaction, Task ready)
+        {
+            await ready;
+            try
+            {
+                await FencedCommit.CommitAsync(transaction);
+                return true;
+            }
+            catch (InvalidOperationException)
+            {
+                return false;
+            }
+        }
+    }
+
+    [Test]
+    public async Task DisposalWaitsForTheCommitDecisionBeforeRecyclingTheTransaction()
+    {
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
+        await using var source = CreatePool(database.ConnectionString);
+        await using var scope = await WorkflowConnectionScope.OpenAsync(source);
+        await using var transaction = await scope.BeginRepeatableAttemptAsync();
+        using var sending = new ScopedPgTransaction.Completion(transaction, commit: true);
+        var disposal = transaction.DisposeAsync().AsTask();
+        await Assert.That(disposal.IsCompleted).IsFalse();
+        sending.Dispose();
+        await disposal.WaitAsync(TimeSpan.FromSeconds(10));
+
+        await using var next = await scope.BeginRepeatableAttemptAsync();
+        sending.Dispose();
+        await Assert.That(next.CommitAttempted).IsFalse();
+        await next.RollbackAsync();
+        await Assert.That(() => FencedCommit.CommitAsync(next).AsTask()).Throws<InvalidOperationException>();
     }
 
     [Test]
