@@ -2037,8 +2037,7 @@ public sealed partial class BifrostServerTests
 
             const int warmupRuns = 64;
             const int measuredRuns = 512;
-            int terminalStepsExecuted = 0;
-            var measuredTerminalsDone = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var workload = new ConcurrentWorkflowStarts(runtime, measuredRuns, warmupRuns);
 
             var initPayload = JsonSerializer.SerializeToElement(new { v = 0 }, WireOptions);
             var initEnvelope = new StateEnvelopeV1
@@ -2065,10 +2064,7 @@ public sealed partial class BifrostServerTests
                     "s2" => "s3",
                     _ => null,
                 };
-                if (nextNode is null && Interlocked.Increment(ref terminalStepsExecuted) == warmupRuns + measuredRuns)
-                {
-                    measuredTerminalsDone.TrySetResult(true);
-                }
+                workload.RecordTransition(nextNode);
 
                 return (stepRes, new SpeculativeContinuationV1
                 {
@@ -2196,57 +2192,20 @@ public sealed partial class BifrostServerTests
             Volatile.Write(ref countingActive, 1);
             isHarness.Value = false;
 
-            int periodicSweepCount = 0;
-            int nextRun = -1;
-            var overlapSweepObserved = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            Task sweeperLoop = Task.Run(async () =>
-            {
-                while (!sweepCts.IsCancellationRequested)
-                {
-                    try
-                    {
-                        bool startedWhileActive = Volatile.Read(ref nextRun) >= 0 && !measuredTerminalsDone.Task.IsCompleted;
-                        await runtime.RecoverInFlightWorkflowsAsync(sweepCts.Token);
-                        if (startedWhileActive && !measuredTerminalsDone.Task.IsCompleted)
-                        {
-                            Interlocked.Increment(ref periodicSweepCount);
-                            overlapSweepObserved.TrySetResult(true);
-                        }
-
-                        await Task.Delay(15, sweepCts.Token);
-                    }
-                    catch (OperationCanceledException) when (sweepCts.IsCancellationRequested)
-                    {
-                        break;
-                    }
-                }
-            });
-
+            Task sweeperLoop = Task.Run(() => workload.SweepAsync(TimeProvider.System, sweepCts.Token));
             try
             {
-                await Task.WhenAll(Enumerable.Range(0, 16).Select(_ => Task.Run(async () =>
-                {
-                    for (int i = Interlocked.Increment(ref nextRun); i < measuredRuns; i = Interlocked.Increment(ref nextRun))
+                await workload.StartAsync(
+                    "tenant-dr5",
+                    new ServerWorkflowStartRequest
                     {
-                        if (i == measuredRuns - 1)
-                        {
-                            await overlapSweepObserved.Task.WaitAsync(TimeSpan.FromSeconds(10));
-                        }
-
-                        await runtime.StartWorkflowAsync(
-                            "tenant-dr5",
-                            new ServerWorkflowStartRequest
-                            {
-                                WorkflowName = "dr5-three-step",
-                                WorkflowVersion = 1,
-                                Scope = $"run-{i}",
-                                InitialState = initEnvelope,
-                                PrecomputedStart = precomputedStart,
-                            });
-                    }
-                }))).WaitAsync(TimeSpan.FromSeconds(60));
-
-                await measuredTerminalsDone.Task.WaitAsync(TimeSpan.FromSeconds(60));
+                        WorkflowName = "dr5-three-step",
+                        Scope = string.Empty,
+                        InitialState = initEnvelope,
+                        PrecomputedStart = precomputedStart,
+                    },
+                    requireOverlappingSweep: true).WaitAsync(TimeSpan.FromSeconds(60));
+                await workload.WaitForTerminalsAsync(TimeSpan.FromSeconds(60));
                 await WaitForDispatcherCompletedCountAsync(dispatcher, (warmupRuns + measuredRuns) * 3L, TimeSpan.FromSeconds(30));
                 await WaitForZeroServerWorkflowSlotsAsync(statsConn, TimeSpan.FromSeconds(15));
                 await runtime.RecoverInFlightWorkflowsAsync(sweepCts.Token);
@@ -2288,8 +2247,8 @@ public sealed partial class BifrostServerTests
                 ? await DescribePgStatQueriesMatchingAsync(statsConn, databaseName, "%workflow_run%")
                 : "no-pgss";
 
-            await Assert.That(Volatile.Read(ref periodicSweepCount)).IsGreaterThanOrEqualTo(1);
-            await Assert.That(seqDelta).IsEqualTo(0L).Because($"seqBefore={seqBefore}, seqAfter={seqAfter}, sweeps={periodicSweepCount}, wfRunQueries={wfRunDiag}");
+            await Assert.That(workload.OverlappingSweeps).IsGreaterThanOrEqualTo(1);
+            await Assert.That(seqDelta).IsEqualTo(0L).Because($"seqBefore={seqBefore}, seqAfter={seqAfter}, sweeps={workload.OverlappingSweeps}, wfRunQueries={wfRunDiag}");
             await Assert.That(updDelta).IsGreaterThanOrEqualTo(measuredRuns * 3L);
             await Assert.That(hotRatio).IsGreaterThanOrEqualTo(0.99);
             await Assert.That(syncQueriesDelta).IsLessThanOrEqualTo(maxAllowedFingerprintQueries);
@@ -2677,6 +2636,13 @@ public sealed partial class BifrostServerTests
         return client;
     }
 
+    private static Func<ConnectionDelegate, ConnectionDelegate> ObserveConnections(Action<ConnectionContext> observe) =>
+        next => connection =>
+        {
+            observe(connection);
+            return next(connection);
+        };
+
     private static async Task<RunningApp> StartLoopbackHttp2AppAsync(
         Action<WebApplication> mapRoutes,
         Action<ConnectionContext>? observeConnection = null)
@@ -2689,11 +2655,7 @@ public sealed partial class BifrostServerTests
             {
                 if (observeConnection is not null)
                 {
-                    listen.Use(next => connection =>
-                    {
-                        observeConnection(connection);
-                        return next(connection);
-                    });
+                    listen.Use(ObserveConnections(observeConnection));
                 }
 
                 listen.Protocols = HttpProtocols.Http2;

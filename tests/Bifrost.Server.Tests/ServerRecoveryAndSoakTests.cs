@@ -868,45 +868,7 @@ public sealed class ServerRecoveryAndSoakTests
 
         for (int window = 0; window < minWindows || overallSw.Elapsed < totalDuration; window++)
         {
-            var workers = new Task<long>[concurrency];
-            for (int w = 0; w < concurrency; w++)
-            {
-                int currentWindow = window;
-                workers[w] = Task.Run(async () =>
-                {
-                    long localCompleted = 0;
-                    for (int iter = 0; iter < runsPerWorkerPerWindow; iter++)
-                    {
-                        long seq = Interlocked.Increment(ref runCounter);
-                        string scope = string.Create(CultureInfo.InvariantCulture, $"soak-w{currentWindow}-r{seq}");
-                        await runtime.StartWorkflowAsync(
-                            "tenant-soak",
-                            new ServerWorkflowStartRequest
-                            {
-                                WorkflowName = "soak-three-step",
-                                WorkflowVersion = 1,
-                                Scope = scope,
-                                DeploymentId = "dep-soak",
-                                InitialState = MakeSoakEnvelope(0),
-                            });
-
-                        var settled = await runtime.AttachWorkflowAsync("tenant-soak", "soak-three-step", 1, scope);
-                        if (settled is null ||
-                            settled.Status != ServerWorkflowRunStatus.Succeeded ||
-                            settled.Revision != 4 ||
-                            ToJsonElement(settled.State.Payload).GetProperty("count").GetInt32() != 3)
-                        {
-                            throw new InvalidOperationException($"Soak workflow '{scope}' settled with unexpected cursor state.");
-                        }
-
-                        localCompleted++;
-                    }
-
-                    return localCompleted;
-                });
-            }
-
-            long[] counts = await Task.WhenAll(workers);
+            long[] counts = await RunWindowAsync(window);
             totalCompletedRuns += counts.Sum();
 
             await VerifyNoForkedOrIncompleteRunsAsync(db.ConnectionString, "tenant-soak", totalCompletedRuns, window);
@@ -933,6 +895,50 @@ public sealed class ServerRecoveryAndSoakTests
 
         await Assert.That(finalHeap).IsLessThanOrEqualTo(allowedHeapMax).Because($"heap pages by window: {string.Join(',', heapPagesByWindow)}");
         await Assert.That(finalBtree).IsLessThanOrEqualTo(allowedBtreeMax).Because($"index pages by window: {string.Join(',', btreePagesByWindow)}");
+
+        Task<long[]> RunWindowAsync(int currentWindow)
+        {
+            var workers = new Task<long>[concurrency];
+            for (int w = 0; w < concurrency; w++)
+            {
+                workers[w] = Task.Run(() => CompleteWorkerAsync(currentWindow));
+            }
+
+            return Task.WhenAll(workers);
+        }
+
+        async Task<long> CompleteWorkerAsync(int currentWindow)
+        {
+            long localCompleted = 0;
+            for (int iter = 0; iter < runsPerWorkerPerWindow; iter++)
+            {
+                long seq = Interlocked.Increment(ref runCounter);
+                string scope = string.Create(CultureInfo.InvariantCulture, $"soak-w{currentWindow}-r{seq}");
+                await runtime.StartWorkflowAsync(
+                    "tenant-soak",
+                    new ServerWorkflowStartRequest
+                    {
+                        WorkflowName = "soak-three-step",
+                        WorkflowVersion = 1,
+                        Scope = scope,
+                        DeploymentId = "dep-soak",
+                        InitialState = MakeSoakEnvelope(0),
+                    });
+
+                var settled = await runtime.AttachWorkflowAsync("tenant-soak", "soak-three-step", 1, scope);
+                if (settled is null ||
+                    settled.Status != ServerWorkflowRunStatus.Succeeded ||
+                    settled.Revision != 4 ||
+                    ToJsonElement(settled.State.Payload).GetProperty("count").GetInt32() != 3)
+                {
+                    throw new InvalidOperationException($"Soak workflow '{scope}' settled with unexpected cursor state.");
+                }
+
+                localCompleted++;
+            }
+
+            return localCompleted;
+        }
     }
 
     /// <summary>
@@ -2503,20 +2509,7 @@ public sealed class ServerRecoveryAndSoakTests
                             string node = ctx.ContinuationContext?.CurrentNode ?? string.Empty;
                             if (string.Equals(node, "step1", StringComparison.Ordinal))
                             {
-                                if (scope.StartsWith("hold-", StringComparison.Ordinal))
-                                {
-                                    if (Interlocked.Increment(ref initialRunningCount) >= 4)
-                                    {
-                                        fourInitialRunning.TrySetResult(true);
-                                    }
-
-                                    await stepOneHold.Task.WaitAsync(ct);
-                                }
-                                else
-                                {
-                                    queuedRunFirstStepTicks.TryAdd(scope, Stopwatch.GetTimestamp());
-                                    await Task.Delay(TimeSpan.FromMilliseconds(8), ct);
-                                }
+                                await ObserveFirstStepAsync(scope, ct);
                             }
 
                             string? nextNode = node switch
@@ -2707,6 +2700,23 @@ public sealed class ServerRecoveryAndSoakTests
             await Assert.That(rdr.GetInt32(2)).IsEqualTo(0);
         }
 
+        async Task ObserveFirstStepAsync(string scope, CancellationToken cancellationToken)
+        {
+            if (!scope.StartsWith("hold-", StringComparison.Ordinal))
+            {
+                queuedRunFirstStepTicks.TryAdd(scope, Stopwatch.GetTimestamp());
+                await Task.Delay(TimeSpan.FromMilliseconds(8), cancellationToken);
+                return;
+            }
+
+            if (Interlocked.Increment(ref initialRunningCount) >= 4)
+            {
+                fourInitialRunning.TrySetResult(true);
+            }
+
+            await stepOneHold.Task.WaitAsync(cancellationToken);
+        }
+
         static async ValueTask HandleReadAsync(List<string> capViolations, NpgsqlDataReader reader)
         {
             await reader.ReadAsync();
@@ -2818,26 +2828,19 @@ public sealed class ServerRecoveryAndSoakTests
             },
         };
 
-        int next = -1;
+        var workload = new ConcurrentWorkflowStarts(runtime, totalRuns);
         try
         {
-            await Task.WhenAll(Enumerable.Range(0, 16).Select(_ => Task.Run(async () =>
-            {
-                for (int i = Interlocked.Increment(ref next); i < totalRuns; i = Interlocked.Increment(ref next))
+            await workload.StartAsync(
+                "tenant-20k",
+                new ServerWorkflowStartRequest
                 {
-                    await runtime.StartWorkflowAsync(
-                        "tenant-20k",
-                        new ServerWorkflowStartRequest
-                        {
-                            WorkflowName = "fast-20k",
-                            WorkflowVersion = 1,
-                            Scope = $"run-{i}",
-                            DeploymentId = "dep-20k",
-                            InitialState = initEnvelope,
-                            PrecomputedStart = precomputed,
-                        });
-                }
-            }))).WaitAsync(TimeSpan.FromMinutes(2));
+                    WorkflowName = "fast-20k",
+                    Scope = string.Empty,
+                    DeploymentId = "dep-20k",
+                    InitialState = initEnvelope,
+                    PrecomputedStart = precomputed,
+                }).WaitAsync(TimeSpan.FromMinutes(2));
 
             await using var waitConnScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString);
             var waitConn = waitConnScope.Connection;
@@ -2943,10 +2946,9 @@ public sealed class ServerRecoveryAndSoakTests
         runtime.RegisterWorkflowRoute("dep-dr3", ServerWorkflowRuntime.EmptyGraphDigest, "fast-dr3", 1);
         string deadlineUtc = DateTimeOffset.UtcNow.AddHours(2).ToString("O", CultureInfo.InvariantCulture);
 
-        int terminalStepsExecuted = 0;
-        var allMeasuredTerminalsDone = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         const int warmupRuns = 32;
         const int measuredRuns = 2_048;
+        var workload = new ConcurrentWorkflowStarts(runtime, measuredRuns, warmupRuns);
 
         executor.InProcessHandler = (_, cont, _) =>
         {
@@ -2962,10 +2964,7 @@ public sealed class ServerRecoveryAndSoakTests
                 "s2" => "s3",
                 _ => null,
             };
-            if (nextNode is null && Interlocked.Increment(ref terminalStepsExecuted) == warmupRuns + measuredRuns)
-            {
-                allMeasuredTerminalsDone.TrySetResult(true);
-            }
+            workload.RecordTransition(nextNode);
 
             return (res, new SpeculativeContinuationV1
             {
@@ -3035,58 +3034,21 @@ public sealed class ServerRecoveryAndSoakTests
 
         var (seqBefore, updBefore, hotBefore, newPageBefore) = await ReadWorkflowRunTableStatsAsync(statsConn);
 
-        int periodicSweepCount = 0;
-        int next = -1;
-        var overlapSweepObserved = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        Task sweeperLoop = Task.Run(async () =>
-        {
-            while (!periodicSweepCts.IsCancellationRequested)
-            {
-                try
-                {
-                    bool startedWhileActive = Volatile.Read(ref next) >= 0 && !allMeasuredTerminalsDone.Task.IsCompleted;
-                    await runtime.RecoverInFlightWorkflowsAsync(periodicSweepCts.Token);
-                    if (startedWhileActive && !allMeasuredTerminalsDone.Task.IsCompleted)
-                    {
-                        Interlocked.Increment(ref periodicSweepCount);
-                        overlapSweepObserved.TrySetResult(true);
-                    }
-
-                    await Task.Delay(15, periodicSweepCts.Token);
-                }
-                catch (OperationCanceledException) when (periodicSweepCts.IsCancellationRequested)
-                {
-                    break;
-                }
-            }
-        });
-
+        Task sweeperLoop = Task.Run(() => workload.SweepAsync(TimeProvider.System, periodicSweepCts.Token));
         try
         {
-            await Task.WhenAll(Enumerable.Range(0, 16).Select(_ => Task.Run(async () =>
-            {
-                for (int i = Interlocked.Increment(ref next); i < measuredRuns; i = Interlocked.Increment(ref next))
+            await workload.StartAsync(
+                "tenant-dr3",
+                new ServerWorkflowStartRequest
                 {
-                    if (i == measuredRuns - 1)
-                    {
-                        await overlapSweepObserved.Task.WaitAsync(TimeSpan.FromSeconds(10));
-                    }
-
-                    await runtime.StartWorkflowAsync(
-                        "tenant-dr3",
-                        new ServerWorkflowStartRequest
-                        {
-                            WorkflowName = "fast-dr3",
-                            WorkflowVersion = 1,
-                            Scope = $"run-{i}",
-                            DeploymentId = "dep-dr3",
-                            InitialState = initEnvelope,
-                            PrecomputedStart = precomputed,
-                        });
-                }
-            }))).WaitAsync(TimeSpan.FromSeconds(60));
-
-            await allMeasuredTerminalsDone.Task.WaitAsync(TimeSpan.FromSeconds(60));
+                    WorkflowName = "fast-dr3",
+                    Scope = string.Empty,
+                    DeploymentId = "dep-dr3",
+                    InitialState = initEnvelope,
+                    PrecomputedStart = precomputed,
+                },
+                requireOverlappingSweep: true).WaitAsync(TimeSpan.FromSeconds(60));
+            await workload.WaitForTerminalsAsync(TimeSpan.FromSeconds(60));
             await WaitForDispatcherCompletedCountAsync(dispatcher, (warmupRuns + measuredRuns) * 3L, TimeSpan.FromSeconds(30));
             await WaitForZeroActiveSlotsAsync(statsConn, TimeSpan.FromSeconds(15));
             await runtime.RecoverInFlightWorkflowsAsync(periodicSweepCts.Token);
@@ -3103,7 +3065,7 @@ public sealed class ServerRecoveryAndSoakTests
         long hotDelta = hotAfter - hotBefore;
         long newPageDelta = newPageAfter - newPageBefore;
 
-        await Assert.That(Volatile.Read(ref periodicSweepCount)).IsGreaterThanOrEqualTo(1);
+        await Assert.That(workload.OverlappingSweeps).IsGreaterThanOrEqualTo(1);
         await Assert.That(seqDelta).IsEqualTo(0L);
         await Assert.That(updDelta - hotDelta).IsEqualTo(newPageDelta).Because("no update changes an indexed column");
 
@@ -3158,7 +3120,7 @@ public sealed class ServerRecoveryAndSoakTests
 
         await Assert.That(seqFlushed - seqBefore)
             .IsEqualTo(0L)
-            .Because($"seqBefore={seqBefore}, seqAfter={seqAfter}, seqAfterUnary={seqAfterUnary}, seqFlushed={seqFlushed}, sweeps={periodicSweepCount}, updDelta={totalUpdDelta}, hotDelta={totalHotDelta}, newPageDelta={totalNewPageDelta}");
+            .Because($"seqBefore={seqBefore}, seqAfter={seqAfter}, seqAfterUnary={seqAfterUnary}, seqFlushed={seqFlushed}, sweeps={workload.OverlappingSweeps}, updDelta={totalUpdDelta}, hotDelta={totalHotDelta}, newPageDelta={totalNewPageDelta}");
         await Assert.That(totalUpdDelta).IsGreaterThanOrEqualTo(measuredRuns * 3L);
         await Assert.That(totalUpdDelta - totalHotDelta).IsEqualTo(totalNewPageDelta).Because("no update changes an indexed column");
         }
