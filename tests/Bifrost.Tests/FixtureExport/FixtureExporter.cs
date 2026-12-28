@@ -157,7 +157,7 @@ internal static class FixtureExporter
                 Directory.Delete(temp, recursive: true);
             }
 
-            if (!(!published && Directory.Exists(moveAside)))
+            if (published || !Directory.Exists(moveAside))
             {
                 return;
             }

@@ -71,7 +71,7 @@ public sealed class ServiceRoleDependencyTests
             {
                 bool isPrivateAll = string.Equals(reference.Attribute("PrivateAssets")?.Value, "all", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(reference.Element(reference.Name.Namespace + "PrivateAssets")?.Value, "all", StringComparison.OrdinalIgnoreCase);
-                if (!(!isPrivateAll && reference.Attribute("Include") is { } name))
+                if (isPrivateAll || reference.Attribute("Include") is not { } name)
                 {
                     continue;
                 }

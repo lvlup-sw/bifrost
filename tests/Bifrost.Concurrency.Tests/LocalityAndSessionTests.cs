@@ -414,7 +414,7 @@ public sealed class LocalityAndSessionTests
                 probedRemote,
                 ref hotClusterBase,
                 ref stealBudget);
-            if (!(chosen < 16))
+            if (chosen >= 16)
             {
                 continue;
             }
@@ -1029,7 +1029,7 @@ public sealed class LocalityAndSessionTests
                 await Assert.That(third).IsNotEqualTo(b);
             }
 
-            if (!(mask <= 15))
+            if (mask > 15)
             {
                 continue;
             }

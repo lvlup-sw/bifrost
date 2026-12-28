@@ -302,7 +302,7 @@ internal sealed class SuiteClient(Uri server, BenchProfile profile, SuiteClients
             request.Headers.Authorization = AuthHeader(tenant, actor);
             using HttpResponseMessage response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
             int status = (int)response.StatusCode;
-            if (!(status is < 200 or > 299))
+            if (status is >= 200 and <= 299)
             {
                 return true;
             }

@@ -1087,7 +1087,7 @@ internal sealed class PortableProgram
             bool rightDecimal = right.Type == PortableShapeType.Number || right.Format == PortableStringFormat.Decimal;
             bool leftInteger = left.Type == PortableShapeType.Integer || left.Format == PortableStringFormat.Integer;
             bool rightInteger = right.Type == PortableShapeType.Integer || right.Format == PortableStringFormat.Integer;
-            if (!((leftInteger || leftDecimal) && (rightInteger || rightDecimal)))
+            if ((!leftInteger && !leftDecimal) || (!rightInteger && !rightDecimal))
             {
                 return null;
             }

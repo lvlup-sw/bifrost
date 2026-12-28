@@ -84,7 +84,7 @@ public sealed class PortableInputCoverageTests
             foreach (var property in Properties(type))
             {
                 var key = JsonNamingPolicy.CamelCase.ConvertName(property.Name);
-                if (!(value.TryGetProperty(key, out var field) && IsMeaningful(field)))
+                if (!value.TryGetProperty(key, out var field) || !IsMeaningful(field))
                 {
                     continue;
                 }

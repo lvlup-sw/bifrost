@@ -68,7 +68,7 @@ public sealed partial class ReadmeSnippetTests
                 string actual = string.Join('\n', lines[(index + 2)..end]);
                 string expected = string.Join("\n\n", names.Select(name => snippets[name]));
                 checkedBlocks++;
-                if (!(actual != expected))
+                if (actual == expected)
                 {
                     continue;
                 }

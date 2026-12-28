@@ -100,7 +100,7 @@ internal static class RevisionTwoRoles
                 foreach (var (path, _) in Entries(Field(Field(Field(project, "restore"), "frameworks"), framework)["projectReferences"]))
                 {
                     Require(owners.TryGetValue(Absolute(path), out var owner), $"{component} references unowned project {path}");
-                    if (!(owner != id))
+                    if (owner == id)
                     {
                         continue;
                     }

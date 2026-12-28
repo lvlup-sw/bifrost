@@ -152,7 +152,7 @@ public sealed class TemplateAndBoundaryTests
 
             foreach (var libRef in xml.Descendants().Where(e => e.Name.LocalName is "PackageReference" or "FrameworkReference"))
             {
-                if (!(libRef.Attribute("PrivateAssets")?.Value is not "all" && libRef.Attribute("Include") is { } attr))
+                if (libRef.Attribute("PrivateAssets")?.Value is "all" || libRef.Attribute("Include") is not { } attr)
                 {
                     continue;
                 }

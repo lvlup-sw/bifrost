@@ -110,7 +110,7 @@ public sealed class IntegerBoundsTests
                 || integer["maximum"] is JsonValue max && max.GetValue<decimal>() > int.MaxValue;
             var clr = Generated.GetValueOrDefault(model)?.GetProperty(member, BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase)?.PropertyType;
             var element = clr is null ? null : Nullable.GetUnderlyingType(clr) ?? (clr.IsGenericType ? clr.GetGenericArguments()[0] : clr);
-            if (!(wide && element is not null && element != typeof(long)))
+            if (!wide || element is null || element == typeof(long))
             {
                 return;
             }

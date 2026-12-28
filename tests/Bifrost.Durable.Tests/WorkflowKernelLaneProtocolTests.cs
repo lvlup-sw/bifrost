@@ -1863,7 +1863,7 @@ public sealed class WorkflowKernelLaneProtocolTests
 
         public void RecordInlineDispatcherCompletion(object? directRunToken, bool fromDispatcherWorker)
         {
-            if (!(directRunToken is not null || fromDispatcherWorker))
+            if (directRunToken is null && !fromDispatcherWorker)
             {
                 return;
             }

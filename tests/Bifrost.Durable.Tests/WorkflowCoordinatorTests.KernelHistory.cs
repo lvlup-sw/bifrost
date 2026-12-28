@@ -872,7 +872,7 @@ public sealed partial class WorkflowCoordinatorTests
             async token =>
             {
                 await using var rows = await find.ExecuteReaderAsync(token);
-                if (!(await rows.ReadAsync(token)))
+                if (!await rows.ReadAsync(token))
                 {
                     return false;
                 }

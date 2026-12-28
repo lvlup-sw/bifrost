@@ -327,7 +327,7 @@ public sealed partial class WorkflowCoordinatorTests
             Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
             ActivityStopped = activity =>
             {
-                if (!(activity.OperationName == "bifrost.durable.in_process.execute" && activity.StatusDescription == nameof(InvalidOperationException)))
+                if (activity.OperationName != "bifrost.durable.in_process.execute" || activity.StatusDescription != nameof(InvalidOperationException))
                 {
                     return;
                 }

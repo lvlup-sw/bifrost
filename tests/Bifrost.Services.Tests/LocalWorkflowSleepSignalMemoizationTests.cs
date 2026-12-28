@@ -557,7 +557,7 @@ public sealed partial class LocalWorkflowSleepSignalMemoizationTests
                 this.armed++;
                 for (int i = this.waiters.Count - 1; i >= 0; i--)
                 {
-                    if (!(this.waiters[i].Count <= this.armed))
+                    if (this.waiters[i].Count > this.armed)
                     {
                         continue;
                     }

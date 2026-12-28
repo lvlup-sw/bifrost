@@ -160,7 +160,7 @@ public sealed partial class WorkflowCoordinatorTests
         SupervisedClaim? takeover = null;
         runner.Interpose = async (call, _, _) =>
         {
-            if (!(call == "start" && takeover is null))
+            if (call != "start" || takeover is not null)
             {
                 return;
             }

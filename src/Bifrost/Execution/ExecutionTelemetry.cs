@@ -183,7 +183,7 @@ internal static class ExecutionTelemetry
                 break;
         }
 
-        if (!(duration is { } elapsed && HandlerDuration.Enabled))
+        if (duration is not { } elapsed || !HandlerDuration.Enabled)
         {
             return;
         }

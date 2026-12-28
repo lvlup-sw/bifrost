@@ -816,7 +816,7 @@ public sealed class TypedActionCalculusTests
             var actual = FiniteDomainSolver.Implies(
                 antecedent.Formula,
                 consequent.Formula).Kind == LogicDecisionKind.Unsatisfiable;
-            if (!(actual != expected))
+            if (actual == expected)
             {
                 return;
             }

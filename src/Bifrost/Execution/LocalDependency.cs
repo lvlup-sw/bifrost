@@ -31,7 +31,7 @@ internal sealed class LocalDependency(int capacity, Lock gate, TimeProvider cloc
 
     private void RefreshIfLimited()
     {
-        if (!(this.active == capacity || (quota is not null && this.credit - this.reserved < 1)))
+        if (this.active != capacity && (quota is null || this.credit - this.reserved >= 1))
         {
             return;
         }
@@ -141,7 +141,7 @@ internal sealed class LocalDependency(int capacity, Lock gate, TimeProvider cloc
         if (this.preferOperation)
             foreach (var pool in this.pools) pool.ResumeOperations(this);
         this.SelectAvailableWork(releasingPool);
-        if (!(quota is not null && this.IsAvailable))
+        if (quota is null || !this.IsAvailable)
         {
             return;
         }

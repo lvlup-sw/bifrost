@@ -1022,7 +1022,7 @@ public sealed partial class WorkflowCoordinatorTests
             Guid settledWorkId,
             IRemoteJobAttemptHistoryV2 attemptHistoryV2)
         {
-            if (!(transientFailures > 0))
+            if (transientFailures <= 0)
             {
                 return;
             }

@@ -358,7 +358,7 @@ public class IncrementalGeneratorCachingBenchmarks
                 + string.Join("; ", errors.Select(static d => d.ToString())));
         }
 
-        if (!(result.GeneratedTrees.Length < 2))
+        if (result.GeneratedTrees.Length >= 2)
         {
             return;
         }

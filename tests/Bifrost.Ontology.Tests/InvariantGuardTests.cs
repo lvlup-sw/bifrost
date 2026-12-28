@@ -90,7 +90,7 @@ public class InvariantGuardTests
 
                 foreach (var p in method.GetParameters())
                 {
-                    if (!(p.ParameterType == typeof(Type)))
+                    if (p.ParameterType != typeof(Type))
                     {
                         continue;
                     }
@@ -101,7 +101,7 @@ public class InvariantGuardTests
 
             foreach (var prop in type.GetProperties(flags).Where(p => p.DeclaringType == type))
             {
-                if (!(prop.PropertyType == typeof(Type)))
+                if (prop.PropertyType != typeof(Type))
                 {
                     continue;
                 }
@@ -113,7 +113,7 @@ public class InvariantGuardTests
             {
                 foreach (var p in ctor.GetParameters())
                 {
-                    if (!(p.ParameterType == typeof(Type)))
+                    if (p.ParameterType != typeof(Type))
                     {
                         continue;
                     }

@@ -92,7 +92,7 @@ public sealed partial class PostgresAllocatorTests
         var stale = await this.allocator.HandoffBatchAsync(left, [Done(hot[0])], pool, 1, limits, lease);
         await Assert.That(stale.Granted.Count).IsZero();
         await ObserveAsync();
-        if (!(frames.Count > 0))
+        if (frames.Count == 0)
         {
             return;
         }

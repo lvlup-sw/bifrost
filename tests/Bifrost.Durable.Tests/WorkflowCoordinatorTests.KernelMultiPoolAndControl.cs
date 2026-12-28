@@ -736,7 +736,7 @@ public sealed partial class WorkflowCoordinatorTests
                     .Bind(KernelMultiPoolCatalog.Jobs.ComputeV1, computeHandler)
                     .Bind(KernelMultiPoolCatalog.Jobs.SettleV1, settleHandler);
 
-                if (!(!useWorkflowKernel && superviseFallback))
+                if (useWorkflowKernel || !superviseFallback)
                 {
                     return;
                 }
@@ -817,7 +817,7 @@ public sealed partial class WorkflowCoordinatorTests
                     conn);
                 PgParamBuilder.For(cmd.Parameters).Text(pool);
                 long count = (long)(await cmd.ExecuteScalarAsync(token))!;
-                if (!(count >= expectedMin))
+                if (count < expectedMin)
                 {
                     return false;
                 }

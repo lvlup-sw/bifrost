@@ -260,7 +260,7 @@ public sealed partial class WorkflowCoordinatorTests
         int won = 0;
         bench.Operations.AfterEachExchange(text =>
         {
-            if (!(text.Contains("apply_wait_inputs_v1(", StringComparison.Ordinal) && Interlocked.Exchange(ref won, 1) == 0))
+            if (!text.Contains("apply_wait_inputs_v1(", StringComparison.Ordinal) || Interlocked.Exchange(ref won, 1) != 0)
             {
                 return;
             }

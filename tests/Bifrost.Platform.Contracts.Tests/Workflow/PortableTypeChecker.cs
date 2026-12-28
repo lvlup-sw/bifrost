@@ -660,7 +660,7 @@ internal sealed class PortableTypeChecker
                 {
                     try
                     {
-                        if (!(Field(request, path) != Field(input, path)))
+                        if (Field(request, path) == Field(input, path))
                         {
                             continue;
                         }

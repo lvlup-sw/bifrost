@@ -709,7 +709,7 @@ public sealed partial class DurableOutcomeWriter(
                 EnsureNoTrailingComma(JsonMarshal.GetRawUtf8Value(element));
                 foreach (var item in element.EnumerateArray())
                 {
-                    if (!(item.ValueKind is JsonValueKind.Object or JsonValueKind.Array))
+                    if (item.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array))
                     {
                         continue;
                     }

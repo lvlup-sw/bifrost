@@ -127,7 +127,7 @@ public class SandboxGuaranteeTests
                     .Because($"CheckNode arm '{armName}' member '{name}' must be an inert match field "
                              + "or a recursive CheckNode reference — nothing free-form.");
 
-                if (!(isAllowedScalar && !refsCheckNode))
+                if (!isAllowedScalar || refsCheckNode)
                 {
                     continue;
                 }
@@ -166,7 +166,7 @@ public class SandboxGuaranteeTests
             return true;
         }
 
-        if (!(member.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String))
+        if (!member.TryGetProperty("type", out var t) || t.ValueKind != JsonValueKind.String)
         {
             return false;
         }

@@ -685,7 +685,7 @@ public sealed partial class WorkflowCoordinatorTests
             foreach (var handle in metadata.MemberReferences)
             {
                 var member = metadata.GetMemberReference(handle);
-                if (!(member.Parent.Kind == System.Reflection.Metadata.HandleKind.TypeReference))
+                if (member.Parent.Kind != System.Reflection.Metadata.HandleKind.TypeReference)
                 {
                     continue;
                 }

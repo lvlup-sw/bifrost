@@ -144,7 +144,7 @@ public sealed class RelateActionGatingTests
             {
                 foreach (var p in ctor.GetParameters())
                 {
-                    if (!(p.ParameterType == typeof(IObjectSetWriter)))
+                    if (p.ParameterType != typeof(IObjectSetWriter))
                     {
                         continue;
                     }
@@ -155,7 +155,7 @@ public sealed class RelateActionGatingTests
 
             foreach (var field in type.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public))
             {
-                if (!(field.FieldType == typeof(IObjectSetWriter)))
+                if (field.FieldType != typeof(IObjectSetWriter))
                 {
                     continue;
                 }

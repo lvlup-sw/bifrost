@@ -594,7 +594,7 @@ public sealed partial class ServiceDefinitionV4FixtureTests
                 var reference = entry["document"]![side]!;
                 var id = (string)reference["id"]!;
                 covered[name].Add($"/{side}/digest");
-                if (!(!pinned.TryGetValue(id, out var digest) || digest != (string)reference["digest"]!))
+                if (pinned.TryGetValue(id, out var digest) && digest == (string)reference["digest"]!)
                 {
                     continue;
                 }

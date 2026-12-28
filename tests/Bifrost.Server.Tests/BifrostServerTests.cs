@@ -1031,7 +1031,7 @@ public sealed partial class BifrostServerTests
                 await Assert.That(reader.GetInt32(1)).IsEqualTo(expectedPending);
             }
 
-            if (!(expectedPending > 0))
+            if (expectedPending <= 0)
             {
                 return;
             }
@@ -2179,7 +2179,7 @@ public sealed partial class BifrostServerTests
                     }
 
                     string? stmt = (activity.GetTagItem("db.query.text") ?? activity.GetTagItem("db.statement")) as string;
-                    if (!(stmt is not null && stmt.Contains("hashtextextended(deployment_id", StringComparison.Ordinal)))
+                    if (stmt is null || !stmt.Contains("hashtextextended(deployment_id", StringComparison.Ordinal))
                     {
                         return;
                     }

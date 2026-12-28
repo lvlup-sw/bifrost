@@ -74,7 +74,7 @@ internal sealed class DurableCapacityWakes(IEnumerable<HostActivationCheck> regi
             bool reuse)
         {
             var next = await dispatcher.GrantNextAsync(context, source, cancellationToken, this.dispatchers);
-            if (!(next.Result.Receipt is { } receipt && next.Address is { } winner))
+            if (next.Result.Receipt is not { } receipt || next.Address is not { } winner)
             {
                 return false;
             }

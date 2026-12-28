@@ -181,7 +181,7 @@ public sealed partial class DurableOutcomeWriter
         CompleteLeaseBatchEntry entry,
         DispatchIntent intent)
     {
-        if (!(entry.OutcomeKind == AllocationOutcomeKind.Succeeded && hasResults[idx] && item.Result is not null))
+        if (entry.OutcomeKind != AllocationOutcomeKind.Succeeded || !hasResults[idx] || item.Result is null)
         {
             return;
         }

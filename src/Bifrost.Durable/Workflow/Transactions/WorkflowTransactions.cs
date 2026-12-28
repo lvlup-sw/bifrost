@@ -445,7 +445,7 @@ public sealed partial class WorkflowTransactions
             }
         }
 
-        if (!(stagedPoolWakes is not null && this.WakeNotifier is { } notifier))
+        if (stagedPoolWakes is null || this.WakeNotifier is not { } notifier)
         {
             return;
         }

@@ -648,7 +648,7 @@ public class ConservationStressTests
             _ =>
             {
                 long now = progress();
-                if (!(Interlocked.Exchange(ref last, now) == now))
+                if (Interlocked.Exchange(ref last, now) != now)
                 {
                     return;
                 }

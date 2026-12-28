@@ -272,7 +272,7 @@ internal sealed class SuiteBarrier(string connectionString)
         }
 
         string have = await command.ExecuteScalarAsync() as string ?? "nothing";
-        if (!(have != want))
+        if (have == want)
         {
             return;
         }

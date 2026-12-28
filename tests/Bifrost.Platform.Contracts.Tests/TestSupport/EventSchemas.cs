@@ -105,7 +105,7 @@ internal static class EventSchemas
             var vals = new List<string>();
             foreach (var arm in anyOf.EnumerateArray())
             {
-                if (!(arm.TryGetProperty("const", out var c) && c.ValueKind == JsonValueKind.String))
+                if (!arm.TryGetProperty("const", out var c) || c.ValueKind != JsonValueKind.String)
                 {
                     continue;
                 }

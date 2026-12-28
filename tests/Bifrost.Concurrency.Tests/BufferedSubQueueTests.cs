@@ -259,7 +259,7 @@ public class BufferedSubQueueTests
         bool nonDecreasing = true;
         for (int i = 1; i < drained.Count; i++)
         {
-            if (!(drained[i] < drained[i - 1]))
+            if (drained[i] >= drained[i - 1])
             {
                 continue;
             }
@@ -1019,7 +1019,7 @@ public class BufferedSubQueueTests
         bool nonDecreasing = true;
         for (int i = 1; i < drained.Count; i++)
         {
-            if (!(drained[i] < drained[i - 1]))
+            if (drained[i] >= drained[i - 1])
             {
                 continue;
             }

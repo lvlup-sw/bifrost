@@ -153,7 +153,7 @@ internal sealed class HistoricalReleaseTransport(HttpClient client, string token
             int pause = 0;
             foreach (string key in new[] { "RateLimit-Reset", "RateLimit-User-Reset" })
             {
-                if (!(response.Headers.TryGetValues(key, out var values) && long.TryParse(values.FirstOrDefault(), out var raw)))
+                if (!response.Headers.TryGetValues(key, out var values) || !long.TryParse(values.FirstOrDefault(), out var raw))
                 {
                     continue;
                 }

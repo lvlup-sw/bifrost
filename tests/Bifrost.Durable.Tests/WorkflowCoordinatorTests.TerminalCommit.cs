@@ -128,7 +128,7 @@ public sealed partial class WorkflowCoordinatorTests
                 int querySentAfterArm = 0;
                 var requests = ForwardClientAsync(client, server, () =>
                 {
-                    if (!(Volatile.Read(ref startupReady) == 1 && this.committedCommandPending))
+                    if (Volatile.Read(ref startupReady) != 1 || !this.committedCommandPending)
                     {
                         return;
                     }

@@ -361,7 +361,7 @@ public sealed class PortableCheckTests
 
         static bool ProcessBudget(bool useFits, PropertyOutcome outcome, PortableHopBound hopBound, PortableBudget budget)
         {
-            if (!(useFits && !budget.Fits(hopBound)))
+            if (!useFits || budget.Fits(hopBound))
             {
                 return false;
             }

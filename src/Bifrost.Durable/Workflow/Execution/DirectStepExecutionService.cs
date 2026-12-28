@@ -379,7 +379,7 @@ internal sealed partial class DirectStepExecutionService(
         }
         catch (OperationCanceledException) when (active.IsCancellationRequested)
         {
-            if (!(stoppingToken.IsCancellationRequested && this.drain is null))
+            if (!stoppingToken.IsCancellationRequested || this.drain is not null)
             {
                 return;
             }
@@ -1104,7 +1104,7 @@ internal sealed partial class DirectStepExecutionService(
                     epochs.Add(epoch);
                 }
 
-                if (!(claims.Count > 0))
+                if (claims.Count == 0)
                 {
                     return;
                 }

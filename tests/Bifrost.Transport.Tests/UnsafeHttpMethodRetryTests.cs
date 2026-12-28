@@ -76,7 +76,7 @@ public class UnsafeHttpMethodRetryTests
                 try
                 {
                     var observed = await ObserveAsync(method, PeerBehavior.Status, status, allClients: false, synchronous: false, shortenDelays: true);
-                    if (!(observed.Sent != observed.OneDelivery))
+                    if (observed.Sent == observed.OneDelivery)
                     {
                         continue;
                     }
@@ -103,7 +103,7 @@ public class UnsafeHttpMethodRetryTests
             try
             {
                 var observed = await ObserveAsync(method, PeerBehavior.Timeout, status: 0, allClients: false, synchronous: false, shortenDelays: true);
-                if (!(observed.Sent != observed.OneDelivery))
+                if (observed.Sent == observed.OneDelivery)
                 {
                     continue;
                 }
@@ -132,7 +132,7 @@ public class UnsafeHttpMethodRetryTests
             try
             {
                 var observed = await ObserveAsync(method, PeerBehavior.Reset, status: 0, allClients: false, synchronous: false, shortenDelays: true);
-                if (!(observed.Sent != observed.OneDelivery))
+                if (observed.Sent == observed.OneDelivery)
                 {
                     continue;
                 }
@@ -167,7 +167,7 @@ public class UnsafeHttpMethodRetryTests
             {
                 var observed = await ObserveAsync(method, PeerBehavior.Status, status: 503, allClients: true, synchronous: false, shortenDelays: true);
                 var expected = string.Join(" | ", Enumerable.Repeat(observed.OneDelivery, 4));
-                if (!(observed.Sent != expected))
+                if (observed.Sent == expected)
                 {
                     continue;
                 }

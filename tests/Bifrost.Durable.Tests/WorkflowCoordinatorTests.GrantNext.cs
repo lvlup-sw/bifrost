@@ -119,7 +119,7 @@ public sealed partial class WorkflowCoordinatorTests
                     timeout.Token);
             }
 
-            if (!(checkpoint.Transaction == ExecutionTransaction.Outcome && checkpoint.Moment == TransactionMoment.BeforeBegin))
+            if (checkpoint.Transaction != ExecutionTransaction.Outcome || checkpoint.Moment != TransactionMoment.BeforeBegin)
             {
                 return;
             }

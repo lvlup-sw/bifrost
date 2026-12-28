@@ -215,7 +215,7 @@ public sealed class LocalPoolHealthTests
         {
             var ticket = Submit("fail");
             await Assert.ThrowsAsync<IOException>(() => ticket.Completion.WaitAsync(TimeSpan.FromSeconds(5)));
-            if (!(count is 99 or 100 or 999 or 1000))
+            if (count is not (99 or 100 or 999 or 1000))
             {
                 return;
             }

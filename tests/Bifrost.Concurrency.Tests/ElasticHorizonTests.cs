@@ -124,7 +124,7 @@ public sealed class ElasticHorizonTests
         bool anyUpperOccupied = false;
         for (int i = 32; i < 64; i++)
         {
-            if (!(q.SubQueuesForTest[i].VolatileCount > 0))
+            if (q.SubQueuesForTest[i].VolatileCount <= 0)
             {
                 continue;
             }

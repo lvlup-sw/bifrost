@@ -76,7 +76,7 @@ public sealed class RankFusionReciprocalPropertyTests
             for (int i = 1; i < fused.Count; i++)
             {
                 await Assert.That(fused[i - 1].FusedScore).IsGreaterThanOrEqualTo(fused[i].FusedScore);
-                if (!(fused[i - 1].FusedScore == fused[i].FusedScore))
+                if (fused[i - 1].FusedScore != fused[i].FusedScore)
                 {
                     continue;
                 }

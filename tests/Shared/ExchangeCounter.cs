@@ -174,7 +174,7 @@ internal sealed class ExchangeCounter : ILoggerProvider
             }
 
             string text = formatter(state, exception);
-            if (!(Volatile.Read(ref owner.muted) == 0 && text.Contains("execution completed", StringComparison.Ordinal)))
+            if (Volatile.Read(ref owner.muted) != 0 || !text.Contains("execution completed", StringComparison.Ordinal))
             {
                 return;
             }

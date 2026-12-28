@@ -1648,7 +1648,7 @@ public sealed partial class WorkflowCoordinatorTests
             async token =>
             {
                 var sel = await history.ReadChildSelectionAsync(parentIdentity, null, token);
-                if (!(sel is not null && sel.Children.Length >= 2))
+                if (sel is null || sel.Children.Length < 2)
                 {
                     return false;
                 }

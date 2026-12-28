@@ -316,7 +316,7 @@ public sealed class PortableServiceDefinitionTests
             {
                 found.Add($"{type.Name}.{property.Name}");
                 var member = Unwrap(property.PropertyType);
-                if (!(member.Namespace is { } space && ModelNamespaces.Contains(space)))
+                if (member.Namespace is not { } space || !ModelNamespaces.Contains(space))
                 {
                     continue;
                 }

@@ -331,7 +331,7 @@ internal sealed partial class TerminalMessageRelay : IAsyncDisposable
             return !failed;
         }
 
-        if (!(prepared.Count > 1))
+        if (prepared.Count <= 1)
         {
             return false;
         }

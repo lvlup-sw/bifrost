@@ -3643,7 +3643,7 @@ internal sealed partial class LocalPool
                 return false;
             }
 
-            if (!(this.ReservedPending != 0 || this.pool.stopped || this.pool.aborting))
+            if (this.ReservedPending == 0 && !this.pool.stopped && !this.pool.aborting)
             {
                 return true;
             }
@@ -3976,7 +3976,7 @@ internal sealed partial class LocalPool
                     return false;
                 }
 
-                if (!(Interlocked.CompareExchange(ref this.activeCounter.Value, active + 1, active) == active))
+                if (Interlocked.CompareExchange(ref this.activeCounter.Value, active + 1, active) != active)
                 {
                     continue;
                 }
@@ -4836,7 +4836,7 @@ internal sealed partial class LocalPool
                     return false;
                 }
 
-                if (!(Interlocked.CompareExchange(ref this.activeCounter.Value, active - 1, active) == active))
+                if (Interlocked.CompareExchange(ref this.activeCounter.Value, active - 1, active) != active)
                 {
                     continue;
                 }

@@ -95,7 +95,7 @@ public sealed class WorkflowScheduleRunner(IWorkflowScheduleJournal journal, Tim
     // Measurement listeners are independent of the archived occurrence.
     internal static void RecordArchive(int count)
     {
-        if (!(count > 0))
+        if (count <= 0)
         {
             return;
         }

@@ -130,7 +130,7 @@ public sealed class AgentExceptionHierarchyTests
             return type == typeof(int) ? 1 : Activator.CreateInstance(type);
         }
 
-        if (!(type.IsInterface && type.IsGenericType))
+        if (!type.IsInterface || !type.IsGenericType)
         {
             return null;
         }

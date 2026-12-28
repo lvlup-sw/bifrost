@@ -544,7 +544,7 @@ public sealed class DurableDispatcher(
             WorkflowVisitDocument linked,
             ref bool storedAny)
         {
-            if (!(!skipPhaseRewrite || visit.Origin is not null))
+            if (skipPhaseRewrite && visit.Origin is null)
             {
                 return;
             }

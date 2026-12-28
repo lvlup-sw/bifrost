@@ -95,7 +95,7 @@ internal sealed class WorkflowVocabularyChecker(JsonNode rules)
         }
 
         var route = receiverType.ContainingNamespace?.ToDisplayString() == Routes;
-        if (!(route || IsDeclaration(receiverType) || IsDeclaration(result)))
+        if (!route && !IsDeclaration(receiverType) && !IsDeclaration(result))
         {
             return false;
         }
