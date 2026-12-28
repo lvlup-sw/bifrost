@@ -267,6 +267,8 @@ public sealed class RepositoryEnrollmentInventoryTests
         var hot = rules.GetProperty("BFI019").GetProperty("lists").GetProperty("hotPathProjects");
         await Assert.That(Names(hot)).IsEquivalentTo(["Bifrost", "Bifrost.Durable", "Bifrost.Server"]);
         await Assert.That(Projects(rules, "BFI021")).IsEquivalentTo(productsAndTools);
+        var httpBody = rules.GetProperty("BFI021").GetProperty("lists").GetProperty("httpBodyProjects");
+        await Assert.That(Names(httpBody)).IsEquivalentTo(products).Because("the BFI012 body ban covers every Ring 1 assembly");
         await Assert.That(Projects(rules, "BFI025")).IsEquivalentTo(["Bifrost.Generators", "Bifrost.Ontology.Generators", "Bifrost.Analyzers"]);
 
         foreach (var id in new[] { "BFI011", "BFI022", "BFI023", "BFI024", "BFI026" })
