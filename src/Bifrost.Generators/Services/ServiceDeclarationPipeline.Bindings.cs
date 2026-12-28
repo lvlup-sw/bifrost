@@ -209,7 +209,7 @@ internal static partial class ServiceDeclarationPipeline
         AppendActivation(source, bindingsClass, signalInterface);
         AppendConversions(source);
         source.Append(hooks).Append(accessors).Append("}\n");
-        var hint = PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(service.Graph.ServiceKey));
+        var hint = Bifrost.Buffers.Utf8Sha256.HexLower(service.Graph.ServiceKey);
         sources.Add(($"BifrostBindings_{hint}.g.cs", source.ToString().Replace("\n    ", "\n")));
     }
 

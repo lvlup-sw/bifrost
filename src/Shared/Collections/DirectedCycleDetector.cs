@@ -132,7 +132,7 @@ internal static class DirectedCycleDetector
             return cycles.Count > 0;
         }
 
-        cyclePath = ExtractCycleWitness(graph.Nodes, edges, degrees.Span);
+        cyclePath = ExtractCycleWitness(graph.Nodes, edges);
         return cyclePath.Count > 0;
     }
 
@@ -394,8 +394,7 @@ internal static class DirectedCycleDetector
 
     private static IReadOnlyList<TNode> ExtractCycleWitness<TNode>(
         List<TNode> nodes,
-        Adjacency adjacency,
-        ReadOnlySpan<int> residualInDegrees)
+        Adjacency adjacency)
         where TNode : notnull
     {
         int count = nodes.Count;
@@ -403,14 +402,15 @@ internal static class DirectedCycleDetector
         using var edgeCursor = PooledArrayLease<int>.RentCleared(count);
         using var stack = PooledArrayLease<int>.Rent(count);
 
+        // Follow declaration order even when the first cycle is reached from an acyclic root.
         for (int start = 0; start < count; start++)
         {
-            if (residualInDegrees[start] <= 0 || color[start] != 0)
+            if (color[start] != 0)
             {
                 continue;
             }
 
-            var found = WalkCycleFromSeed(start, nodes, adjacency, residualInDegrees, color.Span, edgeCursor.Span, stack.Span);
+            var found = WalkCycleFromSeed(start, nodes, adjacency, color.Span, edgeCursor.Span, stack.Span);
             if (found.Count > 0)
             {
                 return found;
@@ -441,7 +441,7 @@ internal static class DirectedCycleDetector
             color.Span.Clear();
             cursor.Span.Clear();
             var path = WalkCycleFromSeed(
-                start, nodes, adjacency, degrees, color.Span, cursor.Span, stack.Span,
+                start, nodes, adjacency, color.Span, cursor.Span, stack.Span,
                 requireSeed: true, cancellationToken);
             if (path.Count > 0)
             {
@@ -454,7 +454,6 @@ internal static class DirectedCycleDetector
         int seed,
         List<TNode> nodes,
         Adjacency adjacency,
-        ReadOnlySpan<int> residualInDegrees,
         Span<byte> color,
         Span<int> edgeCursor,
         Span<int> stack,
@@ -470,14 +469,15 @@ internal static class DirectedCycleDetector
         {
             cancellationToken.ThrowIfCancellationRequested();
             int current = stack[sp - 1];
-            int nextNeighbor = AdvanceNextCycleEdge(current, adjacency[current], residualInDegrees, ref edgeCursor[current]);
-            if (nextNeighbor < 0)
+            var edges = adjacency[current];
+            if (edgeCursor[current] == edges.Length)
             {
                 color[current] = 2;
                 sp--;
                 continue;
             }
 
+            int nextNeighbor = edges[edgeCursor[current]++];
             if (color[nextNeighbor] == 1 && (!requireSeed || nextNeighbor == seed))
             {
                 return ReconstructCycle(stack.Slice(0, sp), nextNeighbor, nodes);
@@ -493,24 +493,6 @@ internal static class DirectedCycleDetector
         }
 
         return Array.Empty<TNode>();
-    }
-
-    private static int AdvanceNextCycleEdge(
-        int current,
-        ReadOnlySpan<int> edges,
-        ReadOnlySpan<int> residualInDegrees,
-        ref int cursor)
-    {
-        while (cursor < edges.Length)
-        {
-            int candidate = edges[cursor++];
-            if (candidate == current || residualInDegrees[candidate] > 0)
-            {
-                return candidate;
-            }
-        }
-
-        return -1;
     }
 
     private static IReadOnlyList<TNode> ReconstructCycle<TNode>(

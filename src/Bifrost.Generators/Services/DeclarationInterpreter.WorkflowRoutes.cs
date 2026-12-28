@@ -147,7 +147,7 @@ internal sealed partial class DeclarationInterpreter
         var prefix = explicitPrefix ??
             FormattableString.Invariant($"wf:{workflow.Name.Length}:{workflow.Name}:{workflow.Version}:{key.Length}:{key}");
         var identity = prefix + ":guard:" + label;
-        var id = identity.Length <= 128 ? identity : "wf:" + PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(identity));
+        var id = identity.Length <= 128 ? identity : "wf:" + Bifrost.Buffers.Utf8Sha256.HexLower(identity);
         if (this.RouteGuards.TryGetValue(id, out var prior) && !AuthoringSymbols.Is(prior, field))
         {
             throw RouteError(selector, "This selector identity maps the same label to different routes. Use a distinct binding ID.");

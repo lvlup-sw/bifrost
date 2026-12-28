@@ -80,7 +80,7 @@ internal static partial class ServiceDeclarationPipeline
         source.Append("        };\n\n")
             .Append("    /// <summary>Gets the RFC 8785 canonical text of the format 4 document of the catalog.</summary>\n")
             .Append("    internal static string Document { get; } = ").Append(Quoted(document)).Append(";\n}\n");
-        var hint = PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(catalog.ToDisplayString()));
+        var hint = Bifrost.Buffers.Utf8Sha256.HexLower(catalog.ToDisplayString());
         sources.Add(($"BifrostPortableExpressions_{hint}.g.cs", source.ToString()));
     }
 

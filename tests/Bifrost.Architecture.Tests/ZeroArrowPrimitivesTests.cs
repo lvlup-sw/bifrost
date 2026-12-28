@@ -653,6 +653,19 @@ public sealed class ZeroArrowPrimitivesTests
     }
 
     [Test]
+    public async Task TheFirstCycleFollowsDeclarationOrderThroughAnAcyclicRoot()
+    {
+        string[] nodes = ["root", "b", "c"];
+        string[] b = ["b"];
+        string[] c = ["c"];
+
+        bool found = DirectedCycleDetector.TryFindCycle(nodes, node => node == "b" ? b : c, out var path);
+
+        await Assert.That(found).IsTrue();
+        StrictSequenceAssert.Equal(["c", "c"], path);
+    }
+
+    [Test]
     public async Task CycleWitnessesIncludeOnlyNodesThatCanReturnToThemselves()
     {
         // A enters the cycle, D hangs off it, and C has two different ways back to itself.

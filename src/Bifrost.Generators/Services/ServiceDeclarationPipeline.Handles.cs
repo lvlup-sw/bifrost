@@ -85,7 +85,7 @@ internal static partial class ServiceDeclarationPipeline
         AppendApprovalReviews(source, reviews);
         source.Append("}\n");
         contract.Append("}\n");
-        var id = PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(service.Graph.ServiceKey));
+        var id = Bifrost.Buffers.Utf8Sha256.HexLower(service.Graph.ServiceKey);
         sources.Add(($"BifrostProducerContract_{id}.g.cs", contract.ToString()));
         sources.Add(($"BifrostHandles_{id}.g.cs", source.ToString()));
     }
@@ -106,7 +106,7 @@ internal static partial class ServiceDeclarationPipeline
         var member = HandleMember(key);
         if (collisions.Contains(member))
         {
-            member += "_" + PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(key.Name));
+            member += "_" + Bifrost.Buffers.Utf8Sha256.HexLower(key.Name);
         }
 
         var prefix = job ? "new(" : string.Empty;

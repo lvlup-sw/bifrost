@@ -527,7 +527,7 @@ internal sealed partial class DeclarationInterpreter
         var prefix = (RoslynSymbols.TryGetConstructorArg(bindingAttr, 0, out var prefixArg) ? prefixArg.Value as string : null)
             ?? throw Invalid(method, "BindingAttribute requires a non-null identifier.");
         var identity = prefix + ":" + role;
-        var id = identity.Length <= 128 ? identity : "wf:" + PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(identity));
+        var id = identity.Length <= 128 ? identity : "wf:" + Bifrost.Buffers.Utf8Sha256.HexLower(identity);
         var outcome = (INamedTypeSymbol)method.Parameters[1].Type;
         this.OutcomeCases[id] = outcome.GetTypeMembers(name).Single();
         return ServiceBuilder.DeclareBinding(this.RegisterBinding(id, new BindingImplementation.Named(method), ServiceRole.Coordinator, value), state, state, schema);

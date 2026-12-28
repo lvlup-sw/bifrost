@@ -50,7 +50,7 @@ internal sealed partial class DeclarationInterpreter
             ? idArg.Value as string
             : null;
         var id = explicitId ??
-            (identity.Length <= 128 ? identity : "wf:" + PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(identity)));
+            (identity.Length <= 128 ? identity : "wf:" + Bifrost.Buffers.Utf8Sha256.HexLower(identity));
         return ServiceBuilder.DeclareBinding(this.RegisterBinding(id, expression, ServiceRole.Coordinator, lambda), output, inputs);
     }
 

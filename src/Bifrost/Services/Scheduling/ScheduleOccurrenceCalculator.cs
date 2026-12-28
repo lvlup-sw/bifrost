@@ -447,7 +447,7 @@ public static class ScheduleOccurrenceCalculator
 
         var input = FormattableString.Invariant(
             $"bifrost-schedule-v2\0{scope.Service}\0{scope.Tenant}\0{scope.Key}\0{generation}\0{canonicalTicks}");
-        return PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(input));
+        return Bifrost.Buffers.Utf8Sha256.HexLower(input);
     }
 
     /// <summary>Hashes the scoped manual request independently of delivery time and calendar identity.</summary>

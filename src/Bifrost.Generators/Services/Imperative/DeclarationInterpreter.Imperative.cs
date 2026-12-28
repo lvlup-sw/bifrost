@@ -5,7 +5,6 @@
 // =============================================================================
 
 using System.Globalization;
-using System.Text;
 using Bifrost.Analyzers.Shared;
 using Bifrost.Generators.ServiceModel;
 using Bifrost.Generators.ServiceModel.Compilation;
@@ -1580,6 +1579,6 @@ internal sealed partial class DeclarationInterpreter
             $"wf:{workflow.Name.Length}:{workflow.Name}:{workflow.Version}:{key.Length}:{key}:{role}");
         return identity.Length <= 128
             ? identity
-            : "wf:" + PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(identity));
+            : "wf:" + Bifrost.Buffers.Utf8Sha256.HexLower(identity);
     }
 }

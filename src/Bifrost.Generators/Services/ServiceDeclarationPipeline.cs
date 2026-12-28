@@ -783,7 +783,7 @@ internal static partial class ServiceDeclarationPipeline
             return true;
         }
 
-        var identifier = PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(serviceKey));
+        var identifier = Bifrost.Buffers.Utf8Sha256.HexLower(serviceKey);
         emitted.Add(serviceKey, identifier);
         sources.Add(($"BifrostService_{identifier}.g.cs", Emit(identifier, service, role)));
         return true;
