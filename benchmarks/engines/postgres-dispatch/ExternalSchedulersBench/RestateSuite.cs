@@ -236,13 +236,7 @@ internal static partial class RestateSuite
         {
             if (stage.Steps.Length == 0)
             {
-                await cell.UntilAsync("the run waits", async () => workload.ParksOn is null ? await cell.WaitsAsync(run) : await cell.ParkedAsync(1) == new ParkedProof(1, 0));
-                if (workload.Decision is not null)
-                {
-                    await cell.DecideAsync(run);
-                }
-
-                stored.AddRange(stage.Stored);
+                await CompleteWaitStageAsync(cell, workload, stage, run, stored);
                 continue;
             }
 
@@ -279,6 +273,22 @@ internal static partial class RestateSuite
         string memory = await cell.PeakMemoryAsync();
         return new SuiteVerdict(bodies > 0, string.Create(CultureInfo.InvariantCulture,
             $"When each of {bodies} step bodies ran, sys_journal had the results of all earlier stages and no other result. With the server paused, no later body began and no run returned in {PausedFor.TotalMilliseconds} ms. {gate} {storeProof} The server ran {cell.Partitions} partitions. The peak memory of the container of server, store and page cache was {memory}, and its limit is {context.Profile.Int("contract.store_memory_gb")} GB."));
+    }
+
+    private static async Task CompleteWaitStageAsync(
+        RestateCell cell,
+        RestateWorkload workload,
+        RestateStage stage,
+        int run,
+        List<string> stored)
+    {
+        await cell.UntilAsync("the run waits", async () => workload.ParksOn is null ? await cell.WaitsAsync(run) : await cell.ParkedAsync(1) == new ParkedProof(1, 0));
+        if (workload.Decision is not null)
+        {
+            await cell.DecideAsync(run);
+        }
+
+        stored.AddRange(stage.Stored);
     }
 
     /// <summary>

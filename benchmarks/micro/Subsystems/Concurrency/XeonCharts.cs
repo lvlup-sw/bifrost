@@ -54,9 +54,11 @@ internal sealed class XeonCharts
 
         foreach (var row in Rows("ab/buffered/buffered-latency-report.csv"))
         {
-            string method = row["Method"];
-            string? element = method.Contains("ReferenceElement", StringComparison.Ordinal) ? "Reference" : method.Contains("ValueElement", StringComparison.Ordinal) ? "Value" : null;
-            if (element is not null) bufferLatency[(element, Integer(row["BufferCapacity"]), Integer(row["Population"]))] = Mean(row);
+            string? element = GetBufferedElementKind(row["Method"]);
+            if (element is not null)
+            {
+                bufferLatency[(element, Integer(row["BufferCapacity"]), Integer(row["Population"]))] = Mean(row);
+            }
         }
     }
 
@@ -67,17 +69,7 @@ internal sealed class XeonCharts
         foreach (string chart in charts)
         {
             string file = $"chart-xeon-{chart}.svg";
-            using var stream = typeof(XeonCharts).Assembly.GetManifestResourceStream($"XeonCharts.{file}") ?? throw new InvalidDataException(file);
-            using var reader = new StreamReader(stream);
-            var lines = new List<string>();
-            int panel = 0;
-            while (reader.ReadLine() is { } line)
-            {
-                if (line == "<!-- measurements -->") Render(lines, chart, panel++);
-                else lines.Add(line);
-            }
-
-            rendered.Add((file, string.Join('\n', lines) + "\n"));
+            rendered.Add((file, RenderChartTemplate(chart, file)));
         }
 
         foreach (var (file, body) in rendered)
@@ -85,6 +77,37 @@ internal sealed class XeonCharts
             File.WriteAllText(Path.Combine(directory, file), body);
             output.WriteLine($"wrote {file}");
         }
+    }
+
+    private static string? GetBufferedElementKind(string method)
+    {
+        if (method.Contains("ReferenceElement", StringComparison.Ordinal))
+        {
+            return "Reference";
+        }
+
+        return method.Contains("ValueElement", StringComparison.Ordinal) ? "Value" : null;
+    }
+
+    private string RenderChartTemplate(string chart, string file)
+    {
+        using var stream = typeof(XeonCharts).Assembly.GetManifestResourceStream($"XeonCharts.{file}") ?? throw new InvalidDataException(file);
+        using var reader = new StreamReader(stream);
+        var lines = new List<string>();
+        int panel = 0;
+        while (reader.ReadLine() is { } line)
+        {
+            if (line == "<!-- measurements -->")
+            {
+                Render(lines, chart, panel++);
+            }
+            else
+            {
+                lines.Add(line);
+            }
+        }
+
+        return string.Join('\n', lines) + "\n";
     }
 
     private static int Integer(string s) => int.Parse(s, System.Globalization.CultureInfo.InvariantCulture);
@@ -128,25 +151,38 @@ internal sealed class XeonCharts
         }
         else if (chart == "near-linear")
         {
-            for (int i = 0; i < Threads.Length - 1; i++)
-            {
-                int a = Threads[i], b = Threads[i + 1];
-                double ratio = Divide(rates[(Relaxed, wl, b)], rates[(Relaxed, wl, a)]);
-                double x = 74 + ((i + 0.5) * 656 / 6), width = 656d / 6 * 0.62, y = 372 - (ratio / 2.2 * 300);
-                string color = ratio < 1 ? Red : Orange;
-                lines.Add(Invariant($"<rect x=\"{x - (width / 2):F1}\" y=\"{y:F1}\" width=\"{width:F1}\" height=\"{372 - y:F1}\" rx=\"3\" fill=\"{color}\"/>"));
-                lines.Add(Text(x, y - 7, Number(ratio, "F2") + "×", 11, fill: color, weight: "bold"));
-                lines.Add(Text(x, 390, Invariant($"{a}–{b}"), 10));
-            }
+            NearLinear(lines, wl);
         }
         else if (chart == "stickiness")
         {
-            for (int i = 0; i < Workloads.Length; i++)
-                Series(lines, Sticky, s => stickiness[(Workloads[i], 2, s)], j => 74 + (j * 656d / 3), v => 372 - (v / 24 * 302), Colors[i], "3.5");
+            Stickiness(lines);
         }
         else
         {
             Rank(lines);
+        }
+    }
+
+    private void NearLinear(List<string> lines, string wl)
+    {
+        for (int i = 0; i < Threads.Length - 1; i++)
+        {
+            int a = Threads[i], b = Threads[i + 1];
+            double ratio = Divide(rates[(Relaxed, wl, b)], rates[(Relaxed, wl, a)]);
+            double x = 74 + ((i + 0.5) * 656 / 6), width = 656d / 6 * 0.62, y = 372 - (ratio / 2.2 * 300);
+            string color = ratio < 1 ? Red : Orange;
+            lines.Add(Invariant($"<rect x=\"{x - (width / 2):F1}\" y=\"{y:F1}\" width=\"{width:F1}\" height=\"{372 - y:F1}\" rx=\"3\" fill=\"{color}\"/>"));
+            lines.Add(Text(x, y - 7, Number(ratio, "F2") + "×", 11, fill: color, weight: "bold"));
+            lines.Add(Text(x, 390, Invariant($"{a}–{b}"), 10));
+        }
+    }
+
+    private void Stickiness(List<string> lines)
+    {
+        for (int i = 0; i < Workloads.Length; i++)
+        {
+            string workload = Workloads[i];
+            Series(lines, Sticky, s => stickiness[(workload, 2, s)], j => 74 + (j * 656d / 3), v => 372 - (v / 24 * 302), Colors[i], "3.5");
         }
     }
 
@@ -206,9 +242,7 @@ internal sealed class XeonCharts
     {
         if (chart == "latency")
         {
-            int[] pops = Pops[1..];
-            foreach (var (method, color) in new[] { (MultiPair, Orange), ("Locking_EnqueueDequeue_Int", Blue), ("RawLocked_EnqueueDequeue_Int", Gray) })
-                Series(lines, pops, p => latency[(method, p)], i => 76 + (i * 654d / 2), v => 372 - (Math.Min(v, 200) / 200 * 302), color, "3.5", labelOffset: -9);
+            UnbufferedLatency(lines);
             return;
         }
 
@@ -219,7 +253,29 @@ internal sealed class XeonCharts
         double X(int i) => left + (i * (double)span / 3);
         double Y(double value) => 392 - (Math.Min(value, maximum) / maximum * (392 - top));
         foreach (var (capacity, color, dash) in new[] { (0, Gray, "5 4"), (16, Orange, "") })
-            Series(lines, Pops, p => bitmask ? Get(capacity == 0 ? before : latency, (MultiPair, p)) : Get(bufferLatency, (element, capacity, p)), X, Y, color, "3", dash, labelOffset: -8);
+        {
+            Series(lines, Pops, p => LookupComparisonLatency(bitmask, element, capacity, p), X, Y, color, "3", dash, labelOffset: -8);
+        }
+    }
+
+    private void UnbufferedLatency(List<string> lines)
+    {
+        int[] pops = Pops[1..];
+        foreach (var (method, color) in new[] { (MultiPair, Orange), ("Locking_EnqueueDequeue_Int", Blue), ("RawLocked_EnqueueDequeue_Int", Gray) })
+        {
+            Series(lines, pops, p => latency[(method, p)], i => 76 + (i * 654d / 2), v => 372 - (Math.Min(v, 200) / 200 * 302), color, "3.5", labelOffset: -9);
+        }
+    }
+
+    private double? LookupComparisonLatency(bool bitmask, string element, int capacity, int population)
+    {
+        if (!bitmask)
+        {
+            return Get(bufferLatency, (element, capacity, population));
+        }
+
+        var source = capacity == 0 ? before : latency;
+        return Get(source, (MultiPair, population));
     }
 
     private void LowThread(List<string> lines, int index)

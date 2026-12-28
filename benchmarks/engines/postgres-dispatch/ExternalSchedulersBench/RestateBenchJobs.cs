@@ -59,11 +59,13 @@ internal static class RestateGates
     {
         long now = Stopwatch.GetTimestamp();
         Interlocked.CompareExchange(ref firstTick, now, 0);
-        if (Interlocked.Increment(ref completedJobs) >= targetJobs)
+        if (Interlocked.Increment(ref completedJobs) < targetJobs)
         {
-            Volatile.Write(ref doneTick, now);
-            jobsCompletedTcs.TrySetResult();
+            return;
         }
+
+        Volatile.Write(ref doneTick, now);
+        jobsCompletedTcs.TrySetResult();
     }
 
     public static Task WaitJobsCompletedAsync(CancellationToken ct) => jobsCompletedTcs.Task.WaitAsync(ct);

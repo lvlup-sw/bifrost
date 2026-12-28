@@ -209,13 +209,20 @@ internal sealed record SuiteWorkload(
                 {
                     Value = step.Name switch { "reserve" => 1000L + run, "charge" => 2000L + run, "fulfill" => 3000L + run, _ => -(1000L + run) },
                 });
-            }, run => compensated(run)
-                ? new RunFacts(-(1000L + run), new("reserve", 0, 1000L + run), new("charge", 1000L + run, 1000L + run))
+            }, run =>
+            {
+                if (compensated(run))
                 {
-                    Status = "Failed",
-                    Undo = new("release", 1000L + run, -(1000L + run)),
+                    return new RunFacts(-(1000L + run), new("reserve", 0, 1000L + run), new("charge", 1000L + run, 1000L + run))
+                    {
+                        Status = "Failed",
+                        Undo = new("release", 1000L + run, -(1000L + run)),
+                    };
                 }
-                : new RunFacts(3000L + run, new("reserve", 0, 1000L + run), new("charge", 1000L + run, 2000L + run, retried(run) ? 2 : 1), new("fulfill", 2000L + run, 3000L + run))) { Ends = (step, _) => step is "fulfill" or "release" };
+
+                int chargeAttempts = retried(run) ? 2 : 1;
+                return new RunFacts(3000L + run, new("reserve", 0, 1000L + run), new("charge", 1000L + run, 2000L + run, chargeAttempts), new("fulfill", 2000L + run, 3000L + run));
+            }) { Ends = (step, _) => step is "fulfill" or "release" };
         }
 
         SuiteWorkload Waiting(string table, string first, string last, JsonObject wait, string[] fields, Func<SuiteState, long> apply, Func<int, long> result)
@@ -225,9 +232,16 @@ internal sealed record SuiteWorkload(
                 Publishable(fields, jobs, (Main, first, [Do(first, Wait), wait, Do(last, End)])),
                 jobs,
                 run => Fresh(run) with { Due = fields.Contains("due") ? 0 : null, Nap = fields.Contains("nap") ? Duration(0) : null, Signal = fields.Contains("signal") ? 0 : null },
-                (step, _) => ValueTask.FromResult(step.Name == last
-                    ? step.State with { Value = apply(step.State) }
-                    : step.State with { Value = step.State.Index, Nap = step.State.Due is { } due ? Duration(Math.Max(0, due - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())) : null }),
+                (step, _) =>
+                {
+                    if (step.Name == last)
+                    {
+                        return ValueTask.FromResult(step.State with { Value = apply(step.State) });
+                    }
+
+                    string? nap = step.State.Due is { } due ? Duration(Math.Max(0, due - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())) : null;
+                    return ValueTask.FromResult(step.State with { Value = step.State.Index, Nap = nap });
+                },
                 run => new RunFacts(result(run), new(first, 0, run), new(last, run, result(run)))) { WakeStep = last, WaitTable = table };
         }
 

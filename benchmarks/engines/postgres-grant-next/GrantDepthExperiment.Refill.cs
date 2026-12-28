@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
-using Npgsql;
 using Bifrost.Durable.Allocation;
+using Bifrost.Postgres;
+using Npgsql;
+using NpgsqlTypes;
 
 namespace Bifrost.Durable.Tests;
 
@@ -19,30 +21,13 @@ public sealed partial class GrantDepthExperiment
         var commits = new ConcurrentQueue<(long At, int Delta)>();
         var pending = new List<Task<int>>();
         var settled = new HashSet<Guid>();
-        int granted = 0, grantCommits = 0, leaseCommits = 0, finishCommits = 0, retries = 0;
+        var counters = new int[2];
+        int granted = 0, grantCommits = 0, retries = 0;
         long start = Stopwatch.GetTimestamp();
         int open = limits.Pool;
         if (mode == "handoff")
         {
-            var live = await GrantBatchAsync(coordinator, null, limits.Pool, ct, indexedFront: indexedFront);
-            commits.Enqueue((Stopwatch.GetTimestamp(), live.Count));
-            grantCommits++;
-            while (live.Count > 0)
-            {
-                foreach (var ticket in live)
-                {
-                    if (keys[ticket.Invocation] != granted++ % 8 || !settled.Add(ticket.Invocation))
-                        throw new InvalidOperationException("Handoff lost strict rotation");
-                }
-
-                var (released, successors) = await HandoffAsync(coordinator, null, live, "tenant", "pool", ct, indexedFront);
-                if (!released.SetEquals(live.Select(item => item.Work))) throw new InvalidOperationException("Handoff lost a completion");
-                long commit = Stopwatch.GetTimestamp();
-                commits.Enqueue((commit, -released.Count));
-                if (successors.Count > 0) commits.Enqueue((commit, successors.Count));
-                finishCommits++;
-                live = successors;
-            }
+            (granted, grantCommits, counters[1]) = await RunHandoffLoopAsync(coordinator, limits.Pool, indexedFront, keys, settled, commits, ct);
         }
 
         while (mode != "handoff" && (granted < jobs || pending.Count != 0))
@@ -50,50 +35,11 @@ public sealed partial class GrantDepthExperiment
             if (open > 0 && granted < jobs)
             {
                 int wanted = Math.Min(open, jobs - granted);
-                var group = new List<Slot>();
-                if (mode == "sql")
-                {
-                    group = await GrantBatchAsync(coordinator, null, wanted, ct, indexedFront: indexedFront);
-                    if (group.Count != 0) grantCommits++;
-                }
-                else
-                {
-                    for (int i = 0; i < wanted; i++)
-                    {
-                        await using var tx = await coordinator.BeginTransactionAsync(ct);
-                        var next = await allocator.GrantNextWorkflowAsync(tx, "pool", limits,
-                            static (_, _) => ValueTask.FromResult<DateTimeOffset?>(DateTimeOffset.MaxValue), ct);
-                        if (next.Result.Receipt is not { } grant)
-                        {
-                            await tx.RollbackAsync(ct);
-                            break;
-                        }
-
-                        var lease = mode == "fused" ? await allocator.ClaimAsync(tx, "tenant", grant.WorkId, TimeSpan.FromMinutes(5), ct)
-                            ?? throw new InvalidOperationException("Missing combined lease") : null;
-                        await tx.CommitAsync(ct);
-                        var slot = new Slot(grant.InvocationId, grant.WorkId, lease?.LeaseId ?? Guid.Empty, lease?.Payload, lease?.ExpiresAt.UtcDateTime);
-                        group.Add(slot);
-                        commits.Enqueue((Stopwatch.GetTimestamp(), 1));
-                        grantCommits++;
-                    }
-                }
-
-                if (mode == "sql" && group.Count > 0)
-                {
-                    commits.Enqueue((Stopwatch.GetTimestamp(), group.Count));
-                    pending.Add(FinishAsync(group));
-                }
-
-                foreach (var item in group)
-                {
-                    if (mode != "sql") pending.Add(FinishAsync([item]));
-                    if (keys[item.Invocation] != granted++ % 8 || !settled.Add(item.Invocation))
-                        throw new InvalidOperationException("Incorrect fair winner or duplicate grant");
-                }
-
+                var (group, addedGrantCommits) = await AcquireGrantGroupAsync(coordinator, allocator, limits, mode, indexedFront, wanted, commits, ct);
+                grantCommits += addedGrantCommits;
+                granted = EnqueueGroupWork(source, allocator, mode, group, keys, settled, granted, commits, pending, counters, ct);
                 open -= group.Count;
-                if (group.Count < wanted) retries++;
+                retries += group.Count < wanted ? 1 : 0;
                 if (open > 0 && granted < jobs && group.Count == wanted) continue;
             }
 
@@ -104,17 +50,170 @@ public sealed partial class GrantDepthExperiment
 
             if (mode == "wave") await Task.WhenAll(pending);
             else await Task.WhenAny(pending);
-            for (int i = pending.Count - 1; i >= 0; i--)
-            {
-                if (!pending[i].IsCompleted) continue;
-#pragma warning disable VSTHRD003
-                open += await pending[i];
-#pragma warning restore VSTHRD003
-                pending.RemoveAt(i);
-            }
+            open += await HarvestCompletedTasksAsync(pending);
         }
 
-        long end = Stopwatch.GetTimestamp(), previous = start;
+        long end = Stopwatch.GetTimestamp();
+        var (active, issued, idle, maxSlotSeconds) = SummarizeCommitTimeline(commits, start, jobs, limits.Pool);
+        await VerifyAndWriteRefillCsvAsync(coordinator, path, arm, jobs, start, end, active, issued, idle, maxSlotSeconds, grantCommits, counters[0], counters[1], retries, ct);
+    }
+
+    private static async Task<(int Granted, int GrantCommits, int FinishCommits)> RunHandoffLoopAsync(
+        NpgsqlConnection coordinator,
+        int poolLimit,
+        bool indexedFront,
+        Dictionary<Guid, int> keys,
+        HashSet<Guid> settled,
+        ConcurrentQueue<(long At, int Delta)> commits,
+        CancellationToken ct)
+    {
+        var live = await GrantBatchAsync(coordinator, null, poolLimit, ct, indexedFront: indexedFront);
+        commits.Enqueue((Stopwatch.GetTimestamp(), live.Count));
+        int granted = 0, grantCommits = 1, finishCommits = 0;
+        while (live.Count > 0)
+        {
+            granted = AssertHandoffRotation(live, keys, settled, granted);
+            var (released, successors) = await HandoffAsync(coordinator, null, live, "tenant", "pool", ct, indexedFront);
+            AssertAllReleased(released, live);
+            long commit = Stopwatch.GetTimestamp();
+            commits.Enqueue((commit, -released.Count));
+            if (successors.Count > 0) commits.Enqueue((commit, successors.Count));
+            finishCommits++;
+            live = successors;
+        }
+
+        return (granted, grantCommits, finishCommits);
+    }
+
+    private static int AssertHandoffRotation(List<Slot> live, Dictionary<Guid, int> keys, HashSet<Guid> settled, int granted)
+    {
+        foreach (var ticket in live)
+        {
+            if (keys[ticket.Invocation] != granted++ % 8 || !settled.Add(ticket.Invocation))
+                throw new InvalidOperationException("Handoff lost strict rotation");
+        }
+
+        return granted;
+    }
+
+    private static void AssertAllReleased(HashSet<Guid> released, List<Slot> live)
+    {
+        if (!released.SetEquals(live.Select(item => item.Work)))
+            throw new InvalidOperationException("Handoff lost a completion");
+    }
+
+    private static async Task<(List<Slot> Group, int GrantCommits)> AcquireGrantGroupAsync(
+        NpgsqlConnection coordinator,
+        PostgresAllocator allocator,
+        AllocationLimits limits,
+        string mode,
+        bool indexedFront,
+        int wanted,
+        ConcurrentQueue<(long At, int Delta)> commits,
+        CancellationToken ct)
+    {
+        if (mode == "sql")
+        {
+            var sqlGroup = await GrantBatchAsync(coordinator, null, wanted, ct, indexedFront: indexedFront);
+            return (sqlGroup, sqlGroup.Count != 0 ? 1 : 0);
+        }
+
+        var group = new List<Slot>();
+        int grantCommits = 0;
+        for (int i = 0; i < wanted; i++)
+        {
+            var slot = await TryGrantSingleSlotAsync(coordinator, allocator, limits, mode, ct);
+            if (slot is null)
+            {
+                break;
+            }
+
+            group.Add(slot);
+            commits.Enqueue((Stopwatch.GetTimestamp(), 1));
+            grantCommits++;
+        }
+
+        return (group, grantCommits);
+    }
+
+    private static async Task<Slot?> TryGrantSingleSlotAsync(
+        NpgsqlConnection coordinator,
+        PostgresAllocator allocator,
+        AllocationLimits limits,
+        string mode,
+        CancellationToken ct)
+    {
+        await using var tx = await coordinator.BeginTransactionAsync(ct);
+        var next = await allocator.GrantNextWorkflowAsync(tx, "pool", limits,
+            static (_, _) => ValueTask.FromResult<DateTimeOffset?>(DateTimeOffset.MaxValue), ct);
+        if (next.Result.Receipt is not { } grant)
+        {
+            await tx.RollbackAsync(ct);
+            return null;
+        }
+
+        var lease = mode == "fused"
+            ? await allocator.ClaimAsync(tx, "tenant", grant.WorkId, TimeSpan.FromMinutes(5), ct) ?? throw new InvalidOperationException("Missing combined lease")
+            : null;
+        await FencedCommit.CommitOnceAsync(tx, ct);
+        return new Slot(grant.InvocationId, grant.WorkId, lease?.LeaseId ?? Guid.Empty, lease?.Payload, lease?.ExpiresAt.UtcDateTime);
+    }
+
+    private static int EnqueueGroupWork(
+        NpgsqlDataSource source,
+        PostgresAllocator allocator,
+        string mode,
+        List<Slot> group,
+        Dictionary<Guid, int> keys,
+        HashSet<Guid> settled,
+        int granted,
+        ConcurrentQueue<(long At, int Delta)> commits,
+        List<Task<int>> pending,
+        int[] counters,
+        CancellationToken ct)
+    {
+        if (mode == "sql" && group.Count > 0)
+        {
+            commits.Enqueue((Stopwatch.GetTimestamp(), group.Count));
+            pending.Add(FinishBatchAsync(source, allocator, mode, group, commits, counters, ct));
+        }
+
+        foreach (var item in group)
+        {
+            if (mode != "sql")
+            {
+                pending.Add(FinishBatchAsync(source, allocator, mode, [item], commits, counters, ct));
+            }
+
+            if (keys[item.Invocation] != granted++ % 8 || !settled.Add(item.Invocation))
+                throw new InvalidOperationException("Incorrect fair winner or duplicate grant");
+        }
+
+        return granted;
+    }
+
+    private static async Task<int> HarvestCompletedTasksAsync(List<Task<int>> pending)
+    {
+        int released = 0;
+        for (int i = pending.Count - 1; i >= 0; i--)
+        {
+            if (!pending[i].IsCompleted) continue;
+#pragma warning disable VSTHRD003
+            released += await pending[i];
+#pragma warning restore VSTHRD003
+            pending.RemoveAt(i);
+        }
+
+        return released;
+    }
+
+    private static (int Active, int Issued, double Idle, double MaxSlotSeconds) SummarizeCommitTimeline(
+        ConcurrentQueue<(long At, int Delta)> commits,
+        long start,
+        int jobs,
+        int poolCap)
+    {
+        long previous = start;
         int active = 0, issued = 0;
         double idle = 0, maxSlotSeconds = 0;
         foreach (var item in commits.OrderBy(e => e.At))
@@ -122,16 +221,36 @@ public sealed partial class GrantDepthExperiment
             if (issued < jobs)
             {
                 double seconds = Stopwatch.GetElapsedTime(previous, item.At).TotalSeconds;
-                idle += (limits.Pool - active) * seconds;
-                maxSlotSeconds += limits.Pool * seconds;
+                idle += (poolCap - active) * seconds;
+                maxSlotSeconds += poolCap * seconds;
             }
 
             if (item.Delta > 0) issued += item.Delta;
             active += item.Delta;
-            if (active < 0 || active > limits.Pool) throw new InvalidOperationException("Active allocation count out of range");
+            if (active < 0 || active > poolCap) throw new InvalidOperationException("Active allocation count out of range");
             previous = item.At;
         }
 
+        return (active, issued, idle, maxSlotSeconds);
+    }
+
+    private static async Task VerifyAndWriteRefillCsvAsync(
+        NpgsqlConnection coordinator,
+        string path,
+        string arm,
+        int jobs,
+        long start,
+        long end,
+        int active,
+        int issued,
+        double idle,
+        double maxSlotSeconds,
+        int grantCommits,
+        int leaseCommits,
+        int finishCommits,
+        int retries,
+        CancellationToken ct)
+    {
         await using var verify = new NpgsqlCommand("""
             SELECT count(*),count(DISTINCT i.work_id),count(*) FILTER (WHERE i.outcome_kind=1 AND i.ever_leased),
               (SELECT count(*) FROM bifrost_allocation.workflow_pending),
@@ -147,38 +266,55 @@ public sealed partial class GrantDepthExperiment
         double wall = Stopwatch.GetElapsedTime(start, end).TotalSeconds;
         await File.WriteAllTextAsync(path, FormattableString.Invariant(
             $"{jobs},{arm},{wall:F6},{jobs / wall:F3},{jobs / reader.GetDouble(6):F3},{idle:F6},{100 * idle / maxSlotSeconds:F2},{grantCommits},{leaseCommits},{finishCommits},{retries}\n"), ct);
+    }
 
-        async Task<int> FinishAsync(List<Slot> batch)
+    private static async Task<int> FinishBatchAsync(
+        NpgsqlDataSource source,
+        PostgresAllocator allocator,
+        string mode,
+        List<Slot> batch,
+        ConcurrentQueue<(long At, int Delta)> commits,
+        int[] counters,
+        CancellationToken ct)
+    {
+        await using var workerScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+        var worker = workerScope.Connection;
+        if (mode == "sql")
         {
-            await using var worker = await source.OpenConnectionAsync(ct);
-            if (mode == "sql")
-            {
-                var accepted = await CompleteBatchAsync(worker, null, batch, ct);
-                if (accepted != batch.Count) throw new InvalidOperationException("SQL completion lost a lease");
-            }
-            else
-            {
-                var item = batch.Single();
-                var id = item.Lease;
-                if (id == Guid.Empty)
-                {
-                    await using var claim = await worker.BeginTransactionAsync(ct);
-                    var lease = await allocator.ClaimAsync(claim, "tenant", item.Work, TimeSpan.FromMinutes(5), ct);
-                    await claim.CommitAsync(ct);
-                    id = lease?.LeaseId ?? throw new InvalidOperationException("Missing lease");
-                    Interlocked.Increment(ref leaseCommits);
-                }
-
-                await using var finish = await worker.BeginTransactionAsync(ct);
-                var outcome = await allocator.CompleteAsync(finish, "tenant", item.Work, id, new(AllocationOutcomeKind.Succeeded, "done"), ct);
-                if (outcome.Status != OutcomeStatus.Applied) throw new InvalidOperationException("Missing outcome");
-                await finish.CommitAsync(ct);
-            }
-
-            commits.Enqueue((Stopwatch.GetTimestamp(), -batch.Count));
-            Interlocked.Increment(ref finishCommits);
-            return batch.Count;
+            var accepted = await CompleteBatchAsync(worker, null, batch, ct);
+            if (accepted != batch.Count) throw new InvalidOperationException("SQL completion lost a lease");
         }
+        else
+        {
+            await ClaimAndCompleteSingleSlotAsync(worker, allocator, batch.Single(), counters, ct);
+        }
+
+        commits.Enqueue((Stopwatch.GetTimestamp(), -batch.Count));
+        Interlocked.Increment(ref counters[1]);
+        return batch.Count;
+    }
+
+    private static async Task ClaimAndCompleteSingleSlotAsync(
+        NpgsqlConnection worker,
+        PostgresAllocator allocator,
+        Slot item,
+        int[] counters,
+        CancellationToken ct)
+    {
+        var id = item.Lease;
+        if (id == Guid.Empty)
+        {
+            await using var claim = await worker.BeginTransactionAsync(ct);
+            var lease = await allocator.ClaimAsync(claim, "tenant", item.Work, TimeSpan.FromMinutes(5), ct);
+            await FencedCommit.CommitOnceAsync(claim, ct);
+            id = lease?.LeaseId ?? throw new InvalidOperationException("Missing lease");
+            Interlocked.Increment(ref counters[0]);
+        }
+
+        await using var finish = await worker.BeginTransactionAsync(ct);
+        var outcome = await allocator.CompleteAsync(finish, "tenant", item.Work, id, new(AllocationOutcomeKind.Succeeded, "done"), ct);
+        if (outcome.Status != OutcomeStatus.Applied) throw new InvalidOperationException("Missing outcome");
+        await FencedCommit.CommitOnceAsync(finish, ct);
     }
 
     internal static async Task InstallBatchAsync(NpgsqlConnection connection, CancellationToken ct)
@@ -205,11 +341,12 @@ public sealed partial class GrantDepthExperiment
         string pool = "pool", int poolCap = 4, int tenantCap = 4, bool indexedFront = false)
     {
         await using var command = new NpgsqlCommand("SELECT * FROM bifrost_allocation.bench_grant($1,$2,$3,$4,$5)", connection, tx);
-        command.Parameters.AddWithValue(pool);
-        command.Parameters.AddWithValue(count);
-        command.Parameters.AddWithValue(poolCap);
-        command.Parameters.AddWithValue(tenantCap);
-        command.Parameters.AddWithValue(indexedFront);
+        PgParamBuilder.For(command.Parameters)
+            .Text(pool)
+            .Int(count)
+            .Int(poolCap)
+            .Int(tenantCap)
+            .Bool(indexedFront);
         var slots = new List<Slot>();
         await using var rows = await command.ExecuteReaderAsync(ct);
         while (await rows.ReadAsync(ct)) slots.Add(new(rows.GetGuid(0), rows.GetGuid(1), rows.GetGuid(2), rows.GetString(3), rows.GetDateTime(4)));
@@ -220,11 +357,20 @@ public sealed partial class GrantDepthExperiment
         NpgsqlTransaction? tx, List<Slot> batch, string tenant, string pool, CancellationToken ct, bool indexedFront = false)
     {
         await using var command = new NpgsqlCommand("SELECT * FROM bifrost_allocation.bench_handoff($1,$2,$3,$4,4,4,$5)", connection, tx);
-        command.Parameters.AddWithValue(tenant);
-        command.Parameters.AddWithValue(pool);
-        command.Parameters.AddWithValue(batch.Select(x => x.Work).ToArray());
-        command.Parameters.AddWithValue(batch.Select(x => x.Lease).ToArray());
-        command.Parameters.AddWithValue(indexedFront);
+        using var works = PooledUnnestColumn<Guid>.Rent(batch.Count);
+        using var leases = PooledUnnestColumn<Guid>.Rent(batch.Count);
+        for (int i = 0; i < batch.Count; i++)
+        {
+            works[i] = batch[i].Work;
+            leases[i] = batch[i].Lease;
+        }
+
+        PgParamBuilder.For(command.Parameters)
+            .Text(tenant)
+            .Text(pool)
+            .Array(NpgsqlDbType.Uuid, works)
+            .Array(NpgsqlDbType.Uuid, leases)
+            .Bool(indexedFront);
         var released = new HashSet<Guid>();
         var successors = new List<Slot>();
         await using var rows = await command.ExecuteReaderAsync(ct);
@@ -240,9 +386,18 @@ public sealed partial class GrantDepthExperiment
     internal static async Task<int> CompleteBatchAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, List<Slot> batch, CancellationToken ct, string tenant = "tenant")
     {
         await using var command = new NpgsqlCommand("SELECT count(*) FROM bifrost_allocation.bench_complete($1,$2,$3)", connection, tx);
-        command.Parameters.AddWithValue(tenant);
-        command.Parameters.AddWithValue(batch.Select(x => x.Work).ToArray());
-        command.Parameters.AddWithValue(batch.Select(x => x.Lease).ToArray());
+        using var works = PooledUnnestColumn<Guid>.Rent(batch.Count);
+        using var leases = PooledUnnestColumn<Guid>.Rent(batch.Count);
+        for (int i = 0; i < batch.Count; i++)
+        {
+            works[i] = batch[i].Work;
+            leases[i] = batch[i].Lease;
+        }
+
+        PgParamBuilder.For(command.Parameters)
+            .Text(tenant)
+            .Array(NpgsqlDbType.Uuid, works)
+            .Array(NpgsqlDbType.Uuid, leases);
         return checked((int)(long)(await command.ExecuteScalarAsync(ct))!);
     }
 }

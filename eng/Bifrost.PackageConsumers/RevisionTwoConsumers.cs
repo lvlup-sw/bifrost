@@ -86,24 +86,31 @@ internal static class RevisionTwoConsumers
                 Require(lib.Value.GetProperty("type").GetString() == "package", $"{directory} references a source project.");
                 var id = lib.Name.Split('/');
                 names.Add(id[0]);
-                if (versions.TryGetValue(id[0], out var expected))
+                if (!versions.TryGetValue(id[0], out var expected))
                 {
-                    Require(id[1] == expected, $"Different restored version of {id[0]}.");
-                    var file = rows.Select(p => p.Key).Single(n => n.Equals(id[0] + "." + id[1] + ".nupkg", StringComparison.OrdinalIgnoreCase));
-                    Program.VerifyRestoredArchive(assets.RootElement.GetProperty("packageFolders"), lib.Value.GetProperty("path").GetString()!, lib.Name, Path.Combine(feed, file));
-                    if (id[0].Equals(Prefix, StringComparison.OrdinalIgnoreCase))
-                    {
-                        using var zip = ZipFile.OpenRead(Path.Combine(feed, file));
-                        Require(analyzers.All(n => zip.GetEntry(n) is not null), "The candidate is missing root analyzer assets.");
-                    }
-
-                    count++;
+                    continue;
                 }
+
+                Require(id[1] == expected, $"Different restored version of {id[0]}.");
+                var file = rows.Select(p => p.Key).Single(n => n.Equals(id[0] + "." + id[1] + ".nupkg", StringComparison.OrdinalIgnoreCase));
+                Program.VerifyRestoredArchive(assets.RootElement.GetProperty("packageFolders"), lib.Value.GetProperty("path").GetString()!, lib.Name, Path.Combine(feed, file));
+                if (id[0].Equals(Prefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    ProcessLib(file, feed, analyzers);
+                }
+
+                count++;
             }
 
             Require(!names.Any(n => forbidden.Any(p => n.StartsWith(p, StringComparison.OrdinalIgnoreCase))), $"{directory} contains an unrelated provider.");
             Console.WriteLine($"{Path.GetFileName(directory)}: {names.Count} packages, {count} candidate archives verified, zero project references");
             return names;
+
+            static void ProcessLib(string file, string feed, string[] analyzers)
+            {
+                using var zip = ZipFile.OpenRead(Path.Combine(feed, file));
+                Require(analyzers.All(n => zip.GetEntry(n) is not null), "The candidate is missing root analyzer assets.");
+            }
         }
 
         string Build(string project, params string[] extra)
@@ -145,15 +152,17 @@ internal static class RevisionTwoConsumers
             }
         }
 
-        if (rid is not null)
+        if (rid is null)
         {
-            const string Name = "Bifrost.PortableSchedule.AotSmoke";
-            var directory = Path.Combine(work, Name);
-            var project = CopyProject(Path.Combine(root, "samples", Name), directory);
-            RevisionTwoFeed.Run(directory, "dotnet", ["publish", project, "-c", "Release", "-r", rid, "-p:PublishAot=true", .. restore, .. properties, "-o", "native"]);
-            _ = Check(directory, ["Npgsql", "Marten", "Wolverine", "Quartz"]);
-            RevisionTwoFeed.Run(directory, Path.Combine(directory, "native", Name + (rid.StartsWith("win-", StringComparison.Ordinal) ? ".exe" : "")));
+            return;
         }
+
+        const string Name = "Bifrost.PortableSchedule.AotSmoke";
+        var aotDirectory = Path.Combine(work, Name);
+        var aotProject = CopyProject(Path.Combine(root, "samples", Name), aotDirectory);
+        RevisionTwoFeed.Run(aotDirectory, "dotnet", ["publish", aotProject, "-c", "Release", "-r", rid, "-p:PublishAot=true", .. restore, .. properties, "-o", "native"]);
+        _ = Check(aotDirectory, ["Npgsql", "Marten", "Wolverine", "Quartz"]);
+        RevisionTwoFeed.Run(aotDirectory, Path.Combine(aotDirectory, "native", Name + (rid.StartsWith("win-", StringComparison.Ordinal) ? ".exe" : "")));
     }
 
     internal static string[] AnalyzerAssets(JsonNode catalog)

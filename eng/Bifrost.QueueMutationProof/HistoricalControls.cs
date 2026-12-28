@@ -89,11 +89,8 @@ internal sealed class HistoricalControls(string root, string output)
             {
                 var build = await Program.CommandAsync(root, dotnet, ["build", $"src/{project}/{project}.csproj", "-c", config], false, 600);
                 File.WriteAllText(Path.Combine(output, $"{project}-build.log"), build.Text);
-                if (build.Code != 0)
+                if (HandleWrite(results, project, build, ref failed))
                 {
-                    Console.Write(build.Text);
-                    results.Add(new { project, stage = "build", exit = build.Code });
-                    failed = true;
                     continue;
                 }
             }
@@ -107,20 +104,42 @@ internal sealed class HistoricalControls(string root, string output)
                 var timer = Stopwatch.StartNew();
                 var run = await Program.CommandAsync(root, dotnet, command, false, 600);
                 File.WriteAllText(Path.Combine(output, name + ".log"), run.Text);
-                var counters = File.Exists(trx) ? XDocument.Load(trx).Descendants().FirstOrDefault(e => e.Name.LocalName == "Counters")?.Attributes().ToDictionary(a => a.Name.LocalName, a => a.Value) : null;
+                var counters = ProcessFile(trx);
                 results.Add(new { project, @class = name, command = new[] { dotnet }.Concat(command), exit = run.Code, counters = counters ?? [], seconds = Math.Round(timer.Elapsed.TotalSeconds, 3) });
                 var valid = run.Code == 0 && counters is not null && int.TryParse(counters.GetValueOrDefault("executed"), out int count) && count > 0;
                 Console.WriteLine($"{name}: exit={run.Code}");
-                if (!valid)
+                if (valid)
                 {
-                    Console.Write(run.Text);
-                    failed = true;
+                    continue;
                 }
+
+                Console.Write(run.Text);
+                failed = true;
             }
         }
 
         JsonFile(Path.Combine(output, "summary.json"), new { sourceSha = sha, dirty, configuration = config, seedMultiplier = Environment.GetEnvironmentVariable("BIFROST_INVARIANT_SEED_MULTIPLIER") ?? "1", results, elapsedSeconds = Math.Round(all.Elapsed.TotalSeconds, 3) });
         return failed ? 1 : 0;
+
+        static Dictionary<string, string>? ProcessFile(string trx)
+        {
+            var counters = File.Exists(trx) ? XDocument.Load(trx).Descendants().FirstOrDefault(e => e.Name.LocalName == "Counters")?.Attributes().ToDictionary(a => a.Name.LocalName, a => a.Value) : null;
+
+            return counters;
+        }
+
+        static bool HandleWrite(List<object> results, string project, (int Code, string Text) build, ref bool failed)
+        {
+            if (build.Code == 0)
+            {
+                return false;
+            }
+
+            Console.Write(build.Text);
+            results.Add(new { project, stage = "build", exit = build.Code });
+            failed = true;
+            return true;
+        }
     }
 
     private async Task LifecycleAsync()
@@ -205,61 +224,14 @@ internal sealed class HistoricalControls(string root, string output)
         {
             if (selection.Count > 0 && !selection.Contains(name)) continue;
             var config = item!.AsObject();
-            string Value(string key) => (string)config[key]!;
             var folder = Directory.CreateDirectory(Path.Combine(output, name)).FullName;
-            string fault = Path.Combine(root, "docs/testing/evidence/testgen-campaign/faults", Value("fault"));
-            string replayFile = Path.Combine(root, Value("replay_path"));
+            string fault = Path.Combine(root, "docs/testing/evidence/testgen-campaign/faults", (string)config["fault"]!);
+            string replayFile = Path.Combine(root, (string)config["replay_path"]!);
             Require(!File.Exists(replayFile), $"Replay target already exists: {replayFile}");
-            Task<(int Code, string Text)> Test(string key, string log) => NativeAsync(Value("project"), Value(key), Path.Combine(folder, log));
             var record = new JsonObject();
             try
             {
-                await Program.CommandAsync(root, "git", ["apply", fault]);
-                try
-                {
-                    var bad = await Test("cls", "fault.log");
-                    var found = Replays(bad.Text);
-                    if ((bool?)config["expect_fail"] == false)
-                    {
-                        Require(bad.Code == 0 && found.Length == 0, "Survivor control failed.");
-                        record["outcome"] = "survivor";
-                        record["suiteExit"] = bad.Code;
-                    }
-                    else
-                    {
-                        Require(bad.Code != 0 && found.Length > 0, "Fault produced no replayable failure.");
-                        var rec = found[0];
-                        var signature = (string)rec["signature"]!;
-                        Require(signature.Contains("oracle", StringComparison.Ordinal) || signature.Contains("state-mismatch", StringComparison.Ordinal), "Expected a model mismatch.");
-                        string request = Path.Combine(folder, "replay-request.json"), fixture = Path.Combine(folder, "replay.json");
-                        var req = JsonNode.Parse(File.ReadAllBytes(Path.Combine(root, Value("request"))))!;
-                        req["target"]!["path"] = Value("replay_path");
-                        req["target"]!["className"] = Value("replay_cls");
-                        JsonFile(request, req);
-                        JsonFile(fixture, rec);
-                        await ReplayAsync(testgen, request, fixture, (string)rec["caseId"]!, Path.Combine(folder, "generated.patch"));
-                        var replay = await Test("replay_cls", "replay-fault.log");
-                        Require(replay.Code != 0 && (string?)Replays(replay.Text).First()["signature"] == signature, "Different replay fault.");
-                        record["outcome"] = "killed+replayed";
-                        record["signature"] = signature;
-                        record["caseId"] = rec["caseId"]?.DeepClone();
-                        record["cases"] = (rec["cases"] ?? rec["histories"])?.DeepClone();
-                        record["reduction"] = rec["reduction"]?.DeepClone();
-                    }
-                }
-                finally
-                {
-                    await Program.CommandAsync(root, "git", ["apply", "-R", fault]);
-                }
-
-                if (File.Exists(replayFile))
-                {
-                    record["restoredReplayExit"] = (await Test("replay_cls", "restored-replay.log")).Code;
-                    Require((int?)record["restoredReplayExit"] == 0, "Restored replay failed.");
-                }
-
-                record["restoredExit"] = (await Test("cls", "restored.log")).Code;
-                Require((int?)record["restoredExit"] == 0, "Restored suite failed.");
+                await RunCampaignCaseAsync(config, folder, fault, replayFile, record);
             }
             finally
             {
@@ -271,5 +243,63 @@ internal sealed class HistoricalControls(string root, string output)
         }
 
         JsonFile(Path.Combine(output, "controls-summary.json"), summary);
+
+        async ValueTask RunCampaignCaseAsync(
+            JsonObject config,
+            string folder,
+            string fault,
+            string replayFile,
+            JsonObject record)
+        {
+            string Value(string key) => (string)config[key]!;
+            Task<(int Code, string Text)> Test(string key, string log) => NativeAsync(Value("project"), Value(key), Path.Combine(folder, log));
+
+            await Program.CommandAsync(root, "git", ["apply", fault]);
+            try
+            {
+                var bad = await Test("cls", "fault.log");
+                var found = Replays(bad.Text);
+                if ((bool?)config["expect_fail"] == false)
+                {
+                    Require(bad.Code == 0 && found.Length == 0, "Survivor control failed.");
+                    record["outcome"] = "survivor";
+                    record["suiteExit"] = bad.Code;
+                }
+                else
+                {
+                    Require(bad.Code != 0 && found.Length > 0, "Fault produced no replayable failure.");
+                    var rec = found[0];
+                    var signature = (string)rec["signature"]!;
+                    Require(signature.Contains("oracle", StringComparison.Ordinal) || signature.Contains("state-mismatch", StringComparison.Ordinal), "Expected a model mismatch.");
+                    string request = Path.Combine(folder, "replay-request.json"), fixture = Path.Combine(folder, "replay.json");
+                    var req = JsonNode.Parse(File.ReadAllBytes(Path.Combine(root, Value("request"))))!;
+                    req["target"]!["path"] = Value("replay_path");
+                    req["target"]!["className"] = Value("replay_cls");
+                    JsonFile(request, req);
+                    JsonFile(fixture, rec);
+                    await ReplayAsync(testgen, request, fixture, (string)rec["caseId"]!, Path.Combine(folder, "generated.patch"));
+                    var replay = await Test("replay_cls", "replay-fault.log");
+                    Require(replay.Code != 0 && (string?)Replays(replay.Text).First()["signature"] == signature, "Different replay fault.");
+                    record["outcome"] = "killed+replayed";
+                    record["signature"] = signature;
+                    record["caseId"] = rec["caseId"]?.DeepClone();
+                    record["cases"] = (rec["cases"] ?? rec["histories"])?.DeepClone();
+                    record["reduction"] = rec["reduction"]?.DeepClone();
+                }
+            }
+            finally
+            {
+                await Program.CommandAsync(root, "git", ["apply", "-R", fault]);
+            }
+
+            if (File.Exists(replayFile))
+            {
+                record["restoredReplayExit"] = (await Test("replay_cls", "restored-replay.log")).Code;
+                Require((int?)record["restoredReplayExit"] == 0, "Restored replay failed.");
+            }
+
+            record["restoredExit"] = (await Test("cls", "restored.log")).Code;
+            Require((int?)record["restoredExit"] == 0, "Restored suite failed.");
+        }
     }
 }

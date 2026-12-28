@@ -328,12 +328,8 @@ internal sealed class SuiteLoad(BenchProfile profile, int? producers = null)
         List<string> missing = [.. _openCalls.Keys.GroupBy(call => call.What).Select(calls => $"{calls.Key} calls that did not return: {Shown(calls.Select(call => call.Run))}.")];
         try
         {
-            IEnumerable<int>? finished = Finished is { } read ? await read(_warmingUp).WaitAsync(StoreAnswer) : _returned.IsEmpty ? null : _returned.Keys;
-            missing.Add(finished is null
-                ? $"{_calledRuns.Count} {kind} were started, and the driver knows of no finished one."
-                : _calledRuns.Keys.Except(finished).ToArray() is { Length: > 0 } open
-                    ? $"Started {kind} that are not terminal: {Shown(open)}."
-                    : $"All {_calledRuns.Count} started {kind} are terminal.");
+            IEnumerable<int>? finished = await ReadFinishedRunsAsync();
+            missing.Add(FormatFinishedSummary(kind, finished));
         }
         catch (Exception fault)
         {
@@ -341,12 +337,35 @@ internal sealed class SuiteLoad(BenchProfile profile, int? producers = null)
         }
 
         return string.Join(' ', missing);
+    }
 
-        static string Shown(IEnumerable<int> runs)
+    private async Task<IEnumerable<int>?> ReadFinishedRunsAsync()
+    {
+        if (Finished is { } read)
         {
-            int[] sorted = [.. runs.Order()];
-            return string.Join(", ", sorted.Take(ShownRuns)) + (sorted.Length > ShownRuns ? $" and {sorted.Length - ShownRuns} more" : string.Empty);
+            return await read(_warmingUp).WaitAsync(StoreAnswer);
         }
+
+        return _returned.IsEmpty ? null : _returned.Keys;
+    }
+
+    private string FormatFinishedSummary(string kind, IEnumerable<int>? finished)
+    {
+        if (finished is null)
+        {
+            return $"{_calledRuns.Count} {kind} were started, and the driver knows of no finished one.";
+        }
+
+        int[] open = [.. _calledRuns.Keys.Except(finished)];
+        return open.Length > 0
+            ? $"Started {kind} that are not terminal: {Shown(open)}."
+            : $"All {_calledRuns.Count} started {kind} are terminal.";
+    }
+
+    private static string Shown(IEnumerable<int> runs)
+    {
+        int[] sorted = [.. runs.Order()];
+        return string.Join(", ", sorted.Take(ShownRuns)) + (sorted.Length > ShownRuns ? $" and {sorted.Length - ShownRuns} more" : string.Empty);
     }
 
     /// <summary>
@@ -355,22 +374,26 @@ internal sealed class SuiteLoad(BenchProfile profile, int? producers = null)
     /// </summary>
     public void RunReturned(int run)
     {
-        if (_slots is { } slots && _returned.TryAdd(run, true))
+        if (_slots is not { } slots || !_returned.TryAdd(run, true))
         {
-            Interlocked.Increment(ref _returnedTotal);
-            slots.Release();
+            return;
         }
+
+        Interlocked.Increment(ref _returnedTotal);
+        slots.Release();
     }
 
     /// <summary>The refill signal of another worker process: how many runs of this load returned in all. Call it from one reader, in place of <see cref="RunReturned"/>.</summary>
     public void RunsReturned(long total)
     {
-        if (_slots is { } slots && total > _returnedTotal)
+        if (_slots is not { } slots || total <= _returnedTotal)
         {
-            int more = (int)(total - _returnedTotal);
-            Interlocked.Exchange(ref _returnedTotal, total);
-            slots.Release(more);
+            return;
         }
+
+        int more = (int)(total - _returnedTotal);
+        Interlocked.Exchange(ref _returnedTotal, total);
+        slots.Release(more);
     }
 
     private Task StartAllAsync(int runs, Func<int, Task> start, int clients)
@@ -403,21 +426,23 @@ internal sealed class SuiteLoad(BenchProfile profile, int? producers = null)
         });
     }
 
+    private static async Task RunClientLoopAsync(Func<Task> loop, Action stop)
+    {
+        try
+        {
+            await loop();
+        }
+        catch
+        {
+            stop();
+            throw;
+        }
+    }
+
     /// <summary>Runs one loop in each client. The first fault and the cell timeout stop the other loops.</summary>
     private async Task ProduceAsync(int clients, Func<Task> loop)
     {
-        Task loops = Task.WhenAll(Enumerable.Range(0, clients).Select(_ => Task.Run(async () =>
-        {
-            try
-            {
-                await loop();
-            }
-            catch
-            {
-                Stop();
-                throw;
-            }
-        })));
+        Task loops = Task.WhenAll(Enumerable.Range(0, clients).Select(_ => Task.Run(() => RunClientLoopAsync(loop, Stop))));
         if (await Task.WhenAny(loops, Task.Delay(Left)) != loops)
         {
             Stop();

@@ -1,5 +1,7 @@
 using System.Diagnostics;
+using Bifrost.Postgres;
 using Npgsql;
+using NpgsqlTypes;
 
 // Baseline pacing and per-item SQL used by the sustained comparison.
 internal static class Lane
@@ -36,13 +38,21 @@ internal static class Lane
         await using var command = new NpgsqlCommand(version.HasValue
             ? "SELECT * FROM drain($1,$2,$3,$4,$5)"
             : "SELECT * FROM finish($1,$2,$3)", db);
-        command.Parameters.AddWithValue(ids);
-        command.Parameters.AddWithValue(ids.Select(i => i + 100).ToArray());
-        command.Parameters.AddWithValue(term);
+        using var idsColumn = PooledUnnestColumn<int>.CopyFrom((ReadOnlySpan<int>)ids);
+        using var attemptsColumn = PooledUnnestColumn<int>.Rent(ids.Length);
+        for (int i = 0; i < ids.Length; i++)
+        {
+            attemptsColumn[i] = ids[i] + 100;
+        }
+
+        var p = PgParamBuilder.For(command.Parameters);
+        p.Array(NpgsqlDbType.Integer, idsColumn)
+            .Array(NpgsqlDbType.Integer, attemptsColumn)
+            .Int(term);
         if (version.HasValue)
         {
-            command.Parameters.AddWithValue(version.Value);
-            command.Parameters.AddWithValue(turn);
+            p.BigInt(version.Value)
+                .Int(turn);
         }
 
         var results = new string[ids.Length];

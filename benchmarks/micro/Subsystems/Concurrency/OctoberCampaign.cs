@@ -40,14 +40,7 @@ internal sealed partial class OctoberCampaign(string campaign, string destinatio
         {
             foreach (int t in Threads)
             {
-                var series = server.Find("scaling", "MultiQueueRelaxed", wl, t, 1, 0).Values;
-                var baseline = server.Find("scaling", "LockingBaseline", wl, t, 1, 0).Values;
-                foreach (var (a, b) in series.Zip(baseline)) ratios.Add(a / b, 0, wl, t);
-                if (wl == Workloads[0] && t > 1)
-                {
-                    var prior = server.Find("scaling", "MultiQueueRelaxed", wl, t / 2, 1, 0).Values;
-                    foreach (var (a, b) in series.Zip(prior)) doubling.Add(a / b, 0, t / 2, t);
-                }
+                RecordWorkloadThreadRatios(wl, t);
             }
         }
 
@@ -55,6 +48,27 @@ internal sealed partial class OctoberCampaign(string campaign, string destinatio
         WriteCharts();
         WriteReport();
         output.WriteLine(Invariant($"Aggregated {server.Count} server, {latency.Count} latency, {validation.Count} control groups into {destination}"));
+    }
+
+    private void RecordWorkloadThreadRatios(string wl, int t)
+    {
+        var series = server.Find("scaling", "MultiQueueRelaxed", wl, t, 1, 0).Values;
+        var baseline = server.Find("scaling", "LockingBaseline", wl, t, 1, 0).Values;
+        foreach (var (a, b) in series.Zip(baseline))
+        {
+            ratios.Add(a / b, 0, wl, t);
+        }
+
+        if (wl != Workloads[0] || t <= 1)
+        {
+            return;
+        }
+
+        var prior = server.Find("scaling", "MultiQueueRelaxed", wl, t / 2, 1, 0).Values;
+        foreach (var (a, b) in series.Zip(prior))
+        {
+            doubling.Add(a / b, 0, t / 2, t);
+        }
     }
 
     private string Read(string file) => File.ReadAllText(Path.Combine(campaign, file));
@@ -86,14 +100,34 @@ internal sealed partial class OctoberCampaign(string campaign, string destinatio
         {
             foreach (var (kind, file, count) in new[] { ("scaling", "throughput.csv", 96), ("stickiness", "throughput-stickiness.csv", 32), ("buffered", "throughput-buffered-ab.csv", 64) })
             {
-                var path = Path.Combine(campaign, $"current-{i}", kind, file);
-                var rows = BenchmarkCsv.Rows(path, true).ToList();
-                if (rows.Count != count) throw new InvalidDataException($"Unexpected row count in {path}: {rows.Count}");
-                foreach (var row in rows) server.Add(CampaignSvg.Parse(row["OpsPerSecond"]) / 1e6, 0, kind, row["Target"], row["Workload"], Integer(row["ThreadCount"]), Integer(row["Stickiness"]), Integer(row.GetValueOrDefault("BufferCapacity", "0")));
+                ReadServerKind(i, kind, file, count);
             }
         }
 
         server.Require(192, 4);
+    }
+
+    private void ReadServerKind(int runIndex, string kind, string file, int expectedCount)
+    {
+        var path = Path.Combine(campaign, $"current-{runIndex}", kind, file);
+        var rows = BenchmarkCsv.Rows(path, true).ToList();
+        if (rows.Count != expectedCount)
+        {
+            throw new InvalidDataException($"Unexpected row count in {path}: {rows.Count}");
+        }
+
+        foreach (var row in rows)
+        {
+            server.Add(
+                CampaignSvg.Parse(row["OpsPerSecond"]) / 1e6,
+                0,
+                kind,
+                row["Target"],
+                row["Workload"],
+                Integer(row["ThreadCount"]),
+                Integer(row["Stickiness"]),
+                Integer(row.GetValueOrDefault("BufferCapacity", "0")));
+        }
     }
 
     private void ReadLatency()
@@ -102,14 +136,32 @@ internal sealed partial class OctoberCampaign(string campaign, string destinatio
         {
             for (int i = 1; i <= 2; i++)
             {
-                var path = Path.Combine(campaign, $"{kind}-{i}", "results");
-                var rows = Directory.EnumerateFiles(path, "*-report.csv").SelectMany(file => BenchmarkCsv.Rows(file)).ToList();
-                if (rows.Count != count) throw new InvalidDataException($"Unexpected row count in {path}: {rows.Count}");
-                foreach (var row in rows) latency.Add(Quantity(row["Mean"], false), Quantity(row["Allocated"], true), kind, row["Method"], Integer(row["Population"]), Integer(row.GetValueOrDefault("BufferCapacity", "0")));
+                ReadLatencyRun(kind, count, i);
             }
         }
 
         latency.Require(40, 2);
+    }
+
+    private void ReadLatencyRun(string kind, int expectedCount, int runIndex)
+    {
+        var path = Path.Combine(campaign, $"{kind}-{runIndex}", "results");
+        var rows = Directory.EnumerateFiles(path, "*-report.csv").SelectMany(file => BenchmarkCsv.Rows(file)).ToList();
+        if (rows.Count != expectedCount)
+        {
+            throw new InvalidDataException($"Unexpected row count in {path}: {rows.Count}");
+        }
+
+        foreach (var row in rows)
+        {
+            latency.Add(
+                Quantity(row["Mean"], false),
+                Quantity(row["Allocated"], true),
+                kind,
+                row["Method"],
+                Integer(row["Population"]),
+                Integer(row.GetValueOrDefault("BufferCapacity", "0")));
+        }
     }
 
     private void ReadControls()
@@ -122,22 +174,57 @@ internal sealed partial class OctoberCampaign(string campaign, string destinatio
                 ?? throw new InvalidOperationException("validation-outputs.json deserialized to null.");
         foreach (var (name, body) in entries.OrderBy(x => x.Key, StringComparer.Ordinal))
         {
-            var match = Regex.Match(name, @"^validation-(\d+)-(\d+)-(original|current|old|preprofile)-(throughput|buffered-single|batch|batch-sparse|stripe)\.log$");
-            if (!match.Success) continue;
-            string family = Integer(match.Groups[2].Value) <= 4 ? "original-comparison" : "optimization-comparison";
-            foreach (string line in body.Split('\n'))
-            {
-                var fields = new Dictionary<string, string>();
-                foreach (Match field in Regex.Matches(line, @"(\w+)=([^\s]+)")) fields[field.Groups[1].Value] = field.Groups[2].Value;
-                foreach (var metric in new[] { "Mops", "pairMedianNs", "pairP90Ns", "stripeMedianNs", "medianNs" })
-                {
-                    if (fields.TryGetValue(metric, out var value))
-                        validation.Add(CampaignSvg.Parse(value), Integer(fields["allocated"]), family, match.Groups[3].Value, match.Groups[4].Value, fields.GetValueOrDefault("payload", "value"), fields.GetValueOrDefault("custom", "False"), Integer(fields.GetValueOrDefault("population", "4096")), Integer(fields.GetValueOrDefault("c", "0")), Integer(fields.GetValueOrDefault("threads", "1")), metric);
-                }
-            }
+            ParseControlEntry(name, body);
         }
 
         validation.Require(325, 6);
+    }
+
+    private void ParseControlEntry(string name, string body)
+    {
+        var match = Regex.Match(name, @"^validation-(\d+)-(\d+)-(original|current|old|preprofile)-(throughput|buffered-single|batch|batch-sparse|stripe)\.log$");
+        if (!match.Success)
+        {
+            return;
+        }
+
+        string family = Integer(match.Groups[2].Value) <= 4 ? "original-comparison" : "optimization-comparison";
+        string version = match.Groups[3].Value;
+        string mode = match.Groups[4].Value;
+        foreach (string line in body.Split('\n'))
+        {
+            RecordControlLine(family, version, mode, line);
+        }
+    }
+
+    private void RecordControlLine(string family, string version, string mode, string line)
+    {
+        var fields = new Dictionary<string, string>();
+        foreach (Match field in Regex.Matches(line, @"(\w+)=([^\s]+)"))
+        {
+            fields[field.Groups[1].Value] = field.Groups[2].Value;
+        }
+
+        foreach (var metric in new[] { "Mops", "pairMedianNs", "pairP90Ns", "stripeMedianNs", "medianNs" })
+        {
+            if (!fields.TryGetValue(metric, out var value))
+            {
+                continue;
+            }
+
+            validation.Add(
+                CampaignSvg.Parse(value),
+                Integer(fields["allocated"]),
+                family,
+                version,
+                mode,
+                fields.GetValueOrDefault("payload", "value"),
+                fields.GetValueOrDefault("custom", "False"),
+                Integer(fields.GetValueOrDefault("population", "4096")),
+                Integer(fields.GetValueOrDefault("c", "0")),
+                Integer(fields.GetValueOrDefault("threads", "1")),
+                metric);
+        }
     }
 
     private void Csv(string name, IEnumerable<Dictionary<string, object>> table)
@@ -160,42 +247,17 @@ internal sealed partial class OctoberCampaign(string campaign, string destinatio
     {
         using var cpuDoc = JsonDocument.Parse(Read("lscpu.json"));
         var cpu = new Dictionary<string, string>();
-        foreach (var r in cpuDoc.RootElement.GetProperty("lscpu").EnumerateArray()) cpu[r.GetProperty("field").GetString()!.TrimEnd(':')] = r.GetProperty("data").GetString()!;
+        foreach (var r in cpuDoc.RootElement.GetProperty("lscpu").EnumerateArray())
+        {
+            var field = r.GetProperty("field").GetString() ?? throw new InvalidDataException("Missing lscpu field.");
+            var data = r.GetProperty("data").GetString() ?? throw new InvalidDataException("Missing lscpu data.");
+            cpu[field.TrimEnd(':')] = data;
+        }
+
         var os = Read("os-release.txt").Split('\n').First(s => s.StartsWith("PRETTY_NAME=", StringComparison.Ordinal))[12..].Trim('"');
         var commit = Read("commit.txt").Trim();
         var maximumAllocation = latency.Rows.Max(r => (double)r["max_allocated_bytes"]);
-        using (var file = File.Create(Path.Combine(destination, "summary.json")))
-        using (var json = new Utf8JsonWriter(file, new() { Indented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
-        {
-            json.WriteStartObject();
-            json.WritePropertyName("cpu");
-            JsonSerializer.Serialize(json, cpu);
-            json.WriteString("source_commit", commit);
-            json.WriteNumber("server_groups", server.Count);
-            json.WriteNumber("latency_groups", latency.Count);
-            json.WriteNumber("validation_groups", validation.Count);
-            QueueConfirmationSummary.WriteNumber(json, "max_bdn_allocated_bytes", maximumAllocation);
-            foreach (var (property, groups) in new[] { ("server", server), ("latency", latency), ("validation", validation), ("speedups", ratios) })
-            {
-                json.WriteStartArray(property);
-                foreach (var row in groups.Rows)
-                {
-                    json.WriteStartObject();
-                    foreach (var (key, value) in row)
-                    {
-                        if (value is double number) QueueConfirmationSummary.WriteNumber(json, key, number);
-                        else if (value is int integer) json.WriteNumber(key, integer);
-                        else json.WriteString(key, (string)value);
-                    }
-
-                    json.WriteEndObject();
-                }
-
-                json.WriteEndArray();
-            }
-
-            json.WriteEndObject();
-        }
+        WriteSummaryJson(cpu, commit, maximumAllocation);
 
         var ends = Workloads.Select(w => server.Find("scaling", "MultiQueueRelaxed", w, 64, 1, 0)).ToArray();
         var endpoints = Workloads.Select(w => ratios.Find(w, 64).Mean).ToArray();
@@ -206,6 +268,59 @@ internal sealed partial class OctoberCampaign(string campaign, string destinatio
         using var reader = new StreamReader(resourceStream);
         string report = reader.ReadToEnd().Replace("{abstract}", abstractText, StringComparison.Ordinal).Replace("{commit}", commit, StringComparison.Ordinal).Replace("{cpu}", cpu["Model name"], StringComparison.Ordinal).Replace("{os}", os, StringComparison.Ordinal).Replace("{headline}", string.Join('\n', headline), StringComparison.Ordinal).Replace("{comparison}", Comparisons(false), StringComparison.Ordinal).Replace("{optimization}", Comparisons(true), StringComparison.Ordinal).Replace("{allocation}", CampaignSvg.Number(maximumAllocation, "G"), StringComparison.Ordinal);
         File.WriteAllText(Path.Combine(destination, "README.md"), report);
+    }
+
+    private void WriteSummaryJson(Dictionary<string, string> cpu, string commit, double maximumAllocation)
+    {
+        using var file = File.Create(Path.Combine(destination, "summary.json"));
+        using var json = new Utf8JsonWriter(file, new() { Indented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+        json.WriteStartObject();
+        json.WritePropertyName("cpu");
+        JsonSerializer.Serialize(json, cpu);
+        json.WriteString("source_commit", commit);
+        json.WriteNumber("server_groups", server.Count);
+        json.WriteNumber("latency_groups", latency.Count);
+        json.WriteNumber("validation_groups", validation.Count);
+        QueueConfirmationSummary.WriteNumber(json, "max_bdn_allocated_bytes", maximumAllocation);
+        foreach (var (property, groups) in new[] { ("server", server), ("latency", latency), ("validation", validation), ("speedups", ratios) })
+        {
+            WriteGroupRows(json, property, groups);
+        }
+
+        json.WriteEndObject();
+    }
+
+    private static void WriteGroupRows(Utf8JsonWriter json, string property, Groups groups)
+    {
+        json.WriteStartArray(property);
+        foreach (var row in groups.Rows)
+        {
+            WriteSummaryRow(json, row);
+        }
+
+        json.WriteEndArray();
+    }
+
+    private static void WriteSummaryRow(Utf8JsonWriter json, Dictionary<string, object> row)
+    {
+        json.WriteStartObject();
+        foreach (var (key, value) in row)
+        {
+            if (value is double number)
+            {
+                QueueConfirmationSummary.WriteNumber(json, key, number);
+            }
+            else if (value is int integer)
+            {
+                json.WriteNumber(key, integer);
+            }
+            else
+            {
+                json.WriteString(key, (string)value);
+            }
+        }
+
+        json.WriteEndObject();
     }
 
     private string Comparisons(bool optimization)

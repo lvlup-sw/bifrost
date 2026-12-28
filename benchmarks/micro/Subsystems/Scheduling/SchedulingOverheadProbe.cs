@@ -43,10 +43,7 @@ internal static class SchedulingOverheadProbe
 
             foreach (int backlog in new[] { 1, 100, 1_000, 1_000_000 })
             {
-                foreach (string cadence in repeat % 2 == 1 ? new[] { "cron", "interval" } : ["interval", "cron"])
-                {
-                    calendar.Add(await MeasureCalendarAsync(cadence, backlog, repeat, cancellationToken));
-                }
+                await MeasureCalendarBacklogAsync(calendar, backlog, repeat, cancellationToken);
             }
         }
 
@@ -60,6 +57,18 @@ internal static class SchedulingOverheadProbe
         };
         string json = JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
         await output.WriteLineAsync(json.AsMemory(), cancellationToken);
+    }
+
+    private static async Task MeasureCalendarBacklogAsync(
+        List<CalendarSample> calendar,
+        int backlog,
+        int repeat,
+        CancellationToken cancellationToken)
+    {
+        foreach (string cadence in repeat % 2 == 1 ? new[] { "cron", "interval" } : ["interval", "cron"])
+        {
+            calendar.Add(await MeasureCalendarAsync(cadence, backlog, repeat, cancellationToken));
+        }
     }
 
     private static async Task<UncontendedSample> MeasureRegistrationAsync(int repeat, CancellationToken cancellationToken)

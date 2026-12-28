@@ -30,30 +30,7 @@ internal static class PairedQueueSummary
             var processes = new Dictionary<Group, List<double>>();
             foreach (var row in BenchmarkCsv.Rows(Path.Combine(directory, run["file"])))
             {
-                var scenario = row["scenario"];
-                var elapsed = Number(row, "elapsed_ns");
-                var successes = Number(row, "successes");
-                var drain = scenario is "whole" or "legacy-clock" or "dense" or "tail";
-                var unit = drain ? "M removals/s" : scenario == "empty" ? "ns/attempt" : "ns/pair";
-                var key = new Group(scenario, Integer(row, "workers"), Integer(row, "stripes"), Integer(row, "buffer"),
-                    Integer(row, "population"), unit, run["variant"]);
-                var rate = drain ? Ratio(successes * 1000.0, elapsed) : Ratio(elapsed, scenario == "empty" ? Number(row, "failed") : successes);
-                if (!processes.TryGetValue(key, out var rates))
-                {
-                    processes.Add(key, rates = []);
-                }
-
-                rates.Add(rate);
-                if (!groups.TryGetValue(key, out var measurements))
-                {
-                    groups.Add(key, measurements = new Measurements());
-                }
-
-                if (unit == "ns/pair")
-                {
-                    var bytes = Ratio(Number(row, "allocated_bytes"), successes);
-                    measurements.MaxBytesPerPair = measurements.MaxBytesPerPair is { } maximum ? Math.Max(maximum, bytes) : bytes;
-                }
+                RecordRunRow(run, row, processes, groups);
             }
 
             foreach (var (key, rates) in processes)
@@ -72,6 +49,67 @@ internal static class PairedQueueSummary
             var bytes = measurements.MaxBytesPerPair?.ToString("F6", CultureInfo.InvariantCulture);
             output.Write(FormattableString.Invariant($"{Quote(key.Scenario)},{key.Workers},{key.Stripes},{key.Buffer},{key.Population},{key.Unit},{Quote(key.Variant)},{rates.Count},{Median(rates):F4},{rates.Min():F4},{rates.Max():F4},{bytes}\n"));
         }
+    }
+
+    private static void RecordRunRow(
+        Dictionary<string, string> run,
+        Dictionary<string, string> row,
+        Dictionary<Group, List<double>> processes,
+        Dictionary<Group, Measurements> groups)
+    {
+        var scenario = row["scenario"];
+        var elapsed = Number(row, "elapsed_ns");
+        var successes = Number(row, "successes");
+        var drain = scenario is "whole" or "legacy-clock" or "dense" or "tail";
+        var unit = GetScenarioUnit(drain, scenario);
+        var key = new Group(
+            scenario,
+            Integer(row, "workers"),
+            Integer(row, "stripes"),
+            Integer(row, "buffer"),
+            Integer(row, "population"),
+            unit,
+            run["variant"]);
+        var rate = ComputeScenarioRate(drain, scenario, elapsed, successes, row);
+        if (!processes.TryGetValue(key, out var rates))
+        {
+            processes.Add(key, rates = []);
+        }
+
+        rates.Add(rate);
+        if (!groups.TryGetValue(key, out var measurements))
+        {
+            groups.Add(key, measurements = new Measurements());
+        }
+
+        if (unit != "ns/pair")
+        {
+            return;
+        }
+
+        var bytes = Ratio(Number(row, "allocated_bytes"), successes);
+        measurements.MaxBytesPerPair = measurements.MaxBytesPerPair is { } maximum ? Math.Max(maximum, bytes) : bytes;
+    }
+
+    private static string GetScenarioUnit(bool drain, string scenario)
+    {
+        if (drain)
+        {
+            return "M removals/s";
+        }
+
+        return scenario == "empty" ? "ns/attempt" : "ns/pair";
+    }
+
+    private static double ComputeScenarioRate(bool drain, string scenario, long elapsed, long successes, Dictionary<string, string> row)
+    {
+        if (drain)
+        {
+            return Ratio(successes * 1000.0, elapsed);
+        }
+
+        long count = scenario == "empty" ? Number(row, "failed") : successes;
+        return Ratio(elapsed, count);
     }
 
     internal static double Median(List<double> values)

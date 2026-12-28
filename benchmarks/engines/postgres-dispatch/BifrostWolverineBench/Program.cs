@@ -22,7 +22,7 @@ internal static class Program
     {
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
         return SuiteCommand.Matches(args)
-            ? SuiteCommand.RunAsync(args, Arms, static profile => SuiteDriver.Effective(profile, new WolverineOrders()))
+            ? SuiteCommand.RunWithAsyncLimitsAsync(args, Arms, static profile => SuiteDriver.EffectiveAsync(profile, static _ => new WolverineOrders()))
             : throw new ArgumentException("Usage: BifrostWolverineBench suite-probe|suite-run --store <store.json> --cells <cells.json> --out <file>");
     }
 }

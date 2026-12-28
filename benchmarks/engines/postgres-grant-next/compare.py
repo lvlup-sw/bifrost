@@ -15,7 +15,9 @@ PROTOTYPE = "465bf23f3599fa9af901556f65b185e1767b39ea"
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 TEST_PROJECT = Path("tests/Bifrost.Durable.Tests")
-TEST_DLL = TEST_PROJECT / "bin/Release/net10.0/Bifrost.Durable.Tests.dll"
+HOSTED_DLL = TEST_PROJECT / "bin/Release/net10.0/Bifrost.Durable.Tests.dll"
+PROTOTYPE_DLL = TEST_PROJECT / "bin/Release/net10.0/Strategos.Durable.Tests.dll"
+PROTOTYPE_CONNECTION = "STRATEGOS_ALLOCATION_TEST_CONN"
 WARP_PROJECT = Path("src/benchmarks/Warp.Comparison")
 WARP_DLL = WARP_PROJECT / "bin/Release/net10.0/Warp.Comparison.dll"
 
@@ -30,6 +32,28 @@ def require_passes(log, count):
     summary = log.read_text()
     if not re.search(rf"^\s*succeeded:\s*{count}\s*$", summary, re.MULTILINE):
         raise RuntimeError(f"Expected {count} passing tests in {log}")
+
+
+def stage_prototype(dotnet, repo):
+    """The pin has Bifrost paths but still uses Strategos assemblies, namespaces and schema."""
+    project = repo / TEST_PROJECT
+
+    def source(name):
+        return (HERE / name).read_text(encoding="utf-8").replace("bifrost_allocation", "strategos_allocation")
+
+    patch = source("indexed.patch") + source("indexed-tests.patch")
+    subprocess.run(["git", "apply", "-"], cwd=repo, input=patch, text=True, check=True)
+    for name in ("indexed.sql", "batches.sql"):
+        (project / name).write_text(source(name), encoding="utf-8")
+    for name in ("GrantDepthExperiment.cs", "GrantDepthExperiment.Refill.cs", "GrantBatchRecovery.cs",
+                 "SqlBatchRecovery.cs"):
+        overlay = (source(name).replace("Bifrost.Durable.", "Strategos.Durable.")
+                   .replace("Bifrost.Execution.", "Strategos.Execution.")
+                   .replace("BIFROST_ALLOCATION_TEST_CONN", PROTOTYPE_CONNECTION))
+        (project / name).write_text(overlay, encoding="utf-8")
+    subprocess.run([dotnet, "msbuild", "eng/packaging/StagePostgresConsumer.targets", "-nologo",
+                    f"-p:ConsumerDirectory={project}"], cwd=ROOT, check=True)
+    return project / "indexed.sql"
 
 
 def add_warp_observer(repo):
@@ -68,10 +92,8 @@ def main():
         build(dotnet, hosted, TEST_PROJECT, out / "hosted-build.log")
         subprocess.run(["git", "checkout", "--quiet", "--detach", PROTOTYPE], cwd=bifrost, check=True)
         (out / "commits.txt").write_text(f"Bifrost hosted {bifrost_commit}\nBifrost prototype {PROTOTYPE}\nWarp {WARP}\n")
-        subprocess.run(["git", "apply", HERE / "indexed.patch", HERE / "indexed-tests.patch"], cwd=bifrost, check=True)
-        for filename in ("GrantDepthExperiment.cs", "GrantDepthExperiment.Refill.cs", "GrantBatchRecovery.cs",
-                         "SqlBatchRecovery.cs"):
-            shutil.copy(HERE / filename, bifrost / TEST_PROJECT)
+        schema = stage_prototype(dotnet, bifrost)
+        prototype_env = {**env, "BENCH_SCHEMA": str(schema)}
         build(dotnet, bifrost, TEST_PROJECT, out / "bifrost-build.log")
         cases = ["IndexedGrantAndCompletionBatchesRecoverTogether"]
         if args.refill:
@@ -80,8 +102,8 @@ def main():
             crash_log = out / (case + ".log")
             with crash_log.open("w") as log:
                 subprocess.run(["bash", "scripts/benchmarks/verify-postgresql-grant-recovery.sh", case], cwd=bifrost,
-                               check=True, stdout=log, stderr=subprocess.STDOUT, env={**env,
-                               "BENCH_SCHEMA": str(HERE / "indexed.sql"), "CONTAINER_ENGINE": args.engine,
+                               check=True, stdout=log, stderr=subprocess.STDOUT, env={**prototype_env,
+                               "CONTAINER_ENGINE": args.engine,
                                "PATH": str(Path(dotnet).parent) + os.pathsep + env["PATH"]})
             require_passes(crash_log, 1)
         subprocess.run(["git", "clone", "--quiet", "https://github.com/moberghr/warp.git", warp], check=True)
@@ -123,10 +145,10 @@ def main():
             if args.refill:
                 filters += "|SqlBatchMatchesFairRotationAndFences|ConcurrentSqlBatchesHonorLimitsAndExpiredLeases|ConcurrentHandoffsReplaceOnlyAcceptedCompletions"
             with (out / "index-fairness.log").open("w") as log:
-                subprocess.run([dotnet, bifrost / TEST_DLL, "--maximum-parallel-tests", "1", "--treenode-filter",
+                subprocess.run([dotnet, bifrost / PROTOTYPE_DLL, "--maximum-parallel-tests", "1", "--treenode-filter",
                                 "/*/*/PostgresAllocatorTests/(" + filters + ")"], stdout=log, stderr=subprocess.STDOUT,
-                               check=True, env={**env, "BIFROST_ALLOCATION_TEST_CONN": create("index_tests"),
-                               "BIFROST_TEST_INDEXED_TURNS": "1", "BENCH_SCHEMA": str(HERE / "indexed.sql"),
+                               check=True, env={**prototype_env, PROTOTYPE_CONNECTION: create("index_tests"),
+                               "BIFROST_TEST_INDEXED_TURNS": "1",
                                "BIFROST_PG_DISPATCH_CSV": str(out / "index-test")})
             require_passes(out / "index-fairness.log", 14 if args.refill else 8)
             warp_arms = ("warp-dispatcher",) if args.refill else ("warp-dispatcher", "warp-single-worker", "warp-dispatcher-prefetch")
@@ -153,14 +175,14 @@ def main():
                 for stage in (("seed", "drain") if size > 64 else (None,)):
                     log_path = out / (name + (".seed.log" if stage == "seed" else ".log"))
                     with log_path.open("w") as log:
-                        subprocess.run([dotnet, hosted / TEST_DLL, "--treenode-filter", "/*/*/WorkflowCoordinatorTests/DrainHostedGrantNext"],
+                        subprocess.run([dotnet, hosted / HOSTED_DLL, "--treenode-filter", "/*/*/WorkflowCoordinatorTests/DrainHostedGrantNext"],
                                        stdout=log, stderr=subprocess.STDOUT, check=True,
                                        env={**config, "BENCH_HOST_STAGE": stage} if stage else config)
                     require_passes(log_path, 1)
             if args.refill:
                 with (out / "hosted-gaps.csv").open("w") as log:
                     subprocess.run([sys.executable, HERE / "release_trace.py", out / "hosted64.csv"], stdout=log, check=True)
-                run_refill(dotnet, bifrost, out, env, create)
+                run_refill(dotnet, bifrost, out, prototype_env, create)
                 return
             with (out / "bifrost.csv").open("w") as results:
                 results.write("jobs,indexed,grant_batch,completion_batch,grant_tx,completion_tx,drain_s,"
@@ -171,11 +193,11 @@ def main():
                         conn = create(name)
                         create(name + "_warm")
                         output = out / (name + ".csv")
-                        config = {**env, "BIFROST_ALLOCATION_TEST_CONN": conn, "BENCH_INDEX": str(idx),
+                        config = {**prototype_env, PROTOTYPE_CONNECTION: conn, "BENCH_INDEX": str(idx),
                                   "BENCH_GRANTS": str(grant), "BENCH_COMPLETIONS": str(finish), "BENCH_JOBS": str(size),
-                                  "BIFROST_PG_DISPATCH_CSV": str(output), "BENCH_SCHEMA": str(HERE / "indexed.sql")}
+                                  "BIFROST_PG_DISPATCH_CSV": str(output)}
                         with (out / (name + ".log")).open("w") as log:
-                            subprocess.run([dotnet, bifrost / TEST_DLL, "--treenode-filter", "/*/*/GrantDepthExperiment/Drain"],
+                            subprocess.run([dotnet, bifrost / PROTOTYPE_DLL, "--treenode-filter", "/*/*/GrantDepthExperiment/Drain"],
                                            env=config, stdout=log, stderr=subprocess.STDOUT, check=True)
                         results.write(output.read_text())
                         results.flush()
@@ -195,11 +217,11 @@ def run_refill(dotnet, bifrost, out, env, create):
                 output = out / (name + ".csv")
                 log_path = out / (name + ".log")
                 with log_path.open("w") as log:
-                    subprocess.run([dotnet, bifrost / TEST_DLL, "--treenode-filter", "/*/*/GrantDepthExperiment/Drain"],
-                                   env={**env, "BIFROST_ALLOCATION_TEST_CONN": conn, "BENCH_MODE": arm,
+                    subprocess.run([dotnet, bifrost / PROTOTYPE_DLL, "--treenode-filter", "/*/*/GrantDepthExperiment/Drain"],
+                                   env={**env, PROTOTYPE_CONNECTION: conn, "BENCH_MODE": arm,
                                         "BENCH_INDEX": "1", "BENCH_GRANTS": "1", "BENCH_COMPLETIONS": "1",
-                                        "BENCH_JOBS": str(size), "BIFROST_PG_DISPATCH_CSV": str(output),
-                                        "BENCH_SCHEMA": str(HERE / "indexed.sql")}, stdout=log, stderr=subprocess.STDOUT, check=True)
+                                        "BENCH_JOBS": str(size), "BIFROST_PG_DISPATCH_CSV": str(output)},
+                                   stdout=log, stderr=subprocess.STDOUT, check=True)
                 require_passes(log_path, 1)
                 results.write(output.read_text())
                 results.flush()

@@ -5,9 +5,9 @@
 // =============================================================================
 
 using System.Collections.Concurrent;
-using System.Security.Cryptography;
-using System.Text;
 
+using Bifrost.Buffers;
+using Bifrost.Postgres;
 using Npgsql;
 using PostgresDispatchBench;
 
@@ -76,8 +76,8 @@ internal static class SuiteStore
 
     public static async Task<List<T>> ReadAsync<T>(string connectionString, string sql, Func<NpgsqlDataReader, T> read)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await using var command = new NpgsqlCommand(sql, connection);
         List<T> rows = [];
         await using NpgsqlDataReader reader = await command.ExecuteReaderAsync();
@@ -154,7 +154,7 @@ internal static class SuiteStore
 
         int attempts = SuiteCensus.Same(
             "attempts of retried steps",
-            want.SelectMany(run => run.Facts.Everything.Where(step => workload.StoresAttempts && step.Attempts > 1).SelectMany(step => Enumerable.Range(1, step.Attempts).Select(attempt => (run.Tenant, run.Run, step.Step, attempt)))),
+            want.SelectMany(run => run.Facts.Everything.Where(step => workload.StoresAttempts && step.Attempts > 1).SelectMany(step => ExpandAttempts(run.Tenant, run.Run, step.Step, step.Attempts))),
             (await ReadAsync(connectionString, Attempts, row => (Tenant: row.GetString(0), Run: row.GetInt32(1), Step: row.GetString(2), Attempt: row.GetInt32(3))))
                 .Where(attempt => attempt.Run < SuiteWorkload.WarmBase));
         int retried = want.Sum(run => run.Facts.Everything.Count(step => workload.StoresAttempts && step.Attempts > 1));
@@ -165,10 +165,13 @@ internal static class SuiteStore
             """, row => (row.GetString(0), row.GetString(1), row.GetString(2), row.GetString(3)));
         SuiteCensus.Same(
             "handler entries",
-            want.SelectMany(run => run.Facts.Everything.SelectMany(step => Enumerable.Range(1, step.Attempts).Select(attempt => (run.Tenant, run.Run, step.Step, attempt)))),
+            want.SelectMany(run => run.Facts.Everything.SelectMany(step => ExpandAttempts(run.Tenant, run.Run, step.Step, step.Attempts))),
             entries);
         return new SuiteFindings(runs.Where(run => run.Kind == "run").ToLookup(run => run.Tenant, run => run.Times), attempts - retried, compensations, children);
     }
+
+    private static IEnumerable<(string Tenant, int Run, string Step, int Attempt)> ExpandAttempts(string tenant, int run, string step, int attempts) =>
+        Enumerable.Range(1, attempts).Select(attempt => (tenant, run, step, attempt));
 
     /// <summary>Compares the rows of one query with one fact for each run.</summary>
     public static async Task<int> SameAsync<T>(string connectionString, string what, IEnumerable<T> expected, string sql, Func<NpgsqlDataReader, T> read)
@@ -192,7 +195,7 @@ internal static class SuiteStore
     }
 
     /// <summary>The identity of the decision <c>decision-&lt;i&gt;</c>. The server takes only a GUID.</summary>
-    public static Guid DecisionOf(int run) => new(SHA256.HashData(Encoding.UTF8.GetBytes($"decision-{run}")).AsSpan(0, 16));
+    public static Guid DecisionOf(int run) => Utf8Sha256.DeterministicGuid($"decision-{run}");
 }
 
 /// <summary>
@@ -243,18 +246,19 @@ internal sealed class SuiteBarrier(string connectionString)
     public async Task SettingsAsync(NpgsqlDataSource pool)
     {
         var database = new NpgsqlConnectionStringBuilder(connectionString);
-        await using NpgsqlConnection session = await pool.OpenConnectionAsync();
+        await using var sessionScope = await WorkflowConnectionScope.OpenAsync(pool);
+        var session = sessionScope.Connection;
         await CheckAsync(session, Settings, null, "on on on", "a session of the server read fsync, full_page_writes and synchronous_commit");
         await CheckAsync(session, Functions, null, "none", "the functions that name synchronous_commit were read");
-        await using var monitor = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(connectionString) { Database = "postgres" }.ConnectionString);
-        await monitor.OpenAsync();
+        await using var monitorScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(new NpgsqlConnectionStringBuilder(connectionString) { Database = "postgres" }.ConnectionString);
+        var monitor = monitorScope.Connection;
         await CheckAsync(monitor, Changes, database.Database, "none", "the statements that can change synchronous_commit were read");
     }
 
     private Task CheckAsync(string sql, string key, string want, string moment) => _connections.CallAsync(async () =>
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await CheckAsync(connection, sql, key, want, moment);
         return true;
     });
@@ -264,15 +268,17 @@ internal sealed class SuiteBarrier(string connectionString)
         await using var command = new NpgsqlCommand(sql, connection);
         if (key is not null)
         {
-            command.Parameters.AddWithValue(key);
+            Bifrost.Postgres.PgParamBuilder.For(command.Parameters).Text(key);
         }
 
         string have = await command.ExecuteScalarAsync() as string ?? "nothing";
-        if (have != want)
+        if (have == want)
         {
-            string problem = $"When {moment}, the store had '{have}' and not '{want}'.";
-            _broken.Enqueue(problem);
-            throw new InvalidOperationException(problem);
+            return;
         }
+
+        string problem = $"When {moment}, the store had '{have}' and not '{want}'.";
+        _broken.Enqueue(problem);
+        throw new InvalidOperationException(problem);
     }
 }

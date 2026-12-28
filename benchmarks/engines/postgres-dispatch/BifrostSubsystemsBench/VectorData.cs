@@ -1,6 +1,7 @@
 using System.Numerics.Tensors;
 using System.Text.Json.Serialization;
 
+using Bifrost.Numerics;
 using Bifrost.Ontology;
 using Bifrost.Ontology.Builder;
 using Bifrost.Ontology.ObjectSets;
@@ -94,17 +95,19 @@ internal sealed class VectorData
         var nearest = new PriorityQueue<string, float>();
         foreach (Document document in documents)
         {
-            if (category is null || document.Category == category)
+            if (category is not null && document.Category != category)
             {
-                float similarity = TensorPrimitives.CosineSimilarity(query, document.Embedding);
-                if (nearest.Count < topK)
-                {
-                    nearest.Enqueue(document.Id, similarity);
-                }
-                else
-                {
-                    nearest.EnqueueDequeue(document.Id, similarity);
-                }
+                continue;
+            }
+
+            float similarity = (float)VectorMath.CosineSimilarity(query, document.Embedding);
+            if (nearest.Count < topK)
+            {
+                nearest.Enqueue(document.Id, similarity);
+            }
+            else
+            {
+                nearest.EnqueueDequeue(document.Id, similarity);
             }
         }
 
