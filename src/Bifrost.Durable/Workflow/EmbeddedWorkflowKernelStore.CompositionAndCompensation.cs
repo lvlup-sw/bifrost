@@ -1245,34 +1245,88 @@ internal static partial class EmbeddedWorkflowKernelStore
         }
 
         bool review = outcome.Kind == AllocationOutcomeKind.ReviewRequired;
-        string stoppedJson = JsonSerializer.Serialize(
-            compStaged with
-            {
-                CompensationStepOrd = review ? compStaged.CompensationStepOrd : null,
-                RollbackCompleted = false,
-            },
-            DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch);
-        var stopped = new DurableCoordinator.EmbeddedKernelTransition(
-            expectedRevision,
-            run,
+        return new KernelRollbackStep(
+            StopRollback(payload, compStaged, review ? "ReviewRequired" : "Failed", payload.State, review ? compStaged.CompensationStepOrd : null, failure: null),
+            [],
+            Row: null,
+            RetryDelay: null);
+    }
+
+    /// <summary>
+    /// Makes the transition that ends the work of a compensation step while its rollback stays open. The staged data keeps
+    /// the identity of the rollback for the readers of the run.
+    /// </summary>
+    private static DurableCoordinator.EmbeddedKernelTransition StopRollback(
+        EmbeddedKernelStepPayload payload,
+        EmbeddedKernelStagedDispatch compStaged,
+        string status,
+        JsonElement state,
+        long? activeStep,
+        WorkflowKernel.DecisionFailure? failure) =>
+        new(
+            payload.ExpectedRunRevision,
+            payload.RunIdentity,
             payload.Inputs,
             payload.IngressActor,
             payload.WorkClass,
-            review ? "ReviewRequired" : "Failed",
-            payload.State,
+            status,
+            state,
             payload.LoopIterations,
             nextCursorId: null,
             nextIntent: null,
             deterministicRunId: null,
             originJson: null,
-            customStagedJson: stoppedJson);
-        return new KernelRollbackStep(stopped, [], Row: null, RetryDelay: null);
+            customStagedJson: JsonSerializer.Serialize(
+                compStaged with { CompensationStepOrd = activeStep, RollbackCompleted = false },
+                DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch))
+        {
+            Failure = failure,
+        };
+
+    /// <summary>
+    /// Plans the step after a compensation ran, and moves the run to review when a function of the program fails (DR-5).
+    /// The plan reads no store, so each exception other than a cancellation repeats on each try, and a retry would run the
+    /// compensation job that succeeded again. When the reducer of the job ran, its state and the mark of its entry commit
+    /// with the review. When it did not, the entry stays pending and the evidence holds the result of the job.
+    /// </summary>
+    private static KernelRollbackStep? PlanKernelCompensationOutcomeOrReview(
+        WorkflowActivationCatalog activations,
+        DurableDispatchRoutes? routes,
+        string defaultPool,
+        EmbeddedKernelStepPayload payload,
+        EmbeddedKernelStagedDispatch compStaged,
+        AllocationOutcome outcome,
+        DurableTypedResult? typedResult,
+        IReadOnlyList<KernelLedgerItem> pending,
+        DateTimeOffset nowUtc)
+    {
+        (JsonElement State, WorkflowKernel.KernelSideRecord Mark)? finished = null;
+        try
+        {
+            return PlanKernelCompensationOutcome(
+                activations, routes, defaultPool, payload, compStaged, outcome, typedResult, pending, nowUtc,
+                undone: (state, mark) => finished = (state, mark));
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            string? evidence = finished is null && typedResult is { } kept && kept.Value.ValueKind != JsonValueKind.Undefined
+                ? "{\"result\":" + kept.Value.GetRawText() + "}"
+                : null;
+            var failure = WorkflowKernel.DecisionFailure.Of(
+                error, WorkflowKernel.DecisionInputKind.Job, payload.Intent.Node, payload.Intent.InvocationId.ToString("D"), evidence);
+            return new KernelRollbackStep(
+                StopRollback(payload, compStaged, "ReviewRequired", finished?.State ?? payload.State, activeStep: null, failure),
+                finished is { } undo ? [undo.Mark] : [],
+                Row: null,
+                RetryDelay: null);
+        }
     }
 
     /// <summary>
-    /// Commits the outcome of a compensation step under its step lease: the step that
-    /// <see cref="PlanKernelCompensationOutcome"/> plans, as one call of <c>commit_transition_v1</c>.
+    /// Commits the outcome of a compensation step under its step lease, as <see cref="PlanKernelCompensationOutcome"/>
+    /// plans it, or the move to review when a function of the program fails.
     /// </summary>
+    /// <returns>True when the outcome committed. False when the program has no such compensation or the claim did not hold.</returns>
     internal static async Task<bool> CompleteKernelCompensationStepAsync(
         EmbeddedWorkflowKernelService kernelService,
         WorkflowKernel kernel,
@@ -1295,7 +1349,7 @@ internal static partial class EmbeddedWorkflowKernelStore
     {
         var pending = await ReadPendingKernelLedgerAsync(
             dataSource, tenant, kernelRun.WorkflowName, kernelRun.WorkflowVersion, kernelRun.Scope, cancellationToken);
-        if (PlanKernelCompensationOutcome(
+        if (PlanKernelCompensationOutcomeOrReview(
                 activations, routes, defaultPool, payload, compStaged, outcome, typedResult, pending, nowUtc) is not { } step)
         {
             return false;
