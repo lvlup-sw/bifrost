@@ -1068,8 +1068,8 @@ public sealed partial class WorkflowCoordinatorTests
             {
                 await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
                 var stopped = await EmbeddedWorkflowKernelStore.StopKernelWorkAsync(
-                    source, "svc", "t", "flow", 1, "a", U(102), Guid.CreateVersion7(), 0, "amy", "stop", intent, catalog, null, null, () => DateTimeOffset.UtcNow,
-                    async (commit, commitToken) =>
+                    source, "svc", "t", "flow", 1, "a", U(102), Guid.CreateVersion7(), 0, "amy", "stop", intent, catalog, null, null,
+                    TimeProvider.System, source, static async (source, commit, commitToken) =>
                     {
                         await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source, commitToken);
                         var connection = connectionScope.Connection;
@@ -1246,8 +1246,8 @@ public sealed partial class WorkflowCoordinatorTests
             else
             {
                 var stopped = await EmbeddedWorkflowKernelStore.StopKernelWorkAsync(
-                    source, "svc", "t", "flow", 1, "a", U(102), decision, 0, "amy", "stop", intent, catalog, null, null, () => DateTimeOffset.UtcNow,
-                    async (commit, commitToken) =>
+                    source, "svc", "t", "flow", 1, "a", U(102), decision, 0, "amy", "stop", intent, catalog, null, null,
+                    TimeProvider.System, source, static async (source, commit, commitToken) =>
                     {
                         await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source, commitToken);
                         var connection = connectionScope.Connection;

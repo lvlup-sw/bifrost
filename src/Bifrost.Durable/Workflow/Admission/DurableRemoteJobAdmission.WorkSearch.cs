@@ -46,12 +46,11 @@ internal sealed partial class DurableRemoteJobAdmission
 
         var selection = new RetainedWorkSelection(query.Job, query.Scope, query.Generation, query.AdmittedFrom,
             query.AdmittedBefore, query.Limit, query.State) { AllVersions = query.AllVersions };
-        return await this.SearchVisibleWorkAsync(principal, selection, query.AfterWorkId,
-            job => searchAccess!.AllowsAsync(principal, job, query.Scope, query.Generation, cancellationToken), cancellationToken);
+        return await this.SearchVisibleWorkAsync(principal, selection, query.AfterWorkId, cancellationToken);
     }
 
     private async ValueTask<WorkflowWorkSearchPage?> SearchVisibleWorkAsync(RemoteJobPrincipal principal,
-        RetainedWorkSelection selection, Guid? afterWorkId, Func<JobKeyV1, ValueTask<bool>> allows, CancellationToken cancellationToken)
+        RetainedWorkSelection selection, Guid? afterWorkId, CancellationToken cancellationToken)
     {
         var granted = new Dictionary<long, bool> { [selection.Job.Version] = true };
         AllocationReceipt? cursor = null;
@@ -60,7 +59,7 @@ internal sealed partial class DurableRemoteJobAdmission
             var visit = await this.ResolveWorkAsync(principal, selection.Job, workId, cancellationToken, selection.AllVersions);
             if (visit is null)
             {
-                cursor = await this.TryResolveKernelSearchCursorAsync(principal, selection, workId, allows, granted, cancellationToken);
+                cursor = await this.TryResolveKernelSearchCursorAsync(principal, selection, workId, granted, cancellationToken);
                 if (cursor is null)
                 {
                     return null;
@@ -69,9 +68,8 @@ internal sealed partial class DurableRemoteJobAdmission
             else
             {
                 long cursorVersion = visit.Visit.Intent.Job.Version;
-                await ProcessGrantedAsync(selection, allows, granted, cursorVersion);
-
-                var status = granted[cursorVersion] ? await this.ReadSearchStatusAsync(visit, selection, workId, cancellationToken) : null;
+                bool allowed = await this.AllowsVersionAsync(principal, selection, granted, cursorVersion, cancellationToken);
+                var status = allowed ? await this.ReadSearchStatusAsync(visit, selection, workId, cancellationToken) : null;
                 if (status is null)
                 {
                     return null;
@@ -98,7 +96,7 @@ internal sealed partial class DurableRemoteJobAdmission
                 }
 
                 var job = selection.Job with { Version = visit.Visit.Intent.Job.Version };
-                var allowed = await ProcessReceiptAsync(allows, granted, job);
+                var allowed = await this.AllowsVersionAsync(principal, selection, granted, job.Version, cancellationToken);
 
                 var status = allowed ? await this.ReadSearchStatusAsync(visit, selection, receipt.WorkId, cancellationToken) : null;
                 if (status is null)
@@ -112,7 +110,8 @@ internal sealed partial class DurableRemoteJobAdmission
                     continue;
                 }
 
-                if (ProcessReceipt(selection, visible, ref hasMoreDocuments))
+                hasMoreDocuments = visible.Count == selection.Limit;
+                if (hasMoreDocuments)
                 {
                     break;
                 }
@@ -149,46 +148,26 @@ internal sealed partial class DurableRemoteJobAdmission
             initialCursor,
             visible,
             hasMoreDocuments,
-            allows,
             granted,
             cancellationToken);
+    }
 
-        static bool ProcessReceipt(RetainedWorkSelection selection, List<JobStatusV1> visible, ref bool hasMoreDocuments)
+    /// <summary>Authorizes each distinct version once across the retained and kernel portions of this search.</summary>
+    private async ValueTask<bool> AllowsVersionAsync(
+        RemoteJobPrincipal principal, RetainedWorkSelection selection, Dictionary<long, bool> granted,
+        long version, CancellationToken cancellationToken)
+    {
+        if (granted.TryGetValue(version, out var allowed))
         {
-            if (!(visible.Count == selection.Limit))
-            {
-                return false;
-            }
-
-            hasMoreDocuments = true;
-            return true;
-        }
-
-        static async ValueTask<bool> ProcessReceiptAsync(
-            Func<JobKeyV1, ValueTask<bool>> allows,
-            Dictionary<long, bool> granted,
-            JobKeyV1 job)
-        {
-            if (!granted.TryGetValue(job.Version, out bool allowed))
-            {
-                allowed = await allows(job);
-                granted[job.Version] = allowed;
-            }
-
             return allowed;
         }
 
-        static async ValueTask ProcessGrantedAsync(
-            RetainedWorkSelection selection,
-            Func<JobKeyV1, ValueTask<bool>> allows,
-            Dictionary<long, bool> granted,
-            long cursorVersion)
-        {
-            if (!granted.ContainsKey(cursorVersion))
-            {
-                granted[cursorVersion] = await allows(selection.Job with { Version = cursorVersion });
-            }
-        }
+        var job = selection.Job with { Version = version };
+        allowed = selection.Generation is { } generation
+            ? await searchAccess!.AllowsAsync(principal, job, selection.Key, generation, cancellationToken)
+            : await poolSearchAccess!.AllowsAsync(principal, job, selection.Key, cancellationToken);
+        granted.Add(version, allowed);
+        return allowed;
     }
 
     private async Task<IReadOnlyList<AllocationReceipt>> ReadSearchBatchAsync(

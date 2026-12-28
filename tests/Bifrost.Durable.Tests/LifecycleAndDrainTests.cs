@@ -91,7 +91,7 @@ public sealed class LifecycleAndDrainTests
         var cancelled = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         TrackedLoopOwner.Publish(cancelled, Task.FromCanceled<int>(source.Token));
         var error = await Assert.That(() => cancelled.Task).Throws<OperationCanceledException>();
-        await Assert.That(error.CancellationToken).IsEqualTo(source.Token);
+        await Assert.That(error!.CancellationToken).IsEqualTo(source.Token);
 
         var pending = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         var observed = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
