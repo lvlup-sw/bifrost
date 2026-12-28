@@ -1,9 +1,10 @@
 <Project>
   <!-- Standalone probes and example applications consume the same internal SQL helpers
        without exposing them in a public package or granting the application friend access. -->
+  <!-- A friend of Bifrost sets BifrostUseCoreBuffers before this import, because it already sees RetryTiming. -->
   <ItemGroup>
     <Compile Include="$(MSBuildThisFileDirectory)../BifrostTransport/RetryTiming.cs"
-             Link="Shared/BifrostTransport/RetryTiming.cs" />
+             Condition="'$(BifrostUseCoreBuffers)' != 'true'" Link="Shared/BifrostTransport/RetryTiming.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)*.cs"
              Exclude="$(MSBuildThisFileDirectory)PostgresNotificationSession.cs"
              Link="Shared/Postgres/%(Filename)%(Extension)" />
