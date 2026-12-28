@@ -39,12 +39,12 @@ All Ring 1–3 projects (`src/`, `tests/`, `samples/`, `eng/`, `scripts/`, `veri
 
 Reach for these canonical owners first rather than raw APIs:
 
-- **SQL / Npgsql**: route through a declared `BFI001` store owner, `WorkflowConnectionScope`, and zero-alloc `SlotReservation` (`readonly struct`). Bind and read with `PgParamBuilder`, `PooledUnnestColumn<T>` and `PgRowReader` (no `AddWithValue`), quote with `PgIdentifier`, retry and commit with `PostgresTransientRetry` and `FencedCommit`, build data sources with `BifrostNpgsqlDataSourceDefaults`, and listen with `PostgresNotificationSession`.
+- **SQL / Npgsql**: route through a declared `BFI001` store owner, `WorkflowConnectionScope`, and zero-alloc `SlotReservation` (`readonly struct`). Bind and read with `PgParamBuilder`, `PooledUnnestColumn<T>`, `PooledUnnestBatch` and `PgRowReader` (no `AddWithValue`), quote with `PgIdentifier`, retry and commit with `PostgresTransientRetry` and `FencedCommit`, build data sources with `BifrostNpgsqlDataSourceDefaults`, and listen with `PostgresNotificationSession`.
 - **Buffers & streams**: use `PooledArrayLease<T>`, `ValueByteBuffer`, `PooledByteBufferWriter`, `BoundedStreamReader`, `BoundedNdjsonFrameReader`, `NdjsonPipeReader`, and `Utf8Sha256` instead of raw `ArrayPool<T>.Shared`, buffer-doubling read loops, or `SHA256.HashData` over `Encoding.UTF8.GetBytes`.
 - **JSON**: use `PooledJsonWriterScope`, `DetachedJson`, and `CanonicalJsonDigest` instead of `new Utf8JsonWriter`, `RootElement.Clone()`, or a second canonical writer.
 - **HTTP / ingress**: use `AuthenticatedRouteBuilders`, `BoundedIngress`, and `Http2RelayClient`.
 - **Loops & drains**: use `TrackedLoopOwner` and `BatchDrainRunner.ForEachIsolatedAsync` (no detached `Task.Run` or sync-over-async).
-- **Cancellation & gates**: use `DeadlineScope`, `ChannelCoalesceReader`, `AsyncMutex`, `KeyedAsyncMutex<TKey>`, and `AsyncMonotonicWakeSignal` instead of a linked `CancellationTokenSource`, `CancelAfter`, or `SemaphoreSlim`.
+- **Cancellation & gates**: use `DeadlineScope`, `ChannelCoalesceReader`, `AsyncPermitGate`, `AsyncMutex`, `KeyedAsyncMutex<TKey>`, and `AsyncMonotonicWakeSignal` instead of a linked `CancellationTokenSource`, `CancelAfter`, or `SemaphoreSlim`.
 - **Lifecycle & retry**: bind every disposable to `using var`, put a paired acquire and release in a `[ResourcePrimitive]` scope, and put a retry loop in a `[RetryPolicy]` driver (no inline `try`/`finally` teardown or loop-and-catch retry).
 - **Bitsets, graphs & vectors**: use `BitMask64`, `BoundedGraphWalk`, `DirectedCycleDetector`, and `VectorMath`.
 - **Roslyn**: use `RoslynUnwrap` and `RoslynSymbols` instead of `symbol.Locations[0]` or a hand-written unwrap loop.

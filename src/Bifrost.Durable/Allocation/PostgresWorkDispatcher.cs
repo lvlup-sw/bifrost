@@ -2834,7 +2834,6 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         ChannelWriter<AllocationCompletionItem> completionWriter,
         PumpState state)
     {
-        await state.HandlerSlots.WaitAsync(CancellationToken.None);
         AllocationOutcome outcome = await this.InvokeWorkerHandlerUnderSlotAsync(grant, state);
         if (grant.CompletedInline)
         {
@@ -2860,6 +2859,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
 
     private async ValueTask<AllocationOutcome> InvokeWorkerHandlerUnderSlotAsync(AllocatedWorkGrant grant, PumpState state)
     {
+        using var permit = await state.HandlerSlots.AcquireAsync(CancellationToken.None);
         using var slotScope = new WorkerHandlerSlotScope(state);
         try
         {
@@ -2892,7 +2892,6 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             }
 
             Interlocked.Decrement(ref active.ActiveWorkers);
-            active.HandlerSlots.Release();
         }
     }
 
@@ -5477,7 +5476,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         /// Limits running handlers to the configured worker count. Workers and inline wake handlers both take a slot, so
         /// prefetched leases do not add handler concurrency.
         /// </summary>
-        public readonly SemaphoreSlim HandlerSlots = new(workerCount, workerCount);
+        public readonly AsyncPermitGate HandlerSlots = new(workerCount);
         public readonly long? CompletionBudget = completionBudget;
         public int OutstandingLeases;
         public int QueuedForWorkers;
@@ -5561,20 +5560,21 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
 
     [MustScopeResource]
     [ResourcePrimitive]
-    private readonly struct WakeAsyncHandlerSlotScope(PumpState state) : IDisposable
+    private readonly struct WakeAsyncHandlerSlotScope(PumpState state, AsyncPermitGate.Lease permit) : IDisposable
     {
         public void Dispose()
         {
             Interlocked.Decrement(ref state.ActiveWorkers);
-            state.HandlerSlots.Release();
+            permit.Dispose();
         }
     }
 
     private static async Task<AllocationOutcome> AwaitWakeHandlerUnderSlotAsync(
         Task<AllocationOutcome>[] runningSnapshot,
-        PumpState state)
+        PumpState state,
+        AsyncPermitGate.Lease permit)
     {
-        using var slotScope = new WakeAsyncHandlerSlotScope(state);
+        using var slotScope = new WakeAsyncHandlerSlotScope(state, permit);
         try
         {
             return (await Task.WhenAll(runningSnapshot))[0];
@@ -5590,9 +5590,10 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         Task<AllocationOutcome>[] runningSnapshot,
         Task<bool>[] commitSnapshot,
         ChannelWriter<AllocationCompletionItem> completionWriter,
-        PumpState state)
+        PumpState state,
+        AsyncPermitGate.Lease permit)
     {
-        AllocationOutcome outcome = await AwaitWakeHandlerUnderSlotAsync(runningSnapshot, state);
+        AllocationOutcome outcome = await AwaitWakeHandlerUnderSlotAsync(runningSnapshot, state, permit);
         if (!(await Task.WhenAll(commitSnapshot))[0])
         {
             return;
@@ -5996,7 +5997,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
                     break;
                 }
 
-                if (!await state.HandlerSlots.WaitAsync(0, CancellationToken.None))
+                if (!state.HandlerSlots.TryAcquire(out var permit))
                 {
                     inlineState.AllSucceededSync = false;
                     break;
@@ -6004,6 +6005,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
 
                 await DispatchSingleInlineWakeGrantAsync(
                     destination[inlineState.NextIndex],
+                    permit,
                     inlineState,
                     handler,
                     inlineCompletions,
@@ -6020,6 +6022,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
 
         private static async ValueTask DispatchSingleInlineWakeGrantAsync(
             AllocatedWorkGrant grant,
+            AsyncPermitGate.Lease permit,
             InlineWakeExecutionState inlineState,
             Func<AllocatedWorkGrant, CancellationToken, ValueTask<AllocationOutcome>> handler,
             List<AllocationCompletionItem> inlineCompletions,
@@ -6027,15 +6030,16 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             PumpState state,
             TrackedLoopOwner observers)
         {
+            using var slot = ResourceAcquisition.Own(permit);
             ValueTask<AllocationOutcome> vt = InvokeInlineHandlerSafe(handler, grant);
             if (!vt.IsCompleted)
             {
-                inlineState.TrackPendingAsyncHandler(grant, vt.AsTask(), completionWriter, state, observers);
+                inlineState.TrackPendingAsyncHandler(grant, vt.AsTask(), completionWriter, state, observers, slot.Transfer());
                 return;
             }
 
             AllocationOutcome resolved = await AwaitCompletedInlineOutcomeSafeAsync(vt);
-            state.HandlerSlots.Release();
+            slot.Dispose();
             if (resolved.Kind != AllocationOutcomeKind.Succeeded || resolved.Reason is not null)
             {
                 inlineState.AllSucceededSync = false;
@@ -6200,7 +6204,8 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
                 Task<AllocationOutcome> runningTask,
                 ChannelWriter<AllocationCompletionItem> completionWriter,
                 PumpState state,
-                TrackedLoopOwner observers)
+                TrackedLoopOwner observers,
+                AsyncPermitGate.Lease permit)
             {
                 this.AllSucceededSync = false;
                 this.AsyncCount++;
@@ -6211,7 +6216,8 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
                     [runningTask],
                     [this.commitGate.Task],
                     completionWriter,
-                    state));
+                    state,
+                    permit));
             }
 
             public void PublishCommittedAsyncLeases(PumpState state)

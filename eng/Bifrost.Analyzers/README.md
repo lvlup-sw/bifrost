@@ -96,7 +96,7 @@ In product code, use `PooledJsonWriterScope` for writer lifetimes, `CanonicalJso
 
 ### BFI023, `CancellationAndDeadlineScopeRule`
 
-In product code, use `DeadlineScope` for linked and timed cancellation. Read a timed scope's token inside a `try` with a cancellation handler that uses `deadline.Translate(ex)` on the same scope and caught exception. A bounded cleanup can catch just the timeout with `when (deadline.Translate(ex) is TimeoutException)`. Raw semaphore gates and detached task stores also report BFI018 and BFI008 throughout Ring 1.
+In product code, use `DeadlineScope` for linked and timed cancellation. Read a timed scope's token inside a `try` with a cancellation handler that uses `deadline.Translate(ex)` on the same scope and caught exception. A bounded cleanup can catch just the timeout with `when (deadline.Translate(ex) is TimeoutException)`. All `SemaphoreSlim.WaitAsync` calls outside the shared gates report BFI018, including calls on parameters and counting semaphores. Use `AsyncMutex` for one caller or `AsyncPermitGate` for bounded concurrency. Detached task stores report BFI008 throughout Ring 1.
 
 ### BFI024, `BitsetAndGraphWalkRule`
 

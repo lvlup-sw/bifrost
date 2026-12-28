@@ -891,7 +891,7 @@ public sealed partial class CancellationAndDeadlineScopeRuleTests
     }
 
     [Test]
-    public async Task AWaitOnAVisibleWakeOrMutexIsReportedAndAWaitOnAThrottleIsNot()
+    public async Task EveryAsyncWaitRequiresAnOwnerIncludingAliasesAndCountingGates()
     {
         const string source = """
             using System;
@@ -923,11 +923,16 @@ public sealed partial class CancellationAndDeadlineScopeRuleTests
 
                 public async Task Throttle(SemaphoreSlim borrowed, CancellationToken ct)
                 {
-                    await this.throttle.WaitAsync(ct);
+                    await this.throttle.WaitAsync(ct); /*18*/
                     this.throttle.Release();
-                    await borrowed.WaitAsync(ct);
+                    await borrowed.WaitAsync(ct); /*18*/
                     using var slots = new SemaphoreSlim(3, 3);
-                    await slots.WaitAsync(ct);
+                    await slots.WaitAsync(ct); /*18*/
+                    Func<Task> alias = borrowed.WaitAsync; /*18*/
+                    await alias();
+                    await (ct.IsCancellationRequested ? slots : borrowed).WaitAsync(ct); /*18*/
+                    slots.Wait(0);
+                    slots.Release();
                 }
 
                 public Task Leaked(AsyncMutex owner, CancellationToken ct) => owner.Gate.WaitAsync(ct); /*18*/
@@ -954,6 +959,7 @@ public sealed partial class CancellationAndDeadlineScopeRuleTests
         await Assert.That(messages).Contains(message => message.Contains("'SemaphoreSlim.WaitAsync on the SemaphoreSlim(1, 1) mutex mutex' introduces a concurrency race", StringComparison.Ordinal));
         await Assert.That(messages).Contains(message => message.Contains("'SemaphoreSlim.WaitAsync on the SemaphoreSlim(0, ...) wake signal wake'", StringComparison.Ordinal));
         await Assert.That(messages).Contains(message => message.Contains("'SemaphoreSlim.WaitAsync on the semaphore Gate of owner AsyncMutex'", StringComparison.Ordinal));
+        await Assert.That(messages).Contains(message => message.Contains("use AsyncPermitGate.AcquireAsync or AsyncMutex.AcquireAsync instead", StringComparison.Ordinal));
     }
 
     [Test]
@@ -1027,7 +1033,7 @@ public sealed partial class CancellationAndDeadlineScopeRuleTests
                 public async Task<bool> RollForwardAsync(string pool, CancellationToken ct)
                 {
                     SemaphoreSlim gate = ResizeGates.GetOrAdd(pool, static _ => new SemaphoreSlim(1, 1)); /*18*/
-                    await gate.WaitAsync(ct);
+                    await gate.WaitAsync(ct); /*18*/
                     try
                     {
                         await Task.Yield();
@@ -1431,6 +1437,7 @@ public sealed partial class CancellationAndDeadlineScopeRuleTests
         [
             "Bifrost.Concurrency.AsyncMonotonicWakeSignal",
             "Bifrost.Concurrency.AsyncMutex",
+            "Bifrost.Concurrency.AsyncPermitGate",
             "Bifrost.Concurrency.KeyedAsyncMutex`1",
         ]);
         await Assert.That(rule.List(CancellationAndDeadlineScopeRule.TaskOwnersList)).IsEquivalentTo(["Bifrost.Concurrency.TrackedLoopOwner"]);

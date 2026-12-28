@@ -34,9 +34,27 @@ internal class AsyncPermitGate(int capacity) : IDisposable
     /// <summary>Asynchronously acquires a permit and returns an RAII <see cref="Lease"/>.</summary>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>A scoped <see cref="Lease"/> releasing a permit on disposal.</returns>
-    public async ValueTask<Lease> AcquireAsync(CancellationToken cancellationToken = default)
+    public ValueTask<Lease> AcquireAsync(CancellationToken cancellationToken = default) =>
+        this.AcquireCoreAsync(null, cancellationToken);
+
+    /// <summary>
+    /// Waits for a permit only if the combined budget for holders and waiters admits the caller.
+    /// Rejection returns a default lease without entering the semaphore queue.
+    /// </summary>
+    internal ValueTask<Lease> TryAcquireAsync(int maximumOutstanding, CancellationToken cancellationToken)
     {
-        this.Reserve();
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumOutstanding);
+        cancellationToken.ThrowIfCancellationRequested();
+        return this.AcquireCoreAsync(maximumOutstanding, cancellationToken);
+    }
+
+    private async ValueTask<Lease> AcquireCoreAsync(int? maximumOutstanding, CancellationToken cancellationToken)
+    {
+        if (!this.Reserve(maximumOutstanding))
+        {
+            return default;
+        }
+
         try
         {
             await this.semaphore.WaitAsync(cancellationToken);
@@ -134,15 +152,20 @@ internal class AsyncPermitGate(int capacity) : IDisposable
         }
     }
 
-    private void Reserve()
+    private bool Reserve(int? maximumOutstanding = null)
     {
         int current;
         do
         {
             current = Volatile.Read(ref this.borrowers);
             ObjectDisposedException.ThrowIf(current < 0, this);
+            if (current >= maximumOutstanding)
+            {
+                return false;
+            }
         }
         while (Interlocked.CompareExchange(ref this.borrowers, checked(current + 1), current) != current);
+        return true;
     }
 
     private void DropReservation()
@@ -183,6 +206,9 @@ internal class AsyncPermitGate(int capacity) : IDisposable
             this.owner = owner;
             this.token = PooledLeaseToken.Acquire();
         }
+
+        /// <summary>Gets whether the caller acquired a permit that is still active.</summary>
+        internal bool Granted => this.token.IsActive;
 
         /// <summary>Releases a permit exactly once.</summary>
         public void Dispose()

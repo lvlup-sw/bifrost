@@ -1508,6 +1508,7 @@
         "semaphoreOwners": [
           "Bifrost.Concurrency.AsyncMonotonicWakeSignal",
           "Bifrost.Concurrency.AsyncMutex",
+          "Bifrost.Concurrency.AsyncPermitGate",
           "Bifrost.Concurrency.KeyedAsyncMutex`1"
         ],
         "taskOwners": [

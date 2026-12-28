@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Transactions;
 using Bifrost.Concurrency;
-using Bifrost.Conventions;
 using Bifrost.Postgres;
 using Npgsql;
 
@@ -23,9 +22,8 @@ public enum ProducerAdmissionResult
 public sealed class ProducerAdmission : IDisposable
 {
     internal static readonly ActivitySource Trace = ProcessLifetime.Own(new ActivitySource("Bifrost.Durable.Producer")).Value;
-    private readonly SemaphoreSlim writers;
+    private readonly AsyncPermitGate writers;
     private readonly int capacity;
-    private int outstanding;
 
     /// <summary>Reserves pool slots for renewal and recovery. At most queueLimit additional writers may wait.</summary>
     public ProducerAdmission(NpgsqlDataSource source, int reservedConnections, int queueLimit)
@@ -39,10 +37,9 @@ public sealed class ProducerAdmission : IDisposable
         ArgumentOutOfRangeException.ThrowIfNegative(queueLimit);
         var slots = settings.MaxPoolSize - reservedConnections;
         this.capacity = checked(slots + queueLimit);
-        this.writers = new(slots, slots);
+        this.writers = new(slots);
         this.Source = source;
     }
-
 
     internal NpgsqlDataSource Source { get; }
 
@@ -60,39 +57,12 @@ public sealed class ProducerAdmission : IDisposable
     /// <inheritdoc/>
     public void Dispose() => this.writers.Dispose();
 
-    private async Task<bool> EnterAsync(CancellationToken token)
-    {
-        token.ThrowIfCancellationRequested();
-        if (Interlocked.Increment(ref this.outstanding) > this.capacity)
-        {
-            Interlocked.Decrement(ref this.outstanding);
-            return false;
-        }
-
-        try
-        {
-            await this.writers.WaitAsync(token);
-            return true;
-        }
-        catch
-        {
-            Interlocked.Decrement(ref this.outstanding);
-            throw;
-        }
-    }
-
-    internal async ValueTask<Permit> AcquireAsync(CancellationToken token)
+    internal async ValueTask<AsyncPermitGate.Lease> AcquireAsync(CancellationToken token)
     {
         using var acquisition = Trace.StartActivity("producer.acquire");
         try
         {
-            if (await this.EnterAsync(token))
-            {
-                return new Permit(this);
-            }
-
-            acquisition?.SetTag("outcome", "overloaded");
-            return default;
+            return RecordAdmission(await this.writers.TryAcquireAsync(this.capacity, token), acquisition);
         }
         catch (OperationCanceledException)
         {
@@ -101,19 +71,14 @@ public sealed class ProducerAdmission : IDisposable
         }
     }
 
-    [MustScopeResource]
-    [ResourcePrimitive]
-    internal readonly struct Permit(ProducerAdmission? owner) : IDisposable
+    private static AsyncPermitGate.Lease RecordAdmission(AsyncPermitGate.Lease permit, Activity? acquisition)
     {
-        internal bool Granted => owner is not null;
+        if (!permit.Granted)
+        {
+            acquisition?.SetTag("outcome", "overloaded");
+        }
 
-        public void Dispose() => owner?.Exit();
-    }
-
-    private void Exit()
-    {
-        this.writers.Release();
-        Interlocked.Decrement(ref this.outstanding);
+        return permit;
     }
 }
 

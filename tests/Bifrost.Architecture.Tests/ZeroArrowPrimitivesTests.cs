@@ -849,6 +849,30 @@ public sealed class ZeroArrowPrimitivesTests
     }
 
     [Test]
+    public async Task BoundedAdmissionCountsWaitersAndReclaimsTheirBudgetOnCancel()
+    {
+        using var gate = new AsyncPermitGate(1);
+        using var owner = await gate.TryAcquireAsync(2, CancellationToken.None);
+        using var cancellation = new CancellationTokenSource();
+        var pending = gate.TryAcquireAsync(2, cancellation.Token).AsTask();
+        await Assert.That(pending.IsCompleted).IsFalse();
+        using var excess = await gate.TryAcquireAsync(2, CancellationToken.None);
+        await Assert.That(excess.Granted).IsFalse();
+        await cancellation.CancelAsync();
+        await Assert.That(() => pending).Throws<OperationCanceledException>();
+
+        var next = gate.TryAcquireAsync(2, CancellationToken.None).AsTask();
+        await Assert.That(next.IsCompleted).IsFalse();
+        owner.Dispose();
+        using var holder = await next.WaitAsync(TimeSpan.FromSeconds(5));
+        await Assert.That(holder.Granted).IsTrue();
+        owner.Dispose();
+        await Assert.That(owner.Granted).IsFalse();
+        using var rejected = await gate.TryAcquireAsync(1, CancellationToken.None);
+        await Assert.That(rejected.Granted).IsFalse();
+    }
+
+    [Test]
     public async Task TwoPermitsStayIndependentDuringShutdown()
     {
         using var gate = new AsyncPermitGate(2);

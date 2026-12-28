@@ -35,15 +35,15 @@ The C# owners are source-shared from `src/Shared/` unless the table gives anothe
 
 | # | Hazard class | Canonical owner | Rule |
 |---|---|---|---|
-| 1 | A raw connection open that bypasses the pool re-entrancy check | `WorkflowConnectionScope` (`OpenAsync`, and `OpenDedicatedAsync` for an unpooled `LISTEN` session) | `BFI011` (tightened) |
+| 1 | A raw connection open that bypasses the pool re-entrancy check | `WorkflowConnectionScope` with `OpenAsync` for scoped work, `OpenRetainedAsync` or `OpenRetainedScopeAsync` for a session handed to a long-lived owner, and `OpenDedicatedAsync` for an unpooled `LISTEN` session | `BFI011` (tightened) |
 | 2 | A manual buffer that grows over a stream, hand-written NDJSON framing, or a copy of a pooled `IBufferWriter<byte>` | `BoundedStreamReader`, `BoundedNdjsonFrameReader`, `NdjsonPipeReader`, `PooledByteBufferWriter`; at the HTTP boundary, `BoundedIngress` and `Http2RelayClient` (`src/Bifrost.Server/`) | `BFI012` (tightened), `BFI021` |
 | 3 | A retry loop over a transient PostgreSQL fault, or a commit inside the retried block | `PostgresTransientRetry` with `ScopedPgTransaction`, and `FencedCommit` | `BFI020` |
-| 4 | A fresh array for each `UNNEST` column, a raw `IsDBNull` check, or `AddWithValue` | `PgParamBuilder`, `PooledUnnestColumn<T>`, `PgRowReader` | `BFI020`, `BFI011` |
+| 4 | A fresh array for each `UNNEST` column, a raw `IsDBNull` check, or `AddWithValue` | `PgParamBuilder`, `PooledUnnestColumn<T>`, `PooledUnnestBatch`, `PgRowReader` | `BFI020`, `BFI011` |
 | 5 | A `[ThreadStatic]` `Utf8JsonWriter` cache, a second canonical JSON writer, or `JsonDocument.Parse(...).RootElement.Clone()` | `PooledJsonWriterScope`, `CanonicalJsonDigest` (`src/Bifrost.Durable/Workflow/Execution/`), `DetachedJson` | `BFI022`, `BFI011` |
 | 6 | A hand-built `NpgsqlDataSource`, a hand-quoted SQL identifier, or a hand-written `LISTEN` loop | `BifrostNpgsqlDataSourceDefaults`, `PgIdentifier` (returns `QuotedPgIdentifier` or `QualifiedPgObject`), `PostgresNotificationSession` | `BFI020`, `BFI001` (tightened) |
 | 7 | A raw `ArrayPool<T>.Shared.Rent` with a `try`/`finally` return | `PooledArrayLease<T>`, `ValueByteBuffer` | `BFI021`, `BFI011` |
 | 8 | A linked `CancellationTokenSource` with `CancelAfter` and a hand-written test for which token fired | `DeadlineScope` (`Start` with `Translate`, or `ExecuteAsync`), `ChannelCoalesceReader` | `BFI023` |
-| 9 | A `SemaphoreSlim(1, 1)` gate, a `SemaphoreSlim(0, 1)` wake, or a map of gates by key | `AsyncMutex`, `KeyedAsyncMutex<TKey>`, `AsyncMonotonicWakeSignal` | `BFI018` (tightened), `BFI008` (tightened), `BFI011` |
+| 9 | A raw asynchronous semaphore wait, binary gate, wake or keyed map of semaphores | `AsyncPermitGate`, `AsyncMutex`, `KeyedAsyncMutex<TKey>`, `AsyncMonotonicWakeSignal` | `BFI018` (tightened), `BFI008` (tightened), `BFI011` |
 | 10 | An open-coded loop over the set bits of a word | `BitMask64` (`SetBits`, `SetBitsRotated`) | `BFI024` |
 | 11 | An ad-hoc breadth-first or depth-first walk, or a recursive cycle detector, over a model type | `BoundedGraphWalk<TNode>`, `DirectedCycleDetector` | `BFI024` |
 | 12 | A SHA-256 over `Encoding.UTF8.GetBytes(...)`, or a second cosine similarity | `Utf8Sha256`, `VectorMath` | `BFI021` |

@@ -16,7 +16,7 @@ namespace Bifrost.Analyzers.Rules;
 
 /// <summary>
 /// The tightened BFI018 (U-10) that BFI023 carries: a <c>SemaphoreSlim</c> used as a mutex, as a wake signal or as the
-/// value of a keyed map belongs to <c>AsyncMutex</c>, <c>AsyncMonotonicWakeSignal</c> and <c>KeyedAsyncMutex</c>. The
+/// value of a keyed map belongs to the shared gates. Use <c>AsyncPermitGate</c> for a bounded worker pool. The
 /// diagnostics carry the id of BFI018. The owners are the <c>semaphoreOwners</c> list of the BFI023 scope.
 /// </summary>
 /// <remarks>
@@ -27,18 +27,9 @@ namespace Bifrost.Analyzers.Rules;
 /// constant counts as its value.
 /// </para>
 /// <para>
-/// <b>Decision: a counting semaphore stays legal.</b> The plan bans <c>SemaphoreSlim.WaitAsync</c> without a
-/// qualifier, and no canonical owner replaces a throttle, so a ban on every wait would leave a legitimate throttle
-/// (<c>new SemaphoreSlim(workerCount, workerCount)</c>) without an owner. A semaphore whose initial count is a
-/// constant of 2 or more, or is not a constant, with a maximum that is not the constant 1, is therefore a throttle
-/// and is not reported. A variable that holds 0 or 1 at run time is not seen.
-/// </para>
-/// <para>
-/// <b>Wait.</b> A call or a method group of <c>Wait</c> or <c>WaitAsync</c> is reported when the semaphore is a field,
-/// a property or a local whose declaration initializer is such a wake or mutex construction in this compilation, and
-/// when it is a field or a property of an owner type that code outside the owners reaches. A semaphore of unknown
-/// origin (a parameter, or a field that a constructor assigns) is not reported at the wait: its construction is
-/// reported where it stands.
+/// <b>Wait.</b> Every <c>WaitAsync</c> call or method group outside an owner is a violation, even for a
+/// borrowed semaphore or one with a run-time capacity. A synchronous wait is also reported on a known mutex,
+/// wake or owner field. A counting semaphore that never waits asynchronously may still use the synchronous API.
 /// </para>
 /// <para>
 /// <b>Keyed maps.</b> A field, a property, a parameter, a method return type, a local and an object creation are
@@ -59,6 +50,7 @@ internal sealed class CancellationAndDeadlineScopeSemaphores
     private const string WakeEntryPoint = "AsyncMonotonicWakeSignal";
     private const string MutexEntryPoint = "AsyncMutex, or KeyedAsyncMutex<TKey> for one gate for each key";
     private const string MapEntryPoint = "KeyedAsyncMutex<TKey>";
+    private const string PermitEntryPoint = "AsyncPermitGate.AcquireAsync or AsyncMutex.AcquireAsync";
 
     private readonly INamedTypeSymbol? semaphore;
     private readonly INamedTypeSymbol? pair;
@@ -112,20 +104,26 @@ internal sealed class CancellationAndDeadlineScopeSemaphores
             return;
         }
 
-        if (method.Name is not ("Wait" or "WaitAsync") || Holder(instance) is not { } holder)
+        if (method.Name is not ("Wait" or "WaitAsync"))
         {
             return;
         }
 
-        if (holder is not ILocalSymbol && TypeNames.EnclosingIn(holder, this.owners) is { } owner)
+        var holder = Holder(instance);
+        if (holder is not null and not ILocalSymbol && TypeNames.EnclosingIn(holder, this.owners) is { } owner)
         {
             this.Report(context, "SemaphoreSlim." + method.Name + " on the semaphore " + holder.Name + " of owner " + owner.Name, MutexEntryPoint);
             return;
         }
 
-        var shape = DeclaredShape(holder, context.Operation.SemanticModel, context.CancellationToken);
-        if (shape == Shape.Counting)
+        var shape = holder is null ? Shape.Counting : DeclaredShape(holder, context.Operation.SemanticModel, context.CancellationToken);
+        if (shape == Shape.Counting || holder is null)
         {
+            if (method.Name == "WaitAsync")
+            {
+                this.Report(context, "SemaphoreSlim.WaitAsync", PermitEntryPoint);
+            }
+
             return;
         }
 
