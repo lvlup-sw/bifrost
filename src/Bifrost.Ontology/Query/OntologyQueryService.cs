@@ -1243,38 +1243,31 @@ internal sealed class OntologyQueryService : IOntologyQuery
 
                 foreach (var argName in action.Arguments.Keys)
                 {
-                    if (!IsComputedProperty(ot, argName, out var computedName))
+                    if (!IsComputedProperty(ot, argName))
                     {
                         continue;
                     }
 
                     yield return new PatternViolation(
                         PatternName: "Computed.Write",
-                        Description: $"Action '{action.ActionName}' on '{ot.Name}' attempts to write computed property '{computedName}'.",
+                        Description: $"Action '{action.ActionName}' on '{ot.Name}' attempts to write computed property '{argName}'.",
                         Subject: action.Subject,
                         Severity: ViolationSeverity.Error);
                 }
             }
         }
 
-        private static bool IsComputedProperty(
-            ObjectTypeDescriptor ot,
-            string argumentName,
-            out string propertyName)
+        private static bool IsComputedProperty(ObjectTypeDescriptor ot, string argumentName)
         {
             for (var i = 0; i < ot.Properties.Count; i++)
             {
                 var prop = ot.Properties[i];
-                if (!prop.IsComputed || !string.Equals(prop.Name, argumentName, StringComparison.Ordinal))
+                if (string.Equals(prop.Name, argumentName, StringComparison.Ordinal))
                 {
-                    continue;
+                    return prop.IsComputed;
                 }
-
-                propertyName = prop.Name;
-                return true;
             }
 
-            propertyName = string.Empty;
             return false;
         }
     }
