@@ -128,12 +128,21 @@ public sealed class LocalWorkflowJobs
         return new OperationKey(string.Concat(operation.Value.AsSpan(0, keep), ":", digest, suffix));
     }
 
-    /// <summary>Waits until <paramref name="until"/> on <paramref name="clock"/>, in intervals that a single timer accepts.</summary>
-    private static async Task WaitUntilAsync(DateTimeOffset until, TimeProvider clock, CancellationToken cancellationToken)
+    /// <summary>Waits in intervals a single timer accepts. Returns false if the caller cancels the delay.</summary>
+    private static async ValueTask<bool> WaitForDeferralAsync(DateTimeOffset until, TimeProvider clock, CancellationToken cancellationToken)
     {
-        for (var wait = until - clock.GetUtcNow(); wait > TimeSpan.Zero; wait = until - clock.GetUtcNow())
+        try
         {
-            await Task.Delay(wait < MaximumDelay ? wait : MaximumDelay, clock, cancellationToken);
+            for (var wait = until - clock.GetUtcNow(); wait > TimeSpan.Zero; wait = until - clock.GetUtcNow())
+            {
+                await Task.Delay(wait < MaximumDelay ? wait : MaximumDelay, clock, cancellationToken);
+            }
+
+            return true;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return false;
         }
     }
 
@@ -190,6 +199,7 @@ public sealed class LocalWorkflowJobs
 
         public string ResultSchema => job.Result.Id;
 
+        [Bifrost.Conventions.RetryPolicy]
         public async ValueTask<(EdgeKind Kind, Guid WorkId, JsonElement Result, string? Detail)> DispatchAsync(
             LocalDispatcher dispatcher,
             string tenant,
@@ -213,30 +223,6 @@ public sealed class LocalWorkflowJobs
             TimeSpan retryDelay = retry?.Delay ?? TimeSpan.Zero;
             Guid effectId = replayEffect ?? LocalPool.NextEphemeralGuid();
             using var effectRelease = new EffectMemoReleaseScope(dispatcher.StepMemoizer as InMemoryAttemptStepMemoizer, tenant, effectId);
-            return await this.DispatchAttemptsAsync(
-                dispatcher, tenant, scope, generation, workClass, invocationId, operation, deadline, attemptTimeout,
-                maxAttempts, retryDelay, effectId, typedInput, clock, cancellationToken, recordSuccess, failureObserver);
-        }
-
-        [Bifrost.Conventions.RetryPolicy]
-        private async ValueTask<(EdgeKind Kind, Guid WorkId, JsonElement Result, string? Detail)> DispatchAttemptsAsync(
-            LocalDispatcher dispatcher,
-            string tenant,
-            string scope,
-            long generation,
-            PoolWorkClass workClass,
-            Guid invocationId,
-            OperationKey operation,
-            DateTimeOffset deadline,
-            TimeSpan? attemptTimeout,
-            int maxAttempts,
-            TimeSpan retryDelay,
-            Guid effectId,
-            TRequest typedInput,
-            TimeProvider clock,
-            CancellationToken cancellationToken,
-            Action<Guid>? recordSuccess = null, Func<string, Guid, Exception, Task>? failureObserver = null)
-        {
             Guid lastWorkId = Guid.Empty;
             int deferrals = 0;
 
@@ -267,132 +253,67 @@ public sealed class LocalWorkflowJobs
                 }
 
                 lastWorkId = admission.Ticket.WorkId;
-                var outcome = await this.AwaitAttemptCompletionAsync(
-                    admission.Ticket.Completion,
-                    tenant,
-                    lastWorkId,
-                    attempt,
-                    maxAttempts,
-                    retryDelay,
-                    deadline,
-                    clock,
-                    cancellationToken,
-                    recordSuccess,
-                    failureObserver);
-                if (outcome.Deferred)
+                TResult result;
+                try
                 {
+                    result = await admission.Ticket.Completion;
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    return (EdgeKind.Cancelled, lastWorkId, default, "Cancelled by caller.");
+                }
+                catch (JobDeferredException deferred)
+                {
+                    if (deferred.RetryAt >= deadline)
+                    {
+                        return (EdgeKind.Failure, lastWorkId, default, DeferredPastDeadline);
+                    }
+
+                    if (!await WaitForDeferralAsync(deferred.RetryAt, clock, cancellationToken))
+                    {
+                        return (EdgeKind.Cancelled, lastWorkId, default, "Cancelled by caller.");
+                    }
+
                     deferrals++;
                     attempt--;
                     continue;
                 }
-
-                if (outcome.RetryNextAttempt)
+                catch (Exception) when (attempt < maxAttempts)
                 {
+                    if (retryDelay <= TimeSpan.Zero)
+                    {
+                        continue;
+                    }
+
+                    await Task.Delay(retryDelay, clock, cancellationToken);
                     continue;
                 }
+                catch (Exception ex)
+                {
+                    await NotifyFailureObserverAsync(failureObserver, tenant, lastWorkId, ex);
+                    return (EdgeKind.Failure, lastWorkId, default, ex.Message);
+                }
 
-                return outcome.Terminal;
+                recordSuccess?.Invoke(lastWorkId);
+                JsonElement resultJson = JsonSerializer.SerializeToElement(result, resultTypeInfo);
+                return (EdgeKind.Success, lastWorkId, resultJson, null);
             }
 
             return (EdgeKind.Failure, lastWorkId, default, "Exhausted dispatch attempts.");
         }
 
-        [Bifrost.Conventions.RetryPolicy]
-        private async ValueTask<(bool Deferred, bool RetryNextAttempt, (EdgeKind Kind, Guid WorkId, JsonElement Result, string? Detail) Terminal)> AwaitAttemptCompletionAsync(
-            ValueTask<TResult> completion,
-            string tenant,
-            Guid workId,
-            int attempt,
-            int maxAttempts,
-            TimeSpan retryDelay,
-            DateTimeOffset deadline,
-            TimeProvider clock,
-            CancellationToken cancellationToken,
-            Action<Guid>? recordSuccess,
-            Func<string, Guid, Exception, Task>? failureObserver)
-        {
-            TResult result;
-            try
-            {
-                result = await completion;
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                return (false, false, (EdgeKind.Cancelled, workId, default, "Cancelled by caller."));
-            }
-            catch (JobDeferredException deferred)
-            {
-                return await HandleDeferredAttemptAsync(deferred, workId, deadline, clock, cancellationToken);
-            }
-            catch (Exception ex)
-            {
-                return await HandleFailedAttemptAsync(ex, tenant, workId, attempt, maxAttempts, retryDelay, clock, cancellationToken, failureObserver);
-            }
-
-            recordSuccess?.Invoke(workId);
-            JsonElement resultJson = JsonSerializer.SerializeToElement(result, resultTypeInfo);
-            return (false, false, (EdgeKind.Success, workId, resultJson, null));
-        }
-
-        private static async ValueTask<(bool Deferred, bool RetryNextAttempt, (EdgeKind Kind, Guid WorkId, JsonElement Result, string? Detail) Terminal)> HandleDeferredAttemptAsync(
-            JobDeferredException deferred,
-            Guid workId,
-            DateTimeOffset deadline,
-            TimeProvider clock,
-            CancellationToken cancellationToken)
-        {
-            if (deferred.RetryAt >= deadline)
-            {
-                return (false, false, (EdgeKind.Failure, workId, default, DeferredPastDeadline));
-            }
-
-            try
-            {
-                await WaitUntilAsync(deferred.RetryAt, clock, cancellationToken);
-                return (true, false, default);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                return (false, false, (EdgeKind.Cancelled, workId, default, "Cancelled by caller."));
-            }
-        }
-
-        private static async ValueTask<(bool Deferred, bool RetryNextAttempt, (EdgeKind Kind, Guid WorkId, JsonElement Result, string? Detail) Terminal)> HandleFailedAttemptAsync(
-            Exception ex,
-            string tenant,
-            Guid workId,
-            int attempt,
-            int maxAttempts,
-            TimeSpan retryDelay,
-            TimeProvider clock,
-            CancellationToken cancellationToken,
-            Func<string, Guid, Exception, Task>? failureObserver)
-        {
-            if (attempt < maxAttempts)
-            {
-                if (retryDelay > TimeSpan.Zero)
-                {
-                    await Task.Delay(retryDelay, clock, cancellationToken);
-                }
-
-                return (false, true, default);
-            }
-
-            if (failureObserver is not null)
-            {
-                await NotifyFailureObserverAsync(failureObserver, tenant, workId, ex);
-            }
-
-            return (false, false, (EdgeKind.Failure, workId, default, ex.Message));
-        }
-
         [Bifrost.Conventions.ExpectedTransientException(Reason = "Failure observer exceptions are intentionally isolated from workflow dispatch.")]
         private static async ValueTask NotifyFailureObserverAsync(
-            Func<string, Guid, Exception, Task> failureObserver,
+            Func<string, Guid, Exception, Task>? failureObserver,
             string tenant,
             Guid workId,
             Exception ex)
         {
+            if (failureObserver is null)
+            {
+                return;
+            }
+
             try
             {
                 await failureObserver(tenant, workId, ex);

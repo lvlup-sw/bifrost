@@ -247,7 +247,7 @@ internal sealed class PostgresWorkflowInspectionSource(
             await using var kReader = await kernelSliceCommand.ExecuteReaderAsync(cancellationToken);
             while (await kReader.ReadAsync(cancellationToken))
             {
-                HandleGetString(slices, sliceIndex, kReader);
+                MergeKernelPoolSlice(slices, sliceIndex, kReader);
             }
 
             slices.Sort(static (a, b) =>
@@ -265,7 +265,7 @@ internal sealed class PostgresWorkflowInspectionSource(
 
         return new WorkflowInspectedPoolStore(configs, slices);
 
-        static void HandleGetString(
+        static void MergeKernelPoolSlice(
             List<WorkflowInspectedPoolSlice> slices,
             Dictionary<(string Pool, string Tenant, string Key), int> sliceIndex,
             NpgsqlDataReader kReader)

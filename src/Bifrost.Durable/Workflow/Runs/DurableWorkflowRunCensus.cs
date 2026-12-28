@@ -83,7 +83,7 @@ internal sealed class DurableWorkflowRunCensus(
                 cancellationToken);
             foreach (var kRun in kernelRuns)
             {
-                ProcessKRun(groups, kRun);
+                AddUnfinishedRun(groups, kRun);
             }
         }
 
@@ -95,7 +95,7 @@ internal sealed class DurableWorkflowRunCensus(
             .ToArray();
         return new(1, service, entries, tenant, activationId);
 
-        static void ProcessKRun(
+        static void AddUnfinishedRun(
             Dictionary<(string? Activation, string Graph, string Workflow, long Version), OpenGroup> groups,
             (string ActivationId, string GraphDigest, VersionedKey Workflow, string NextNode) kRun)
         {
