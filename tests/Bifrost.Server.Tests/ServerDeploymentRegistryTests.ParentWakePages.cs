@@ -6,6 +6,7 @@
 
 using System.Text.Json;
 using Bifrost.Durable.Workflow.Registry;
+using Bifrost.Postgres;
 using Bifrost.Tests.Shared;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
@@ -219,9 +220,9 @@ public sealed partial class ServerDeploymentRegistryTests
         await WaitForCountAsync(db.ConnectionString, ReadyParents, 3);
         long applies = counter.Count("apply_wait_inputs_v1(");
         Task sweep;
-        await using (var holder = new NpgsqlConnection(db.ConnectionString))
+        await using (var holderScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString))
         {
-            await holder.OpenAsync();
+            var holder = holderScope.Connection;
             await using var hold = await holder.BeginTransactionAsync();
             await using (var lockRun = new NpgsqlCommand("SELECT 1 FROM bifrost_server.workflow_run WHERE scope = 'held' FOR NO KEY UPDATE", holder, hold))
             {
@@ -281,9 +282,9 @@ public sealed partial class ServerDeploymentRegistryTests
         await gate.WaitForInFlightAsync("first", 1);
         await gate.WaitForInFlightAsync("second", 1);
 
-        await using (var holder = new NpgsqlConnection(db.ConnectionString))
+        await using (var holderScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString))
         {
-            await holder.OpenAsync();
+            var holder = holderScope.Connection;
             await using var hold = await holder.BeginTransactionAsync();
             await using (var lockPool = new NpgsqlCommand("SELECT 1 FROM bifrost_allocation.pool WHERE pool = 'default' FOR NO KEY UPDATE", holder, hold))
             {
@@ -326,8 +327,8 @@ public sealed partial class ServerDeploymentRegistryTests
 
     private static async Task<int> ExecuteCommandAsync(string connectionString, string sql)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await using var command = new NpgsqlCommand(sql, connection);
         return await command.ExecuteNonQueryAsync();
     }

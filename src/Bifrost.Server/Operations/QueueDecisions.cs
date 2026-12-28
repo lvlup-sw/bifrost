@@ -2,6 +2,7 @@ using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Server;
@@ -42,14 +43,15 @@ public sealed partial class OperationsStore
     {
         if (queue.Allows?.Invoke(actor, member.Work) != true) return ("Denied", null);
         var reviewed = queue.Standalone is null && query.Action == "Retry";
-        await using var lookup = QueueSql(tx, $"""
+        const string CurrentIntent = """
             SELECT i.scope,i.generation,i.invocation_id,i.revision,coalesce(i.outcome_kind,0),
                 i.ever_leased IS FALSE AND i.lease_id IS NULL AND i.external_recheck_at IS NULL,
                 i.deadline,i.payload,i.fairness_key,i.first_grant_after
             FROM bifrost_allocation.intent i JOIN bifrost_allocation.generation g USING(tenant,scope,generation)
             WHERE i.tenant=$1 AND i.pool=$2 AND i.work_id=$3 AND i.pruned_at IS NULL
-            {(reviewed ? "" : "FOR UPDATE OF g FOR NO KEY UPDATE OF i")}
-            """, queue.Tenant, queue.Pool, member.Work);
+            """;
+        await using var lookup = QueueSql(tx, reviewed ? CurrentIntent : CurrentIntent + " FOR UPDATE OF g FOR NO KEY UPDATE OF i",
+            queue.Tenant, queue.Pool, member.Work);
         AllocationRequest request;
         await using (var row = await lookup.ExecuteReaderAsync(token))
         {
@@ -75,13 +77,13 @@ public sealed partial class OperationsStore
             if (member.Kind == 0 && !row.GetBoolean(5)) return ("Unsafe", null);
             if (member.Kind == 4) return ("Unsafe", null);
             request = new AllocationRequest(queue.Tenant, row.GetString(0), row.GetInt64(1), member.Decision,
-                queue.Pool, "operator-" + member.Decision.ToString("N"), await row.IsDBNullAsync(7, token) ? "" : row.GetString(7),
+                queue.Pool, "operator-" + member.Decision.ToString("N"), PgRowReader.Over(row).IsNull(7) ? "" : row.GetString(7),
                 await row.GetFieldValueAsync<DateTimeOffset>(6, token))
             {
-                FairnessKey = await row.IsDBNullAsync(8, token) ? null : row.GetString(8),
-                FirstGrantAfter = await row.IsDBNullAsync(9, token) ? null : await row.GetFieldValueAsync<DateTimeOffset>(9, token),
+                FairnessKey = PgRowReader.Over(row).StringOrNull(8),
+                FirstGrantAfter = PgRowReader.Over(row).IsNull(9) ? null : await row.GetFieldValueAsync<DateTimeOffset>(9, token),
             };
-            if (query.Action == "Retry" && (await row.IsDBNullAsync(7, token) || queue.ProvenEffectFree?.Invoke(member.Work) != true))
+            if (query.Action == "Retry" && (PgRowReader.Over(row).IsNull(7) || queue.ProvenEffectFree?.Invoke(member.Work) != true))
                 return ("Unsafe", null);
         }
 
@@ -118,35 +120,31 @@ public sealed partial class OperationsStore
         QueueCommandV1 query, Guid? batch, CancellationToken token)
     {
         var items = new List<QueueItemV1>();
-        var selection = batch.HasValue ? $"""
+        const string Counts = """
+            SELECT *,count(*) OVER(),count(*) FILTER (WHERE status IN ('Selected','Pending')) OVER(),
+                count(*) FILTER (WHERE status='Succeeded') OVER(),count(*) FILTER (WHERE status='Unsafe') OVER(),
+                count(*) FILTER (WHERE status='Denied') OVER(),count(*) FILTER (WHERE status='Stale') OVER(),
+                count(*) FILTER (WHERE status='Skipped') OVER()
+            FROM (
+            """;
+        const string Order = ") jobs ORDER BY work LIMIT 100";
+        var selection = batch.HasValue ? Counts + $"""
             SELECT work,scope,coalesce(result,'Selected') AS status,successor FROM {this.schema}.operator_member WHERE batch=$1
-            """ : $"""
+            """ + Order : Counts + $"""
             SELECT work_id AS work,scope,CASE WHEN outcome_kind=4 THEN 'Review' WHEN outcome_kind=2 THEN 'Failed'
                 WHEN lease_id IS NOT NULL THEN 'Leased' WHEN external_recheck_at IS NOT NULL THEN 'Held'
                 ELSE 'Pending' END AS status,NULL::uuid AS successor
             FROM bifrost_allocation.intent i WHERE i.tenant=$1 AND i.pool=$2 AND work_id IS NOT NULL AND pruned_at IS NULL
               AND ($3='' OR scope=$3) AND ($4='' OR work_id::text=$4) AND (outcome_kind IS NULL OR outcome_kind IN (2,4))
               AND NOT EXISTS (SELECT FROM {this.schema}.operator_resolution r WHERE environment=$5 AND r.work=i.work_id AND r.revision=i.revision)
-            """;
-        await using var command = QueueSql(tx, $"""
-            SELECT *,count(*) OVER(),count(*) FILTER (WHERE status IN ('Selected','Pending')) OVER(),
-                count(*) FILTER (WHERE status='Succeeded') OVER(),count(*) FILTER (WHERE status='Unsafe') OVER(),
-                count(*) FILTER (WHERE status='Denied') OVER(),count(*) FILTER (WHERE status='Stale') OVER(),
-                count(*) FILTER (WHERE status='Skipped') OVER()
-            FROM ({selection}) jobs ORDER BY work LIMIT 100
-            """, batch.HasValue ? [batch.Value] : [queue.Tenant, queue.Pool, query.Scope ?? "", query.WorkId ?? "", queue.Environment]);
+            """ + Order;
+        await using var command = QueueSql(tx, selection, batch.HasValue ? [batch.Value] : [queue.Tenant, queue.Pool, query.Scope ?? "", query.WorkId ?? "", queue.Environment]);
         var counts = new int[7];
         await using (var rows = await command.ExecuteReaderAsync(token))
         {
             while (await rows.ReadAsync(token))
             {
-                if (items.Count == 0)
-                    for (int i = 0; i < counts.Length; i++) counts[i] = checked((int)rows.GetInt64(i + 4));
-                items.Add(new()
-                {
-                    WorkId = rows.GetGuid(0).ToString("D"), Scope = rows.GetString(1), Status = rows.GetString(2),
-                    Successor = await rows.IsDBNullAsync(3, token) ? null : rows.GetGuid(3).ToString("D"),
-                });
+                AppendQueueItem(items, counts, rows);
             }
         }
 
@@ -159,5 +157,16 @@ public sealed partial class OperationsStore
             Total = counts[0], Pending = counts[1], Succeeded = counts[2], UnsafeCount = counts[3], Denied = counts[4],
             Stale = counts[5], Skipped = counts[6], Items = items, Confirmation = batch?.ToString("D"),
         };
+
+        static void AppendQueueItem(List<QueueItemV1> items, int[] counts, NpgsqlDataReader rows)
+        {
+            if (items.Count == 0)
+                for (int i = 0; i < counts.Length; i++) counts[i] = checked((int)rows.GetInt64(i + 4));
+            items.Add(new()
+            {
+                WorkId = rows.GetGuid(0).ToString("D"), Scope = rows.GetString(1), Status = rows.GetString(2),
+                Successor = PgRowReader.Over(rows).IsNull(3) ? null : rows.GetGuid(3).ToString("D"),
+            });
+        }
     }
 }

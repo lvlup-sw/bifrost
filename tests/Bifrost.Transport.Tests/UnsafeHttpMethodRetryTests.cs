@@ -64,15 +64,24 @@ public class UnsafeHttpMethodRetryTests
         var failures = new List<string>();
         foreach (var method in UnsafeMethods)
         {
+            await ProcessTransientStatusesAsync(failures, method);
+        }
+
+        await Assert.That(string.Join(Environment.NewLine, failures)).IsEqualTo(string.Empty);
+
+        static async ValueTask ProcessTransientStatusesAsync(List<string> failures, string method)
+        {
             foreach (var status in TransientStatuses)
             {
                 try
                 {
                     var observed = await ObserveAsync(method, PeerBehavior.Status, status, allClients: false, synchronous: false, shortenDelays: true);
-                    if (observed.Sent != observed.OneDelivery)
+                    if (observed.Sent == observed.OneDelivery)
                     {
-                        failures.Add($"{method} {status}: {observed.Sent}");
+                        continue;
                     }
+
+                    failures.Add($"{method} {status}: {observed.Sent}");
                 }
                 catch (Exception ex) when (ex is not OutOfMemoryException)
                 {
@@ -80,8 +89,6 @@ public class UnsafeHttpMethodRetryTests
                 }
             }
         }
-
-        await Assert.That(string.Join(Environment.NewLine, failures)).IsEqualTo(string.Empty);
     }
 
     /// <summary>
@@ -96,10 +103,12 @@ public class UnsafeHttpMethodRetryTests
             try
             {
                 var observed = await ObserveAsync(method, PeerBehavior.Timeout, status: 0, allClients: false, synchronous: false, shortenDelays: true);
-                if (observed.Sent != observed.OneDelivery)
+                if (observed.Sent == observed.OneDelivery)
                 {
-                    failures.Add($"{method} timeout: {observed.Sent}");
+                    continue;
                 }
+
+                failures.Add($"{method} timeout: {observed.Sent}");
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
@@ -123,10 +132,12 @@ public class UnsafeHttpMethodRetryTests
             try
             {
                 var observed = await ObserveAsync(method, PeerBehavior.Reset, status: 0, allClients: false, synchronous: false, shortenDelays: true);
-                if (observed.Sent != observed.OneDelivery)
+                if (observed.Sent == observed.OneDelivery)
                 {
-                    failures.Add($"{method} reset: {observed.Sent}");
+                    continue;
                 }
+
+                failures.Add($"{method} reset: {observed.Sent}");
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
@@ -156,10 +167,12 @@ public class UnsafeHttpMethodRetryTests
             {
                 var observed = await ObserveAsync(method, PeerBehavior.Status, status: 503, allClients: true, synchronous: false, shortenDelays: true);
                 var expected = string.Join(" | ", Enumerable.Repeat(observed.OneDelivery, 4));
-                if (observed.Sent != expected)
+                if (observed.Sent == expected)
                 {
-                    failures.Add($"{method}: {observed.Sent}");
+                    continue;
                 }
+
+                failures.Add($"{method}: {observed.Sent}");
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
@@ -384,36 +397,46 @@ public class UnsafeHttpMethodRetryTests
             {
                 try
                 {
-                    await using var stream = client.GetStream();
-                    var header = await ReadHeaderAsync(stream, _lifetime.Token);
-                    var (method, target, contentLength) = ParseHeader(header.Text);
-                    var body = await ReadBodyAsync(stream, header.Remainder, contentLength, _lifetime.Token);
-                    lock (_gate)
+                    if (await GetStreamAsync(client))
                     {
-                        _requests.Add(new CapturedRequest(method, target, Encoding.UTF8.GetString(body)));
-                    }
-
-                    _requestReceived.TrySetResult();
-
-                    if (_behavior == PeerBehavior.Reset)
-                    {
-                        client.LingerState = new LingerOption(true, 0);
                         return;
                     }
-
-                    if (_behavior == PeerBehavior.Timeout)
-                    {
-                        await Task.Delay(TimeSpan.FromSeconds(30), _lifetime.Token);
-                        return;
-                    }
-
-                    var reason = Reason(_status);
-                    var response = Encoding.ASCII.GetBytes($"HTTP/1.1 {_status} {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-                    await stream.WriteAsync(response, _lifetime.Token);
                 }
                 catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException or ObjectDisposedException)
                 {
                 }
+            }
+
+            async ValueTask<bool> GetStreamAsync(TcpClient client)
+            {
+                await using var stream = client.GetStream();
+                var header = await ReadHeaderAsync(stream, _lifetime.Token);
+                var (method, target, contentLength) = ParseHeader(header.Text);
+                var body = await ReadBodyAsync(stream, header.Remainder, contentLength, _lifetime.Token);
+                lock (_gate)
+                {
+                    _requests.Add(new CapturedRequest(method, target, Encoding.UTF8.GetString(body)));
+                }
+
+                _requestReceived.TrySetResult();
+
+                if (_behavior == PeerBehavior.Reset)
+                {
+                    client.LingerState = new LingerOption(true, 0);
+                    return true;
+                }
+
+                if (_behavior == PeerBehavior.Timeout)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(30), _lifetime.Token);
+                    return true;
+                }
+
+                var reason = Reason(_status);
+                var response = Encoding.ASCII.GetBytes($"HTTP/1.1 {_status} {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                await stream.WriteAsync(response, _lifetime.Token);
+
+                return false;
             }
         }
 
@@ -464,12 +487,14 @@ public class UnsafeHttpMethodRetryTests
 
                 for (var index = 0; index <= header.Count - 4; index++)
                 {
-                    if (header[index] == '\r' && header[index + 1] == '\n' && header[index + 2] == '\r' && header[index + 3] == '\n')
+                    if (!(header[index] == '\r' && header[index + 1] == '\n' && header[index + 2] == '\r' && header[index + 3] == '\n'))
                     {
-                        var headerLength = index + 4;
-                        var remainder = header.GetRange(headerLength, header.Count - headerLength).ToArray();
-                        return new HeaderRead(Encoding.ASCII.GetString([.. header.GetRange(0, headerLength)]), remainder);
+                        continue;
                     }
+
+                    var headerLength = index + 4;
+                    var remainder = header.GetRange(headerLength, header.Count - headerLength).ToArray();
+                    return new HeaderRead(Encoding.ASCII.GetString([.. header.GetRange(0, headerLength)]), remainder);
                 }
 
                 if (header.Count > 65536)

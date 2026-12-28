@@ -11,6 +11,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Bifrost.Contracts.Generated;
+using Bifrost.Postgres;
 using Bifrost.Server.Sdk;
 using Bifrost.Services.Compilation;
 using Microsoft.Extensions.DependencyInjection;
@@ -228,8 +229,8 @@ public sealed partial class ServerDeploymentRegistryTests
     /// <summary>Gives the status, generation, digest, count and number of migrate events of a run of the tenant.</summary>
     private static async Task<string> RunFactsAsync(string connectionString, string scope)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await using var read = new NpgsqlCommand(
             """
             SELECT wr.status || '/' || wr.generation || '/' || wr.graph_digest || '/' || (c.state_envelope->'payload'->>'count')
@@ -240,15 +241,16 @@ public sealed partial class ServerDeploymentRegistryTests
             WHERE wr.tenant = $1 AND wr.scope = $2
             """,
             connection);
-        read.Parameters.AddWithValue(PortableTenant);
-        read.Parameters.AddWithValue(scope);
+        PgParamBuilder.For(read.Parameters)
+            .Text(PortableTenant)
+            .Text(scope);
         return (string)(await read.ExecuteScalarAsync())!;
     }
 
     private static async Task ExecuteAsync(string connectionString, string sql)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await using var command = new NpgsqlCommand(sql, connection);
         await command.ExecuteNonQueryAsync();
     }

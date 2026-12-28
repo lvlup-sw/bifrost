@@ -1,7 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
-using System.Text.Json;
 
+using Bifrost.Buffers;
 using Bifrost.Contracts;
 using Bifrost.Transport;
 using Bifrost.Execution;
@@ -48,12 +48,9 @@ public sealed class BifrostWorkStopClient
         }
 
         _ = WireJson.Serialize(job);
-        using var body = new PooledByteBufferWriter(256);
-        using (var writer = new Utf8JsonWriter(body))
-        {
-            writer.WriteStringValue(reason);
-        }
-
+        using var body = PooledJsonWriterScope.Rent();
+        body.Writer.WriteStringValue(reason);
+        body.Writer.Flush();
         using var content = new ReadOnlyMemoryContent(body.WrittenMemory);
         content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         using var request = new HttpRequestMessage(HttpMethod.Post,
@@ -75,8 +72,7 @@ public sealed class BifrostWorkStopClient
             throw new HttpRequestException("The server did not return the expected work stop receipt.");
         }
 
-        await response.Content.LoadIntoBufferAsync(MaxResponseBytes, cancellationToken);
-        var audit = WireJson.Deserialize<JobActionAuditV1>(await response.Content.ReadAsByteArrayAsync(cancellationToken));
+        var audit = WireJson.Deserialize<JobActionAuditV1>(await BoundedStreamReader.ReadContentAsync(response.Content, MaxResponseBytes, cancellationToken));
         if (!WorkActionAuditHttpProtocol.Matches(job, workId, decisionId, audit) || audit.DecisionReason != reason ||
             (expectedRevision.HasValue && expectedRevision != audit.ExpectedRevision) ||
             audit.Outcome is not (OutcomeKindV1.Cancelled or OutcomeKindV1.ReviewRequired))

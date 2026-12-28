@@ -1,5 +1,4 @@
 using System.Security.Cryptography;
-using System.Text.Json;
 
 using Bifrost.Contracts;
 using Bifrost.Transport;
@@ -32,29 +31,10 @@ public static partial class JobHttpEndpoints
         }
 
         var ct = context.RequestAborted;
-        JobPoolSearchV1 search;
-        var pooledBody = await ReadPooledRequestAsync(context.Request, maxBodyBytes, ct);
-        try
+        var search = await ReadRequestAsync<JobPoolSearchV1>(context, maxBodyBytes);
+        if (search is null)
         {
-            if (pooledBody.IsTooLarge)
-            {
-                response.StatusCode = StatusCodes.Status413PayloadTooLarge;
-                return;
-            }
-
-            try
-            {
-                search = WireJson.Deserialize<JobPoolSearchV1>(pooledBody.Memory);
-            }
-            catch (JsonException)
-            {
-                response.StatusCode = StatusCodes.Status400BadRequest;
-                return;
-            }
-        }
-        finally
-        {
-            pooledBody.Dispose();
+            return;
         }
 
         var services = context.RequestServices;

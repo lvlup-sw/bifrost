@@ -6,6 +6,7 @@
 
 using System.Globalization;
 using System.Text.Json;
+using Bifrost.Concurrency;
 using Bifrost.Execution;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -217,13 +218,7 @@ public static class BifrostInspectorExtensions
                     .Select(node =>
                     {
                         var positioned = layoutMap.GetValueOrDefault(node.Key);
-                        var edges = node.Edges.IsDefault
-                            ? Array.Empty<InspectorEdgeResponse>()
-                            : node.Edges.Select(e => new InspectorEdgeResponse(
-                                Kind: e.Kind.ToString(),
-                                Label: e.Label,
-                                Target: e.Target ?? (e.Kind == EdgeKind.ReviewRequired ? "(suspended)" : "(completed)"),
-                                Guard: e.Function?.Id)).ToArray();
+                        var edges = DescribeEdges(node);
 
                         return new InspectorNodeResponse(
                             Key: node.Key,
@@ -405,42 +400,54 @@ public static class BifrostInspectorExtensions
             IHostApplicationLifetime lifetime,
             CancellationToken cancellationToken) =>
         {
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lifetime.ApplicationStopping);
+            using var linked = DeadlineScope.Link(cancellationToken, lifetime.ApplicationStopping);
             var token = linked.Token;
 
             http.Response.ContentType = "text/event-stream; charset=utf-8";
             await http.Response.StartAsync(token);
 
-            if (state is InMemoryInspectorStateProvider inMemory)
+            var revisions = state switch
             {
-                await foreach (var rev in inMemory.WatchRevisionsAsync(token))
-                {
-                    string payload = string.Create(
-                        CultureInfo.InvariantCulture,
-                        $"id: {rev}\nevent: revision\ndata: {{\"revision\":{rev}}}\n\n");
-                    await http.Response.WriteAsync(payload, token);
-                    await http.Response.Body.FlushAsync(token);
-                }
+                InMemoryInspectorStateProvider inMemory => inMemory.WatchRevisionsAsync(token),
+                DurableInspectorStateProvider durable => durable.WatchRevisionsAsync(token),
+                _ => null,
+            };
+            if (revisions is null)
+            {
+                await WriteRevisionAsync(http.Response, 1, token);
+                return;
             }
-            else if (state is DurableInspectorStateProvider durable)
+
+            await foreach (var revision in revisions)
             {
-                await foreach (var rev in durable.WatchRevisionsAsync(token))
-                {
-                    string payload = string.Create(
-                        CultureInfo.InvariantCulture,
-                        $"id: {rev}\nevent: revision\ndata: {{\"revision\":{rev}}}\n\n");
-                    await http.Response.WriteAsync(payload, token);
-                    await http.Response.Body.FlushAsync(token);
-                }
-            }
-            else
-            {
-                await http.Response.WriteAsync("id: 1\nevent: revision\ndata: {\"revision\":1}\n\n", token);
-                await http.Response.Body.FlushAsync(token);
+                await WriteRevisionAsync(http.Response, revision, token);
             }
         });
 
         return group;
+    }
+
+    private static async Task WriteRevisionAsync(HttpResponse response, long revision, CancellationToken token)
+    {
+        string payload = string.Create(
+            CultureInfo.InvariantCulture,
+            $"id: {revision}\nevent: revision\ndata: {{\"revision\":{revision}}}\n\n");
+        await response.WriteAsync(payload, token);
+        await response.Body.FlushAsync(token);
+    }
+
+    private static InspectorEdgeResponse[] DescribeEdges(NodeDefinition node)
+    {
+        if (node.Edges.IsDefault)
+        {
+            return [];
+        }
+
+        return node.Edges.Select(edge => new InspectorEdgeResponse(
+            Kind: edge.Kind.ToString(),
+            Label: edge.Label,
+            Target: edge.Target ?? (edge.Kind == EdgeKind.ReviewRequired ? "(suspended)" : "(completed)"),
+            Guard: edge.Function?.Id)).ToArray();
     }
 
     private static IResult WriteProblem(int statusCode, string title, string? detail) =>

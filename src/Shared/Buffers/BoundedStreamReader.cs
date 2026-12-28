@@ -9,8 +9,11 @@
 using System;
 using System.IO;
 using System.Net.Http;
+using System.Net.Http.Json;
+using System.Text.Json.Serialization.Metadata;
 using System.Threading;
 using System.Threading.Tasks;
+using Bifrost.Concurrency;
 using Bifrost.Conventions;
 
 namespace Bifrost.Buffers;
@@ -26,6 +29,36 @@ internal static class BoundedStreamReader
 
     /// <summary>Maximum size of one JSON message outside the smaller receipt and manifest protocols.</summary>
     public const int DefaultMaxBytes = 16 * 1024 * 1024;
+
+    /// <summary>
+    /// Reads a finite reply within both the client and protocol limits. With ResponseHeadersRead the client
+    /// stops its timer at the headers, so the same deadline must cover buffering a slow or chunked body.
+    /// </summary>
+    public static async Task<HttpResponseMessage> SendBufferedAsync(
+        HttpClient client,
+        HttpRequestMessage request,
+        CancellationToken cancellationToken)
+    {
+        using var deadline = DeadlineScope.Start(cancellationToken, client.Timeout);
+        try
+        {
+            using var pending = ResourceAcquisition.Own(
+                await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token));
+            int limit = (int)Math.Min(DefaultMaxBytes, client.MaxResponseContentBufferSize);
+            await BufferContentAsync(pending.Value.Content, limit, deadline.Token);
+            return pending.Transfer();
+        }
+        catch (OperationCanceledException error)
+        {
+            if (deadline.Translate(error) is TimeoutException timeout)
+            {
+                throw new TaskCanceledException(timeout.Message, timeout, error.CancellationToken);
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            throw;
+        }
+    }
 
     /// <summary>Validates and buffers a finite response before a content deserializer opens the body.</summary>
     public static async Task BufferContentAsync(HttpContent content, int maxBytes, CancellationToken cancellationToken)
@@ -45,6 +78,17 @@ internal static class BoundedStreamReader
     {
         await BufferContentAsync(content, maxBytes, cancellationToken);
         return await content.ReadAsByteArrayAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Buffers a finite response within the limit and reads it as one JSON value. A response over the limit throws an
+    /// <see cref="HttpRequestException"/> without a status code, before the deserializer sees any of the body.
+    /// </summary>
+    public static async Task<T?> ReadJsonAsync<T>(
+        HttpContent content, JsonTypeInfo<T> typeInfo, int maxBytes, CancellationToken cancellationToken)
+    {
+        await BufferContentAsync(content, maxBytes, cancellationToken);
+        return await content.ReadFromJsonAsync(typeInfo, cancellationToken);
     }
 
     /// <summary>Opens a bounded response for a deserializer that consumes streams.</summary>

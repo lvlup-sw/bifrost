@@ -6,6 +6,7 @@
 
 using System.Collections.Concurrent;
 using System.Globalization;
+using Bifrost.Postgres;
 using Bifrost.Server.Sdk;
 using Bifrost.Tests.Shared;
 using Microsoft.Extensions.DependencyInjection;
@@ -286,6 +287,7 @@ public sealed partial class ServerDeploymentRegistryTests
     {
         await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var refund = new TaskCompletionSource<Task<int>>(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var worker = await StartRetryWorkerAsync(async (context, stop) =>
         {
             if (context.Attempt == 1)
@@ -295,7 +297,7 @@ public sealed partial class ServerDeploymentRegistryTests
             }
 
             var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            _ = context.ExecuteExternalEffectAsync(
+            var observation = context.ExecuteExternalEffectAsync(
                 "refund",
                 "account",
                 null,
@@ -306,6 +308,7 @@ public sealed partial class ServerDeploymentRegistryTests
                     return 1;
                 },
                 CancellationToken.None).AsTask();
+            refund.SetResult(observation);
             await opened.Task.WaitAsync(TimeSpan.FromSeconds(10));
             await WaitForLeaseEndAsync(db.ConnectionString, stop);
         });
@@ -317,11 +320,20 @@ public sealed partial class ServerDeploymentRegistryTests
             ? throw new NpgsqlException("The connection broke.")
             : ValueTask.CompletedTask;
 
-        await runtime.StartWorkflowAsync(PortableTenant, PortableStart("retry-flow", "open", count: 5));
-        var finished = await AttachAsync(runtime, "retry-flow", "open", seconds: 20);
+        try
+        {
+            await runtime.StartWorkflowAsync(PortableTenant, PortableStart("retry-flow", "open", count: 5));
+            var finished = await AttachAsync(runtime, "retry-flow", "open", seconds: 20);
+            await Assert.That(finished.Status).IsEqualTo(ServerWorkflowRunStatus.ReviewRequired);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
 
-        await Assert.That(finished.Status).IsEqualTo(ServerWorkflowRunStatus.ReviewRequired);
-        release.TrySetResult();
+        var rejected = await Assert.ThrowsAsync<BifrostLeaseLostException>(
+            () => refund.Task.Unwrap().WaitAsync(TimeSpan.FromSeconds(10)));
+        await Assert.That(rejected!.StatusCode).IsEqualTo(System.Net.HttpStatusCode.Conflict);
     }
 
     /// <summary>
@@ -362,9 +374,9 @@ public sealed partial class ServerDeploymentRegistryTests
             SELECT (SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1 AND lease_expires_at > clock_timestamp())
                  + (SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = $1 AND outcome_kind IS NULL AND lease_expires_at > clock_timestamp())
             """;
-        await using var source = NpgsqlDataSource.Create(connectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString);
         await using var command = source.CreateCommand(live);
-        command.Parameters.AddWithValue(PortableTenant);
+        PgParamBuilder.For(command.Parameters).Text(PortableTenant);
         while (Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture) > 0)
         {
             await Task.Delay(1, cancellationToken);
@@ -420,7 +432,7 @@ public sealed partial class ServerDeploymentRegistryTests
     public async Task AStepThatWaitsForAPlacePastItsDeadlineDoesNotBegin(bool inAFork)
     {
         await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
-        DateTimeOffset deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(8);
+        DateTimeOffset deadline = default;
         var calls = new ConcurrentQueue<string>();
         await using var worker = await StartCompositionWorkerAsync(async (context, ct) =>
         {
@@ -428,12 +440,12 @@ public sealed partial class ServerDeploymentRegistryTests
             var rest = deadline + TimeSpan.FromMilliseconds(500) - DateTimeOffset.UtcNow;
             await Task.Delay(rest > TimeSpan.Zero ? rest : TimeSpan.Zero, ct);
         });
-        string authored = deadline.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
         await using var server = await StartRetryHostAsync(
-            db.ConnectionString,
-            worker,
-            (ForkFlow(2, asEntry: true) + "," + Flow("one-flow", "one", Dispatch("one", "finish", "finish", Result()))).Replace(FarDeadline, authored, StringComparison.Ordinal),
-            static opts => opts.DefaultPoolCapacity = 1);
+            db.ConnectionString, worker, workflows: null, configure: static opts => opts.DefaultPoolCapacity = 1);
+        deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(8);
+        string authored = deadline.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
+        string workflows = ForkFlow(2, asEntry: true) + "," + Flow("one-flow", "one", Dispatch("one", "finish", "finish", Result()));
+        await PublishAndActivateAsync(server.BaseUri, PortableProgram(workflows.Replace(FarDeadline, authored, StringComparison.Ordinal)));
         var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
 
         if (inAFork)
@@ -465,16 +477,16 @@ public sealed partial class ServerDeploymentRegistryTests
     public async Task AStepThatIsPausedPastItsDeadlineDoesNotBeginAgain()
     {
         await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
-        DateTimeOffset deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(8);
         var attempts = new ConcurrentQueue<int>();
         await using var worker = await StartRetryWorkerAsync(async (context, ct) =>
         {
             attempts.Enqueue(context.Attempt);
             await Task.Delay(TimeSpan.FromSeconds(30), ct);
         });
+        await using var server = await StartRetryHostAsync(db.ConnectionString, worker, workflows: null);
+        DateTimeOffset deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(8);
         string authored = deadline.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
-        await using var server = await StartRetryHostAsync(
-            db.ConnectionString, worker, RetryFlow(null).Replace(FarDeadline, authored, StringComparison.Ordinal));
+        await PublishAndActivateAsync(server.BaseUri, PortableProgram(RetryFlow(null).Replace(FarDeadline, authored, StringComparison.Ordinal)));
         var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
         await runtime.StartWorkflowAsync(PortableTenant, PortableStart("retry-flow", "paused", count: 5));
         await WaitForCountAsync(db.ConnectionString, HeldPlaces, 1);

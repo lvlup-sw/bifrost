@@ -338,14 +338,27 @@ public sealed partial class ServerDeploymentRegistryTests
                 return JsonSerializer.SerializeToElement(new { count = input.GetProperty("count").GetInt32() + 1, tags = Array.Empty<int>() });
             }, PortableSchema, PortableSchema));
 
+    /// <summary>Omit publication to author a short absolute deadline after the host and worker are ready.</summary>
     private static async Task<RunningApp> StartRetryHostAsync(
-        string connectionString, RunningApp worker, string workflows, Action<BifrostServerOptions>? configure = null)
+        string connectionString, RunningApp worker, string? workflows, Action<BifrostServerOptions>? configure = null)
     {
         var server = await StartPortableHostAsync(connectionString, counter: null, configure: configure);
-        worker.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = server.BaseUri;
-        await server.App.Services.GetRequiredService<ServerDeploymentRegistry>()
-            .RegisterDeploymentAsync(PortableTenant, new ServerRegisterDeploymentRequest { DeploymentId = "dep-retry", BaseUri = worker.BaseUri });
-        await PublishAndActivateAsync(server.BaseUri, PortableProgram(workflows));
-        return server;
+        try
+        {
+            worker.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = server.BaseUri;
+            await server.App.Services.GetRequiredService<ServerDeploymentRegistry>()
+                .RegisterDeploymentAsync(PortableTenant, new ServerRegisterDeploymentRequest { DeploymentId = "dep-retry", BaseUri = worker.BaseUri });
+            if (workflows is not null)
+            {
+                await PublishAndActivateAsync(server.BaseUri, PortableProgram(workflows));
+            }
+
+            return server;
+        }
+        catch
+        {
+            await server.DisposeAsync();
+            throw;
+        }
     }
 }

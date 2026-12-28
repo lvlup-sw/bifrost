@@ -10,7 +10,9 @@
     Schedule:"计划", Automation:"自动化", Admitted:"已接收", Approved:"已批准", Rejected:"已拒绝"
   }));
   const localized = value => zh ? states.get(value) ?? value : value;
-  if (zh) {
+  if (zh) localizeControls();
+
+  function localizeControls() {
     document.documentElement.lang = locale;
     document.title = "Bifrost Inspector · 工作流和资源池";
     for (const node of document.querySelectorAll("[data-zh]")) node.textContent = node.dataset.zh;
@@ -22,7 +24,8 @@
     for (const name of ["placeholder", "aria-label", "title"]) {
       for (const node of document.querySelectorAll("[" + name + "]")) {
         const value = attributes.get(node.getAttribute(name));
-        if (value) node.setAttribute(name, value);
+        if (!value) continue;
+        node.setAttribute(name, value);
       }
     }
   }
@@ -84,17 +87,21 @@
     return refreshInFlight;
   }
 
+  async function refreshPendingDashboard() {
+    try {
+      await refreshDashboard();
+    } catch (error) {
+      if (!refreshPending) {
+        throw error;
+      }
+    }
+  }
+
   async function drainRefreshes() {
     try {
       while (refreshPending) {
         refreshPending = false;
-        try {
-          await refreshDashboard();
-        } catch (error) {
-          if (!refreshPending) {
-            throw error;
-          }
-        }
+        await refreshPendingDashboard();
       }
     } finally {
       refreshInFlight = undefined;
@@ -207,10 +214,9 @@
       }
       nodeEl.addEventListener("click", () => selectNode(wf, key));
       nodeEl.addEventListener("keydown", (ev) => {
-        if (ev.key === "Enter" || ev.key === " ") {
-          ev.preventDefault();
-          selectNode(wf, key);
-        }
+        if (ev.key !== "Enter" && ev.key !== " ") return;
+        ev.preventDefault();
+        selectNode(wf, key);
       });
     });
 
@@ -275,14 +281,13 @@
     }
 
     const nodeRuns = (wf.activeRuns || []).filter((r) => r.currentNode === node.key);
-    if (nodeRuns.length > 0) {
-      pane.appendChild(make("strong", null, `${t("Runs at ","运行节点 ")}${node.key} (${nodeRuns.length})`));
-      const runList = make("ul", "bf-mini-list");
-      for (const r of nodeRuns) {
-        runList.appendChild(make("li", "bf-mono", `${r.runId} [${r.tenant}] · ${r.status}`));
-      }
-      pane.appendChild(runList);
+    if (!nodeRuns.length) return;
+    pane.appendChild(make("strong", null, `${t("Runs at ","运行节点 ")}${node.key} (${nodeRuns.length})`));
+    const runList = make("ul", "bf-mini-list");
+    for (const r of nodeRuns) {
+      runList.appendChild(make("li", "bf-mono", `${r.runId} [${r.tenant}] · ${r.status}`));
     }
+    pane.appendChild(runList);
   }
 
   function renderPools() {
@@ -323,40 +328,44 @@
       summary.appendChild(metrics);
       block.appendChild(summary);
 
-      const table = make("table", "bf-table");
-      const thead = make("thead");
-      const headRow = make("tr");
-      (zh ? ["租户", "调度键", "最近类别", "运行中", "待处理", "已完成", "失败"] : ["Tenant", "Fairness Key", "Last Class", "Active", "Pending", "Completed", "Failed"]).forEach((col) =>
-        headRow.appendChild(make("th", null, col))
-      );
-      thead.appendChild(headRow);
-      table.appendChild(thead);
-
-      const tbody = make("tbody");
-      if (!pool.slices || pool.slices.length === 0) {
-        const tr = make("tr");
-        const td = make("td", "bf-muted", t("Idle — trigger a burst probe or submit work to observe tenant & fairness turns.", "当前空闲。可触发流量探测或提交任务查看调度轮次。"));
-        td.colSpan = 7;
-        tr.appendChild(td);
-        tbody.appendChild(tr);
-      } else {
-        for (const slice of pool.slices) {
-          const tr = make("tr");
-          tr.appendChild(make("td", "bf-mono", slice.tenant));
-          tr.appendChild(make("td", "bf-mono", slice.fairnessKey));
-          tr.appendChild(make("td", null, slice.lastWorkClass));
-          tr.appendChild(make("td", null, slice.active));
-          tr.appendChild(make("td", null, slice.pending));
-          tr.appendChild(make("td", null, slice.completed));
-          tr.appendChild(make("td", null, slice.failed));
-          tbody.appendChild(tr);
-        }
-      }
-
-      table.appendChild(tbody);
-      block.appendChild(table);
+      block.appendChild(poolTable(pool));
       container.appendChild(block);
     }
+  }
+
+  function poolTable(pool) {
+    const table = make("table", "bf-table");
+    const thead = make("thead");
+    const headRow = make("tr");
+    (zh ? ["租户", "调度键", "最近类别", "运行中", "待处理", "已完成", "失败"] : ["Tenant", "Fairness Key", "Last Class", "Active", "Pending", "Completed", "Failed"]).forEach((col) =>
+      headRow.appendChild(make("th", null, col))
+    );
+    thead.appendChild(headRow);
+    table.appendChild(thead);
+
+    const tbody = make("tbody");
+    if (!pool.slices || pool.slices.length === 0) {
+      const tr = make("tr");
+      const td = make("td", "bf-muted", t("Idle — trigger a burst probe or submit work to observe tenant & fairness turns.", "当前空闲。可触发流量探测或提交任务查看调度轮次。"));
+      td.colSpan = 7;
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+    } else {
+      for (const slice of pool.slices) {
+        const tr = make("tr");
+        tr.appendChild(make("td", "bf-mono", slice.tenant));
+        tr.appendChild(make("td", "bf-mono", slice.fairnessKey));
+        tr.appendChild(make("td", null, slice.lastWorkClass));
+        tr.appendChild(make("td", null, slice.active));
+        tr.appendChild(make("td", null, slice.pending));
+        tr.appendChild(make("td", null, slice.completed));
+        tr.appendChild(make("td", null, slice.failed));
+        tbody.appendChild(tr);
+      }
+    }
+
+    table.appendChild(tbody);
+    return table;
   }
 
   function renderApprovals() {
@@ -550,6 +559,20 @@
         new Date().toLocaleString(t("en-US", "zh-CN"))].filter(Boolean).join(" · ");
     }
 
+    function showDecision(command, mode, page) {
+      if (mode === "preview") {
+        decision = { ...command, confirmation: page.confirmation };
+        const title = action.elements.action.selectedOptions[0].textContent;
+        receipt.textContent = [t("Preview", "预览"), title, page.label, command.label, command.reason,
+          t(`${page.total} selected`, `已选择 ${page.total} 项`)].filter(Boolean).join(" · ");
+        confirm.hidden = false;
+      } else if (mode === "confirm") {
+        receipt.textContent = [t("Recorded", "已记录"), page.confirmation,
+          ...["Succeeded", "Denied", "Unsafe", "Stale", "Skipped", "Pending"].map(key =>
+            `${t(key, labels[key])} ${page[key === "Unsafe" ? "unsafeCount" : key.toLowerCase()]}`)].join(" · ");
+      }
+    }
+
     async function perform(command, mode) {
       inFlight?.abort();
       inFlight = new AbortController();
@@ -563,17 +586,7 @@
           showSelection(page);
           inspected = page;
           action.hidden = false;
-          if (mode === "preview") {
-            decision = { ...command, confirmation: page.confirmation };
-            const title = action.elements.action.selectedOptions[0].textContent;
-            receipt.textContent = [t("Preview", "预览"), title, page.label, command.label, command.reason,
-              t(`${page.total} selected`, `已选择 ${page.total} 项`)].filter(Boolean).join(" · ");
-            confirm.hidden = false;
-          } else if (mode === "confirm") {
-            receipt.textContent = [t("Recorded", "已记录"), page.confirmation,
-              ...["Succeeded", "Denied", "Unsafe", "Stale", "Skipped", "Pending"].map(key =>
-                `${t(key, labels[key])} ${page[key === "Unsafe" ? "unsafeCount" : key.toLowerCase()]}`)].join(" · ");
-          }
+          showDecision(command, mode, page);
         } while (mode === "confirm" && page.pending > 0);
         if (mode === "confirm") {
           confirm.hidden = true;
@@ -611,6 +624,51 @@
       if (decision && !confirm.disabled) perform(decision, "confirm");
     });
     let traceRequest;
+    function renderTraceVisits(trace, signal, graph, detail) {
+      let focus;
+      const groups = new Map();
+
+      function visitGroup(branch) {
+        let container = graph;
+        let path = "";
+        for (const label of branch.split(" › ")) {
+          path += " › " + label;
+          if (!groups.has(path)) {
+            const section = make("section");
+            section.appendChild(make(container === graph ? "h3" : "h4", null, label));
+            container.appendChild(section);
+            groups.set(path, section);
+          }
+          container = groups.get(path);
+        }
+        return container;
+      }
+
+      async function showFailure(button, visit) {
+        focus = button;
+        detail.textContent = [visit.role, visit.launchId || visit.invocationId].join(" · ");
+        if (!visit.failed || !visit.launchId) return;
+        try {
+          const failure = await read("failure", { launchId: visit.launchId }, signal);
+          if (focus !== button || signal.aborted) return;
+          detail.textContent += "\n" + [failure.code, ...failure.causes.flatMap(c => [c.type, ...c.frames])].filter(Boolean).join("\n");
+        } catch (error) {
+          if (focus === button && !signal.aborted) detail.textContent += "\n" + error.message;
+        }
+      }
+
+      for (const visit of trace.visits) {
+        const branch = visit.branch || t("Main path", "主路径");
+        const container = visitGroup(branch);
+        const button = make("button", "bf-btn bf-btn-outline", [visit.node, visit.invocationId, "#" + visit.attempt,
+          visit.failed ? t("Failed", "失败") : ""].filter(Boolean).join(" · "));
+        button.dataset.instance = visit.launchId || visit.invocationId;
+        button.dataset.failed = String(visit.failed);
+        button.addEventListener("click", () => showFailure(button, visit));
+        container.appendChild(button);
+      }
+    }
+
     async function openTrace(target) {
       const panel = el("bf-trace");
       panel.open = true;
@@ -635,40 +693,7 @@
             missing.length ? t("Missing role", "缺少角色") : "", ...missing,
             t("Restore the pinned deployment before retrying.", "请先恢复指定版本再重试。")].filter(Boolean).join(" · ");
         }
-        let focus;
-        const groups = new Map();
-        for (const visit of trace.visits) {
-          const branch = visit.branch || t("Main path", "主路径");
-          let container = graph;
-          let path = "";
-          for (const label of branch.split(" › ")) {
-            path += " › " + label;
-            if (!groups.has(path)) {
-              const section = make("section");
-              section.appendChild(make(container === graph ? "h3" : "h4", null, label));
-              container.appendChild(section);
-              groups.set(path, section);
-            }
-            container = groups.get(path);
-          }
-          const button = make("button", "bf-btn bf-btn-outline", [visit.node, visit.invocationId, "#" + visit.attempt,
-            visit.failed ? t("Failed", "失败") : ""].filter(Boolean).join(" · "));
-          button.dataset.instance = visit.launchId || visit.invocationId;
-          button.dataset.failed = String(visit.failed);
-          button.addEventListener("click", async () => {
-            focus = button;
-            detail.textContent = [visit.role, visit.launchId || visit.invocationId].join(" · ");
-            if (!visit.failed || !visit.launchId) return;
-            try {
-              const failure = await read("failure", { launchId: visit.launchId }, signal);
-              if (focus === button && !signal.aborted)
-                detail.textContent += "\n" + [failure.code, ...failure.causes.flatMap(c => [c.type, ...c.frames])].filter(Boolean).join("\n");
-            } catch (error) {
-              if (focus === button && !signal.aborted) detail.textContent += "\n" + error.message;
-            }
-          });
-          container.appendChild(button);
-        }
+        renderTraceVisits(trace, signal, graph, detail);
       } catch (error) {
         if (!signal.aborted) status.textContent = error.message;
       }
@@ -718,6 +743,12 @@
     save.addEventListener("click", () => {
       if (draft && !save.disabled) calendarRequest("save", draft);
     });
+    async function calendarError(response) {
+      if (response.status === 422) return t("Check ", "请检查") + await response.text();
+      if (response.status === 403) return t("Calendar access required.", "需要日程访问权限。");
+      return t("Check the schedule, revision and template input.", "请检查日程、修订号和模板输入。");
+    }
+
     async function calendarRequest(mode, command) {
       save.disabled = true;
       feedback.textContent = t("Checking…", "正在检查…");
@@ -727,8 +758,9 @@
         });
         if (command !== draft) return;
         if (!response.ok) {
-          feedback.textContent = response.status === 422 ? t("Check ", "请检查") + await response.text() :
-            response.status === 403 ? t("Calendar access required.", "需要日程访问权限。") : t("Check the schedule, revision and template input.", "请检查日程、修订号和模板输入。");
+          const message = await calendarError(response);
+          if (command !== draft) return;
+          feedback.textContent = message;
           return;
         }
         if (mode === "preview") {
@@ -800,6 +832,26 @@
 
     let previousRows;
     const formatTime = value => zh ? new Date(value).toLocaleString(locale) : new Date(value).toLocaleString();
+
+    function showMatches(matches, page) {
+      const fragment = document.createDocumentFragment();
+      for (const run of page.runs) {
+        const row = make("tr");
+        for (const cell of [run.definition, run.runId, localized(run.status), [localized(run.origin), run.source].filter(Boolean).join(" / "),
+            formatTime(run.startedAt), run.completedAt ? formatTime(run.completedAt) : "—",
+            run.tags.join(" · ")]) {
+          row.appendChild(make("td", null, cell));
+        }
+        if (collection.value === "runs") {
+          const link = make("a", null, run.runId);
+          link.href = "#runId=" + encodeURIComponent(run.runId);
+          row.children[1].replaceChildren(link);
+        }
+        fragment.appendChild(row);
+      }
+      matches.replaceChildren(fragment);
+    }
+
     async function loadPage() {
       searchRequest?.abort();
       searchRequest = new AbortController();
@@ -813,22 +865,7 @@
         if (signal.aborted) return;
         const fingerprint = JSON.stringify([collection.value, page.runs]);
         if (previousRows !== fingerprint) {
-          const fragment = document.createDocumentFragment();
-          for (const run of page.runs) {
-            const row = make("tr");
-            for (const cell of [run.definition, run.runId, localized(run.status), [localized(run.origin), run.source].filter(Boolean).join(" / "),
-                formatTime(run.startedAt), run.completedAt ? formatTime(run.completedAt) : "—",
-                run.tags.join(" · ")]) {
-              row.appendChild(make("td", null, cell));
-            }
-            if (collection.value === "runs") {
-              const link = make("a", null, run.runId);
-              link.href = "#runId=" + encodeURIComponent(run.runId);
-              row.children[1].replaceChildren(link);
-            }
-            fragment.appendChild(row);
-          }
-          matches.replaceChildren(fragment);
+          showMatches(matches, page);
           previousRows = fingerprint;
         }
         el("bf-result-table").hidden = !page.runs.length;

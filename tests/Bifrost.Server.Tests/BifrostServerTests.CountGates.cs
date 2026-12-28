@@ -8,6 +8,7 @@ using System.Globalization;
 using System.Text.Json;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Microsoft.Extensions.DependencyInjection;
@@ -120,7 +121,8 @@ public sealed partial class BifrostServerTests
         await using var db = await PrivateDatabase.CreateAsync(RequireWaitProtocolDatabase());
         await using var workerApp = await StartLoopbackHttp2AppAsync(endpoints => MapHotThreeStepWorker(endpoints, TimeSpan.Zero));
         var counter = new ExchangeCounter();
-        await using var server = await StartLoggedServerHostAsync(db.ConnectionString, workerApp.BaseUri, counter, 64);
+        await using var server = await StartLoggedServerHostAsync(
+            db.ConnectionString, workerApp.BaseUri, counter, 64, backgroundRecovery: false);
         var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
         var dispatcher = server.App.Services.GetRequiredKeyedService<PostgresWorkDispatcher>("default");
         await runtime.InitializeAsync();
@@ -417,7 +419,7 @@ public sealed partial class BifrostServerTests
     public async Task TenThousandDueRowsAddNoBufferToAServerStart()
     {
         await using var db = await PrivateDatabase.CreateAsync(RequireWaitProtocolDatabase());
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         await ServerWorkflowRuntime.InitializeStorageAsync(source, CancellationToken.None, "default", 1024, 1024);
         string pool = "adm-" + Guid.NewGuid().ToString("N")[..8];
         await CountGates.StartBuffersAsync(source, pool, "warm");

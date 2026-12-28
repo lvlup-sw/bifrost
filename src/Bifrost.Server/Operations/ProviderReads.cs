@@ -1,4 +1,5 @@
 using Bifrost.Contracts.Generated;
+using Bifrost.Postgres;
 
 namespace Bifrost.Server;
 
@@ -24,16 +25,17 @@ public sealed partial class OperationsStore
             SELECT statement_timestamp(),endpoint,active,charged,concurrency,rate,refill FROM (VALUES(1)) seed(n)
             LEFT JOIN summary ON true ORDER BY endpoint LIMIT 101
             """);
-        command.Parameters.AddWithValue(tenant);
-        command.Parameters.AddWithValue(provider);
-        command.Parameters.AddWithValue(this.service);
+        PgParamBuilder.For(command.Parameters)
+            .Text(tenant)
+            .Text(provider)
+            .Text(this.service);
         var targets = new List<TargetObservationV1>();
         int active = 0, concurrency = 0, rate = 0;
         DateTime? refill = null;
         await using var row = await command.ExecuteReaderAsync(token);
         await row.ReadAsync(token);
         var observed = FormatTime(row.GetDateTime(0));
-        if (await row.IsDBNullAsync(1, token)) return new() { Status = "Unknown", ObservedAt = observed };
+        if (PgRowReader.Over(row).IsNull(1)) return new() { Status = "Unknown", ObservedAt = observed };
         do
         {
             if (targets.Count == 100) return new() { Status = "TooManyTargets", ObservedAt = observed };
@@ -41,7 +43,7 @@ public sealed partial class OperationsStore
             active += row.GetInt32(2);
             concurrency += row.GetInt32(4);
             rate += row.GetInt32(5);
-            if (!await row.IsDBNullAsync(6, token) && (refill is null || row.GetDateTime(6) < refill)) refill = row.GetDateTime(6);
+            if (!PgRowReader.Over(row).IsNull(6) && (refill is null || row.GetDateTime(6) < refill)) refill = row.GetDateTime(6);
         }
         while (await row.ReadAsync(token));
 

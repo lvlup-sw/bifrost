@@ -32,11 +32,43 @@ public sealed class WorkflowCallPolicyTests
         await Assert.That(transport.Sends).IsEqualTo(2);
     }
 
+    /// <summary>
+    /// A transport timeout on the last attempt keeps its own exception while the workflow deadline is open. The control
+    /// is the same failure after the workflow deadline, which is reported as a <see cref="TimeoutException"/>.
+    /// </summary>
+    /// <returns>A task that completes when the test ends.</returns>
+    [Test]
+    public async Task TransportTimeoutIsNotReportedAsTheWorkflowDeadline()
+    {
+        var clock = new FakeTimeProvider();
+        var policy = new WorkflowCallPolicy(clock.GetUtcNow().AddSeconds(30)) { Clock = clock, MaxAttempts = 1 };
+        var expired = new TaskCanceledException("The request passed HttpClient.Timeout.", new TimeoutException());
+        using var transport = new Sequence(
+            () => throw expired,
+            () =>
+            {
+                clock.Advance(TimeSpan.FromSeconds(30));
+                throw expired;
+            });
+        using var http = new HttpClient(transport) { BaseAddress = new Uri("https://example.invalid/") };
+        var client = new BifrostClient(http);
+
+        var error = await Assert.ThrowsAsync<TaskCanceledException>(() => client.AttachWithDeadlineAsync("orders", 1, "a", policy));
+        await Assert.That(error?.InnerException).IsTypeOf<TimeoutException>();
+        await Assert.ThrowsAsync<TimeoutException>(() => client.AttachWithDeadlineAsync("orders", 1, "a", policy));
+        await Assert.That(transport.Sends).IsEqualTo(2);
+    }
+
     [Test]
     [Property("Consumer", "148")]
     public async Task DevelopmentRespectsRetryAfter()
     {
         foreach (bool hosted in new[] { false, true })
+        {
+            await ProcessCodeAsync(hosted);
+        }
+
+        static async ValueTask ProcessCodeAsync(bool hosted)
         {
             foreach (var code in new[] { HttpStatusCode.TooManyRequests, HttpStatusCode.ServiceUnavailable })
             {

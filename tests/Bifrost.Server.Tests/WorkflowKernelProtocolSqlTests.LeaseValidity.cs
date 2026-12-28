@@ -6,6 +6,7 @@
 
 using System.Globalization;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Server.Tests;
@@ -792,21 +793,24 @@ public sealed partial class WorkflowKernelProtocolSqlTests
         await db.ExecuteAsync(spec.Setup.Replace("{lease}", "1 hour", StringComparison.Ordinal));
         using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(60)));
 
-        await using var holder = await db.Source.OpenConnectionAsync(timeout.Token);
+        await using var holderScope = await WorkflowConnectionScope.OpenAsync(db.Source, timeout.Token);
+        var holder = holderScope.Connection;
         await using var held = await holder.BeginTransactionAsync(timeout.Token);
         await using (var hold = new NpgsqlCommand("SELECT 1 FROM bifrost_server.workflow_run WHERE scope = 'x' FOR NO KEY UPDATE", holder, held))
         {
             await hold.ExecuteNonQueryAsync(timeout.Token);
         }
 
-        await using var writer = await db.Source.OpenConnectionAsync(timeout.Token);
+        await using var writerScope = await WorkflowConnectionScope.OpenAsync(db.Source, timeout.Token);
+        var writer = writerScope.Connection;
         await using var command = new NpgsqlCommand(spec.Write.Replace("{gen}", "1", StringComparison.Ordinal), writer);
         Task<object?> pending = command.ExecuteScalarAsync(timeout.Token);
         await db.WaitUntilBlockedAsync(holder, writer, pending, timeout.Token);
 
-        await using (var fencer = await db.Source.OpenConnectionAsync(timeout.Token))
-        await using (var fence = await fencer.BeginTransactionAsync(timeout.Token))
+        await using (var fencerScope = await WorkflowConnectionScope.OpenAsync(db.Source, timeout.Token))
+        await using (var fence = await fencerScope.Connection.BeginTransactionAsync(timeout.Token))
         {
+            var fencer = fencerScope.Connection;
             if (generationOnly)
             {
                 await using var raise = new NpgsqlCommand(
@@ -819,7 +823,7 @@ public sealed partial class WorkflowKernelProtocolSqlTests
                 await Assert.That(advanced.Active).IsTrue();
             }
 
-            await fence.CommitAsync(timeout.Token);
+            await FencedCommit.CommitOnceAsync(fence, timeout.Token);
         }
 
         await held.RollbackAsync(timeout.Token);
@@ -934,7 +938,8 @@ public sealed partial class WorkflowKernelProtocolSqlTests
     /// <summary>Reads the facts that a change leaves, in a transaction that rolls back, so a case can compare to them.</summary>
     private static async Task<string> FactsAfterAsync(KernelDatabase db, string change)
     {
-        await using var connection = await db.Source.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(db.Source);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync();
         await using (var apply = new NpgsqlCommand(change, connection, transaction))
         {
@@ -954,13 +959,14 @@ public sealed partial class WorkflowKernelProtocolSqlTests
     /// </summary>
     private static async Task<string> CallCountingScansAsync(KernelDatabase db, string write, CancellationToken token)
     {
-        await using var connection = await db.Source.OpenConnectionAsync(token);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(db.Source, token);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(token);
         Dictionary<string, long> first = await ReadScansAsync(connection, transaction, token);
         await using var call = new NpgsqlCommand(write, connection, transaction);
         string result = await call.ExecuteScalarAsync(token) as string ?? string.Empty;
         Dictionary<string, long> second = await ReadScansAsync(connection, transaction, token);
-        await transaction.CommitAsync(token);
+        await FencedCommit.CommitOnceAsync(transaction, token);
         string scanned = string.Join(
             ",",
             second.Where(entry => entry.Value > first.GetValueOrDefault(entry.Key))

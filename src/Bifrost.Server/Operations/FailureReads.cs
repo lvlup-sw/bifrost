@@ -2,6 +2,7 @@ using System.Text.Json;
 
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Postgres;
 
 namespace Bifrost.Server;
 
@@ -15,9 +16,10 @@ public sealed partial class OperationsStore
             FROM bifrost_allocation.supervisor_launch
             WHERE service_schema=$3 AND launch_id=$1 AND tenant=$2 AND payload->>'Failure' IS NOT NULL
             """);
-        command.Parameters.AddWithValue(launchId);
-        command.Parameters.AddWithValue(tenant);
-        command.Parameters.AddWithValue(this.service);
+        PgParamBuilder.For(command.Parameters)
+            .Uuid(launchId)
+            .Text(tenant)
+            .Text(this.service);
         await using var row = await command.ExecuteReaderAsync(token);
         if (!await row.ReadAsync(token)) return null;
         var failure = WorkerFailure.Validate(JsonSerializer.Deserialize<WorkerFailure>(row.GetString(2)), launchId);

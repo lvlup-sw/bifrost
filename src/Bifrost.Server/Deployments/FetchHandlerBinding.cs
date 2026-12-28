@@ -10,6 +10,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Bifrost.Buffers;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Workflow;
 
@@ -141,8 +142,7 @@ public sealed class FetchHandlerBinding
         this.Bind(request);
         using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
         response.EnsureSuccessStatusCode();
-        await response.Content.LoadIntoBufferAsync(MaxBytes, token);
-        var manifest = JsonSerializer.Deserialize<HandlerDiscoveryManifestV1>(await response.Content.ReadAsByteArrayAsync(token), json)
+        var manifest = JsonSerializer.Deserialize<HandlerDiscoveryManifestV1>(await BoundedStreamReader.ReadContentAsync(response.Content, MaxBytes, token), json)
             ?? throw new DeploymentPreflightException("Empty Fetch discovery manifest.");
         Validate(this, this.Tenant, this.Address, manifest);
         return manifest;
@@ -181,6 +181,6 @@ public sealed class FetchHandlerBinding
                 job.RequestSchemaDigest, job.ResultSchemaId, job.ResultSchemaDigest]);
         }
 
-        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\0', fields))));
+        return Utf8Sha256.HexLower(string.Join('\0', fields));
     }
 }

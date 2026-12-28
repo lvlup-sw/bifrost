@@ -11,6 +11,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Bifrost.Buffers;
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
 
@@ -93,9 +94,9 @@ public sealed class AwakeableTokenCodec
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(effectScope);
         ArgumentException.ThrowIfNullOrWhiteSpace(signalName);
-        byte[] bytes = Encoding.UTF8.GetBytes($"awakeable\0{effectScope}\0{signalName}");
-        byte[] hash = SHA256.HashData(bytes);
-        return Convert.ToHexStringLower(hash)[..32];
+        Span<byte> digest = stackalloc byte[32];
+        Utf8Sha256.WriteDigest($"awakeable\0{effectScope}\0{signalName}", digest);
+        return Convert.ToHexStringLower(digest[..16]);
     }
 
     /// <summary>Mints a URL-safe HMAC-SHA256 authenticated awakeable identifier for <paramref name="claims"/>.</summary>
@@ -647,7 +648,7 @@ public sealed partial class BifrostClient
     {
         using var resp = await this.SendServerAsync(relativePath, body, cancellationToken);
         resp.EnsureSuccessStatusCode();
-        await using var stream = await resp.Content.ReadAsStreamAsync(cancellationToken);
+        await using var stream = await BoundedStreamReader.OpenContentAsync(resp.Content, cancellationToken);
         return await JsonSerializer.DeserializeAsync<TResult>(stream, ServerWireDefaults.Options, cancellationToken)
             ?? throw new HttpRequestException("Server returned an empty response.");
     }
@@ -665,7 +666,7 @@ public sealed partial class BifrostClient
             Content = new ByteArrayContent(bytes),
         };
         req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-        return await this.httpClient.SendAsync(req, cancellationToken);
+        return await BoundedStreamReader.SendBufferedAsync(this.httpClient, req, cancellationToken);
     }
 
     private string BuildServerPath(string suffix) =>
@@ -680,14 +681,14 @@ public sealed partial class BifrostClient
             Version = this.httpClient.DefaultRequestVersion,
             VersionPolicy = this.httpClient.DefaultVersionPolicy,
         };
-        using var resp = await this.httpClient.SendAsync(req, cancellationToken);
+        using var resp = await BoundedStreamReader.SendBufferedAsync(this.httpClient, req, cancellationToken);
         if (resp.StatusCode == HttpStatusCode.NotFound)
         {
             return null;
         }
 
         resp.EnsureSuccessStatusCode();
-        await using var stream = await resp.Content.ReadAsStreamAsync(cancellationToken);
+        await using var stream = await BoundedStreamReader.OpenContentAsync(resp.Content, cancellationToken);
         return await JsonSerializer.DeserializeAsync<ClientWorkflowSnapshot>(stream, ServerWireDefaults.Options, cancellationToken)
             ?? throw new HttpRequestException("Server returned an empty workflow snapshot response.");
     }
@@ -705,9 +706,9 @@ public sealed partial class BifrostClient
             Content = new ByteArrayContent(bytes),
         };
         req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-        using var resp = await this.httpClient.SendAsync(req, cancellationToken);
+        using var resp = await BoundedStreamReader.SendBufferedAsync(this.httpClient, req, cancellationToken);
         resp.EnsureSuccessStatusCode();
-        await using var stream = await resp.Content.ReadAsStreamAsync(cancellationToken);
+        await using var stream = await BoundedStreamReader.OpenContentAsync(resp.Content, cancellationToken);
         return await JsonSerializer.DeserializeAsync<ClientWorkflowSnapshot>(stream, ServerWireDefaults.Options, cancellationToken)
             ?? throw new HttpRequestException("Server returned an empty workflow snapshot response.");
     }

@@ -10,6 +10,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Bifrost.Contracts.Generated;
+using Bifrost.Postgres;
 using Bifrost.Server.Sdk;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -332,10 +333,10 @@ public sealed partial class ServerDeploymentRegistryTests
 
     private static async Task<string?> ScalarTextAsync(string connectionString, string sql)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await using var read = new NpgsqlCommand(sql, connection);
-        read.Parameters.AddWithValue(PortableTenant);
+        PgParamBuilder.For(read.Parameters).Text(PortableTenant);
         return await read.ExecuteScalarAsync() as string;
     }
 

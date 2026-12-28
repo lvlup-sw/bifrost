@@ -4,6 +4,8 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Concurrency;
+using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Hosting;
 using Bifrost.Durable.Workflow;
@@ -42,21 +44,30 @@ public static partial class BifrostServerRegistration
         configure(options);
         options.FetchHandler = binding;
         services.AddSingleton(options);
-        services.AddSingleton(provider => new ServerLeaseTokenCodec(ResolveValidatedSigningKey(provider, options)));
-        services.AddSingleton(provider =>
+        var registration = new FetchRegistration(binding, options);
+        services.AddSingleton(registration.CreateLeaseCodec);
+        services.AddSingleton(registration.CreateDispatcher);
+        services.AddSingleton<IStepExecutor>(static provider => provider.GetRequiredService<FetchDispatcher>());
+        services.AddSingleton<IHostedService>(static provider => provider.GetRequiredService<FetchDispatcher>());
+        return services;
+    }
+
+    private sealed class FetchRegistration(FetchHandlerBinding binding, BifrostServerOptions options)
+    {
+        internal ServerLeaseTokenCodec CreateLeaseCodec(IServiceProvider provider) =>
+            new(ResolveValidatedSigningKey(provider, options));
+
+        internal FetchDispatcher CreateDispatcher(IServiceProvider provider)
         {
             ValidateTransportSecurity(provider, options);
-            var client = CreateHandlerClient(options, provider.GetService<TimeProvider>(),
-                HandlerAddressAllowlist.Create(options, isDevelopment: false));
             var clock = provider.GetService<TimeProvider>() ?? TimeProvider.System;
             var codec = provider.GetRequiredService<ServerLeaseTokenCodec>();
-            return new FetchDispatcher(provider, client, binding, options.HandlerUnaryTimeout,
+            using var client = ResourceAcquisition.Own(CreateHandlerClient(
+                options, clock, HandlerAddressAllowlist.Create(options, isDevelopment: false)));
+            return client.TransferTo(new FetchDispatcher(provider, client.Value, binding, options.HandlerUnaryTimeout,
                 new ServerStepStore(DurableWorkflowRegistration.DataSource(provider), codec, clock),
-                codec, provider.GetService<InProcessStepExecutor>(), provider.GetService<DurableWorkerDrain>(), clock);
-        });
-        services.AddSingleton<IStepExecutor>(provider => provider.GetRequiredService<FetchDispatcher>());
-        services.AddSingleton<IHostedService>(provider => provider.GetRequiredService<FetchDispatcher>());
-        return services;
+                codec, provider.GetService<InProcessStepExecutor>(), provider.GetService<DurableWorkerDrain>(), clock));
+        }
     }
 
     // A policy on a sibling job can move the entire physical pool off IStepExecutor.
@@ -83,14 +94,38 @@ public static partial class BifrostServerRegistration
                 if (manual || routes.PoolRequiresSupervision(route.Pool, launchers, recovery, activations, customReconciler, timed))
                     throw new DeploymentPreflightException($"Embedded Fetch job '{key}' needs a direct pool. '{route.Pool}' requires supervision.");
                 if (job.Recovery != JobRecovery.Idempotent || job.InputSchema != contract.RequestSchemaId ||
-                    activations?.Activations.Any(activation => activation.Manifest.GraphDigest == route.GraphDigest &&
-                        activation.Coordinator.Jobs.Any(j => j.Key == key &&
-                            (j.InputSchema != contract.RequestSchemaId || j.ResultSchema != contract.ResultSchemaId))) == true)
+                    HasMismatchedSchemas(activations, contract, route))
                     throw new DeploymentPreflightException($"Embedded Fetch job '{key}' must be idempotent and match its pinned schemas.");
             }
 
             if (!found) throw new DeploymentPreflightException($"Missing durable route for embedded Fetch job '{key}'.");
         }
+    }
+
+    private static bool HasMismatchedSchemas(WorkflowActivationCatalog? activations, HandlerJobContractV1 contract, DurableJobRoute route)
+    {
+        if (activations is null)
+        {
+            return false;
+        }
+
+        foreach (var activation in activations.Activations)
+        {
+            if (activation.Manifest.GraphDigest != route.GraphDigest)
+            {
+                continue;
+            }
+
+            foreach (var job in activation.Coordinator.Jobs)
+            {
+                if (job.Key == route.Job && (job.InputSchema != contract.RequestSchemaId || job.ResultSchema != contract.ResultSchemaId))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /// <remarks>The host adds its web server last and so stops it first. The stop waits for the open attempts, so a stream that is open can still end.</remarks>
@@ -107,9 +142,15 @@ public static partial class BifrostServerRegistration
             if (!ReferenceEquals(services.GetRequiredService<IStepExecutor>(), this))
                 throw new DeploymentPreflightException("A different step executor would bypass the embedded Fetch handler.");
             await CheckEmbeddedFetchAsync(services, binding);
-            using var deadline = new CancellationTokenSource(timeout, clock);
-            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
-            await binding.DiscoverAsync(client, WireOptions, limit.Token);
+            using var deadline = DeadlineScope.Start(cancellationToken, timeout, clock);
+            try
+            {
+                await binding.DiscoverAsync(client, WireOptions, deadline.Token);
+            }
+            catch (OperationCanceledException error) when (deadline.IsTimeout(error))
+            {
+                throw deadline.Translate(error, "Embedded Fetch discovery exceeded the handler timeout.");
+            }
         }
 
         public async ValueTask<StepExecutionOutcome> ExecuteAsync(StepExecutionRequest request, CancellationToken cancellationToken = default)

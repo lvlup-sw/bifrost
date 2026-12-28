@@ -1,4 +1,5 @@
 using Bifrost.Contracts.Generated;
+using Bifrost.Postgres;
 using Bifrost.Services.Scheduling;
 
 namespace Bifrost.Server;
@@ -20,25 +21,26 @@ public sealed partial class OperationsStore
                 WHERE tenant=o.tenant AND work_id=o.work_id AND kind=1 ORDER BY sequence DESC LIMIT 1
             ) a ON true
             """);
-        command.Parameters.AddWithValue(tenant);
-        command.Parameters.AddWithValue(service);
-        command.Parameters.AddWithValue(id);
+        PgParamBuilder.For(command.Parameters)
+            .Text(tenant)
+            .Text(service)
+            .Text(id);
         await using var row = await command.ExecuteReaderAsync(token);
         await row.ReadAsync(token);
         var at = FormatTime(row.GetDateTime(0));
-        if (await row.IsDBNullAsync(1, token)) return new() { ObservedAt = at, Status = "Unknown" };
+        if (PgRowReader.Over(row).IsNull(1)) return new() { ObservedAt = at, Status = "Unknown" };
         return new()
         {
             ObservedAt = at, OccurrenceId = id, NominalAt = FormatTime(row.GetDateTime(1)),
-            RecordedAt = await row.IsDBNullAsync(2, token) ? null : FormatTime(row.GetDateTime(2)),
-            Scheduler = await row.IsDBNullAsync(3, token) ? null : row.GetString(3),
-            AdmittedAt = await row.IsDBNullAsync(4, token) ? null : FormatTime(row.GetDateTime(4)),
-            Publisher = await row.IsDBNullAsync(5, token) ? null : row.GetString(5),
-            WorkId = await row.IsDBNullAsync(6, token) ? null : row.GetGuid(6).ToString("D"),
+            RecordedAt = PgRowReader.Over(row).IsNull(2) ? null : FormatTime(row.GetDateTime(2)),
+            Scheduler = PgRowReader.Over(row).StringOrNull(3),
+            AdmittedAt = PgRowReader.Over(row).IsNull(4) ? null : FormatTime(row.GetDateTime(4)),
+            Publisher = PgRowReader.Over(row).StringOrNull(5),
+            WorkId = PgRowReader.Over(row).IsNull(6) ? null : row.GetGuid(6).ToString("D"),
             Status = ((WorkflowOccurrenceStatus)row.GetInt16(7)).ToString(),
-            Reason = await row.IsDBNullAsync(8, token) ? null : row.GetString(8),
-            ClaimedAt = await row.IsDBNullAsync(9, token) ? null : FormatTime(row.GetDateTime(9)),
-            Worker = await row.IsDBNullAsync(10, token) ? null : row.GetString(10),
+            Reason = PgRowReader.Over(row).StringOrNull(8),
+            ClaimedAt = PgRowReader.Over(row).IsNull(9) ? null : FormatTime(row.GetDateTime(9)),
+            Worker = PgRowReader.Over(row).StringOrNull(10),
         };
     }
 }

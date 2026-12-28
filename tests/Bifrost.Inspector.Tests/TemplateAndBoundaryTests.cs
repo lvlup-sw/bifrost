@@ -142,18 +142,22 @@ public sealed class TemplateAndBoundaryTests
 
                 string include = (projRef.Attribute("Include") ?? throw new InvalidOperationException("Expected non-null value.")).Value.Replace('\\', Path.DirectorySeparatorChar);
                 string absolute = Path.GetFullPath(include, Path.GetDirectoryName(current) ?? throw new InvalidOperationException("Expected non-null value."));
-                if (projects.Add(Path.GetFileNameWithoutExtension(absolute)))
+                if (!projects.Add(Path.GetFileNameWithoutExtension(absolute)))
                 {
-                    pending.Enqueue(absolute);
+                    continue;
                 }
+
+                pending.Enqueue(absolute);
             }
 
             foreach (var libRef in xml.Descendants().Where(e => e.Name.LocalName is "PackageReference" or "FrameworkReference"))
             {
-                if (libRef.Attribute("PrivateAssets")?.Value is not "all" && libRef.Attribute("Include") is { } attr)
+                if (libRef.Attribute("PrivateAssets")?.Value is "all" || libRef.Attribute("Include") is not { } attr)
                 {
-                    libraries.Add(attr.Value);
+                    continue;
                 }
+
+                libraries.Add(attr.Value);
             }
         }
 

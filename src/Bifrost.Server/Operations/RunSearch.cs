@@ -1,8 +1,10 @@
 using System.Globalization;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Bifrost.Contracts.Generated;
+using Bifrost.Postgres;
 using Microsoft.AspNetCore.WebUtilities;
 using Npgsql;
 
@@ -28,7 +30,7 @@ public sealed partial class OperationsStore
     internal async Task<RunSearchPageV1> SearchAsync(string tenant, string actor, RunSearchV1 request, CancellationToken token, bool jobs = false)
     {
         Validate(request);
-        var context = JsonSerializer.SerializeToUtf8Bytes(new SearchBinding(jobs ? this.schema + "/jobs" : this.schema, tenant, actor, request with { Cursor = null }),
+        var context = JsonSerializer.SerializeToUtf8Bytes(new SearchBinding(jobs ? this.schema.Sql + "/jobs" : this.schema.Sql, tenant, actor, request with { Cursor = null }),
             OperationsHttpJson.Default.SearchBinding);
         var cursor = request.Cursor is null ? null : this.OpenCursor(request.Cursor, context);
         bool descending = request.Descending == true;
@@ -37,7 +39,7 @@ public sealed partial class OperationsStore
         string direction = descending ? "DESC" : "ASC";
         string op = descending ? "<" : ">";
         await using var command = this.source.CreateCommand();
-        command.Parameters.AddWithValue(tenant);
+        PgParamBuilder.For(command.Parameters).Text(tenant);
         var filters = new List<string> { "tenant=$1" };
         if (cursor is null)
         {
@@ -45,37 +47,37 @@ public sealed partial class OperationsStore
         }
         else
         {
-            command.Parameters.AddWithValue(cursor.Snapshot);
+            PgParamBuilder.For(command.Parameters).Text(cursor.Snapshot);
             filters.Add("pg_visible_in_snapshot(born,$2::pg_snapshot)");
             filters.Add("(retired IS NULL OR NOT pg_visible_in_snapshot(retired,$2::pg_snapshot))");
         }
 
-        string Bind(object value)
+        static string Bind(NpgsqlCommand command, object value)
         {
-            command.Parameters.AddWithValue(value);
+            PgParamBuilder.For(command.Parameters).Dynamic(value);
             return "$" + command.Parameters.Count.ToString(CultureInfo.InvariantCulture);
         }
 
-        if (request.Definition is { } name) filters.Add("definition=" + Bind(name));
-        if (request.Status is { } status) filters.Add("status=" + Bind(status));
-        if (request.Origin is { } origin) filters.Add("origin=" + Bind(origin));
-        if (request.Source is { } sourceName) filters.Add("source=" + Bind(sourceName));
-        if (request.Tags is { Count: > 0 } tags) filters.Add("tags @> " + Bind(tags.ToArray()));
-        if (request.Exclude is { Count: > 0 } excluded) filters.Add("definition <> ALL(" + Bind(excluded.ToArray()) + ")");
+        if (request.Definition is { } name) filters.Add("definition=" + Bind(command, name));
+        if (request.Status is { } status) filters.Add("status=" + Bind(command, status));
+        if (request.Origin is { } origin) filters.Add("origin=" + Bind(command, origin));
+        if (request.Source is { } sourceName) filters.Add("source=" + Bind(command, sourceName));
+        if (request.Tags is { Count: > 0 } tags) filters.Add("tags @> " + Bind(command, tags.ToArray()));
+        if (request.Exclude is { Count: > 0 } excluded) filters.Add("definition <> ALL(" + Bind(command, excluded.ToArray()) + ")");
         var table = jobs
             ? $"""
                 (SELECT tenant,run_id,definition,started_at,tags,born,NULL::xid8 retired,NULL::timestamptz completed_at,
                     'Admitted'::text status,'Unknown'::text origin,NULL::text source FROM {this.schema}.operations_job_v1) jobs
                 """
-            : $"(SELECT * FROM bifrost_allocation.operations_run WHERE service_schema={Bind(this.service)}) runs";
+            : $"(SELECT * FROM bifrost_allocation.operations_run WHERE service_schema={Bind(command, this.service)}) runs";
         var count = request.IncludeTotal == true && cursor is null ? "count(*) OVER()::integer" : "NULL::integer";
         int? total = cursor?.Total;
         if (cursor?.Id is { } id)
         {
-            string last = Bind(id);
+            string last = Bind(command, id);
             if (cursor.Stamp is { } stamp)
             {
-                string beyond = $"({column},run_id) {op} ({Bind(stamp)},{last})";
+                string beyond = $"({column},run_id) {op} ({Bind(command, stamp)},{last})";
                 filters.Add(request.Sort == "Completed" ? $"({beyond} OR {column} IS NULL)" : beyond);
             }
             else
@@ -84,16 +86,19 @@ public sealed partial class OperationsStore
             }
         }
 
-        command.CommandText = $"""
+        string limit = Bind(command, request.Limit + 1);
+        var order = string.Concat(column, " ", direction, nullOrder, ",run_id ", direction);
+        command.CommandText = new StringBuilder("""
             SELECT page.*,stamp.observed,stamp.snapshot
             FROM (SELECT statement_timestamp() observed,pg_current_snapshot()::text snapshot) stamp
             LEFT JOIN (
-                SELECT run_id,definition,status,started_at,completed_at,origin,source,tags,{count} AS filtered
-                FROM {table} WHERE {string.Join(" AND ", filters)}
-                ORDER BY {column} {direction}{nullOrder},run_id {direction} LIMIT {Bind(request.Limit + 1)}
-            ) page ON true
-            ORDER BY {column} {direction}{nullOrder},run_id {direction}
-            """;
+                SELECT run_id,definition,status,started_at,completed_at,origin,source,tags,
+            """)
+            .Append(count).Append(" AS filtered FROM ").Append(table)
+            .Append(" WHERE ").AppendJoin(" AND ", filters)
+            .Append(" ORDER BY ").Append(order).Append(" LIMIT ").Append(limit)
+            .Append(") page ON true ORDER BY ").Append(order)
+            .ToString();
         var runs = new List<RunObservationV1>(request.Limit);
         string? next = null;
         await using (var rows = await command.ExecuteReaderAsync(token))
@@ -101,26 +106,25 @@ public sealed partial class OperationsStore
             await rows.ReadAsync(token);
             var now = await rows.GetFieldValueAsync<DateTimeOffset>(9, token);
             if (cursor is null && request.IncludeTotal == true)
-                total = await rows.IsDBNullAsync(8, token) ? 0 : rows.GetInt32(8);
+                total = PgRowReader.Over(rows).IsNull(8) ? 0 : rows.GetInt32(8);
             cursor ??= new(now, rows.GetString(10), null, null, total);
             if (cursor.At.AddMinutes(5) < now) throw new ArgumentException("Expired search cursor.", nameof(request));
             do
             {
-                if (await rows.IsDBNullAsync(0, token)) break;
-                if (runs.Count == request.Limit)
+                if (PgRowReader.Over(rows).IsNull(0)) break;
+                if (TrySealNextCursor(request, context, cursor, runs, ref next))
                 {
-                    next = this.SealCursor(cursor, context);
                     break;
                 }
 
                 var runId = rows.GetGuid(0);
                 var started = await rows.GetFieldValueAsync<DateTimeOffset>(3, token);
-                var completed = await rows.IsDBNullAsync(4, token) ? null : (DateTimeOffset?)await rows.GetFieldValueAsync<DateTimeOffset>(4, token);
+                var completed = PgRowReader.Over(rows).IsNull(4) ? null : (DateTimeOffset?)await rows.GetFieldValueAsync<DateTimeOffset>(4, token);
                 runs.Add(new()
                 {
                     RunId = runId.ToString("D"), Definition = rows.GetString(1), Status = rows.GetString(2),
                     StartedAt = FormatTime(started), CompletedAt = completed.HasValue ? FormatTime(completed.Value) : null,
-                    Origin = rows.GetString(5), Source = await rows.IsDBNullAsync(6, token) ? null : rows.GetString(6),
+                    Origin = rows.GetString(5), Source = PgRowReader.Over(rows).StringOrNull(6),
                     Tags = await rows.GetFieldValueAsync<string[]>(7, token),
                 });
                 cursor = cursor with { Id = runId, Stamp = request.Sort == "Completed" ? completed : started };
@@ -129,6 +133,22 @@ public sealed partial class OperationsStore
         }
 
         return new() { ObservedAt = FormatTime(cursor.At), Runs = runs, Cursor = next, Total = total };
+
+        bool TrySealNextCursor(
+            RunSearchV1 request,
+            byte[] context,
+            SearchPosition cursor,
+            List<RunObservationV1> runs,
+            ref string? next)
+        {
+            if (runs.Count != request.Limit)
+            {
+                return false;
+            }
+
+            next = this.SealCursor(cursor, context);
+            return true;
+        }
     }
 
     private static string FormatTime(DateTimeOffset time) => time.ToString("O", CultureInfo.InvariantCulture);

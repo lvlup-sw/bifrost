@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Security.Claims;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -21,7 +20,13 @@ public static class RuntimeCalendarEndpoints
         ArgumentNullException.ThrowIfNull(endpoints);
         ArgumentNullException.ThrowIfNull(journal);
         ArgumentNullException.ThrowIfNull(bindings);
-        return endpoints.MapOperatorRoute("/bifrost/calendars", async (HttpContext context) =>
+        var route = new CalendarRoute(journal, bindings);
+        return endpoints.MapOperatorRoute("/bifrost/calendars", route.HandleAsync);
+    }
+
+    private sealed class CalendarRoute(PostgresWorkflowScheduleJournal journal, PostgresScheduleBindings bindings)
+    {
+        public async Task<IResult> HandleAsync(HttpContext context)
         {
             if (context.User.Identity?.IsAuthenticated != true)
             {
@@ -33,48 +38,25 @@ public static class RuntimeCalendarEndpoints
                 return Results.StatusCode(StatusCodes.Status415UnsupportedMediaType);
             }
 
-            if (context.Request.ContentLength > 131072)
+            var read = await BoundedIngress.ReadAsync(context, CalendarHttpJson.Default.RuntimeCalendarCommand, 131072, context.RequestAborted);
+            var (command, failure) = read.Match<(RuntimeCalendarCommand?, IResult?)>(
+                static accepted => (accepted.Value, null),
+                static _ => (null, Results.BadRequest()),
+                static _ => (null, Results.StatusCode(StatusCodes.Status413PayloadTooLarge)));
+            if (failure is not null)
             {
-                return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+                return failure;
+            }
+
+            if (context.Request.Headers.Origin.Count != 0 &&
+                context.Request.Headers.Origin != $"{context.Request.Scheme}://{context.Request.Host}")
+            {
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
             }
 
             try
             {
-                var body = context.Request.BodyReader;
-                var read = await body.ReadAtLeastAsync(131073, context.RequestAborted);
-                RuntimeCalendarCommand? command;
-                try
-                {
-                    if (read.Buffer.Length > 131072)
-                    {
-                        return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
-                    }
-
-                    command = JsonSerializer.Deserialize(read.Buffer.ToArray(), CalendarHttpJson.Default.RuntimeCalendarCommand);
-                }
-                finally
-                {
-                    body.AdvanceTo(read.Buffer.End);
-                }
-
-                if (command is null)
-                {
-                    return Results.BadRequest();
-                }
-
-                if (context.Request.Headers.Origin.Count != 0 &&
-                    context.Request.Headers.Origin != $"{context.Request.Scheme}://{context.Request.Host}")
-                    return Results.StatusCode(StatusCodes.Status403Forbidden);
-                if (context.Request.Headers.TryGetValue("X-Bifrost-Calendar", out var action))
-                {
-                    if (action != "preview" && action != "save") return Results.BadRequest();
-                    var (field, next) = await journal.PreviewCronAsync(bindings, context.User, command, context.RequestAborted);
-                    if (field != null) return Results.Text(field, statusCode: StatusCodes.Status422UnprocessableEntity);
-                    if (action == "preview") return Results.Text(next!.Value.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
-                }
-
-                var receipt = await journal.ApplyCalendarAsync(bindings, context.User, command, DateTimeOffset.UtcNow, context.RequestAborted);
-                return Results.Json(receipt, CalendarHttpJson.Default.CalendarReceipt);
+                return await this.ApplyAsync(context, command!);
             }
             catch (UnauthorizedAccessException)
             {
@@ -88,7 +70,32 @@ public static class RuntimeCalendarEndpoints
             {
                 return Results.Conflict();
             }
-        });
+        }
+
+        private async Task<IResult> ApplyAsync(HttpContext context, RuntimeCalendarCommand command)
+        {
+            if (context.Request.Headers.TryGetValue("X-Bifrost-Calendar", out var action))
+            {
+                if (action != "preview" && action != "save")
+                {
+                    return Results.BadRequest();
+                }
+
+                var (field, next) = await journal.PreviewCronAsync(bindings, context.User, command, context.RequestAborted);
+                if (field != null)
+                {
+                    return Results.Text(field, statusCode: StatusCodes.Status422UnprocessableEntity);
+                }
+
+                if (action == "preview")
+                {
+                    return Results.Text(next!.Value.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
+                }
+            }
+
+            var receipt = await journal.ApplyCalendarAsync(bindings, context.User, command, DateTimeOffset.UtcNow, context.RequestAborted);
+            return Results.Json(receipt, CalendarHttpJson.Default.CalendarReceipt);
+        }
     }
 }
 

@@ -4,6 +4,8 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using Bifrost.Concurrency;
+using Bifrost.Buffers;
 using Bifrost.Contracts;
 using Bifrost.Transport;
 using Bifrost.Durable.Workflow;
@@ -21,7 +23,7 @@ public sealed partial class BifrostClient
     private const int MaxHistoryBytes = 64 * 1024;
     private const int MaxSearchPageBytes = 384 * 1024;
     private const int MaxRunCensusBytes = 1024 * 1024;
-    private static readonly ActivitySource Source = new(ActivitySourceName, "1.0.0");
+    private static readonly ActivitySource Source = ProcessLifetime.Own(new ActivitySource(ActivitySourceName, "1.0.0")).Value;
     private readonly HttpClient httpClient;
 
     /// <summary>Initializes a client with the host's transport and credentials.</summary>
@@ -464,14 +466,15 @@ public sealed partial class BifrostClient
         InjectTraceHeaders(request, activity ?? Activity.Current);
         try
         {
-            var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            using var pending = ResourceAcquisition.Own(await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken));
+            var response = pending.Value;
             activity?.SetTag("http.response.status_code", (int)response.StatusCode);
             if ((int)response.StatusCode >= 500)
             {
                 activity?.SetStatus(ActivityStatusCode.Error, ((int)response.StatusCode).ToString(CultureInfo.InvariantCulture));
             }
 
-            return response;
+            return pending.Transfer();
         }
         catch (Exception error)
         {
@@ -492,24 +495,23 @@ public sealed partial class BifrostClient
             return;
         }
 
-        if (!request.Headers.Contains("traceparent"))
+        if (request.Headers.Contains("traceparent"))
         {
-            request.Headers.TryAddWithoutValidation("traceparent", traceParent);
-            if (!string.IsNullOrWhiteSpace(activity.TraceStateString))
-            {
-                request.Headers.TryAddWithoutValidation("tracestate", activity.TraceStateString);
-            }
+            return;
+        }
+
+        request.Headers.TryAddWithoutValidation("traceparent", traceParent);
+        if (!string.IsNullOrWhiteSpace(activity.TraceStateString))
+        {
+            request.Headers.TryAddWithoutValidation("tracestate", activity.TraceStateString);
         }
     }
 
     private static bool HasJsonContent(HttpContent content) =>
         string.Equals(content.Headers.ContentType?.MediaType, "application/json", StringComparison.OrdinalIgnoreCase);
 
-    private static async Task<byte[]> ReadResponseAsync(HttpContent content, CancellationToken cancellationToken, int maxBytes = MaxReceiptBytes)
-    {
-        await content.LoadIntoBufferAsync(maxBytes, cancellationToken);
-        return await content.ReadAsByteArrayAsync(cancellationToken);
-    }
+    private static Task<byte[]> ReadResponseAsync(HttpContent content, CancellationToken cancellationToken, int maxBytes = MaxReceiptBytes) =>
+        BoundedStreamReader.ReadContentAsync(content, maxBytes, cancellationToken);
 
     // Older hosts and intermediaries can return plain or malformed 409 bodies.
     // Preserve the HTTP error when the typed payload cannot be verified.

@@ -7,6 +7,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using Bifrost.Contracts.Generated;
+using Bifrost.Postgres;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
@@ -146,7 +147,7 @@ public sealed partial class BifrostServerTests
         var waiting = await ReadApprovalVisitAsync(db.ConnectionString, tenant, "expired");
         await Assert.That(waiting.QueueVisit).IsEqualTo(expiring.ApprovalId);
         await Assert.That(waiting.QueueDue).IsEqualTo(expiring.TimeoutAt);
-        await MakeApprovalDeadlineDueAsync(db.ConnectionString, expiring.ApprovalId);
+        await MakeVisitDueAsync(db.ConnectionString, tenant, "expired", expiring.ApprovalId);
         var timedOut = (await runtime.QueryWorkflowStateAsync(tenant, workflow, 1, "expired", deadline.Token))!;
         while (timedOut.Status != ServerWorkflowRunStatus.Succeeded)
         {
@@ -303,15 +304,15 @@ public sealed partial class BifrostServerTests
         await Assert.That(locked).IsEmpty();
 
         await runtime.StartWorkflowAsync(tenant, StartOf("lock-free-wf", "run-3"), deadline.Token);
-        await using var holder = new NpgsqlConnection(db.ConnectionString);
-        await holder.OpenAsync(deadline.Token);
+        await using var holderScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString, deadline.Token);
+        var holder = holderScope.Connection;
         await using var holderTransaction = await holder.BeginTransactionAsync(deadline.Token);
         await using (var hold = new NpgsqlCommand(
             "SELECT 1 FROM bifrost_server.workflow_run WHERE tenant = $1 AND workflow_name = 'lock-free-wf' AND scope = 'run-3' FOR NO KEY UPDATE",
             holder,
             holderTransaction))
         {
-            hold.Parameters.AddWithValue(tenant);
+            PgParamBuilder.For(hold.Parameters).Text(tenant);
             await hold.ExecuteNonQueryAsync(deadline.Token);
         }
 
@@ -332,12 +333,7 @@ public sealed partial class BifrostServerTests
             endpoints.MapPost("/bifrost/v1/bindings:evaluate", async (HttpContext http) =>
             {
                 var batch = (await JsonSerializer.DeserializeAsync<BindingEvaluateBatchRequestV1>(http.Request.Body, WireOptions, http.RequestAborted))!;
-                var results = new BindingEvaluateResultV1[batch.Items.Count];
-                for (int i = 0; i < batch.Items.Count; i++)
-                {
-                    results[i] = await script(batch.Items[i], http.RequestAborted);
-                }
-
+                var results = await Task.WhenAll(batch.Items.Select(item => script(item, http.RequestAborted)));
                 return Results.Json(
                     new BindingEvaluateBatchResponseV1 { ProtocolVersion = "1.0", Results = results },
                     WireOptions);
@@ -385,8 +381,8 @@ public sealed partial class BifrostServerTests
 
     private static async Task CommitWaitingWithoutVisitAsync(string connectionString, string tenant, string scope)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await using var command = new NpgsqlCommand(
             """
             UPDATE bifrost_server.workflow_run
@@ -394,15 +390,16 @@ public sealed partial class BifrostServerTests
             WHERE tenant = $1 AND scope = $2
             """,
             connection);
-        command.Parameters.AddWithValue(tenant);
-        command.Parameters.AddWithValue(scope);
+        PgParamBuilder.For(command.Parameters)
+            .Text(tenant)
+            .Text(scope);
         await command.ExecuteNonQueryAsync();
     }
 
     private static async Task CommitDecisionWithoutAdvanceAsync(string connectionString, string tenant, string scope)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await using var command = new NpgsqlCommand(
             """
             UPDATE bifrost_server.workflow_approval AS wa
@@ -413,8 +410,9 @@ public sealed partial class BifrostServerTests
               AND wa.generation = wr.generation AND wa.revision = wr.revision AND wa.status = 'Pending'
             """,
             connection);
-        command.Parameters.AddWithValue(tenant);
-        command.Parameters.AddWithValue(scope);
+        PgParamBuilder.For(command.Parameters)
+            .Text(tenant)
+            .Text(scope);
         if (await command.ExecuteNonQueryAsync() != 1)
         {
             throw new InvalidOperationException("The control decided no approval, so it proves nothing.");
@@ -423,8 +421,8 @@ public sealed partial class BifrostServerTests
 
     private static async Task<ApprovalVisitRow> ReadApprovalVisitAsync(string connectionString, string tenant, string scope)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await using var command = new NpgsqlCommand(
             """
             SELECT wa.approval_id, wa.status, wa.generation, wa.revision, wa.timeout_at, q.queue_kind, q.invocation_id, q.not_before
@@ -436,8 +434,9 @@ public sealed partial class BifrostServerTests
             LIMIT 1
             """,
             connection);
-        command.Parameters.AddWithValue(tenant);
-        command.Parameters.AddWithValue(scope);
+        PgParamBuilder.For(command.Parameters)
+            .Text(tenant)
+            .Text(scope);
         await using var reader = await command.ExecuteReaderAsync();
         if (!await reader.ReadAsync())
         {
@@ -449,43 +448,20 @@ public sealed partial class BifrostServerTests
             reader.GetString(1),
             reader.GetInt64(2),
             reader.GetInt32(3),
-            await reader.IsDBNullAsync(4) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(4),
-            await reader.IsDBNullAsync(5) ? null : reader.GetInt16(5),
-            await reader.IsDBNullAsync(6) ? null : reader.GetGuid(6),
-            await reader.IsDBNullAsync(7) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(7));
-    }
-
-    private static async Task MakeApprovalDeadlineDueAsync(string connectionString, Guid approvalId)
-    {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
-        await using var command = new NpgsqlCommand(
-            """
-            WITH due AS (
-                UPDATE bifrost_server.workflow_approval SET timeout_at = clock_timestamp()
-                WHERE approval_id = $1
-                RETURNING approval_id
-            )
-            UPDATE bifrost_server.workflow_queue AS q SET not_before = clock_timestamp()
-            FROM due
-            WHERE q.invocation_id = due.approval_id AND q.queue_kind = 5
-            """,
-            connection);
-        command.Parameters.AddWithValue(approvalId);
-        if (await command.ExecuteNonQueryAsync() != 1)
-        {
-            throw new InvalidOperationException("The approval has no deadline row in the queue, so its deadline cannot fire.");
-        }
+            PgRowReader.Over(reader).IsNull(4) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(4),
+            PgRowReader.Over(reader).Int16OrNull(5),
+            PgRowReader.Over(reader).GuidOrNull(6),
+            PgRowReader.Over(reader).IsNull(7) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(7));
     }
 
     private static async Task LeaveApprovalAtTheGenerationBeforeThePauseAsync(string connectionString, Guid approvalId)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await using var command = new NpgsqlCommand(
             "UPDATE bifrost_server.workflow_approval SET generation = generation - 1 WHERE approval_id = $1 AND status = 'Pending'",
             connection);
-        command.Parameters.AddWithValue(approvalId);
+        PgParamBuilder.For(command.Parameters).Uuid(approvalId);
         if (await command.ExecuteNonQueryAsync() != 1)
         {
             throw new InvalidOperationException("The control did not move the approval, so it proves nothing.");
@@ -494,28 +470,30 @@ public sealed partial class BifrostServerTests
 
     private static async Task<long> CountSignalRowsAsync(string connectionString, string tenant, string scope, string deliveryId, bool consumed)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await using var command = new NpgsqlCommand(
             "SELECT count(*) FROM bifrost_server.workflow_signal WHERE tenant = $1 AND scope = $2 AND deduplication_id = $3 AND consumed = $4",
             connection);
-        command.Parameters.AddWithValue(tenant);
-        command.Parameters.AddWithValue(scope);
-        command.Parameters.AddWithValue(deliveryId);
-        command.Parameters.AddWithValue(consumed);
+        PgParamBuilder.For(command.Parameters)
+            .Text(tenant)
+            .Text(scope)
+            .Text(deliveryId)
+            .Bool(consumed);
         return (long)(await command.ExecuteScalarAsync())!;
     }
 
     private static async Task ForgetSignalReceiptAsync(string connectionString, string tenant, string scope, string deliveryId)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await using var command = new NpgsqlCommand(
             "DELETE FROM bifrost_server.workflow_signal WHERE tenant = $1 AND scope = $2 AND deduplication_id = $3",
             connection);
-        command.Parameters.AddWithValue(tenant);
-        command.Parameters.AddWithValue(scope);
-        command.Parameters.AddWithValue(deliveryId);
+        PgParamBuilder.For(command.Parameters)
+            .Text(tenant)
+            .Text(scope)
+            .Text(deliveryId);
         if (await command.ExecuteNonQueryAsync() != 1)
         {
             throw new InvalidOperationException("The control removed no receipt, so it proves nothing.");
@@ -530,8 +508,8 @@ public sealed partial class BifrostServerTests
     private static async Task<string?> FindHeldRunLockAsync(
         string connectionString, string tenant, string workflow, string scope, CancellationToken cancellationToken)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString, cancellationToken);
+        var connection = connectionScope.Connection;
         await using (var idle = new NpgsqlCommand(
             """
             SELECT count(*) FROM pg_stat_activity
@@ -546,25 +524,26 @@ public sealed partial class BifrostServerTests
         }
 
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        string[] tables =
+        QualifiedPgObject[] tables =
         [
-            "bifrost_server.workflow_run",
-            "bifrost_server.workflow_signal_cursor",
-            "bifrost_server.workflow_approval",
-            "bifrost_server.workflow_timer",
-            "bifrost_server.workflow_signal",
+            PgIdentifier.Qualify("bifrost_server", "workflow_run"),
+            PgIdentifier.Qualify("bifrost_server", "workflow_signal_cursor"),
+            PgIdentifier.Qualify("bifrost_server", "workflow_approval"),
+            PgIdentifier.Qualify("bifrost_server", "workflow_timer"),
+            PgIdentifier.Qualify("bifrost_server", "workflow_signal"),
         ];
         try
         {
-            foreach (string table in tables)
+            foreach (var table in tables)
             {
                 await using var take = new NpgsqlCommand(
                     $"SELECT 1 FROM {table} WHERE tenant = $1 AND workflow_name = $2 AND scope = $3 FOR UPDATE NOWAIT",
                     connection,
                     transaction);
-                take.Parameters.AddWithValue(tenant);
-                take.Parameters.AddWithValue(workflow);
-                take.Parameters.AddWithValue(scope);
+                PgParamBuilder.For(take.Parameters)
+                    .Text(tenant)
+                    .Text(workflow)
+                    .Text(scope);
                 await take.ExecuteNonQueryAsync(cancellationToken);
             }
 
@@ -572,9 +551,10 @@ public sealed partial class BifrostServerTests
                 "SELECT 1 FROM bifrost_allocation.generation WHERE tenant = $1 AND scope = 'wf:' || $2 || '@1:' || $3 FOR UPDATE NOWAIT",
                 connection,
                 transaction);
-            generation.Parameters.AddWithValue(tenant);
-            generation.Parameters.AddWithValue(workflow);
-            generation.Parameters.AddWithValue(scope);
+            PgParamBuilder.For(generation.Parameters)
+                .Text(tenant)
+                .Text(workflow)
+                .Text(scope);
             await generation.ExecuteNonQueryAsync(cancellationToken);
             return null;
         }
@@ -704,8 +684,8 @@ internal static class WaitVisitGuard
     /// <returns>The number of checks.</returns>
     internal static async Task<long> ReadCheckCountAsync(string connectionString)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await using var command = new NpgsqlCommand(
             "SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM public.wait_visit_checks", connection);
         return (long)(await command.ExecuteScalarAsync())!;
@@ -716,8 +696,8 @@ internal static class WaitVisitGuard
     /// <returns>The number of such runs. It must be zero.</returns>
     internal static async Task<long> CountWaitingRunsWithoutVisitAsync(string connectionString)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await using var command = new NpgsqlCommand(
             $"SELECT count(*) FROM bifrost_server.workflow_run AS wr WHERE wr.service_schema = '' AND wr.status = 'Waiting' AND NOT {PendingVisitSql}",
             connection);
@@ -726,8 +706,8 @@ internal static class WaitVisitGuard
 
     private static async Task ExecuteAsync(string connectionString, string sql)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await using var command = new NpgsqlCommand(sql, connection);
         await command.ExecuteNonQueryAsync();
     }

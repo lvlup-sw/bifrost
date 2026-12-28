@@ -8,6 +8,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using Bifrost.Buffers;
 
 namespace Bifrost.Server.Sdk;
 
@@ -317,7 +318,7 @@ public sealed class BifrostTransportSigningHandler : DelegatingHandler
         ArgumentNullException.ThrowIfNull(request);
         Uri uri = request.RequestUri ?? throw new InvalidOperationException("Signed transport requests require an absolute RequestUri.");
         byte[] bodyBytes = request.Content is not null
-            ? await request.Content.ReadAsByteArrayAsync(cancellationToken)
+            ? await BoundedStreamReader.ReadContentAsync(request.Content, BoundedStreamReader.DefaultMaxBytes, cancellationToken)
             : [];
 
         long unixSeconds = this.timeProvider.GetUtcNow().ToUnixTimeSeconds();
