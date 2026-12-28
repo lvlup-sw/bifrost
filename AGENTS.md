@@ -1,16 +1,50 @@
 # AGENTS.md
 
-This is the only instruction file for agents in this repository. `CLAUDE.md` imports it and holds no content of its own.
+This is the only instruction file for agents in this repository. `CLAUDE.md` only imports it.
 
 ## Project Overview
 
-Bifrost is a compiled, durable-execution runtime for agentic workflows, shipped as NuGet packages under `LevelUp.Bifrost*`. It has three layers:
+Bifrost is a compiled, durable-execution runtime for agentic workflows, shipped as `LevelUp.Bifrost*` NuGet packages. The code is C# on .NET 10, and packages also target net11.0 when that SDK is present. Tests use TUnit with NSubstitute. `Directory.Packages.props` holds every package version. The shop conventions (StyleCop, guard clauses, `Result<T>`) and the layout of basileus apply.
 
-- **Workflow catalogs and generators.** A `[Service]` catalog declares pools, jobs, schedules and workflows as properties. A workflow is a `Routes.WorkflowDefinition<TState>` whose node properties (`Step`, `Dispatch`, `Branch`, `Fork`, `Join`, `Loop`, `Approval`, `Subworkflow`, `End`) are connected in one `Define` method, or a `Workflow<TState>` with a `Flow` plan. `Bifrost.Generators` compiles the catalog at build time into a validated `ServiceDefinition` graph, its digest, the role manifests (coordinator, dispatcher, worker) and the continuation bindings. A `.service.json` file enters the same path and yields the same digest. The graph runs in process on `LocalWorkflowRunner`, durably on the `DurableCoordinator` of `Bifrost.Durable`, or behind `Bifrost.Server`. Durable state is pure SQL on PostgreSQL. Invalid catalogs fail compilation with stable `BF*` and `AGWF*` diagnostics.
-- **Ontology.** A descriptor model (`Bifrost.Ontology`) validated by Roslyn analyzers (`AONT*`), queried through object sets (in-memory and PostgreSQL/pgvector providers), and exposed over MCP. The action calculus gives every action a declared contract (subject, requires, ensures, touches, authority, inverse) that the compiler checks. The package IDs say `Knowledge` where the projects say `Ontology`.
-- **Contracts.** `LevelUp.Bifrost.Contracts` and `@lvlup-sw/bifrost-contracts` are the TypeSpec-authored, language-neutral wire and IR contracts, generated to C# records, JSON Schema and Zod. basileus consumes the .NET packages, exarchos consumes the schemas, and valkyrie and dynatoi consume the Ontology line.
+- **Workflows.** A `[Service]` catalog declares pools, jobs, schedules and workflows. `Bifrost.Generators` compiles it, or a `.service.json` file, into a validated `ServiceDefinition` graph with a digest. The graph runs on `LocalWorkflowRunner`, on `DurableCoordinator` (pure SQL on PostgreSQL), or behind `Bifrost.Server`. An invalid catalog fails compilation with a stable `BF*` or `AGWF*` diagnostic.
+- **Ontology.** A descriptor model validated by Roslyn analyzers (`AONT*`), queried through object sets and exposed over MCP. The package IDs say `Knowledge` where the projects say `Ontology`.
+- **Contracts.** `LevelUp.Bifrost.Contracts` and `@lvlup-sw/bifrost-contracts` are authored in TypeSpec and generated to C# records, JSON Schema and Zod. basileus consumes the .NET packages, exarchos the schemas, and valkyrie and dynatoi the Ontology line.
 
-The shop's .NET conventions apply: net10.0 and `.slnx`, central package management, TUnit and NSubstitute with awaited assertions, guard clauses, `Result<T>`. basileus is the reference implementation, and this repository follows its layout.
+## How to work
+
+Each class of plumbing has one canonical owner, and each callable stays flat (U-21). The build enforces both, with no baseline, no exemption and no opt-out. Apply the rules in tests, tools and scripts too.
+
+1. **Owner first.** Find the owner in the list below before you write plumbing. If it lacks something, extend it and its tests. Never write the raw API in place. Never copy an owner: link its file from `src/Shared/`.
+2. **Stay flat.** A callable has at most two levels of control flow: guard clauses, then one main path. Use no `else` after a jump. Join stacked `if` statements with `&&`. Invert an `if` that wraps the end of a method or loop. Move an inner loop into a `private static` helper, not a LINQ chain: a callback counts as a level. In `Bifrost`, `Bifrost.Durable` and `Bifrost.Server`, a lambda captures no local or parameter.
+3. **Fix the shape, not the report.** Change the code to the entry point that the rule message names. Never suppress a finding, lower a severity or add an owner to `scopes.json` to silence a rule. `eng/conventions/exceptions.json` stays empty.
+4. **Let types own lifetimes.** Bind each disposable to `using var`, or hand it to a disposable owner at once. Put a paired acquire and release in a `[ResourcePrimitive]` type, not in `try`/`finally`. Retry with `BackoffRetry`, or with `PostgresTransientRetry` for a PostgreSQL transaction: write the loop and guard its catch with the `ShouldRetry` of the owner. Never add a `[RetryPolicy]` type.
+5. **Enroll what you add, in the same change.** `Bifrost.Architecture.Tests` and `Bifrost.Analyzers.Tests` fail until you do.
+   - A project: `bifrost.slnx`, its assembly name in `eng/Bifrost.Analyzers/scopes.json` under each rule of its ring, and the ring count and the total in `RepositoryEnrollmentInventoryTests`. A test project also goes in one lane of `scripts/ci/coverage.sh`. Ring 1 is `src/`, Ring 2 the test projects, and Ring 3 the other enrolled projects.
+   - A type that runs SQL: its full name and tables under `BFI001` in `scopes.json`.
+   - A JavaScript or TypeScript script: `tools/conventions/script-enrollment.json`. A source of `contracts/typescript/`: `tools/conventions/enrollment.json`.
+6. **Add a new class of plumbing as one unit:** the owner, its unit tests, and its rule with rule tests, before a second copy exists.
+
+The rules are `BFI000`–`BFI026` for C# (`eng/Bifrost.Analyzers/`, and its `README.md` explains `scopes.json`), `BFT000`–`BFT008` for TypeScript (`tools/conventions/bifrost-ts-rules/`) and `PG001`–`PG008` for SQL (`PlPgSqlProtocolChecksTests`). `BFI019` covers every ring, `BFI020` each project that references Npgsql, `BFI013` the test projects, and most other `BFI` rules Ring 1 only. The full contract is `docs/architecture/invariants/U-21-canonical-substrate-and-zero-arrow.md`.
+
+### Canonical owners
+
+Most C# owners are in `src/Shared/`, test owners in `tests/Shared/`, and TypeScript owners in `contracts/sdk/src/`.
+
+- **SQL:** in product code, run it only in a store type that `scopes.json` declares. `BifrostNpgsqlDataSourceDefaults`, `WorkflowConnectionScope`, `PostgresNotificationSession`, `SlotReservation`, `PgParamBuilder`, `PooledUnnestColumn<T>`, `PooledUnnestBatch`, `PgRowReader`, `PgIdentifier`, `PostgresTransientRetry`, `FencedCommit`.
+- **Buffers, hashes, vectors:** `PooledArrayLease<T>`, `ValueByteBuffer`, `PooledByteBufferWriter`, `Utf8Sha256`, `VectorMath`.
+- **Streams and NDJSON:** `BoundedStreamReader`, `BoundedNdjsonFrameReader`, `NdjsonPipeReader`.
+- **JSON:** `PooledJsonWriterScope`, `DetachedJson`, `CanonicalJson`, `CanonicalJsonDigest`.
+- **HTTP:** `AuthenticatedRouteBuilders`, `BoundedIngress`, `Http2RelayClient`.
+- **Background loops and drains:** `TrackedLoopOwner`, `BatchDrainRunner.ForEachIsolatedAsync`.
+- **Timeouts and cancellation:** `DeadlineScope`, `ChannelCoalesceReader`.
+- **Gates and wakes:** `AsyncMutex`, `KeyedAsyncMutex<TKey>`, `AsyncPermitGate`, `AsyncMonotonicWakeSignal`.
+- **Bits and graphs:** `BitMask64`, `BoundedGraphWalk`, `WorkflowGraphWalk`, `DirectedCycleDetector`.
+- **Roslyn:** `RoslynUnwrap`, `RoslynSymbols`.
+- **Tests:** wait or poll with `DeterministicLatch`, own a database, role, process or web application with `AsyncResourceStack`, and use `RunScopedExchangeCounter` and `StrictSequenceAssert`. No raw `Task.Delay`, `Process.Start`, `CREATE DATABASE`, `CREATE ROLE`, `WebApplication.StartAsync` or `.Zip`.
+- **Fixture SQL:** write wait or queue rows of a running host only through `RunGatedFixtureWrite` (`tests/Shared/`, `PG008`), which locks the run rows first. Never retry a deadlock.
+- **TypeScript:** `BoundedUtf8StreamReader`, `NdjsonFrameEncoder`, `bindSessionListener`, `Http2Responder`, `AttemptController.runFenced`, `bindAbort`, `linkAbortController`, `verifyFetchTransport`, `ExpiryIndexKey`.
+
+Use a guard for a nullable value, or give the reason for a postfix `!` in the XML doc of the declaration. `lvlup-policy` forbids `//` comments inside function bodies.
 
 ## Pull requests
 
@@ -33,78 +67,16 @@ Before you push, follow the "PR shape" section of the same skill: one feature in
 - A change to a `PublicAPI.*.txt` file, `src/Bifrost.Platform.Contracts/` or `docs/architecture/invariants/` makes a priority PR, which also gets a CodeRabbit review.
 - Open the PR ready for review. Do not post `/bk` or ask for approval: the delivery steward does both.
 
-## Static Conventions & Primitives
+## Layout
 
-All Ring 1–3 projects (`src/`, `tests/`, `samples/`, `eng/`, `scripts/`, `verification/`, `benchmarks/`) compile with `BFI000`–`BFI018` as errors (`eng/Bifrost.Analyzers/scopes.json`), `contracts/sdk` enforces `BFT001`–`BFT004` (`npm --prefix contracts/sdk run conventions:check`), and SQL protocol checks enforce `PG001`–`PG007`. `eng/conventions/exceptions.json` is permanently locked empty (`allowNew: false`); `BFI000` rejects `#pragma warning disable` and `[SuppressMessage]` for `BFI*`, `VSTHRD002`, and `VSTHRD103`; `lvlup-policy` forbids `//` comments inside function bodies.
+`docs/adrs/system-index.md` traces a change from the main components to their tests and procedures.
 
-Reach for these canonical owners first rather than raw APIs:
-
-- **SQL / Npgsql**: route through a declared `BFI001` store owner, `WorkflowConnectionScope`, and zero-alloc `SlotReservation` (`readonly struct`).
-- **HTTP / ingress**: use `AuthenticatedRouteBuilders`, `BoundedIngress`, and `Http2RelayClient`.
-- **Loops & drains**: use `TrackedLoopOwner` and `BatchDrainRunner.ForEachIsolatedAsync` (no detached `Task.Run` or sync-over-async).
-- **Ring 2 tests**: use auto-linked `AsyncResourceStack`, `DeterministicLatch`, `RunScopedExchangeCounter`, and `StrictSequenceAssert` instead of raw `Task.Delay`, `Process.Start`, `CREATE DATABASE`/`CREATE ROLE`, `WebApplication.StartAsync`, or `.Zip`.
-- **Nullability**: guard with `?? throw` or declaration XML doc rather than unexplained postfix `!`.
-- **TypeScript SDK**: use `BoundedUtf8StreamReader`, `Http2Responder`, and `AttemptController.runFenced`.
-
-## Tech Stack
-
-- **Language**: C# (.NET 10; packages also target net11.0 when the .NET 11 SDK is present)
-- **Build**: MSBuild with central package management; `bifrost.slnx`, `Directory.Build.props/.targets` and `Directory.Packages.props` sit at the repository root
-- **Testing**: TUnit on Microsoft.Testing.Platform, with NSubstitute for mocking
-- **Code generation**: Roslyn source generators; TypeSpec for the contracts
-- **Code quality**: StyleCop analyzers, .NET analyzers, the internal `BFI*` analyzer (`eng/Bifrost.Analyzers`)
-- **Documentation**: Astro + Starlight, with content collections under `docs/src/content/docs/`
-
-## Key Dependencies
-
-- **Microsoft.Extensions.AI** - AI abstractions for LLM integration
-- **Microsoft.CodeAnalysis** - Roslyn APIs for source generation
-- **Npgsql** - PostgreSQL driver for `Bifrost.Durable`, `Bifrost.Server` and `Bifrost.Schema`
-- **Wolverine** - only in the opt-in adapters: `Bifrost.Durable.Wolverine` (transactional outbox and durable inbox) and `Bifrost.Durable.RabbitMQ` (ordered delivery). No other product project takes it, and nothing takes Marten.
-
-## Code Organization
-
-```text
-src/                              # product projects only
-├── Bifrost/                      # catalogs and routes, service compiler, local runner, host preflight
-├── Bifrost.Generators/           # source generator: catalog compiler, role manifests, continuation bindings, .service.json import
-├── Bifrost.Durable/              # pure-SQL coordinator, workflow kernel, allocator, supervisor, PostgreSQL transport
-│   └── Workflow/                 # one folder for each role (Admission, Coordinator, Dispatch, Kernel, Runs, ...); no files at its root
-├── Bifrost.Durable.*/            # opt-in adapters: Wolverine, RabbitMQ, Redis, EntityFrameworkCore
-├── Bifrost.Server/, .Server.Sdk/ # durable HTTP/2 service and its handler SDK
-├── Bifrost.Schema/, .Schema.Tool/  # PostgreSQL migrations and their CLI
-├── Bifrost.Client/, .AspNetCore/, .Aspire/, .Inspector/, .Quartz/, .Testing/, .Caching.Fusion/, .WorkerRunner.*/
-├── Bifrost.Contracts/            # the shipping LevelUp.Bifrost.Contracts project: handwritten wire C# and Generated/ records
-├── Bifrost.Platform.Contracts/   # TypeSpec for the workflow IR, SDLC events and AGWF catalog; bundled into LevelUp.Bifrost.Contracts
-├── Bifrost.Contracts.Codegen/    # TypeSpec -> C# / JSON Schema / docs emitter
-├── Bifrost.Ontology*/            # descriptor model, analyzers (never a generator), MCP, Npgsql, embeddings
-├── Bifrost.Agents*/, .Infrastructure/
-└── Shared/                       # source-shared helpers
-contracts/                        # wire TypeSpec, JSON Schema and the npm package; no C#
-└── sdk/                          # @lvlup-sw/bifrost, the TypeScript SDK (private)
-tests/                            # test projects, package smoke consumers and Shared/ test helpers
-samples/, templates/              # runnable examples; dotnet new templates
-eng/                              # internal analyzer, release and recovery tools, packaging, conventions, licenses
-scripts/                          # codegen, schema diff, packed-artifact probes; scripts/ci/ holds the CI steps
-tools/conventions/                # TypeScript convention rules
-verification/                     # distributed-workflow and consumer evidence, policy
-benchmarks/
-├── engines/                      # cross-engine PostgreSQL comparisons and their operations scripts
-├── micro/                        # Bifrost.Benchmarks, the BenchmarkDotNet suite
-├── probes/                       # one-off and campaign probes
-└── site/                         # the benchmark website (Astro)
-docs/                             # Starlight site (src/content/docs/) and the repository documents indexed below
-.exarchos/invariants.md           # machine-readable invariants catalog, registered in .exarchos.yml
-.agents/skills/                   # agent skills
-```
-
-Layout rules:
-
-- `src/` holds product projects only. Every test project lives under `tests/`. A unit test project takes the name of its subject; a cross-cutting suite takes the name of its concern.
+- `src/` holds product projects only. Every test project lives under `tests/`. A unit test project takes the name of its subject, and a cross-cutting suite the name of its concern.
+- `src/Bifrost.Durable/Workflow/` has one folder for each role and no files at its root.
+- `src/Bifrost.Contracts/` is the shipping contracts project: handwritten wire C# and `Generated/` records. `src/Bifrost.Platform.Contracts/` is the TypeSpec for the workflow IR, SDLC events and AGWF catalog. `contracts/` holds the wire TypeSpec, JSON Schema and npm package, with no C#. `contracts/sdk/` is the private TypeScript SDK.
 - Dated documents are `YYYY-MM-DD-slug.md`. Superseded material goes into an `archive/` subfolder of its own category, never a top-level `docs/archive/`.
 - `docs/diagnostics/` is generated from the AGWF catalog and is a CI-guarded path. Never move or hand-edit it.
-
-The reasons for this layout are in `docs/plans/2026-12-27-repository-structure.md`.
+- Runbooks are in `docs/operations/`, the published reference in `docs/src/content/docs/reference/`, and the roadmap in lvlup-sw/bifrost#153.
 
 ## Essential Commands
 
@@ -127,98 +99,60 @@ dotnet run --project tests/Bifrost.Ontology.Tests/Bifrost.Ontology.Tests.csproj 
 ### Contracts
 
 ```bash
-bash scripts/contracts-codegen.sh          # platform TypeSpec -> JSON Schema, C# records, Zod; CI then asserts a clean tree
+bash scripts/contracts-codegen.sh          # platform TypeSpec -> JSON Schema, C# records, Zod. CI then asserts a clean tree
 npm --prefix contracts run generate        # wire TypeSpec -> C# records, JSON Schema, TypeScript types
 ```
 
-- The package version is `<Version>` in `src/Bifrost.Contracts/Bifrost.Contracts.csproj`, and `contracts/package.json` must match it. CI compares the platform schemas with the published package through `scripts/ci/schema-diff.sh`. Before 1.0, a breaking schema change advances the minor and needs an entry in `src/Bifrost.Platform.Contracts/schemas/breaking-changes.allowlist.json`.
-- Never hand-edit `Generated/` or `schemas/`. `AGWF` ids come from `AgwfCatalog.tsp`; never quote one as a literal in production code.
-- Declare a referential rule that JSON Schema cannot express with `@references` in the TypeSpec. The Zod emitter fails closed on a keyword that it does not lower.
-- The format 4 fixtures are `src/Bifrost.Platform.Contracts/fixtures/service-definition-v4/cases.json`: a valid and a wrong-type document for each slot. After a change to a document, run `contracts/sdk/test/fixtures/canonical/oracle.py`, which writes `canonical` and `digest` and shares no code with the SDK.
-- The TypeScript SDK in `contracts/sdk/` takes every type and validator from `@lvlup-sw/bifrost-contracts` and writes none by hand. `scripts/ci/contracts.sh` runs its tests on Node 22 and 24. After a change to the authoring output, run `npm --prefix contracts/sdk run golden:write` and review the diff of `test/golden/`.
+- Never hand-edit `Generated/` or `schemas/`. `AGWF` ids come from `AgwfCatalog.tsp`. Never quote one as a literal in production code.
+- The package version is `<Version>` in `src/Bifrost.Contracts/Bifrost.Contracts.csproj`, and `contracts/package.json` must match it. A change to a platform schema needs a version above the published one (`scripts/ci/schema-diff.sh`). Before 1.0, a breaking change advances the minor and needs an entry in `src/Bifrost.Platform.Contracts/schemas/breaking-changes.allowlist.json`. A generated record is public API: update the PublicAPI baselines of `Bifrost.Contracts`.
+- Declare a referential rule that JSON Schema cannot express with `@references` in the TypeSpec.
+- After a change to a format 4 fixture in `src/Bifrost.Platform.Contracts/fixtures/service-definition-v4/cases.json`, run `contracts/sdk/test/fixtures/canonical/oracle.py`. It writes `canonical` and `digest`.
+- The TypeScript SDK takes every type and validator from `@lvlup-sw/bifrost-contracts`. After a change to the authoring output, run `npm --prefix contracts/sdk run golden:write` and review the diff of `contracts/sdk/test/golden/`.
 
-### Public API and packed-artifact probes
+### Public API and packages
 
 ```bash
 bash scripts/check-unshipped-against-tag.sh           # PublicAPI.Unshipped.txt against the last tag
 bash scripts/check-builder-api-stability.sh
-bash scripts/ci/release-dry-run.sh                    # packs the product roster from a throwaway local tag
-dotnet pack bifrost.slnx -c Release -o ./packages && bash scripts/verify-generator-consumer-build.sh ./packages
-bash scripts/pack-to-local-feed.sh ./local-feed && bash scripts/verify-basileus-smoke.sh ./local-feed
 ```
 
-`dotnet pack` requires the .NET 11 SDK.
-
-### Docs site
-
-```bash
-cd docs && npm ci && npm run dev     # npm run build for production; published at https://lvlup-sw.github.io/bifrost/
-```
+The pack and consumer probes are CI steps: run one with `scripts/ci/local.sh --step KEY`. `dotnet pack` requires the .NET 11 SDK.
 
 ## Architectural Constraints (enforced)
 
-The catalog is `docs/architecture/invariants/` (one file per invariant, with the deterministic checks) and its machine-readable twin `.exarchos/invariants.md`. `tests/Bifrost.Architecture.Tests` keeps the two paired and runs the mechanical checks. Read the file of an invariant before you change what it covers.
+The catalog is `docs/architecture/invariants/` and its machine-readable twin `.exarchos/invariants.md`. `tests/Bifrost.Architecture.Tests` keeps the two paired and runs the mechanical checks. Read the file of an invariant before you change what it covers.
 
-1. **U-1** Workflows lower through the generator into portable service graphs and run durably only as pure SQL through `Bifrost.Durable`. No `Saga`, no Marten, and Wolverine only in the two opt-in adapters.
-2. **U-2** The ontology is analyzers and descriptors, self-contained: no Wolverine or Marten, no source generator.
-3. **U-3** MCP is first-class and tracks the current protocol revision (2026-07-28).
-4. **U-4** The workflow DSL uses domain words, never `Node`, `Edge`, `Vertex` or `Graph` on the authoring surface.
-5. **U-5** Three validation tiers (builder-runtime, analyzer, emitter); every case has a stable `AGWF*` or `AONT*` id.
-6. **U-6** DSL and descriptor types are sealed by default; extension is composition.
-7. **U-7** Immutable record state; steps return a new state and never mutate their input.
-8. **U-8** Descriptor identity is `ClrType` or `SymbolKey`, both first-class; no unconditional `ClrType` dereference.
-9. **U-9** Public API follows .NET conventions. Every packable `src/` library tracks its whole surface in PublicAPI baselines, and a convention fix is a clean break with no `[Obsolete]` shim. Review new surface with `docs/architecture/api-review-checklist.md`.
+1. **U-1** Workflows lower through the generator and run durably only as pure SQL through `Bifrost.Durable`. No `Saga`, no Marten, and Wolverine only in `Bifrost.Durable.Wolverine` and `Bifrost.Durable.RabbitMQ`.
+2. **U-2** The ontology is analyzers and descriptors: no Wolverine, no Marten, no source generator.
+3. **U-3** MCP tracks the current protocol revision (2026-07-28).
+4. **U-4** The authoring surface of the workflow DSL never says `Node`, `Edge`, `Vertex` or `Graph`.
+5. **U-5** Three validation tiers (builder-runtime, analyzer, emitter). Every case has a stable `AGWF*` or `AONT*` id.
+6. **U-6** DSL and descriptor types are sealed by default. Extension is composition.
+7. **U-7** State is an immutable record. A step returns a new state and never mutates its input.
+8. **U-8** Descriptor identity is `ClrType` or `SymbolKey`. No unconditional `ClrType` dereference.
+9. **U-9** Public API follows .NET conventions. Every packable `src/` library tracks its whole surface in PublicAPI baselines: add a new member to `PublicAPI.Unshipped.txt` under both `net10.0` and `net11.0` ("Public API baselines" in CONTRIBUTING.md). A convention fix is a clean break with no `[Obsolete]` shim. Review new surface with `docs/architecture/api-review-checklist.md`.
 10. **U-10** Only a current owner mutates protected state: one store operation takes the lock, checks the expected claim and samples storage time once.
-11. **U-11** Only committed changes escape: participants stage, and only the commit owner issues the receipt a publisher accepts.
-12. **U-12** Every durable nonterminal state has a recovery path, committed with the evidence a fresh host needs.
-13. **U-13** Identities describe one lifetime and one scope; a history result never drives an active command.
-14. **U-14** Admission conserves resources: every reservation is transferred, queued or released exactly once.
-15. **U-15** Providers conform to the capabilities they advertise: narrow interfaces, no silent fallback, an independent oracle.
-16. **U-16** Each time decision has one source; no ambient clock or entropy in deterministic code.
-17. **U-17** Replays preserve intent: an exact replay returns the original decision, and changed content conflicts.
-18. **U-18** Lifecycle owners control background work; a stale callback cannot act on a replacement generation.
-19. **U-19** State determines available operations: closed outcomes with a required match.
+11. **U-11** Only committed changes escape: only the commit owner issues the receipt that a publisher accepts.
+12. **U-12** Every durable nonterminal state has a recovery path, committed with the evidence that a fresh host needs.
+13. **U-13** An identity describes one lifetime and one scope. A history result never drives an active command.
+14. **U-14** Every reservation is transferred, queued or released exactly once.
+15. **U-15** A provider declares its capabilities as narrow interfaces and conforms to them, with no silent fallback. A test oracle is independent of the provider it checks.
+16. **U-16** Each time decision has one source. No ambient clock or entropy in deterministic code.
+17. **U-17** An exact replay returns the original decision, and changed content conflicts.
+18. **U-18** Lifecycle owners control background work. A stale callback cannot act on a replacement generation.
+19. **U-19** State determines the available operations: closed outcomes with a required match.
 20. **U-20** Benchmarks compare equal durability, transport and runtime settings, and prove a per-step checkpoint barrier before they report throughput.
+21. **U-21** Canonical owners and flat control flow: see [How to work](#how-to-work).
 
-Where a shape must be the same in two runtimes, it lives in the contracts and nowhere else.
+A shape that two runtimes share lives in the contracts and nowhere else.
 
-## Security Considerations
+## Security
 
-- **Secrets**: No secrets stored in the repository. Library consumers configure LLM providers through Microsoft.Extensions.AI.
-- **Publishing**: The unified release uses GitHub OIDC and the account named in repository variable `NUGET_USER`. The publisher workflows consume the protected Buildkite handoff in the `bifrost-unified-publish` environment. See `docs/operations/service-release.md` for package ownership and replay.
+Never commit a secret. Dependabot covers only `github-actions` and Renovate has never run here, so clear npm and NuGet advisories by hand.
 
 ## Releases
 
-Two tag trains, contracts first: `bifrost-contracts-vX.Y.Z` publishes the NuGet and npm contract pair, and `vX.Y.Z` publishes the product packages in `eng/release/roster.json` (pre-release when the tag has a hyphen). `eng/release/release.sh TAG` runs a release from a clean checkout of main. `CHANGELOG.md` is written by hand; consumer notices go in `docs/handoffs/`.
-
-## Documentation Index
-
-| Topic | Location |
-|---|---|
-| Where to find a component, its tests and its procedure | `docs/adrs/system-index.md` |
-| Design, decision records, integrations, theory | `docs/adrs/`, `docs/system-design.html` (diagrams) |
-| Platform architecture and action calculus (published) | `docs/src/content/docs/reference/platform-architecture.md`, `docs/src/content/docs/reference/action-calculus.md` |
-| Invariants and deterministic checks | `docs/architecture/invariants/` |
-| Workflow-definition kernel v1; cross-assembly binding proof | `docs/architecture/kernel-v1.md`, `docs/architecture/cross-assembly-proof.md` |
-| Performance targets and baselines | `docs/architecture/benchmarks/` |
-| Design records, plans, specs, research (dated) | `docs/designs/`, `docs/plans/`, `docs/specs/`, `docs/research/` |
-| Consumer upgrade notices | `docs/handoffs/` |
-| Local CI, release, recovery and queue runbooks | `docs/operations/` |
-| Generated AGWF catalog | `docs/diagnostics/` |
-| Package choice by role | `docs/src/content/docs/reference/packages.md` |
-| Roadmap tracker | lvlup-sw/bifrost#153 |
-
-## Known Tech Debt
-
-- **Dependency automation is half-wired (2026-09-10).** `.github/dependabot.yml` covers only `github-actions`; npm (`docs/`, `src/Bifrost.Platform.Contracts/`) and NuGet are assigned to Renovate by the org preset, but Renovate has never run on this repository (no Dependency Dashboard issue, no `renovate/*` branch — the app appears not to be installed) and Dependabot *security updates* are disabled at the repository level. Until one of them is switched on, npm advisories are cleared by hand (see the 2026-09-10 lockfile PR) and NuGet is clean by luck, not by process.
-- `docs/diagnostics/agwf.md`'s `since` column still reads 2.11.0 / 2.13.0 for diagnostics that first shipped in 3.0.0-rc.1; correcting it narrows `AgwfCatalog.tsp` consts and is deferred to the Contracts 0.13.0 bump (#209).
-
-## Scan Preferences
-
-- **Focus Areas**: Security vulnerabilities, code quality, dependency hygiene
-- **Ignore Patterns**: `**/bin/`, `**/obj/`, `**/node_modules/`, `.git/`, `TestResults/`, `coverage/`, `packages/`
-- **Severity Threshold**: Report Medium and above
-
+Two tag trains, contracts first: `bifrost-contracts-vX.Y.Z` publishes the NuGet and npm contract pair, and `vX.Y.Z` publishes the product packages in `eng/release/roster.json` (pre-release when the tag has a hyphen). `eng/release/release.sh TAG` runs a release from a clean checkout of main. `CHANGELOG.md` is written by hand. Consumer notices go in `docs/handoffs/`.
 
 <!-- remit:binding:start -->
 <!-- remit-managed: remit on-ramp | source binding/standard/block.md | content-sha256:a51c4b0ff5b6173d -->

@@ -95,6 +95,14 @@ internal static class RepoTree
         var result = new List<string>();
         foreach (var relativeDirectory in relativeDirectories)
         {
+            ProcessRelativeDirectory(searchPatterns, result, relativeDirectory);
+        }
+
+        result.Sort(StringComparer.Ordinal);
+        return result;
+
+        static void ProcessRelativeDirectory(string[] searchPatterns, List<string> result, string relativeDirectory)
+        {
             var directory = RequireDirectory(relativeDirectory);
             foreach (var pattern in searchPatterns)
             {
@@ -103,9 +111,6 @@ internal static class RepoTree
                         .Where(file => !IsExcluded(file)));
             }
         }
-
-        result.Sort(StringComparer.Ordinal);
-        return result;
     }
 
     /// <summary>Keeps the files whose full text matches <paramref name="pattern"/>.</summary>
@@ -142,10 +147,12 @@ internal static class RepoTree
                     continue;
                 }
 
-                if (pattern.IsMatch(scannedLines[i]))
+                if (!pattern.IsMatch(scannedLines[i]))
                 {
-                    hits.Add(new Hit(Relative(file), i + 1, originalLines[i].Trim()));
+                    continue;
                 }
+
+                hits.Add(new Hit(Relative(file), i + 1, originalLines[i].Trim()));
             }
         }
 

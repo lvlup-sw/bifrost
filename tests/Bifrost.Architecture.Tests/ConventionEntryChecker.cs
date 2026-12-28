@@ -9,7 +9,7 @@ using System.Text.RegularExpressions;
 namespace Bifrost.Architecture.Tests;
 
 /// <summary>
-/// Reads the prose file of one convention invariant (U-10 to U-19) and lists what it
+/// Reads the prose file of one convention invariant (U-10 to U-21) and lists what it
 /// lacks. An entry is complete when it states an owner, one answer each for
 /// construction, compilation and conformance, and its enforcement scope in v4.2.0 and
 /// in the second stack. The checker is a pure function of the text so a test can run

@@ -8,6 +8,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Bifrost.Analyzers.Configuration;
+using Bifrost.Analyzers.Shared;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -82,7 +83,7 @@ internal static class ConcurrentMutationAndOrderingRule
             return;
         }
 
-        var location = field.Locations.FirstOrDefault() ?? Location.None;
+        var location = RoslynSymbols.SourceLocationOrNone(field);
         reporter.Report(
             context.ReportDiagnostic,
             BfiCatalog.ConcurrentMutationAndOrdering,
@@ -141,20 +142,14 @@ internal static class ConcurrentMutationAndOrderingRule
 
     private static bool IsUnorderedHashCollection(IOperation source, BfiSymbolCache symbols)
     {
-        while (source is IConversionOperation conversion)
-        {
-            source = conversion.Operand;
-        }
+        source = RoslynUnwrap.AllConversions(source) ?? source;
 
         if (source is IPropertyReferenceOperation prop
             && (prop.Property.Name == "Values" || prop.Property.Name == "Keys")
             && prop.Instance is not null)
         {
             source = prop.Instance;
-            while (source is IConversionOperation conv)
-            {
-                source = conv.Operand;
-            }
+            source = RoslynUnwrap.AllConversions(source) ?? source;
         }
 
         if (source is IInvocationOperation { TargetMethod.Name: "Where" } whereCall
@@ -193,20 +188,27 @@ internal static class ConcurrentMutationAndOrderingRule
                 return true;
             }
 
-            if (node is BlockSyntax block)
+            if (node is BlockSyntax block && HasEarlierLookup(block, tryRemove.Syntax.SpanStart, receiverSymbol, model))
             {
-                foreach (var statement in block.Statements)
-                {
-                    if (statement.SpanStart >= tryRemove.Syntax.SpanStart)
-                    {
-                        break;
-                    }
+                return true;
+            }
+        }
 
-                    if (ContainsTryGetValueCall(statement, receiverSymbol, model))
-                    {
-                        return true;
-                    }
-                }
+        return false;
+    }
+
+    private static bool HasEarlierLookup(BlockSyntax block, int position, ISymbol receiverSymbol, SemanticModel model)
+    {
+        foreach (var statement in block.Statements)
+        {
+            if (statement.SpanStart >= position)
+            {
+                break;
+            }
+
+            if (ContainsTryGetValueCall(statement, receiverSymbol, model))
+            {
+                return true;
             }
         }
 
@@ -229,10 +231,7 @@ internal static class ConcurrentMutationAndOrderingRule
 
     private static ISymbol? ExtractReceiverSymbol(IOperation? op)
     {
-        while (op is IConversionOperation conv)
-        {
-            op = conv.Operand;
-        }
+        op = RoslynUnwrap.AllConversions(op) ?? op;
 
         return op switch
         {

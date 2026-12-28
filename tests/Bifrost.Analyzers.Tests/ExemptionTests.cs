@@ -136,6 +136,57 @@ public sealed class ExemptionTests
             .Contains(m => m.Contains("suppresses " + BfiCatalog.Bfi001, StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// The compiler binds an aliased attribute, so the alias of any scope silences the rule and must be reported.
+    /// </summary>
+    [Test]
+    [Arguments("using Quiet = System.Diagnostics.CodeAnalysis.SuppressMessageAttribute;", "")]
+    [Arguments("global using Quiet = System.Diagnostics.CodeAnalysis.SuppressMessageAttribute;", "")]
+    [Arguments("using Quiet = global::System.Diagnostics.CodeAnalysis.SuppressMessageAttribute;", "")]
+    [Arguments("using Analysis = System.Diagnostics.CodeAnalysis;", "using Quiet = Analysis::SuppressMessageAttribute;")]
+    [Arguments("", "using Quiet = System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessageAttribute;")]
+    public async Task AUsingAliasOfTheSuppressionAttributeIsReportedAsBfi000(string fileAlias, string namespaceAlias)
+    {
+        var result = await AnalyzerHarness.RunAsync(AliasedSuppression(fileAlias, namespaceAlias), Scope);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        var unsuppressed = result.Diagnostics.Where(d => !d.IsSuppressed).ToList();
+        await Assert.That(unsuppressed.Select(d => d.Id)).IsEquivalentTo([BfiCatalog.Bfi000]);
+        await Assert.That(unsuppressed.Single().GetMessage(System.Globalization.CultureInfo.InvariantCulture))
+            .Contains("using alias Quiet");
+    }
+
+    /// <summary>An alias of another type grants nothing and is not a suppression.</summary>
+    [Test]
+    public async Task AUsingAliasOfAnotherTypeIsAllowed()
+    {
+        var result = await AnalyzerHarness.RunAsync(
+            AliasedSuppression("using Quiet = Fixture.Other.SuppressMessageAttribute;", string.Empty),
+            Scope);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi001]);
+    }
+
+    private static string AliasedSuppression(string fileAlias, string namespaceAlias) => fileAlias + "\n" + Executor + $$"""
+        namespace Fixture.Other
+        {
+            {{namespaceAlias}}
+
+            [System.AttributeUsage(System.AttributeTargets.All)]
+            public sealed class SuppressMessageAttribute(string category, string checkId) : System.Attribute
+            {
+                public string Text { get; } = category + checkId;
+            }
+
+            [Quiet("Bifrost.Conventions", "{{BfiCatalog.Bfi001}}:Raw persistence")]
+            public sealed class Planner
+            {
+                public int Plan(Fixture.Persistence.RawExecutor executor) => executor.Execute("update");
+            }
+        }
+        """;
+
     [Test]
     public async Task AnOwnerNameInAnotherNamespaceOrAnOwnersDirectoryGrantsNothing()
     {

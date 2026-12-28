@@ -9,6 +9,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using Bifrost.Analyzers.Configuration;
+using Bifrost.Analyzers.Shared;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -57,12 +58,14 @@ internal static class DurablePositionRule
         foreach (var name in scope.Catalogs)
         {
             var type = start.Compilation.GetTypeByMetadataName(name);
+            if (type is null && TypeNames.BelongsToUnreferencedScopedProject(start.Compilation, scope, name))
+            {
+                continue;
+            }
+
             if (type is null)
             {
-                if (!TypeNames.BelongsToUnreferencedScopedProject(start.Compilation, scope, name))
-                {
-                    problems.Add("rule '" + scope.Id + "' names the position catalog or successor matrix '" + name + "', which does not resolve in this project");
-                }
+                problems.Add("rule '" + scope.Id + "' names the position catalog or successor matrix '" + name + "', which does not resolve in this project");
             }
             else if (type.TypeKind != TypeKind.Enum)
             {
@@ -125,8 +128,8 @@ internal static class DurablePositionRule
         List<INamedTypeSymbol>? scopedMatrices,
         string entryPoint)
     {
-        var bindings = catalog.ConstructorArguments.Length == 1 ? catalog.ConstructorArguments[0].Value as INamedTypeSymbol : null;
-        if (bindings is null)
+        if (catalog.ConstructorArguments.Length != 1 || !RoslynSymbols.TryGetConstructorArg(catalog, 0, out var argument)
+            || argument.Kind != TypedConstantKind.Type || argument.Value is not INamedTypeSymbol bindings)
         {
             Report(context, reporter, type, type.Name, "a binding type in its [DurablePositionCatalog]", entryPoint);
             return;
@@ -157,18 +160,14 @@ internal static class DurablePositionRule
             return;
         }
 
-        var arguments = new Dictionary<string, TypedConstant>(StringComparer.Ordinal);
-        foreach (var pair in position.NamedArguments)
-        {
-            arguments[pair.Key] = pair.Value;
-        }
-
-        if (!arguments.TryGetValue("Evidence", out var evidence) || evidence.Value is not ITypeSymbol evidenceType || evidenceType.TypeKind == TypeKind.Error)
+        if (!RoslynSymbols.TryGetNamedArg(position, "Evidence", out var evidence) || evidence.Kind != TypedConstantKind.Type
+            || evidence.Value is not ITypeSymbol evidenceType || evidenceType.TypeKind == TypeKind.Error)
         {
             Report(context, reporter, field, Name(field), "an evidence binding", entryPoint);
         }
 
-        if (!arguments.TryGetValue("Wake", out var wake) || wake.Value is not int source || source == 0 ||
+        if (!RoslynSymbols.TryGetNamedArg(position, "Wake", out var wake) || wake.Kind == TypedConstantKind.Array
+            || wake.Value is not int source || source == 0 ||
             wake.Type is not INamedTypeSymbol sourceType ||
             !sourceType.GetMembers().OfType<IFieldSymbol>().Any(member => member.ConstantValue is int value && value == source))
         {
@@ -177,7 +176,9 @@ internal static class DurablePositionRule
 
         foreach (var binding in new[] { "Discovery", "Recovery" })
         {
-            var name = arguments.TryGetValue(binding, out var value) ? value.Value as string : null;
+            var name = RoslynSymbols.TryGetNamedArg(position, binding, out var value) && value.Kind == TypedConstantKind.Primitive
+                ? value.Value as string
+                : null;
             var kind = binding.ToLowerInvariant();
             var methods = string.IsNullOrWhiteSpace(name) ? new List<IMethodSymbol>() : bindings.GetMembers(name!).OfType<IMethodSymbol>().ToList();
             if (string.IsNullOrWhiteSpace(name))
@@ -233,15 +234,16 @@ internal static class DurablePositionRule
                 continue;
             }
 
-            var terminal = successor.NamedArguments.Any(pair => pair.Key == "Terminal" && pair.Value.Value is true);
-            if (successor.ConstructorArguments.Length == 1 && successor.ConstructorArguments[0].IsNull)
+            var terminal = RoslynSymbols.TryGetNamedArg(successor, "Terminal", out var flag) && flag.Kind == TypedConstantKind.Primitive && flag.Value is true;
+            var hasArgument = RoslynSymbols.TryGetConstructorArg(successor, 0, out var argument);
+            if (successor.ConstructorArguments.Length == 1 && (!hasArgument || argument.IsNull))
             {
                 Report(context, reporter, field, Name(field), "a position array that is not null", entryPoint);
                 continue;
             }
 
-            var named = successor.ConstructorArguments.Length == 1 && successor.ConstructorArguments[0].Kind == TypedConstantKind.Array
-                ? successor.ConstructorArguments[0].Values
+            var named = successor.ConstructorArguments.Length == 1 && argument.Kind == TypedConstantKind.Array
+                ? argument.Values
                 : successor.ConstructorArguments;
             if (named.Length == 0 && !terminal)
             {
@@ -250,14 +252,12 @@ internal static class DurablePositionRule
 
             foreach (var value in named)
             {
-                if (!SymbolEqualityComparer.Default.Equals(value.Type, catalog) || value.Value is null || !declaredPositions.Contains(value.Value))
+                if (TryAddPosition(value, catalog, declaredPositions, reached))
                 {
-                    Report(context, reporter, field, Name(field), "a position of '" + catalog.Name + "': it names '" + value.ToCSharpString() + "'", entryPoint);
+                    continue;
                 }
-                else
-                {
-                    reached.Add(value.Value);
-                }
+
+                Report(context, reporter, field, Name(field), "a position of '" + catalog.Name + "': it names '" + value.ToCSharpString() + "'", entryPoint);
             }
         }
 
@@ -270,9 +270,22 @@ internal static class DurablePositionRule
         }
     }
 
+    private static bool TryAddPosition(TypedConstant value, INamedTypeSymbol catalog, HashSet<object> declared, HashSet<object> reached)
+    {
+        if (value.Kind != TypedConstantKind.Enum || !SymbolEqualityComparer.Default.Equals(value.Type, catalog)
+            || value.Value is not { } number || !declared.Contains(number))
+        {
+            return false;
+        }
+
+        reached.Add(number);
+        return true;
+    }
+
     private static INamedTypeSymbol? MatrixCatalog(AttributeData matrix) =>
         matrix.ConstructorArguments.Length == 1
-            && matrix.ConstructorArguments[0].Value is INamedTypeSymbol catalog
+            && RoslynSymbols.TryGetConstructorArg(matrix, 0, out var argument)
+            && argument.Kind == TypedConstantKind.Type && argument.Value is INamedTypeSymbol catalog
             && catalog.TypeKind == TypeKind.Enum
             && TypeNames.Attribute(catalog, CatalogAttribute) is not null
             ? catalog
@@ -280,6 +293,7 @@ internal static class DurablePositionRule
 
     private static bool IsEmpty(IMethodSymbol method, CancellationToken cancellationToken)
     {
+        method = method.PartialImplementationPart ?? method;
         if (method.DeclaringSyntaxReferences.Length == 0)
         {
             return false;
@@ -297,32 +311,30 @@ internal static class DurablePositionRule
                 return DoesNothing(arrow.Expression);
             }
 
-            if (declaration.Body is { } body)
-            {
-                var statements = body.Statements.Where(statement => statement is not EmptyStatementSyntax).ToList();
-                return statements.Count == 0
-                    || statements.All(statement => statement is ThrowStatementSyntax)
-                    || (statements.Count == 1 && statements[0] is ReturnStatementSyntax { } ret && (ret.Expression is null || DoesNothing(ret.Expression)));
-            }
-
-            return true;
+            return declaration.Body is null || IsEmpty(declaration.Body);
         }
 
         return false;
     }
 
-    private static bool DoesNothing(ExpressionSyntax expression) => expression switch
+    private static bool IsEmpty(BlockSyntax body)
+    {
+        var statements = body.Statements.Where(statement => statement is not EmptyStatementSyntax).ToList();
+        return statements.Count == 0
+            || statements.All(statement => statement is ThrowStatementSyntax)
+            || (statements.Count == 1 && statements[0] is ReturnStatementSyntax { } ret && (ret.Expression is null || DoesNothing(ret.Expression)));
+    }
+
+    private static bool DoesNothing(ExpressionSyntax expression) => RoslynUnwrap.TransparentSyntax(expression) switch
     {
         ThrowExpressionSyntax => true,
         DefaultExpressionSyntax => true,
         LiteralExpressionSyntax literal => literal.IsKind(SyntaxKind.NullLiteralExpression) || literal.IsKind(SyntaxKind.DefaultLiteralExpression),
-        PostfixUnaryExpressionSyntax suppressed when suppressed.IsKind(SyntaxKind.SuppressNullableWarningExpression) => DoesNothing(suppressed.Operand),
-        ParenthesizedExpressionSyntax parenthesized => DoesNothing(parenthesized.Expression),
         _ => false,
     };
 
     private static string Name(IFieldSymbol field) => field.ContainingType.Name + "." + field.Name;
 
     private static void Report(SymbolAnalysisContext context, RuleReporter reporter, ISymbol symbol, string name, string missing, string entryPoint) =>
-        reporter.Report(context.ReportDiagnostic, BfiCatalog.DurablePosition, symbol.Locations.FirstOrDefault() ?? Location.None, name, missing, entryPoint);
+        reporter.Report(context.ReportDiagnostic, BfiCatalog.DurablePosition, RoslynSymbols.SourceLocationOrNone(symbol), name, missing, entryPoint);
 }

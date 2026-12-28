@@ -4,6 +4,8 @@
 // </copyright>
 // =============================================================================
 
+using System;
+using System.Collections.Generic;
 using System.Collections.Immutable;
 
 namespace Bifrost.Analyzers.Configuration;
@@ -28,6 +30,8 @@ internal sealed class RuleScope
     /// <param name="receipts">Required post-commit or admission receipt types (BFI003/006).</param>
     /// <param name="scopedResources">Must-scope resource types (BFI011).</param>
     /// <param name="checkDurationNarrowing">For BFI004: whether to reject lossy 32-bit int millisecond narrowing on TimeSpan values.</param>
+    /// <param name="lists">For BFI019 to BFI026: the named string lists that the rule declares, each empty when the file does not carry it.</param>
+    /// <param name="settings">For BFI019 to BFI026: the named values that the rule declares, each <see langword="null"/> when the file does not carry it.</param>
     public RuleScope(
         string id,
         string entryPoint,
@@ -44,7 +48,9 @@ internal sealed class RuleScope
         ImmutableArray<string> stagingTypes = default,
         ImmutableArray<string> receipts = default,
         ImmutableArray<string> scopedResources = default,
-        bool checkDurationNarrowing = false)
+        bool checkDurationNarrowing = false,
+        ImmutableDictionary<string, ImmutableArray<string>>? lists = null,
+        ImmutableDictionary<string, string?>? settings = null)
     {
         this.Id = id;
         this.EntryPoint = entryPoint;
@@ -62,6 +68,8 @@ internal sealed class RuleScope
         this.Receipts = receipts.IsDefault ? ImmutableArray<string>.Empty : receipts;
         this.ScopedResources = scopedResources.IsDefault ? ImmutableArray<string>.Empty : scopedResources;
         this.CheckDurationNarrowing = checkDurationNarrowing;
+        this.Lists = lists ?? ImmutableDictionary.Create<string, ImmutableArray<string>>(StringComparer.Ordinal);
+        this.Settings = settings ?? ImmutableDictionary.Create<string, string?>(StringComparer.Ordinal);
     }
 
     /// <summary>Gets the rule id.</summary>
@@ -111,6 +119,40 @@ internal sealed class RuleScope
 
     /// <summary>Gets a value indicating whether BFI004 checks 32-bit int millisecond narrowing on TimeSpan values.</summary>
     public bool CheckDurationNarrowing { get; }
+
+    /// <summary>
+    /// Gets the named string lists of the <c>lists</c> object (BFI019 to BFI026). It holds one entry for each name that
+    /// the rule declares, so a declared list that the file omits is empty. Read one list with <see cref="List"/>.
+    /// </summary>
+    public ImmutableDictionary<string, ImmutableArray<string>> Lists { get; }
+
+    /// <summary>
+    /// Gets the named values of the <c>settings</c> object (BFI019 to BFI026). It holds one entry for each name that
+    /// the rule declares, so a declared value that the file omits is <see langword="null"/>. Read one value with
+    /// <see cref="Setting"/>.
+    /// </summary>
+    public ImmutableDictionary<string, string?> Settings { get; }
+
+    /// <summary>Gets one named string list of the <c>lists</c> object.</summary>
+    /// <param name="name">A name that the rule declares in its <c>ListNames</c>.</param>
+    /// <returns>The entries, empty when the scope file does not carry the list.</returns>
+    /// <exception cref="KeyNotFoundException">
+    /// The rule does not declare the name. The scope file cannot carry an undeclared name, so a read of one is an
+    /// error of the rule and must not look like an empty list.
+    /// </exception>
+    public ImmutableArray<string> List(string name) =>
+        this.Lists.TryGetValue(name, out var entries)
+            ? entries
+            : throw new KeyNotFoundException("Rule '" + this.Id + "' reads list '" + name + "', which its ListNames do not declare.");
+
+    /// <summary>Gets one named value of the <c>settings</c> object.</summary>
+    /// <param name="name">A name that the rule declares in its <c>SettingNames</c>.</param>
+    /// <returns>The value, or <see langword="null"/> when the scope file does not carry it.</returns>
+    /// <exception cref="KeyNotFoundException">The rule does not declare the name.</exception>
+    public string? Setting(string name) =>
+        this.Settings.TryGetValue(name, out var value)
+            ? value
+            : throw new KeyNotFoundException("Rule '" + this.Id + "' reads setting '" + name + "', which its SettingNames do not declare.");
 }
 
 /// <summary>One BFI001 restriction: symbols that only the named owners may use.</summary>

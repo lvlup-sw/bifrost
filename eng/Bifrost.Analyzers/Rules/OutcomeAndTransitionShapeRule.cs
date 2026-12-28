@@ -8,6 +8,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Bifrost.Analyzers.Configuration;
+using Bifrost.Analyzers.Shared;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 
@@ -51,20 +52,21 @@ internal static class OutcomeAndTransitionShapeRule
             CheckCanonicalTransition(context, type, entryPoint, reporter);
         }
 
-        if (IsOutcomeCandidate(type)
-            && !closedNames.Contains(TypeNames.FullName(type))
-            && TypeNames.Attribute(type, ClosedOutcomeRule.MarkerAttribute) is null
-            && TypeNames.Attribute(type, OpenProtocolValueAttribute) is null)
+        if (!IsOutcomeCandidate(type)
+            || closedNames.Contains(TypeNames.FullName(type))
+            || TypeNames.Attribute(type, ClosedOutcomeRule.MarkerAttribute) is not null
+            || TypeNames.Attribute(type, OpenProtocolValueAttribute) is not null)
         {
-            var location = type.Locations.FirstOrDefault() ?? Location.None;
-            reporter.Report(
-                context.ReportDiagnostic,
-                BfiCatalog.OutcomeAndTransitionShape,
-                location,
-                type.Name,
-                "multi-case outcome type without [ClosedOutcome]",
-                entryPoint);
+            return;
         }
+
+        reporter.Report(
+            context.ReportDiagnostic,
+            BfiCatalog.OutcomeAndTransitionShape,
+            RoslynSymbols.SourceLocationOrNone(type),
+            type.Name,
+            "multi-case outcome type without [ClosedOutcome]",
+            entryPoint);
     }
 
     private static void CheckCanonicalTransition(
@@ -79,17 +81,18 @@ internal static class OutcomeAndTransitionShapeRule
             foreach (var param in ctor.Parameters)
             {
                 ctorParamNames.Add(param.Name);
-                if (param.HasExplicitDefaultValue)
+                if (!param.HasExplicitDefaultValue)
                 {
-                    var location = param.Locations.FirstOrDefault() ?? Location.None;
-                    reporter.Report(
-                        context.ReportDiagnostic,
-                        BfiCatalog.OutcomeAndTransitionShape,
-                        location,
-                        param.Name + " = default",
-                        type.Name + " ([CanonicalTransition])",
-                        entryPoint);
+                    continue;
                 }
+
+                reporter.Report(
+                    context.ReportDiagnostic,
+                    BfiCatalog.OutcomeAndTransitionShape,
+                    RoslynSymbols.SourceLocationOrNone(param),
+                    param.Name + " = default",
+                    type.Name + " ([CanonicalTransition])",
+                    entryPoint);
             }
         }
 
@@ -105,7 +108,7 @@ internal static class OutcomeAndTransitionShapeRule
                 continue;
             }
 
-            var location = prop.Locations.FirstOrDefault() ?? Location.None;
+            var location = RoslynSymbols.SourceLocationOrNone(prop);
             reporter.Report(
                 context.ReportDiagnostic,
                 BfiCatalog.OutcomeAndTransitionShape,

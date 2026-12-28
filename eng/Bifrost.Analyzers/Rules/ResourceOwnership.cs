@@ -19,7 +19,11 @@ namespace Bifrost.Analyzers.Rules;
 /// Checks ownership at the acquisition, including the result of an await. Task implements IDisposable for its
 /// optional wait handle. Awaiting a task never transfers ownership of the task itself. Its result is checked
 /// independently, including after ConfigureAwait. A service resolved from a dependency injection container
-/// remains owned by the container.
+/// remains owned by the container. An argument transfers ownership, including the receiver of an extension method.
+/// The request of an HTTP send is the exception, because the client only borrows it. This is a known limit: a callee that
+/// only borrows its argument hides a leak. A rule that treats arguments as borrowed by default was measured on 2026-12-28
+/// and rejected. It gave 317 reports in 88 Ring 1 files and no confirmed product leak. Most reports were calls to the
+/// canonical owners: ResourceAcquisition, ProcessLifetime.Own, and PgParamBuilder.Array over WrapBorrowed.
 /// </summary>
 internal sealed class ResourceOwnership
 {
@@ -51,13 +55,23 @@ internal sealed class ResourceOwnership
     public void Check(OperationAnalysisContext context)
     {
         var operation = context.Operation;
+        if (operation is IInvocationOperation { IsImplicit: false } invocation)
+        {
+            this.CheckOutResources(invocation, context);
+        }
+
         if (operation.IsImplicit || operation.Type is not { } type || !this.NeedsScope(type)
             || this.Transferred(operation, context) || this.IsBorrowed(operation, context)
-            || ResourceTransfer.TryProve(operation, context.ContainingSymbol))
+            || ResourceTransfer.TryProve(operation, context.ContainingSymbol, (node, local) => this.FindTransfer(node, local, 0, context)))
         {
             return;
         }
 
+        this.Report(operation, type, context);
+    }
+
+    private void Report(IOperation operation, ITypeSymbol type, OperationAnalysisContext context)
+    {
         this.reporter.Report(
             context.ReportDiagnostic,
             BfiCatalog.ReservationAndConnectionScope,
@@ -65,6 +79,175 @@ internal sealed class ResourceOwnership
             type.Name,
             context.ContainingSymbol?.Name ?? "caller",
             this.entryPoint);
+    }
+
+    /// <summary>
+    /// A successful TryAcquire returns a boolean and transfers a separate lease. Check the declared
+    /// output contract so a dictionary's out TValue remains a borrowed lookup even when a caller
+    /// instantiates the dictionary with a scoped value.
+    /// </summary>
+    private void CheckOutResources(IInvocationOperation call, OperationAnalysisContext context)
+    {
+        foreach (var argument in call.Arguments)
+        {
+            if (argument.Parameter is not { RefKind: RefKind.Out } parameter || !this.NeedsScope(parameter.Type)
+                || !this.IsOutAcquisition(call.TargetMethod, parameter) || this.OwnsOutput(argument, context))
+            {
+                continue;
+            }
+
+            this.Report(argument, parameter.Type, context);
+        }
+    }
+
+    private bool IsOutAcquisition(IMethodSymbol method, IParameterSymbol parameter)
+    {
+        if (method.Name is "TryAcquire" or "TryEnter" or "TryRent" or "TryOpen")
+        {
+            return true;
+        }
+
+        var declared = method.OriginalDefinition.Parameters[parameter.Ordinal].Type;
+        return (RoslynSymbols.UnwrapNullable(declared) ?? declared) is INamedTypeSymbol named
+            && this.IsMarkedResource(named.OriginalDefinition);
+    }
+
+    private bool OwnsOutput(IArgumentOperation argument, OperationAnalysisContext context)
+    {
+        var output = argument.Value is IDeclarationExpressionOperation declaration ? declaration.Expression : argument.Value;
+        var target = RoslynUnwrap.AllConversions(output);
+        return target is ILocalReferenceOperation local
+            ? this.OutLocalTransferred(argument, local.Local, context)
+            : this.OwnedStorage(target);
+    }
+
+    private bool OutLocalTransferred(IArgumentOperation argument, ILocalSymbol local, OperationAnalysisContext context)
+    {
+        var root = (IOperation)argument;
+        ILoopOperation? loop = null;
+        while (root.Parent is { } parent && parent is not (IAnonymousFunctionOperation or ILocalFunctionOperation))
+        {
+            loop ??= parent as ILoopOperation;
+            root = parent;
+        }
+
+        var ownership = this.FindTransfer(root, local, argument.Syntax.Span.End, context);
+        if (ownership.HasValue)
+        {
+            return ownership.Value;
+        }
+
+        return loop?.Body is IBlockOperation { Operations.Length: > 1 } body
+            && body.Operations[body.Operations.Length - 1] is IConditionalOperation { WhenFalse: null } guard
+            && guard.Condition.Syntax.Span.Contains(argument.Syntax.Span)
+            && BreaksLoop(guard.WhenTrue)
+            && this.FindTransfer(body.Operations[0], local, 0, context) == true;
+    }
+
+    /// <summary>A loop may acquire its next lease in a final break guard and transfer it at the next iteration's start.</summary>
+    private static bool BreaksLoop(IOperation branch) =>
+        branch is IBranchOperation { BranchKind: BranchKind.Break }
+        || (branch is IBlockOperation { Operations.Length: 1 } block
+            && block.Operations[0] is IBranchOperation { BranchKind: BranchKind.Break });
+
+    /// <summary>
+    /// Follow the symbol within this callable, stopping at a transfer or an overwrite. A read of
+    /// Lease.Granted, a discard, or disposal in an uncalled local function does not take ownership.
+    /// </summary>
+    private bool? FindTransfer(IOperation node, ILocalSymbol local, int after, OperationAnalysisContext context)
+    {
+        if (node.Syntax.Span.End <= after || node is IAnonymousFunctionOperation or ILocalFunctionOperation)
+        {
+            return null;
+        }
+
+        if (node is ILocalReferenceOperation read && SymbolEqualityComparer.Default.Equals(read.Local, local))
+        {
+            if (Replaces(read))
+            {
+                return false;
+            }
+
+            return this.Transferred(read, context) ? true : null;
+        }
+
+        if (node is IConditionalOperation branch && TryHeldBranch(branch, local, context.Operation, out var held))
+        {
+            return held is null ? null : this.FindTransfer(held, local, after, context);
+        }
+
+        if (node is ISimpleAssignmentOperation assignment && this.FindTransfer(assignment.Value, local, after, context) is { } handed)
+        {
+            return handed;
+        }
+
+        foreach (var child in node.ChildOperations)
+        {
+            if (this.FindTransfer(child, local, after, context) is { } owned)
+            {
+                return owned;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>A boolean acquisition gives the caller a resource only on its successful branch.</summary>
+    private static bool TryHeldBranch(IConditionalOperation branch, ILocalSymbol local, IOperation acquisition, out IOperation? held)
+    {
+        var condition = branch.Condition;
+        held = branch.WhenFalse;
+        if (TestsForNull(condition, local))
+        {
+            return true;
+        }
+
+        if (acquisition is not IInvocationOperation { Type.SpecialType: SpecialType.System_Boolean })
+        {
+            return false;
+        }
+
+        if (condition is IUnaryOperation { OperatorKind: UnaryOperatorKind.Not, OperatorMethod: null } negated)
+        {
+            return negated.Operand == acquisition;
+        }
+
+        held = branch.WhenTrue;
+        return condition == acquisition;
+    }
+
+    /// <summary>A branch taken only when the local is null holds no resource, so a write there replaces nothing.</summary>
+    private static bool TestsForNull(IOperation condition, ILocalSymbol local) =>
+        condition switch
+        {
+            IIsPatternOperation { Pattern: IConstantPatternOperation pattern } test => IsNull(pattern.Value) && Reads(test.Value, local),
+            IBinaryOperation { OperatorKind: BinaryOperatorKind.Equals, OperatorMethod: null } test =>
+                IsNull(test.RightOperand) && Reads(test.LeftOperand, local),
+            _ => false,
+        };
+
+    private static bool IsNull(IOperation value) => value.ConstantValue is { HasValue: true, Value: null };
+
+    private static bool Reads(IOperation value, ILocalSymbol local) =>
+        RoslynUnwrap.ImplicitBuiltInConversions(value) is ILocalReferenceOperation read
+        && SymbolEqualityComparer.Default.Equals(read.Local, local);
+
+    /// <summary>A null-coalescing assignment writes only when the local holds no resource.</summary>
+    private static bool Replaces(ILocalReferenceOperation local)
+    {
+        IOperation target = local;
+        while (target.Parent is ITupleOperation tuple)
+        {
+            target = tuple;
+        }
+
+        return target.Parent switch
+        {
+            IArgumentOperation argument => argument.Parameter is { RefKind: RefKind.Out },
+            ICoalesceAssignmentOperation => false,
+            IAssignmentOperation write => write.Target == target,
+            _ => false,
+        };
     }
 
     private bool IsBorrowed(IOperation operation, OperationAnalysisContext context)
@@ -83,7 +266,7 @@ internal sealed class ResourceOwnership
             || this.IsDictionaryRead(invocation.TargetMethod)
             || this.IsOptionsReceiver(invocation.TargetMethod, context)
             || ReturnsReceiver(invocation)
-            || IsAtomicRead(invocation.TargetMethod)
+            || IsAtomicRead(invocation)
             || this.IsBorrowingHelper(invocation.TargetMethod.OriginalDefinition, context);
     }
 
@@ -294,13 +477,23 @@ internal sealed class ResourceOwnership
     private static bool IsParameter(IOperation? operation) =>
         operation is not null && RoslynUnwrap.BuiltInConversions(operation) is IParameterReferenceOperation;
 
-    private static bool IsAtomicRead(IMethodSymbol method) =>
-        method.Name switch
+    /// <summary>
+    /// A volatile read and a compare-exchange observe a value that has another owner. An exchange removes the value, so
+    /// its result is the only reference to it and a discarded result is a leak. This is a known limit: a result that
+    /// the caller tests or stores in a local is accepted, and the rule does not check that the caller releases it.
+    /// </summary>
+    private static bool IsAtomicRead(IInvocationOperation call) =>
+        call.TargetMethod.Name switch
         {
-            "Read" => TypeNames.FullName(method.ContainingType) == "System.Threading.Volatile",
-            "Exchange" or "CompareExchange" => TypeNames.FullName(method.ContainingType) == "System.Threading.Interlocked",
+            "Read" => TypeNames.FullName(call.TargetMethod.ContainingType) == "System.Threading.Volatile",
+            "CompareExchange" => TypeNames.FullName(call.TargetMethod.ContainingType) == "System.Threading.Interlocked",
+            "Exchange" => TypeNames.FullName(call.TargetMethod.ContainingType) == "System.Threading.Interlocked" && !IsDiscarded(call),
             _ => false,
         };
+
+    private static bool IsDiscarded(IOperation value) =>
+        RoslynUnwrap.FirstConsumingParent(value, includeExplicitConversions: true)
+            is IExpressionStatementOperation or ISimpleAssignmentOperation { Target: IDiscardOperation };
 
     /// <summary>These APIs return their receiver. The receiver itself still has to reach an owner.</summary>
     private static bool ReturnsReceiver(IInvocationOperation call) =>
@@ -352,7 +545,7 @@ internal sealed class ResourceOwnership
 
         if (effective is not INamedTypeSymbol named)
         {
-            return false;
+            return this.IsDisposable(effective);
         }
 
         var definition = named.OriginalDefinition;
@@ -361,13 +554,16 @@ internal sealed class ResourceOwnership
             return false;
         }
 
-        return definition.Name == "SlotReservation"
-            || TypeNames.Attribute(definition, MustScopeAttribute) is not null
-            || TypeNames.Attribute(definition, "Bifrost.Contracts.Conventions.MustScopeResourceAttribute") is not null
-            || TypeNames.Attribute(definition, "Bifrost.Schema.Conventions.MustScopeResourceAttribute") is not null
-            || TypeNames.Attribute(definition, "Bifrost.Generators.Conventions.MustScopeResourceAttribute") is not null
-            || (this.required.Count != 0 && this.required.Contains(TypeNames.FullName(definition)));
+        return this.IsDisposable(effective) || this.IsMarkedResource(definition);
     }
+
+    private bool IsMarkedResource(INamedTypeSymbol definition) =>
+        definition.Name == "SlotReservation"
+        || TypeNames.Attribute(definition, MustScopeAttribute) is not null
+        || TypeNames.Attribute(definition, "Bifrost.Contracts.Conventions.MustScopeResourceAttribute") is not null
+        || TypeNames.Attribute(definition, "Bifrost.Schema.Conventions.MustScopeResourceAttribute") is not null
+        || TypeNames.Attribute(definition, "Bifrost.Generators.Conventions.MustScopeResourceAttribute") is not null
+        || (this.required.Count != 0 && this.required.Contains(TypeNames.FullName(definition)));
 
     // AllInterfaces omits directly constrained interfaces on a type parameter. Follow type-parameter
     // constraints as well, guarding against cycles while the user's generic declaration is incomplete.
@@ -432,24 +628,41 @@ internal sealed class ResourceOwnership
 
         return current.Parent switch
         {
-            IReturnOperation or IArgumentOperation or IUsingDeclarationOperation => true,
+            IReturnOperation or IUsingDeclarationOperation => true,
+            IArgumentOperation argument => !IsBorrowedArgument(argument),
             IUsingOperation scope => scope.Resources == current,
             IForEachLoopOperation loop => loop.Collection == current && IsDisposableEnumerator(value.Type),
-            IAssignmentOperation { Target: IParameterReferenceOperation { Parameter.RefKind: RefKind.Out } } => true,
             IFieldInitializerOperation initializer => this.OwnedBy(initializer.InitializedFields[0]),
             IPropertyInitializerOperation initializer => this.OwnedBy(initializer.InitializedProperties[0]),
-            IAssignmentOperation { Target: IMemberReferenceOperation member } => this.OwnedBy(member.Member),
-            IAssignmentOperation
-            {
-                Target: IArrayElementReferenceOperation
-                {
-                    ArrayReference: IFieldReferenceOperation { Field: { DeclaredAccessibility: Accessibility.Private } field },
-                },
-            } => this.OwnedBy(field),
-            IInvocationOperation { TargetMethod.Name: "Dispose" or "DisposeAsync", Instance: var receiver } => receiver == current,
+            IAssignmentOperation assignment => this.OwnedStorage(assignment.Target),
+            IInvocationOperation call => call.Instance == current && IsDisposal(call),
+            IConditionalAccessOperation access => access.Operation == current && IsDisposal(access.WhenNotNull),
             _ => false,
         };
     }
+
+    private static bool IsDisposal(IOperation operation) =>
+        operation is IInvocationOperation { TargetMethod.Name: "Dispose" or "DisposeAsync", Instance: not null };
+
+    private static bool IsBorrowedArgument(IArgumentOperation argument) =>
+        argument is { Parameter.Ordinal: 0, Parent: IInvocationOperation { TargetMethod: var callee } }
+        && IsHttpSend(callee);
+
+    private static bool IsHttpSend(IMethodSymbol method) =>
+        method.Name is "Send" or "SendAsync"
+        && TypeNames.FullName(method.ContainingType) is "System.Net.Http.HttpClient" or "System.Net.Http.HttpMessageInvoker";
+
+    private bool OwnedStorage(IOperation? target) =>
+        target switch
+        {
+            IParameterReferenceOperation { Parameter.RefKind: RefKind.Out } => true,
+            IMemberReferenceOperation member => this.OwnedBy(member.Member),
+            IArrayElementReferenceOperation
+            {
+                ArrayReference: IFieldReferenceOperation { Field: { DeclaredAccessibility: Accessibility.Private } field },
+            } => this.OwnedBy(field),
+            _ => false,
+        };
 
     private bool OwnedBy(ISymbol member)
     {
@@ -488,7 +701,8 @@ internal sealed class ResourceOwnership
     private static bool CarriesValue(IOperation value) =>
         value.Parent switch
         {
-            IConversionOperation or IParenthesizedOperation or ICoalesceOperation or ITupleOperation => true,
+            IConversionOperation conversion => ResourceTransfer.CarriesOwnership(conversion),
+            IParenthesizedOperation or ICoalesceOperation or ITupleOperation => true,
             IConditionalOperation condition => condition.WhenTrue == value || condition.WhenFalse == value,
             IConditionalAccessOperation access => access.WhenNotNull == value
                 || (access.WhenNotNull is IInvocationOperation call && ReturnsReceiver(call)),

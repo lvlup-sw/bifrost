@@ -8,6 +8,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Bifrost.Analyzers.Configuration;
+using Bifrost.Analyzers.Shared;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 
@@ -53,10 +54,9 @@ internal static class ProviderCapabilityRule
             }
 
             var location = attr.ApplicationSyntaxReference?.GetSyntax(context.CancellationToken).GetLocation()
-                ?? type.Locations.FirstOrDefault()
-                ?? Location.None;
+                ?? RoslynSymbols.SourceLocationOrNone(type);
 
-            var capabilityKey = attr.ConstructorArguments.Length > 0 && attr.ConstructorArguments[0].Value is string text
+            var capabilityKey = RoslynSymbols.TryGetConstructorArg(attr, 0, out var argument) && argument.Kind != TypedConstantKind.Array && argument.Value is string text
                 ? text.Trim()
                 : string.Empty;
 
@@ -85,18 +85,10 @@ internal static class ProviderCapabilityRule
         }
     }
 
-    private static string? NamedString(AttributeData attr, string name)
-    {
-        foreach (var pair in attr.NamedArguments)
-        {
-            if (pair.Key == name && pair.Value.Value is string text)
-            {
-                return text;
-            }
-        }
-
-        return null;
-    }
+    private static string? NamedString(AttributeData attr, string name) =>
+        RoslynSymbols.TryGetNamedArg(attr, name, out var argument) && argument.Kind == TypedConstantKind.Primitive
+            ? argument.Value as string
+            : null;
 
     private static bool HasMember(INamedTypeSymbol type, string memberName)
     {

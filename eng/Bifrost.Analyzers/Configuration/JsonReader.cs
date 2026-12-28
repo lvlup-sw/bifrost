@@ -253,13 +253,13 @@ internal sealed class JsonReader
 
     private bool TryConsume(char expected)
     {
-        if (this.position < this.text.Length && this.text[this.position] == expected)
+        if (this.position >= this.text.Length || this.text[this.position] != expected)
         {
-            this.position++;
-            return true;
+            return false;
         }
 
-        return false;
+        this.position++;
+        return true;
     }
 
     private void SkipWhitespace()

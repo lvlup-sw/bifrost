@@ -433,18 +433,16 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         {
             int current = Volatile.Read(ref counter[SubQueue<TElement, TPriority>.BoundedCounterSlot]);
             int avail = cap - current;
-            if (avail >= requested || (allowPartial && !requireAll && avail > 0))
+            if (avail < requested && (!allowPartial || requireAll || avail <= 0))
             {
-                int take = requireAll ? requested : Math.Min(requested, avail);
-                if (Interlocked.CompareExchange(ref counter[SubQueue<TElement, TPriority>.BoundedCounterSlot], current + take, current) == current)
-                {
-                    return take;
-                }
-
-                continue;
+                return 0;
             }
 
-            return 0;
+            int take = requireAll ? requested : Math.Min(requested, avail);
+            if (Interlocked.CompareExchange(ref counter[SubQueue<TElement, TPriority>.BoundedCounterSlot], current + take, current) == current)
+            {
+                return take;
+            }
         }
     }
 

@@ -80,17 +80,14 @@ internal static class TypeNames
             .Where(project => metadataName.StartsWith(project + ".", System.StringComparison.Ordinal))
             .OrderByDescending(project => project.Length)
             .FirstOrDefault();
-        if (ownerProject is null)
+        var lastDot = metadataName.LastIndexOf('.');
+        if (ownerProject is null && lastDot > 0)
         {
-            var lastDot = metadataName.LastIndexOf('.');
-            if (lastDot > 0)
-            {
-                var typeNamespace = metadataName.Substring(0, lastDot);
-                ownerProject = scope.Projects
-                    .Where(project => project.StartsWith(typeNamespace + ".", System.StringComparison.Ordinal))
-                    .OrderByDescending(project => project.Length)
-                    .FirstOrDefault();
-            }
+            var typeNamespace = metadataName.Substring(0, lastDot);
+            ownerProject = scope.Projects
+                .Where(project => project.StartsWith(typeNamespace + ".", System.StringComparison.Ordinal))
+                .OrderByDescending(project => project.Length)
+                .FirstOrDefault();
         }
 
         if (ownerProject is null)

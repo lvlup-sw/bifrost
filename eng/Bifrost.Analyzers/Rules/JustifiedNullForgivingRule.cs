@@ -8,6 +8,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Bifrost.Analyzers.Configuration;
+using Bifrost.Analyzers.Shared;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -107,26 +108,21 @@ internal static class JustifiedNullForgivingRule
             }
         }
 
-        if (operand is InvocationExpressionSyntax invocation)
+        if (operand is not InvocationExpressionSyntax invocation)
         {
-            var name = invocation.Expression switch
-            {
-                MemberAccessExpressionSyntax member => member.Name.Identifier.ValueText,
-                IdentifierNameSyntax ident => ident.Identifier.ValueText,
-                _ => string.Empty,
-            };
-
-            if (name is "GetString" or "Parse" or "SerializeToNode" or "GetValue")
-            {
-                var methodSymbol = semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol as IMethodSymbol;
-                if (IsSystemTextJsonDomType(methodSymbol?.ContainingType))
-                {
-                    return true;
-                }
-            }
+            return false;
         }
 
-        return false;
+        var name = invocation.Expression switch
+        {
+            MemberAccessExpressionSyntax member => member.Name.Identifier.ValueText,
+            IdentifierNameSyntax ident => ident.Identifier.ValueText,
+            _ => string.Empty,
+        };
+
+        return name is "GetString" or "Parse" or "SerializeToNode" or "GetValue"
+            && semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol is IMethodSymbol method
+            && IsSystemTextJsonDomType(method.ContainingType);
     }
 
     private static bool IsSystemTextJsonDomType(ITypeSymbol? type)
@@ -153,16 +149,13 @@ internal static class JustifiedNullForgivingRule
             return true;
         }
 
-        if (line > 0)
+        if (line == 0)
         {
-            var prev = text.Lines[line - 1].ToString().Trim();
-            if (prev.StartsWith("//", StringComparison.Ordinal) && HasSubstantiveText(prev.Substring(2)))
-            {
-                return true;
-            }
+            return false;
         }
 
-        return false;
+        var prev = text.Lines[line - 1].ToString().Trim();
+        return prev.StartsWith("//", StringComparison.Ordinal) && HasSubstantiveText(prev.Substring(2));
     }
 
     private static bool HasSemanticDocumentation(ISymbol? symbol)
@@ -183,27 +176,21 @@ internal static class JustifiedNullForgivingRule
     {
         for (SyntaxNode? node = postfix.Parent; node is not null; node = node.Parent)
         {
-            if (node is MemberDeclarationSyntax member)
+            if (node is MemberDeclarationSyntax member && member.GetLeadingTrivia().Any(IsRationale))
             {
-                foreach (var trivia in member.GetLeadingTrivia())
-                {
-                    if (trivia.IsKind(SyntaxKind.SingleLineDocumentationCommentTrivia)
-                        || trivia.IsKind(SyntaxKind.MultiLineDocumentationCommentTrivia)
-                        || trivia.IsKind(SyntaxKind.SingleLineCommentTrivia)
-                        || trivia.IsKind(SyntaxKind.MultiLineCommentTrivia))
-                    {
-                        var text = trivia.ToFullString().Trim();
-                        if (text.Length >= 12)
-                        {
-                            return true;
-                        }
-                    }
-                }
+                return true;
             }
         }
 
         return false;
     }
+
+    private static bool IsRationale(SyntaxTrivia trivia) =>
+        (trivia.IsKind(SyntaxKind.SingleLineDocumentationCommentTrivia)
+            || trivia.IsKind(SyntaxKind.MultiLineDocumentationCommentTrivia)
+            || trivia.IsKind(SyntaxKind.SingleLineCommentTrivia)
+            || trivia.IsKind(SyntaxKind.MultiLineCommentTrivia))
+        && trivia.ToFullString().Trim().Length >= 12;
 
     /// <summary>
     /// Bind the exact operand at its use without the suppression. Ordinary GetTypeInfo
@@ -297,15 +284,7 @@ internal static class JustifiedNullForgivingRule
             _ => false,
         };
 
-    private static ExpressionSyntax UnwrapParens(ExpressionSyntax expr)
-    {
-        while (expr is ParenthesizedExpressionSyntax parens)
-        {
-            expr = parens.Expression;
-        }
-
-        return expr;
-    }
+    private static ExpressionSyntax UnwrapParens(ExpressionSyntax expr) => RoslynUnwrap.Parens(expr) ?? expr;
 
     private static bool HasCommentOnLine(string lineText)
     {
