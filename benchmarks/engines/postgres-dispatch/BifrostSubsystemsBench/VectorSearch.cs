@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Numerics.Tensors;
 using System.Text.RegularExpressions;
 
+using Bifrost.Numerics;
 using Bifrost.Postgres;
 using Npgsql;
 
@@ -111,7 +112,7 @@ internal sealed partial class VectorSearch(bool filtered, Func<VectorStore, Sear
         double similarity = result.Similarities[position];
         return document.Text != stored[document.Id].Text
             || (input.Category is not null && document.Category != input.Category)
-            || Math.Abs(similarity - TensorPrimitives.CosineSimilarity(input.Vector, stored[document.Id].Embedding)) > SimilarityTolerance
+            || Math.Abs(similarity - (float)VectorMath.CosineSimilarity(input.Vector, stored[document.Id].Embedding)) > SimilarityTolerance
             || (position > 0 && similarity > result.Similarities[position - 1]);
     }
 

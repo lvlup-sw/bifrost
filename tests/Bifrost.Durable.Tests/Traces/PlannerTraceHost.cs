@@ -1,7 +1,6 @@
 using System.Collections.Immutable;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
+using Bifrost.Buffers;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution.Continuation;
@@ -119,7 +118,7 @@ internal static class PlannerTraceHost
         };
     }
 
-    private static string Hash(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+    private static string Hash(string text) => Utf8Sha256.HexLower(text);
 
     private sealed class ActivatedTraceBindings(CoordinatorManifest coordinator, TraceBindings inner) : IActivatedContinuationBindings
     {

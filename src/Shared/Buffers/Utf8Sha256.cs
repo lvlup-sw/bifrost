@@ -67,10 +67,30 @@ internal static class Utf8Sha256
         return Convert.ToHexStringLower(digest);
     }
 
+    /// <summary>Returns the digest bytes for callers that retain the hash as a binary value.</summary>
+    public static byte[] Digest(ReadOnlySpan<char> text, bool clearScratch = false)
+    {
+        var digest = new byte[SHA256.HashSizeInBytes];
+        WriteDigest(text, digest, clearScratch);
+        return digest;
+    }
+
+    /// <summary>Hashes already encoded UTF-8 that the caller also needs for storage or transport.</summary>
+    public static byte[] Digest(ReadOnlySpan<byte> bytes) => SHA256.HashData(bytes);
+
+    /// <summary>Computes a deterministic identifier from the first 16 digest bytes of preformatted UTF-8.</summary>
+    public static Guid DeterministicGuid(ReadOnlySpan<byte> bytes)
+    {
+        Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(bytes, digest);
+        return new Guid(digest.Slice(0, 16));
+    }
+
     /// <summary>Writes the 32-byte SHA-256 digest of <paramref name="text"/> encoded as UTF-8 into <paramref name="destination"/>.</summary>
     /// <param name="text">The input character span.</param>
     /// <param name="destination">A destination span of at least 32 bytes.</param>
-    public static void WriteDigest(ReadOnlySpan<char> text, Span<byte> destination)
+    /// <param name="clearScratch">Clear the encoded span before releasing storage used for sensitive input.</param>
+    public static void WriteDigest(ReadOnlySpan<char> text, Span<byte> destination, bool clearScratch = false)
     {
         if (destination.Length < SHA256.HashSizeInBytes)
         {
@@ -81,7 +101,12 @@ internal static class Utf8Sha256
         Span<byte> scratch = stackalloc byte[StackScratchBytes];
         using var buffer = ValueByteBuffer.Acquire(scratch, maxBytes);
         int written = Encoding.UTF8.GetBytes(text, buffer.RawSpan);
-        SHA256.HashData(buffer.RawSpan.Slice(0, written), destination);
+        var encoded = buffer.RawSpan.Slice(0, written);
+        SHA256.HashData(encoded, destination);
+        if (clearScratch)
+        {
+            CryptographicOperations.ZeroMemory(encoded);
+        }
     }
 
     /// <summary>Computes a deterministic <see cref="Guid"/> from the first 16 bytes of the UTF-8 SHA-256 digest of <paramref name="text"/>.</summary>

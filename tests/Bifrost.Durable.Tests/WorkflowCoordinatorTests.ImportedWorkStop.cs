@@ -1,6 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
-using System.Security.Cryptography;
+using Bifrost.Buffers;
 using Bifrost.AspNetCore;
 using Bifrost.Client;
 using Bifrost.Postgres;
@@ -8,7 +8,6 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Logging;
-using System.Text;
 using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
@@ -45,7 +44,7 @@ public sealed partial class WorkflowCoordinatorTests
             {
                 historical.Add(new("tenant-test", new("bifrost_durable", "operator-import", rows.GetGuid(0)), rows.GetInt64(4),
                     rows.GetString(2), rows.GetInt32(3), rows.GetString(1), null, null,
-                    Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(rows.GetString(5))))));
+                    Utf8Sha256.HexLower(rows.GetString(5))));
             }
         }
 

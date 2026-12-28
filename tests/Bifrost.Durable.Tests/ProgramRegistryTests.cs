@@ -5,9 +5,9 @@
 // =============================================================================
 
 using System.Collections.Immutable;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Bifrost.Buffers;
 using Bifrost.Builders;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
@@ -504,7 +504,7 @@ public sealed class ProgramRegistryTests
 
     private static JsonElement TakeResult(JsonElement state, JsonElement result) => result;
 
-    private static string Hash(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+    private static string Hash(string text) => Utf8Sha256.HexLower(text);
 
     /// <summary>The ids of one started run.</summary>
     private sealed record RunIds(RunKey Key, StepLeaseClaim Claim, int N);

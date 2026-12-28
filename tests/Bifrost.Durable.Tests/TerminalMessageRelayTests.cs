@@ -6,10 +6,10 @@
 
 using System.Collections.Concurrent;
 using System.Data;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using Bifrost.Buffers;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Postgres;
@@ -202,7 +202,7 @@ public sealed class TerminalMessageRelayTests
         return (reader.GetInt16(0), reader.GetInt32(1));
     }
 
-    private static string Digest(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+    private static string Digest(string value) => Utf8Sha256.HexLower(value);
 
     /// <summary>An emitter that records each send with the identity that it puts on the wire.</summary>
     private sealed class RecordingEmitter : ITerminalOutboxEmitter

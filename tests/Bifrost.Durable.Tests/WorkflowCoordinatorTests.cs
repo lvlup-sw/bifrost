@@ -1,8 +1,8 @@
 using System.Collections.Immutable;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
+using Bifrost.Buffers;
 using Bifrost.Contracts;
 
 using Bifrost.Postgres;
@@ -184,7 +184,7 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static int Merge(int _, ImmutableArray<JoinedWorkflowArm<int>> arms) => (arms[0].State * 100) + arms[1].State;
 
-    private static string Digest(string name) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(name)));
+    private static string Digest(string name) => Utf8Sha256.HexLower(name);
 
     private sealed class Fixture(IHost host, AsyncServiceScope scope, NpgsqlDataSource inspector, string digest, string pool, FaultObserver fault, string documentSchema)
         : IAsyncDisposable

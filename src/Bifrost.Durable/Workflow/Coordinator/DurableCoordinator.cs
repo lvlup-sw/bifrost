@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 
+using Bifrost.Buffers;
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
@@ -36,7 +37,7 @@ public sealed partial class DurableCoordinator(
     internal static Guid ChildCallId(WorkflowRunIdentity parent, long revision, string node)
     {
         var identity = FormattableString.Invariant($"bifrost-child-call-v1:{WorkflowRunDocument.Key(parent):N}:{revision}:{node}");
-        return new Guid(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(identity)).AsSpan(0, 16));
+        return Utf8Sha256.DeterministicGuid(identity);
     }
 
     /// <summary>Persists the first cursor and admission intent for an activated workflow.</summary>

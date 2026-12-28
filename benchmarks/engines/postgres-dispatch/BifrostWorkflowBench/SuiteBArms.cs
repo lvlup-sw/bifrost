@@ -1,9 +1,8 @@
 using System.Collections.Concurrent;
-using System.Security.Cryptography;
-using System.Text;
 
 using Microsoft.Extensions.DependencyInjection;
 
+using Bifrost.Buffers;
 using Bifrost.Contracts;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
@@ -165,5 +164,5 @@ internal sealed class ApprovalWork : SuiteBWork
     }
 
     /// <summary>The engine needs a UUID, so the name <c>decision-i</c> gives one.</summary>
-    private static Guid DecisionId(int run) => new(SHA256.HashData(Encoding.UTF8.GetBytes($"decision-{run}")).AsSpan(0, 16));
+    private static Guid DecisionId(int run) => Utf8Sha256.DeterministicGuid($"decision-{run}");
 }

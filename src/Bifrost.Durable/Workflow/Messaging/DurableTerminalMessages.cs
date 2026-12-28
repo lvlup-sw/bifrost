@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using Bifrost.Buffers;
 using Bifrost.Collections;
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution.Continuation;
@@ -41,11 +42,7 @@ public sealed record WorkflowEmissionReceipt(Guid Id, CompletionReceipt Completi
         var identity = string.IsNullOrEmpty(arm)
             ? FormattableString.Invariant($"bifrost:end:v1:{WorkflowRunDocument.Key(run):N}:{run.ActivationId}:{revision}:{end}")
             : FormattableString.Invariant($"bifrost:end:v1:{WorkflowRunDocument.Key(run):N}:{run.ActivationId}:{revision}:{end}:{arm}");
-        using var utf8 = SpanOwner<byte>.Allocate(Encoding.UTF8.GetByteCount(identity));
-        Encoding.UTF8.GetBytes(identity, utf8.Span);
-        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
-        SHA256.HashData(utf8.Span, hash);
-        return new Guid(hash[..16]);
+        return Utf8Sha256.DeterministicGuid(identity);
     }
 
     /// <summary>Verifies a received envelope against committed bytes and locks its generation until the handler commits.</summary>
@@ -191,9 +188,7 @@ internal sealed class DurableTerminalMessages : IAsyncDisposable
         }
 
         var body = Encoding.UTF8.GetBytes(receipt.Payload);
-        Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
-        SHA256.HashData(body, digest);
-        if (!string.Equals(Convert.ToHexStringLower(digest), receipt.PayloadDigest, StringComparison.Ordinal))
+        if (!string.Equals(Utf8Sha256.HexLower(body), receipt.PayloadDigest, StringComparison.Ordinal))
         {
             throw new InvalidDataException("A relayed terminal payload must match its committed digest.");
         }

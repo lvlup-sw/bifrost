@@ -6,7 +6,6 @@
 
 #if !BIFROST_ANALYZER
 using System.Buffers;
-using System.Security.Cryptography;
 #endif
 using System.Collections.Immutable;
 using System.Globalization;
@@ -442,9 +441,7 @@ public static class ScheduleOccurrenceCalculator
             _ = canonicalTicks.TryFormat(utf8.Slice(pos), out int ticksWritten, default, CultureInfo.InvariantCulture);
             pos += ticksWritten;
 
-            Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
-            SHA256.HashData(utf8.Slice(0, pos), hash);
-            return Convert.ToHexStringLower(hash);
+            return Bifrost.Buffers.Utf8Sha256.HexLower(utf8[..pos]);
         }
 #endif
 
@@ -484,9 +481,7 @@ public static class ScheduleOccurrenceCalculator
             utf8[pos++] = 0;
             pos += ManualRequestEncoding.GetBytes(requestId.AsSpan(), utf8.Slice(pos));
 
-            Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
-            SHA256.HashData(utf8.Slice(0, pos), hash);
-            return Convert.ToHexStringLower(hash);
+            return Bifrost.Buffers.Utf8Sha256.HexLower(utf8[..pos]);
         }
 #endif
 

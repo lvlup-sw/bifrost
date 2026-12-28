@@ -1,6 +1,7 @@
 using System.Numerics.Tensors;
 using System.Text.Json.Serialization;
 
+using Bifrost.Numerics;
 using Bifrost.Ontology;
 using Bifrost.Ontology.Builder;
 using Bifrost.Ontology.ObjectSets;
@@ -99,7 +100,7 @@ internal sealed class VectorData
                 continue;
             }
 
-            float similarity = TensorPrimitives.CosineSimilarity(query, document.Embedding);
+            float similarity = (float)VectorMath.CosineSimilarity(query, document.Embedding);
             if (nearest.Count < topK)
             {
                 nearest.Enqueue(document.Id, similarity);

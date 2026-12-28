@@ -7,10 +7,9 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
+using Bifrost.Buffers;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Postgres;
 using Bifrost.Schema;
@@ -456,7 +455,7 @@ internal sealed class SuiteMultiCell(SuiteContext context, SuiteProbe? probe)
 
     private static string[] UnitsOf(int units) => [.. Enumerable.Range(0, units).Select(unit => $"unit-{unit}")];
 
-    private static Guid TransferOf(string pool, int transfer) => new(SHA256.HashData(Encoding.UTF8.GetBytes($"{pool}-{transfer}")).AsSpan(0, 16));
+    private static Guid TransferOf(string pool, int transfer) => Utf8Sha256.DeterministicGuid($"{pool}-{transfer}");
 
     private static string Credited(string pool) => $"SELECT count(*) FROM bifrost_allocation.capacity_transfer_receipt WHERE pool = '{pool}'";
 

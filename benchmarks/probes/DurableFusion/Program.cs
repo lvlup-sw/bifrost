@@ -10,6 +10,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
+using Bifrost.Buffers;
 using Bifrost.Contracts;
 
 using Bifrost.Postgres;
@@ -299,7 +300,7 @@ public static class Program
                 1,
                 Pool,
                 "op-103b",
-                SHA256.HashData(Encoding.UTF8.GetBytes(rawJson103B)),
+                Utf8Sha256.Digest(rawJson103B),
                 deadline,
                 null,
                 null,
@@ -311,7 +312,7 @@ public static class Program
                 1,
                 Pool,
                 "op-4kib",
-                SHA256.HashData(Encoding.UTF8.GetBytes(rawJson4KiB)),
+                Utf8Sha256.Digest(rawJson4KiB),
                 deadline,
                 null,
                 null,
@@ -647,7 +648,7 @@ public static class Program
                 requirements.Header.RoleSchemaVersion);
 
         private static string Sha256Hex(string input) =>
-            Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(input)));
+            Utf8Sha256.HexLower(input);
 
         private static async Task MeasureSyncAsync<T>(TextWriter output, string name, int iterations, Func<T> action)
         {
@@ -929,17 +930,17 @@ public static class Program
 
     private sealed class BenchBindings(CoordinatorManifest coordinator) : IActivatedContinuationBindings, IDurableResultReader
     {
-        private readonly string expectedSchemaDigest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(SchemaName)));
+        private readonly string expectedSchemaDigest = Utf8Sha256.HexLower(SchemaName);
 
         public string ArtifactDigest { get; } = Convert.ToHexStringLower(SHA256.HashData("bench-coordinator"u8));
 
         public ImmutableArray<ActivationComponent> Bindings { get; } =
             [.. RoleArtifacts.Requirements(coordinator).Bindings.Select(b =>
-                new ActivationComponent(b.Id, Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(b.Id)))))];
+                new ActivationComponent(b.Id, Utf8Sha256.HexLower(b.Id)))];
 
         public ImmutableArray<ActivationComponent> Readers { get; } =
             [.. RoleArtifacts.Requirements(coordinator).SchemaIds.Select(s =>
-                new ActivationComponent(s, Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(s)))))];
+                new ActivationComponent(s, Utf8Sha256.HexLower(s)))];
 
         public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments, WorkflowActivationContext context) =>
             binding.Id switch

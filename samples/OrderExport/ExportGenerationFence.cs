@@ -1,7 +1,6 @@
 using System.Buffers.Binary;
-using System.Security.Cryptography;
-using System.Text;
 
+using Bifrost.Buffers;
 using Bifrost.Postgres;
 using Npgsql;
 
@@ -14,8 +13,7 @@ internal sealed class ExportGenerationFence(NpgsqlDataSource source)
     internal async Task<T> ExecuteAsync<T>(
         string tenant, string scope, Func<NpgsqlConnection, CancellationToken, Task<T>> work, CancellationToken ct)
     {
-        long key = BinaryPrimitives.ReadInt64BigEndian(SHA256.HashData(
-            Encoding.UTF8.GetBytes($"order-export-publication\0{tenant}\0{scope}")));
+        long key = BinaryPrimitives.ReadInt64BigEndian(Utf8Sha256.Digest($"order-export-publication\0{tenant}\0{scope}"));
         await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source, ct);
         var connection = connectionScope.Connection;
         await using var acquire = new NpgsqlCommand("SELECT pg_advisory_lock($1)", connection);

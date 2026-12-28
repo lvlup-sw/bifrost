@@ -1,6 +1,6 @@
-using System.Security.Cryptography;
 using System.Text;
 
+using Bifrost.Buffers;
 using Bifrost.Concurrency;
 using Bifrost.Postgres;
 using Npgsql;
@@ -72,7 +72,7 @@ public sealed class TaskLogJournal
         var bytes = Encoding.UTF8.GetBytes(this.redact(text));
         ArgumentOutOfRangeException.ThrowIfGreaterThan(bytes.Length, 8192);
         ArgumentOutOfRangeException.ThrowIfZero(bytes.Length);
-        var digest = SHA256.HashData(bytes);
+        var digest = Utf8Sha256.Digest(bytes);
         await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.source, cancellationToken);
         var connection = connectionScope.Connection;
         await using var tx = await connection.BeginTransactionAsync(cancellationToken);

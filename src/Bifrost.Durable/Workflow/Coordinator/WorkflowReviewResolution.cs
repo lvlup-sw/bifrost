@@ -5,9 +5,8 @@
 // =============================================================================
 
 using System.Collections.Immutable;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
+using Bifrost.Buffers;
 using Bifrost.Collections;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Durable.Workflow.Registry;
@@ -532,7 +531,7 @@ internal static class ReviewResolution
 
             var planned = DurableCoordinator.PlanResolvedKernelCursorStatic(execution, routes, 0, targetRun, node, cursor.State, cursor.Iterations, now);
             return planned is { NextIntent: not null }
-                ? new MigrationPlan(planned, node, Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(migration.State))), null)
+                ? new MigrationPlan(planned, node, Utf8Sha256.HexLower(migration.State), null)
                 : MigrationPlan.Refused(DurableReviewRefusalKind.MigrationFailed, $"The target step '{node}' gives no dispatch.");
         }
         catch (InvalidOperationException failure)

@@ -1,7 +1,6 @@
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
+using Bifrost.Buffers;
 using Bifrost.Contracts;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
@@ -31,7 +30,7 @@ internal sealed class DurableWorkflowRuns(DurableWorkflowClient client, Workflow
     internal static WorkflowRunId IdentifierForDelivery<TState>(WorkflowRunIdentity run, WorkflowHandle<TState> handle, Guid delivery)
     {
         var lineage = $"{WorkflowRunDocument.Key(run):N}:{run.GraphDigest}:{run.ActivationId}:{handle.StateSchema}";
-        var fingerprint = SHA256.HashData(Encoding.UTF8.GetBytes(lineage));
+        var fingerprint = Utf8Sha256.Digest(lineage);
         return new($"{delivery:N}{Convert.ToHexStringLower(fingerprint)}");
     }
 

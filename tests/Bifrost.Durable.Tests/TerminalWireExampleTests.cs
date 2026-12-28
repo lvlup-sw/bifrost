@@ -1,7 +1,6 @@
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Bifrost.Buffers;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
@@ -94,7 +93,7 @@ public sealed class TerminalWireExampleTests
             RoleArtifacts.Write(RoleArtifacts.Requirements(plain.Coordinator)), RoleArtifacts.Write(RoleArtifacts.Requirements(plain.Dispatcher)),
             RoleArtifacts.Write(RoleArtifacts.Requirements(plain.Worker)),
         ];
-        var hashes = artifacts.Select(artifact => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(artifact))));
+        var hashes = artifacts.Select(artifact => Utf8Sha256.HexLower(artifact));
         await Assert.That(hashes.SequenceEqual([
             "72dfbffce331b5b714af3ad490c6e37c69219eef051c36d5e665a07d0e9958d5",
             "561d508c9e6866168918360dd94fe1d8b93d9660b85ec6d153e59958aef9f495",

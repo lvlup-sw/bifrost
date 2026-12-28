@@ -1329,21 +1329,8 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         return digest;
     }
 
-    private static void HashPayloadUtf8(ReadOnlySpan<char> payload, Span<byte> destination)
-    {
-        int maxBytes = Encoding.UTF8.GetMaxByteCount(payload.Length);
-        if (maxBytes <= 1024)
-        {
-            Span<byte> utf8 = stackalloc byte[maxBytes];
-            int written = Encoding.UTF8.GetBytes(payload, utf8);
-            SHA256.HashData(utf8[..written], destination);
-            return;
-        }
-
-        using var lease = PooledArrayLease<byte>.Rent(maxBytes);
-        int rentedWritten = Encoding.UTF8.GetBytes(payload, lease.Span);
-        SHA256.HashData(lease.Span[..rentedWritten], destination);
-    }
+    private static void HashPayloadUtf8(ReadOnlySpan<char> payload, Span<byte> destination) =>
+        Utf8Sha256.WriteDigest(payload, destination);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void AddFairnessKey(NpgsqlCommand command, string? key) =>

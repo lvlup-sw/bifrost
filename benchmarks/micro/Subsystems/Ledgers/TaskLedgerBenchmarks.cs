@@ -5,9 +5,9 @@
 // =============================================================================
 
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
+using Bifrost.Buffers;
 using Bifrost.Abstractions;
 using Bifrost.Infrastructure.Ledgers;
 using Bifrost.Orchestration.Ledgers;
@@ -127,9 +127,6 @@ public class TaskLedgerBenchmarks
         };
 
         var json = JsonSerializer.Serialize(content);
-        var bytes = Encoding.UTF8.GetBytes(json);
-        var hash = SHA256.HashData(bytes);
-
-        return Convert.ToHexString(hash).ToLowerInvariant();
+        return Utf8Sha256.HexLower(json);
     }
 }

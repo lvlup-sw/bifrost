@@ -14,6 +14,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using Bifrost.Buffers;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Hosting;
 using Bifrost.Postgres;
@@ -63,7 +64,7 @@ internal static partial class Program
     // The placement experiment has its own matched runner. Keep portable-all's published cohort stable.
     private static readonly string[] PlacementArmNames = ["localjobs", "signednode", "fetchworker"];
 
-    private static readonly string PortableShapeDigest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(PortableShape)));
+    private static readonly string PortableShapeDigest = Utf8Sha256.HexLower(PortableShape);
 
     private static bool IsPortableArm(string mode) =>
         PortableArmNames.Contains(mode, StringComparer.OrdinalIgnoreCase) ||

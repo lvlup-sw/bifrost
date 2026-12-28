@@ -1,9 +1,8 @@
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
-using System.Security.Cryptography;
-using System.Text;
 
+using Bifrost.Buffers;
 using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -708,7 +707,7 @@ internal static partial class Program
         bool keyed = policy.StartsWith("Keyed", StringComparison.Ordinal);
         bool virtualRank = limits.VirtualPriority is not null;
         bool usePriority = !limits.FirstInFirstOut && !virtualRank;
-        byte[] fp = SHA256.HashData(Encoding.UTF8.GetBytes("{}"));
+        byte[] fp = Utf8Sha256.Digest("{}");
         var deadline = DateTimeOffset.UtcNow.AddHours(2);
 
         await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(harnessConn);

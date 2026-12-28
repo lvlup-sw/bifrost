@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text;
 
 using Bifrost.Buffers;
@@ -41,9 +40,7 @@ public static class RecoveryEffectDestination
             ascii[pos++] = (byte)'"';
             ascii[pos++] = (byte)']';
 
-            Span<byte> fastHash = stackalloc byte[32];
-            SHA256.HashData(ascii[..pos], fastHash);
-            return Convert.ToHexStringLower(fastHash);
+            return Utf8Sha256.HexLower(ascii[..pos]);
         }
 
         using var json = PooledJsonWriterScope.Rent();

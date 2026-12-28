@@ -6,10 +6,9 @@
 
 using System.Collections.Immutable;
 using System.Globalization;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json.Nodes;
 
+using Bifrost.Buffers;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
@@ -269,5 +268,5 @@ internal sealed class SuiteProgram
 
     private static JsonArray Array(IEnumerable<JsonNode?> items) => new([.. items]);
 
-    private static string Digest(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+    private static string Digest(string text) => Utf8Sha256.HexLower(text);
 }

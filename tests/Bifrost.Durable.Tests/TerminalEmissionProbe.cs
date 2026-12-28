@@ -1,6 +1,6 @@
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
+using Bifrost.Buffers;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
@@ -69,7 +69,7 @@ internal static class TerminalEmissionProbe
     internal static Guid EmissionId(WorkflowRunDocument run, string end)
     {
         var identity = FormattableString.Invariant($"bifrost:end:v1:{run.Id:N}:{run.Run.ActivationId}:{run.Revision}:{end}");
-        return new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(identity)).AsSpan(0, 16));
+        return Utf8Sha256.DeterministicGuid(identity);
     }
 
     internal static Task<ProbePatchAuthorized> RecoverPatchAsync(WorkflowTransactions transactions, WorkflowRunIdentity run,
@@ -125,7 +125,7 @@ internal static class TerminalEmissionProbe
         return patch;
     }
 
-    internal static string Digest(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+    internal static string Digest(string text) => Utf8Sha256.HexLower(text);
 }
 
 internal static class TerminalProbeStore

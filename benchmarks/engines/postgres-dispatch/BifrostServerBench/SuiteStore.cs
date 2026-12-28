@@ -5,9 +5,8 @@
 // =============================================================================
 
 using System.Collections.Concurrent;
-using System.Security.Cryptography;
-using System.Text;
 
+using Bifrost.Buffers;
 using Bifrost.Postgres;
 using Npgsql;
 using PostgresDispatchBench;
@@ -196,7 +195,7 @@ internal static class SuiteStore
     }
 
     /// <summary>The identity of the decision <c>decision-&lt;i&gt;</c>. The server takes only a GUID.</summary>
-    public static Guid DecisionOf(int run) => new(SHA256.HashData(Encoding.UTF8.GetBytes($"decision-{run}")).AsSpan(0, 16));
+    public static Guid DecisionOf(int run) => Utf8Sha256.DeterministicGuid($"decision-{run}");
 }
 
 /// <summary>

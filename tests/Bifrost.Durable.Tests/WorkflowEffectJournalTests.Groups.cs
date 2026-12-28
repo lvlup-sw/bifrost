@@ -1,5 +1,4 @@
-using System.Security.Cryptography;
-using System.Text;
+using Bifrost.Buffers;
 using Bifrost.Durable.Workflow.Effects;
 using Bifrost.Postgres;
 using Bifrost.Services;
@@ -22,7 +21,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var receiver = await EffectReceiver.StartAsync(token);
         async ValueTask<GroupMemberResult> InvokeAsync(GroupInvocation invocation, CancellationToken ct)
         {
-            var key = new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(invocation.EffectKey)).AsSpan(0, 16));
+            var key = Utf8Sha256.DeterministicGuid(invocation.EffectKey);
             if (invocation is { Member: "pay", Attempt: 1 })
             {
                 await receiver.SendAsync(key, ct, "reject");

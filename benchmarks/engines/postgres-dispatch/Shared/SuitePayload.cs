@@ -1,6 +1,5 @@
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
+using Bifrost.Buffers;
 
 namespace PostgresDispatchBench;
 
@@ -33,7 +32,7 @@ internal static class SuitePayload
     }
 
     /// <summary>The first 16 hexadecimal digits of the SHA-256 of the UTF-8 bytes.</summary>
-    public static string Checksum(string payload) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(payload)))[..16];
+    public static string Checksum(string payload) => Utf8Sha256.HexLower(payload)[..16];
 
     /// <summary>Checks the generator against the reference vectors in this assembly and returns how many it checked.</summary>
     public static int VerifyVectors()

@@ -10,6 +10,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
+using Bifrost.Buffers;
 using Bifrost.Contracts;
 
 using Bifrost.Postgres;
@@ -222,7 +223,7 @@ public sealed class PostgresAllocatorOptimizationTests
         var invocationId = Guid.NewGuid();
         var deadline = new DateTimeOffset(2027, 5, 1, 0, 0, 0, TimeSpan.Zero);
         var sample = new AllocationRequest("tenant-batch", "scope-batch", 1, invocationId, "pool-batch", "op-1", "{\"ok\":1}", deadline);
-        byte[] fp = SHA256.HashData(Encoding.UTF8.GetBytes(sample.Payload));
+        byte[] fp = Utf8Sha256.Digest(sample.Payload);
 
         using var server = new MiniPgResponder(sample, fp);
         await using var dataSource = server.CreateDataSource();
@@ -328,7 +329,7 @@ public sealed class PostgresAllocatorOptimizationTests
         }
 
         string largePayload = "{\"blob\":\"" + new string('x', 2048) + "\"}";
-        byte[] fp = SHA256.HashData(Encoding.UTF8.GetBytes(largePayload));
+        byte[] fp = Utf8Sha256.Digest(largePayload);
         var baseDeadline = new DateTimeOffset(2027, 6, 1, 12, 0, 0, TimeSpan.Zero);
         var baseFirstGrant = baseDeadline.AddMinutes(-5);
         long dbDeadlineMicros = (long)(encode.Invoke(null, [baseDeadline.UtcDateTime, true]) ?? throw new InvalidOperationException("Expected non-null value."));
@@ -399,7 +400,7 @@ public sealed class PostgresAllocatorOptimizationTests
         var invocationId = Guid.NewGuid();
         var deadline = new DateTimeOffset(2027, 5, 1, 0, 0, 0, TimeSpan.Zero).AddTicks(7);
         var request = new AllocationRequest("tenant-1", "scope-1", 2, invocationId, "shared-pool", "op-1", "{\"k\":1}", deadline);
-        byte[] fp = SHA256.HashData(Encoding.UTF8.GetBytes(request.Payload));
+        byte[] fp = Utf8Sha256.Digest(request.Payload);
 
         using var server = new MiniPgResponder(request, fp)
         {
@@ -532,9 +533,9 @@ public sealed class PostgresAllocatorOptimizationTests
         string largeManyProps = manyPropsBuilder.ToString();
 
         await Assert.That(DurableOutcomeWriter.Digest(small))
-            .IsEqualTo(Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(small))));
+            .IsEqualTo(Utf8Sha256.HexLower(small));
         await Assert.That(DurableOutcomeWriter.Digest(largeManyProps))
-            .IsEqualTo(Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(largeManyProps))));
+            .IsEqualTo(Utf8Sha256.HexLower(largeManyProps));
 
         var writer = CreateOutcomeWriter(new AcceptAnyJsonReader());
         var intent = CreateIntent();
@@ -542,7 +543,7 @@ public sealed class PostgresAllocatorOptimizationTests
         foreach (string valid in new[] { small, largeManyProps, "[1,2,3]", "\"str-value\"", "42", "true" })
         {
             using var doc = JsonDocument.Parse(valid);
-            string expectedDigest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(valid)));
+            string expectedDigest = Utf8Sha256.HexLower(valid);
             string? returned = InvokeValidateResult(
                 writer,
                 intent,
@@ -602,7 +603,7 @@ public sealed class PostgresAllocatorOptimizationTests
         {
             FairnessKey = "lane-1",
         };
-        byte[] fp = SHA256.HashData(Encoding.UTF8.GetBytes(sample.Payload));
+        byte[] fp = Utf8Sha256.Digest(sample.Payload);
         using var server = new MiniPgResponder(sample, fp);
         await using var dataSource = server.CreateDataSource();
         await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
@@ -804,7 +805,7 @@ public sealed class PostgresAllocatorOptimizationTests
 
         var deadline = new DateTimeOffset(2027, 5, 1, 0, 0, 0, TimeSpan.Zero);
         var sample = new AllocationRequest("tenant-valid", "scope-1", 1, Guid.NewGuid(), "pool-param", "op-1", "{}", deadline);
-        byte[] fp = SHA256.HashData(Encoding.UTF8.GetBytes(sample.Payload));
+        byte[] fp = Utf8Sha256.Digest(sample.Payload);
         using var server = new MiniPgResponder(sample, fp);
         await using var dataSource = server.CreateDataSource();
         await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
@@ -1627,7 +1628,7 @@ public sealed class PostgresAllocatorOptimizationTests
         {
             FairnessKey = "fk-minibatch",
         };
-        byte[] fp = SHA256.HashData(Encoding.UTF8.GetBytes(sample.Payload));
+        byte[] fp = Utf8Sha256.Digest(sample.Payload);
 
         using var server = new MiniPgResponder(sample, fp);
         server.RemainingShardedGrants = totalGrants;
