@@ -58,9 +58,11 @@ public sealed partial class DurableCoordinator
             throw new ArgumentException("A repeat review requires bounded evidence and the exact work revision.", nameof(review));
         if (principal.TenantId != address.Tenant) return Task.FromResult<ProducerRepeatApproval?>(null);
 
-        return transactions.ExecuteScopedAsync<ProducerRepeatApproval?>(ExecutionTransaction.Outcome, address.InvocationId, null,
-            new RecoveryScope(address.Tenant, address.Scope), async (context, token) =>
+        return transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, address.InvocationId, null,
+            new RecoveryScope(address.Tenant, address.Scope), (allocator, principal, review, access, address),
+            static async Task<ProducerRepeatApproval?> (state, context, token) =>
             {
+                var (allocator, principal, review, access, address) = state;
                 var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId, token);
                 var parent = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, token);
                 if (parent?.Origin is null || parent.Visit.Intent.Address != address || parent.Visit.WorkId != review.WorkId ||

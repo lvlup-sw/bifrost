@@ -30,7 +30,7 @@ public sealed partial class ServerWorkflowRuntime
     private static readonly TimeSpan UnlisteningUnadmittedScanInterval = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan PeriodicUnadmittedSafetyScanInterval = TimeSpan.FromMinutes(5);
 
-    private readonly ConcurrentDictionary<Guid, Task> activeRecoveredTasks = new();
+    private readonly ConcurrentDictionary<Guid, RecoveredGrant> activeRecoveredTasks = new();
     internal bool HasActiveRecovery => !this.activeRecoveredTasks.IsEmpty;
     internal TimeSpan CheckpointGrace => TimeSpan.FromMilliseconds(Math.Clamp(this.options.StepLeaseDuration.TotalMilliseconds, 250.0, 2000.0));
 
@@ -52,10 +52,17 @@ public sealed partial class ServerWorkflowRuntime
 
     internal async Task WaitForRecoveredTasksAsync(CancellationToken cancellationToken)
     {
-        Task[] snapshot = this.activeRecoveredTasks.Values.ToArray();
-        if (snapshot.Length == 0)
+        var grants = this.activeRecoveredTasks.Values;
+        if (grants.Count == 0)
         {
             return;
+        }
+
+        var snapshot = new Task[grants.Count];
+        int index = 0;
+        foreach (var grant in grants)
+        {
+            snapshot[index++] = grant.Completion.Task;
         }
 
         await Task.WhenAll(snapshot).WaitAsync(cancellationToken);
@@ -105,7 +112,7 @@ public sealed partial class ServerWorkflowRuntime
 
         string[] pools = this.RecoverablePools();
 
-        var wakeNotifier = PostgresWakeNotifier.SharedFor(this.dataSource);
+        var wakeNotifier = PostgresWakeNotifier.Shared(this.dataSource).Notifier;
         long currentNonFusedEpoch = Volatile.Read(ref this.nonFusedCheckpointWriteEpoch)
             + this.LaneNonFusedCheckpointWrites()
             + NonFusedStagedCheckpointEpoch
@@ -143,30 +150,7 @@ public sealed partial class ServerWorkflowRuntime
 
         foreach (var candidate in candidates)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (candidate.LeaseRecoverable &&
-                candidate.InvocationId is { } invocationId &&
-                candidate.WorkId is { } workId)
-            {
-                if (this.activeRecoveredTasks.TryGetValue(workId, out var activeTask))
-                {
-                    if (!activeTask.IsCompleted)
-                    {
-                        continue;
-                    }
-
-                    this.activeRecoveredTasks.TryRemove(new KeyValuePair<Guid, Task>(workId, activeTask));
-                }
-
-                await this.RecoverExpiredOrYieldedIntentAsync(candidate, invocationId, workId, cancellationToken);
-            }
-            else if (!string.IsNullOrWhiteSpace(candidate.CheckpointStagedJson) &&
-                     !string.IsNullOrWhiteSpace(candidate.CheckpointNodeKey) &&
-                     !string.IsNullOrWhiteSpace(candidate.CheckpointEffectScope) &&
-                     !string.IsNullOrWhiteSpace(candidate.CheckpointStateJson))
-            {
-                await this.RecoverUnadmittedCheckpointAsync(candidate, cancellationToken);
-            }
+            await ProcessCandidateAsync(cancellationToken, candidate);
         }
 
         if (shouldScanUnadmitted)
@@ -181,6 +165,34 @@ public sealed partial class ServerWorkflowRuntime
         if (unserved is not null)
         {
             ExceptionDispatchInfo.Throw(unserved);
+        }
+
+        async ValueTask ProcessCandidateAsync(CancellationToken cancellationToken, RecoverableWorkflowCandidate candidate)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (candidate.LeaseRecoverable &&
+                candidate.InvocationId is { } invocationId &&
+                candidate.WorkId is { } workId)
+            {
+                if (this.activeRecoveredTasks.TryGetValue(workId, out var active))
+                {
+                    if (!active.Completion.Task.IsCompleted)
+                    {
+                        return;
+                    }
+
+                    this.activeRecoveredTasks.TryRemove(KeyValuePair.Create(workId, active));
+                }
+
+                await this.RecoverExpiredOrYieldedIntentAsync(candidate, invocationId, workId, cancellationToken);
+            }
+            else if (!string.IsNullOrWhiteSpace(candidate.CheckpointStagedJson) &&
+                     !string.IsNullOrWhiteSpace(candidate.CheckpointNodeKey) &&
+                     !string.IsNullOrWhiteSpace(candidate.CheckpointEffectScope) &&
+                     !string.IsNullOrWhiteSpace(candidate.CheckpointStateJson))
+            {
+                await this.RecoverUnadmittedCheckpointAsync(candidate, cancellationToken);
+            }
         }
     }
 
@@ -201,12 +213,13 @@ public sealed partial class ServerWorkflowRuntime
         _ = await lane.Kernel.ClaimExpiredLeasesAsync(
             cancellationToken,
             pageSize,
-            onClaimed: step =>
+            (owner: this, cancellationToken, lane),
+            onClaimed: static (state, step) =>
             {
                 var grant = step.Grant;
-                grant.ResidentPayload = this.TryHydrateClaimedKernelStepPayload(step, hydratePriorMemos: true);
+                grant.ResidentPayload = state.owner.TryHydrateClaimedKernelStepPayload(step, hydratePriorMemos: true);
                 Guid leaseId = grant.Lease!.LeaseId;
-                this.StartRecoveredGrantTask(leaseId, grant, leaseId, cancellationToken, lane);
+                state.owner.StartRecoveredGrantTask(leaseId, grant, leaseId, state.cancellationToken, state.lane);
             });
     }
 
@@ -273,27 +286,46 @@ public sealed partial class ServerWorkflowRuntime
         lane.Kernel.RecordQueuedStartsClaimed(claimed.Count(static step => step.Attempt == 0));
         foreach (var step in claimed)
         {
+            await ProcessStepAsync(lane, cancellationToken, reservation, step);
+        }
+
+        async ValueTask ProcessStepAsync(
+            ServerPoolLane lane,
+            CancellationToken cancellationToken,
+            Durable.Workflow.SlotReservation reservation,
+            WorkflowKernel.RecoveredStep step)
+        {
             step.Grant.ResidentPayload = this.TryHydrateClaimedKernelStepPayload(step, hydratePriorMemos: false);
             if (!reservation.IsEmpty)
             {
-                if (!lane.Dispatcher.TryDispatchReservedDirectGrant(reservation, step.Grant))
-                {
-                    if (this.Drain is { IsAccepting: false })
-                    {
-                        await lane.Kernel.ReleaseUnusedKernelLeaseAsync(step.Grant);
-                    }
-                    else if (step.Grant.Lease is { } recoveredLease)
-                    {
-                        this.StartRecoveredGrantTask(recoveredLease.LeaseId, step.Grant, recoveredLease.LeaseId, cancellationToken, lane);
-                    }
-                }
-
-                continue;
+                await TryDispatchReservedDirectGrantAsync(lane, cancellationToken, reservation, step);
+                return;
             }
 
             if (step.Grant.Lease is { } directLease)
             {
                 this.StartRecoveredGrantTask(directLease.LeaseId, step.Grant, directLease.LeaseId, cancellationToken, lane);
+            }
+
+            async ValueTask TryDispatchReservedDirectGrantAsync(
+                ServerPoolLane lane,
+                CancellationToken cancellationToken,
+                Durable.Workflow.SlotReservation reservation,
+                WorkflowKernel.RecoveredStep step)
+            {
+                if (lane.Dispatcher.TryDispatchReservedDirectGrant(reservation, step.Grant))
+                {
+                    return;
+                }
+
+                if (this.Drain is { IsAccepting: false })
+                {
+                    await lane.Kernel.ReleaseUnusedKernelLeaseAsync(step.Grant);
+                }
+                else if (step.Grant.Lease is { } recoveredLease)
+                {
+                    this.StartRecoveredGrantTask(recoveredLease.LeaseId, step.Grant, recoveredLease.LeaseId, cancellationToken, lane);
+                }
             }
         }
     }
@@ -307,86 +339,85 @@ public sealed partial class ServerWorkflowRuntime
     /// <exception cref="DueWaitNotServedException">The sweep is done and served each other wait, but not this one.</exception>
     internal async Task DrainDueTimedWaitsAsync(CancellationToken cancellationToken, bool refreshHorizon = true)
     {
-        if (Volatile.Read(ref this.timersDisposed) ||
+        if (Volatile.Read(ref this.resources.TimersDisposed) ||
             cancellationToken.IsCancellationRequested ||
             this.Drain is { IsAccepting: false })
         {
             return;
         }
 
-        try
-        {
-            Interlocked.Exchange(ref this.pendingTimedResweep, 1);
-            if (!await this.timedSweepGate.WaitAsync(0, cancellationToken))
-            {
-                return;
-            }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            return;
-        }
-
-        while (true)
+        Interlocked.Exchange(ref this.pendingTimedResweep, 1);
+        do
         {
             try
             {
-                using var sweep = this.Drain is null ? null : await this.Drain.BeginSweepAsync(cancellationToken);
-                if (Volatile.Read(ref this.timersDisposed) ||
-                    cancellationToken.IsCancellationRequested ||
-                    (this.Drain is not null && sweep is null))
+                if (await this.SweepDueWaitsAsync(cancellationToken, refreshHorizon))
                 {
-                    Interlocked.Exchange(ref this.pendingTimedResweep, 0);
                     return;
-                }
-
-                Exception? unserved = null;
-                do
-                {
-                    Interlocked.Exchange(ref this.pendingTimedResweep, 0);
-                    foreach (var lane in this.lanes)
-                    {
-                        Exception? failure = await this.DrainDueSleepsCoreAsync(lane, cancellationToken);
-                        unserved ??= failure;
-                        if (lane.Kernel.HasPotentialQueuedWaiters || lane.RetryDue)
-                        {
-                            await this.DrainQueuedKernelRunsAsync(lane, cancellationToken);
-                        }
-                    }
-
-                    if (refreshHorizon && !Volatile.Read(ref this.timersDisposed))
-                    {
-                        await this.RefreshServerTimedWakeHorizonAsync(cancellationToken);
-                    }
-                }
-                while (Volatile.Read(ref this.pendingTimedResweep) != 0 &&
-                       !Volatile.Read(ref this.timersDisposed) &&
-                       !cancellationToken.IsCancellationRequested);
-
-                if (unserved is not null)
-                {
-                    throw new DueWaitNotServedException(unserved);
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
+                return;
             }
-            catch (ObjectDisposedException) when (Volatile.Read(ref this.timersDisposed))
+            catch (ObjectDisposedException) when (Volatile.Read(ref this.resources.TimersDisposed))
             {
-            }
-            finally
-            {
-                this.timedSweepGate.Release();
-            }
-
-            if (Volatile.Read(ref this.pendingTimedResweep) == 0 ||
-                Volatile.Read(ref this.timersDisposed) ||
-                cancellationToken.IsCancellationRequested ||
-                !await this.timedSweepGate.WaitAsync(0, cancellationToken))
-            {
-                break;
+                return;
             }
         }
+        while (Volatile.Read(ref this.pendingTimedResweep) != 0 &&
+               !Volatile.Read(ref this.resources.TimersDisposed) &&
+               !cancellationToken.IsCancellationRequested);
+    }
+
+    private async ValueTask<bool> SweepDueWaitsAsync(CancellationToken cancellationToken, bool refreshHorizon)
+    {
+        if (!this.resources.Sweep.TryAcquire(out var acquired))
+        {
+            return true;
+        }
+
+        using var lease = acquired;
+        using var sweep = this.Drain is null ? null : await this.Drain.BeginSweepAsync(cancellationToken);
+        if (Volatile.Read(ref this.resources.TimersDisposed) ||
+            cancellationToken.IsCancellationRequested ||
+            (this.Drain is not null && sweep is null))
+        {
+            Interlocked.Exchange(ref this.pendingTimedResweep, 0);
+            return true;
+        }
+
+        Exception? unserved = null;
+        do
+        {
+            Interlocked.Exchange(ref this.pendingTimedResweep, 0);
+            foreach (var lane in this.lanes)
+            {
+                Exception? failure = await this.DrainDueSleepsCoreAsync(lane, cancellationToken);
+                unserved ??= failure;
+                if (!lane.Kernel.HasPotentialQueuedWaiters && !lane.RetryDue)
+                {
+                    continue;
+                }
+
+                await this.DrainQueuedKernelRunsAsync(lane, cancellationToken);
+            }
+
+            if (refreshHorizon && !Volatile.Read(ref this.resources.TimersDisposed))
+            {
+                await this.RefreshServerTimedWakeHorizonAsync(cancellationToken);
+            }
+        }
+        while (Volatile.Read(ref this.pendingTimedResweep) != 0 &&
+               !Volatile.Read(ref this.resources.TimersDisposed) &&
+               !cancellationToken.IsCancellationRequested);
+
+        if (unserved is not null)
+        {
+            throw new DueWaitNotServedException(unserved);
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -413,7 +444,9 @@ public sealed partial class ServerWorkflowRuntime
                 break;
             }
 
-            await this.ServeDueWaitsAsync(dueWaits, error => unserved ??= error, cancellationToken);
+            var page = new DueWaitPage(this, cancellationToken);
+            await page.ServeAsync(dueWaits);
+            unserved ??= page.Unserved;
             if (dueWaits.Count < 64)
             {
                 break;
@@ -470,23 +503,51 @@ public sealed partial class ServerWorkflowRuntime
         CancellationToken cancellationToken,
         ServerPoolLane? lane = null)
     {
-        Task? workerTask = null;
-        var pending = new Task<Task>(
-            async () =>
+        var execution = new RecoveredGrant(this, taskKey, lane ?? this.defaultLane, grant, initialLeaseId, cancellationToken);
+        this.activeRecoveredTasks[taskKey] = execution;
+        if (!this.Detached.Run(execution, static (recovered, _) => recovered.RunAsync()))
+        {
+            execution.Finish();
+        }
+    }
+
+    /// <summary>Registers a recovered lease before starting it. Replacing a lease cannot remove its replacement.</summary>
+    private sealed class RecoveredGrant(
+        ServerWorkflowRuntime owner,
+        Guid taskKey,
+        ServerPoolLane lane,
+        AllocatedWorkGrant grant,
+        Guid initialLeaseId,
+        CancellationToken cancellationToken)
+    {
+        public TaskCompletionSource Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task RunAsync()
+        {
+            try
             {
-                try
-                {
-                    await this.RunRecoveredGrantAsync(lane ?? this.defaultLane, grant, initialLeaseId, cancellationToken);
-                }
-                finally
-                {
-                    this.activeRecoveredTasks.TryRemove(new KeyValuePair<Guid, Task>(taskKey, workerTask!));
-                }
-            },
-            CancellationToken.None);
-        workerTask = pending.Unwrap();
-        this.activeRecoveredTasks[taskKey] = workerTask;
-        pending.Start(TaskScheduler.Default);
+                await owner.RunRecoveredGrantAsync(lane, grant, initialLeaseId, cancellationToken);
+            }
+            catch (OperationCanceledException error) when (cancellationToken.IsCancellationRequested || error.CancellationToken.IsCancellationRequested)
+            {
+                this.Completion.TrySetCanceled(error.CancellationToken);
+            }
+            catch (Exception error)
+            {
+                this.Completion.TrySetException(error);
+                this.Finish();
+                StepFaulted(owner.Logger, grant.InvocationId, this.Completion.Task.Exception);
+                return;
+            }
+
+            this.Finish();
+        }
+
+        public void Finish()
+        {
+            owner.activeRecoveredTasks.TryRemove(KeyValuePair.Create(taskKey, this));
+            this.Completion.TrySetResult();
+        }
     }
 
     internal DispatchedGrantPayload? TryHydrateClaimedKernelStepPayload(
@@ -617,59 +678,13 @@ public sealed partial class ServerWorkflowRuntime
 
         if (string.Equals(parsed.Kind, "workflow-step", StringComparison.Ordinal))
         {
-            if (string.IsNullOrWhiteSpace(candidate.CheckpointStagedJson) ||
-                string.IsNullOrWhiteSpace(candidate.CheckpointStateJson) ||
-                string.IsNullOrWhiteSpace(candidate.CheckpointNodeKey))
+            var checkpoint = RestoreCheckpoint(candidate, invocationId, parsed);
+            if (wasEmptyPayload && checkpoint is null)
             {
-                if (wasEmptyPayload)
-                {
-                    return;
-                }
+                return;
             }
-            else
-            {
-                var staged = DeserializeStoredStagedDispatch(candidate.CheckpointStagedJson);
-                var state = DeserializeStoredStateEnvelope(candidate.CheckpointStateJson);
-                var loops = !string.IsNullOrWhiteSpace(candidate.CheckpointLoopsJson)
-                    ? JsonSerializer.Deserialize<Dictionary<string, int>>(candidate.CheckpointLoopsJson, WireOptions) ?? new Dictionary<string, int>(StringComparer.Ordinal)
-                    : new Dictionary<string, int>(StringComparer.Ordinal);
-                if (staged is not null && state is not null)
-                {
-                    parsed = parsed with
-                    {
-                        DeploymentId = candidate.DeploymentId,
-                        GraphDigest = candidate.GraphDigest,
-                        WorkflowName = candidate.WorkflowName,
-                        WorkflowVersion = candidate.WorkflowVersion,
-                        WorkflowScope = candidate.Scope,
-                        Generation = candidate.Generation,
-                        JobName = staged.JobName,
-                        JobVersion = staged.JobVersion,
-                        OperationKey = staged.OperationKey,
-                        RequestSchemaId = staged.RequestSchemaId,
-                        EffectScope = candidate.CheckpointEffectScope ?? invocationId.ToString("N"),
-                        HydratePriorMemos = true,
-                        Input = ToJsonElement(staged.Request),
-                        Rollback = RollbackStepOf(candidate.CheckpointStagedJson),
-                        ContinuationContext = new StepContinuationContextV1
-                        {
-                            WorkflowName = candidate.WorkflowName,
-                            WorkflowVersion = candidate.WorkflowVersion,
-                            Scope = candidate.Scope,
-                            DeploymentId = candidate.DeploymentId,
-                            GraphDigest = candidate.GraphDigest,
-                            CurrentNode = candidate.CheckpointNodeKey,
-                            ExpectedRunRevision = candidate.Revision,
-                            CurrentState = state,
-                            LoopIterations = loops,
-                        },
-                    };
-                }
-                else if (wasEmptyPayload)
-                {
-                    return;
-                }
-            }
+
+            parsed = checkpoint ?? parsed;
         }
 
         string updatedPayload;
@@ -737,6 +752,56 @@ public sealed partial class ServerWorkflowRuntime
         };
 
         this.StartRecoveredGrantTask(workId, grant, newLeaseId, cancellationToken, this.LaneOf(candidate.IntentPool));
+
+        static DispatchedGrantPayload? RestoreCheckpoint(RecoverableWorkflowCandidate candidate, Guid invocationId, DispatchedGrantPayload parsed)
+        {
+            if (string.IsNullOrWhiteSpace(candidate.CheckpointStagedJson) ||
+                string.IsNullOrWhiteSpace(candidate.CheckpointStateJson) ||
+                string.IsNullOrWhiteSpace(candidate.CheckpointNodeKey))
+            {
+                return null;
+            }
+
+            var staged = DeserializeStoredStagedDispatch(candidate.CheckpointStagedJson);
+            var state = DeserializeStoredStateEnvelope(candidate.CheckpointStateJson);
+            var loops = !string.IsNullOrWhiteSpace(candidate.CheckpointLoopsJson)
+                ? JsonSerializer.Deserialize<Dictionary<string, int>>(candidate.CheckpointLoopsJson, WireOptions) ?? new Dictionary<string, int>(StringComparer.Ordinal)
+                : new Dictionary<string, int>(StringComparer.Ordinal);
+            if (staged is null || state is null)
+            {
+                return null;
+            }
+
+            return parsed with
+            {
+                DeploymentId = candidate.DeploymentId,
+                GraphDigest = candidate.GraphDigest,
+                WorkflowName = candidate.WorkflowName,
+                WorkflowVersion = candidate.WorkflowVersion,
+                WorkflowScope = candidate.Scope,
+                Generation = candidate.Generation,
+                JobName = staged.JobName,
+                JobVersion = staged.JobVersion,
+                OperationKey = staged.OperationKey,
+                RequestSchemaId = staged.RequestSchemaId,
+                EffectScope = candidate.CheckpointEffectScope ?? invocationId.ToString("N"),
+                HydratePriorMemos = true,
+                Input = ToJsonElement(staged.Request),
+                Rollback = RollbackStepOf(candidate.CheckpointStagedJson),
+                ContinuationContext = new StepContinuationContextV1
+                {
+                    WorkflowName = candidate.WorkflowName,
+                    WorkflowVersion = candidate.WorkflowVersion,
+                    Scope = candidate.Scope,
+                    DeploymentId = candidate.DeploymentId,
+                    GraphDigest = candidate.GraphDigest,
+                    CurrentNode = candidate.CheckpointNodeKey,
+                    ExpectedRunRevision = candidate.Revision,
+                    CurrentState = state,
+                    LoopIterations = loops,
+                },
+            };
+        }
     }
 
     /// <summary>
@@ -923,10 +988,12 @@ public sealed partial class ServerWorkflowRuntime
                 }
 
                 report = report.Add(kind);
-                if (this.AfterRunAdoptedProbe is { } probe)
+                if (this.AfterRunAdoptedProbe is not { } probe)
                 {
-                    await probe(report.Total, cancellationToken);
+                    continue;
                 }
+
+                await probe(report.Total, cancellationToken);
             }
 
             if (page.Count < AdoptionPageSize)
@@ -988,14 +1055,15 @@ public sealed partial class ServerWorkflowRuntime
                 Pool = this.options.DefaultPool,
             },
             cancellationToken);
-        return result.Match<short?>(
-            applied: _ => wait.Kind,
-            stale: static _ => null,
-            busy: static _ => null,
-            notFound: static _ => null,
-            superseded: static _ => null,
-            terminal: static _ => null,
-            invalid: static invalid => Refuse<short?>(invalid.Reason));
+        bool applied = result.Match(
+            applied: static _ => true,
+            stale: static _ => false,
+            busy: static _ => false,
+            notFound: static _ => false,
+            superseded: static _ => false,
+            terminal: static _ => false,
+            invalid: static invalid => Refuse<bool>(invalid.Reason));
+        return applied ? wait.Kind : null;
 
         static WorkflowKernel.WaitTarget Review(string node, string reason) =>
             WorkflowKernel.WaitTarget.Review(

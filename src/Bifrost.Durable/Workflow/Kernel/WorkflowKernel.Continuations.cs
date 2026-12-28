@@ -5,7 +5,9 @@
 // =============================================================================
 
 using System.Diagnostics;
+using Bifrost.Conventions;
 using Bifrost.Durable.Allocation;
+using Bifrost.Postgres;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -114,44 +116,17 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             {
                 await this.PaceAdaptiveLaneAsync(
                     Volatile.Read(ref this.lastContinuationBatchCount),
-                    static runtime =>
-                    {
-                        lock (runtime.continuationGate)
-                        {
-                            int depth = runtime.ordinaryContinuationQueue.Count + runtime.recoveryContinuationQueue.Count;
-                            long ordTicks = runtime.ordinaryContinuationQueue.TryPeek(out var ordHead) ? ordHead.EnqueuedTicks : 0;
-                            long recTicks = runtime.recoveryContinuationQueue.TryPeek(out var recHead) ? recHead.EnqueuedTicks : 0;
-                            return (depth, ordTicks, recTicks);
-                        }
-                    });
+                    InspectContinuationQueueSnapshot);
             }
 
-            batch.Clear();
-            deferredOrd.Clear();
-            deferredRec.Clear();
-            seenKeys.Clear();
-            lock (this.continuationGate)
+            if (!this.TryDequeueContinuationBatch(batch, deferredOrd, deferredRec, seenKeys, out bool shouldExit))
             {
-                _ = SelectDualClassBatch(
-                    this.ordinaryContinuationQueue,
-                    this.recoveryContinuationQueue,
-                    batch,
-                    deferredOrd,
-                    deferredRec,
-                    seenKeys,
-                    static next => (next.Tenant, next.Run.WorkflowName, next.Run.WorkflowVersion, next.Run.Scope));
-
-                Interlocked.Add(ref this.laneDepth, -batch.Count);
-                if (batch.Count == 0)
+                if (shouldExit)
                 {
-                    if (this.ordinaryContinuationQueue.Count == 0 && this.recoveryContinuationQueue.Count == 0)
-                    {
-                        this.continuationActive = false;
-                        return;
-                    }
-
-                    continue;
+                    return;
                 }
+
+                continue;
             }
 
             Volatile.Write(ref this.lastContinuationBatchCount, batch.Count);
@@ -161,20 +136,89 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 attempts[i] = (batch[i], batch[i].BusyAttempts);
             }
 
-            try
+            await this.FlushContinuationBatchSafeAsync(batch, attempts);
+        }
+    }
+
+    private static (int Depth, long OrdTicks, long RecTicks) InspectContinuationQueueSnapshot(
+        WorkflowKernel<TPayload, TSnapshot> runtime)
+    {
+        lock (runtime.continuationGate)
+        {
+            int depth = runtime.ordinaryContinuationQueue.Count + runtime.recoveryContinuationQueue.Count;
+            long ordTicks = runtime.ordinaryContinuationQueue.TryPeek(out var ordHead) ? ordHead.EnqueuedTicks : 0;
+            long recTicks = runtime.recoveryContinuationQueue.TryPeek(out var recHead) ? recHead.EnqueuedTicks : 0;
+            return (depth, ordTicks, recTicks);
+        }
+    }
+
+    private static (string Tenant, string WorkflowName, int WorkflowVersion, string Scope) ExtractContinuationRunKey(
+        PendingContinuationCas next) =>
+        (next.Tenant, next.Run.WorkflowName, next.Run.WorkflowVersion, next.Run.Scope);
+
+    private bool TryDequeueContinuationBatch(
+        List<PendingContinuationCas> batch,
+        List<PendingContinuationCas> deferredOrd,
+        List<PendingContinuationCas> deferredRec,
+        HashSet<(string Tenant, string Name, int Version, string Scope)> seenKeys,
+        out bool shouldExit)
+    {
+        batch.Clear();
+        deferredOrd.Clear();
+        deferredRec.Clear();
+        seenKeys.Clear();
+        lock (this.continuationGate)
+        {
+            _ = SelectDualClassBatch(
+                this.ordinaryContinuationQueue,
+                this.recoveryContinuationQueue,
+                batch,
+                deferredOrd,
+                deferredRec,
+                seenKeys,
+                ExtractContinuationRunKey);
+
+            Interlocked.Add(ref this.laneDepth, -batch.Count);
+            if (batch.Count > 0)
             {
-                await this.FlushContinuationBatchAsync(batch);
+                shouldExit = false;
+                return true;
             }
-            catch (Exception error)
+
+            shouldExit = this.ordinaryContinuationQueue.Count == 0 && this.recoveryContinuationQueue.Count == 0;
+            if (shouldExit)
             {
-                for (int i = 0; i < attempts.Length; i++)
-                {
-                    var (item, attempt) = attempts[i];
-                    if (!item.BusyPending && item.BusyAttempts == attempt)
-                    {
-                        item.Tcs.TrySetException(error);
-                    }
-                }
+                this.continuationActive = false;
+            }
+
+            return false;
+        }
+    }
+
+    private async Task FlushContinuationBatchSafeAsync(
+        List<PendingContinuationCas> batch,
+        (PendingContinuationCas Item, int Attempt)[] attempts)
+    {
+        try
+        {
+            await this.FlushContinuationBatchAsync(batch);
+        }
+        catch (Exception error)
+        {
+            FaultUnretriedContinuationAttempts(attempts, error);
+        }
+    }
+
+    private static void FaultUnretriedContinuationAttempts(
+        (PendingContinuationCas Item, int Attempt)[] attempts,
+        Exception error)
+    {
+        for (int i = 0; i < attempts.Length; i++)
+        {
+            var (item, attempt) = attempts[i];
+            if (!item.BusyPending && item.BusyAttempts == attempt)
+            {
+                item.Tcs.TrySetException(error);
             }
         }
     }
@@ -188,32 +232,63 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         item.BusyPending = true;
         item.BusyAttempts++;
         Interlocked.Increment(ref this.busyRetryCount);
-        this.TrackDetached(RetryAsync());
+        this.TrackDetached(this.RetryBusyContinuationCoreAsync(item));
+    }
 
-        async Task RetryAsync()
+    private async Task RetryBusyContinuationCoreAsync(PendingContinuationCas item)
+    {
+        if (!await this.AwaitBusyRetryAsync(item.BusyAttempts))
         {
-            if (!await this.AwaitBusyRetryAsync(item.BusyAttempts))
-            {
-                item.BusyPending = false;
-                item.Tcs.TrySetCanceled(this.LifetimeToken);
-                return;
-            }
+            item.BusyPending = false;
+            item.Tcs.TrySetCanceled(this.LifetimeToken);
+            return;
+        }
 
-            try
+        try
+        {
+            await this.FlushContinuationBatchAsync([item]);
+        }
+        catch (Exception error)
+        {
+            if (!item.BusyPending)
             {
-                await this.FlushContinuationBatchAsync([item]);
-            }
-            catch (Exception error)
-            {
-                if (!item.BusyPending)
-                {
-                    item.Tcs.TrySetException(error);
-                }
+                item.Tcs.TrySetException(error);
             }
         }
     }
 
     private ContinuationBatchBuffers? cachedContinuationBuffers;
+
+    private ContinuationBufferLease RentContinuationBuffers(int count)
+    {
+        ContinuationBatchBuffers? rentedBuffers = Interlocked.Exchange(ref this.cachedContinuationBuffers, null);
+        if (rentedBuffers is null || rentedBuffers.Capacity < count)
+        {
+            rentedBuffers = new ContinuationBatchBuffers(Math.Max(count, MaxGroupCommitBatchSize));
+        }
+
+        rentedBuffers.ResetFlags(count);
+        return new ContinuationBufferLease(this, rentedBuffers, count);
+    }
+
+    [MustScopeResource]
+    [ResourcePrimitive]
+    private readonly struct ContinuationBufferLease(
+        WorkflowKernel<TPayload, TSnapshot> owner,
+        ContinuationBatchBuffers buffers,
+        int count) : IDisposable
+    {
+        internal ContinuationBatchBuffers Buffers => buffers;
+
+        public void Dispose()
+        {
+            buffers.ClearReferences(count);
+            if (buffers.Capacity == MaxGroupCommitBatchSize)
+            {
+                Interlocked.CompareExchange(ref owner.cachedContinuationBuffers, buffers, null);
+            }
+        }
+    }
 
     /// <summary>
     /// Commits one continuation-lane flush. The call takes no run that another session holds: such an item is busy, gets
@@ -223,196 +298,277 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     private async Task FlushContinuationBatchAsync(List<PendingContinuationCas> batch)
     {
         int count = batch.Count;
-        ContinuationBatchBuffers? rentedBuffers = Interlocked.Exchange(ref this.cachedContinuationBuffers, null);
-        if (rentedBuffers is null || rentedBuffers.Capacity < count)
+        using var bufferLease = this.RentContinuationBuffers(count);
+        ContinuationBatchBuffers buffers = bufferLease.Buffers;
+        bool hasLeaseFence = PopulateContinuationBuffers(batch, buffers, count);
+
+        await this.ExecuteContinuationSqlBatchAsync(buffers, count, hasLeaseFence);
+
+        for (int i = 0; i < count; i++)
         {
-            rentedBuffers = new ContinuationBatchBuffers(Math.Max(count, MaxGroupCommitBatchSize));
+            if (buffers.Busy[i])
+            {
+                this.RetryBusyContinuation(batch[i]);
+            }
         }
 
-        ContinuationBatchBuffers buffers = rentedBuffers;
-        buffers.ResetFlags(count);
+        await this.DispatchAppliedContinuationsAsync(batch, buffers, count);
+        await this.CompleteContinuationWaitersAsync(batch, buffers, count);
+    }
+
+    private static bool PopulateContinuationBuffers(
+        List<PendingContinuationCas> batch,
+        ContinuationBatchBuffers buffers,
+        int count)
+    {
         bool hasLeaseFence = false;
+        for (int i = 0; i < count; i++)
+        {
+            var entry = batch[i];
+            entry.BusyPending = false;
+            buffers.RequiredWorkIds[i] = entry.RequiredWorkId;
+            buffers.RequiredLeaseIds[i] = entry.RequiredLeaseId;
+            if (entry.RequiredWorkId.HasValue)
+            {
+                hasLeaseFence = true;
+            }
+
+            buffers.Tenants[i] = entry.Tenant;
+            buffers.WfNames[i] = entry.Run.WorkflowName;
+            buffers.WfVers[i] = entry.Run.WorkflowVersion;
+            buffers.Scopes[i] = entry.Run.Scope;
+            buffers.ExpectedGens[i] = entry.Run.Generation;
+            buffers.ExpectedRevs[i] = entry.ExpectedRevision;
+            buffers.NextRevs[i] = entry.ExpectedRevision + 1;
+            buffers.StatusTexts[i] = entry.Continuation.Status;
+            buffers.NextNodes[i] = entry.Continuation.NextNode ?? string.Empty;
+            buffers.StateJsons[i] = entry.Continuation.StateJson;
+            buffers.LoopsJsons[i] = entry.Continuation.LoopsJson;
+            buffers.NextEffectScopes[i] = FastUuidV7.CreateHex();
+            buffers.StagedJsons[i] = entry.Continuation.HasDispatch ? entry.Continuation.StagedJson : string.Empty;
+        }
+
+        return hasLeaseFence;
+    }
+
+    private async Task ExecuteContinuationSqlBatchAsync(
+        ContinuationBatchBuffers buffers,
+        int count,
+        bool hasLeaseFence)
+    {
+        using var tenantSeg = PooledUnnestColumn<string>.WrapBorrowed(buffers.Tenants, count);
+        using var wfNameSeg = PooledUnnestColumn<string>.WrapBorrowed(buffers.WfNames, count);
+        using var wfVerSeg = PooledUnnestColumn<int>.WrapBorrowed(buffers.WfVers, count);
+        using var scopeSeg = PooledUnnestColumn<string>.WrapBorrowed(buffers.Scopes, count);
+        using var reqWorkSeg = PooledUnnestColumn<Guid?>.WrapBorrowed(buffers.RequiredWorkIds, count);
+
+        await using var session = new BatchConnectionScope(this, await this.OpenWorkflowBatchConnectionAsync());
+        var connection = session.Connection;
+        await using var call = await this.EnterFenceAsync(CancellationToken.None, tenantSeg.Segment, scopeSeg.Segment);
+        await using var tx = hasLeaseFence
+            ? await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted)
+            : null;
+        if (tx is not null)
+        {
+            await this.ExecuteContinuationRunLockAsync(
+                connection,
+                tx,
+                tenantSeg,
+                wfNameSeg,
+                wfVerSeg,
+                scopeSeg,
+                reqWorkSeg);
+        }
+
+        await this.ExecuteContinuationUpdateCommandAsync(
+            call,
+            connection,
+            tx,
+            buffers,
+            count,
+            tenantSeg,
+            wfNameSeg,
+            wfVerSeg,
+            scopeSeg,
+            reqWorkSeg);
+
+        if (tx is not null)
+        {
+            await FencedCommit.CommitOnceAsync(tx);
+            await call.CommittedAsync();
+        }
+
+        session.MarkReusable();
+    }
+
+    private async Task ExecuteContinuationRunLockAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction tx,
+        PooledUnnestColumn<string> tenantSeg,
+        PooledUnnestColumn<string> wfNameSeg,
+        PooledUnnestColumn<int> wfVerSeg,
+        PooledUnnestColumn<string> scopeSeg,
+        PooledUnnestColumn<Guid?> reqWorkSeg)
+    {
+        string sql = this.LanesSkipHeldRuns
+            ? ContinuationRunLockSql
+            : ContinuationRunLockSql.Replace(" SKIP LOCKED", string.Empty, StringComparison.Ordinal);
+        await using var lockCmd = new PlannerPinnedCommand(sql, connection, tx);
+        PgParamBuilder.For(lockCmd.Parameters)
+            .Array(NpgsqlDbType.Text, tenantSeg)
+            .Array(NpgsqlDbType.Text, wfNameSeg)
+            .Array(NpgsqlDbType.Integer, wfVerSeg)
+            .Array(NpgsqlDbType.Text, scopeSeg)
+            .Array(NpgsqlDbType.Uuid, reqWorkSeg);
+        await lockCmd.ExecuteNonQueryAsync(CancellationToken.None);
+    }
+
+    private async Task ExecuteContinuationUpdateCommandAsync(
+        FencedCall call,
+        NpgsqlConnection connection,
+        NpgsqlTransaction? tx,
+        ContinuationBatchBuffers buffers,
+        int count,
+        PooledUnnestColumn<string> tenantSeg,
+        PooledUnnestColumn<string> wfNameSeg,
+        PooledUnnestColumn<int> wfVerSeg,
+        PooledUnnestColumn<string> scopeSeg,
+        PooledUnnestColumn<Guid?> reqWorkSeg)
+    {
+        string sql = this.LanesSkipHeldRuns ? BatchUpdateContinuationsUnnestSql : WaitingContinuationsSql;
+        await using var cmd = new NpgsqlCommand(sql, connection, tx);
+        PgParamBuilder.For(cmd.Parameters)
+            .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(buffers.Ords, count))
+            .Array(NpgsqlDbType.Text, tenantSeg)
+            .Array(NpgsqlDbType.Text, wfNameSeg)
+            .Array(NpgsqlDbType.Integer, wfVerSeg)
+            .Array(NpgsqlDbType.Text, scopeSeg)
+            .Array(NpgsqlDbType.Bigint, PooledUnnestColumn<long>.WrapBorrowed(buffers.ExpectedGens, count))
+            .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(buffers.ExpectedRevs, count))
+            .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(buffers.NextRevs, count))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(buffers.StatusTexts, count))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(buffers.NextNodes, count))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(buffers.StateJsons, count))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(buffers.LoopsJsons, count))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(buffers.NextEffectScopes, count))
+            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(buffers.StagedJsons, count))
+            .Array(NpgsqlDbType.Uuid, reqWorkSeg)
+            .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid?>.WrapBorrowed(buffers.RequiredLeaseIds, count));
+
+        await using var fenced = await call.ReadPinnedStatementAsync(cmd, CancellationToken.None);
+        var reader = fenced.Reader;
+        while (await reader.ReadAsync(CancellationToken.None))
+        {
+            int ord = reader.GetInt32(0);
+            if (reader.GetInt16(1) == ResultBusy)
+            {
+                buffers.Busy[ord] = true;
+            }
+            else
+            {
+                buffers.Applied[ord] = true;
+            }
+        }
+    }
+
+    private async Task DispatchAppliedContinuationsAsync(
+        List<PendingContinuationCas> batch,
+        ContinuationBatchBuffers buffers,
+        int count)
+    {
+        var dispatches = CollectAppliedDispatches(batch, buffers, count);
+        if (dispatches.Count == 0)
+        {
+            return;
+        }
 
         try
         {
-            for (int i = 0; i < count; i++)
-            {
-                var entry = batch[i];
-                entry.BusyPending = false;
-                buffers.RequiredWorkIds[i] = entry.RequiredWorkId;
-                buffers.RequiredLeaseIds[i] = entry.RequiredLeaseId;
-                if (entry.RequiredWorkId.HasValue)
-                {
-                    hasLeaseFence = true;
-                }
+            await this.WorkerPool.StartAndClaimOverflowAsync(dispatches, this.PendingLimits, CancellationToken.None);
+        }
+        catch (Exception)
+        {
+            this.EvictResidentDispatches(dispatches);
+            throw;
+        }
+    }
 
-                buffers.Tenants[i] = entry.Tenant;
-                buffers.WfNames[i] = entry.Run.WorkflowName;
-                buffers.WfVers[i] = entry.Run.WorkflowVersion;
-                buffers.Scopes[i] = entry.Run.Scope;
-                buffers.ExpectedGens[i] = entry.Run.Generation;
-                buffers.ExpectedRevs[i] = entry.ExpectedRevision;
-                buffers.NextRevs[i] = entry.ExpectedRevision + 1;
-                buffers.StatusTexts[i] = entry.Continuation.Status;
-                buffers.NextNodes[i] = entry.Continuation.NextNode ?? string.Empty;
-                buffers.StateJsons[i] = entry.Continuation.StateJson;
-                buffers.LoopsJsons[i] = entry.Continuation.LoopsJson;
-                buffers.NextEffectScopes[i] = FastUuidV7.CreateHex();
-                buffers.StagedJsons[i] = entry.Continuation.HasDispatch ? entry.Continuation.StagedJson : string.Empty;
+    private static List<AllocationRequest> CollectAppliedDispatches(
+        List<PendingContinuationCas> batch,
+        ContinuationBatchBuffers buffers,
+        int count)
+    {
+        var dispatches = new List<AllocationRequest>(count);
+        for (int i = 0; i < count; i++)
+        {
+            if (!buffers.Applied[i])
+            {
+                continue;
             }
 
-            var tenantSeg = new ArraySegment<string>(buffers.Tenants, 0, count);
-            var wfNameSeg = new ArraySegment<string>(buffers.WfNames, 0, count);
-            var wfVerSeg = new ArraySegment<int>(buffers.WfVers, 0, count);
-            var scopeSeg = new ArraySegment<string>(buffers.Scopes, 0, count);
-            var reqWorkSeg = new ArraySegment<Guid?>(buffers.RequiredWorkIds, 0, count);
-
-            var (connection, rented) = await this.OpenWorkflowBatchConnectionAsync();
-            try
+            var entry = batch[i];
+            if (entry.Continuation.HasDispatch && entry.Continuation.NextNode is not null)
             {
-                await using var call = await this.EnterFenceAsync(CancellationToken.None, tenantSeg, scopeSeg);
-                await using var tx = hasLeaseFence
-                    ? await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted)
-                    : null;
-                if (tx is not null)
-                {
-                    await using var lockCmd = new PlannerPinnedCommand(
-                        this.LanesSkipHeldRuns ? ContinuationRunLockSql : ContinuationRunLockSql.Replace(" SKIP LOCKED", string.Empty, StringComparison.Ordinal),
-                        connection,
-                        tx);
-                    lockCmd.Parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenantSeg });
-                    lockCmd.Parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = wfNameSeg });
-                    lockCmd.Parameters.Add(new NpgsqlParameter<ArraySegment<int>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = wfVerSeg });
-                    lockCmd.Parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = scopeSeg });
-                    lockCmd.Parameters.Add(new NpgsqlParameter<ArraySegment<Guid?>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = reqWorkSeg });
-                    await lockCmd.ExecuteNonQueryAsync(CancellationToken.None);
-                }
-
-                await using (var cmd = new NpgsqlCommand(this.LanesSkipHeldRuns ? BatchUpdateContinuationsUnnestSql : WaitingContinuationsSql, connection, tx))
-                {
-                    cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<int>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = new ArraySegment<int>(buffers.Ords, 0, count) });
-                    cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenantSeg });
-                    cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = wfNameSeg });
-                    cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<int>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = wfVerSeg });
-                    cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = scopeSeg });
-                    cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<long>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, TypedValue = new ArraySegment<long>(buffers.ExpectedGens, 0, count) });
-                    cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<int>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = new ArraySegment<int>(buffers.ExpectedRevs, 0, count) });
-                    cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<int>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = new ArraySegment<int>(buffers.NextRevs, 0, count) });
-                    cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = new ArraySegment<string>(buffers.StatusTexts, 0, count) });
-                    cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = new ArraySegment<string>(buffers.NextNodes, 0, count) });
-                    cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = new ArraySegment<string>(buffers.StateJsons, 0, count) });
-                    cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = new ArraySegment<string>(buffers.LoopsJsons, 0, count) });
-                    cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = new ArraySegment<string>(buffers.NextEffectScopes, 0, count) });
-                    cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = new ArraySegment<string>(buffers.StagedJsons, 0, count) });
-                    cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<Guid?>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = reqWorkSeg });
-                    cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<Guid?>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = new ArraySegment<Guid?>(buffers.RequiredLeaseIds, 0, count) });
-
-                    await using var fenced = await call.ReadPinnedStatementAsync(cmd, CancellationToken.None);
-                    var reader = fenced.Reader;
-                    while (await reader.ReadAsync(CancellationToken.None))
-                    {
-                        int ord = reader.GetInt32(0);
-                        if (reader.GetInt16(1) == ResultBusy)
-                        {
-                            buffers.Busy[ord] = true;
-                        }
-                        else
-                        {
-                            buffers.Applied[ord] = true;
-                        }
-                    }
-                }
-
-                if (tx is not null)
-                {
-                    await tx.CommitAsync();
-                    await call.CommittedAsync();
-                }
-
-                await this.ReturnWorkflowBatchConnectionAsync(connection, rented, faulted: false);
-            }
-            catch (Exception)
-            {
-                await this.ReturnWorkflowBatchConnectionAsync(connection, rented, faulted: true);
-                throw;
-            }
-
-            for (int i = 0; i < count; i++)
-            {
-                if (buffers.Busy[i])
-                {
-                    this.RetryBusyContinuation(batch[i]);
-                }
-            }
-
-            var dispatches = new List<AllocationRequest>(count);
-            try
-            {
-                for (int i = 0; i < count; i++)
-                {
-                    if (!buffers.Applied[i])
-                    {
-                        continue;
-                    }
-
-                    var entry = batch[i];
-                    if (entry.Continuation.HasDispatch && entry.Continuation.NextNode is not null)
-                    {
-                        dispatches.Add(entry.Continuation.BuildAllocation(entry.Tenant, entry.Run, entry.ExpectedRevision + 1, buffers.NextEffectScopes[i]));
-                    }
-                }
-
-                if (dispatches.Count > 0)
-                {
-                    await this.WorkerPool.StartAndClaimOverflowAsync(dispatches, this.PendingLimits, CancellationToken.None);
-                }
-            }
-            catch (Exception)
-            {
-                for (int i = 0; i < dispatches.Count; i++)
-                {
-                    this.EvictResidentGrantPayload(dispatches[i].InvocationId);
-                }
-
-                throw;
-            }
-
-            for (int i = 0; i < count; i++)
-            {
-                var entry = batch[i];
-                if (buffers.Busy[i])
-                {
-                    continue;
-                }
-
-                bool wasApplied = buffers.Applied[i];
-                if (wasApplied && !entry.Continuation.HasDispatch)
-                {
-                    if (entry.Continuation.IsSettled)
-                    {
-                        this.PulseAttachWaiters(entry.Tenant, entry.Run.WorkflowName, entry.Run.WorkflowVersion, entry.Run.Scope);
-                    }
-                    else if (buffers.StatusTexts[i] == "Waiting")
-                    {
-                        _ = await this.DrainBufferedSignalsAsync(
-                            entry.Tenant,
-                            entry.Run.WorkflowName,
-                            entry.Run.WorkflowVersion,
-                            entry.Run.Scope,
-                            CancellationToken.None);
-                    }
-                }
-
-                entry.Tcs.TrySetResult(wasApplied);
+                dispatches.Add(entry.Continuation.BuildAllocation(
+                    entry.Tenant,
+                    entry.Run,
+                    entry.ExpectedRevision + 1,
+                    buffers.NextEffectScopes[i]));
             }
         }
-        finally
+
+        return dispatches;
+    }
+
+    private void EvictResidentDispatches(List<AllocationRequest> dispatches)
+    {
+        for (int i = 0; i < dispatches.Count; i++)
         {
-            buffers.ClearReferences(count);
-            if (buffers.Capacity == MaxGroupCommitBatchSize)
+            this.EvictResidentGrantPayload(dispatches[i].InvocationId);
+        }
+    }
+
+    private async Task CompleteContinuationWaitersAsync(
+        List<PendingContinuationCas> batch,
+        ContinuationBatchBuffers buffers,
+        int count)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            var entry = batch[i];
+            if (buffers.Busy[i])
             {
-                Interlocked.CompareExchange(ref this.cachedContinuationBuffers, buffers, null);
+                continue;
             }
+
+            bool wasApplied = buffers.Applied[i];
+            if (wasApplied && !entry.Continuation.HasDispatch)
+            {
+                await this.NotifyAppliedNonDispatchContinuationAsync(entry, buffers.StatusTexts[i]);
+            }
+
+            entry.Tcs.TrySetResult(wasApplied);
+        }
+    }
+
+    private async ValueTask NotifyAppliedNonDispatchContinuationAsync(
+        PendingContinuationCas entry,
+        string statusText)
+    {
+        if (entry.Continuation.IsSettled)
+        {
+            this.PulseAttachWaiters(entry.Tenant, entry.Run.WorkflowName, entry.Run.WorkflowVersion, entry.Run.Scope);
+            return;
+        }
+
+        if (statusText == "Waiting")
+        {
+            _ = await this.DrainBufferedSignalsAsync(
+                entry.Tenant,
+                entry.Run.WorkflowName,
+                entry.Run.WorkflowVersion,
+                entry.Run.Scope,
+                CancellationToken.None);
         }
     }
 

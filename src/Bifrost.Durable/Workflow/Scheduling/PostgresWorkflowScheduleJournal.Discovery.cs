@@ -1,9 +1,9 @@
 using System.Text.Json;
 using Bifrost.Contracts;
-using Npgsql;
-using NpgsqlTypes;
 using Bifrost.Execution.Scheduling;
+using Bifrost.Postgres;
 using Bifrost.Services.Scheduling;
+using Npgsql;
 
 namespace Bifrost.Durable.Workflow.Scheduling;
 
@@ -15,17 +15,18 @@ public sealed partial class PostgresWorkflowScheduleJournal : IWorkflowScheduleD
     {
         var (afterTenant, afterKey) = (after?.Tenant, after?.Key);
         ScheduleServiceListing.ValidatePage(service, afterTenant, afterKey, limit);
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
         await using var query = new NpgsqlCommand(DiscoveryQuery("""
             WHERE service = $1 AND ($2 IS NULL OR (tenant COLLATE "C", schedule_key COLLATE "C") > ($2, $3))
               AND COALESCE((body->>'Lifecycle')::integer, 0) <> $4
             ORDER BY tenant COLLATE "C", schedule_key COLLATE "C" LIMIT $5
-            """, """ORDER BY p.tenant COLLATE "C", p.schedule_key COLLATE "C" """), connection);
-        query.Parameters.AddWithValue(service);
-        query.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)afterTenant ?? DBNull.Value);
-        query.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)afterKey ?? DBNull.Value);
-        query.Parameters.AddWithValue((int)ScheduleLifecycle.Removed);
-        query.Parameters.AddWithValue(limit);
+            """, """ORDER BY p.tenant COLLATE "C", p.schedule_key COLLATE "C" """), connectionScope.Connection);
+        PgParamBuilder.For(query.Parameters)
+            .Text(service)
+            .Text(afterTenant)
+            .Text(afterKey)
+            .Int((int)ScheduleLifecycle.Removed)
+            .Int(limit);
         await using var row = await query.ExecuteReaderAsync(cancellationToken);
         var results = new List<ScheduleListing>();
         while (await row.ReadAsync(cancellationToken))
@@ -42,9 +43,13 @@ public sealed partial class PostgresWorkflowScheduleJournal : IWorkflowScheduleD
         string? afterKey, int limit, CancellationToken cancellationToken = default)
     {
         ScheduleDeliveryRules.ValidateSchedulePage(service, tenant, afterKey, limit);
-        if (name is not null) ScheduleDeliveryRules.ValidateSchedulePage(service, tenant, name, 1);
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
-        return await this.DiscoverCoreAsync(connection, null, service, tenant, name, afterKey, limit, cancellationToken);
+        if (name is not null)
+        {
+            ScheduleDeliveryRules.ValidateSchedulePage(service, tenant, name, 1);
+        }
+
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+        return await this.DiscoverCoreAsync(connectionScope.Connection, null, service, tenant, name, afterKey, limit, cancellationToken);
     }
 
     private async ValueTask<IReadOnlyList<ScheduleDescriptorV1>> DiscoverCoreAsync(NpgsqlConnection connection,
@@ -56,12 +61,13 @@ public sealed partial class PostgresWorkflowScheduleJournal : IWorkflowScheduleD
               AND COALESCE((body->>'Lifecycle')::integer, 0) <> $5
             ORDER BY schedule_key COLLATE "C" LIMIT $6
             """, """ORDER BY p.schedule_key COLLATE "C" """), connection, transaction);
-        query.Parameters.AddWithValue(service);
-        query.Parameters.AddWithValue(tenant);
-        query.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)name ?? DBNull.Value);
-        query.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)afterKey ?? DBNull.Value);
-        query.Parameters.AddWithValue((int)ScheduleLifecycle.Removed);
-        query.Parameters.AddWithValue(limit);
+        PgParamBuilder.For(query.Parameters)
+            .Text(service)
+            .Text(tenant)
+            .Text(name)
+            .Text(afterKey)
+            .Int((int)ScheduleLifecycle.Removed)
+            .Int(limit);
         await using var row = await query.ExecuteReaderAsync(cancellationToken);
         var results = new List<ScheduleDescriptorV1>();
         while (await row.ReadAsync(cancellationToken))
@@ -97,5 +103,5 @@ public sealed partial class PostgresWorkflowScheduleJournal : IWorkflowScheduleD
         """;
 
     private static DateTimeOffset? ReadOptionalUtc(NpgsqlDataReader row, int index) =>
-        row.IsDBNull(index) ? null : ReadUtc(row, index);
+        PgRowReader.Over(row).IsNull(index) ? null : ReadUtc(row, index);
 }

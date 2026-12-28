@@ -8,6 +8,8 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
+using Bifrost.Collections;
+using Bifrost.Conventions;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
@@ -49,8 +51,15 @@ public sealed class ScheduleProjection
         ArgumentNullException.ThrowIfNull(output);
         ArgumentNullException.ThrowIfNull(serializer);
         ArgumentNullException.ThrowIfNull(project);
-        return new(id, output.Id, occurrence => JsonSerializer.SerializeToElement(project(occurrence), serializer),
-            json => JsonSerializer.SerializeToElement(JsonSerializer.Deserialize(json, serializer)!, serializer));
+        var typed = new TypedProjection<T>(serializer, project);
+        return new(id, output.Id, typed.Project, typed.Parse);
+    }
+
+    private sealed class TypedProjection<T>(JsonTypeInfo<T> serializer, Func<ScheduleOccurrence, T> project)
+    {
+        internal JsonElement Project(ScheduleOccurrence occurrence) => JsonSerializer.SerializeToElement(project(occurrence), serializer);
+
+        internal JsonElement Parse(string json) => JsonSerializer.SerializeToElement(JsonSerializer.Deserialize(json, serializer)!, serializer);
     }
 }
 
@@ -209,7 +218,8 @@ public sealed class PostgresScheduleBindings
     private FrozenDictionary<string, Binding> Validate(DurableDispatchRoutes table, string parameter)
     {
         var byJob = this.manifest.Jobs.ToFrozenDictionary(job => job.Key);
-        return this.manifest.Schedules.ToFrozenDictionary(schedule => schedule.Key, schedule =>
+        var bindings = new Dictionary<string, Binding>(StringComparer.Ordinal);
+        foreach (var schedule in this.manifest.Schedules)
         {
             if (schedule.Target == ScheduleTargetKind.Workflow)
             {
@@ -219,7 +229,8 @@ public sealed class PostgresScheduleBindings
                     throw new ArgumentException("A scheduled workflow lacks its exact compiled projection.", parameter);
                 }
 
-                return new Binding(schedule, flowProjection, null);
+                bindings.Add(schedule.Key, new Binding(schedule, flowProjection, null));
+                continue;
             }
 
             if (!byJob.TryGetValue(schedule.Job, out var job) ||
@@ -231,8 +242,10 @@ public sealed class PostgresScheduleBindings
                 throw new ArgumentException("A scheduled job lacks its exact compiled projection or allocation route.", parameter);
             }
 
-            return new Binding(schedule, projection, route);
-        }, StringComparer.Ordinal);
+            bindings.Add(schedule.Key, new Binding(schedule, projection, route));
+        }
+
+        return bindings.ToFrozenDictionary(StringComparer.Ordinal);
     }
 
     // Route is null for a schedule whose target is a workflow: it starts a run instead of admitting a job.
@@ -312,7 +325,7 @@ public static partial class PostgresScheduleRegistration
         }
 
         var byGraph = bindings.ToFrozenDictionary(binding => binding.GraphDigest, StringComparer.Ordinal);
-        if (byGraph.Count == 0 || byGraph.Values.Any(binding => binding.Service != options.Service))
+        if (byGraph.Count == 0 || byGraph.Values.Any(options, static (options, binding) => binding.Service != options.Service))
         {
             throw new ArgumentException("Delivery needs compiled bindings for the configured service.", nameof(bindings));
         }
@@ -320,12 +333,7 @@ public static partial class PostgresScheduleRegistration
         services.AddSingleton(options);
         if (byGraph.Values.Any(binding => binding.NeedsRoutes))
         {
-            services.AddSingleton<IReadOnlyDictionary<string, PostgresScheduleBindings>>(provider =>
-            {
-                var registered = provider.GetService<DurableDispatchRoutes>() ?? throw new InvalidOperationException(
-                    "Schedule bindings without routes take them from DurableDispatchRoutes. Register DurableDispatchRoutes on the schedule host.");
-                return byGraph.ToFrozenDictionary(pair => pair.Key, pair => pair.Value.Bind(registered), StringComparer.Ordinal);
-            });
+            services.AddSingleton<IReadOnlyDictionary<string, PostgresScheduleBindings>>(ServiceFactory.Bind(byGraph, static (provider, byGraph) => ResolveBoundBindings(provider, byGraph)));
         }
         else
         {
@@ -334,6 +342,21 @@ public static partial class PostgresScheduleRegistration
 
         services.AddHostedService<DeliveryHost>();
         return services;
+    }
+
+    private static FrozenDictionary<string, PostgresScheduleBindings> ResolveBoundBindings(
+        IServiceProvider provider,
+        FrozenDictionary<string, PostgresScheduleBindings> byGraph)
+    {
+        var registered = provider.GetService<DurableDispatchRoutes>() ?? throw new InvalidOperationException(
+            "Schedule bindings without routes take them from DurableDispatchRoutes. Register DurableDispatchRoutes on the schedule host.");
+        var resolved = new Dictionary<string, PostgresScheduleBindings>(byGraph.Count, StringComparer.Ordinal);
+        foreach (var (digest, bindings) in byGraph)
+        {
+            resolved.Add(digest, bindings.Bind(registered));
+        }
+
+        return resolved.ToFrozenDictionary(StringComparer.Ordinal);
     }
 
     private sealed partial class DeliveryHost(
@@ -362,6 +385,7 @@ public static partial class PostgresScheduleRegistration
             return base.StartAsync(cancellationToken);
         }
 
+        [RetryPolicy]
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
             using var timer = new PeriodicTimer(options.PollInterval, this.clock);
@@ -369,27 +393,7 @@ public static partial class PostgresScheduleRegistration
             {
                 try
                 {
-                    using var maintenance = drain?.TryBeginMaintenance();
-                    if (drain is not null && (maintenance is null || !drain.IsAccepting)) continue;
-                    for (int index = 0; index < options.BatchSize && drain is not { IsAccepting: false }; index++)
-                    {
-                        var claim = await journal.ClaimCompatibleAsync(options.Service, this.graphs, await this.NowAsync(stoppingToken), options.ClaimLease,
-                            stoppingToken);
-                        if (claim is null)
-                        {
-                            break;
-                        }
-
-                        var occurrence = claim.Occurrence;
-                        if (bindings.TryGetValue(occurrence.GraphDigest, out var binding))
-                        {
-                            await binding.DeliverAsync(journal, claim, await this.NowAsync(stoppingToken), options.RetryDelay, stoppingToken);
-                        }
-                        else
-                        {
-                            await journal.SettleAsync(claim, ScheduleSettlement.Reconcile, await this.NowAsync(stoppingToken), cancellationToken: stoppingToken);
-                        }
-                    }
+                    await this.RunDeliveryPassAsync(stoppingToken);
                 }
                 catch (Exception error) when (!stoppingToken.IsCancellationRequested)
                 {
@@ -397,6 +401,43 @@ public static partial class PostgresScheduleRegistration
                 }
             }
             while (await timer.WaitForNextTickAsync(stoppingToken));
+        }
+
+        private async Task RunDeliveryPassAsync(CancellationToken stoppingToken)
+        {
+            using var maintenance = drain?.TryBeginMaintenance();
+            if (drain is not null && (maintenance is null || !drain.IsAccepting))
+            {
+                return;
+            }
+
+            for (int index = 0; index < options.BatchSize && drain is not { IsAccepting: false }; index++)
+            {
+                var claim = await journal.ClaimCompatibleAsync(
+                    options.Service,
+                    this.graphs,
+                    await this.NowAsync(stoppingToken),
+                    options.ClaimLease,
+                    stoppingToken);
+                if (claim is null)
+                {
+                    break;
+                }
+
+                await this.DeliverClaimAsync(claim, stoppingToken);
+            }
+        }
+
+        private async Task DeliverClaimAsync(ScheduleDeliveryClaim claim, CancellationToken stoppingToken)
+        {
+            var occurrence = claim.Occurrence;
+            if (bindings.TryGetValue(occurrence.GraphDigest, out var binding))
+            {
+                await binding.DeliverAsync(journal, claim, await this.NowAsync(stoppingToken), options.RetryDelay, stoppingToken);
+                return;
+            }
+
+            await journal.SettleAsync(claim, ScheduleSettlement.Reconcile, await this.NowAsync(stoppingToken), cancellationToken: stoppingToken);
         }
 
         [LoggerMessage(Level = LogLevel.Warning, Message = "The schedule delivery service will retry recoverable claims after {ErrorType}")]

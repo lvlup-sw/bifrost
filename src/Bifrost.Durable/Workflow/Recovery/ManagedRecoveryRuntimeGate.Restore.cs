@@ -1,4 +1,5 @@
 using Bifrost.Durable.Workflow.Effects;
+using Bifrost.Postgres;
 
 namespace Bifrost.Durable.Workflow.Recovery;
 
@@ -35,8 +36,9 @@ public sealed partial class ManagedRecoveryRuntimeGate
             SET epoch = GREATEST(epoch, $2) + 1, moved_at = clock_timestamp(), restored_at = clock_timestamp()
             WHERE installation = $1
             """);
-        command.Parameters.AddWithValue(this.options.Installation);
-        command.Parameters.AddWithValue(floor);
+        PgParamBuilder.For(command.Parameters)
+            .Text(this.options.Installation)
+            .BigInt(floor);
         return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
     }
 
@@ -50,8 +52,9 @@ public sealed partial class ManagedRecoveryRuntimeGate
             UPDATE bifrost_allocation.managed_epoch SET restored_at = NULL
             WHERE installation = $1 AND restored_at = $2
             """);
-        command.Parameters.AddWithValue(this.options.Installation);
-        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.TimestampTz, reviewed.UtcDateTime);
+        PgParamBuilder.For(command.Parameters)
+            .Text(this.options.Installation)
+            .TimestampTz(reviewed.UtcDateTime);
         return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
     }
 
@@ -60,11 +63,12 @@ public sealed partial class ManagedRecoveryRuntimeGate
     {
         await using var command = this.workload.CreateCommand(
             "SELECT restored_at FROM bifrost_allocation.managed_epoch WHERE installation = $1");
-        command.Parameters.AddWithValue(this.options.Installation);
-        return await command.ExecuteScalarAsync(cancellationToken) is DateTime at
-            ? at.Kind == DateTimeKind.Local ? new DateTimeOffset(at) : new DateTimeOffset(DateTime.SpecifyKind(at, DateTimeKind.Utc))
-            : null;
+        PgParamBuilder.For(command.Parameters).Text(this.options.Installation);
+        return await command.ExecuteScalarAsync(cancellationToken) is DateTime at ? NormalizeRestoredAt(at) : null;
     }
+
+    private static DateTimeOffset NormalizeRestoredAt(DateTime at) =>
+        at.Kind == DateTimeKind.Local ? new DateTimeOffset(at) : new DateTimeOffset(DateTime.SpecifyKind(at, DateTimeKind.Utc));
 
     /// <summary>Checks the send epoch and, while the restore mark is set, observes the effect at its destination.</summary>
     /// <returns>Null to release the send. Otherwise the observation that holds it back or releases it.</returns>

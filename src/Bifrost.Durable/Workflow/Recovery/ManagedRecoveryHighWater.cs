@@ -1,5 +1,8 @@
 using System.Globalization;
 using System.Text;
+using Bifrost.Buffers;
+using Bifrost.Concurrency;
+using Bifrost.Conventions;
 
 namespace Bifrost.Durable.Workflow.Recovery;
 
@@ -20,8 +23,10 @@ public interface IManagedRecoveryHighWater
 /// </remarks>
 public sealed class FileManagedRecoveryHighWater : IManagedRecoveryHighWater
 {
+    private static readonly KeyedAsyncMutex<string> Writers =
+        ProcessLifetime.Own(new KeyedAsyncMutex<string>(StringComparer.Ordinal)).Value;
+
     private readonly string directory;
-    private readonly SemaphoreSlim writer = new(1, 1);
 
     /// <summary>Stores the files in the directory, which is created when missing.</summary>
     public FileManagedRecoveryHighWater(string directory)
@@ -31,9 +36,11 @@ public sealed class FileManagedRecoveryHighWater : IManagedRecoveryHighWater
     }
 
     /// <inheritdoc />
-    public async ValueTask<long?> ReadAsync(string installation, CancellationToken cancellationToken = default)
+    public async ValueTask<long?> ReadAsync(string installation, CancellationToken cancellationToken = default) =>
+        await ReadFileAsync(this.PathOf(installation), cancellationToken);
+
+    private static async ValueTask<long?> ReadFileAsync(string path, CancellationToken cancellationToken)
     {
-        var path = this.PathOf(installation);
         if (!File.Exists(path))
         {
             return null;
@@ -49,33 +56,27 @@ public sealed class FileManagedRecoveryHighWater : IManagedRecoveryHighWater
     public async ValueTask WriteAsync(RecoveryEpoch epoch, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(epoch);
-        await this.writer.WaitAsync(cancellationToken);
-        try
+        var path = this.PathOf(epoch.Installation);
+        using var lease = await Writers.AcquireAsync(path, cancellationToken);
+        Directory.CreateDirectory(this.directory);
+        await using var exclusive = await LockAsync(path + ".lock", cancellationToken);
+        if (await ReadFileAsync(path, cancellationToken) is { } recorded && recorded >= epoch.Value)
         {
-            Directory.CreateDirectory(this.directory);
-            await using var exclusive = await LockAsync(this.PathOf(epoch.Installation) + ".lock", cancellationToken);
-            if (await this.ReadAsync(epoch.Installation, cancellationToken) is { } recorded && recorded >= epoch.Value)
-            {
-                return;
-            }
-
-            var path = this.PathOf(epoch.Installation);
-            var staged = $"{path}.{Guid.NewGuid():N}.staged";
-            await using (var stream = new FileStream(staged, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
-            {
-                await stream.WriteAsync(Encoding.UTF8.GetBytes(epoch.Value.ToString(CultureInfo.InvariantCulture)), cancellationToken);
-                await stream.FlushAsync(cancellationToken);
-            }
-
-            File.Move(staged, path, overwrite: true);
+            return;
         }
-        finally
+
+        var staged = $"{path}.{Guid.NewGuid():N}.staged";
+        await using (var stream = new FileStream(staged, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
         {
-            this.writer.Release();
+            await stream.WriteAsync(Encoding.UTF8.GetBytes(epoch.Value.ToString(CultureInfo.InvariantCulture)), cancellationToken);
+            await stream.FlushAsync(cancellationToken);
         }
+
+        File.Move(staged, path, overwrite: true);
     }
 
     /// <summary>Opens the lock file without sharing. Waits while another process holds it.</summary>
+    [RetryPolicy]
     private static async Task<FileStream> LockAsync(string path, CancellationToken cancellationToken)
     {
         while (true)
@@ -94,7 +95,7 @@ public sealed class FileManagedRecoveryHighWater : IManagedRecoveryHighWater
     private string PathOf(string installation)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(installation);
-        var name = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(installation)));
+        var name = Utf8Sha256.HexLower(installation);
         return Path.Combine(this.directory, "bifrost-managed-epoch-" + name);
     }
 }

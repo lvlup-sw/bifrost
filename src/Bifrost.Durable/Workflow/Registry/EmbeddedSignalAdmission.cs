@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.Text;
+using Bifrost.Collections;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Execution.Continuation;
 using Bifrost.Execution.Portable;
@@ -59,16 +60,13 @@ internal static class EmbeddedSignalAdmission
 
         byte[] payload = Encoding.UTF8.GetBytes(buffered.PayloadJson);
         var verdict = SignalPayloadAdmission.Decide(program.Functions, signal.PayloadSchema, digest, payload, adapter: null, buffered: true);
-        var key = WorkflowKernel.RunKey.From(run.Tenant, run.Workflow.Name, run.Workflow.Version, run.Scope);
-        var discard = verdict.Match<WorkflowKernel.WaitInput?>(
-            static (_, _) => null,
-            static _ => null,
-            _ => WorkflowKernel.WaitInput.DiscardSignal(key, buffered.Delivery));
-        if (discard is null)
+        if (!verdict.Match(static (_, _) => false, static _ => false, static _ => true))
         {
             return buffered;
         }
 
+        var key = WorkflowKernel.RunKey.From(run.Tenant, run.Workflow.Name, run.Workflow.Version, run.Scope);
+        var discard = WorkflowKernel.WaitInput.DiscardSignal(key, buffered.Delivery);
         await host.Kernel.ApplyWaitInputsAsync([discard], host.Options(host.Pool, waitForLock), cancellationToken);
         return null;
     }
@@ -86,6 +84,6 @@ internal static class EmbeddedSignalAdmission
     /// <summary>Gives the digest of a schema that the program of an activation pins, or null.</summary>
     private static string? SchemaDigest(WorkflowActivation activation, string schema) =>
         activation.PortableService?.Graph.Schemas is { IsDefault: false } schemas
-            ? schemas.FirstOrDefault(entry => string.Equals(entry.Id, schema, StringComparison.Ordinal))?.Digest
+            ? schemas.FirstOrDefault(schema, static (schema, entry) => string.Equals(entry.Id, schema, StringComparison.Ordinal))?.Digest
             : null;
 }

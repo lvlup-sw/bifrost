@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Collections;
 using Bifrost.Contracts;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Recovery;
@@ -307,13 +308,14 @@ internal sealed partial class DurableRemoteJobAdmission
             activations,
             dispatchRoutes,
             transactions.TerminalMessages,
-            () => transactions.Clock.GetUtcNow(),
-            (commit, token) => transactions.ExecuteScopedAsync(
+            transactions.Clock,
+            (transactions, intent.InvocationId, row.Tenant, row.Scope),
+            static (state, commit, token) => state.transactions.ExecuteScopedAsync(
                 ExecutionTransaction.Outcome,
-                intent.InvocationId,
+                state.InvocationId,
                 null,
-                new RecoveryScope(row.Tenant, row.Scope),
-                async (context, scopedToken) =>
+                new RecoveryScope(state.Tenant, state.Scope),
+                commit, static async (commit, context, scopedToken) =>
                 {
                     var committed = await EmbeddedWorkflowKernelStore.CommitKernelWorkStopAsync(context.Transaction, commit, scopedToken);
                     if (committed.Code == Kernel.WorkflowKernel.WaitInputCode.Applied)
@@ -370,7 +372,7 @@ internal sealed partial class DurableRemoteJobAdmission
         if (commit.Message is { } message)
         {
             await EmbeddedWorkflowKernelStore.FlushRelayWakesAsync(
-                [message.Wake], error => transactions.ReportOutboxFlushFailure(ExecutionTransaction.Outcome, Guid.Empty, error));
+                [message.Wake], transactions.ReportRelayWakeFailure);
         }
 
         if (transactions.EmbeddedKernel is { IsReady: true } kernelService)
@@ -420,7 +422,6 @@ internal sealed partial class DurableRemoteJobAdmission
         RemoteJobPrincipal principal,
         RetainedWorkSelection selection,
         Guid workId,
-        Func<JobKeyV1, ValueTask<bool>> allows,
         Dictionary<long, bool> granted,
         CancellationToken cancellationToken)
     {
@@ -430,13 +431,7 @@ internal sealed partial class DurableRemoteJobAdmission
             return null;
         }
 
-        long version = found.Intent.Job.Version;
-        if (!granted.TryGetValue(version, out bool allowed))
-        {
-            allowed = await allows(selection.Job with { Version = version });
-            granted[version] = allowed;
-        }
-
+        bool allowed = await this.AllowsVersionAsync(principal, selection, granted, found.Intent.Job.Version, cancellationToken);
         if (!allowed || found.Work.AdmittedAt < selection.AdmittedFrom || found.Work.AdmittedAt >= selection.AdmittedBefore)
         {
             return null;
@@ -451,7 +446,6 @@ internal sealed partial class DurableRemoteJobAdmission
         AllocationReceipt? afterCursor,
         List<JobStatusV1> existingVisible,
         bool hasMoreDocuments,
-        Func<JobKeyV1, ValueTask<bool>> allows,
         Dictionary<long, bool> granted,
         CancellationToken cancellationToken)
     {
@@ -491,11 +485,7 @@ internal sealed partial class DurableRemoteJobAdmission
                 }
 
                 long version = intent.Job.Version;
-                if (!granted.TryGetValue(version, out bool allowed))
-                {
-                    allowed = await allows(selection.Job with { Version = version });
-                    granted[version] = allowed;
-                }
+                var allowed = await this.AllowsVersionAsync(principal, selection, granted, version, cancellationToken);
 
                 if (!allowed)
                 {
@@ -509,9 +499,9 @@ internal sealed partial class DurableRemoteJobAdmission
                     continue;
                 }
 
-                if (kernelVisible.Count == selection.Limit)
+                hasMoreKernel = kernelVisible.Count == selection.Limit;
+                if (hasMoreKernel)
                 {
-                    hasMoreKernel = true;
                     break;
                 }
 
@@ -601,15 +591,17 @@ internal sealed partial class DurableRemoteJobAdmission
             return false;
         }
 
-        if (selection.WorkClass is { } requiredClass)
+        if (selection.WorkClass is not { } requiredClass)
         {
-            WorkflowWorkClass? effectiveClass = work.RunRow.Origin?.WorkClass is { } wc
-                ? (WorkflowWorkClass)wc
-                : dispatchRoutes?.Find(work.RunRow.GraphDigest, intent.Job)?.WorkClass;
-            if (effectiveClass != requiredClass)
-            {
-                return false;
-            }
+            return true;
+        }
+
+        WorkflowWorkClass? effectiveClass = work.RunRow.Origin?.WorkClass is { } wc
+            ? (WorkflowWorkClass)wc
+            : dispatchRoutes?.Find(work.RunRow.GraphDigest, intent.Job)?.WorkClass;
+        if (effectiveClass != requiredClass)
+        {
+            return false;
         }
 
         return true;
@@ -663,39 +655,22 @@ internal sealed partial class DurableRemoteJobAdmission
             EdgeKind kind,
             string targetDispatchNode)
         {
-            var visited = new HashSet<string>(StringComparer.Ordinal);
-            var queue = new Queue<string>();
-            foreach (var edge in dispatchNode.Edges)
-            {
-                if (edge is not null &&
-                    edge.Kind == kind &&
-                    edge.Target is { } target &&
-                    visited.Add(target))
-                {
-                    queue.Enqueue(target);
-                }
-            }
+            using var walk = BoundedGraphWalk<string>.Create(StringComparer.Ordinal, initialCapacity: Math.Max(8, table.Nodes.Count));
+            walk.EnqueueTargets(dispatchNode.Edges.AsSpan(), kind: kind);
 
-            while (queue.TryDequeue(out string? current))
+            while (walk.TryDequeueBfs(out string? current))
             {
                 if (string.Equals(current, targetDispatchNode, StringComparison.Ordinal))
                 {
                     return true;
                 }
 
-                if (!table.Nodes.TryGetValue(current, out var node) ||
-                    node.Kind is NodeKind.Dispatch or NodeKind.End)
+                if (!table.Nodes.TryGetValue(current, out var node) || node.Kind is NodeKind.Dispatch or NodeKind.End)
                 {
                     continue;
                 }
 
-                foreach (var edge in node.Edges)
-                {
-                    if (edge?.Target is { } nextTarget && visited.Add(nextTarget))
-                    {
-                        queue.Enqueue(nextTarget);
-                    }
-                }
+                walk.EnqueueTargets(node.Edges.AsSpan());
             }
 
             return false;

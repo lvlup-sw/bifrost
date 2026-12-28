@@ -70,32 +70,36 @@ internal static class RuntimeRewindReconciliation
         for (int i = 0; i < enumCount; i++)
         {
             var item = evidence.Enumerations[i];
-            if (item.Authority is not null)
+            if (item.Authority is null)
             {
-                if (enumerationsByAuthority.TryGetValue(item.Authority, out var existing))
-                {
-                    enumerationsByAuthority[item.Authority] = (existing.First, existing.Count + 1);
-                }
-                else
-                {
-                    enumerationsByAuthority.Add(item.Authority, (item, 1));
-                }
+                continue;
+            }
+
+            if (enumerationsByAuthority.TryGetValue(item.Authority, out var existing))
+            {
+                enumerationsByAuthority[item.Authority] = (existing.First, existing.Count + 1);
+            }
+            else
+            {
+                enumerationsByAuthority.Add(item.Authority, (item, 1));
             }
         }
 
         foreach (string authority in required)
         {
-            if (!enumerationsByAuthority.TryGetValue(authority, out var matched)
+            if (!(!enumerationsByAuthority.TryGetValue(authority, out var matched)
                 || matched.Count != 1
                 || !matched.First.Complete
                 || matched.First.After.Offset != TimeSpan.Zero
                 || matched.First.Through.Offset != TimeSpan.Zero
                 || matched.First.After > evidence.RestorePoint
-                || matched.First.Through < evidence.ObservedThrough)
+                || matched.First.Through < evidence.ObservedThrough))
             {
-                AddUniqueReason(ref reasons, "An independent authority could not enumerate the complete rewind interval.");
-                break;
+                continue;
             }
+
+            AddUniqueReason(ref reasons, "An independent authority could not enumerate the complete rewind interval.");
+            break;
         }
 
         int mutationCount = evidence.Mutations.Count;

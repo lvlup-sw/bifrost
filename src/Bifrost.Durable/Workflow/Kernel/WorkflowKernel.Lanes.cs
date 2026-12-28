@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Buffers;
 using Bifrost.Conventions;
 using Bifrost.Durable.Allocation;
 using Npgsql;
@@ -109,56 +110,68 @@ internal sealed class CarrierIntent
         PostgresAllocator.WriteFingerprint(request, fingerprint);
         var topology = limits.RelaxedPriority?.Bind();
         int stripeCount = topology?.StripeCount ?? 0;
-        int firstStripe = limits.FirstInFirstOut ? -10002
-            : limits.VirtualPriority?.PoolWide == true ? -10001
-            : stripeCount > 1 ? -stripeCount : 0;
+        int firstStripe = ResolveFirstStripe(limits, stripeCount);
 
-        var buffer = new System.Buffers.ArrayBufferWriter<byte>(320 + (request.Payload?.Length ?? 0));
-        using (var writer = new System.Text.Json.Utf8JsonWriter(buffer))
+        using var writerScope = PooledJsonWriterScope.Rent();
+        var writer = writerScope.Writer;
+        writer.WriteStartObject();
+        writer.WriteString("s", request.Scope);
+        writer.WriteString("o", request.OperationKey);
+        writer.WriteString("f", Convert.ToHexStringLower(fingerprint));
+        writer.WriteString("p", request.Payload ?? string.Empty);
+        writer.WriteNumber("d", windowMicroseconds);
+        writer.WriteNumber("r", priority);
+        writer.WriteString("k", request.FairnessKey ?? string.Empty);
+        writer.WriteNumber("t", firstStripe);
+        if (limits.VirtualPriority is { } rank)
         {
-            writer.WriteStartObject();
-            writer.WriteString("s", request.Scope);
-            writer.WriteString("o", request.OperationKey);
-            writer.WriteString("f", Convert.ToHexStringLower(fingerprint));
-            writer.WriteString("p", request.Payload ?? string.Empty);
-            writer.WriteNumber("d", windowMicroseconds);
-            writer.WriteNumber("r", priority);
-            writer.WriteString("k", request.FairnessKey ?? string.Empty);
-            writer.WriteNumber("t", firstStripe);
-            if (limits.VirtualPriority is { } rank)
-            {
-                writer.WriteNumber("v", rank.Offset(request.WorkClass));
-            }
-
-            writer.WriteBoolean("c", limits.Capacity is not null);
-            if (request.FairnessKey is { } fairnessKey)
-            {
-                writer.WriteString("q", fairnessKey);
-            }
-
-            if (firstGrantDelay is { } grantDelay)
-            {
-                writer.WriteNumber("a", grantDelay.Ticks / TimeSpan.TicksPerMicrosecond);
-            }
-
-            writer.WriteBoolean("n", request.IsContinuation && limits.ContinuationBurst > 0);
-            writer.WriteNumber("cp", pending.PoolCeiling(request.WorkClass));
-            writer.WriteNumber("ct", pending.TenantCeiling(request.WorkClass));
-            writer.WriteNumber("fp", limits.FairnessKey?.Pending ?? 0);
-            writer.WriteNumber("fc", limits.FairnessKey?.Concurrency ?? 0);
-            writer.WriteString("vp", limits.OrderingIdentity);
-            writer.WriteNumber("rv", topology is null ? 0 : Bifrost.Execution.RelaxedDispatchTopology.AlgorithmVersion);
-            writer.WriteNumber("rs", topology?.SizingInput ?? 0);
-            writer.WriteBoolean("re", topology?.ExplicitSizing ?? false);
-            writer.WriteNumber("rn", stripeCount);
-            writer.WriteNumber("wc", pending.Pool);
-            writer.WriteNumber("tc", pending.PerTenant);
-            writer.WriteNumber("lp", limits.Pool);
-            writer.WriteNumber("lt", limits.PerTenant);
-            writer.WriteEndObject();
+            writer.WriteNumber("v", rank.Offset(request.WorkClass));
         }
 
-        return new CarrierIntent(request, pending, limits, System.Text.Encoding.UTF8.GetString(buffer.WrittenSpan));
+        writer.WriteBoolean("c", limits.Capacity is not null);
+        if (request.FairnessKey is { } fairnessKey)
+        {
+            writer.WriteString("q", fairnessKey);
+        }
+
+        if (firstGrantDelay is { } grantDelay)
+        {
+            writer.WriteNumber("a", grantDelay.Ticks / TimeSpan.TicksPerMicrosecond);
+        }
+
+        writer.WriteBoolean("n", request.IsContinuation && limits.ContinuationBurst > 0);
+        writer.WriteNumber("cp", pending.PoolCeiling(request.WorkClass));
+        writer.WriteNumber("ct", pending.TenantCeiling(request.WorkClass));
+        writer.WriteNumber("fp", limits.FairnessKey?.Pending ?? 0);
+        writer.WriteNumber("fc", limits.FairnessKey?.Concurrency ?? 0);
+        writer.WriteString("vp", limits.OrderingIdentity);
+        writer.WriteNumber("rv", topology is null ? 0 : Bifrost.Execution.RelaxedDispatchTopology.AlgorithmVersion);
+        writer.WriteNumber("rs", topology?.SizingInput ?? 0);
+        writer.WriteBoolean("re", topology?.ExplicitSizing ?? false);
+        writer.WriteNumber("rn", stripeCount);
+        writer.WriteNumber("wc", pending.Pool);
+        writer.WriteNumber("tc", pending.PerTenant);
+        writer.WriteNumber("lp", limits.Pool);
+        writer.WriteNumber("lt", limits.PerTenant);
+        writer.WriteEndObject();
+        writer.Flush();
+
+        return new CarrierIntent(request, pending, limits, System.Text.Encoding.UTF8.GetString(writerScope.WrittenSpan));
+    }
+
+    private static int ResolveFirstStripe(AllocationLimits limits, int stripeCount)
+    {
+        if (limits.FirstInFirstOut)
+        {
+            return -10002;
+        }
+
+        if (limits.VirtualPriority?.PoolWide == true)
+        {
+            return -10001;
+        }
+
+        return stripeCount > 1 ? -stripeCount : 0;
     }
 
     /// <summary>
@@ -188,25 +201,24 @@ internal sealed class CarrierIntent
     internal static string KernelPayload(WorkflowKernel.Run run, PinnedSelection selection)
     {
         ArgumentNullException.ThrowIfNull(selection);
-        var buffer = new System.Buffers.ArrayBufferWriter<byte>(64 + run.WorkflowName.Length + run.Scope.Length);
-        using (var writer = new System.Text.Json.Utf8JsonWriter(buffer))
+        using var writerScope = PooledJsonWriterScope.Rent();
+        var writer = writerScope.Writer;
+        writer.WriteStartObject();
+        writer.WriteStartObject("bifrost.kernel.run");
+        writer.WriteString("w", run.WorkflowName);
+        writer.WriteNumber("v", run.WorkflowVersion);
+        writer.WriteString("s", run.Scope);
+        writer.WriteEndObject();
+        if (!selection.IsEmpty)
         {
-            writer.WriteStartObject();
-            writer.WriteStartObject("bifrost.kernel.run");
-            writer.WriteString("w", run.WorkflowName);
-            writer.WriteNumber("v", run.WorkflowVersion);
-            writer.WriteString("s", run.Scope);
-            writer.WriteEndObject();
-            if (!selection.IsEmpty)
-            {
-                writer.WritePropertyName(PinnedSelection.PropertyName);
-                selection.Write(writer);
-            }
-
-            writer.WriteEndObject();
+            writer.WritePropertyName(PinnedSelection.PropertyName);
+            selection.Write(writer);
         }
 
-        return System.Text.Encoding.UTF8.GetString(buffer.WrittenSpan);
+        writer.WriteEndObject();
+        writer.Flush();
+
+        return System.Text.Encoding.UTF8.GetString(writerScope.WrittenSpan);
     }
 
     /// <summary>
@@ -219,12 +231,12 @@ internal sealed class CarrierIntent
     internal static bool TryReadKernelSelection(string? payload, out PinnedSelection selection)
     {
         selection = PinnedSelection.None;
-        if (!TryReadKernelPayload(payload, out _, out _, out _))
+        if (payload is null || !TryReadKernelPayload(payload, out _, out _, out _))
         {
             return false;
         }
 
-        using var document = System.Text.Json.JsonDocument.Parse(payload!);
+        using var document = System.Text.Json.JsonDocument.Parse(payload);
         if (!document.RootElement.TryGetProperty(PinnedSelection.PropertyName, out var pinned))
         {
             return true;
@@ -271,8 +283,8 @@ internal sealed class CarrierIntent
                 return false;
             }
 
-            workflowName = name.GetString()!;
-            scope = runScope.GetString()!;
+            workflowName = name.GetString() ?? string.Empty;
+            scope = runScope.GetString() ?? string.Empty;
             return workflowName.Length > 0 && scope.Length > 0;
         }
         catch (System.Text.Json.JsonException)
@@ -354,13 +366,12 @@ internal sealed record PinnedSelection
     /// <returns>The JSON text.</returns>
     internal string Describe()
     {
-        var buffer = new System.Buffers.ArrayBufferWriter<byte>(128);
-        using (var writer = new System.Text.Json.Utf8JsonWriter(buffer))
-        {
-            this.Write(writer);
-        }
+        using var writerScope = PooledJsonWriterScope.Rent();
+        var writer = writerScope.Writer;
+        this.Write(writer);
+        writer.Flush();
 
-        return System.Text.Encoding.UTF8.GetString(buffer.WrittenSpan);
+        return System.Text.Encoding.UTF8.GetString(writerScope.WrittenSpan);
     }
 
     /// <summary>Writes the choices as one JSON object, with a member only for each choice that is pinned.</summary>
@@ -438,36 +449,14 @@ internal sealed record PinnedSelection
 
         try
         {
-            var operations = new List<KeyValuePair<string, string>>();
-            if (element.TryGetProperty("op", out var named))
-            {
-                foreach (var operation in named.EnumerateObject())
-                {
-                    operations.Add(new(operation.Name, operation.Value.GetString()!));
-                }
-
-                operations.Sort(static (a, b) => string.CompareOrdinal(a.Key, b.Key));
-            }
-
-            StandaloneSubmissionPolicy? submission = null;
-            if (element.TryGetProperty("sb", out var sb))
-            {
-                submission = new StandaloneSubmissionPolicy(
-                    sb.TryGetProperty("d", out var d) ? new DateTimeOffset(d.GetInt64(), TimeSpan.Zero) : null,
-                    sb.TryGetProperty("n", out var n) ? new DateTimeOffset(n.GetInt64(), TimeSpan.Zero) : null,
-                    (Bifrost.Durable.Workflow.WorkflowWorkClass)sb.GetProperty("c").GetInt32(),
-                    sb.TryGetProperty("m", out var m) ? m.GetInt32() : null,
-                    sb.GetProperty("x").GetBoolean());
-            }
-
             return new PinnedSelection
             {
                 DependencyKey = element.TryGetProperty("dk", out var dk) ? dk.GetString() : null,
-                Operations = operations,
+                Operations = ReadPinnedOperations(element),
                 ExternalWork = element.TryGetProperty("xt", out var xt)
                     ? new Bifrost.Core.DispatchExternalWorkOptions(TimeSpan.FromTicks(xt.GetInt64()), element.GetProperty("xr").GetBoolean())
                     : null,
-                Submission = submission,
+                Submission = ReadPinnedSubmission(element),
                 FairnessKey = element.TryGetProperty("fk", out var fk) ? fk.GetString() : null,
                 InheritedEffectId = element.TryGetProperty("ie", out var ie) ? ie.GetGuid() : null,
             };
@@ -476,6 +465,26 @@ internal sealed record PinnedSelection
         {
             return null;
         }
+    }
+
+    private static List<KeyValuePair<string, string>> ReadPinnedOperations(System.Text.Json.JsonElement element) =>
+        element.TryGetProperty("op", out var named)
+            ? CanonicalJson.ReadStringProperties(named, "Pinned operation resource must be a string.")
+            : [];
+
+    private static StandaloneSubmissionPolicy? ReadPinnedSubmission(System.Text.Json.JsonElement element)
+    {
+        if (!element.TryGetProperty("sb", out var sb))
+        {
+            return null;
+        }
+
+        return new StandaloneSubmissionPolicy(
+            sb.TryGetProperty("d", out var d) ? new DateTimeOffset(d.GetInt64(), TimeSpan.Zero) : null,
+            sb.TryGetProperty("n", out var n) ? new DateTimeOffset(n.GetInt64(), TimeSpan.Zero) : null,
+            (Bifrost.Durable.Workflow.WorkflowWorkClass)sb.GetProperty("c").GetInt32(),
+            sb.TryGetProperty("m", out var m) ? m.GetInt32() : null,
+            sb.GetProperty("x").GetBoolean());
     }
 }
 
@@ -566,6 +575,26 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
     protected abstract ValueTask ReturnWorkflowBatchConnectionAsync(NpgsqlConnection connection, bool rented, bool faulted);
 
+    /// <summary>
+    /// Returns one lane connection after its commands have closed. Only a completed batch may retain
+    /// the session. A failed return propagates to the caller without attempting another return.
+    /// </summary>
+    [MustScopeResource]
+    [ResourcePrimitive]
+    private struct BatchConnectionScope(
+        WorkflowKernel<TPayload, TSnapshot> owner,
+        (NpgsqlConnection Connection, bool Rented) opened) : IAsyncDisposable
+    {
+        private bool reusable;
+
+        internal readonly NpgsqlConnection Connection => opened.Connection;
+
+        internal void MarkReusable() => this.reusable = true;
+
+        public readonly ValueTask DisposeAsync() =>
+            owner.ReturnWorkflowBatchConnectionAsync(opened.Connection, opened.Rented, faulted: !this.reusable);
+    }
+
     protected abstract void CacheResidentGrantPayload(Guid invocationId, TPayload payload);
 
     protected virtual void EvictResidentGrantPayload(Guid invocationId)
@@ -614,7 +643,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
         internal abstract string? DeadlineUtc { get; }
 
-        // Bounds admission only. The workflow's execution deadline remains independent.
+        /// <summary>Gets the deadline that bounds admission only while keeping the workflow's execution deadline independent.</summary>
         internal DateTimeOffset? AdmissionDeadline { get; init; }
 
         internal abstract string Status { get; }

@@ -1,12 +1,12 @@
 using System.Globalization;
-using System.Security.Cryptography;
-using System.Text;
 
 using Npgsql;
 
+using Bifrost.Buffers;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
 using Bifrost.Execution.Scheduling;
+using Bifrost.Postgres;
 using Bifrost.Services.Scheduling;
 
 namespace Bifrost.Durable.Workflow.Scheduling;
@@ -29,13 +29,13 @@ public sealed partial class PostgresWorkflowScheduleJournal
         var ids = ScheduleDeliveryRules.ArchiveIds(scope, occurrenceIds);
         var cutoff = ScheduleOccurrenceCalculator.CanonicalUtc(admissionCutoff);
         var recoveryScope = GetRecoveryScope(scope);
-        var operation = new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(
-            string.Create(CultureInfo.InvariantCulture, $"schedule-archive-v1\0{recoveryScope.Scope}\0{cutoff.UtcTicks}\0{string.Join("\0", ids)}")))
-            .AsSpan(0, 16));
+        var operation = Utf8Sha256.DeterministicGuid(
+            string.Create(CultureInfo.InvariantCulture, $"schedule-archive-v1\0{recoveryScope.Scope}\0{cutoff.UtcTicks}\0{string.Join("\0", ids)}"));
 
         await using var permit = dryRun ? null : await this.EnterRecoveryAsync(recoveryScope, RecoveryMutation.WorkflowWrite, operation,
             cancellationToken);
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         const string archive = "WITH candidates AS (SELECT id, body " + ArchiveSelection + """
             FOR UPDATE
@@ -48,7 +48,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
         """;
         await using var command = new NpgsqlCommand(dryRun ? "SELECT id " + ArchiveSelection : archive, connection, transaction);
         BindScope(command, scope);
-        command.Parameters.AddWithValue(ids);
+        PgParamBuilder.For(command.Parameters).TextArray(ids);
         Timestamp(command, cutoff);
         var matches = new List<string>(ids.Length);
         await using (var reader = await command.ExecuteReaderAsync(cancellationToken))

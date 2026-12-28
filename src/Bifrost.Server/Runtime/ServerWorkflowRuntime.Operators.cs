@@ -11,6 +11,7 @@ using Bifrost.Client;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Durable.Workflow.Registry;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Contracts.Generated;
 using Npgsql;
@@ -46,8 +47,8 @@ public sealed partial class ServerWorkflowRuntime
 
         long priorGeneration;
         string allocatorScope = FormatWorkflowAllocatorScope(workflowName, workflowVersion, scope);
-        await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
-        await using (var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
+        await using (var connScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken))
+        await using (var tx = await connScope.Connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
         {
             var locked = await LockWorkflowRunAsync(tx, tenant, workflowName, workflowVersion, scope, cancellationToken)
                 ?? throw new KeyNotFoundException($"Workflow run '{workflowName}@{workflowVersion}/{scope}' does not exist.");
@@ -104,7 +105,7 @@ public sealed partial class ServerWorkflowRuntime
                 locked.DeploymentId,
                 cancellationToken);
 
-            await tx.CommitAsync(cancellationToken);
+            await FencedCommit.CommitOnceAsync(tx, cancellationToken);
         }
 
         _ = this.stepExecutor.CancelActiveStreams(tenant, allocatorScope, priorGeneration);
@@ -238,8 +239,8 @@ public sealed partial class ServerWorkflowRuntime
             : null;
         DateTimeOffset? resumedWaitTimeoutAt = null;
         string allocatorScope = FormatWorkflowAllocatorScope(workflowName, workflowVersion, scope);
-        await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
-        await using (var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
+        await using (var connScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken))
+        await using (var tx = await connScope.Connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
         {
             var locked = await LockWorkflowRunAsync(tx, tenant, workflowName, workflowVersion, scope, cancellationToken);
             if (locked is null || locked.Generation != current.Generation || locked.Revision != current.Revision || locked.Status != ServerWorkflowRunStatus.Paused)
@@ -329,7 +330,7 @@ public sealed partial class ServerWorkflowRuntime
                 targetDeploymentId,
                 cancellationToken);
 
-            await tx.CommitAsync(cancellationToken);
+            await FencedCommit.CommitOnceAsync(tx, cancellationToken);
         }
 
         if (nextDispatch is not null && !string.IsNullOrWhiteSpace(nextNode))
@@ -350,8 +351,10 @@ public sealed partial class ServerWorkflowRuntime
                 nextDispatch,
                 cancellationToken,
                 hydratePriorMemos: true);
+            return (await this.QueryWorkflowStateAsync(tenant, workflowName, workflowVersion, scope, cancellationToken))!;
         }
-        else if (nextStatus == ServerWorkflowRunStatus.Waiting)
+
+        if (nextStatus == ServerWorkflowRunStatus.Waiting)
         {
             if (resumedWaitTimeoutAt is { } waitDue)
             {
@@ -362,7 +365,8 @@ public sealed partial class ServerWorkflowRuntime
             return await this.DrainBufferedSignalsAsync(tenant, workflowName, workflowVersion, scope, cancellationToken)
                 ?? (await this.QueryWorkflowStateAsync(tenant, workflowName, workflowVersion, scope, cancellationToken))!;
         }
-        else if (IsSettledForAttach(nextStatus))
+
+        if (IsSettledForAttach(nextStatus))
         {
             this.PulseAttachWaiters(tenant, workflowName, workflowVersion, scope);
         }
@@ -506,8 +510,8 @@ public sealed partial class ServerWorkflowRuntime
 
         string allocatorScope = FormatWorkflowAllocatorScope(workflowName, workflowVersion, scope);
         DateTimeOffset? restartedWaitDue = null;
-        await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
-        await using (var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
+        await using (var connScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken))
+        await using (var tx = await connScope.Connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
         {
             var locked = await LockWorkflowRunAsync(tx, tenant, workflowName, workflowVersion, scope, cancellationToken)
                 ?? throw new KeyNotFoundException($"Workflow run '{workflowName}@{workflowVersion}/{scope}' does not exist.");
@@ -603,7 +607,7 @@ public sealed partial class ServerWorkflowRuntime
                 targetDeploymentId,
                 cancellationToken);
 
-            await tx.CommitAsync(cancellationToken);
+            await FencedCommit.CommitOnceAsync(tx, cancellationToken);
         }
 
         _ = this.stepExecutor.CancelActiveStreams(tenant, allocatorScope, priorGeneration);
@@ -834,11 +838,12 @@ public sealed partial class ServerWorkflowRuntime
             actor,
             target.Digest,
             result,
-            resolved =>
+            (owner: this, lane, row.RunId, target.Digest, plan.Node),
+            static (state, resolved) =>
             {
-                lane.Kernel.RecordQueuedWaiterAdded();
-                this.ArmLocalWakeTimer(this.clock.GetUtcNow(), notifyPeers: true, lane.Name);
-                return new DurableReviewResolved(row.RunId, resolved.Generation.Value, target.Digest, plan.Node, false, false);
+                state.lane.Kernel.RecordQueuedWaiterAdded();
+                state.owner.ArmLocalWakeTimer(state.owner.clock.GetUtcNow(), notifyPeers: true, state.lane.Name);
+                return new DurableReviewResolved(state.RunId, resolved.Generation.Value, state.Digest, state.Node, false, false);
             },
             cancellationToken);
     }
@@ -889,15 +894,16 @@ public sealed partial class ServerWorkflowRuntime
             actor,
             expectedTargetDigest: null,
             result,
-            resolved =>
+            (owner: this, key, row.RunId),
+            static (state, resolved) =>
             {
                 if (resolved.ParentReleased)
                 {
-                    this.ArmLocalWakeTimer(resolved.Now, notifyPeers: true);
+                    state.owner.ArmLocalWakeTimer(resolved.Now, notifyPeers: true);
                 }
 
-                this.PulseAttachWaiters(key.Tenant, key.WorkflowName, key.WorkflowVersion, key.Scope);
-                return new DurableReviewResolved(row.RunId, resolved.Generation.Value, null, null, false, resolved.ParentReleased);
+                state.owner.PulseAttachWaiters(state.key.Tenant, state.key.WorkflowName, state.key.WorkflowVersion, state.key.Scope);
+                return new DurableReviewResolved(state.RunId, resolved.Generation.Value, null, null, false, resolved.ParentReleased);
             },
             cancellationToken);
     }

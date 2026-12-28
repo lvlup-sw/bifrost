@@ -14,8 +14,12 @@ using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Threading.Channels;
 
+using Bifrost.Buffers;
+using Bifrost.Concurrency;
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
+using Bifrost.Conventions;
+using Bifrost.Durable.Workflow;
 
 namespace Bifrost.Server;
 
@@ -38,10 +42,9 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
     private readonly ConcurrentDictionary<(string Tenant, string DeploymentId, string GraphDigest), Channel<PendingItem>> lanes = new();
     private readonly ConcurrentDictionary<(string Tenant, string DeploymentId, string BindingId), string> pointerHints = new();
     private readonly ConcurrentDictionary<(string Tenant, string DeploymentId, string WorkflowName, int WorkflowVersion), CachedWorkflowStartDescriptor> workflowStartDescriptors = new();
-    private readonly CancellationTokenSource shutdownCts = new();
-    private readonly ConcurrentBag<Task> pumpTasks = [];
+    private readonly TrackedLoopOwner pumps = new();
     private readonly object admissionGate = new();
-    private int disposed;
+    private TaskCompletionSource? shutdown;
     private int clientStripeCursor;
     private long sentBatchCount;
 
@@ -94,10 +97,9 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
         this.unaryTimeout = unaryTimeout;
     }
 
-    private HttpClient SelectHttpClient() =>
-        this.httpClients.Length == 1
-            ? this.httpClients[0]
-            : this.httpClients[(uint)Interlocked.Increment(ref this.clientStripeCursor) % (uint)this.httpClients.Length];
+    private uint NextClientStripe() => this.httpClients.Length == 1
+        ? 0
+        : (uint)Interlocked.Increment(ref this.clientStripeCursor) % (uint)this.httpClients.Length;
 
     internal long SentBatchCount => Interlocked.Read(ref this.sentBatchCount);
 
@@ -185,13 +187,11 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
         }
 
         string? fairnessKey = null;
-        if (descriptor.FairnessKeyJsonPointer is { } fkPtr)
+        if (descriptor.FairnessKeyJsonPointer is { } fkPtr &&
+            (!Rfc6901JsonPointer.TryExtractScalarKey(validatedStatePayload, fkPtr, out fairnessKey) ||
+             string.IsNullOrWhiteSpace(fairnessKey)))
         {
-            if (!Rfc6901JsonPointer.TryExtractScalarKey(validatedStatePayload, fkPtr, out fairnessKey) ||
-                string.IsNullOrWhiteSpace(fairnessKey))
-            {
-                return false;
-            }
+            return false;
         }
 
         int deadlineSeconds = descriptor.DefaultDeadlineSeconds is > 0 ? descriptor.DefaultDeadlineSeconds.Value : 3600;
@@ -295,38 +295,28 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(deploymentId);
         ArgumentException.ThrowIfNullOrWhiteSpace(graphDigest);
         ArgumentNullException.ThrowIfNull(item);
+        cancellationToken.ThrowIfCancellationRequested();
 
         var tcs = new TaskCompletionSource<BindingEvaluateResultV1>(TaskCreationOptions.RunContinuationsAsynchronously);
         var pending = new PendingItem(item, Activity.Current?.Context ?? default, tcs);
         var laneKey = (tenant, deploymentId, graphDigest);
 
-        if (Volatile.Read(ref this.disposed) == 0
-            && this.lanes.TryGetValue(laneKey, out var existingChannel)
-            && existingChannel.Writer.TryWrite(pending))
+        if (Volatile.Read(ref this.shutdown) is not null
+            || !this.lanes.TryGetValue(laneKey, out var existingChannel)
+            || !existingChannel.Writer.TryWrite(pending))
+        {
+            this.Admit(laneKey, pending);
+        }
+
+        try
         {
             return await tcs.Task.WaitAsync(cancellationToken);
         }
-
-        lock (this.admissionGate)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            ObjectDisposedException.ThrowIf(this.disposed != 0, this);
-            var channel = this.lanes.GetOrAdd(
-                laneKey,
-                key =>
-                {
-                    var created = Channel.CreateUnbounded<PendingItem>(new UnboundedChannelOptions
-                    {
-                        SingleReader = true,
-                        SingleWriter = false,
-                    });
-                    this.pumpTasks.Add(this.RunBatchPumpAsync(key.Tenant, key.DeploymentId, key.GraphDigest, created.Reader));
-                    return created;
-                });
-
-            ObjectDisposedException.ThrowIf(!channel.Writer.TryWrite(pending), this);
+            tcs.TrySetCanceled(cancellationToken);
+            throw;
         }
-
-        return await tcs.Task.WaitAsync(cancellationToken);
     }
 
     /// <summary>Sends an explicit batch directly to <c>POST /bifrost/v1/bindings:evaluate</c> over HTTP/2.</summary>
@@ -341,6 +331,9 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
         ArgumentNullException.ThrowIfNull(request);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref this.shutdown) is not null, this);
+        cancellationToken.ThrowIfCancellationRequested();
+
         Uri baseUri = this.endpointResolver is IAsyncServerHandlerEndpointResolver asyncResolver
             ? await asyncResolver.ResolveEndpointAsync(tenant, request.DeploymentId, jobKey: null, cancellationToken)
             : this.endpointResolver.ResolveEndpoint(tenant, request.DeploymentId);
@@ -353,293 +346,246 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
 
         using var httpRequest = Http2RelayClient.CreateRequest(HttpMethod.Post, targetUri);
         BifrostServerTelemetry.InjectTraceContext(httpRequest, activity, out _, out _);
-        using var pooledBody = new HttpStepExecutor.PooledUtf8BufferWriter(4096, returnToPoolOnDispose: false);
-        bool sendStarted = false;
-        using var timeoutCts = cancellationToken.CanBeCanceled
-            ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
-            : new CancellationTokenSource();
+        using var pooledBody = new PooledByteBufferWriter(4096);
+        if (!HttpStepExecutor.TryWriteFastBindingBatchRequest(pooledBody, request))
+        {
+            HttpStepExecutor.SerializeToBuffer(pooledBody, request, ServerWireJson.BindingEvaluateBatchRequestV1);
+        }
+
+        httpRequest.Content = new ReadOnlyMemoryContent(pooledBody.WrittenMemory);
+        httpRequest.Content.Headers.ContentType = JsonContentTypeHeader;
+        using var deadline = DeadlineScope.Start(cancellationToken, this.unaryTimeout);
         try
         {
-            if (!HttpStepExecutor.TryWriteFastBindingBatchRequest(pooledBody, request))
-            {
-                HttpStepExecutor.SerializeToBuffer(pooledBody, request, ServerWireJson.BindingEvaluateBatchRequestV1);
-            }
-
-            httpRequest.Content = new ReadOnlyMemoryContent(pooledBody.WrittenMemory);
-            httpRequest.Content.Headers.ContentType = JsonContentTypeHeader;
-
-            timeoutCts.CancelAfter(this.unaryTimeout);
-            var effectiveToken = timeoutCts.Token;
-
             Interlocked.Increment(ref this.sentBatchCount);
-            sendStarted = true;
-            using var response = await this.SelectHttpClient().SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, effectiveToken);
-            pooledBody.MarkConfirmedConsumed();
+            pooledBody.MarkSendStarted();
+            using var response = await this.httpClients[this.NextClientStripe()].SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
             response.EnsureSuccessStatusCode();
-            await using var responseStream = await response.Content.ReadAsStreamAsync(effectiveToken);
-            byte[] rented = ArrayPool<byte>.Shared.Rent(4096);
-            try
-            {
-                int total = 0;
-                while (true)
-                {
-                    if (total == rented.Length)
-                    {
-                        byte[] grown = ArrayPool<byte>.Shared.Rent(rented.Length * 2);
-                        rented.AsSpan(0, total).CopyTo(grown);
-                        ArrayPool<byte>.Shared.Return(rented);
-                        rented = grown;
-                    }
-
-                    int n = await responseStream.ReadAsync(rented.AsMemory(total, rented.Length - total), effectiveToken);
-                    if (n == 0)
-                    {
-                        break;
-                    }
-
-                    total += n;
-                }
-
-                if (total == 0)
-                {
-                    throw new InvalidOperationException("Handler returned an empty bindings:evaluate response.");
-                }
-
-                ReadOnlySpan<byte> payload = rented.AsSpan(0, total);
-                if (payload.Length >= 3 && payload[0] == 0xEF && payload[1] == 0xBB && payload[2] == 0xBF)
-                {
-                    payload = payload[3..];
-                }
-
-                if (HttpStepExecutor.TryReadFastBindingBatchResponse(payload, out var fastResponse))
-                {
-                    return fastResponse!;
-                }
-
-                return JsonSerializer.Deserialize(payload, ServerWireJson.BindingEvaluateBatchResponseV1)
-                    ?? throw new InvalidOperationException("Handler returned an empty bindings:evaluate response.");
-            }
-            finally
-            {
-                ArrayPool<byte>.Shared.Return(rented);
-            }
+            pooledBody.MarkConfirmedConsumed();
+            using var body = await BoundedStreamReader.ReadToPooledWriterAsync(response.Content, BoundedStreamReader.DefaultMaxBytes, deadline.Token);
+            return ReadBatchResponse(BoundedStreamReader.StripUtf8Bom(body.WrittenSpan));
         }
-        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested && timeoutCts.IsCancellationRequested)
+        catch (OperationCanceledException ex)
         {
-            throw new TimeoutException(
-                $"Handler unary bindings:evaluate request for deployment '{request.DeploymentId}' exceeded timeout ({this.unaryTimeout}).",
-                ex);
-        }
-        finally
-        {
-            if (!sendStarted)
-            {
-                pooledBody.MarkConfirmedConsumed();
-            }
+            throw deadline.Translate(ex, $"Handler unary bindings:evaluate request for deployment '{request.DeploymentId}' exceeded timeout ({this.unaryTimeout}).");
         }
     }
 
+    private static BindingEvaluateBatchResponseV1 ReadBatchResponse(ReadOnlySpan<byte> payload)
+    {
+        const string EmptyResponse = "Handler returned an empty bindings:evaluate response.";
+        if (payload.IsEmpty)
+        {
+            throw new InvalidOperationException(EmptyResponse);
+        }
+
+        if (HttpStepExecutor.TryReadFastBindingBatchResponse(payload, out var fastResponse))
+        {
+            return fastResponse!;
+        }
+
+        return JsonSerializer.Deserialize(payload, ServerWireJson.BindingEvaluateBatchResponseV1)
+            ?? throw new InvalidOperationException(EmptyResponse);
+    }
+
     /// <inheritdoc/>
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync() =>
+        new(TrackedLoopOwner.StopOnceAsync(ref this.shutdown, this, static owner => owner.StopAsync()));
+
+    private async Task StopAsync()
     {
         lock (this.admissionGate)
         {
-            if (this.disposed != 0)
-            {
-                return;
-            }
-
-            this.disposed = 1;
             foreach (var channel in this.lanes.Values)
             {
                 channel.Writer.TryComplete();
             }
         }
 
-        await this.shutdownCts.CancelAsync();
-
-        try
-        {
-            await Task.WhenAll(this.pumpTasks);
-        }
-        catch (OperationCanceledException)
-        {
-        }
-
-        this.shutdownCts.Dispose();
-        if (this.ownsHttpClient)
-        {
-            for (int i = 0; i < this.httpClients.Length; i++)
-            {
-                this.httpClients[i].Dispose();
-            }
-        }
+        using var owned = new Http2RelayClient.OwnedResources(this.ownsHttpClient ? this.httpClients : null);
+        await this.pumps.DisposeAsync();
     }
 
     private const int MaxConcurrentInFlightBatchesPerLane = 4;
 
-    private async Task RunBatchPumpAsync(string tenant, string deploymentId, string graphDigest, ChannelReader<PendingItem> reader)
+    private void Admit((string Tenant, string DeploymentId, string GraphDigest) laneKey, PendingItem pending)
+    {
+        lock (this.admissionGate)
+        {
+            ObjectDisposedException.ThrowIf(this.shutdown is not null, this);
+            var channel = this.lanes.GetOrAdd(laneKey, static (key, owner) => owner.CreateLane(key), this);
+            ObjectDisposedException.ThrowIf(!channel.Writer.TryWrite(pending), this);
+        }
+    }
+
+    private Channel<PendingItem> CreateLane((string Tenant, string DeploymentId, string GraphDigest) key)
+    {
+        var channel = Channel.CreateUnbounded<PendingItem>(new UnboundedChannelOptions
+        {
+            SingleReader = true,
+            SingleWriter = false,
+        });
+        _ = this.pumps.StartLoop(
+            (Owner: this, Key: key, channel.Reader),
+            static (lane, token) => lane.Owner.RunBatchPumpAsync(lane.Key, lane.Reader, token));
+        return channel;
+    }
+
+    private async Task RunBatchPumpAsync(
+        (string Tenant, string DeploymentId, string GraphDigest) key,
+        ChannelReader<PendingItem> reader,
+        CancellationToken token)
     {
         var batch = new List<PendingItem>(this.maxBatchSize);
-        var inFlightGate = new SemaphoreSlim(MaxConcurrentInFlightBatchesPerLane, MaxConcurrentInFlightBatchesPerLane);
-        var token = this.shutdownCts.Token;
-        try
+        await using var inFlight = new TrackedLoopOwner();
+        using var pending = new PendingLane(reader);
+        while (await reader.WaitToReadAsync(CancellationToken.None))
         {
-            while (await reader.WaitToReadAsync(CancellationToken.None))
-            {
-                await inFlightGate.WaitAsync(CancellationToken.None);
-                batch.Clear();
-                while (batch.Count < this.maxBatchSize && reader.TryRead(out var next))
-                {
-                    batch.Add(next);
-                }
-
-                if (batch.Count == 0)
-                {
-                    inFlightGate.Release();
-                    continue;
-                }
-
-                if (batch.Count < 8 && !token.IsCancellationRequested)
-                {
-                    await Task.Yield();
-                    while (batch.Count < this.maxBatchSize && reader.TryRead(out var more))
-                    {
-                        batch.Add(more);
-                    }
-                }
-
-                if (token.IsCancellationRequested)
-                {
-                    inFlightGate.Release();
-                    var disposedError = new ObjectDisposedException(nameof(HttpRemoteContinuationBindings));
-                    foreach (var entry in batch)
-                    {
-                        entry.Completion.TrySetException(disposedError);
-                    }
-
-                    continue;
-                }
-
-                var snapshot = batch.ToArray();
-                _ = this.DispatchBindingBatchAsync(tenant, deploymentId, graphDigest, snapshot, inFlightGate, token);
-            }
+            await inFlight.WaitForCapacityAsync(MaxConcurrentInFlightBatchesPerLane);
+            await this.FillBatchAsync(reader, batch, token);
+            inFlight.TrackPending(this.DispatchBindingBatchAsync(key, batch.ToArray(), token));
         }
-        finally
-        {
-            for (int i = 0; i < MaxConcurrentInFlightBatchesPerLane; i++)
-            {
-                await inFlightGate.WaitAsync(CancellationToken.None);
-            }
+    }
 
-            inFlightGate.Dispose();
-            var disposedError = new ObjectDisposedException(nameof(HttpRemoteContinuationBindings));
-            while (reader.TryRead(out var leftover))
-            {
-                leftover.Completion.TrySetException(disposedError);
-            }
+    /// <summary>Complete any unclaimed requests before the pump waits on active HTTP calls.</summary>
+    [ResourcePrimitive]
+    private readonly struct PendingLane(ChannelReader<PendingItem> reader) : IDisposable
+    {
+        /// <inheritdoc/>
+        public void Dispose() => RejectRemaining(reader);
+    }
+
+    private async ValueTask FillBatchAsync(ChannelReader<PendingItem> reader, List<PendingItem> batch, CancellationToken token)
+    {
+        batch.Clear();
+        ChannelCoalesceReader.DrainImmediatelyAvailable(reader, batch, this.maxBatchSize);
+        if (batch.Count >= 8 || batch.Count >= this.maxBatchSize || token.IsCancellationRequested)
+        {
+            return;
+        }
+
+        await Task.Yield();
+        ChannelCoalesceReader.DrainImmediatelyAvailable(reader, batch, this.maxBatchSize);
+    }
+
+    private static void RejectRemaining(ChannelReader<PendingItem> reader)
+    {
+        var error = new ObjectDisposedException(nameof(HttpRemoteContinuationBindings));
+        while (reader.TryRead(out var leftover))
+        {
+            leftover.Completion.TrySetException(error);
         }
     }
 
     private async Task DispatchBindingBatchAsync(
-        string tenant,
-        string deploymentId,
-        string graphDigest,
+        (string Tenant, string DeploymentId, string GraphDigest) key,
         PendingItem[] snapshot,
-        SemaphoreSlim inFlightGate,
         CancellationToken token)
     {
         try
         {
-            int itemCount = snapshot.Length;
-            var wireItems = new BindingEvaluateItemV1[itemCount];
-            for (int i = 0; i < itemCount; i++)
-            {
-                string wireId = WireItemId(i);
-                var src = snapshot[i].Item;
-                wireItems[i] = string.Equals(src.ItemId, wireId, StringComparison.Ordinal)
-                    ? src
-                    : src with { ItemId = wireId };
-            }
-
+            token.ThrowIfCancellationRequested();
+            var wireItems = CreateWireItems(snapshot);
             var request = new BindingEvaluateBatchRequestV1
             {
                 ProtocolVersion = "1.0",
-                DeploymentId = deploymentId,
-                GraphDigest = graphDigest,
+                DeploymentId = key.DeploymentId,
+                GraphDigest = key.GraphDigest,
                 Items = wireItems,
             };
-            var response = await this.SendBatchAsync(tenant, request, token);
-            var results = response.Results;
-            bool positionalMatch = results.Count == itemCount;
-            if (positionalMatch)
-            {
-                for (int i = 0; i < itemCount; i++)
-                {
-                    if (!string.Equals(results[i].ItemId, wireItems[i].ItemId, StringComparison.Ordinal))
-                    {
-                        positionalMatch = false;
-                        break;
-                    }
-                }
-            }
-
-            if (positionalMatch)
-            {
-                for (int index = 0; index < itemCount; index++)
-                {
-                    var entry = snapshot[index];
-                    var res = results[index];
-                    entry.Completion.TrySetResult(
-                        string.Equals(res.ItemId, entry.Item.ItemId, StringComparison.Ordinal)
-                            ? res
-                            : res with { ItemId = entry.Item.ItemId });
-                }
-            }
-            else
-            {
-                var byId = new Dictionary<string, BindingEvaluateResultV1>(results.Count, StringComparer.Ordinal);
-                foreach (var result in results)
-                {
-                    byId.TryAdd(result.ItemId, result);
-                }
-
-                for (int index = 0; index < itemCount; index++)
-                {
-                    var entry = snapshot[index];
-                    if (byId.TryGetValue(wireItems[index].ItemId, out var matched))
-                    {
-                        entry.Completion.TrySetResult(
-                            string.Equals(matched.ItemId, entry.Item.ItemId, StringComparison.Ordinal)
-                                ? matched
-                                : matched with { ItemId = entry.Item.ItemId });
-                    }
-                    else
-                    {
-                        entry.Completion.TrySetException(
-                            new InvalidOperationException($"Handler omitted bindings:evaluate result for item '{entry.Item.ItemId}'."));
-                    }
-                }
-            }
+            var response = await this.SendBatchAsync(key.Tenant, request, token);
+            CompleteBatch(snapshot, wireItems, response.Results);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            var disposedError = new ObjectDisposedException(nameof(HttpRemoteContinuationBindings));
-            foreach (var entry in snapshot)
-            {
-                entry.Completion.TrySetException(disposedError);
-            }
+            FailBatch(snapshot, new ObjectDisposedException(nameof(HttpRemoteContinuationBindings)));
         }
         catch (Exception error)
         {
-            foreach (var entry in snapshot)
+            FailBatch(snapshot, error);
+        }
+    }
+
+    private static BindingEvaluateItemV1[] CreateWireItems(PendingItem[] snapshot)
+    {
+        var items = new BindingEvaluateItemV1[snapshot.Length];
+        for (int i = 0; i < snapshot.Length; i++)
+        {
+            string wireId = WireItemId(i);
+            var src = snapshot[i].Item;
+            items[i] = string.Equals(src.ItemId, wireId, StringComparison.Ordinal)
+                ? src
+                : src with { ItemId = wireId };
+        }
+
+        return items;
+    }
+
+    private static bool InRequestOrder(BindingEvaluateItemV1[] items, IReadOnlyList<BindingEvaluateResultV1> results)
+    {
+        if (results.Count != items.Length)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < items.Length; i++)
+        {
+            if (!string.Equals(results[i].ItemId, items[i].ItemId, StringComparison.Ordinal))
             {
-                entry.Completion.TrySetException(error);
+                return false;
             }
         }
-        finally
+
+        return true;
+    }
+
+    private static void CompleteBatch(
+        PendingItem[] snapshot,
+        BindingEvaluateItemV1[] items,
+        IReadOnlyList<BindingEvaluateResultV1> results)
+    {
+        if (InRequestOrder(items, results))
         {
-            inFlightGate.Release();
+            for (int i = 0; i < snapshot.Length; i++)
+            {
+                CompleteItem(snapshot[i], results[i]);
+            }
+
+            return;
+        }
+
+        var byId = new Dictionary<string, BindingEvaluateResultV1>(results.Count, StringComparer.Ordinal);
+        foreach (var result in results)
+        {
+            byId.TryAdd(result.ItemId, result);
+        }
+
+        for (int index = 0; index < snapshot.Length; index++)
+        {
+            CompleteItem(snapshot[index], byId.GetValueOrDefault(items[index].ItemId));
+        }
+    }
+
+    private static void CompleteItem(PendingItem entry, BindingEvaluateResultV1? result)
+    {
+        if (result is null)
+        {
+            entry.Completion.TrySetException(
+                new InvalidOperationException($"Handler omitted bindings:evaluate result for item '{entry.Item.ItemId}'."));
+            return;
+        }
+
+        entry.Completion.TrySetResult(
+            string.Equals(result.ItemId, entry.Item.ItemId, StringComparison.Ordinal)
+                ? result
+                : result with { ItemId = entry.Item.ItemId });
+    }
+
+    private static void FailBatch(PendingItem[] snapshot, Exception error)
+    {
+        foreach (var entry in snapshot)
+        {
+            entry.Completion.TrySetException(error);
         }
     }
 

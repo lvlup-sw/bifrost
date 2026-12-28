@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 
 using Bifrost.Contracts;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Bifrost.Durable.Workflow.Supervisor;
@@ -77,7 +78,7 @@ public static class DurableImportedWorkStopRegistration
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(loadApproved);
-        services.AddSingleton(provider => new Manifest(Validate(loadApproved(provider))));
+        services.AddSingleton(ServiceFactory.Bind(loadApproved, static (provider, loadApproved) => new Manifest(Validate(loadApproved(provider)))));
         services.TryAddScoped<IImportedWorkStopAccess, TAccess>();
         services.AddScoped(provider => new DurableImportedWorkStop(provider.GetRequiredService<Manifest>().Bindings,
             provider.GetRequiredService<RetainedBifrostJournal>(), provider.GetRequiredService<IImportedWorkStopAccess>(),
@@ -109,13 +110,13 @@ public sealed partial class RetainedBifrostJournal
         await using var query = this.source.CreateCommand($"""
             SELECT revision, job_type, schema_version, request_id, parent_work_id, root_work_id,
                 encode(sha256(convert_to(COALESCE(payload_text, payload::text), 'UTF8')), 'hex')
-            FROM "{this.schema}".work WHERE pool COLLATE pg_catalog."C" = $1 AND tenant COLLATE pg_catalog."C" = $2 AND work_id = $3
+            FROM {PgIdentifier.Quote(this.schema)}.work WHERE pool COLLATE pg_catalog."C" = $1 AND tenant COLLATE pg_catalog."C" = $2 AND work_id = $3
             """);
         Bind(query, principal, work);
         await using var row = await query.ExecuteReaderAsync(cancellationToken);
-        if (!await row.ReadAsync(cancellationToken) || await row.IsDBNullAsync(1, cancellationToken) || await row.IsDBNullAsync(3, cancellationToken) || await row.IsDBNullAsync(6, cancellationToken)) return null;
+        if (!await row.ReadAsync(cancellationToken) || PgRowReader.Over(row).IsNull(1) || PgRowReader.Over(row).IsNull(3) || PgRowReader.Over(row).IsNull(6)) return null;
         return new(principal.TenantId, work, row.GetInt64(0), row.GetString(1), row.GetInt32(2), row.GetString(3),
-            await row.IsDBNullAsync(4, cancellationToken) ? null : row.GetGuid(4), await row.IsDBNullAsync(5, cancellationToken) ? null : row.GetGuid(5), row.GetString(6));
+            PgRowReader.Over(row).GuidOrNull(4), PgRowReader.Over(row).GuidOrNull(5), row.GetString(6));
     }
 }
 

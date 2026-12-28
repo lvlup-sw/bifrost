@@ -4,6 +4,8 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Concurrency;
+using Bifrost.Postgres;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -118,11 +120,16 @@ internal abstract partial class WorkflowKernel
             }
             catch (Exception error)
             {
-                foreach (PendingChildrenStart item in batch)
-                {
-                    item.Result.TrySetException(error);
-                }
+                FailChildrenStartBatch(batch, error);
             }
+        }
+    }
+
+    private static void FailChildrenStartBatch(List<PendingChildrenStart> batch, Exception error)
+    {
+        foreach (PendingChildrenStart item in batch)
+        {
+            item.Result.TrySetException(error);
         }
     }
 
@@ -134,32 +141,36 @@ internal abstract partial class WorkflowKernel
     {
         var batch = new List<PendingChildrenStart>();
         CancellationToken lifetime = this.LifetimeToken;
-        int runs = 0;
         lock (this.childrenGate)
         {
-            while (batch.Count < ChildrenStartBatchLimit && this.childrenQueue.TryPeek(out var next))
-            {
-                CancellationToken left = next.Cancellation.IsCancellationRequested ? next.Cancellation : lifetime;
-                if (left.IsCancellationRequested)
-                {
-                    _ = this.childrenQueue.Dequeue();
-                    next.Result.TrySetCanceled(left);
-                    continue;
-                }
-
-                runs += next.Start.Children.Count;
-                if (batch.Count > 0 && runs > ChildrenStartRunLimit)
-                {
-                    break;
-                }
-
-                batch.Add(this.childrenQueue.Dequeue());
-            }
-
+            this.DequeueChildrenBatchLocked(lifetime, batch);
             this.childrenActive = batch.Count > 0;
         }
 
         return batch.Count > 0 ? batch : null;
+    }
+
+    private void DequeueChildrenBatchLocked(CancellationToken lifetime, List<PendingChildrenStart> batch)
+    {
+        int runs = 0;
+        while (batch.Count < ChildrenStartBatchLimit && this.childrenQueue.TryPeek(out var next))
+        {
+            CancellationToken left = next.Cancellation.IsCancellationRequested ? next.Cancellation : lifetime;
+            if (left.IsCancellationRequested)
+            {
+                _ = this.childrenQueue.Dequeue();
+                next.Result.TrySetCanceled(left);
+                continue;
+            }
+
+            runs += next.Start.Children.Count;
+            if (batch.Count > 0 && runs > ChildrenStartRunLimit)
+            {
+                break;
+            }
+
+            batch.Add(this.childrenQueue.Dequeue());
+        }
     }
 
     private async Task FlushChildrenStartsAsync(List<PendingChildrenStart> batch)
@@ -184,28 +195,7 @@ internal abstract partial class WorkflowKernel
         {
             for (int index = 0; index < batch.Count; index++)
             {
-                PendingChildrenStart item = batch[index];
-                using var stop = CancellationTokenSource.CreateLinkedTokenSource(item.Cancellation, this.LifetimeToken);
-                try
-                {
-                    ChildrenStartResult single = await this.SendChildrenStartAsync(item.Start with { WaitForLock = false }, stop.Token);
-                    if (single.Code == WaitInputCode.Busy && item.Start.WaitForLock)
-                    {
-                        this.TrackDetached(this.SendChildrenStartAloneAsync(item));
-                    }
-                    else
-                    {
-                        item.Result.TrySetResult(single);
-                    }
-                }
-                catch (OperationCanceledException) when (stop.IsCancellationRequested)
-                {
-                    item.Result.TrySetCanceled(item.Cancellation.IsCancellationRequested ? item.Cancellation : this.LifetimeToken);
-                }
-                catch (Exception error)
-                {
-                    item.Result.TrySetException(error);
-                }
+                await this.FallbackSendSingleChildrenStartAsync(batch[index]);
             }
 
             return;
@@ -226,18 +216,43 @@ internal abstract partial class WorkflowKernel
         }
     }
 
+    private async Task FallbackSendSingleChildrenStartAsync(PendingChildrenStart item)
+    {
+        using var stop = DeadlineScope.Link(item.Cancellation, this.LifetimeToken);
+        try
+        {
+            ChildrenStartResult single = await this.SendChildrenStartAsync(item.Start with { WaitForLock = false }, stop.Token);
+            if (single.Code == WaitInputCode.Busy && item.Start.WaitForLock)
+            {
+                this.TrackDetached(this.SendChildrenStartAloneAsync(item));
+            }
+            else
+            {
+                item.Result.TrySetResult(single);
+            }
+        }
+        catch (OperationCanceledException) when (stop.Token.IsCancellationRequested)
+        {
+            item.Result.TrySetCanceled(item.Cancellation.IsCancellationRequested ? item.Cancellation : this.LifetimeToken);
+        }
+        catch (Exception error)
+        {
+            item.Result.TrySetException(error);
+        }
+    }
+
     /// <summary>
     /// Sends one item of the lane again as a call of its own, which waits for a held run when its caller asked for that. The
     /// caller and the life of the kernel both end that wait.
     /// </summary>
     private async Task SendChildrenStartAloneAsync(PendingChildrenStart item)
     {
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(item.Cancellation, this.LifetimeToken);
+        using var stop = DeadlineScope.Link(item.Cancellation, this.LifetimeToken);
         try
         {
             item.Result.TrySetResult(await this.SendChildrenStartAsync(item.Start, stop.Token));
         }
-        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        catch (OperationCanceledException) when (stop.Token.IsCancellationRequested)
         {
             item.Result.TrySetCanceled(item.Cancellation.IsCancellationRequested ? item.Cancellation : this.LifetimeToken);
         }
@@ -261,8 +276,9 @@ internal abstract partial class WorkflowKernel
         }
 
         await using var fence = await this.EnterFenceAsync(CancellationToken.None, targetBuckets);
-        await using var connection = await this.DataSource.OpenConnectionAsync(CancellationToken.None);
-        await using var batch = new NpgsqlBatch(connection);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(this.DataSource, CancellationToken.None);
+        using var columns = PooledUnnestBatch.Open();
+        await using var batch = new NpgsqlBatch(connScope.Connection);
         if (fence.BucketClaim is { } buckets)
         {
             batch.BatchCommands.Add(FencedCall.BucketEpochCommand(buckets));
@@ -271,7 +287,7 @@ internal abstract partial class WorkflowKernel
         bool locksFirst = this.ChildrenLaneLocksFirst;
         if (locksFirst)
         {
-            batch.BatchCommands.Add(ChildrenLockCommand(items));
+            batch.BatchCommands.Add(ChildrenLockCommand(items, columns));
         }
 
         int prefix = batch.BatchCommands.Count;
@@ -279,15 +295,15 @@ internal abstract partial class WorkflowKernel
         for (int index = 0; index < items.Count; index++)
         {
             PendingChildrenStart item = items[index];
-            await using var call = this.CreateChildrenStartCommand(item.Start with { WaitForLock = false });
+            await using var call = this.CreateChildrenStartCommand(item.Start with { WaitForLock = false }, columns);
             carriedEpoch = fence.BindEpochArguments(call) ?? carriedEpoch;
             if (locksFirst)
             {
-                string token = $",{index.ToString(System.Globalization.CultureInfo.InvariantCulture)},";
-                call.CommandText =
-                    $"{call.CommandText} WHERE strpos(current_setting('bifrost.children_locked', true), '{token}') > 0 " +
-                    $"UNION ALL SELECT 7::smallint, NULL::integer, NULL::timestamptz, 0 " +
-                    $"WHERE strpos(current_setting('bifrost.children_locked', true), '{token}') = 0";
+                PgParamBuilder.For(call.Parameters).Text($",{index.ToString(System.Globalization.CultureInfo.InvariantCulture)},");
+                call.CommandText = StartChildrenCallSql +
+                    " WHERE strpos(current_setting('bifrost.children_locked', true), $58) > 0 " +
+                    "UNION ALL SELECT 7::smallint, NULL::integer, NULL::timestamptz, 0 " +
+                    "WHERE strpos(current_setting('bifrost.children_locked', true), $58) = 0";
             }
 
             batch.BatchCommands.Add(FencedCall.MoveToBatch(call));
@@ -316,15 +332,15 @@ internal abstract partial class WorkflowKernel
         return results;
     }
 
-    private static NpgsqlBatchCommand ChildrenLockCommand(List<PendingChildrenStart> items)
+    private static NpgsqlBatchCommand ChildrenLockCommand(List<PendingChildrenStart> items, PooledUnnestBatch columns)
     {
         int count = items.Count;
-        var ords = new int[count];
-        var tenants = new string[count];
-        var wfNames = new string[count];
-        var wfVers = new int[count];
-        var scopes = new string[count];
-        var workIds = new Guid[count];
+        using var ords = columns.Rent<int>(count);
+        using var tenants = columns.Rent<string>(count);
+        using var wfNames = columns.Rent<string>(count);
+        using var wfVers = columns.Rent<int>(count);
+        using var scopes = columns.Rent<string>(count);
+        using var workIds = columns.Rent<Guid>(count);
         for (int index = 0; index < count; index++)
         {
             ChildrenStart start = items[index].Start;
@@ -338,16 +354,14 @@ internal abstract partial class WorkflowKernel
         }
 
         var command = new NpgsqlBatchCommand(ChildrenLockSql);
-        Add(NpgsqlDbType.Integer, ords);
-        Add(NpgsqlDbType.Text, tenants);
-        Add(NpgsqlDbType.Text, wfNames);
-        Add(NpgsqlDbType.Integer, wfVers);
-        Add(NpgsqlDbType.Text, scopes);
-        Add(NpgsqlDbType.Uuid, workIds);
+        PgParamBuilder.For(command.Parameters)
+            .Array(NpgsqlDbType.Integer, ords)
+            .Array(NpgsqlDbType.Text, tenants)
+            .Array(NpgsqlDbType.Text, wfNames)
+            .Array(NpgsqlDbType.Integer, wfVers)
+            .Array(NpgsqlDbType.Text, scopes)
+            .Array(NpgsqlDbType.Uuid, workIds);
         return command;
-
-        void Add<T>(NpgsqlDbType type, T[] values) =>
-            command.Parameters.Add(new NpgsqlParameter<T[]> { NpgsqlDbType = NpgsqlDbType.Array | type, TypedValue = values });
     }
 
     private void AddTargetBuckets(ChildrenStart start, HashSet<string> targetBuckets)

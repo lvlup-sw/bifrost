@@ -11,11 +11,223 @@ using TUnit.Core;
 namespace Bifrost.Durable.Tests;
 
 /// <summary>
-/// Verifies Layer 4 <see cref="TrackedLoopOwner"/> generation-fenced lifecycle management
+/// Verifies <see cref="TrackedLoopOwner"/> generation-fenced lifecycle management
 /// and <see cref="BatchDrainRunner.ForEachIsolatedAsync{T}"/> per-item poison isolation.
 /// </summary>
 public sealed class LifecycleAndDrainTests
 {
+    private static readonly TimeSpan WaitLimit = TimeSpan.FromSeconds(30);
+
+    [Test]
+    public async Task RepeatedShutdownPreservesTheProducersCancellationToken()
+    {
+        using var source = new CancellationTokenSource();
+        await source.CancelAsync();
+        TaskCompletionSource? shutdown = null;
+        var first = TrackedLoopOwner.StopOnceAsync(ref shutdown, source.Token, static token => Task.FromCanceled(token));
+        var second = TrackedLoopOwner.StopOnceAsync(ref shutdown, 0, static _ => throw new InvalidOperationException());
+
+        await Assert.That(ReferenceEquals(first, second)).IsTrue();
+        var error = await Assert.That(() => second.WaitAsync(WaitLimit)).Throws<OperationCanceledException>();
+        await Assert.That(error!.CancellationToken).IsEqualTo(source.Token);
+        await Assert.That(first.IsCanceled).IsTrue();
+    }
+
+    [Test]
+    public async Task RepeatedShutdownRetainsEveryExceptionFromTheDrain()
+    {
+        var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource? shutdown = null;
+        var first = TrackedLoopOwner.StopOnceAsync(ref shutdown, pending, static signal => signal.Task);
+        var second = TrackedLoopOwner.StopOnceAsync(ref shutdown, 0, static _ => throw new InvalidOperationException());
+        var fault = new ArgumentException("first");
+        var other = new InvalidOperationException("second");
+        pending.SetException([fault, other]);
+
+        await Assert.That(ReferenceEquals(first, second)).IsTrue();
+        var thrown = await Assert.That(() => second.WaitAsync(WaitLimit)).Throws<ArgumentException>();
+        await Assert.That(ReferenceEquals(fault, thrown)).IsTrue();
+        var failures = first.Exception ?? throw new InvalidOperationException("Missing drain failures.");
+        await Assert.That(failures.InnerExceptions.Count).IsEqualTo(2);
+        await Assert.That(ReferenceEquals(failures.InnerExceptions[1], other)).IsTrue();
+    }
+
+    [Test]
+    public async Task AShutdownPublishesItsWaitBeforeItEntersUserCode()
+    {
+        TaskCompletionSource? stopping = null;
+        Task? reentrant = null;
+        var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = TrackedLoopOwner.StopOnceAsync(ref stopping, pending, signal =>
+        {
+            reentrant = TrackedLoopOwner.StopOnceAsync(ref stopping, signal, static _ => throw new InvalidOperationException());
+            return signal.Task;
+        });
+        var second = TrackedLoopOwner.StopOnceAsync(ref stopping, pending, static _ => throw new InvalidOperationException());
+        await Assert.That(ReferenceEquals(first, reentrant)).IsTrue();
+        await Assert.That(ReferenceEquals(first, second)).IsTrue();
+        await Assert.That(first.IsCompleted).IsFalse();
+        pending.SetException(new ArgumentException("shutdown failure"));
+        await Assert.That(() => first.WaitAsync(WaitLimit)).Throws<ArgumentException>();
+        await Assert.That(() => second.WaitAsync(WaitLimit)).Throws<ArgumentException>();
+    }
+
+    [Test]
+    public async Task InlineStartPublishesBeforeAReentrantStopAndPreservesAProducerFault()
+    {
+        var owner = new TrackedLoopOwner();
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? stopped = null;
+        bool admitted = owner.TryStartInline(completion, pending =>
+        {
+            stopped = owner.DisposeAsync().AsTask();
+            return pending.Task;
+        }, CancellationToken.None);
+        var stopping = stopped ?? throw new InvalidOperationException("The producer should have started inline.");
+        bool wasWaiting = !stopping.IsCompleted;
+        bool acceptedLate = owner.TryStartInline(0, static _ => Task.CompletedTask, CancellationToken.None);
+        completion.SetException(new ArgumentException("grant failure"));
+        await Assert.That(admitted).IsTrue();
+        await Assert.That(wasWaiting).IsTrue();
+        await Assert.That(acceptedLate).IsFalse();
+        await Assert.That(() => stopping.WaitAsync(WaitLimit)).Throws<ArgumentException>();
+        await Assert.That(() => owner.DisposeAsync().AsTask()).Throws<ArgumentException>();
+    }
+
+    [Test]
+    public async Task CancelledInlineWorkCannotEnterOrCreateAGeneration()
+    {
+        await using var owner = new TrackedLoopOwner();
+        bool admitted = owner.TryStartInline(0, static _ => throw new InvalidOperationException(), new CancellationToken(true));
+        await Assert.That(admitted).IsFalse();
+        await Assert.That(owner.Generation).IsEqualTo(0L);
+        await Assert.That(owner.ActiveLoopCount).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task EveryKernelStopWaitsForTheRetryRegisteredAfterCancellation()
+    {
+        await using var generation = new EmbeddedWorkflowKernelService.KernelGeneration();
+        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var retry = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        generation.Track(first.Task);
+        var stopping = generation.BeginStop();
+        var concurrent = generation.DisposeAsync().AsTask();
+        bool cancelled = generation.Token.IsCancellationRequested;
+        bool rejected = !generation.Run(static () => Task.CompletedTask);
+        generation.Track(retry.Task);
+        first.SetResult();
+        bool allWaiting = !stopping.IsCompleted && !concurrent.IsCompleted && !generation.DrainAsync().IsCompleted;
+        retry.SetResult();
+        await Task.WhenAll(stopping, concurrent, generation.DrainAsync());
+        await Assert.That(allWaiting).IsTrue();
+        await Assert.That(cancelled).IsTrue();
+        await Assert.That(rejected).IsTrue();
+        await Assert.That(generation.DetachedCount).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task ADrainIncludesTheRetryRegisteredByItsLastOperation()
+    {
+        await using var owner = new TrackedLoopOwner();
+        var initial = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var retry = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        owner.TrackPending(initial.Task);
+        await Assert.That(ReferenceEquals(initial.Task, owner.WhenAllAsync())).IsTrue();
+        var drain = owner.DrainAsync();
+        owner.TrackPending(retry.Task);
+        initial.SetResult();
+        await Assert.That(drain.IsCompleted).IsFalse();
+        retry.SetResult();
+        await drain;
+        await Assert.That(owner.ActiveLoopCount).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task DrainReportsAFailedRetryThatFinishedBeforeItsParent()
+    {
+        var owner = new TrackedLoopOwner();
+        var parent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        owner.TrackPending(parent.Task);
+        var drain = owner.DrainAsync();
+        owner.TrackPending(Task.FromException(new InvalidOperationException("retry failed")));
+        parent.SetResult();
+        await Assert.That(() => drain.WaitAsync(WaitLimit)).Throws<InvalidOperationException>();
+        await Assert.That(() => owner.DisposeAsync().AsTask()).Throws<InvalidOperationException>();
+    }
+
+    [Test]
+    public async Task SynchronousDisposalFailureDoesNotSkipOrAbandonLaterOwners()
+    {
+        var last = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var drain = TrackedLoopOwner.DisposeAllAsync<DisposableProbe>([new(null), new(last)]);
+        await Assert.That(drain.IsCompleted).IsFalse();
+        last.SetResult();
+        await Assert.That(() => drain.WaitAsync(WaitLimit)).Throws<InvalidOperationException>();
+    }
+
+    private sealed class DisposableProbe(TaskCompletionSource? close) : IAsyncDisposable
+    {
+        public ValueTask DisposeAsync() => close is null
+            ? throw new InvalidOperationException("synchronous disposal failure")
+            : new ValueTask(close.Task);
+    }
+
+    [Test]
+    public async Task PublishedRunKeepsTheProducersCancellationAndFailures()
+    {
+        using var source = new CancellationTokenSource();
+        await source.CancelAsync();
+        var cancelled = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        TrackedLoopOwner.Publish(cancelled, Task.FromCanceled<int>(source.Token));
+        var error = await Assert.That(() => cancelled.Task.WaitAsync(WaitLimit)).Throws<OperationCanceledException>();
+        await Assert.That(error!.CancellationToken).IsEqualTo(source.Token);
+
+        var pending = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var observed = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        TrackedLoopOwner.Publish(observed, pending.Task);
+        pending.SetException(new InvalidOperationException("child failed"));
+        await Assert.That(() => observed.Task.WaitAsync(WaitLimit)).Throws<InvalidOperationException>();
+    }
+
+    [Test]
+    public async Task TrackedLoopOwner_ReclaimsSuccessesAndDrainsPendingWork()
+    {
+        await using var owner = new TrackedLoopOwner();
+        var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        owner.TrackPending(pending.Task);
+        for (int i = 0; i < 200; i++)
+        {
+            owner.TrackPending(Task.CompletedTask);
+        }
+
+        await owner.StartLoop(static _ => Task.CompletedTask);
+        await Assert.That(owner.ActiveLoopCount).IsEqualTo(1);
+        var draining = owner.StopAsync();
+        await Assert.That(draining.IsCompleted).IsFalse();
+        pending.SetResult();
+        await draining;
+        await Assert.That(owner.ActiveLoopCount).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task TrackedLoopOwner_PruningRetainsFaultsForEveryDrain()
+    {
+        await Assert.That(DrainFaultedGenerationAsync).Throws<InvalidOperationException>();
+    }
+
+    private static async Task DrainFaultedGenerationAsync()
+    {
+        await using var owner = new TrackedLoopOwner();
+        owner.TrackPending(Task.FromException(new InvalidOperationException("drain failure")));
+        for (int i = 0; i < 200; i++)
+        {
+            owner.TrackPending(Task.CompletedTask);
+        }
+
+        await Assert.That(owner.StopAsync).Throws<InvalidOperationException>();
+    }
+
     [Test]
     public async Task TrackedLoopOwner_IncrementsGeneration_AndAwaitsCompletionOnStopAndDispose()
     {
@@ -93,6 +305,33 @@ public sealed class LifecycleAndDrainTests
     }
 
     [Test]
+    public async Task TrackedLoopOwner_ConcurrentStopAndDisposeAwaitTheSameWorkers()
+    {
+        await using var owner = new TrackedLoopOwner();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var leave = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var worker = owner.StartLoop((Entered: entered, Leave: leave), static async (state, token) =>
+        {
+            state.Entered.TrySetResult();
+            await state.Leave.Task.WaitAsync(WaitLimit);
+            if (!token.IsCancellationRequested)
+            {
+                throw new InvalidOperationException("Stop did not cancel the admitted generation.");
+            }
+        });
+
+        await entered.Task;
+        var firstStop = owner.StopAsync();
+        var secondStop = owner.DisposeAsync();
+        bool stoppedEarly = firstStop.IsCompleted || secondStop.IsCompleted;
+        leave.TrySetResult();
+        await Task.WhenAll(worker, firstStop, secondStop.AsTask());
+        await Assert.That(stoppedEarly).IsFalse();
+        await Assert.That(owner.ActiveLoopCount).IsEqualTo(0);
+        await Assert.That(() => owner.StartLoop(static _ => Task.CompletedTask)).Throws<ObjectDisposedException>();
+    }
+
+    [Test]
     public async Task BatchDrainRunner_IsolatesPoisonItems_AndContinuesProcessingHealthyItems()
     {
         var items = new[] { 1, 2, 3, 4, 5 };
@@ -117,7 +356,7 @@ public sealed class LifecycleAndDrainTests
         await Assert.That(okCount).IsEqualTo(4);
         await Assert.That(failCount).IsEqualTo(1);
         await Assert.That(succeeded).IsEquivalentTo([1, 2, 4, 5]);
-        await Assert.That(faults).HasCount().EqualTo(1);
+        await Assert.That(faults).Count().IsEqualTo(1);
         await Assert.That(faults[0].Item).IsEqualTo(3);
         await Assert.That(faults[0].Message).IsEqualTo("poison item 3");
     }
@@ -148,10 +387,10 @@ public sealed class LifecycleAndDrainTests
         await Assert.That(faults).IsEmpty();
     }
 
-    private static Task WaitUntilCanceledAsync(CancellationToken ct)
+    private static async Task WaitUntilCanceledAsync(CancellationToken ct)
     {
         var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        ct.Register(() => tcs.TrySetCanceled(ct));
-        return tcs.Task;
+        using var registration = ct.Register(static state => ((TaskCompletionSource)state!).TrySetCanceled(), tcs);
+        await tcs.Task;
     }
 }

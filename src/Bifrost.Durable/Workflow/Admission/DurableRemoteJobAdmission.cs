@@ -4,6 +4,7 @@ using System.Text;
 
 using Bifrost.Contracts;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -160,7 +161,8 @@ internal sealed partial class DurableRemoteJobAdmission(VisitAndResultStore docu
         }
 
         var intent = visit.Visit.Intent;
-        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         var page = await PostgresAllocator.FindOutcomeHistoryAsync(transaction, intent, visit.Route.Pool, workId, after, limit, cancellationToken);
         return page is null ? null : new(1, Receipt(job, intent, page.Receipt),
@@ -207,7 +209,8 @@ internal sealed partial class DurableRemoteJobAdmission(VisitAndResultStore docu
         }
 
         var intent = visit.Visit.Intent;
-        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         var page = await PostgresAllocator.FindAttemptHistoryAsync(transaction, intent, visit.Route.Pool, workId, after, limit,
             includeFinished, cancellationToken);
@@ -358,14 +361,16 @@ internal sealed partial class DurableRemoteJobAdmission(VisitAndResultStore docu
 
     private async Task<Guid?> FindInvocationAsync(string tenant, Guid workId, CancellationToken cancellationToken)
     {
-        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         return await PostgresAllocator.FindRetainedInvocationAsync(transaction, tenant, workId, cancellationToken);
     }
 
     private async Task<AllocationStatusSnapshot?> ReadStatusAsync(WorkflowVisitDocument visit, CancellationToken cancellationToken)
     {
-        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         return await allocator.FindStatusAsync(transaction, visit.Visit.Intent, visit.Route.Pool, cancellationToken);
     }
@@ -385,7 +390,8 @@ internal sealed partial class DurableRemoteJobAdmission(VisitAndResultStore docu
             return await this.ReadAsync(visit, caller, cancellationToken);
         }
 
-        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         return await this.ReadAsync(visit, transaction, cancellationToken);
     }
@@ -406,7 +412,7 @@ internal sealed partial class DurableRemoteJobAdmission(VisitAndResultStore docu
         if (receipt is null && visit.WakeAt is { } due)
         {
             await using var clock = new NpgsqlCommand("SELECT clock_timestamp() >= $1", connection, transaction);
-            clock.Parameters.AddWithValue(due.ToUniversalTime());
+            PgParamBuilder.For(clock.Parameters).TimestampTz(due.ToUniversalTime());
             eligible = await clock.ExecuteScalarAsync(cancellationToken) is true;
         }
 

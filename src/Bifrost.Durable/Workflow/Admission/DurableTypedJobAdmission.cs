@@ -1,3 +1,4 @@
+using Bifrost.Collections;
 using Bifrost.Contracts;
 
 using Microsoft.Extensions.DependencyInjection;
@@ -20,16 +21,14 @@ public static partial class DurableRemoteJobRegistration
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(input);
         services.AddBifrostDurableRemoteJobAdmission();
-        if (services.Any(item => item.ServiceType == typeof(IRemoteJobAdmission) && Equals(item.ServiceKey, input.Job)))
+        if (services.Any(input, static (input, item) => item.ServiceType == typeof(IRemoteJobAdmission) && Equals(item.ServiceKey, input.Job)))
         {
             throw new ArgumentException("This versioned job already has a typed admission registration.", nameof(input));
         }
 
-        services.AddKeyedScoped<IPostgresRemoteJobAdmission>(input.Job, (provider, _) =>
-            new TypedPostgresJobAdmission(input, provider.GetRequiredService<IPostgresRemoteJobAdmission>(),
-                provider.GetRequiredService<IRemoteJobAdmission>()));
-        return services.AddKeyedScoped<IRemoteJobAdmission>(input.Job, (provider, _) =>
-            new TypedJobAdmission(input, provider.GetRequiredService<IRemoteJobAdmission>()));
+        services.AddKeyedScoped<IPostgresRemoteJobAdmission>(input.Job, ServiceFactory.BindKeyed(input, static (provider, _, input) => new TypedPostgresJobAdmission(input, provider.GetRequiredService<IPostgresRemoteJobAdmission>(),
+                provider.GetRequiredService<IRemoteJobAdmission>())));
+        return services.AddKeyedScoped<IRemoteJobAdmission>(input.Job, ServiceFactory.BindKeyed(input, static (provider, _, input) => new TypedJobAdmission(input, provider.GetRequiredService<IRemoteJobAdmission>())));
     }
 
     private sealed class TypedJobAdmission(RemoteJobInput input, IRemoteJobAdmission admission) : IRemoteJobAdmission

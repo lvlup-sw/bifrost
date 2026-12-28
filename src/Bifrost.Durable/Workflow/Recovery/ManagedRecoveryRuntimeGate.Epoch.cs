@@ -1,6 +1,8 @@
+using Bifrost.Concurrency;
+using Bifrost.Conventions;
+using Bifrost.Postgres;
 using Microsoft.Extensions.Logging;
 using Npgsql;
-using NpgsqlTypes;
 
 namespace Bifrost.Durable.Workflow.Recovery;
 
@@ -27,6 +29,7 @@ public sealed partial class ManagedRecoveryRuntimeGate
         """;
 
     private volatile bool systemReadable;
+    private TaskCompletionSource<bool>? lastMove;
 
     private string IdentityQuery => this.systemReadable ? ReadableIdentityQuery : LimitedIdentityQuery;
 
@@ -53,33 +56,30 @@ public sealed partial class ManagedRecoveryRuntimeGate
     private async Task<(ServerState? Stale, bool Restored)> CheckIdentityAsync(RecoveryEpoch epoch, string? generation,
         CancellationToken cancellationToken)
     {
-        await using var command = this.workload.CreateCommand($"""
-            SELECT e.epoch, e.server_address, e.server_port, e.system_identifier, e.endpoint_generation, server.*,
-                   e.restored_at IS NOT NULL
-            FROM ({this.IdentityQuery}) AS server(address, port, system_identifier, in_recovery)
-            LEFT JOIN bifrost_allocation.managed_epoch e ON e.installation = $1
-            """);
-        command.Parameters.AddWithValue(epoch.Installation);
+        const string Prefix = "SELECT e.epoch, e.server_address, e.server_port, e.system_identifier, e.endpoint_generation, server.*, e.restored_at IS NOT NULL FROM (";
+        const string Suffix = ") AS server(address, port, system_identifier, in_recovery) LEFT JOIN bifrost_allocation.managed_epoch e ON e.installation = $1";
+        await using var command = this.workload.CreateCommand(this.systemReadable
+            ? Prefix + ReadableIdentityQuery + Suffix
+            : Prefix + LimitedIdentityQuery + Suffix);
+        PgParamBuilder.For(command.Parameters).Text(epoch.Installation);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         await reader.ReadAsync(cancellationToken);
-        var server = await ReadIdentityAsync(reader, 5, generation, inRecovery: true, cancellationToken);
+        var pg = PgRowReader.Over(reader);
+        var server = ReadIdentity(pg, 5, generation, inRecovery: true);
         if (server.InRecovery)
         {
             Refusals.Add(1);
             throw new RecoveryGateException("The managed workload server is in recovery and cannot accept a mutation.");
         }
 
-        if (await reader.IsDBNullAsync(0, cancellationToken))
+        if (pg.IsNull(0))
         {
             return (server, false);
         }
 
-        var recorded = await ReadIdentityAsync(reader, 1, null, inRecovery: false, cancellationToken) with
-        {
-            Generation = await reader.IsDBNullAsync(4, cancellationToken) ? null : reader.GetString(4),
-        };
-        var current = reader.GetInt64(0) == epoch.Value && recorded.SameServer(server);
-        return (current ? null : server, reader.GetBoolean(9));
+        var recorded = ReadIdentity(pg, 1, pg.StringOrNull(4), inRecovery: false);
+        var current = pg.Int64(0) == epoch.Value && recorded.SameServer(server);
+        return (current ? null : server, pg.Boolean(9));
     }
 
     /// <summary>Refuses a stale mutation. Renews the epoch only when no renewal moved it past the epoch the caller observed.</summary>
@@ -127,27 +127,7 @@ public sealed partial class ManagedRecoveryRuntimeGate
     {
         while (true)
         {
-            TaskCompletionSource? mine = null;
-            Task drain;
-            lock (this.sync)
-            {
-                if (this.renewal is { } running)
-                {
-                    drain = running.Task;
-                }
-                else
-                {
-                    mine = this.renewal = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                    this.drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                    if (this.inFlight == 0)
-                    {
-                        this.drained.TrySetResult();
-                    }
-
-                    drain = this.drained.Task;
-                }
-            }
-
+            var (mine, drain) = this.AcquireOrJoinRenewal();
             if (mine is null)
             {
                 await this.WaitRenewalAsync(drain, cancellationToken);
@@ -159,28 +139,35 @@ public sealed partial class ManagedRecoveryRuntimeGate
                 return;
             }
 
-            try
-            {
-                await this.RenewOwnedAsync(drain, preflight, cancellationToken);
-                return;
-            }
-            finally
-            {
-                lock (this.sync)
-                {
-                    this.renewal = null;
-                    this.drained = null;
-                }
+            using var completion = new RenewalCompletionScope(this, mine);
+            await this.RenewOwnedAsync(drain, preflight, cancellationToken);
+            return;
+        }
+    }
 
-                mine.TrySetResult();
+    private (TaskCompletionSource? Mine, Task Drain) AcquireOrJoinRenewal()
+    {
+        lock (this.sync)
+        {
+            if (this.renewal is { } running)
+            {
+                return (null, running.Task);
             }
+
+            var mine = this.renewal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            this.drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (this.inFlight == 0)
+            {
+                this.drained.TrySetResult();
+            }
+
+            return (mine, this.drained.Task);
         }
     }
 
     private async Task RenewOwnedAsync(Task drain, bool preflight, CancellationToken cancellationToken)
     {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(this.RenewalBound);
+        using var deadline = DeadlineScope.Start(cancellationToken, this.RenewalBound);
         try
         {
             try
@@ -192,33 +179,42 @@ public sealed partial class ManagedRecoveryRuntimeGate
                 LogDrainTimeout(this.logger, this.options.Installation, Interlocked.Read(ref this.inFlight));
             }
 
-            for (int attempt = 1; !await (this.LastMove = this.MoveAsync(preflight, deadline.Token)).WaitAsync(deadline.Token); attempt++)
+            for (int attempt = 0; attempt < 3; attempt++)
             {
-                if (attempt == 3)
+                var move = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                Volatile.Write(ref this.lastMove, move);
+                TrackedLoopOwner.Publish(move, this.MoveAsync(preflight, deadline.Token));
+                if (await move.Task.WaitAsync(deadline.Token))
                 {
-                    throw new RecoveryGateException("Other hosts kept moving the managed recovery epoch. Retry the start.");
+                    return;
                 }
             }
+
+            throw new RecoveryGateException("Other hosts kept moving the managed recovery epoch. Retry the start.");
         }
-        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException ex)
         {
-            throw new RecoveryGateException("The managed recovery epoch renewal did not finish in time. The mutation is refused.");
+            throw deadline.Translate(
+                ex,
+                static () => new RecoveryGateException("The managed recovery epoch renewal did not finish in time. The mutation is refused."));
         }
     }
 
     /// <summary>The last epoch move that a start ran, which can go on after the start gave up at its deadline.</summary>
-    internal Task<bool>? LastMove { get; private set; }
+    internal Task<bool>? LastMove => Volatile.Read(ref this.lastMove)?.Task;
 
     private async Task<bool> MoveAsync(bool preflight, CancellationToken cancellationToken)
     {
         var installation = this.options.Installation;
         var generation = await this.ReadGenerationAsync(cancellationToken);
         var mark = await this.highWater.ReadAsync(installation, cancellationToken);
-        await using var connection = await this.workload.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.workload, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await using (var timeout = new NpgsqlCommand(
-            $"SET LOCAL lock_timeout = {(long)Math.Clamp(this.options.DrainTimeout.TotalMilliseconds, 1000, int.MaxValue)}", connection, transaction))
+            "SELECT pg_catalog.set_config('lock_timeout', $1::bigint::text, true)", connection, transaction))
         {
+            PgParamBuilder.For(timeout.Parameters).BigInt((long)Math.Clamp(this.options.DrainTimeout.TotalMilliseconds, 1000, int.MaxValue));
             await timeout.ExecuteNonQueryAsync(cancellationToken);
         }
 
@@ -232,7 +228,7 @@ public sealed partial class ManagedRecoveryRuntimeGate
         await using (var reader = await identity.ExecuteReaderAsync(cancellationToken))
         {
             await reader.ReadAsync(cancellationToken);
-            server = await ReadIdentityAsync(reader, 0, generation, inRecovery: true, cancellationToken);
+            server = ReadIdentity(PgRowReader.Over(reader), 0, generation, inRecovery: true);
         }
 
         if (server.InRecovery)
@@ -252,15 +248,13 @@ public sealed partial class ManagedRecoveryRuntimeGate
             FROM bifrost_allocation.managed_epoch WHERE installation = $1 FOR UPDATE
             """, connection, transaction))
         {
-            locked.Parameters.AddWithValue(installation);
+            PgParamBuilder.For(locked.Parameters).Text(installation);
             await using var reader = await ReadLockedAsync(locked, cancellationToken);
             if (await reader.ReadAsync(cancellationToken))
             {
-                prior = reader.GetInt64(0);
-                recorded = await ReadIdentityAsync(reader, 1, null, inRecovery: false, cancellationToken) with
-                {
-                    Generation = await reader.IsDBNullAsync(4, cancellationToken) ? null : reader.GetString(4),
-                };
+                var pg = PgRowReader.Over(reader);
+                prior = pg.Int64(0);
+                recorded = ReadIdentity(pg, 1, pg.StringOrNull(4), inRecovery: false);
             }
         }
 
@@ -285,27 +279,29 @@ public sealed partial class ManagedRecoveryRuntimeGate
             WHERE e.epoch IS NOT DISTINCT FROM $12
             """, connection, transaction))
         {
-            write.Parameters.AddWithValue(installation);
-            write.Parameters.AddWithValue(next);
-            write.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)(moved ? server : recorded!).Address ?? DBNull.Value);
-            write.Parameters.AddWithValue(NpgsqlDbType.Integer, (object?)(moved ? server : recorded!).Port ?? DBNull.Value);
-            write.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)(moved ? server : recorded!).SystemIdentifier ?? DBNull.Value);
-            write.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)(moved ? server : recorded!).Generation ?? DBNull.Value);
-            write.Parameters.AddWithValue((short)this.options.Acknowledgment);
-            write.Parameters.AddWithValue(this.options.AutomaticFailover);
-            write.Parameters.AddWithValue(NpgsqlDbType.Interval, (object?)this.options.RecoveryWindow ?? DBNull.Value);
-            write.Parameters.AddWithValue(this.options.RequireLosslessFailover);
-            write.Parameters.AddWithValue(restored);
-            write.Parameters.AddWithValue(NpgsqlDbType.Bigint, (object?)prior ?? DBNull.Value);
-            write.Parameters.AddWithValue(preflight);
-            write.Parameters.AddWithValue(moved);
+            var targetServer = moved ? server : recorded!;
+            PgParamBuilder.For(write.Parameters)
+                .Text(installation)
+                .BigInt(next)
+                .Text(targetServer.Address)
+                .Int(targetServer.Port)
+                .Text(targetServer.SystemIdentifier)
+                .Text(targetServer.Generation)
+                .SmallInt((short)this.options.Acknowledgment)
+                .Bool(this.options.AutomaticFailover)
+                .Interval(this.options.RecoveryWindow)
+                .Bool(this.options.RequireLosslessFailover)
+                .Bool(restored)
+                .BigInt(prior)
+                .Bool(preflight)
+                .Bool(moved);
             if (await write.ExecuteNonQueryAsync(cancellationToken) != 1)
             {
                 return false;
             }
         }
 
-        await transaction.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
         var epoch = new RecoveryEpoch(installation, next);
         await this.highWater.WriteAsync(epoch, cancellationToken);
         var previous = this.Adopt(epoch, cancellationToken);
@@ -319,13 +315,14 @@ public sealed partial class ManagedRecoveryRuntimeGate
             LogRestoreDetected(this.logger, installation, prior ?? 0, floor, next);
         }
 
-        if ((previous?.Value ?? prior) is { } from && from != next)
+        if ((previous?.Value ?? prior) is not { } from || from == next)
         {
-            Interlocked.Increment(ref this.renewalCount);
-            Renewals.Add(1);
-            LogRenewed(this.logger, installation, from, next, moved);
+            return true;
         }
 
+        Interlocked.Increment(ref this.renewalCount);
+        Renewals.Add(1);
+        LogRenewed(this.logger, installation, from, next, moved);
         return true;
     }
 
@@ -354,18 +351,16 @@ public sealed partial class ManagedRecoveryRuntimeGate
             FROM bifrost_allocation.managed_epoch WHERE installation = $1
             """, connection, transaction))
         {
-            read.Parameters.AddWithValue(this.options.Installation);
+            PgParamBuilder.For(read.Parameters).Text(this.options.Installation);
             await using var reader = await read.ExecuteReaderAsync(cancellationToken);
             if (!await reader.ReadAsync(cancellationToken))
             {
                 return false;
             }
 
-            row = reader.GetInt64(0);
-            recorded = await ReadIdentityAsync(reader, 1, null, inRecovery: false, cancellationToken) with
-            {
-                Generation = await reader.IsDBNullAsync(4, cancellationToken) ? null : reader.GetString(4),
-            };
+            var pg = PgRowReader.Over(reader);
+            row = pg.Int64(0);
+            recorded = ReadIdentity(pg, 1, pg.StringOrNull(4), inRecovery: false);
         }
 
         if (row < Math.Max(mark ?? 0, this.CurrentEpoch?.Value ?? 0) || !recorded.SameServer(server))
@@ -373,17 +368,18 @@ public sealed partial class ManagedRecoveryRuntimeGate
             return false;
         }
 
-        await transaction.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
         var epoch = new RecoveryEpoch(this.options.Installation, row);
         await this.highWater.WriteAsync(epoch, cancellationToken);
         var previous = this.Adopt(epoch, cancellationToken);
-        if (previous is not null && previous.Value != row)
+        if (previous is null || previous.Value == row)
         {
-            Interlocked.Increment(ref this.renewalCount);
-            Renewals.Add(1);
-            LogRenewed(this.logger, this.options.Installation, previous.Value, row, false);
+            return true;
         }
 
+        Interlocked.Increment(ref this.renewalCount);
+        Renewals.Add(1);
+        LogRenewed(this.logger, this.options.Installation, previous.Value, row, false);
         return true;
     }
 
@@ -407,22 +403,41 @@ public sealed partial class ManagedRecoveryRuntimeGate
         await using var command = new NpgsqlCommand("""
             SELECT endpoint_generation IS NOT DISTINCT FROM $2 FROM bifrost_allocation.managed_epoch WHERE installation = $1
             """, transaction.Connection, transaction);
-        command.Parameters.AddWithValue(epoch.Installation);
-        command.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)generation ?? DBNull.Value);
-        if (await command.ExecuteScalarAsync(cancellationToken) is not true)
+        PgParamBuilder.For(command.Parameters)
+            .Text(epoch.Installation)
+            .Text(generation);
+        if (await command.ExecuteScalarAsync(cancellationToken) is true)
         {
-            Refusals.Add(1);
-            throw new RecoveryGateException("The managed recovery endpoint generation moved before the mutation committed.");
+            return;
         }
+
+        Refusals.Add(1);
+        throw new RecoveryGateException("The managed recovery endpoint generation moved before the mutation committed.");
     }
 
-    private static async Task<ServerState> ReadIdentityAsync(NpgsqlDataReader reader, int first, string? generation, bool inRecovery,
-        CancellationToken cancellationToken) =>
-        new(await reader.IsDBNullAsync(first, cancellationToken) ? null : reader.GetString(first),
-            await reader.IsDBNullAsync(first + 1, cancellationToken) ? null : reader.GetInt32(first + 1),
-            await reader.IsDBNullAsync(first + 2, cancellationToken) ? null : reader.GetString(first + 2),
+    private static ServerState ReadIdentity(PgRowReader pg, int first, string? generation, bool inRecovery) =>
+        new(
+            pg.StringOrNull(first),
+            pg.Int32OrNull(first + 1),
+            pg.StringOrNull(first + 2),
             generation,
-            inRecovery && reader.GetBoolean(first + 3));
+            inRecovery && pg.Boolean(first + 3));
+
+    [MustScopeResource]
+    [ResourcePrimitive]
+    private readonly struct RenewalCompletionScope(ManagedRecoveryRuntimeGate owner, TaskCompletionSource mine) : IDisposable
+    {
+        public void Dispose()
+        {
+            lock (owner.sync)
+            {
+                owner.renewal = null;
+                owner.drained = null;
+            }
+
+            mine.TrySetResult();
+        }
+    }
 
     [LoggerMessage(EventId = 1601, Level = LogLevel.Warning,
         Message = "Managed recovery installation {Installation} moved from epoch {Previous} to {Next}. Server changed or restored: {Moved}.")]
