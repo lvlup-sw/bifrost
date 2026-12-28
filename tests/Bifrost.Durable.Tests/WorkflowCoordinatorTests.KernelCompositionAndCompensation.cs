@@ -1084,7 +1084,8 @@ public sealed partial class WorkflowCoordinatorTests
         TimeSpan? pollInterval = null,
         TimeProvider? clock = null,
         Action<IServiceCollection>? services = null,
-        Action<IServiceCollection>? lateServices = null)
+        Action<IServiceCollection>? lateServices = null,
+        Action<WolverineOptions>? configure = null)
     {
         var serializers = JsonSerializerOptions.Web;
         var schemas = new DurableWorkflowSchemas
@@ -1136,6 +1137,7 @@ public sealed partial class WorkflowCoordinatorTests
             .UseWolverine(options =>
             {
                 services?.Invoke(options.Services);
+                configure?.Invoke(options);
                 options.Services.AddSingleton<IDurableWorkflowStartPolicy, KernelTestAllowAllStartPolicy>();
                 options.Services.AddScoped(_ => new RemoteJobPrincipal { TenantId = tenant, ActorId = "author" });
                 options.Services.AddSingleton<IDurableResultReader>(bindings);
@@ -1794,7 +1796,10 @@ public sealed partial class WorkflowCoordinatorTests
         }
     }
 
-    /// <summary>One host of the service of <see cref="CompileKernelFailingUndoService"/>, with its own tenant and pool.</summary>
+    /// <summary>
+    /// One host with its own tenant and pool. It runs the service of <see cref="CompileKernelFailingUndoService"/>, or
+    /// another service with the same key and jobs.
+    /// </summary>
     private sealed class FailingUndoBench : IAsyncDisposable
     {
         private readonly CancellationTokenSource timeout = new(TimeSpan.FromSeconds(60));
@@ -1828,14 +1833,16 @@ public sealed partial class WorkflowCoordinatorTests
             Func<BindingReference, ImmutableArray<JsonElement>, WorkflowActivationContext, JsonElement> bindings,
             Func<IServiceProvider, int, JobAttemptContext, CancellationToken, ValueTask<int>> other,
             Func<IServiceProvider, int, JobAttemptContext, CancellationToken, ValueTask<int>> undo,
-            TimeSpan? admissionWindow = null)
+            TimeSpan? admissionWindow = null,
+            CompiledService? service = null,
+            Action<WolverineOptions>? configure = null)
         {
             string connection = Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
             string prefix = "kundo" + Guid.NewGuid().ToString("N")[..12];
             var source = NpgsqlDataSource.Create(connection);
             var bench = new FailingUndoBench(connection, prefix, source, BuildKernelCompositionHost(
                 source,
-                CompileKernelFailingUndoService(),
+                service ?? CompileKernelFailingUndoService(),
                 prefix,
                 "tenant-" + prefix,
                 "undo-pool-" + prefix,
@@ -1848,7 +1855,8 @@ public sealed partial class WorkflowCoordinatorTests
                 ],
                 kernelLeaseDuration: TimeSpan.FromSeconds(2),
                 proveAllCompensableVisits: true,
-                admissionWindow: admissionWindow));
+                admissionWindow: admissionWindow,
+                configure: configure));
             try
             {
                 await bench.host.Services.MigrateBifrostWorkflowStorageAsync(bench.Token);

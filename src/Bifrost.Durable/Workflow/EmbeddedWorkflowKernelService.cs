@@ -211,19 +211,29 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     /// A finish is one exchange, so no point exists between its writes and its commit. The observer gets the staged
     /// writes and the moment before the commit here, before the lane sends the call.
     /// </remarks>
-    /// <returns>The relay wake and the end node, or null when the end emits nothing.</returns>
-    private async Task<KernelStagedTerminalMessage?> StageKernelTerminalMessageAsync(
-        EmbeddedPoolKernel poolKernel,
-        DurableCoordinator.EmbeddedKernelTransition transition,
+    /// <returns>
+    /// The transition to commit, which is a move to review when the projection failed, and the relay wake with the end
+    /// node, or null when the transition emits nothing.
+    /// </returns>
+    private async Task<(DurableCoordinator.EmbeddedKernelTransition Transition, KernelStagedTerminalMessage? Message)> StageKernelTerminalMessageAsync(
+        DurableCoordinator.EmbeddedKernelTransition ending,
         string originJson,
+        WorkflowKernel.DecisionInputKind inputKind,
         Guid observeInvocationId,
         CancellationToken cancellationToken)
     {
-        if (transition.TerminalEndNode is not { } end
-            || EmbeddedWorkflowKernelStore.TryProjectKernelTerminalMessage(
-                this.CreateWaitHost(poolKernel), transition, originJson, checked(transition.ExpectedRunRevision + 1), end) is not { } message)
+        var (transition, projected) = EmbeddedWorkflowKernelStore.ProjectKernelTerminalMessageOrReview(
+            rootServices.GetService<DurableTerminalMessages>(),
+            this.activations!,
+            ending,
+            originJson,
+            ending.ExpectedRunRevision,
+            inputKind,
+            observeInvocationId.ToString("D"),
+            this.DatabaseNow);
+        if (projected is not { } message || transition.TerminalEndNode is not { } end)
         {
-            return null;
+            return (transition, null);
         }
 
         transition.Carry([message.Record]);
@@ -234,7 +244,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             await observer.ReachAsync(new TransactionCheckpoint(ExecutionTransaction.Resume, TransactionMoment.BeforeCommit, invocationHex), cancellationToken);
         }
 
-        return new KernelStagedTerminalMessage(end, message.Wake, invocationHex);
+        return (transition, new KernelStagedTerminalMessage(end, message.Wake, invocationHex));
     }
 
     /// <summary>
@@ -2148,9 +2158,10 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             return RestingEntry.Left;
         }
 
-        var terminalMessage = this.HasEmittingTerminalEnd(step.Run.DeploymentId, step.Run.WorkflowName, step.Run.WorkflowVersion, transition.TerminalEndNode)
-            ? await this.StageKernelTerminalMessageAsync(poolKernel, transition, step.RunOriginJson ?? string.Empty, grant.InvocationId, cancellationToken)
-            : null;
+        (transition, var terminalMessage) = this.HasEmittingTerminalEnd(step.Run.DeploymentId, step.Run.WorkflowName, step.Run.WorkflowVersion, transition.TerminalEndNode)
+            ? await this.StageKernelTerminalMessageAsync(
+                transition, step.RunOriginJson ?? string.Empty, WorkflowKernel.DecisionInputKind.Position, grant.InvocationId, cancellationToken)
+            : (transition, null);
         bool ended = await poolKernel.EnqueueFusedTerminalStepAsync(
             grant, grant, lease, step.Run, previousResultReference: string.Empty, transition, fromDispatcherWorker: true, CancellationToken.None);
         if (!ended)
@@ -2979,21 +2990,21 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     }
                 }
 
-                var terminalMessage = currentRunEligibility is { HasEmittingTerminalEnd: true } &&
+                (transition, var terminalMessage) = currentRunEligibility is { HasEmittingTerminalEnd: true } &&
                     this.HasEmittingTerminalEnd(
                         payload.RunIdentity.ActivationId,
                         payload.RunIdentity.Workflow.Name,
                         payload.RunIdentity.Workflow.Version,
                         transition.TerminalEndNode)
                     ? await this.StageKernelTerminalMessageAsync(
-                        poolKernel,
                         transition,
                         JsonSerializer.Serialize(
                             new EmbeddedKernelRunOrigin(payload.Inputs.CapturedAt, payload.Inputs.FactsJson, payload.IngressActor, payload.WorkClass is { } ewc ? (int)ewc : null, ExecutionDeadline: payload.Inputs.ExecutionDeadline),
                             DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin),
+                        WorkflowKernel.DecisionInputKind.Job,
                         payload.Intent.InvocationId,
                         stoppingToken)
-                    : null;
+                    : (transition, null);
                 trackedLease.InTransition = true;
                 bool applied = await poolKernel.EnqueueFusedTerminalStepAsync(
                     rootGrant,
@@ -3436,13 +3447,14 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             return CarriedOutcomeSettlement.Continued(poolKernel, next);
         }
 
-        var terminalMessage = this.HasEmittingTerminalEnd(
+        (transition, var terminalMessage) = this.HasEmittingTerminalEnd(
             payload.RunIdentity.ActivationId,
             payload.RunIdentity.Workflow.Name,
             payload.RunIdentity.Workflow.Version,
             transition.TerminalEndNode)
-            ? await this.StageKernelTerminalMessageAsync(poolKernel, transition, originJson, payload.Intent.InvocationId, cancellationToken)
-            : null;
+            ? await this.StageKernelTerminalMessageAsync(
+                transition, originJson, WorkflowKernel.DecisionInputKind.Job, payload.Intent.InvocationId, cancellationToken)
+            : (transition, null);
         holder?.Tracked.InTransition = true;
         bool applied = await poolKernel.EnqueueFusedTerminalStepAsync(
             holder?.RootGrant ?? grant,
