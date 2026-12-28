@@ -198,22 +198,10 @@ public sealed partial class DurableStandaloneJobStore
             if (due.Count == 0) break;
             foreach (var candidate in due)
             {
-                var intent = candidate.Template.Visit.Intent;
-                if (ProcessCandidate(ref skipped, intent, activations, routes))
-                {
-                    continue;
-                }
-
-                try
-                {
-                    if (await TryFlushAsync(candidate)) ++issued;
-                    else ++skipped;
-                    ++attempted;
-                }
-                catch (RecoveryGateException error) when (error.ScopeQuarantined)
-                {
-                    ++skipped;
-                }
+                var status = await this.FlushCandidateAsync(candidate, token);
+                skipped += status == FlushResult.Issued ? 0 : 1;
+                issued += status == FlushResult.Issued ? 1 : 0;
+                attempted += status == FlushResult.Skipped ? 0 : 1;
             }
 
             if (due.Count < size) break;
@@ -221,59 +209,66 @@ public sealed partial class DurableStandaloneJobStore
 
         await this.CleanupBatchesAsync(observed, limit, token);
         return issued;
+    }
 
-        Task<bool> TryFlushAsync(WorkflowBatchGroup candidate)
+    private enum FlushResult { Skipped, Deferred, Issued }
+
+    /// <summary>Unsupported and quarantined groups do not consume the caller's dispatch budget.</summary>
+    private async Task<FlushResult> FlushCandidateAsync(WorkflowBatchGroup candidate, CancellationToken token)
+    {
+        var intent = candidate.Template.Visit.Intent;
+        if (intent.Run.ActivationId is not { } activationId || activations.Find(activationId) is null ||
+            routes.Find(intent.Run.GraphDigest, intent.Job)?.Batch is null)
         {
-            var intent = candidate.Template.Visit.Intent;
-            return transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, candidate.Id, null,
-                new RecoveryScope(intent.Run.Tenant, intent.Run.Scope), (candidate, intent, allocator, dispatcher),
-                static async (state, context, ct) =>
-                {
-                    var (candidate, intent, allocator, dispatcher) = state;
-                    if (!await WorkflowBatchGroup.LockAsync(context, candidate.Partition, false, ct)) return false;
-                    var group = await Supervisor.SqlSupervisorAndBatchStore.LoadBatchGroupAsync(context, candidate.Id, ct);
-                    var now = await EmbeddedWorkflowKernelStore.DatabaseNowAsync(context, ct);
-                    if (group?.CheckAt is not { } check || check > now) return false;
-                    if (group.Open) group = group.Seal(group.TimerReason, now);
-                    var visit = group.Template;
-                    var generation = await allocator.AdvanceGenerationAsync(context.Transaction, intent.Run.Tenant, intent.Run.Scope, 1, ct);
-                    if (!generation.Active) throw new InvalidOperationException("A batch dispatch generation was superseded.");
-                    var recorded = await allocator.RecordWorkflowIntentAsync(context.Transaction, DurableDispatchRoutes.Request(visit),
-                        visit.Route.Pending, visit.Route.Priority, visit.Route.Limits, ct, adoptExisting: false);
-                    if (recorded == IntentStatus.PendingOverloaded)
-                    {
-                        await Supervisor.SqlSupervisorAndBatchStore.StoreBatchGroupAsync(
-                            context, group with { CheckAt = now.AddMilliseconds(250) }, ct);
-                        return false;
-                    }
-
-                    if (recorded != IntentStatus.Recorded) throw new InvalidOperationException("A batch requires a unique allocator intent.");
-                    await Supervisor.SqlSupervisorAndBatchStore.StoreBatchGroupAsync(context, group with { CheckAt = null }, ct);
-                    var wake = new DurableAdmissionMessage(intent.Address);
-                    var admission = await dispatcher.AdmitCoreAsync(context, wake, null, ct, visit with { PendingReserved = true },
-                        grantNext: visit.Route.Limits.Capacity is not null);
-                    if (admission.Status is not (AdmissionStatus.Accepted or AdmissionStatus.Full))
-                        throw new InvalidOperationException($"Unexpected batch admission status {admission.Status}.");
-                    context.StagePoolWake(visit.Route.Pool);
-                    if (admission.Status == AdmissionStatus.Accepted) await context.SendTracedAsync(wake);
-                    await context.ObserveWriteAsync("batch-dispatched", ct);
-                    return true;
-                }, token);
+            return FlushResult.Skipped;
         }
 
-        static bool ProcessCandidate(
-            ref int skipped,
-            DispatchIntent intent,
-            WorkflowActivationCatalog activations,
-            DurableDispatchRoutes routes)
+        try
         {
-            if (!(intent.Run.ActivationId is not { } activationId || activations.Find(activationId) is null || routes.Find(intent.Run.GraphDigest, intent.Job)?.Batch is null))
+            return await this.TryFlushAsync(candidate, token) ? FlushResult.Issued : FlushResult.Deferred;
+        }
+        catch (RecoveryGateException error) when (error.ScopeQuarantined)
+        {
+            return FlushResult.Skipped;
+        }
+    }
+
+    private Task<bool> TryFlushAsync(WorkflowBatchGroup candidate, CancellationToken token)
+    {
+        var intent = candidate.Template.Visit.Intent;
+        return transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, candidate.Id, null,
+            new RecoveryScope(intent.Run.Tenant, intent.Run.Scope), (candidate, intent, allocator, dispatcher),
+            static async (state, context, ct) =>
             {
-                return false;
-            }
+                var (candidate, intent, allocator, dispatcher) = state;
+                if (!await WorkflowBatchGroup.LockAsync(context, candidate.Partition, false, ct)) return false;
+                var group = await Supervisor.SqlSupervisorAndBatchStore.LoadBatchGroupAsync(context, candidate.Id, ct);
+                var now = await EmbeddedWorkflowKernelStore.DatabaseNowAsync(context, ct);
+                if (group?.CheckAt is not { } check || check > now) return false;
+                if (group.Open) group = group.Seal(group.TimerReason, now);
+                var visit = group.Template;
+                var generation = await allocator.AdvanceGenerationAsync(context.Transaction, intent.Run.Tenant, intent.Run.Scope, 1, ct);
+                if (!generation.Active) throw new InvalidOperationException("A batch dispatch generation was superseded.");
+                var recorded = await allocator.RecordWorkflowIntentAsync(context.Transaction, DurableDispatchRoutes.Request(visit),
+                    visit.Route.Pending, visit.Route.Priority, visit.Route.Limits, ct, adoptExisting: false);
+                if (recorded == IntentStatus.PendingOverloaded)
+                {
+                    await Supervisor.SqlSupervisorAndBatchStore.StoreBatchGroupAsync(
+                        context, group with { CheckAt = now.AddMilliseconds(250) }, ct);
+                    return false;
+                }
 
-            ++skipped;
-            return true;
-        }
+                if (recorded != IntentStatus.Recorded) throw new InvalidOperationException("A batch requires a unique allocator intent.");
+                await Supervisor.SqlSupervisorAndBatchStore.StoreBatchGroupAsync(context, group with { CheckAt = null }, ct);
+                var wake = new DurableAdmissionMessage(intent.Address);
+                var admission = await dispatcher.AdmitCoreAsync(context, wake, null, ct, visit with { PendingReserved = true },
+                    grantNext: visit.Route.Limits.Capacity is not null);
+                if (admission.Status is not (AdmissionStatus.Accepted or AdmissionStatus.Full))
+                    throw new InvalidOperationException($"Unexpected batch admission status {admission.Status}.");
+                context.StagePoolWake(visit.Route.Pool);
+                if (admission.Status == AdmissionStatus.Accepted) await context.SendTracedAsync(wake);
+                await context.ObserveWriteAsync("batch-dispatched", ct);
+                return true;
+            }, token);
     }
 }
