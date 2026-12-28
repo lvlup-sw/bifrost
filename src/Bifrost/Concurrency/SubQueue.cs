@@ -520,6 +520,7 @@ internal sealed class SubQueue<TElement, TPriority>
         stripe.SnapshotIndirectHeldTo(in _slabs![_slabIndex], buffer);
     }
 
+    [Bifrost.Conventions.MustScopeResource]
     [Bifrost.Conventions.ResourcePrimitive]
     internal readonly ref struct LockScope(SubQueue<TElement, TPriority> owner)
     {

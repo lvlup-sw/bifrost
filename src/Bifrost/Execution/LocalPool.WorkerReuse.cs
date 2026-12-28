@@ -733,6 +733,7 @@ internal sealed partial class LocalPool
         }
     }
 
+    [MustScopeResource]
     private readonly ref struct PoolScope(LocalPool pool)
     {
         public void Dispose()
