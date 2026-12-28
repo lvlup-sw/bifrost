@@ -193,6 +193,47 @@ public sealed class ZeroArrowControlFlowRuleTests
         await AssertOneAsync(nested, "xs.Count(", "'LINQ call Any at control-flow depth 3, deepest 3, maximum 2' breaks the zero-arrow line of sight in Subject.Run; use a loop in a private static helper");
     }
 
+    /// <summary>Passing explicit predicate state cannot make a search cheaper than the equivalent LINQ call.</summary>
+    [Test]
+    [Arguments("Any")]
+    [Arguments("All")]
+    [Arguments("First")]
+    [Arguments("FirstOrDefault")]
+    [Arguments("Single")]
+    [Arguments("SingleOrDefault")]
+    public async Task StatePassingSearchAddsOneLevel(string method)
+    {
+        var source = $$"""
+            using System;
+            using Bifrost.Collections;
+            namespace Bifrost.Collections
+            {
+                internal static class CollectionSearch
+                {
+                    public static bool {{method}}(this int[] items, int state, Func<int, int, bool> predicate) =>
+                        predicate(items[0], state);
+                }
+            }
+
+            public static class Subject
+            {
+                public static bool Run(int[] items) => items.{{method}}(1, static (value, state) =>
+                {
+                    for (int i = 0; i < value; i++)
+                    {
+                        if (state > i) Console.WriteLine(i);
+                        Console.WriteLine(value);
+                    }
+
+                    return true;
+                });
+            }
+            """;
+
+        await AssertOneAsync(source, "if (state > i)", "'if at control-flow depth 3");
+        await AssertCleanAsync(source.Replace("Bifrost.Collections", "Custom.Collections", StringComparison.Ordinal));
+    }
+
     /// <summary>The first conditional or <c>switch</c> expression is free, and each one nested in it adds a level.</summary>
     [Test]
     public async Task NestedConditionalAndSwitchExpressionsAddOneLevelEach()
