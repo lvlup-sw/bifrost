@@ -90,7 +90,7 @@ public sealed class LifecycleAndDrainTests
         await Assert.That(admitted).IsTrue();
         await Assert.That(wasWaiting).IsTrue();
         await Assert.That(acceptedLate).IsFalse();
-        await Assert.That(() => stopping).Throws<ArgumentException>();
+        await Assert.That(() => stopping.WaitAsync(WaitLimit)).Throws<ArgumentException>();
         await Assert.That(() => owner.DisposeAsync().AsTask()).Throws<ArgumentException>();
     }
 
