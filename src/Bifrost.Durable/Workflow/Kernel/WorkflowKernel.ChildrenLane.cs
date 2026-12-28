@@ -277,6 +277,7 @@ internal abstract partial class WorkflowKernel
 
         await using var fence = await this.EnterFenceAsync(CancellationToken.None, targetBuckets);
         await using var connScope = await WorkflowConnectionScope.OpenAsync(this.DataSource, CancellationToken.None);
+        using var columns = PooledUnnestBatch.Open();
         await using var batch = new NpgsqlBatch(connScope.Connection);
         if (fence.BucketClaim is { } buckets)
         {
@@ -286,7 +287,7 @@ internal abstract partial class WorkflowKernel
         bool locksFirst = this.ChildrenLaneLocksFirst;
         if (locksFirst)
         {
-            batch.BatchCommands.Add(ChildrenLockCommand(items));
+            batch.BatchCommands.Add(ChildrenLockCommand(items, columns));
         }
 
         int prefix = batch.BatchCommands.Count;
@@ -294,7 +295,7 @@ internal abstract partial class WorkflowKernel
         for (int index = 0; index < items.Count; index++)
         {
             PendingChildrenStart item = items[index];
-            await using var call = this.CreateChildrenStartCommand(item.Start with { WaitForLock = false });
+            await using var call = this.CreateChildrenStartCommand(item.Start with { WaitForLock = false }, columns);
             carriedEpoch = fence.BindEpochArguments(call) ?? carriedEpoch;
             if (locksFirst)
             {
@@ -331,15 +332,15 @@ internal abstract partial class WorkflowKernel
         return results;
     }
 
-    private static NpgsqlBatchCommand ChildrenLockCommand(List<PendingChildrenStart> items)
+    private static NpgsqlBatchCommand ChildrenLockCommand(List<PendingChildrenStart> items, PooledUnnestBatch columns)
     {
         int count = items.Count;
-        var ords = new int[count];
-        var tenants = new string[count];
-        var wfNames = new string[count];
-        var wfVers = new int[count];
-        var scopes = new string[count];
-        var workIds = new Guid[count];
+        using var ords = columns.Rent<int>(count);
+        using var tenants = columns.Rent<string>(count);
+        using var wfNames = columns.Rent<string>(count);
+        using var wfVers = columns.Rent<int>(count);
+        using var scopes = columns.Rent<string>(count);
+        using var workIds = columns.Rent<Guid>(count);
         for (int index = 0; index < count; index++)
         {
             ChildrenStart start = items[index].Start;
@@ -353,16 +354,14 @@ internal abstract partial class WorkflowKernel
         }
 
         var command = new NpgsqlBatchCommand(ChildrenLockSql);
-        Add(NpgsqlDbType.Integer, ords);
-        Add(NpgsqlDbType.Text, tenants);
-        Add(NpgsqlDbType.Text, wfNames);
-        Add(NpgsqlDbType.Integer, wfVers);
-        Add(NpgsqlDbType.Text, scopes);
-        Add(NpgsqlDbType.Uuid, workIds);
+        PgParamBuilder.For(command.Parameters)
+            .Array(NpgsqlDbType.Integer, ords)
+            .Array(NpgsqlDbType.Text, tenants)
+            .Array(NpgsqlDbType.Text, wfNames)
+            .Array(NpgsqlDbType.Integer, wfVers)
+            .Array(NpgsqlDbType.Text, scopes)
+            .Array(NpgsqlDbType.Uuid, workIds);
         return command;
-
-        void Add<T>(NpgsqlDbType type, T[] values) =>
-            PgParamBuilder.For(command.Parameters).Array(type, PooledUnnestColumn<T>.WrapBorrowed(values));
     }
 
     private void AddTargetBuckets(ChildrenStart start, HashSet<string> targetBuckets)

@@ -173,10 +173,10 @@ internal abstract partial class WorkflowKernel
         /// Adds the twelve arrays to <paramref name="cmd"/>. A call with no record sends twelve nulls, so the function
         /// runs no side statement. The wait-input commands use this form, because their calls always take the arrays.
         /// </summary>
-        internal void AddTo(NpgsqlCommand cmd)
+        internal void AddTo(NpgsqlCommand cmd, PooledUnnestBatch columns)
         {
             ArgumentNullException.ThrowIfNull(cmd);
-            this.Write(cmd.Parameters, included: null, nullWhenEmpty: true);
+            this.Write(cmd.Parameters, columns, included: null, nullWhenEmpty: true);
         }
 
         /// <summary>
@@ -184,13 +184,13 @@ internal abstract partial class WorkflowKernel
         /// (all items when it is null). It returns false, and adds nothing, when those items have no record: a lane
         /// then sends the call that has no side arrays.
         /// </summary>
-        internal bool TryAddParameters(NpgsqlParameterCollection parameters, IReadOnlyCollection<int>? included)
+        internal bool TryAddParameters(NpgsqlParameterCollection parameters, PooledUnnestBatch columns, IReadOnlyCollection<int>? included)
         {
             ArgumentNullException.ThrowIfNull(parameters);
-            return this.Write(parameters, included, nullWhenEmpty: false);
+            return this.Write(parameters, columns, included, nullWhenEmpty: false);
         }
 
-        private bool Write(NpgsqlParameterCollection parameters, IReadOnlyCollection<int>? included, bool nullWhenEmpty)
+        private bool Write(NpgsqlParameterCollection parameters, PooledUnnestBatch columns, IReadOnlyCollection<int>? included, bool nullWhenEmpty)
         {
             int count = 0;
             for (int i = 0; i < this.records.Count; i++)
@@ -223,18 +223,18 @@ internal abstract partial class WorkflowKernel
                 return false;
             }
 
-            var ords = new int[count];
-            var kinds = new short[count];
-            var uuid1 = new Guid?[count];
-            var uuid2 = new Guid?[count];
-            var uuid3 = new Guid?[count];
-            var integers = new int?[count];
-            var bigs = new long?[count];
-            var text1 = new string?[count];
-            var text2 = new string?[count];
-            var text3 = new string?[count];
-            var text4 = new string?[count];
-            var text5 = new string?[count];
+            using var ords = columns.Rent<int>(count);
+            using var kinds = columns.Rent<short>(count);
+            using var uuid1 = columns.Rent<Guid?>(count);
+            using var uuid2 = columns.Rent<Guid?>(count);
+            using var uuid3 = columns.Rent<Guid?>(count);
+            using var integers = columns.Rent<int?>(count);
+            using var bigs = columns.Rent<long?>(count);
+            using var text1 = columns.Rent<string?>(count);
+            using var text2 = columns.Rent<string?>(count);
+            using var text3 = columns.Rent<string?>(count);
+            using var text4 = columns.Rent<string?>(count);
+            using var text5 = columns.Rent<string?>(count);
             int k = 0;
             for (int i = 0; i < this.records.Count; i++)
             {
@@ -260,18 +260,18 @@ internal abstract partial class WorkflowKernel
             }
 
             PgParamBuilder.For(parameters)
-                .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(ords))
-                .Array(NpgsqlDbType.Smallint, PooledUnnestColumn<short>.WrapBorrowed(kinds))
-                .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid?>.WrapBorrowed(uuid1))
-                .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid?>.WrapBorrowed(uuid2))
-                .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid?>.WrapBorrowed(uuid3))
-                .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int?>.WrapBorrowed(integers))
-                .Array(NpgsqlDbType.Bigint, PooledUnnestColumn<long?>.WrapBorrowed(bigs))
-                .Array(NpgsqlDbType.Text, PooledUnnestColumn<string?>.WrapBorrowed(text1))
-                .Array(NpgsqlDbType.Text, PooledUnnestColumn<string?>.WrapBorrowed(text2))
-                .Array(NpgsqlDbType.Text, PooledUnnestColumn<string?>.WrapBorrowed(text3))
-                .Array(NpgsqlDbType.Text, PooledUnnestColumn<string?>.WrapBorrowed(text4))
-                .Array(NpgsqlDbType.Text, PooledUnnestColumn<string?>.WrapBorrowed(text5));
+                .Array(NpgsqlDbType.Integer, ords)
+                .Array(NpgsqlDbType.Smallint, kinds)
+                .Array(NpgsqlDbType.Uuid, uuid1)
+                .Array(NpgsqlDbType.Uuid, uuid2)
+                .Array(NpgsqlDbType.Uuid, uuid3)
+                .Array(NpgsqlDbType.Integer, integers)
+                .Array(NpgsqlDbType.Bigint, bigs)
+                .Array(NpgsqlDbType.Text, text1)
+                .Array(NpgsqlDbType.Text, text2)
+                .Array(NpgsqlDbType.Text, text3)
+                .Array(NpgsqlDbType.Text, text4)
+                .Array(NpgsqlDbType.Text, text5);
             return true;
         }
     }
@@ -309,17 +309,19 @@ internal abstract partial class WorkflowKernel
             return;
         }
 
+        using var columns = PooledUnnestBatch.Open();
         await using var cmd = new NpgsqlCommand(WriteSideRecordsCallSql, transaction.Connection, transaction);
-        AddArray(cmd, NpgsqlDbType.Integer, new[] { 0 });
-        AddArray(cmd, NpgsqlDbType.Uuid, new[] { runId });
-        AddArray(cmd, NpgsqlDbType.Integer, new[] { 0 });
-        AddArray(cmd, NpgsqlDbType.Text, new[] { tenant });
-        AddArray(cmd, NpgsqlDbType.Text, new[] { workflowName });
-        AddArray(cmd, NpgsqlDbType.Integer, new[] { workflowVersion });
-        AddArray(cmd, NpgsqlDbType.Text, new[] { scope });
-        AddArray(cmd, NpgsqlDbType.Bigint, new[] { generation });
-        AddArray(cmd, NpgsqlDbType.Integer, new[] { previousRevision });
-        sides.AddTo(cmd);
+        PgParamBuilder.For(cmd.Parameters)
+            .Single(NpgsqlDbType.Integer, columns, 0)
+            .Single(NpgsqlDbType.Uuid, columns, runId)
+            .Single(NpgsqlDbType.Integer, columns, 0)
+            .Single(NpgsqlDbType.Text, columns, tenant)
+            .Single(NpgsqlDbType.Text, columns, workflowName)
+            .Single(NpgsqlDbType.Integer, columns, workflowVersion)
+            .Single(NpgsqlDbType.Text, columns, scope)
+            .Single(NpgsqlDbType.Bigint, columns, generation)
+            .Single(NpgsqlDbType.Integer, columns, previousRevision);
+        sides.AddTo(cmd, columns);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 

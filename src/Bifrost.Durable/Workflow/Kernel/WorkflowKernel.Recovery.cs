@@ -471,12 +471,13 @@ internal abstract partial class WorkflowKernel
     internal async ValueTask<bool> ReleaseKernelSlotAsync(string tenant, Guid workId, Guid leaseId)
     {
         await using var connScope = await WorkflowConnectionScope.OpenAsync(this.DataSource, CancellationToken.None);
+        using var columns = PooledUnnestBatch.Open();
         await using var cmd = new NpgsqlCommand(ReleaseSlotCallSql, connScope.Connection);
         PgParamBuilder.For(cmd.Parameters)
-            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed([tenant]))
-            .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed([workId]))
-            .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed([leaseId]));
-        cmd.Parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = false });
+            .Single<string>(NpgsqlDbType.Text, columns, tenant)
+            .Single<Guid>(NpgsqlDbType.Uuid, columns, workId)
+            .Single<Guid>(NpgsqlDbType.Uuid, columns, leaseId)
+            .Bool(false);
         await using var call = await this.EnterFenceAsync(CancellationToken.None);
         return await call.ScalarFunctionAsync(cmd, CancellationToken.None) is int released && released > 0;
     }
@@ -748,28 +749,29 @@ internal abstract partial class WorkflowKernel
     {
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(delay, TimeSpan.Zero);
         await using var connScope = await WorkflowConnectionScope.OpenAsync(this.DataSource, cancellationToken);
+        using var columns = PooledUnnestBatch.Open();
         await using var cmd = new NpgsqlCommand(ParkTimedWaitCallSql, connScope.Connection);
         PgParamBuilder.For(cmd.Parameters)
-            .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed([0]))
-            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed([targetPool]))
-            .Array(NpgsqlDbType.Smallint, PooledUnnestColumn<short>.WrapBorrowed([QueueKindRetryBackoff]))
-            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed([grant.Tenant]))
-            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed([run.WorkflowName]))
-            .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed([run.WorkflowVersion]))
-            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed([run.Scope]))
-            .Array(NpgsqlDbType.Bigint, PooledUnnestColumn<long>.WrapBorrowed([run.Generation]))
-            .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed([expectedRevision]))
-            .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid?>.WrapBorrowed([grant.WorkId]))
-            .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid?>.WrapBorrowed([lease.LeaseId]))
-            .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed([grant.InvocationId]))
-            .Array(NpgsqlDbType.TimestampTz, PooledUnnestColumn<DateTimeOffset?>.WrapBorrowed(new DateTimeOffset?[] { null }))
-            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed([string.Empty]))
-            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed([string.Empty]))
-            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(["{}"]))
-            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(["{}"]))
-            .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed([string.Empty]));
-        cmd.Parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = !this.PrefixGenerationScope });
-        PgParamBuilder.For(cmd.Parameters).Array(NpgsqlDbType.Interval, PooledUnnestColumn<TimeSpan>.WrapBorrowed([delay]));
+            .Single<int>(NpgsqlDbType.Integer, columns, 0)
+            .Single<string>(NpgsqlDbType.Text, columns, targetPool)
+            .Single<short>(NpgsqlDbType.Smallint, columns, QueueKindRetryBackoff)
+            .Single<string>(NpgsqlDbType.Text, columns, grant.Tenant)
+            .Single<string>(NpgsqlDbType.Text, columns, run.WorkflowName)
+            .Single<int>(NpgsqlDbType.Integer, columns, run.WorkflowVersion)
+            .Single<string>(NpgsqlDbType.Text, columns, run.Scope)
+            .Single<long>(NpgsqlDbType.Bigint, columns, run.Generation)
+            .Single<int>(NpgsqlDbType.Integer, columns, expectedRevision)
+            .Single<Guid?>(NpgsqlDbType.Uuid, columns, grant.WorkId)
+            .Single<Guid?>(NpgsqlDbType.Uuid, columns, lease.LeaseId)
+            .Single<Guid>(NpgsqlDbType.Uuid, columns, grant.InvocationId)
+            .Single<DateTimeOffset?>(NpgsqlDbType.TimestampTz, columns, null)
+            .Single<string>(NpgsqlDbType.Text, columns, string.Empty)
+            .Single<string>(NpgsqlDbType.Text, columns, string.Empty)
+            .Single<string>(NpgsqlDbType.Text, columns, "{}")
+            .Single<string>(NpgsqlDbType.Text, columns, "{}")
+            .Single<string>(NpgsqlDbType.Text, columns, string.Empty)
+            .Bool(!this.PrefixGenerationScope)
+            .Single<TimeSpan>(NpgsqlDbType.Interval, columns, delay);
 
         await using var call = await this.EnterFenceAsync(cancellationToken, grant.Tenant, run.Scope);
         await using var fenced = await call.ReadFunctionAsync(cmd, cancellationToken);

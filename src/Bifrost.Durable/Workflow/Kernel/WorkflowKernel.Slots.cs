@@ -1416,6 +1416,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
         string[] pickedTenants = Pick(tenants, indexes);
         string[] pickedScopes = Pick(scopes, indexes);
+        using var columns = PooledUnnestBatch.Open();
         await using var cmd = new NpgsqlCommand { Connection = connection };
         PopulateTerminalBatchParameters(
             cmd.Parameters,
@@ -1433,7 +1434,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             Pick(stateJsons, indexes),
             Pick(loopsJsons, indexes));
         PgParamBuilder.For(cmd.Parameters).Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(invocationIds));
-        cmd.CommandText = sideRecords is not null && sideRecords.TryAddParameters(cmd.Parameters, indexes)
+        cmd.CommandText = sideRecords is not null && sideRecords.TryAddParameters(cmd.Parameters, columns, indexes)
             ? FinishCarriersWithSideRecordsCallSql
             : FinishCarriersCallSql;
         await using var call = await this.EnterFenceAsync(CancellationToken.None, pickedTenants, pickedScopes);
@@ -1894,7 +1895,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         await using NpgsqlTransaction? advanceTx = needsSettledAttemptTx || deadline.HasValue
             ? await connection.BeginTransactionAsync(CancellationToken.None)
             : null;
-        await using var cmd = this.CreateAdvanceLeasesCommand(connection, advanceTx, state);
+        using var columns = PooledUnnestBatch.Open();
+        await using var cmd = this.CreateAdvanceLeasesCommand(connection, advanceTx, state, columns);
 
         var accepted = new List<int>(kernelCount);
         var held = new List<int>();
@@ -1977,7 +1979,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     private NpgsqlCommand CreateAdvanceLeasesCommand(
         NpgsqlConnection connection,
         NpgsqlTransaction? advanceTx,
-        SlotBatchFlushState state)
+        SlotBatchFlushState state,
+        PooledUnnestBatch columns)
     {
         using var setup = ResourceAcquisition.Own(advanceTx is null
             ? new NpgsqlCommand { Connection = connection }
@@ -2022,7 +2025,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             state.Step1LeaseIds,
             state.MaxDirectLeaseCount,
             state.OriginJsons);
-        cmd.CommandText = state.SideRecords is not null && state.SideRecords.TryAddParameters(cmd.Parameters, kernelTerminals)
+        cmd.CommandText = state.SideRecords is not null && state.SideRecords.TryAddParameters(cmd.Parameters, columns, kernelTerminals)
             ? AdvanceLeasesWithSideRecordsCallSql
             : AdvanceLeasesCallSql;
         return setup.Transfer();
