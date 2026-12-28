@@ -17,6 +17,60 @@ namespace Bifrost.Durable.Tests;
 public sealed class LifecycleAndDrainTests
 {
     [Test]
+    public async Task AShutdownPublishesItsWaitBeforeItEntersUserCode()
+    {
+        TaskCompletionSource? stopping = null;
+        Task? reentrant = null;
+        var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = TrackedLoopOwner.StopOnceAsync(ref stopping, pending, signal =>
+        {
+            reentrant = TrackedLoopOwner.StopOnceAsync(ref stopping, signal, static _ => throw new InvalidOperationException());
+            return signal.Task;
+        });
+        var second = TrackedLoopOwner.StopOnceAsync(ref stopping, pending, static _ => throw new InvalidOperationException());
+        await Assert.That(ReferenceEquals(first, reentrant)).IsTrue();
+        await Assert.That(ReferenceEquals(first, second)).IsTrue();
+        await Assert.That(first.IsCompleted).IsFalse();
+        pending.SetException(new ArgumentException("shutdown failure"));
+        await Assert.That(() => first).Throws<ArgumentException>();
+        await Assert.That(() => second).Throws<ArgumentException>();
+    }
+
+    [Test]
+    public async Task ADrainIncludesTheRetryRegisteredByItsLastOperation()
+    {
+        await using var owner = new TrackedLoopOwner();
+        var initial = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var retry = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        owner.TrackPending(initial.Task);
+        await Assert.That(ReferenceEquals(initial.Task, owner.WhenAllAsync())).IsTrue();
+        var drain = owner.DrainAsync();
+        owner.TrackPending(retry.Task);
+        initial.SetResult();
+        await Assert.That(drain.IsCompleted).IsFalse();
+        retry.SetResult();
+        await drain;
+        await Assert.That(owner.ActiveLoopCount).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task PublishedRunKeepsTheProducersCancellationAndFailures()
+    {
+        using var source = new CancellationTokenSource();
+        await source.CancelAsync();
+        var cancelled = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        TrackedLoopOwner.Publish(cancelled, Task.FromCanceled<int>(source.Token));
+        var error = await Assert.That(() => cancelled.Task).Throws<OperationCanceledException>();
+        await Assert.That(error.CancellationToken).IsEqualTo(source.Token);
+
+        var pending = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var observed = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        TrackedLoopOwner.Publish(observed, pending.Task);
+        pending.SetException(new InvalidOperationException("child failed"));
+        await Assert.That(() => observed.Task).Throws<InvalidOperationException>();
+    }
+
+    [Test]
     public async Task TrackedLoopOwner_ReclaimsSuccessesAndDrainsPendingWork()
     {
         await using var owner = new TrackedLoopOwner();
