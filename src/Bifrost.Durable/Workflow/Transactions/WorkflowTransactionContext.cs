@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Concurrency;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
@@ -94,22 +95,26 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
         }
     }
 
-    internal async ValueTask<IRecoveryMutationPermit?> EnlistChildScopeAsync(RecoveryScope scope, Guid callId, CancellationToken cancellationToken,
+    /// <summary>The transaction retains ownership of each permit until commit or an explicit rollback.</summary>
+    internal readonly record struct ChildScope(IRecoveryMutationPermit? Permit);
+
+    internal async ValueTask<ChildScope> EnlistChildScopeAsync(RecoveryScope scope, Guid callId, CancellationToken cancellationToken,
         RecoveryMutation mutation = RecoveryMutation.WorkflowWrite)
     {
         if (this.recovery is null)
         {
-            return null;
+            return default;
         }
 
-        var permit = await this.recovery.EnterWorkloadAsync(scope, mutation, callId, cancellationToken);
-        this.childScopes.Add(permit);
-        return permit;
+        await using var setup = ResourceAcquisition.OwnAsync(
+            await this.recovery.EnterWorkloadAsync(scope, mutation, callId, cancellationToken));
+        this.childScopes.Add(setup.Value);
+        return setup.TransferTo(new ChildScope(setup.Value));
     }
 
-    internal async ValueTask ReleaseRolledBackChildScopeAsync(IRecoveryMutationPermit? permit)
+    internal async ValueTask ReleaseRolledBackChildScopeAsync(ChildScope child)
     {
-        if (permit is null)
+        if (child.Permit is not { } permit)
         {
             return;
         }

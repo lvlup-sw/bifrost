@@ -23,6 +23,7 @@ public sealed partial class DurableOutcomeWriter
     /// <summary>Retries only the same fenced database transition after transient storage or commit acknowledgment loss.</summary>
     /// <remarks>Malformed typed results are held. Use CompleteReconciledAsync for external effects. No handler runs here.
     /// After three attempts the last exception escapes. Keep the same lease and result for reconciliation.</remarks>
+    [Bifrost.Conventions.RetryPolicy]
     public async Task<OutcomeResult> CompleteWithRecoveryAsync(DispatchAddress address, Guid workId, Guid leaseId,
         AllocationOutcome outcome, DurableTypedResult? result = null, CancellationToken cancellationToken = default)
     {

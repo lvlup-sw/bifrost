@@ -96,8 +96,7 @@ public sealed class VisitAndResultStore
             "SELECT payload::text FROM bifrost_allocation.visit_record WHERE service_schema = $1 AND invocation_id = $2",
             connection))
         {
-            visitCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text });
-            visitCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid });
+            PgParamBuilder.For(visitCmd.Parameters).Text(null).Uuid(null);
             await visitCmd.PrepareAsync(cancellationToken);
         }
 
@@ -105,8 +104,7 @@ public sealed class VisitAndResultStore
             "SELECT payload::text FROM bifrost_allocation.work_result WHERE service_schema = $1 AND result_id = $2",
             connection))
         {
-            resultCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text });
-            resultCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text });
+            PgParamBuilder.For(resultCmd.Parameters).Text(null).Text(null);
             await resultCmd.PrepareAsync(cancellationToken);
         }
     }
@@ -357,11 +355,10 @@ public sealed class VisitAndResultStore
             .Uuid(visit!.Id)
             .Text(visit.Visit.Intent.Run.Tenant)
             .Text(visit.Visit.Intent.Run.Scope)
-            .BigInt(visit.Visit.Intent.Run.Generation);
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = visit.Visit.WorkId is { } wid ? wid : DBNull.Value });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)visit.Visit.Intent.OperationKey ?? DBNull.Value });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = visit.RerunDecisionId is { } did ? did : DBNull.Value });
-        PgParamBuilder.For(cmd.Parameters)
+            .BigInt(visit.Visit.Intent.Run.Generation)
+            .Uuid(visit.Visit.WorkId)
+            .Text(visit.Visit.Intent.OperationKey)
+            .Uuid(visit.RerunDecisionId)
             .Int((int)visit.Visit.Phase)
             .Text(visit.Route.Pool)
             .Text(json);
@@ -412,9 +409,8 @@ public sealed class VisitAndResultStore
         await using var cmd = new NpgsqlCommand(sql, conn, tx);
         PgParamBuilder.For(cmd.Parameters)
             .Text(schema)
-            .Text(result.Id);
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = workId is { } wid ? wid : DBNull.Value });
-        PgParamBuilder.For(cmd.Parameters)
+            .Text(result.Id)
+            .Uuid(workId)
             .BigInt(revision)
             .Text(json);
         await cmd.ExecuteNonQueryAsync(cancellationToken);

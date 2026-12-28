@@ -734,7 +734,25 @@ public sealed partial class WorkflowCoordinatorTests
         /// <summary>Makes each open timer of the tenant due with its queue row, in one statement.</summary>
         public Task<int> MakeDueAsync() => this.MakeDueAsync(this.Host.Database);
 
+        [Bifrost.Conventions.RetryPolicy]
         public async Task<int> MakeDueAsync(NpgsqlDataSource source, string? pool = null)
+        {
+            var retry = PostgresTransientRetry.Start(3);
+            while (true)
+            {
+                try
+                {
+                    return await this.MakeDueOnceAsync(source, pool);
+                }
+                catch (PostgresException error) when (
+                    PostgresTransientRetry.IsDefiniteServerRollbackSqlState(error.SqlState) && retry.ShouldRetry(error))
+                {
+                    await retry.DelayNextAsync();
+                }
+            }
+        }
+
+        private async Task<int> MakeDueOnceAsync(NpgsqlDataSource source, string? pool)
         {
             await using var command = source.CreateCommand(
                 """
@@ -747,8 +765,7 @@ public sealed partial class WorkflowCoordinatorTests
                     WHERE q.tenant = $1 AND q.queue_kind IN (2, 4, 5) RETURNING 1)
                 SELECT count(*)::integer FROM due
                 """);
-            PgParamBuilder.For(command.Parameters).Text(this.Tenant);
-            command.Parameters.Add(new NpgsqlParameter<string?> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = pool });
+            PgParamBuilder.For(command.Parameters).Text(this.Tenant).Text(pool);
             return (int)(await command.ExecuteScalarAsync())!;
         }
 

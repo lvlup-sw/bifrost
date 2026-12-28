@@ -8,8 +8,8 @@ using System.Collections.Concurrent;
 using System.Data;
 using System.Runtime.InteropServices;
 using System.Text.Json;
-using System.Threading.Channels;
 
+using Bifrost.Concurrency;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Durable.Workflow.Supervisor;
@@ -193,527 +193,12 @@ internal sealed partial class DirectStepExecutionService(
         DirectStepExecutionHub? directHub,
         CancellationToken stoppingToken)
     {
-        var activeToken = stoppingToken;
-        using var claims = this.drain is null ? null : CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, this.drain.Stopping);
-        stoppingToken = claims?.Token ?? stoppingToken;
-        await using var pumpScope = scopes.CreateAsyncScope();
-        var pumpDispatcher = pumpScope.ServiceProvider.GetRequiredService<DurableDispatcher>();
-        var pumpWriter = pumpScope.ServiceProvider.GetRequiredService<DurableOutcomeWriter>();
-        var kernelService = rootServices.GetService<EmbeddedWorkflowKernelService>();
-        var slotTracker = directHub?.GetOrCreateSlotTracker(pool, maxInFlight) ?? new DirectPoolSlotTracker(maxInFlight);
-        using var slotReleased = new SemaphoreSlim(0);
-        using var handoffSlotReleased = new SemaphoreSlim(0);
-        var runningTasks = new ConcurrentDictionary<Guid, Task>();
-        long idleSweepCounter = 0;
-        long claimAttempts = 0;
-        long lastIdleEpoch = -1;
-
-        int refillBatchFloor = Math.Max(1, Math.Min(32, maxInFlight / 4));
-        TimeSpan refillCoalesceWait = TimeSpan.FromMilliseconds(1);
-        long docIdleReclaimTicks = Math.Clamp(leaseDuration.Ticks / Math.Max(1L, pollInterval.Ticks * 2), 16L, 100L);
-        long reclaimSweepIntervalTicks = (long)(Math.Clamp(leaseDuration.TotalSeconds * 0.25, 0.05, 2.0) * System.Diagnostics.Stopwatch.Frequency);
-        long nextKernelReclaimSweepTicks = 0;
-
-        int ReserveSlots(int wanted) => slotTracker.TryReserve(wanted);
-
-        void ReleaseSlots(int count, bool completed)
-        {
-            if (count <= 0)
-            {
-                return;
-            }
-
-            slotTracker.Release(count);
-            if (completed)
-            {
-                slotReleased.Release();
-            }
-
-            handoffSlotReleased.Release();
-        }
-
-        void SpawnClaimedVisit(ClaimedStepVisit item)
-        {
-            Guid workId = item.Claim.WorkId;
-            Task task = this.ExecuteAndCompleteVisitAsync(
-                pool,
-                item,
-                leaseDuration,
-                executionTimeout,
-                stepExecutor,
-                pumpWriter,
-                dataSource,
-                wakeNotifier,
-                activeToken,
-                () => ReleaseSlots(1, completed: true));
-            runningTasks[workId] = task;
-            _ = task.ContinueWith(
-                finished => runningTasks.TryRemove(new KeyValuePair<Guid, Task>(workId, finished)),
-                CancellationToken.None,
-                TaskContinuationOptions.ExecuteSynchronously,
-                TaskScheduler.Default);
-        }
-
-        Task directReaderTask = Task.CompletedTask;
-        if (directHub is not null)
-        {
-            var reader = directHub.RegisterPool(pool, leaseDuration);
-            directReaderTask = Task.Run(
-                () => this.RunDirectHandoffReaderAsync(
-                    reader,
-                    dataSource,
-                    leaseDuration,
-                    pollInterval,
-                    ReserveSlots,
-                    count => ReleaseSlots(count, completed: false),
-                    SpawnClaimedVisit,
-                    handoffSlotReleased,
-                    stoppingToken),
-                CancellationToken.None);
-        }
-
-        try
-        {
-            while (!stoppingToken.IsCancellationRequested)
-            {
-                int currentInFlight = slotTracker.InFlight;
-                int room = slotTracker.AvailableSlots;
-                if (await WaitForCapacityAsync(pollInterval, stoppingToken, slotTracker, slotReleased, room))
-                {
-                    continue;
-                }
-
-                if (currentInFlight > 0 && room < refillBatchFloor)
-                {
-                    await Task.Delay(refillCoalesceWait, stoppingToken);
-                    DrainSignal(slotReleased);
-                    room = slotTracker.AvailableSlots;
-                    if (room <= 0)
-                    {
-                        continue;
-                    }
-                }
-
-                long observedEpoch = wakeNotifier.ReadEpoch(pool);
-                if (kernelService is not null &&
-                    idleSweepCounter > 0 &&
-                    observedEpoch == lastIdleEpoch &&
-                    wakeNotifier is not PostgresWakeNotifier { IsListening: false })
-                {
-                    bool stillIdle = !await wakeNotifier.WaitForWakeAsync(pool, observedEpoch, pollInterval, stoppingToken);
-                    DrainSignal(slotReleased);
-                    if (stillIdle)
-                    {
-                        long nowSweepTicks = System.Diagnostics.Stopwatch.GetTimestamp();
-                        if (nowSweepTicks >= nextKernelReclaimSweepTicks)
-                        {
-                            nextKernelReclaimSweepTicks = nowSweepTicks + reclaimSweepIntervalTicks;
-                            await kernelService.SweepPoolAsync(pool, reclaimExpired: true, stoppingToken);
-                        }
-
-                        if (idleSweepCounter % docIdleReclaimTicks == 0 && ReserveSlots(1) == 1)
-                        {
-                            ClaimedStepVisit? idleReclaimed = null;
-                            try
-                            {
-                                idleReclaimed = await this.TryReclaimExpiredVisitAsync(
-                                    pool,
-                                    dataSource,
-                                    pumpScope.ServiceProvider,
-                                    leaseDuration,
-                                    stoppingToken);
-                            }
-                            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-                            {
-                                break;
-                            }
-                            catch (Exception error)
-                            {
-                                LogPoolPumpFailure(logger, pool, error);
-                            }
-                            finally
-                            {
-                                if (idleReclaimed is null)
-                                {
-                                    ReleaseSlots(1, completed: false);
-                                }
-                            }
-
-                            if (idleReclaimed is not null)
-                            {
-                                idleSweepCounter = 0;
-                                SpawnClaimedVisit(idleReclaimed);
-                                continue;
-                            }
-                        }
-
-                        idleSweepCounter++;
-                        continue;
-                    }
-
-                    if (kernelService is not null)
-                    {
-                        await kernelService.SweepPoolAsync(pool, reclaimExpired: false, stoppingToken, checkTimedHorizon: true);
-                    }
-
-                    observedEpoch = wakeNotifier.ReadEpoch(pool);
-                }
-
-                int wanted = directHub is not null && idleSweepCounter > 0 ? (room + 1) / 2 : room;
-                int reserved = ReserveSlots(Math.Min(wanted, 128));
-                if (reserved == 0)
-                {
-                    continue;
-                }
-
-                IReadOnlyList<ClaimedStepVisit> claimed = [];
-                try
-                {
-                    claimed = await this.ClaimVisitsAsync(
-                        pool,
-                        dataSource,
-                        pumpDispatcher,
-                        pumpScope.ServiceProvider,
-                        leaseDuration,
-                        reserved,
-                        idleSweepCounter,
-                        ++claimAttempts,
-                        stoppingToken);
-                }
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-                {
-                    break;
-                }
-                catch (Exception error)
-                {
-                    LogPoolPumpFailure(logger, pool, error);
-                    await Task.Delay(pollInterval, stoppingToken);
-                    continue;
-                }
-                finally
-                {
-                    ReleaseSlots(reserved - claimed.Count, completed: false);
-                }
-
-                if (claimed.Count == 0)
-                {
-                    lastIdleEpoch = observedEpoch;
-                    long nowSweepTicks = System.Diagnostics.Stopwatch.GetTimestamp();
-                    if (kernelService is not null && nowSweepTicks >= nextKernelReclaimSweepTicks)
-                    {
-                        nextKernelReclaimSweepTicks = nowSweepTicks + reclaimSweepIntervalTicks;
-                        await kernelService.SweepPoolAsync(pool, reclaimExpired: true, stoppingToken);
-                    }
-
-                    idleSweepCounter++;
-                    if (slotTracker.InFlight > 0 && slotReleased.CurrentCount > 0)
-                    {
-                        DrainSignal(slotReleased);
-                        continue;
-                    }
-
-                    bool woken = await wakeNotifier.WaitForWakeAsync(pool, observedEpoch, pollInterval, stoppingToken);
-                    DrainSignal(slotReleased);
-                    if (kernelService is not null && woken)
-                    {
-                        await kernelService.SweepPoolAsync(pool, reclaimExpired: false, stoppingToken, checkTimedHorizon: true);
-                    }
-
-                    continue;
-                }
-
-                idleSweepCounter = 0;
-                await SweepExpiredClaimsAsync(pool, stoppingToken, kernelService, claimAttempts);
-
-                foreach (var item in claimed)
-                {
-                    SpawnClaimedVisit(item);
-                }
-            }
-        }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-        {
-        }
-        finally
-        {
-            await ReleaseResourcesAsync(pool, directHub, runningTasks, directReaderTask);
-        }
-
-        static async ValueTask ReleaseResourcesAsync(
-            string pool,
-            DirectStepExecutionHub? directHub,
-            ConcurrentDictionary<Guid, Task> runningTasks,
-            Task directReaderTask)
-        {
-            directHub?.UnregisterPool(pool);
-            await directReaderTask;
-            var remaining = runningTasks.Values.ToArray();
-            if (!(remaining.Length > 0))
-            {
-                return;
-            }
-
-            try
-            {
-                await Task.WhenAll(remaining);
-            }
-            catch (OperationCanceledException)
-            {
-            }
-        }
-
-        static async ValueTask SweepExpiredClaimsAsync(
-            string pool,
-            CancellationToken stoppingToken,
-            EmbeddedWorkflowKernelService? kernelService,
-            long claimAttempts)
-        {
-            if (kernelService is not null && claimAttempts % ReclaimShareUnderLoad == 0)
-            {
-                await kernelService.SweepPoolAsync(pool, reclaimExpired: true, stoppingToken);
-            }
-        }
-
-        static async ValueTask<bool> WaitForCapacityAsync(
-            TimeSpan pollInterval,
-            CancellationToken stoppingToken,
-            DirectPoolSlotTracker slotTracker,
-            SemaphoreSlim slotReleased,
-            int room)
-        {
-            if (!(room <= 0))
-            {
-                return false;
-            }
-
-            await Task.WhenAny(
-                slotReleased.WaitAsync(pollInterval, stoppingToken),
-                slotTracker.WaitForReleaseAsync(pollInterval, stoppingToken));
-            DrainSignal(slotReleased);
-            return true;
-        }
-    }
-
-    /// <summary>
-    /// Eagerly drains committed handoffs from <paramref name="reader"/> into an in-memory queue registered in
-    /// <see cref="activeLeases"/> so the batched renewal loop keeps every waiting handoff's allocator lease live until a
-    /// worker slot opens.
-    /// </summary>
-    private async Task RunDirectHandoffReaderAsync(
-        ChannelReader<ClaimedStepVisit> reader,
-        NpgsqlDataSource dataSource,
-        TimeSpan leaseDuration,
-        TimeSpan pollInterval,
-        Func<int, int> reserveSlots,
-        Action<int> releaseUnusedSlots,
-        Action<ClaimedStepVisit> spawnClaimedVisit,
-        SemaphoreSlim slotReleased,
-        CancellationToken stoppingToken)
-    {
-        bool channelOpen = true;
-        Task<bool>? pendingChannelWait = null;
-        Task? pendingSlotWait = null;
-        var waitingQueue = new Queue<(ClaimedStepVisit Item, ActiveLease Lease, CancellationTokenSource WaitCts)>();
-        try
-        {
-            while (!stoppingToken.IsCancellationRequested)
-            {
-                if (pendingChannelWait is { IsCompleted: true })
-                {
-                    channelOpen = await pendingChannelWait;
-                    pendingChannelWait = null;
-                }
-
-                if (pendingSlotWait is { IsCompleted: true })
-                {
-                    await pendingSlotWait;
-                    pendingSlotWait = null;
-                }
-
-                if (pendingChannelWait is null && channelOpen)
-                {
-                    while (reader.TryRead(out var incomingClaim))
-                    {
-                        if (waitingQueue.Count == 0 && reserveSlots(1) == 1)
-                        {
-                            spawnClaimedVisit(incomingClaim);
-                        }
-                        else
-                        {
-                            var waitCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-                            long initialTicks = (incomingClaim.LeaseExpiresAt ?? (clock.GetUtcNow() + leaseDuration)).UtcTicks;
-                            var waitingLease = new ActiveLease(incomingClaim.AllocatorClaim, waitCts, initialTicks);
-                            this.activeLeases[incomingClaim.Claim.WorkId] = waitingLease;
-                            waitingQueue.Enqueue((incomingClaim, waitingLease, waitCts));
-                        }
-                    }
-                }
-
-                bool progressed = false;
-                StartWaitingVisits(reserveSlots, releaseUnusedSlots, spawnClaimedVisit, stoppingToken, waitingQueue, ref progressed);
-
-                if (progressed)
-                {
-                    continue;
-                }
-
-                if (waitingQueue.Count == 0)
-                {
-                    if (!channelOpen)
-                    {
-                        break;
-                    }
-
-                    if (pendingChannelWait is null)
-                    {
-                        ValueTask<bool> readVt = reader.WaitToReadAsync(stoppingToken);
-                        if (readVt.IsCompleted)
-                        {
-                            channelOpen = await readVt;
-                            continue;
-                        }
-
-                        pendingChannelWait = readVt.AsTask();
-                    }
-
-                    channelOpen = await pendingChannelWait;
-                    pendingChannelWait = null;
-                    continue;
-                }
-
-                if (pendingChannelWait is null && channelOpen)
-                {
-                    ValueTask<bool> readVt = reader.WaitToReadAsync(stoppingToken);
-                    if (readVt.IsCompleted)
-                    {
-                        channelOpen = await readVt;
-                        continue;
-                    }
-
-                    pendingChannelWait = readVt.AsTask();
-                }
-
-                pendingSlotWait ??= slotReleased.WaitAsync(pollInterval, stoppingToken);
-                if (pendingChannelWait is not null)
-                {
-                    _ = await Task.WhenAny(pendingSlotWait, pendingChannelWait);
-                }
-                else
-                {
-                    await pendingSlotWait;
-                    pendingSlotWait = null;
-                }
-            }
-        }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-        {
-        }
-        finally
-        {
-            await ReleaseResourcesAsync(dataSource, stoppingToken, pendingChannelWait, pendingSlotWait, waitingQueue, logger);
-        }
-
-        async ValueTask ReleaseResourcesAsync(
-            NpgsqlDataSource dataSource,
-            CancellationToken stoppingToken,
-            Task<bool>? pendingChannelWait,
-            Task? pendingSlotWait,
-            Queue<(ClaimedStepVisit Item, ActiveLease Lease, CancellationTokenSource WaitCts)> waitingQueue,
-            ILogger<DirectStepExecutionService> logger)
-        {
-            if (pendingChannelWait is not null)
-            {
-                try
-                {
-                    _ = await pendingChannelWait;
-                }
-                catch (OperationCanceledException)
-                {
-                }
-            }
-
-            if (pendingSlotWait is not null)
-            {
-                try
-                {
-                    await pendingSlotWait;
-                }
-                catch (OperationCanceledException)
-                {
-                }
-            }
-
-            while (waitingQueue.TryDequeue(out var leftover))
-            {
-                this.activeLeases.TryRemove(new KeyValuePair<Guid, ActiveLease>(leftover.Item.Claim.WorkId, leftover.Lease));
-                if (stoppingToken.IsCancellationRequested)
-                {
-                    await ExpireQueuedLeaseOnShutdownAsync(dataSource, leftover, logger);
-                }
-
-                leftover.WaitCts.Dispose();
-            }
-
-            static async ValueTask ExpireQueuedLeaseOnShutdownAsync(
-                NpgsqlDataSource dataSource,
-                (ClaimedStepVisit Item, ActiveLease Lease, CancellationTokenSource WaitCts) leftover,
-                ILogger<DirectStepExecutionService> logger)
-            {
-                try
-                {
-                    await PostgresAllocator.ExpireOwnedLeasesAsync(dataSource, [leftover.Item.AllocatorClaim], CancellationToken.None);
-                }
-                catch (Exception error)
-                {
-                    LogShutdownLeaseExpiryFailure(logger, leftover.Item.Claim.WorkId, error);
-                }
-            }
-        }
-
-        void StartWaitingVisits(
-            Func<int, int> reserveSlots,
-            Action<int> releaseUnusedSlots,
-            Action<ClaimedStepVisit> spawnClaimedVisit,
-            CancellationToken stoppingToken,
-            Queue<(ClaimedStepVisit Item, ActiveLease Lease, CancellationTokenSource WaitCts)> waitingQueue,
-            ref bool progressed)
-        {
-            while (waitingQueue.TryPeek(out var head))
-            {
-                if (head.WaitCts.IsCancellationRequested)
-                {
-                    _ = waitingQueue.Dequeue();
-                    this.activeLeases.TryRemove(new KeyValuePair<Guid, ActiveLease>(head.Item.Claim.WorkId, head.Lease));
-                    head.WaitCts.Dispose();
-                    stoppingToken.ThrowIfCancellationRequested();
-                    progressed = true;
-                    continue;
-                }
-
-                if (reserveSlots(1) != 1)
-                {
-                    break;
-                }
-
-                _ = waitingQueue.Dequeue();
-                this.activeLeases.TryRemove(new KeyValuePair<Guid, ActiveLease>(head.Item.Claim.WorkId, head.Lease));
-                long latestTicks = head.Lease.ConfirmedExpiresUtcTicks;
-                bool lostDuringWait = head.WaitCts.IsCancellationRequested && !stoppingToken.IsCancellationRequested;
-                head.WaitCts.Dispose();
-                progressed = true;
-                if (lostDuringWait)
-                {
-                    releaseUnusedSlots(1);
-                    continue;
-                }
-
-                var refreshedExpiry = new DateTimeOffset(latestTicks, TimeSpan.Zero);
-                var itemToSpawn = head.Item.LeaseExpiresAt == refreshedExpiry
-                    ? head.Item
-                    : head.Item with { LeaseExpiresAt = refreshedExpiry };
-                spawnClaimedVisit(itemToSpawn);
-            }
-        }
+        using var claims = DeadlineScope.Link(stoppingToken, this.drain?.Stopping ?? default);
+        await using var scope = scopes.CreateAsyncScope();
+        await using var pump = new PoolPump(this, pool, maxInFlight, leaseDuration, pollInterval, executionTimeout,
+            stepExecutor, dataSource, wakeNotifier, directHub, scope.ServiceProvider,
+            rootServices.GetService<EmbeddedWorkflowKernelService>(), clock, logger, stoppingToken);
+        await pump.RunAsync(claims.Token);
     }
 
     private async Task<IReadOnlyList<ClaimedStepVisit>> ClaimVisitsAsync(
@@ -880,258 +365,19 @@ internal sealed partial class DirectStepExecutionService(
         NpgsqlDataSource dataSource,
         IPoolWakeNotifier wakeNotifier,
         CancellationToken stoppingToken,
-        Action onFinished)
+        PoolPump pump)
     {
+        using var slot = new VisitSlot(pump);
         var claim = item.Claim;
         var allocatorClaim = item.AllocatorClaim;
-        using var leaseCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
         long initialExpiresTicks = (item.LeaseExpiresAt ?? (clock.GetUtcNow() + leaseDuration)).UtcTicks;
-        var active = new ActiveLease(allocatorClaim, leaseCts, initialExpiresTicks);
-        this.activeLeases[claim.WorkId] = active;
+        using var active = new ActiveLease(this, allocatorClaim, stoppingToken, initialExpiresTicks);
         try
         {
-            using var activity = this.drain?.TryBeginActivity();
-            if (this.drain is not null && activity is null)
-            {
-                await PostgresAllocator.ExpireOwnedLeasesAsync(dataSource, [allocatorClaim], CancellationToken.None);
-                return;
-            }
-
-            var visit = item.Document;
-            var intent = visit.Visit.Intent;
-            if (intent.Run.ActivationId is not { } activationId || intent.Executable is not { } executable || intent.Job != executable.Job)
-            {
-                await writer.CompleteClaimedVisitAsync(
-                    item,
-                    new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "MissingPinnedActivationOrExecutable"),
-                    result: null,
-                    stoppingToken);
-                wakeNotifier.PulseLocal(pool);
-                return;
-            }
-
-            if (item.RefusesReplay)
-            {
-                await writer.CompleteClaimedVisitAsync(
-                    item,
-                    new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "uncertain-effect"),
-                    result: null,
-                    stoppingToken);
-                wakeNotifier.PulseLocal(pool);
-                return;
-            }
-
-            var now = clock.GetUtcNow();
-            if (visit.ExternalDeadline is { } externalDeadline && now >= externalDeadline)
-            {
-                await writer.CompleteClaimedVisitAsync(
-                    item,
-                    new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "DeadlineElapsed"),
-                    result: null,
-                    stoppingToken);
-                wakeNotifier.PulseLocal(pool);
-                return;
-            }
-
-            var executionDeadline = now.Add(intent.ExecutionTimeout ?? defaultExecutionTimeout);
-            if (visit.ExternalDeadline is { } cap && executionDeadline > cap)
-            {
-                executionDeadline = cap;
-            }
-
-            DurableSubmittedWork? submitted = visit.Origin is { } origin
-                ? new DurableSubmittedWork(
-                    claim.Address.Tenant,
-                    visit.FairnessKey,
-                    visit.RerunDecisionId?.ToString("N") ?? origin.Key.DeliveryKey,
-                    executable.Handler,
-                    executable.Job.Version,
-                    visit.Route.AllocationClass,
-                    visit.Submission?.Deadline ?? (origin.Schedule is not null ? intent.AdmissionDeadline : null),
-                    visit.Submission?.NotBefore,
-                    visit.Route.Dependency,
-                    intent.AuthoredRetry?.MaxAttempts ?? 1,
-                    visit.Submission?.ReplayExpiredClaims ?? true,
-                    visit.ExternalWork?.Lifetime,
-                    visit.ExternalWork?.RetainDependencyPermit ?? false)
-                {
-                    RerunDecisionId = visit.RerunDecisionId,
-                    ScheduleKey = visit.RerunDecisionId is null ? origin.Schedule?.Key : null,
-                    FinalizeOnFull = visit.RerunDecisionId is null && origin.Schedule?.RejectOnFull == true,
-                }
-                : null;
-
-            if (leaseCts.IsCancellationRequested)
-            {
-                stoppingToken.ThrowIfCancellationRequested();
-                return;
-            }
-
-            if (clock.GetUtcNow().UtcTicks >= active.ConfirmedExpiresUtcTicks)
-            {
-                DateTimeOffset renewAttemptStart = clock.GetUtcNow();
-                var renewedBeforeExecute = await PostgresAllocator.RenewLeaseBatchAsync(dataSource, [allocatorClaim], leaseDuration, stoppingToken);
-                if (CancelIfLeaseLost(allocatorClaim, active, renewedBeforeExecute))
-                {
-                    return;
-                }
-
-                active.AdvanceConfirmedExpiry((renewAttemptStart + leaseDuration).UtcTicks);
-            }
-
-            var effectPlan = rootServices.GetService<IWorkerEffectPlan>();
-            if (effectPlan is not null && await DurableDispatchRoutes.HasCustomWorkerEffectReconcilerAsync(rootServices))
-            {
-                effectPlan = null;
-            }
-            int maxAttempts = Math.Max(1, intent.AuthoredRetry?.MaxAttempts ?? 1);
-            int currentAttempt = Math.Max(1, item.Attempt);
-            Guid effectId = visit.InheritedEffectId ?? claim.WorkId;
-            ReadOnlyMemory<byte> inputBytes = ImmutableCollectionsMarshal.AsArray(intent.InputBytes);
-
-            if (maxAttempts > 1 && currentAttempt > maxAttempts)
-            {
-                var exhaustedOutcome = effectPlan is not null && !IsDirectEffectFree(
-                    effectPlan,
-                    claim.Address,
-                    claim.WorkId,
-                    effectId,
-                    activationId,
-                    executable,
-                    intent.OperationKey,
-                    intent.InputSchema,
-                    inputBytes,
-                    intent.ResultSchema,
-                    executionDeadline,
-                    submitted)
-                    ? new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "Isolated worker effect requires reconciliation.")
-                    : new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "Isolated worker stopped before producing a successful result.");
-                await writer.CompleteClaimedVisitAsync(item, exhaustedOutcome, result: null, stoppingToken);
-                wakeNotifier.PulseLocal(pool);
-                return;
-            }
-
-            StepExecutionOutcome stepOutcome;
-            while (true)
-            {
-                now = clock.GetUtcNow();
-                executionDeadline = now.Add(intent.ExecutionTimeout ?? defaultExecutionTimeout);
-                UpdateExecutionDeadline(visit, ref executionDeadline);
-
-                if (visit.ExternalDeadline is { } elapsedCap && now >= elapsedCap)
-                {
-                    stepOutcome = ElapsedDeadline();
-                    break;
-                }
-
-                var request = new StepExecutionRequest
-                {
-                    AttemptNumber = currentAttempt,
-                    Address = claim.Address,
-                    WorkId = claim.WorkId,
-                    LeaseId = claim.LeaseId,
-                    AttemptId = Guid.CreateVersion7(),
-                    EffectId = effectId,
-                    ActivationId = activationId,
-                    GraphDigest = intent.Run.GraphDigest,
-                    Executable = executable,
-                    OperationKey = intent.OperationKey,
-                    InputSchema = intent.InputSchema,
-                    InputUtf8 = inputBytes,
-                    ResultSchema = intent.ResultSchema,
-                    ExecutionDeadline = executionDeadline,
-                    SubmittedWork = submitted,
-                };
-
-                if (await ExpireIfDrainingAsync(dataSource, allocatorClaim))
-                {
-                    return;
-                }
-
-                if (leaseCts.IsCancellationRequested || clock.GetUtcNow().UtcTicks >= active.ConfirmedExpiresUtcTicks)
-                {
-                    return;
-                }
-
-                stepOutcome = await stepExecutor.ExecuteAsync(request, leaseCts.Token);
-                if (stepOutcome.YieldRecheckAt is not null)
-                {
-                    break;
-                }
-
-                if (RequireReviewAfterEffectFailure(submitted, effectPlan, inputBytes, ref stepOutcome, request))
-                {
-                    break;
-                }
-
-                if (stepOutcome.Outcome.Kind != AllocationOutcomeKind.Failed ||
-                    stepOutcome.IsFinalFailure ||
-                    currentAttempt >= maxAttempts ||
-                    (visit.ExternalDeadline is { } retryCap && clock.GetUtcNow() >= retryCap))
-                {
-                    break;
-                }
-
-                if (await TryParkForRetryAsync(pool, dataSource, wakeNotifier, stoppingToken, allocatorClaim, active, intent))
-                {
-                    return;
-                }
-
-                if (!active.TryBeginRotation())
-                {
-                    return;
-                }
-
-                (Guid LeaseId, DateTimeOffset ExpiresAt)? rotated;
-                try
-                {
-                    rotated = await TryRotateDirectLeaseForRetryAsync(
-                        dataSource,
-                        allocatorClaim,
-                        leaseDuration,
-                        stoppingToken);
-                }
-                catch (Exception)
-                {
-                    active.EndRotation(null, null);
-                    throw;
-                }
-
-                if (rotated is not { } nextLease)
-                {
-                    active.EndRotation(null, null);
-                    active.Cancel();
-                    return;
-                }
-
-                claim = claim with { LeaseId = nextLease.LeaseId };
-                allocatorClaim = allocatorClaim with { LeaseId = nextLease.LeaseId };
-                item = item with { Claim = claim, LeaseExpiresAt = nextLease.ExpiresAt, Attempt = currentAttempt + 1 };
-                active.EndRotation(allocatorClaim, nextLease.ExpiresAt.UtcTicks);
-                currentAttempt++;
-            }
-
-            if (stepOutcome.YieldRecheckAt is { } deferredAt && visit.ExternalDeadline is { } yieldDeadline && deferredAt >= yieldDeadline)
-            {
-                await writer.CompleteClaimedVisitAsync(
-                    item,
-                    new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: SupervisorStore.DeferredPastDeadline),
-                    result: null,
-                    stoppingToken);
-                wakeNotifier.PulseLocal(pool);
-                return;
-            }
-
-            if (stepOutcome.YieldRecheckAt is { } recheckAt)
-            {
-                await ReleaseForRecheckAsync(dataSource, allocatorClaim, recheckAt, stoppingToken);
-                wakeNotifier.PulseLocal(pool);
-                return;
-            }
-
-            await writer.CompleteClaimedVisitAsync(item, stepOutcome.Outcome, stepOutcome.Result, stoppingToken);
+            await this.ExecuteActiveVisitAsync(
+                pool, item, leaseDuration, defaultExecutionTimeout, stepExecutor, writer, dataSource, wakeNotifier, stoppingToken, pump, active);
         }
-        catch (OperationCanceledException) when (leaseCts.IsCancellationRequested)
+        catch (OperationCanceledException) when (active.IsCancellationRequested)
         {
             if (!(stoppingToken.IsCancellationRequested && this.drain is null))
             {
@@ -1140,7 +386,7 @@ internal sealed partial class DirectStepExecutionService(
 
             try
             {
-                await PostgresAllocator.ExpireOwnedLeasesAsync(dataSource, [allocatorClaim], CancellationToken.None);
+                await PostgresAllocator.ExpireOwnedLeasesAsync(dataSource, [active.Claim], CancellationToken.None);
             }
             catch (Exception error)
             {
@@ -1151,11 +397,246 @@ internal sealed partial class DirectStepExecutionService(
         {
             LogStepCompletionFailure(logger, claim.WorkId, error);
         }
-        finally
+    }
+
+    private async Task ExecuteActiveVisitAsync(
+        string pool,
+        ClaimedStepVisit item,
+        TimeSpan leaseDuration,
+        TimeSpan defaultExecutionTimeout,
+        IStepExecutor stepExecutor,
+        DurableOutcomeWriter writer,
+        NpgsqlDataSource dataSource,
+        IPoolWakeNotifier wakeNotifier,
+        CancellationToken stoppingToken,
+        PoolPump pump,
+        ActiveLease active)
+    {
+        var claim = item.Claim;
+        var allocatorClaim = item.AllocatorClaim;
+        using var activity = this.drain?.TryBeginActivity();
+        if (this.drain is not null && activity is null)
         {
-            this.activeLeases.TryRemove(new KeyValuePair<Guid, ActiveLease>(claim.WorkId, active));
-            onFinished();
+            await PostgresAllocator.ExpireOwnedLeasesAsync(dataSource, [allocatorClaim], CancellationToken.None);
+            return;
         }
+
+        var visit = item.Document;
+        var intent = visit.Visit.Intent;
+        if (intent.Run.ActivationId is not { } activationId || intent.Executable is not { } executable || intent.Job != executable.Job)
+        {
+            await writer.CompleteClaimedVisitAsync(
+                item,
+                new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "MissingPinnedActivationOrExecutable"),
+                result: null,
+                stoppingToken);
+            wakeNotifier.PulseLocal(pool);
+            return;
+        }
+
+        if (item.RefusesReplay)
+        {
+            await writer.CompleteClaimedVisitAsync(
+                item,
+                new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "uncertain-effect"),
+                result: null,
+                stoppingToken);
+            wakeNotifier.PulseLocal(pool);
+            return;
+        }
+
+        var now = clock.GetUtcNow();
+        if (visit.ExternalDeadline is { } externalDeadline && now >= externalDeadline)
+        {
+            await writer.CompleteClaimedVisitAsync(
+                item,
+                new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "DeadlineElapsed"),
+                result: null,
+                stoppingToken);
+            wakeNotifier.PulseLocal(pool);
+            return;
+        }
+
+        var executionDeadline = now.Add(intent.ExecutionTimeout ?? defaultExecutionTimeout);
+        if (visit.ExternalDeadline is { } cap && executionDeadline > cap)
+        {
+            executionDeadline = cap;
+        }
+
+        DurableSubmittedWork? submitted = visit.Origin is { } origin
+            ? new DurableSubmittedWork(
+                claim.Address.Tenant,
+                visit.FairnessKey,
+                visit.RerunDecisionId?.ToString("N") ?? origin.Key.DeliveryKey,
+                executable.Handler,
+                executable.Job.Version,
+                visit.Route.AllocationClass,
+                visit.Submission?.Deadline ?? (origin.Schedule is not null ? intent.AdmissionDeadline : null),
+                visit.Submission?.NotBefore,
+                visit.Route.Dependency,
+                intent.AuthoredRetry?.MaxAttempts ?? 1,
+                visit.Submission?.ReplayExpiredClaims ?? true,
+                visit.ExternalWork?.Lifetime,
+                visit.ExternalWork?.RetainDependencyPermit ?? false)
+            {
+                RerunDecisionId = visit.RerunDecisionId,
+                ScheduleKey = visit.RerunDecisionId is null ? origin.Schedule?.Key : null,
+                FinalizeOnFull = visit.RerunDecisionId is null && origin.Schedule?.RejectOnFull == true,
+            }
+            : null;
+
+        if (active.IsCancellationRequested)
+        {
+            stoppingToken.ThrowIfCancellationRequested();
+            return;
+        }
+
+        if (clock.GetUtcNow().UtcTicks >= active.ConfirmedExpiresUtcTicks)
+        {
+            DateTimeOffset renewAttemptStart = clock.GetUtcNow();
+            var renewedBeforeExecute = await PostgresAllocator.RenewLeaseBatchAsync(dataSource, [allocatorClaim], leaseDuration, stoppingToken);
+            if (CancelIfLeaseLost(allocatorClaim, active, renewedBeforeExecute))
+            {
+                return;
+            }
+
+            active.AdvanceConfirmedExpiry((renewAttemptStart + leaseDuration).UtcTicks);
+        }
+
+        var effectPlan = rootServices.GetService<IWorkerEffectPlan>();
+        if (effectPlan is not null && await DurableDispatchRoutes.HasCustomWorkerEffectReconcilerAsync(rootServices))
+        {
+            effectPlan = null;
+        }
+        int maxAttempts = Math.Max(1, intent.AuthoredRetry?.MaxAttempts ?? 1);
+        int currentAttempt = Math.Max(1, item.Attempt);
+        Guid effectId = visit.InheritedEffectId ?? claim.WorkId;
+        ReadOnlyMemory<byte> inputBytes = ImmutableCollectionsMarshal.AsArray(intent.InputBytes);
+
+        if (maxAttempts > 1 && currentAttempt > maxAttempts)
+        {
+            var exhaustedOutcome = effectPlan is not null && !IsDirectEffectFree(
+                effectPlan,
+                claim.Address,
+                claim.WorkId,
+                effectId,
+                activationId,
+                executable,
+                intent.OperationKey,
+                intent.InputSchema,
+                inputBytes,
+                intent.ResultSchema,
+                executionDeadline,
+                submitted)
+                ? new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "Isolated worker effect requires reconciliation.")
+                : new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "Isolated worker stopped before producing a successful result.");
+            await writer.CompleteClaimedVisitAsync(item, exhaustedOutcome, result: null, stoppingToken);
+            wakeNotifier.PulseLocal(pool);
+            return;
+        }
+
+        StepExecutionOutcome stepOutcome;
+        while (true)
+        {
+            now = clock.GetUtcNow();
+            executionDeadline = now.Add(intent.ExecutionTimeout ?? defaultExecutionTimeout);
+            UpdateExecutionDeadline(visit, ref executionDeadline);
+
+            if (visit.ExternalDeadline is { } elapsedCap && now >= elapsedCap)
+            {
+                stepOutcome = ElapsedDeadline();
+                break;
+            }
+
+            var request = new StepExecutionRequest
+            {
+                AttemptNumber = currentAttempt,
+                Address = claim.Address,
+                WorkId = claim.WorkId,
+                LeaseId = claim.LeaseId,
+                AttemptId = Guid.CreateVersion7(),
+                EffectId = effectId,
+                ActivationId = activationId,
+                GraphDigest = intent.Run.GraphDigest,
+                Executable = executable,
+                OperationKey = intent.OperationKey,
+                InputSchema = intent.InputSchema,
+                InputUtf8 = inputBytes,
+                ResultSchema = intent.ResultSchema,
+                ExecutionDeadline = executionDeadline,
+                SubmittedWork = submitted,
+            };
+
+            if (await ExpireIfDrainingAsync(dataSource, allocatorClaim))
+            {
+                return;
+            }
+
+            if (active.IsCancellationRequested || clock.GetUtcNow().UtcTicks >= active.ConfirmedExpiresUtcTicks)
+            {
+                return;
+            }
+
+            stepOutcome = await stepExecutor.ExecuteAsync(request, active.Token);
+            if (stepOutcome.YieldRecheckAt is not null)
+            {
+                break;
+            }
+
+            if (RequireReviewAfterEffectFailure(submitted, effectPlan, inputBytes, ref stepOutcome, request))
+            {
+                break;
+            }
+
+            if (stepOutcome.Outcome.Kind != AllocationOutcomeKind.Failed ||
+                stepOutcome.IsFinalFailure ||
+                currentAttempt >= maxAttempts ||
+                (visit.ExternalDeadline is { } retryCap && clock.GetUtcNow() >= retryCap))
+            {
+                break;
+            }
+
+            if (await TryParkForRetryAsync(pump, dataSource, stoppingToken, allocatorClaim, active, intent))
+            {
+                return;
+            }
+
+            if (!active.TryBeginRotation())
+            {
+                return;
+            }
+
+            var rotated = await RotateClaimAsync(dataSource, allocatorClaim, leaseDuration, active, stoppingToken);
+            if (rotated is not { } nextLease)
+            {
+                return;
+            }
+
+            claim = claim with { LeaseId = nextLease.LeaseId };
+            allocatorClaim = active.Claim;
+            item = item with { Claim = claim, LeaseExpiresAt = nextLease.ExpiresAt, Attempt = currentAttempt + 1 };
+            currentAttempt++;
+        }
+
+        if (stepOutcome.YieldRecheckAt is { } deferredAt && visit.ExternalDeadline is { } yieldDeadline && deferredAt >= yieldDeadline)
+        {
+            await writer.CompleteClaimedVisitAsync(
+                item,
+                new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: SupervisorStore.DeferredPastDeadline),
+                result: null,
+                stoppingToken);
+            wakeNotifier.PulseLocal(pool);
+            return;
+        }
+
+        if (stepOutcome.YieldRecheckAt is { } recheckAt)
+        {
+            await ReleaseForRecheckAsync(dataSource, allocatorClaim, recheckAt, stoppingToken);
+            wakeNotifier.PulseLocal(pool);
+            return;
+        }
+
+        await writer.CompleteClaimedVisitAsync(item, stepOutcome.Outcome, stepOutcome.Result, stoppingToken);
 
         static void UpdateExecutionDeadline(WorkflowVisitDocument visit, ref DateTimeOffset executionDeadline)
         {
@@ -1231,10 +712,9 @@ internal sealed partial class DirectStepExecutionService(
             return true;
         }
 
-        async ValueTask<bool> TryParkForRetryAsync(
-            string pool,
+        static async ValueTask<bool> TryParkForRetryAsync(
+            PoolPump pump,
             NpgsqlDataSource dataSource,
-            IPoolWakeNotifier wakeNotifier,
             CancellationToken stoppingToken,
             SupervisedClaim allocatorClaim,
             ActiveLease active,
@@ -1252,12 +732,37 @@ internal sealed partial class DirectStepExecutionService(
                 stoppingToken);
             if (parked)
             {
-                this.ScheduleDirectRetryWake(pool, retryDelay, wakeNotifier, stoppingToken);
+                pump.ScheduleRetryWake(retryDelay);
             }
 
             active.Cancel();
             return true;
         }
+    }
+
+    private static async Task<(Guid LeaseId, DateTimeOffset ExpiresAt)?> RotateClaimAsync(
+        NpgsqlDataSource dataSource, SupervisedClaim claim, TimeSpan leaseDuration, ActiveLease active, CancellationToken token)
+    {
+        (Guid LeaseId, DateTimeOffset ExpiresAt)? rotated;
+        try
+        {
+            rotated = await TryRotateDirectLeaseForRetryAsync(dataSource, claim, leaseDuration, token);
+        }
+        catch
+        {
+            active.EndRotation(null, null);
+            throw;
+        }
+
+        if (rotated is { } next)
+        {
+            active.EndRotation(claim with { LeaseId = next.LeaseId }, next.ExpiresAt.UtcTicks);
+            return next;
+        }
+
+        active.EndRotation(null, null);
+        active.Cancel();
+        return null;
     }
 
     private const string RotateDirectIntentLeaseWithAttemptSql = """
@@ -1516,27 +1021,6 @@ internal sealed partial class DirectStepExecutionService(
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    private void ScheduleDirectRetryWake(
-        string pool,
-        TimeSpan retryDelay,
-        IPoolWakeNotifier wakeNotifier,
-        CancellationToken stoppingToken)
-    {
-        _ = Task.Run(
-            async () =>
-            {
-                try
-                {
-                    await Task.Delay(retryDelay, clock, stoppingToken);
-                    wakeNotifier.PulseLocal(pool);
-                }
-                catch (OperationCanceledException)
-                {
-                }
-            },
-            CancellationToken.None);
-    }
-
     private async Task RunBatchedLeaseRenewalLoopAsync(
         NpgsqlDataSource dataSource,
         TimeSpan leaseDuration,
@@ -1555,6 +1039,7 @@ internal sealed partial class DirectStepExecutionService(
         {
         }
 
+        [Bifrost.Conventions.RetryPolicy]
         async ValueTask<bool> RenewActiveLeasesAsync(
             NpgsqlDataSource dataSource,
             TimeSpan leaseDuration,
@@ -1634,20 +1119,36 @@ internal sealed partial class DirectStepExecutionService(
         }
     }
 
-    private static void DrainSignal(SemaphoreSlim signal)
+    [Bifrost.Conventions.ResourcePrimitive]
+    [Bifrost.Conventions.MustScopeResource]
+    private sealed class ActiveLease : IDisposable
     {
-        while (signal.CurrentCount > 0 && signal.Wait(0))
-        {
-        }
-    }
-
-    private sealed class ActiveLease(SupervisedClaim claim, CancellationTokenSource cts, long confirmedExpiresUtcTicks)
-    {
-        private SupervisedClaim claim = claim;
-        private long confirmedExpiresUtcTicks = confirmedExpiresUtcTicks;
+        private readonly DirectStepExecutionService owner;
+        private readonly DeadlineScope.Cutoff cutoff;
+        private SupervisedClaim claim;
+        private long confirmedExpiresUtcTicks;
         private readonly object gate = new();
         private bool rotating;
         private int rotationEpoch;
+
+        internal ActiveLease(DirectStepExecutionService owner, SupervisedClaim claim, CancellationToken token, long expiresUtcTicks)
+        {
+            this.owner = owner;
+            this.claim = claim;
+            this.confirmedExpiresUtcTicks = expiresUtcTicks;
+            this.cutoff = new DeadlineScope.Cutoff(token);
+            owner.activeLeases[claim.WorkId] = this;
+        }
+
+        public CancellationToken Token => this.cutoff.Token;
+
+        public bool IsCancellationRequested => this.Token.IsCancellationRequested;
+
+        public void Dispose()
+        {
+            this.owner.activeLeases.TryRemove(new KeyValuePair<Guid, ActiveLease>(this.Claim.WorkId, this));
+            this.cutoff.Dispose();
+        }
 
         public SupervisedClaim Claim => Volatile.Read(ref this.claim);
 
@@ -1659,7 +1160,7 @@ internal sealed partial class DirectStepExecutionService(
             {
                 current = this.claim;
                 epoch = this.rotationEpoch;
-                return !this.rotating && !cts.IsCancellationRequested;
+                return !this.rotating && !this.IsCancellationRequested;
             }
         }
 
@@ -1667,7 +1168,7 @@ internal sealed partial class DirectStepExecutionService(
         {
             lock (this.gate)
             {
-                if (cts.IsCancellationRequested)
+                if (this.IsCancellationRequested)
                 {
                     return false;
                 }
@@ -1696,7 +1197,7 @@ internal sealed partial class DirectStepExecutionService(
         {
             lock (this.gate)
             {
-                if (!(!this.rotating && this.rotationEpoch == epoch))
+                if (this.rotating || this.rotationEpoch != epoch)
                 {
                     return;
                 }
@@ -1744,7 +1245,7 @@ internal sealed partial class DirectStepExecutionService(
         {
             try
             {
-                cts.Cancel();
+                this.cutoff.CancelNow();
             }
             catch (ObjectDisposedException)
             {

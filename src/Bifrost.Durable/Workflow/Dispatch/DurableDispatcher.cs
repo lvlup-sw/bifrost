@@ -1,7 +1,6 @@
 using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
-using NpgsqlTypes;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Durable.Workflow.Supervisor;
@@ -216,9 +215,15 @@ public sealed class DurableDispatcher(
         TimeSpan duration, CancellationToken cancellationToken)
     {
         var granted = await this.GrantAndClaimCoreAsync(pool, roles, duration, cancellationToken, supervised: false);
-        return granted?.Visit.Match<ClaimedStepVisit?>(
-            document => new(granted.Claim, document) { LeaseExpiresAt = granted.LeaseExpiresAt },
+        if (granted is null)
+        {
+            return null;
+        }
+
+        var document = granted.Visit.Match(
+            static visit => visit,
             static _ => throw new InvalidOperationException("Only the attempt supervisor grants the intent of a kernel run in a supervised pool."));
+        return new(granted.Claim, document) { LeaseExpiresAt = granted.LeaseExpiresAt };
     }
 
     /// <summary>A grant and claim of one visit: the claim, the work that it holds and the expiry of its lease.</summary>
@@ -241,7 +246,7 @@ public sealed class DurableDispatcher(
         var candidates = new List<DispatchAddress>();
         await using (var query = transactions.DataSource.CreateCommand(SelectSupervisedPendingCandidatesSql))
         {
-            query.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
+            PgParamBuilder.For(query.Parameters).Text(pool);
             await using var reader = await query.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
@@ -253,49 +258,7 @@ public sealed class DurableDispatcher(
         {
             try
             {
-                var claim = await transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, source.InvocationId, null,
-                    new(source.Tenant, source.Scope), (transactions, allocator, ownerArg: this, pool, roles, duration, supervised, source),
-                    static async Task<SupervisedGrant?> (state, context, cancellationToken) =>
-                    {
-                        var (transactions, allocator, ownerArg, pool, roles, duration, supervised, source) = state;
-                        var document = await context.Documents.LoadAsync<WorkflowVisitDocument>(source.InvocationId, cancellationToken);
-                        if (document is null && supervised && transactions.EmbeddedKernel is { } kernel)
-                        {
-                            return await kernel.GrantSupervisedStepAsync(context.Transaction, pool, roles, duration, cancellationToken) is { } kernelGrant
-                                ? new SupervisedGrant(kernelGrant.Claim, SupervisedVisit.Kernel(kernelGrant.Step), kernelGrant.LeaseExpiresAt)
-                                : null;
-                        }
-
-                        if (document?.Visit.Intent.Address != source || document.Route.Pool != pool)
-                        {
-                            return null;
-                        }
-
-                        var next = await ownerArg.GrantNextAsync(context, document, cancellationToken, visit => CanDispatch(roles, visit), settleSource: true);
-                        if (next.Address is not { } address || next.Result.Receipt is not { } receipt)
-                        {
-                            return null;
-                        }
-
-                        var lease = supervised
-                            ? await allocator.ClaimSupervisedAsync(context.Transaction, address.Tenant, receipt.WorkId, duration, cancellationToken)
-                            : await allocator.ClaimAsync(context.Transaction, address.Tenant, receipt.WorkId, duration, cancellationToken);
-                        if (lease is null)
-                        {
-                            return null;
-                        }
-
-                        var owner = address == source
-                            ? document
-                            : await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken);
-                        if (owner is null)
-                        {
-                            return null;
-                        }
-
-                        var settledDoc = owner.LinkReceipt(receipt) with { WakeAt = null, WakeToken = null, CapacityRetry = false };
-                        return new SupervisedGrant(new(address, receipt.WorkId, lease.LeaseId), SupervisedVisit.Document(settledDoc), lease.ExpiresAt);
-                    }, cancellationToken);
+                var claim = await this.GrantCandidateAsync(source, pool, roles, duration, supervised, cancellationToken);
                 if (claim is not null)
                 {
                     return claim;
@@ -310,12 +273,63 @@ public sealed class DurableDispatcher(
         return null;
     }
 
+    private Task<SupervisedGrant?> GrantCandidateAsync(DispatchAddress source, string pool,
+        IReadOnlyCollection<HostActivationCheck> roles, TimeSpan duration, bool supervised, CancellationToken cancellationToken) =>
+        transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, source.InvocationId, null,
+            new(source.Tenant, source.Scope), (owner: this, source, pool, roles, duration, supervised),
+            static (state, context, token) => state.owner.GrantCandidateInTransactionAsync(
+                context, state.source, state.pool, state.roles, state.duration, state.supervised, token),
+            cancellationToken);
+
+    private async Task<SupervisedGrant?> GrantCandidateInTransactionAsync(
+        WorkflowTransactionContext context, DispatchAddress source, string pool, IReadOnlyCollection<HostActivationCheck> roles,
+        TimeSpan duration, bool supervised, CancellationToken cancellationToken)
+    {
+        var document = await context.Documents.LoadAsync<WorkflowVisitDocument>(source.InvocationId, cancellationToken);
+        if (document is null && supervised && transactions.EmbeddedKernel is { } kernel)
+        {
+            return await kernel.GrantSupervisedStepAsync(context.Transaction, pool, roles, duration, cancellationToken) is { } kernelGrant
+                ? new SupervisedGrant(kernelGrant.Claim, SupervisedVisit.Kernel(kernelGrant.Step), kernelGrant.LeaseExpiresAt)
+                : null;
+        }
+
+        if (document?.Visit.Intent.Address != source || document.Route.Pool != pool)
+        {
+            return null;
+        }
+
+        var next = await this.GrantNextAsync(context, document, cancellationToken, roles, settleSource: true);
+        if (next.Address is not { } address || next.Result.Receipt is not { } receipt)
+        {
+            return null;
+        }
+
+        var lease = supervised
+            ? await allocator.ClaimSupervisedAsync(context.Transaction, address.Tenant, receipt.WorkId, duration, cancellationToken)
+            : await allocator.ClaimAsync(context.Transaction, address.Tenant, receipt.WorkId, duration, cancellationToken);
+        if (lease is null)
+        {
+            return null;
+        }
+
+        var owner = address == source
+            ? document
+            : await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken);
+        if (owner is null)
+        {
+            return null;
+        }
+
+        var settledDoc = owner.LinkReceipt(receipt) with { WakeAt = null, WakeToken = null, CapacityRetry = false };
+        return new SupervisedGrant(new(address, receipt.WorkId, lease.LeaseId), SupervisedVisit.Document(settledDoc), lease.ExpiresAt);
+    }
+
     // Allocation migration 28 records a lease as supervised only while this transaction-local setting is on. Only the
     // supervisor's batch grant turns it on, so a batch grant of the work dispatcher still marks its leases as foreign.
     private static async Task MarkSupervisedClaimsAsync(NpgsqlTransaction transaction, bool supervised, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand("SELECT set_config('bifrost.supervised_claim', $1, true)", transaction.Connection, transaction);
-        command.Parameters.Add(new NpgsqlParameter { Value = supervised ? "on" : "off" });
+        PgParamBuilder.For(command.Parameters).Text(supervised ? "on" : "off");
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -453,7 +467,7 @@ public sealed class DurableDispatcher(
             var connection = connectionScope.Connection;
             await using (var check = new NpgsqlCommand(HasPendingWorkflowWorkSql, connection))
             {
-                check.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
+                PgParamBuilder.For(check.Parameters).Text(pool);
                 if (await check.ExecuteScalarAsync(cancellationToken) is not true)
                 {
                     return [];
@@ -576,39 +590,48 @@ public sealed class DurableDispatcher(
         && document.Origin?.Schedule is null;
 
     internal async Task<(DispatchAddress? Address, AdmissionResult Result)> GrantNextAsync(WorkflowTransactionContext context, WorkflowVisitDocument source,
-        CancellationToken cancellationToken, Func<WorkflowVisitDocument, bool>? accepts = null, bool settleSource = false)
+        CancellationToken cancellationToken, IReadOnlyCollection<HostActivationCheck>? roles = null, bool settleSource = false)
     {
-        var address = source.Visit.Intent.Address;
-        WorkflowVisitDocument? owner = null;
-        IRecoveryMutationPermit? ownerPermit = null;
+        var authorization = new GrantAuthorization(context, source, roles, settleSource);
         int poolCeiling = Math.Max(source.Route.Limits.Pool, transactions.DispatchRoutes?.GetPoolCeiling(source.Route.Pool) ?? source.Route.Limits.Pool);
         var next = await allocator.GrantAuthorizedWorkflowAsync(context.Transaction, source.Route.Pool, source.Route.Limits,
-            AuthorizeAsync, cancellationToken, poolCeiling);
+            authorization, static (state, selected, facts, token) => state.AuthorizeAsync(selected, facts, token),
+            cancellationToken, poolCeiling);
         if (next.Result.Status is AdmissionStatus.Full or AdmissionStatus.ReplayWindowTooLong)
         {
-            await context.ReleaseRolledBackChildScopeAsync(ownerPermit);
+            await context.ReleaseRolledBackChildScopeAsync(authorization.OwnerPermit);
         }
 
-        if (next.Address == address && !settleSource)
+        if (next.Address == source.Visit.Intent.Address && !settleSource)
         {
             return next;
         }
 
-        if (owner is not null && next.Result.Status is AdmissionStatus.Accepted or AdmissionStatus.InvalidPolicy or AdmissionStatus.Expired)
+        if (authorization.Owner is { } owner && next.Result.Status is AdmissionStatus.Accepted or AdmissionStatus.InvalidPolicy or AdmissionStatus.Expired)
         {
             await this.SettleAsync(context, owner, new(owner.Visit.Intent.Address, owner.WakeAt, owner.WakeToken),
                 next.Result, null, cancellationToken);
         }
 
         return next;
+    }
 
-        async ValueTask<WorkflowGrantAuthorization?> AuthorizeAsync(DispatchAddress selected, PendingIntentFacts facts, CancellationToken cancellationToken)
+    private sealed class GrantAuthorization(
+        WorkflowTransactionContext context, WorkflowVisitDocument source, IReadOnlyCollection<HostActivationCheck>? roles, bool settleSource)
+    {
+        internal WorkflowVisitDocument? Owner { get; private set; }
+
+        internal WorkflowTransactionContext.ChildScope OwnerPermit { get; private set; }
+
+        internal async ValueTask<WorkflowGrantAuthorization?> AuthorizeAsync(DispatchAddress selected, PendingIntentFacts facts, CancellationToken cancellationToken)
         {
-            owner = selected == address ? source :
+            var address = source.Visit.Intent.Address;
+            var owner = selected == address ? source :
                 await context.Documents.LoadAsync<WorkflowVisitDocument>(selected.InvocationId, cancellationToken);
+            this.Owner = owner;
             if (owner is null || owner.Visit.Intent.Address != selected || !IsReserved(owner) ||
                 owner.Route.Pool != source.Route.Pool || ((selected != address || settleSource) && owner.WakeAt.HasValue && !owner.CapacityRetry) ||
-                (accepts is not null && !accepts(owner)))
+                (roles is not null && !CanDispatch(roles, owner)))
             {
                 return null;
             }
@@ -623,7 +646,7 @@ public sealed class DurableDispatcher(
             {
                 try
                 {
-                    ownerPermit = await context.EnlistChildScopeAsync(new(selected.Tenant, selected.Scope), selected.InvocationId, cancellationToken, RecoveryMutation.Claim);
+                    this.OwnerPermit = await context.EnlistChildScopeAsync(new(selected.Tenant, selected.Scope), selected.InvocationId, cancellationToken, RecoveryMutation.Claim);
                 }
                 catch (RecoveryGateException exception) when (exception.ScopeQuarantined)
                 {
