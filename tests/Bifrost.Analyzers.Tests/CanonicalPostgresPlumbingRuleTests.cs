@@ -1442,7 +1442,7 @@ public sealed class CanonicalPostgresPlumbingRuleTests
         return new JsonObject { ["rules"] = new JsonObject { [BfiCatalog.Bfi020] = block } }.ToJsonString();
     }
 
-    /// <summary>The real source-shared Postgres primitives, with the two files that they need from outside their directory.</summary>
+    /// <summary>Loads the shared PostgreSQL implementations and their source dependencies for the fixture compilation.</summary>
     private static List<(string Path, string Text)> SharedPostgresSources() =>
         Directory.EnumerateFiles(Path.Combine(RepoRoot.Path, "src", "Shared", "Postgres"), "*.cs")
             .Select(file => Path.GetRelativePath(RepoRoot.Path, file).Replace('\\', '/'))

@@ -9,10 +9,7 @@ trap 'rm -rf -- "$scratch"' EXIT
 mkdir "$scratch/app"
 cp "$root/tests/installed-durable-worker/Consumer.csproj.in" "$scratch/app/Consumer.csproj"
 cp "$root"/tests/installed-durable-worker/*.cs "$scratch/app/"
-cp "$root"/src/Shared/Postgres/{BifrostNpgsqlDataSourceDefaults,PgIdentifier,PgParamBuilder,PgRowReader,PooledUnnestBatch,PooledUnnestColumn,PostgresTransientRetry,WorkflowConnectionScope}.cs \
-  "$root"/src/Shared/Buffers/PooledLeaseToken.cs \
-  "$root"/src/Bifrost.Durable/Concurrency/PoolReentrancyDetector.cs \
-  "$root"/eng/Bifrost.Analyzers/Markers/ConventionMarkers.cs "$scratch/app/"
+dotnet msbuild "$root/eng/packaging/StagePostgresConsumer.targets" -nologo -p:ConsumerDirectory="$scratch/app"
 cp "$root"/tests/bifrost-one-job-smoke/{Echo,EchoRequest}.cs "$scratch/app/"
 export BIFROST_WORKER_FEED="$feed"
 export BIFROST_WORKER_DEPENDENCIES="${BIFROST_ROLE_DEPENDENCY_SOURCE:-https://api.nuget.org/v3/index.json}"
@@ -33,6 +30,7 @@ dotnet restore "$scratch/app/Consumer.csproj" --configfile "$scratch/NuGet.Confi
 dotnet run --project "$scratch/app/Consumer.csproj" -c Release --no-restore -p:CandidateVersion="$version"
 
 mkdir "$scratch/calendar"
+cp "$root/Directory.Packages.props" "$scratch/calendar/"
 cp "$root/tests/installed-durable-worker/CalendarOperator.csproj.in" "$scratch/calendar/CalendarOperator.csproj"
 cp "$root"/tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.{ArchiveSupport,ScheduleOperator,ScheduleDiscovery}.cs "$root/tests/Shared/TestTiming.cs" "$scratch/calendar/"
 cp "$root"/tests/Shared/AsyncResourceStack{,.WebApp}.cs "$scratch/calendar/"
