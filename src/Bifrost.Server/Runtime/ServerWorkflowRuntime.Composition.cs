@@ -40,8 +40,12 @@ public sealed partial class ServerWorkflowRuntime
     /// <summary>The kind of the resident payload of a claimed child or arm whose first position is not a dispatch.</summary>
     private const string RestingRunKind = "workflow-resting";
 
-    /// <summary>How many times the wake of a parent that another transaction holds is sent again. The run-ready row stays, so a later sweep serves it too.</summary>
-    private const int ParentWakeLimit = 12;
+    /// <summary>
+    /// Each attempt sends one wake. Delays of 2, 4, 8, 16 and 32 ms followed by 23 delays of 64 ms keep the
+    /// total backoff at 1,534 ms while a locked parent gets another chance within 64 ms of the row becoming free.
+    /// The run-ready row stays for a later sweep if the parent is still busy.
+    /// </summary>
+    private const int ParentWakeLimit = 29;
 
     /// <summary>
     /// Plans the fork or the subworkflow that a plan enters, with the planner of the embedded host. A composition that
@@ -461,13 +465,13 @@ public sealed partial class ServerWorkflowRuntime
                 return true;
             }
 
-            if (code != WorkflowKernel.WaitInputCode.Busy)
+            if (code != WorkflowKernel.WaitInputCode.Busy || attempt + 1 == ParentWakeLimit)
             {
                 return true;
             }
 
             await Task.Delay(pause, cancellationToken);
-            pause = pause < TimeSpan.FromMilliseconds(256) ? pause * 2 : pause;
+            pause = pause < TimeSpan.FromMilliseconds(64) ? pause * 2 : pause;
         }
 
         return true;
