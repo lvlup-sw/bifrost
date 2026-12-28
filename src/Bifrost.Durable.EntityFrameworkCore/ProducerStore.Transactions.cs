@@ -74,7 +74,7 @@ public sealed partial class ProducerStore
 
         using var vote = new TransactionScope(TransactionScopeOption.Required, TransactionScopeAsyncFlowOption.Enabled);
         bool inserted;
-        int committed = 0;
+        AmbientConfirmation confirmation;
         ProducerSession session;
         using (var suppressed = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled))
         {
@@ -84,37 +84,46 @@ public sealed partial class ProducerStore
                 inserted = await session.StageAsync(write, cancellationToken);
             }
 
-            ambient.TransactionCompleted += ConfirmIfCommitted;
+            confirmation = new AmbientConfirmation(session);
+            ambient.TransactionCompleted += confirmation.ConfirmIfCommitted;
             suppressed.Complete();
         }
 
         var postCommit = inserted && session.HasCommits
-            ? new CallerTransactionCommit(async () =>
-            {
-                if (Transaction.Current is not null)
-                {
-                    throw new InvalidOperationException("Dispose the outer TransactionScope before calling AfterCommitAsync.");
-                }
-
-                if (Volatile.Read(ref committed) == 0)
-                {
-                    return;
-                }
-
-                await session.ConfirmCommitsAsync();
-            })
+            ? CallerTransactionCommit.Create(confirmation, static current => current.DeliverAsync())
             : CallerTransactionCommit.None;
         vote.Complete();
         return (inserted, postCommit);
+    }
 
-        void ConfirmIfCommitted(object? sender, TransactionEventArgs args)
+    /// <summary>Shares the ambient transaction decision with the caller's post-commit delivery.</summary>
+    private sealed class AmbientConfirmation(ProducerSession session)
+    {
+        private int committed;
+
+        internal async Task DeliverAsync()
+        {
+            if (Transaction.Current is not null)
+            {
+                throw new InvalidOperationException("Dispose the outer TransactionScope before calling AfterCommitAsync.");
+            }
+
+            if (Volatile.Read(ref this.committed) == 0)
+            {
+                return;
+            }
+
+            await session.ConfirmCommitsAsync();
+        }
+
+        internal void ConfirmIfCommitted(object? sender, TransactionEventArgs args)
         {
             if (args.Transaction?.TransactionInformation.Status != TransactionStatus.Committed)
             {
                 return;
             }
 
-            Volatile.Write(ref committed, 1);
+            Volatile.Write(ref this.committed, 1);
             using var cleanup = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
             session.ConfirmEvents();
             cleanup.Complete();
