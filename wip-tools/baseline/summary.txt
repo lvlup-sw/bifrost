@@ -1,0 +1,4 @@
+Bifrost.Quartz.Tests exit=0 secs=23  total: 25 failed: 0 succeeded: 25 skipped: 0 
+Bifrost.Server.Tests exit=2 secs=576  total: 607 failed: 17 succeeded: 590 skipped: 0 
+Bifrost.Services.Tests exit=0 secs=31  total: 1023 failed: 0 succeeded: 1023 skipped: 0 
+Bifrost.Concurrency.Tests exit=0 secs=31  total: 231 failed: 0 succeeded: 231 skipped: 0 
