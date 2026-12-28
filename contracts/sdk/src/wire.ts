@@ -499,24 +499,22 @@ export class BoundedUtf8StreamReader {
   }
 
   /**
-   * Charge every byte before copying. Once the decoder has emitted text it has resolved the BOM,
-   * so short fragments can share a single decode call without changing leading byte handling.
+   * Charge every byte before copying. Retain the BOM until the final decoded length check,
+   * including when a malformed sequence expands into a replacement character.
    */
   private static appendPartial(buf: Buffer, offset: number, state: NdjsonLineState): void {
     if (offset >= buf.length) {
       return;
     }
-    const first = state.pendingBytes === 0;
     state.pendingBytes += buf.length - offset;
     if (state.pendingBytes > state.maxLineBytes) {
       throw new RequestBodyTooLargeError(state.maxLineBytes);
     }
     if (state.decoder === undefined && (buf[buf.length - 1] ?? 0) < 0x80) {
-      const text = buf.toString("utf8", offset);
-      state.pending += first ? text.replace(/^\uFEFF/, "") : text;
+      state.pending += buf.toString("utf8", offset);
       return;
     }
-    state.decoder ??= new TextDecoder("utf-8", { ignoreBOM: !first });
+    state.decoder ??= new TextDecoder("utf-8", { ignoreBOM: true });
     const bytes = offset === 0 ? buf : buf.subarray(offset);
     if (state.pending.length > 0 && state.buffered + bytes.length <= ndjsonFragmentCapacity) {
       const scratch = (state.scratch ??= Buffer.alloc(ndjsonFragmentCapacity));

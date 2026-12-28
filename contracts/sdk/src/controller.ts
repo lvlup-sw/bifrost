@@ -388,7 +388,8 @@ export function createHostController(options: HostControllerOptions): HostContro
         return;
       const committedAt = now();
       await tx.put("receipt/" + key, { digest: receipt.digest, committedAt });
-      await tx.put(ExpiryIndexKey.format(committedAt + retention, key), key);
+      const expiresAt = Math.min(Number.MAX_SAFE_INTEGER, Math.ceil(committedAt) + retention);
+      await tx.put(ExpiryIndexKey.format(expiresAt, key), key);
       state.pending--;
       if (state.resumeAfter === pending || state.pending === 0) delete state.resumeAfter;
     });

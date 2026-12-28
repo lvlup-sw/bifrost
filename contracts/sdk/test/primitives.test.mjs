@@ -157,6 +157,21 @@ test("readNdjsonLines keeps an interior BOM and flushes an incomplete code point
   assert.ok(oversized.error instanceof RequestBodyTooLargeError);
 });
 
+test("readNdjsonLines measures a malformed final line before removing its byte order mark", async () => {
+  const line = Buffer.from([0xef, 0xbb, 0xbf, 0x22, 0xff, 0x22]);
+  for (const chunks of [[line], [line.subarray(0, 1), line.subarray(1)], [line.subarray(0, 3), line.subarray(3)]]) {
+    const final = await drainLines(chunks, line.length);
+    assert.ok(final.error instanceof RequestBodyTooLargeError);
+    assert.deepEqual(final.lines, []);
+    const complete = await drainLines([...chunks, Buffer.from("\n")], line.length);
+    assert.equal(complete.error, undefined);
+    assert.deepEqual(complete.lines, ['"\uFFFD"']);
+    const expanded = await drainLines(chunks, 8);
+    assert.equal(expanded.error, undefined);
+    assert.deepEqual(expanded.lines, complete.lines);
+  }
+});
+
 test("readNdjsonLines counts fragmented UTF-8 before emitting or refusing the next frame", async () => {
   const text = "🚀世💡".repeat(160);
   const bytes = Buffer.from(text);

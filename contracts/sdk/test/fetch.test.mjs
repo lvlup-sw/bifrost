@@ -206,6 +206,19 @@ test("a running attempt holds one request abort listener and detaches it on comp
   assert.equal(getEventListeners(request.signal, "abort").length, before);
 });
 
+test("an attempt schedules a heartbeat only for positive intervals", async (t) => {
+  const timer = t.mock.method(globalThis, "setInterval");
+  const stop = t.mock.method(globalThis, "clearInterval");
+  const job = {contract:contractOf("echo"), run: input => input};
+  for (const heartbeatIntervalMs of [0, -1, Number.NaN, 1000]) {
+    const handler = new Handler({deploymentName:"heartbeat", jobs:[job], heartbeatIntervalMs}, []);
+    const result = await handler.attempt(active, job, {write() {}}, new AbortController().signal);
+    assert.equal(result.outcome, "succeeded");
+    assert.equal(timer.mock.callCount(), heartbeatIntervalMs > 0 ? 1 : 0);
+    assert.equal(stop.mock.callCount(), timer.mock.callCount());
+  }
+});
+
 test("an attempt detaches from its cancellation signal on every outcome, and an aborted one never runs", async () => {
   const jobs = [
     {contract:contractOf("echo"), run: input => input},

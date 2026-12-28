@@ -954,7 +954,7 @@ export class Handler {
   /** Sends a heartbeat frame at the interval of the binding, until `stop`. An interval of 0 sends none. */
   private startHeartbeat(own: AttemptSink): { stop(): void } {
     const interval = this.options.heartbeatIntervalMs ?? 5000;
-    if (interval <= 0) {
+    if (!(interval > 0)) {
       return { stop: () => undefined };
     }
     const timer = setInterval(

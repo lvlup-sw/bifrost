@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { ExpiryIndexKey } from "../dist/controller.js";
 import { exercise, fixture, event, memory, rotate } from "./fixtures/controller.mjs";
 
 function registerControllerTests(cloud) {
@@ -23,6 +24,27 @@ function registerControllerTests(cloud) {
     f.now+=61000;
     assert.equal(await host.accept(event("two")),"accepted");
     assert.equal(await host.accept({...event(),body:new Uint8Array(100000)}),"invalid");
+  });
+  test(name+" receipt expiry rounds up fractional time and caps long retention after forwarding", async () => {
+    for (const retentionMs of [60_000, Number.MAX_SAFE_INTEGER]) {
+      const storage = memory();
+      const f = fixture(cloud, storage, {retentionMs});
+      f.now += 0.5;
+      const host = f.open();
+      assert.equal(await host.accept(event()), "accepted");
+      await host.probe();
+      const state = await storage.transaction(tx => tx.get("host"));
+      assert.equal(state.pending, 0);
+      assert.equal(state.receipts, 1);
+      const index = await storage.transaction(tx => tx.list({prefix:ExpiryIndexKey.prefix, limit:2}));
+      const expires = Math.min(Number.MAX_SAFE_INTEGER, Math.ceil(f.now) + retentionMs);
+      assert.equal(index.size, 1);
+      assert.equal(ExpiryIndexKey.parseTimestamp([...index.keys()][0]), expires);
+      f.now = Math.floor(f.now) + 60_000;
+      assert.equal(await host.accept(event()), "duplicate");
+      await host.probe();
+      assert.equal(f.reads, 1);
+    }
   });
   test(name+" one rejected receipt cannot starve a second page across eviction",()=>rotate(cloud,memory()));
   test(name+" late probe cannot overwrite ingress or a new handoff",async()=>{
