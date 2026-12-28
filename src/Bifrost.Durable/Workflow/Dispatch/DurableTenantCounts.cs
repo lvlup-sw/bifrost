@@ -8,7 +8,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
 using Npgsql;
-using NpgsqlTypes;
 
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution;
@@ -83,8 +82,9 @@ internal sealed class DurableTenantCounts(NpgsqlDataSource dataSource, PostgresA
         await using var batch = new NpgsqlBatch(connection, tx);
         batch.BatchCommands.Add(allocator.CreateTenantPendingBatchCommand(tx, physicalPool, tenant));
         var query = new NpgsqlBatchCommand(ReadIntentCountsSql);
-        query.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = physicalPool });
-        query.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = tenant });
+        PgParamBuilder.For(query.Parameters)
+            .Text(physicalPool)
+            .Text(tenant);
         batch.BatchCommands.Add(query);
 
         await using var reader = await batch.ExecuteReaderAsync(cancellationToken);

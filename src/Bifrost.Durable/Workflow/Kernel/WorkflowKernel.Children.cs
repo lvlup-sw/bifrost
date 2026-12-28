@@ -118,23 +118,24 @@ internal abstract partial class WorkflowKernel
 
         using var setup = ResourceAcquisition.Own(new NpgsqlCommand(StartChildrenCallSql));
         var cmd = setup.Value;
-        AddScalar(cmd, NpgsqlDbType.Text, this.ServiceSchema);
-        AddScalar(cmd, NpgsqlDbType.Text, start.Parent.Tenant);
-        AddScalar(cmd, NpgsqlDbType.Text, start.Parent.WorkflowName);
-        AddScalar(cmd, NpgsqlDbType.Integer, start.Parent.WorkflowVersion);
-        AddScalar(cmd, NpgsqlDbType.Text, start.Parent.Scope);
-        AddScalar(cmd, NpgsqlDbType.Bigint, start.Generation.Value);
-        AddScalar(cmd, NpgsqlDbType.Integer, start.Revision.Value);
-        AddScalar(cmd, NpgsqlDbType.Uuid, start.Claim?.Work.Value ?? start.CarrierClaim?.Work.Value);
-        AddScalar(cmd, NpgsqlDbType.Uuid, start.Claim?.Lease.Value ?? start.CarrierClaim?.Lease.Value);
-        AddScalar(cmd, NpgsqlDbType.Smallint, start.Composition.Kind);
-        AddScalar(cmd, NpgsqlDbType.Uuid, start.Composition.Visit.Value);
-        AddScalar(cmd, NpgsqlDbType.Text, start.Node);
-        AddScalar(cmd, NpgsqlDbType.Text, start.StateJson);
-        AddScalar(cmd, NpgsqlDbType.Text, start.LoopsJson);
-        AddScalar(cmd, NpgsqlDbType.Text, start.StagedJson ?? string.Empty);
-        AddScalar(cmd, NpgsqlDbType.Text, pool);
-        AddScalar(cmd, NpgsqlDbType.Text, start.Composition.JoinNode);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(this.ServiceSchema)
+            .Text(start.Parent.Tenant)
+            .Text(start.Parent.WorkflowName)
+            .Int(start.Parent.WorkflowVersion)
+            .Text(start.Parent.Scope)
+            .BigInt(start.Generation.Value)
+            .Int(start.Revision.Value)
+            .Uuid(start.Claim?.Work.Value ?? start.CarrierClaim?.Work.Value)
+            .Uuid(start.Claim?.Lease.Value ?? start.CarrierClaim?.Lease.Value)
+            .SmallInt(start.Composition.Kind)
+            .Uuid(start.Composition.Visit.Value)
+            .Text(start.Node)
+            .Text(start.StateJson)
+            .Text(start.LoopsJson)
+            .Text(start.StagedJson ?? string.Empty)
+            .Text(pool)
+            .Text(start.Composition.JoinNode);
         var eligible = start.Composition.Eligible ?? [];
         using var eligibleIds = columns.Rent<Guid>(eligible.Count);
         for (int index = 0; index < eligibleIds.Count; index++)
@@ -161,16 +162,17 @@ internal abstract partial class WorkflowKernel
             .Array(NpgsqlDbType.Text, origins)
             .Array(NpgsqlDbType.Uuid, invocations)
             .Array(NpgsqlDbType.Text, pools)
-            .Array(NpgsqlDbType.Text, schemas);
-        AddScalar(cmd, NpgsqlDbType.Boolean, true);
-        AddScalar(cmd, NpgsqlDbType.Boolean, start.WaitForLock);
+            .Array(NpgsqlDbType.Text, schemas)
+            .Bool(true)
+            .Bool(start.WaitForLock);
         sides.AddTo(cmd, columns);
         AddRecoveryEpoch(cmd, start.RecoveryEpoch);
-        PgParamBuilder.For(cmd.Parameters).Array(NpgsqlDbType.Text, loops);
-        AddScalar(cmd, NpgsqlDbType.Uuid, start.Consumed?.Value);
-        AddScalar(cmd, NpgsqlDbType.Text, start.MembersJson);
-        PgParamBuilder.For(cmd.Parameters).OptionalArray(NpgsqlDbType.Jsonb, carriers, anyCarrier);
-        AddScalar(cmd, NpgsqlDbType.Uuid, start.LapsedCarrier?.Value);
+        PgParamBuilder.For(cmd.Parameters)
+            .Array(NpgsqlDbType.Text, loops)
+            .Uuid(start.Consumed?.Value)
+            .Text(start.MembersJson)
+            .OptionalArray(NpgsqlDbType.Jsonb, carriers, anyCarrier)
+            .Uuid(start.LapsedCarrier?.Value);
         return setup.Transfer();
     }
 

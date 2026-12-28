@@ -7,7 +7,6 @@
 using Bifrost.Conventions;
 using Bifrost.Postgres;
 using Npgsql;
-using NpgsqlTypes;
 
 namespace Bifrost.Durable.Workflow.Kernel;
 
@@ -44,26 +43,27 @@ internal abstract partial class WorkflowKernel
         }
 
         await using var cmd = new NpgsqlCommand(MigrateRunCallSql);
-        AddScalar(cmd, NpgsqlDbType.Text, this.ServiceSchema);
-        AddScalar(cmd, NpgsqlDbType.Text, migration.Run.Tenant);
-        AddScalar(cmd, NpgsqlDbType.Text, migration.Run.WorkflowName);
-        AddScalar(cmd, NpgsqlDbType.Integer, migration.Run.WorkflowVersion);
-        AddScalar(cmd, NpgsqlDbType.Text, migration.Run.Scope);
-        AddScalar(cmd, NpgsqlDbType.Bigint, migration.Generation.Value);
-        AddScalar(cmd, NpgsqlDbType.Integer, migration.Revision.Value);
-        AddScalar(cmd, NpgsqlDbType.Text, migration.TargetDigest);
-        AddScalar(cmd, NpgsqlDbType.Text, migration.TargetDeployment);
-        AddScalar(cmd, NpgsqlDbType.Smallint, migration.TargetFormat);
-        AddScalar(cmd, NpgsqlDbType.Text, migration.Node);
-        AddScalar(cmd, NpgsqlDbType.Text, migration.StateJson);
-        AddScalar(cmd, NpgsqlDbType.Text, migration.LoopsJson);
-        AddScalar(cmd, NpgsqlDbType.Text, migration.MigrationDigest);
-        AddScalar(cmd, NpgsqlDbType.Text, migration.Actor);
-        AddScalar(cmd, NpgsqlDbType.Text, migration.Reason);
-        AddScalar(cmd, NpgsqlDbType.Text, migration.Pool);
-        AddScalar(cmd, NpgsqlDbType.Uuid, migration.Invocation.Value);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(this.ServiceSchema)
+            .Text(migration.Run.Tenant)
+            .Text(migration.Run.WorkflowName)
+            .Int(migration.Run.WorkflowVersion)
+            .Text(migration.Run.Scope)
+            .BigInt(migration.Generation.Value)
+            .Int(migration.Revision.Value)
+            .Text(migration.TargetDigest)
+            .Text(migration.TargetDeployment)
+            .SmallInt(migration.TargetFormat)
+            .Text(migration.Node)
+            .Text(migration.StateJson)
+            .Text(migration.LoopsJson)
+            .Text(migration.MigrationDigest)
+            .Text(migration.Actor)
+            .Text(migration.Reason)
+            .Text(migration.Pool)
+            .Uuid(migration.Invocation.Value);
         AddRecoveryEpoch(cmd, null);
-        AddScalar(cmd, NpgsqlDbType.Text, migration.StagedJson);
+        PgParamBuilder.For(cmd.Parameters).Text(migration.StagedJson);
         return await this.CallReviewResolutionAsync(cmd, parentColumn: false, cancellationToken);
     }
 
@@ -84,18 +84,19 @@ internal abstract partial class WorkflowKernel
         }
 
         await using var cmd = new NpgsqlCommand(AbandonRunCallSql);
-        AddScalar(cmd, NpgsqlDbType.Text, this.ServiceSchema);
-        AddScalar(cmd, NpgsqlDbType.Text, abandon.Run.Tenant);
-        AddScalar(cmd, NpgsqlDbType.Text, abandon.Run.WorkflowName);
-        AddScalar(cmd, NpgsqlDbType.Integer, abandon.Run.WorkflowVersion);
-        AddScalar(cmd, NpgsqlDbType.Text, abandon.Run.Scope);
-        AddScalar(cmd, NpgsqlDbType.Bigint, abandon.Generation.Value);
-        AddScalar(cmd, NpgsqlDbType.Integer, abandon.Revision.Value);
-        AddScalar(cmd, NpgsqlDbType.Text, abandon.Actor);
-        AddScalar(cmd, NpgsqlDbType.Text, abandon.Reason);
-        AddScalar(cmd, NpgsqlDbType.Smallint, abandon.Parent.Kind);
-        AddScalar(cmd, NpgsqlDbType.Uuid, abandon.Parent.Id);
-        AddScalar(cmd, NpgsqlDbType.Integer, abandon.Parent.Index);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(this.ServiceSchema)
+            .Text(abandon.Run.Tenant)
+            .Text(abandon.Run.WorkflowName)
+            .Int(abandon.Run.WorkflowVersion)
+            .Text(abandon.Run.Scope)
+            .BigInt(abandon.Generation.Value)
+            .Int(abandon.Revision.Value)
+            .Text(abandon.Actor)
+            .Text(abandon.Reason)
+            .SmallInt(abandon.Parent.Kind)
+            .Uuid(abandon.Parent.Id)
+            .Int(abandon.Parent.Index);
         AddRecoveryEpoch(cmd, null);
         return await this.CallReviewResolutionAsync(cmd, parentColumn: true, cancellationToken);
     }

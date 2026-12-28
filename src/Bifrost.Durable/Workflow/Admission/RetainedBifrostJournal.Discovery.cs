@@ -1,7 +1,6 @@
 using Bifrost.Contracts;
 using Bifrost.Postgres;
 using Npgsql;
-using NpgsqlTypes;
 using Bifrost.Execution;
 
 namespace Bifrost.Durable.Workflow;
@@ -42,13 +41,12 @@ public sealed partial class RetainedBifrostJournal
             .Text(filter.Pool)
             .Text(principal.TenantId)
             .TimestampTz(filter.AcceptedFrom)
-            .TimestampTz(filter.AcceptedBefore);
-        query.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = (object?)filter.State ?? DBNull.Value });
-        query.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = (object?)filter.WorkClass ?? DBNull.Value });
-        query.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)filter.JobType ?? DBNull.Value });
-        query.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = (object?)after?.AcceptedAt ?? DBNull.Value });
-        query.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = (object?)after?.WorkId ?? DBNull.Value });
-        PgParamBuilder.For(query.Parameters)
+            .TimestampTz(filter.AcceptedBefore)
+            .BigInt((long?)filter.State)
+            .BigInt((long?)filter.WorkClass)
+            .Text(filter.JobType)
+            .TimestampTz(after?.AcceptedAt)
+            .Uuid(after?.WorkId)
             .BigInt(filter.Limit + 1)
             .Bool(filter.AcceptedFrom.UtcTicks % TimeSpan.TicksPerMicrosecond == 0)
             .Bool(filter.AcceptedBefore.UtcTicks % TimeSpan.TicksPerMicrosecond != 0);

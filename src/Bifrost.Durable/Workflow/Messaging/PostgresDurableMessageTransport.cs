@@ -14,7 +14,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Npgsql;
-using NpgsqlTypes;
 
 namespace Bifrost.Durable.Workflow;
 
@@ -139,8 +138,8 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
             transaction);
         PgParamBuilder.For(cmd.Parameters)
             .Text(this.serviceSchema)
-            .Uuid(incoming.Id);
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = keepUntil.ToUniversalTime() });
+            .Uuid(incoming.Id)
+            .TimestampTz(keepUntil.ToUniversalTime());
         object? inserted = await cmd.ExecuteScalarAsync(cancellationToken);
         if (inserted is null)
         {
@@ -633,17 +632,9 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
                 .Uuid(messageId)
                 .Text(queue)
                 .Text(kind)
-                .Text(json);
-            cmd.Parameters.Add(new NpgsqlParameter
-            {
-                NpgsqlDbType = NpgsqlDbType.TimestampTz,
-                Value = scheduledTime is { } due ? due.ToUniversalTime() : DBNull.Value,
-            });
-            cmd.Parameters.Add(new NpgsqlParameter
-            {
-                NpgsqlDbType = NpgsqlDbType.Jsonb,
-                Value = (object?)headersJson ?? DBNull.Value,
-            });
+                .Text(json)
+                .TimestampTz(scheduledTime?.ToUniversalTime())
+                .Jsonb(headersJson);
             await cmd.ExecuteNonQueryAsync(cancellationToken);
             this.stagedCount++;
         }

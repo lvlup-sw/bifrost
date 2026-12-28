@@ -110,11 +110,7 @@ internal abstract partial class WorkflowKernel
         for (int i = 0; i < indices.Length; i++)
         {
             NpgsqlParameter param = source[indices[i]];
-            destination.Add(new NpgsqlParameter
-            {
-                NpgsqlDbType = param.NpgsqlDbType,
-                Value = param.Value ?? DBNull.Value,
-            });
+            PgParamBuilder.For(destination).CopyArgument(param);
         }
     }
 
