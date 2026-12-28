@@ -14,6 +14,7 @@ using Bifrost.Execution.Continuation;
 using Bifrost.Execution.Portable;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
+using Bifrost.Transport;
 
 namespace Bifrost.Execution;
 
@@ -199,7 +200,6 @@ public sealed class LocalWorkflowJobs
 
         public string ResultSchema => job.Result.Id;
 
-        [Bifrost.Conventions.RetryPolicy]
         public async ValueTask<(EdgeKind Kind, Guid WorkId, JsonElement Result, string? Detail)> DispatchAsync(
             LocalDispatcher dispatcher,
             string tenant,
@@ -219,18 +219,17 @@ public sealed class LocalWorkflowJobs
             TRequest typedInput = input.Deserialize(inputTypeInfo)
                 ?? throw new InvalidOperationException($"The request binding for '{job.Key.Name}@{job.Key.Version}' returned null.");
 
-            int maxAttempts = Math.Max(1, retry?.MaxAttempts ?? 1);
-            TimeSpan retryDelay = retry?.Delay ?? TimeSpan.Zero;
+            var attempts = StartAttempts(retry, clock);
             Guid effectId = replayEffect ?? LocalPool.NextEphemeralGuid();
             using var effectRelease = new EffectMemoReleaseScope(dispatcher.StepMemoizer as InMemoryAttemptStepMemoizer, tenant, effectId);
             Guid lastWorkId = Guid.Empty;
             int deferrals = 0;
 
-            for (int attempt = 1; attempt <= maxAttempts; attempt++)
+            while (true)
             {
-                bool first = attempt == 1 && deferrals == 0;
+                bool first = attempts.Attempt == 1 && deferrals == 0;
                 Guid attemptInvocation = first ? invocationId : LocalPool.NextEphemeralGuid();
-                OperationKey attemptOperation = first ? operation : DeriveOperation(operation, attempt, deferrals);
+                OperationKey attemptOperation = first ? operation : DeriveOperation(operation, attempts.Attempt, deferrals);
                 var request = new LocalDispatchRequest<TRequest>(
                     tenant,
                     attemptInvocation,
@@ -253,7 +252,8 @@ public sealed class LocalWorkflowJobs
                 }
 
                 lastWorkId = admission.Ticket.WorkId;
-                TResult result;
+                JobDeferredException? deferral = null;
+                TResult? result = default;
                 try
                 {
                     result = await admission.Ticket.Completion;
@@ -264,28 +264,11 @@ public sealed class LocalWorkflowJobs
                 }
                 catch (JobDeferredException deferred)
                 {
-                    if (deferred.RetryAt >= deadline)
-                    {
-                        return (EdgeKind.Failure, lastWorkId, default, DeferredPastDeadline);
-                    }
-
-                    if (!await WaitForDeferralAsync(deferred.RetryAt, clock, cancellationToken))
-                    {
-                        return (EdgeKind.Cancelled, lastWorkId, default, "Cancelled by caller.");
-                    }
-
-                    deferrals++;
-                    attempt--;
-                    continue;
+                    deferral = deferred;
                 }
-                catch (Exception) when (attempt < maxAttempts)
+                catch (Exception error) when (attempts.ShouldRetry(error))
                 {
-                    if (retryDelay <= TimeSpan.Zero)
-                    {
-                        continue;
-                    }
-
-                    await Task.Delay(retryDelay, clock, cancellationToken);
+                    await attempts.DelayNextAsync(cancellationToken);
                     continue;
                 }
                 catch (Exception ex)
@@ -294,13 +277,31 @@ public sealed class LocalWorkflowJobs
                     return (EdgeKind.Failure, lastWorkId, default, ex.Message);
                 }
 
-                recordSuccess?.Invoke(lastWorkId);
-                JsonElement resultJson = JsonSerializer.SerializeToElement(result, resultTypeInfo);
-                return (EdgeKind.Success, lastWorkId, resultJson, null);
-            }
+                if (deferral is null)
+                {
+                    recordSuccess?.Invoke(lastWorkId);
+                    JsonElement resultJson = JsonSerializer.SerializeToElement(result!, resultTypeInfo);
+                    return (EdgeKind.Success, lastWorkId, resultJson, null);
+                }
 
-            return (EdgeKind.Failure, lastWorkId, default, "Exhausted dispatch attempts.");
+                if (deferral.RetryAt >= deadline)
+                {
+                    return (EdgeKind.Failure, lastWorkId, default, DeferredPastDeadline);
+                }
+
+                if (!await WaitForDeferralAsync(deferral.RetryAt, clock, cancellationToken))
+                {
+                    return (EdgeKind.Cancelled, lastWorkId, default, "Cancelled by caller.");
+                }
+
+                deferrals++;
+            }
         }
+
+        private static BackoffRetry StartAttempts(RetryPolicy? retry, TimeProvider clock) =>
+            retry is { MaxAttempts: > 1 }
+                ? BackoffRetry.Start(clock, retry.Delay > TimeSpan.Zero ? retry.Delay : TimeSpan.Zero, maxAttempts: retry.MaxAttempts)
+                : BackoffRetry.Immediate(maxAttempts: 1);
 
         [Bifrost.Conventions.ExpectedTransientException(Reason = "Failure observer exceptions are intentionally isolated from workflow dispatch.")]
         private static async ValueTask NotifyFailureObserverAsync(

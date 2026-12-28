@@ -95,11 +95,12 @@ public sealed partial class BifrostClient
         }
     }
 
-    [Bifrost.Conventions.RetryPolicy]
     private async Task<ClientWorkflowSnapshot?> SendWorkflowAsync(
         string path, byte[]? body, bool replayable, WorkflowCallPolicy policy, CancellationToken token)
     {
-        for (int attempt = 1; ; attempt++)
+        var retry = BackoffRetry.Start(
+            policy.Clock, policy.InitialBackoff, policy.MaximumBackoff, replayable ? policy.MaxAttempts : 1);
+        while (true)
         {
             token.ThrowIfCancellationRequested();
             _ = policy.Remaining();
@@ -115,8 +116,7 @@ public sealed partial class BifrostClient
                 request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
             }
 
-            bool retry = replayable && attempt < policy.MaxAttempts;
-            var delay = RetryTiming.Delay(attempt, policy.InitialBackoff, policy.MaximumBackoff, Random.Shared);
+            var delay = RetryTiming.Delay(retry.Attempt, policy.InitialBackoff, policy.MaximumBackoff, Random.Shared);
             try
             {
                 using var response = await BoundedStreamReader.SendBufferedAsync(this.httpClient, request, token);
@@ -126,18 +126,18 @@ public sealed partial class BifrostClient
                     return null;
                 }
 
-                if (!retry || !CanRetryWorkflow(response.StatusCode))
+                if (!retry.CanRetry || !CanRetryWorkflow(response.StatusCode))
                 {
                     return await ReadSnapshotAsync(response, token);
                 }
 
                 delay = WorkflowRetryDelay(response, policy, delay);
             }
-            catch (HttpRequestException ex) when (retry && ex.HttpRequestError is
+            catch (HttpRequestException ex) when (retry.ShouldRetry(ex) && ex.HttpRequestError is
                 HttpRequestError.ConnectionError or HttpRequestError.ResponseEnded or HttpRequestError.NameResolutionError)
             {
             }
-            catch (OperationCanceledException ex) when (retry && !token.IsCancellationRequested && ex.InnerException is TimeoutException)
+            catch (OperationCanceledException ex) when (retry.ShouldRetry(ex) && !token.IsCancellationRequested && ex.InnerException is TimeoutException)
             {
             }
 
@@ -146,7 +146,7 @@ public sealed partial class BifrostClient
                 throw new TimeoutException("No remaining call budget for a retry.");
             }
 
-            await Task.Delay(TimeSpan.FromMilliseconds(Math.Ceiling(delay.TotalMilliseconds)), policy.Clock, token);
+            await retry.DelayNextAsync(TimeSpan.FromMilliseconds(Math.Ceiling(delay.TotalMilliseconds)), token);
         }
     }
 
