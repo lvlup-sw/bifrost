@@ -236,7 +236,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         {
             if (dataSource is not null)
             {
-                Allocation.PostgresWakeNotifier.SharedFor(dataSource).ScheduleNotify(pool);
+                Allocation.PostgresWakeNotifier.Shared(dataSource).Notifier.ScheduleNotify(pool);
             }
         }
     }

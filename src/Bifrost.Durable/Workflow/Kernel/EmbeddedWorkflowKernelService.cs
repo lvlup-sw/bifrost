@@ -139,7 +139,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             return;
         }
 
-        var notifier = PostgresWakeNotifier.SharedFor(dataSource);
+        var notifier = PostgresWakeNotifier.Shared(dataSource).Notifier;
         notifier.ScheduleNotify(QueuedCarrierWakeKey(pool));
         notifier.ScheduleNotify(pool);
     }
@@ -2224,7 +2224,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
         if (this.dataSource is { } ds)
         {
-            PostgresWakeNotifier.SharedFor(ds).PulseLocal(poolKernel.PoolName);
+            PostgresWakeNotifier.Shared(ds).Notifier.PulseLocal(poolKernel.PoolName);
         }
     }
 
@@ -4839,7 +4839,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             var plainOutcome = await poolKernel.EnqueueNewWorkflowRunCommitAsync(tenant, run, operationKey, transition, cancellationToken);
             if (plainOutcome.Inserted && poolKernel.SubmitOnly && this.dataSource is { } source)
             {
-                PostgresWakeNotifier.SharedFor(source).ScheduleNotify(poolKernel.PoolName);
+                PostgresWakeNotifier.Shared(source).Notifier.ScheduleNotify(poolKernel.PoolName);
             }
 
             return plainOutcome;
@@ -5420,7 +5420,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             this.hasQueuedCarrierStarts = !submitOnly && (poolCeiling > 0 || supervised);
             if (this.hasQueuedCarrierStarts)
             {
-                this.observedQueuedCarrierWakeEpoch = PostgresWakeNotifier.SharedFor(dataSource).ReadEpoch(QueuedCarrierWakeKey(pool));
+                this.observedQueuedCarrierWakeEpoch = PostgresWakeNotifier.Shared(dataSource).Notifier.ReadEpoch(QueuedCarrierWakeKey(pool));
             }
         }
 
@@ -5460,7 +5460,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 return false;
             }
 
-            long current = PostgresWakeNotifier.SharedFor(this.dataSource).ReadEpoch(QueuedCarrierWakeKey(this.pool));
+            long current = PostgresWakeNotifier.Shared(this.dataSource).Notifier.ReadEpoch(QueuedCarrierWakeKey(this.pool));
             long previous = Interlocked.Exchange(ref this.observedQueuedCarrierWakeEpoch, current);
             if (current == previous)
             {
@@ -5625,7 +5625,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         {
             if (notifyPeers)
             {
-                PostgresWakeNotifier.SharedFor(this.dataSource).ScheduleNotify(this.pool);
+                PostgresWakeNotifier.Shared(this.dataSource).Notifier.ScheduleNotify(this.pool);
             }
 
             long targetTicks = wakeAtUtc.UtcTicks;

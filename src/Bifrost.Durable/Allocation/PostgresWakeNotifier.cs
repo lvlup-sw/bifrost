@@ -70,18 +70,23 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
     /// <summary>Returns the shared <see cref="PostgresWakeNotifier"/> associated with <paramref name="dataSource"/>.</summary>
     /// <param name="dataSource">Data source to look up or bind.</param>
     /// <returns>The shared wake notifier instance for <paramref name="dataSource"/>.</returns>
-    public static PostgresWakeNotifier SharedFor(NpgsqlDataSource dataSource)
+    public static PostgresWakeNotifier SharedFor(NpgsqlDataSource dataSource) => Shared(dataSource).Notifier;
+
+    /// <summary>A borrower can use the shared notifier. The data source's host owns its lifetime.</summary>
+    internal readonly record struct SharedNotifier(PostgresWakeNotifier Notifier);
+
+    internal static SharedNotifier Shared(NpgsqlDataSource dataSource)
     {
         ArgumentNullException.ThrowIfNull(dataSource);
         lock (SharedInstances)
         {
             if (SharedInstances.TryGetValue(dataSource, out var existing) && !existing.IsDisposed)
             {
-                return existing;
+                return new(existing);
             }
 
-            var created = new PostgresWakeNotifier(dataSource);
-            SharedInstances.AddOrUpdate(dataSource, created);
+            var created = new SharedNotifier(new PostgresWakeNotifier(dataSource));
+            SharedInstances.AddOrUpdate(dataSource, created.Notifier);
             return created;
         }
     }

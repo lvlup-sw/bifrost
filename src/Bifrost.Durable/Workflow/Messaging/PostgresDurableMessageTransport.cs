@@ -162,7 +162,7 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
             return;
         }
 
-        PostgresWakeNotifier.SharedFor(this.dataSource).PulseLocal(this.wakeKey);
+        PostgresWakeNotifier.Shared(this.dataSource).Notifier.PulseLocal(this.wakeKey);
         if (this.wakeSignal.CurrentCount == 0)
         {
             try
@@ -374,7 +374,7 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
 
     private async Task RunLoopAsync(CancellationToken cancellationToken)
     {
-        var wakeNotifier = PostgresWakeNotifier.SharedFor(this.dataSource);
+        var wakeNotifier = PostgresWakeNotifier.Shared(this.dataSource).Notifier;
         await using var wakeScope = wakeNotifier.AcquireScope();
         while (!cancellationToken.IsCancellationRequested)
         {
@@ -645,7 +645,7 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
             if (this.stagedCount > 0)
             {
                 owner.Pulse();
-                PostgresWakeNotifier.SharedFor(owner.dataSource).ScheduleNotify(owner.wakeKey);
+                PostgresWakeNotifier.Shared(owner.dataSource).Notifier.ScheduleNotify(owner.wakeKey);
             }
 
             return Task.CompletedTask;

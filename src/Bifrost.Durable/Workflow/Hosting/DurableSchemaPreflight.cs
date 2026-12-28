@@ -16,7 +16,7 @@ namespace Bifrost.Durable.Workflow;
 
 internal sealed class DurableSchemaPreflight(
     IServiceProvider services,
-    IEnumerable<DurableSchemaPreflight.RequiredStore> stores) : IHostedLifecycleService
+    IEnumerable<DurableSchemaPreflight.RequiredStore> stores) : IHostedLifecycleService, IAsyncDisposable
 {
     private const string WarmerKey = "schema-preflight";
     private static readonly TimeSpan ListenerReadyTimeout = TimeSpan.FromSeconds(5);
@@ -79,7 +79,11 @@ internal sealed class DurableSchemaPreflight(
         bool hasDispatcherRole = services.GetServices<HostActivationCheck>().Any(role => role.Role == ServiceRole.Dispatcher);
         if (hasDispatcherRole && services.GetService<IPoolWakeNotifier>() is PostgresWakeNotifier postgresWake)
         {
-            this.wakeScope ??= postgresWake.AcquireScope();
+            if (this.wakeScope is null)
+            {
+                this.wakeScope = postgresWake.AcquireScope();
+            }
+
             await Task.WhenAll(
                 warmTask,
                 postgresWake.WaitUntilListeningOrDisabledAsync(ListenerReadyTimeout, cancellationToken));
@@ -98,7 +102,9 @@ internal sealed class DurableSchemaPreflight(
 
     public Task StoppingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
-    public async Task StopAsync(CancellationToken cancellationToken)
+    public Task StopAsync(CancellationToken cancellationToken) => this.DisposeAsync().AsTask();
+
+    public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref this.wakeScope, null) is { } scope)
         {
@@ -136,10 +142,13 @@ internal sealed class DurableSchemaPreflight(
                 probe.OnNotification,
                 probe.UnlistenAsync,
                 cancellationToken: cancellationToken);
-            await using var notifier = oneSlot && ReferenceEquals(source, dataSource)
+            await using (var notifier = oneSlot && ReferenceEquals(source, dataSource)
                 ? WorkflowConnectionScope.Borrow(listener.Connection)
-                : await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
-            await probe.NotifyAsync(notifier.Connection, cancellationToken);
+                : await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken))
+            {
+                await probe.NotifyAsync(notifier.Connection, cancellationToken);
+            }
+
             await probe.WaitAsync(listener, timeout, cancellationToken);
         }
         catch (PostgresException ex)
