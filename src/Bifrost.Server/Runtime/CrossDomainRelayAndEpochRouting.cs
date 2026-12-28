@@ -17,6 +17,7 @@ using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Postgres;
+using Bifrost.Transport;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -1463,11 +1464,13 @@ internal static class CrossDomainRelayAndEpochRouting
 internal sealed class CrossDomainHttpRelayClient : IDisposable
 {
     private static readonly TimeSpan PerAttemptTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan RetryStep = TimeSpan.FromMilliseconds(25);
     private static readonly JsonSerializerOptions RelayJsonOptions = new(JsonSerializerDefaults.Web);
 
     private readonly HttpClient httpClient;
     private readonly bool ownsClient;
     private readonly CapacityEscrowCoordinator? authSigner;
+    private readonly TimeProvider clock;
 
     internal CrossDomainHttpRelayClient(
         HttpClient httpClient,
@@ -1480,9 +1483,11 @@ internal sealed class CrossDomainHttpRelayClient : IDisposable
     internal CrossDomainHttpRelayClient(
         HttpClient httpClient,
         bool ownsClient = false,
-        CapacityEscrowCoordinator? authSigner = null)
+        CapacityEscrowCoordinator? authSigner = null,
+        TimeProvider? clock = null)
     {
         this.httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
+        this.clock = clock ?? TimeProvider.System;
         this.ownsClient = ownsClient;
         this.authSigner = authSigner;
     }
@@ -1617,23 +1622,22 @@ internal sealed class CrossDomainHttpRelayClient : IDisposable
         return default;
     }
 
-    [Bifrost.Conventions.RetryPolicy]
     private async Task<(HttpStatusCode StatusCode, TResponse Body)> SendWithRetryAsync<TRequest, TResponse>(
         Uri uri,
         TRequest payload,
         int maxAttempts,
         CancellationToken ct)
     {
-        int limit = Math.Max(1, maxAttempts);
-        for (int attempt = 1; ; attempt++)
+        var retry = BackoffRetry.Start(this.clock, RetryStep, maxAttempts: Math.Max(1, maxAttempts));
+        while (true)
         {
             try
             {
                 return await this.SendAttemptAsync<TRequest, TResponse>(uri, payload, ct);
             }
-            catch (Exception ex) when (attempt < limit && !ct.IsCancellationRequested && IsRetryable(ex))
+            catch (Exception ex) when (retry.ShouldRetry(ex) && !ct.IsCancellationRequested && IsRetryable(ex))
             {
-                await Task.Delay(TimeSpan.FromMilliseconds(25L * attempt), ct);
+                await retry.DelayNextAsync(RetryStep * retry.Attempt, ct);
             }
         }
     }
