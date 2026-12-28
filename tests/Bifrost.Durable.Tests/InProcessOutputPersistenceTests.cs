@@ -21,10 +21,24 @@ public sealed class InProcessOutputPersistenceTests
     [Test]
     public async Task RetriesStopWhenTheLaunchLifetimeEnds()
     {
-        using var lifetime = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
-
+        using var lifetime = new CancellationTokenSource();
+        int attempts = 0;
         await Assert.That(() => InProcessWorkerLauncher.PersistAsync(
-                () => Task.FromException(new InvalidOperationException("storage unavailable")), lifetime.Token))
-            .Throws<OperationCanceledException>();
+            () =>
+            {
+                attempts++;
+                lifetime.Cancel();
+                return Task.FromException(new InvalidOperationException("storage unavailable"));
+            }, lifetime.Token)).Throws<OperationCanceledException>();
+
+        await Assert.That(attempts).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task AnExpiredLaunchDoesNotAttemptAnotherWrite()
+    {
+        await Assert.That(() => InProcessWorkerLauncher.PersistAsync(
+            static () => throw new InvalidOperationException("unexpected storage call"),
+            new CancellationToken(canceled: true))).Throws<OperationCanceledException>();
     }
 }

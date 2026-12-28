@@ -377,13 +377,15 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
         var delay = InitialPersistRetry;
         while (true)
         {
+            lifetime.ThrowIfCancellationRequested();
             try
             {
                 await record(state);
                 return;
             }
-            catch (Exception exception) when (exception is not OperationCanceledException && !lifetime.IsCancellationRequested)
+            catch (Exception exception) when (exception is not OperationCanceledException)
             {
+                lifetime.ThrowIfCancellationRequested();
                 await Task.Delay(delay, lifetime);
                 delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, MaxPersistRetry.Ticks));
             }
