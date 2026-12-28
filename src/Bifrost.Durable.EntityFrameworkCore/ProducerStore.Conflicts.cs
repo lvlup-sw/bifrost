@@ -86,7 +86,7 @@ public sealed partial class ProducerStore
                 await FencedCommit.CommitAsync(attempt, cancellationToken);
             }
             catch (Exception error) when (error.GetBaseException() is PostgresException pg &&
-                PostgresTransientRetry.IsDefiniteServerRollbackSqlState(pg.SqlState) && retry.ShouldRetry(pg, active))
+                IsRetryableConflict(pg, isolation) && retry.ShouldRetry(pg, active))
             {
                 RecordFailure(span, error);
                 span?.SetTag("db.outcome", "retry");
@@ -94,7 +94,7 @@ public sealed partial class ProducerStore
                 continue;
             }
             catch (Exception error) when (error.GetBaseException() is PostgresException pg &&
-                PostgresTransientRetry.IsDefiniteServerRollbackSqlState(pg.SqlState))
+                IsRetryableConflict(pg, isolation))
             {
                 RecordFailure(span, error);
                 span?.SetTag("db.outcome", "exhausted");
@@ -107,6 +107,10 @@ public sealed partial class ProducerStore
             return inserted;
         }
     }
+
+    private static bool IsRetryableConflict(PostgresException error, System.Data.IsolationLevel isolation) =>
+        PostgresTransientRetry.IsDefiniteServerRollbackSqlState(error.SqlState) &&
+        (isolation == System.Data.IsolationLevel.Serializable || error.SqlState == PostgresErrorCodes.DeadlockDetected);
 
     private static async ValueTask RecordPostgresAttemptAsync(
         Activity? span, NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken cancellationToken)

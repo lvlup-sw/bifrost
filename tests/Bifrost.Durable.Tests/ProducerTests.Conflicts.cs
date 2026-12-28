@@ -73,6 +73,46 @@ public sealed partial class ProducerTests
 
     [Test]
     [Property("Consumer", "136")]
+    public async Task OnlySerializableProducerCommandsRetrySerializationFailures(CancellationToken ct)
+    {
+        await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(ct);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
+        var store = await CreateStoreAsync(source);
+        var commandId = Guid.NewGuid();
+        int calls = 0;
+
+        var failure = await Assert.ThrowsAsync<PostgresException>(() =>
+            store.ExecuteWithRetryAsync("red", commandId, 2, WriteAsync, ct));
+        await Assert.That(failure!.SqlState).IsEqualTo(PostgresErrorCodes.SerializationFailure);
+        await Assert.That(calls).IsEqualTo(1);
+        await Assert.That(await CountsAsync(source)).IsEqualTo("0/0/0");
+
+        calls = 0;
+        var orderedFailure = await Assert.ThrowsAsync<PostgresException>(() =>
+            store.ExecuteOrderedAsync("red", commandId, ["account"], 2, WriteAsync, ct));
+        await Assert.That(orderedFailure!.SqlState).IsEqualTo(PostgresErrorCodes.SerializationFailure);
+        await Assert.That(calls).IsEqualTo(1);
+        await Assert.That(await CountsAsync(source)).IsEqualTo("0/0/0");
+
+        calls = 0;
+        await Assert.That(await store.ExecuteSerializableAsync("red", commandId, 2, WriteAsync, ct)).IsTrue();
+        await Assert.That(calls).IsEqualTo(2);
+        await Assert.That(await CountsAsync(source)).IsEqualTo("1/1/1");
+
+        async Task WriteAsync(ProducerSession session)
+        {
+            await AddRecordAsync(session);
+            if (++calls != 1) return;
+
+            await using var conflict = new NpgsqlCommand(
+                "DO $$ BEGIN RAISE EXCEPTION 'serialization conflict' USING ERRCODE = '40001'; END $$;",
+                session.Connection);
+            await conflict.ExecuteNonQueryAsync(ct);
+        }
+    }
+
+    [Test]
+    [Property("Consumer", "136")]
     public async Task OverdueScanRetriesSerialization()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
