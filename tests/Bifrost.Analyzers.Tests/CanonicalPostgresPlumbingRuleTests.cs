@@ -1372,7 +1372,60 @@ public sealed class CanonicalPostgresPlumbingRuleTests
         ]);
     }
 
-    private static string ScopedCommitAttempt(string name, string arguments) => $$"""
+    /// <summary>A single-shot commit records no outcome, so no gate argument makes its retry safe.</summary>
+    [Test]
+    [Arguments("await FencedCommit.CommitOnceAsync(tx.Transaction, ct);", "error")]
+    [Arguments("await FencedCommit.CommitOnceAsync(tx.Transaction, ct);", "error, active")]
+    [Arguments("FencedCommit.CommitOnce(tx.Transaction);", "error")]
+    [Arguments("FencedCommit.CommitOnce(tx.Transaction);", "error, active")]
+    public async Task ASingleShotCommitCannotBeRetriedThroughTheGate(string commit, string arguments)
+    {
+        var run = await RunCommitAttemptAsync(commit, arguments);
+
+        await Assert.That(run.Ids).IsEquivalentTo([BfiCatalog.Bfi020]);
+        await Assert.That(run.Findings.Single().Line).IsEqualTo(run.LineOf($"retry.ShouldRetry({arguments})"));
+    }
+
+    /// <summary>A single-shot commit outside the attempted block is the caller's own and does not disturb the gate.</summary>
+    [Test]
+    public async Task ASingleShotCommitOutsideTheAttemptIsAllowed()
+    {
+        var run = await RunAsync(
+            $$"""
+            using Bifrost.Postgres;
+            namespace Fixture;
+
+            internal static class Attempts
+            {
+                internal static Task Commit(NpgsqlTransaction transaction) => FencedCommit.CommitOnceAsync(transaction);
+
+                {{ScopedCommitAttempt("Guarded", "error, active")}}
+            }
+            """,
+            RepositoryScopeForFixture(),
+            SharedPostgresSources());
+
+        await Assert.That(run.Ids).IsEmpty();
+    }
+
+    private static Task<Run> RunCommitAttemptAsync(string commit, string arguments) =>
+        RunAsync(
+            $$"""
+            using Bifrost.Postgres;
+            namespace Fixture;
+
+            internal static class Attempts
+            {
+                {{ScopedCommitAttempt("Attempt", arguments, commit)}}
+            }
+            """,
+            RepositoryScopeForFixture(),
+            SharedPostgresSources());
+
+    private static string ScopedCommitAttempt(
+        string name,
+        string arguments,
+        string commit = "await FencedCommit.CommitAsync(cancellationToken: ct, transaction: tx);") => $$"""
         internal static async Task {{name}}(WorkflowConnectionScope scope, ScopedPgTransaction? other, CancellationToken ct)
         {
             var retry = PostgresTransientRetry.Start(maxAttempts: 3);
@@ -1383,7 +1436,7 @@ public sealed class CanonicalPostgresPlumbingRuleTests
                 {
                     await using var tx = await scope.BeginRepeatableAttemptAsync(cancellationToken: ct);
                     active = tx;
-                    await FencedCommit.CommitAsync(cancellationToken: ct, transaction: tx);
+                    {{commit}}
                     return;
                 }
                 catch (NpgsqlException error) when (retry.ShouldRetry({{arguments}}))

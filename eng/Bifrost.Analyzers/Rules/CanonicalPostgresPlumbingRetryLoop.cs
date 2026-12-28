@@ -39,6 +39,8 @@ namespace Bifrost.Analyzers.Rules;
 /// A filter must call a declared retry gate, alone or as an operand of <c>&amp;&amp;</c>. If the try block commits
 /// a scoped transaction, the gate must receive that transaction, including through a direct copy into a nullable
 /// local. Omitting the optional argument would let a lost commit acknowledgement retry the whole transaction.
+/// <c>FencedCommit.CommitOnce</c> and <c>CommitOnceAsync</c> commit a raw transaction and record nothing for the
+/// gate, so no gate covers a try block that calls one of them.
 /// </para>
 /// </remarks>
 internal sealed class CanonicalPostgresPlumbingRetryLoop
@@ -293,8 +295,8 @@ internal sealed class CanonicalPostgresPlumbingRetryLoop
                 continue;
             }
 
-            if (operation is IInvocationOperation call && this.IsScopedCommit(call, body)
-                && !MatchesCommit(ArgumentSymbol(call, 0), guarded, copiedFrom))
+            if (operation is IInvocationOperation call && this.IsFencedCommit(call, body)
+                && (IsUnrecordedCommit(call) || !MatchesCommit(ArgumentSymbol(call, 0), guarded, copiedFrom)))
             {
                 return false;
             }
@@ -303,9 +305,17 @@ internal sealed class CanonicalPostgresPlumbingRetryLoop
         return true;
     }
 
-    private bool IsScopedCommit(IInvocationOperation call, IOperation body)
+    /// <summary>A single-shot commit leaves the retry state open, so the gate would replay a commit whose outcome is unknown.</summary>
+    private static bool IsUnrecordedCommit(IInvocationOperation call) =>
+        call.TargetMethod.Name is "CommitOnce" or "CommitOnceAsync";
+
+    private bool IsFencedCommit(IInvocationOperation call, IOperation body)
     {
-        if (call.TargetMethod is not { Name: "CommitAsync" or "TryCommitAsync", ContainingType: { Name: "FencedCommit" } owner }
+        if (call.TargetMethod is not
+            {
+                Name: "CommitAsync" or "TryCommitAsync" or "CommitOnce" or "CommitOnceAsync",
+                ContainingType: { Name: "FencedCommit" } owner,
+            }
             || !this.owners.Contains(TypeNames.FullName(owner)))
         {
             return false;
