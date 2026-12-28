@@ -207,9 +207,7 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
                 state.FlushRunning = true;
                 var active = CreateSignal();
                 state.ActiveBatch = active;
-                _ = this.flushes.StartLoop(
-                    (Owner: this, Pool: pool, State: state),
-                    static (args, _) => args.Owner.FlushNotifyBatchesAsync(args.Pool, args.State));
+                _ = this.flushes.StartLoop((this, pool, state), RunFlushAsync);
                 batchTask = active.Task;
                 return true;
             }
@@ -558,6 +556,11 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
             this.PulsePool(state);
         }
     }
+
+    private static Task RunFlushAsync(
+        (PostgresWakeNotifier Owner, string Pool, PoolChannelState State) args,
+        CancellationToken token) =>
+        args.Owner.FlushNotifyBatchesAsync(args.Pool, args.State);
 
     private async Task FlushNotifyBatchesAsync(string pool, PoolChannelState state)
     {
