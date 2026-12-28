@@ -178,7 +178,7 @@ internal static class Program
 
             foreach (var pilot in PilotReferences.Keys)
             {
-                ProcessPilot(probe, packages, versions, pilot);
+                PreparePilot(pilot);
             }
         }
 
@@ -189,7 +189,7 @@ internal static class Program
                 new XElement("packageSource", new XAttribute("key", "dependency"), Pattern("*")))).Save(Path.Combine(probe, "NuGet.Config"));
         return 0;
 
-        void ProcessPilot(string probe, Dictionary<string, Package>? packages, XDocument? versions, string pilot)
+        void PreparePilot(string pilot)
         {
             var path = Directory.EnumerateFiles(Path.Combine(probe, "samples", pilot), "*.csproj").Single();
             var project = XElement.Load(path);
@@ -212,7 +212,7 @@ internal static class Program
                 Check(role, Path.Combine(probe, role), packages, pilot: false);
             }
 
-            if (!(pilotCommit.Length > 0))
+            if (pilotCommit.Length == 0)
             {
                 return 0;
             }

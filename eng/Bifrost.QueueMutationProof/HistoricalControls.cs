@@ -224,16 +224,14 @@ internal sealed class HistoricalControls(string root, string output)
         {
             if (selection.Count > 0 && !selection.Contains(name)) continue;
             var config = item!.AsObject();
-            string Value(string key) => (string)config[key]!;
             var folder = Directory.CreateDirectory(Path.Combine(output, name)).FullName;
-            string fault = Path.Combine(root, "docs/testing/evidence/testgen-campaign/faults", Value("fault"));
-            string replayFile = Path.Combine(root, Value("replay_path"));
+            string fault = Path.Combine(root, "docs/testing/evidence/testgen-campaign/faults", (string)config["fault"]!);
+            string replayFile = Path.Combine(root, (string)config["replay_path"]!);
             Require(!File.Exists(replayFile), $"Replay target already exists: {replayFile}");
-            Task<(int Code, string Text)> Test(string key, string log) => NativeAsync(Value("project"), Value(key), Path.Combine(folder, log));
             var record = new JsonObject();
             try
             {
-                await ProcessProgramAsync(testgen, config, folder, fault, replayFile, record);
+                await RunCampaignCaseAsync(config, folder, fault, replayFile, record);
             }
             finally
             {
@@ -246,14 +244,16 @@ internal sealed class HistoricalControls(string root, string output)
 
         JsonFile(Path.Combine(output, "controls-summary.json"), summary);
 
-        async ValueTask ProcessProgramAsync(
-            string testgen,
+        async ValueTask RunCampaignCaseAsync(
             JsonObject config,
             string folder,
             string fault,
             string replayFile,
             JsonObject record)
         {
+            string Value(string key) => (string)config[key]!;
+            Task<(int Code, string Text)> Test(string key, string log) => NativeAsync(Value("project"), Value(key), Path.Combine(folder, log));
+
             await Program.CommandAsync(root, "git", ["apply", fault]);
             try
             {
