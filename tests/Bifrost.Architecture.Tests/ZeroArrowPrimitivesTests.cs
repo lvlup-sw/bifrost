@@ -755,6 +755,23 @@ public sealed class ZeroArrowPrimitivesTests
     }
 
     [Test]
+    public async Task ALinkedStopIsCancellationRegardlessOfWhichParentFires()
+    {
+        using var caller = new CancellationTokenSource();
+        using var stopping = new CancellationTokenSource();
+        using var linked = DeadlineScope.Link(caller.Token, stopping.Token);
+        await stopping.CancelAsync();
+        await Assert.That(linked.Token.IsCancellationRequested).IsTrue();
+        await Assert.That(linked.IsDeadlineExpired).IsFalse();
+        var canceled = new OperationCanceledException(linked.Token);
+        await Assert.That(ReferenceEquals(linked.Translate(canceled), canceled)).IsTrue();
+        using var alreadyStopped = DeadlineScope.Link(caller.Token, stopping.Token);
+        await Assert.That(alreadyStopped.IsDeadlineExpired).IsFalse();
+        await caller.CancelAsync();
+        await Assert.That(ReferenceEquals(linked.Translate(canceled, "ignored"), canceled)).IsTrue();
+    }
+
+    [Test]
     public async Task DeadlineScope_DiscriminatesClockExpiryFromCallerCancellationAndClampsLongTimeouts()
     {
         var clock = new ManualClock();

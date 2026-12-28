@@ -36,7 +36,7 @@ internal readonly struct DeadlineScope : IDisposable
     private readonly CancellationTokenRegistration secondRegistration;
     private readonly ITimer? clockTimer;
     private readonly TimeoutFlag? timeoutFlag;
-    private readonly bool preExpired;
+    private readonly DeadlineKind kind;
     private readonly PooledLeaseToken lease;
 
     private DeadlineScope(
@@ -47,7 +47,7 @@ internal readonly struct DeadlineScope : IDisposable
         CancellationTokenRegistration secondRegistration,
         ITimer? clockTimer,
         TimeoutFlag? timeoutFlag,
-        bool preExpired)
+        DeadlineKind kind)
     {
         this.callerToken = callerToken;
         this.effectiveToken = effectiveToken;
@@ -56,8 +56,15 @@ internal readonly struct DeadlineScope : IDisposable
         this.secondRegistration = secondRegistration;
         this.clockTimer = clockTimer;
         this.timeoutFlag = timeoutFlag;
-        this.preExpired = preExpired;
+        this.kind = kind;
         this.lease = cts is null ? default : PooledLeaseToken.Acquire();
+    }
+
+    private enum DeadlineKind : byte
+    {
+        None,
+        Timed,
+        Expired,
     }
 
     /// <summary>Gets the effective <see cref="CancellationToken"/> for the scoped operation.</summary>
@@ -70,12 +77,12 @@ internal readonly struct DeadlineScope : IDisposable
     {
         get
         {
-            if (this.callerToken.IsCancellationRequested)
+            if (this.kind == DeadlineKind.None || this.callerToken.IsCancellationRequested)
             {
                 return false;
             }
 
-            if (this.preExpired)
+            if (this.kind == DeadlineKind.Expired)
             {
                 return true;
             }
@@ -109,12 +116,12 @@ internal readonly struct DeadlineScope : IDisposable
 
         if (callerToken.IsCancellationRequested || timeout == Timeout.InfiniteTimeSpan)
         {
-            return new DeadlineScope(callerToken, callerToken, null, default, default, null, null, preExpired: false);
+            return new DeadlineScope(callerToken, callerToken, null, default, default, null, null, DeadlineKind.None);
         }
 
         if (timeout == TimeSpan.Zero)
         {
-            return new DeadlineScope(callerToken, new CancellationToken(canceled: true), null, default, default, null, null, preExpired: true);
+            return new DeadlineScope(callerToken, new CancellationToken(canceled: true), null, default, default, null, null, DeadlineKind.Expired);
         }
 
         TimeSpan clamped = timeout > MaxTimerDuration ? MaxTimerDuration : timeout;
@@ -127,12 +134,12 @@ internal readonly struct DeadlineScope : IDisposable
             if (ReferenceEquals(clock, TimeProvider.System))
             {
                 rented.CancelAfter(clamped);
-                return new DeadlineScope(callerToken, rented.Token, rented, registration, default, null, null, preExpired: false);
+                return new DeadlineScope(callerToken, rented.Token, rented, registration, default, null, null, DeadlineKind.Timed);
             }
 
             var flag = new TimeoutFlag(rented);
             var timer = clock.CreateTimer(TimeoutFlag.OnTimerElapsed, flag, clamped, Timeout.InfiniteTimeSpan);
-            return new DeadlineScope(callerToken, rented.Token, rented, registration, default, timer, flag, preExpired: false);
+            return new DeadlineScope(callerToken, rented.Token, rented, registration, default, timer, flag, DeadlineKind.Timed);
         }
         catch
         {
@@ -153,12 +160,12 @@ internal readonly struct DeadlineScope : IDisposable
     {
         if (!secondaryToken.CanBeCanceled || primaryToken == secondaryToken || primaryToken.IsCancellationRequested)
         {
-            return new DeadlineScope(primaryToken, primaryToken, null, default, default, null, null, preExpired: false);
+            return new DeadlineScope(primaryToken, primaryToken, null, default, default, null, null, DeadlineKind.None);
         }
 
         if (!primaryToken.CanBeCanceled || secondaryToken.IsCancellationRequested)
         {
-            return new DeadlineScope(primaryToken, secondaryToken, null, default, default, null, null, preExpired: false);
+            return new DeadlineScope(primaryToken, secondaryToken, null, default, default, null, null, DeadlineKind.None);
         }
 
         var rented = RentCts();
@@ -167,7 +174,7 @@ internal readonly struct DeadlineScope : IDisposable
         {
             first = RegisterCallerCancel(primaryToken, rented);
             var second = RegisterCallerCancel(secondaryToken, rented);
-            return new DeadlineScope(primaryToken, rented.Token, rented, first, second, null, null, preExpired: false);
+            return new DeadlineScope(primaryToken, rented.Token, rented, first, second, null, null, DeadlineKind.None);
         }
         catch
         {

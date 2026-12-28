@@ -4184,8 +4184,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         long wakeEpoch,
         CancellationToken cancellationToken)
     {
-        using var cancelLoser = new CancellationTokenSource();
-        using var waitScope = DeadlineScope.Link(cancellationToken, cancelLoser.Token);
+        using var waitScope = new DeadlineScope.Cutoff(cancellationToken);
         Task pumpWait = pumpWake.WaitAsync(pumpTicket, waitScope.Token).AsTask();
         Task<bool> wakeWait = notifier.WaitForWakeAsync(
             this.pool,
@@ -4193,14 +4192,13 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             this.GetEffectiveWakeDelay(notifier),
             waitScope.Token).AsTask();
         Task finished = await Task.WhenAny(pumpWait, wakeWait);
-        await cancelLoser.CancelAsync();
+        await waitScope.CancelAsync();
         try
         {
             await pumpWait;
         }
-        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            _ = waitScope.Translate(ex);
         }
 
         bool wakeTimedOut = false;
@@ -4209,9 +4207,8 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             bool woken = await wakeWait;
             wakeTimedOut = ReferenceEquals(finished, wakeWait) && !woken;
         }
-        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            _ = waitScope.Translate(ex);
         }
 
         cancellationToken.ThrowIfCancellationRequested();

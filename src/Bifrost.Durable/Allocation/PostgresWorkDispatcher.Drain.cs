@@ -12,14 +12,7 @@ public sealed partial class PostgresWorkDispatcher
     private async Task<long> RunHostedAsync(DurableWorkerDrain drain, CancellationToken token)
     {
         using var stop = DeadlineScope.Link(token, drain.Stopping);
-        try
-        {
-            return await this.RunCoreAsync(false, null, stop.Token);
-        }
-        catch (OperationCanceledException ex)
-        {
-            throw stop.Translate(ex);
-        }
+        return await this.RunCoreAsync(false, null, stop.Token);
     }
 
     // Register dedicated pools before starting workers. Linearize handler admission against Pause
@@ -69,8 +62,7 @@ public sealed partial class PostgresWorkDispatcher
         }
 
         var unowned = new AllocationOutcome(AllocationOutcomeKind.None);
-        using var localAbort = new CancellationTokenSource();
-        using var attempt = DeadlineScope.Link(drain.Cutoff, localAbort.Token);
+        using var attempt = new DeadlineScope.Cutoff(drain.Cutoff);
         Task<AllocationOutcome>? running = null;
         try
         {
@@ -90,7 +82,7 @@ public sealed partial class PostgresWorkDispatcher
             }
 
             running = this.StartGuardedHandlerTask(grant, handler, drain, attempt.Token);
-            bool leaseHeld = await this.WaitWithHeartbeatAsync(grant, running, localAbort, attempt.Token);
+            bool leaseHeld = await this.WaitWithHeartbeatAsync(grant, running, attempt);
             if (!leaseHeld)
             {
                 return unowned;
@@ -101,9 +93,8 @@ public sealed partial class PostgresWorkDispatcher
                 ? new(AllocationOutcomeKind.ReviewRequired, Reason: "WorkerDrainCutoff")
                 : result;
         }
-        catch (OperationCanceledException ex) when (drain.Cutoff.IsCancellationRequested)
+        catch (OperationCanceledException) when (drain.Cutoff.IsCancellationRequested)
         {
-            _ = attempt.Translate(ex);
             if (running is null)
             {
                 return await this.ReturnUnusedAsync(grant);
@@ -113,7 +104,7 @@ public sealed partial class PostgresWorkDispatcher
         }
         catch (Exception) when (running is null || !running.IsCompleted)
         {
-            await localAbort.CancelAsync();
+            await attempt.CancelAsync();
             return unowned;
         }
     }
@@ -156,9 +147,9 @@ public sealed partial class PostgresWorkDispatcher
     private async ValueTask<bool> WaitWithHeartbeatAsync(
         AllocatedWorkGrant grant,
         Task<AllocationOutcome> running,
-        CancellationTokenSource localAbort,
-        CancellationToken attemptToken)
+        DeadlineScope.Cutoff attempt)
     {
+        var attemptToken = attempt.Token;
         var interval = TimeSpan.FromTicks(Math.Max(TimeSpan.TicksPerMillisecond, this.options.LeaseDuration.Ticks / 3));
         using var heartbeat = new PeriodicTimer(interval);
         while (!running.IsCompleted)
@@ -175,7 +166,7 @@ public sealed partial class PostgresWorkDispatcher
                 continue;
             }
 
-            await localAbort.CancelAsync();
+            await attempt.CancelAsync();
             return false;
         }
 
