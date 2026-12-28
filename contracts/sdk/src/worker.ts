@@ -367,28 +367,22 @@ export class BifrostWorker {
     const sink = frameSink(stream);
     let step: SessionStep | undefined = { request: first.request, job: resolved.job };
     while (step !== undefined) {
-      step = await this.sessionStep(stream, commands, sink, cancelled, step);
+      this.handler.tally.sessionAttempts += 1;
+      const terminal = await this.handler.attempt(step.request, step.job, sink, cancelled);
+      if (terminal === undefined || cancelled.aborted) {
+        return;
+      }
+      const command = await this.nextCommand(commands, false);
+      step = this.advanceSession(stream, sink, command);
     }
   }
 
-  /**
-   * Runs one attempt of a session and reads the next command. It gives the next attempt, or
-   * `undefined` when the session is over: the server cancelled the stream, ended its side, or
-   * sent a command that this worker refuses.
-   */
-  private async sessionStep(
+  /** Ends the session on EOF or refusal, or gives the next runnable step. */
+  private advanceSession(
     stream: ServerHttp2Stream,
-    commands: AsyncGenerator<string>,
     sink: FrameSink,
-    cancelled: AbortSignal,
-    step: SessionStep,
-  ): Promise<SessionStep | undefined> {
-    this.handler.tally.sessionAttempts += 1;
-    const terminal = await this.handler.attempt(step.request, step.job, sink, cancelled);
-    if (terminal === undefined || cancelled.aborted) {
-      return undefined;
-    }
-    const command = await this.nextCommand(commands, false);
+    command: SessionCommand,
+  ): SessionStep | undefined {
     switch (command.kind) {
       case "end":
         safeEnd(stream);

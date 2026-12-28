@@ -360,7 +360,8 @@ export class BoundedUtf8StreamReader {
    * code points across chunk boundaries and enforcing `maxLineBytes` per frame (BFT001, BFT004).
    * A line that passes the limit throws `RequestBodyTooLargeError` only after each complete line
    * before it was given, so a reader acts on every command that arrived whole. The decoder is the
-   * `TextDecoder` of the platform, so the Fetch binding needs no Node stream module.
+   * `TextDecoder` of the platform, so the Fetch binding needs no Node stream module. A synchronous
+   * loop over each chunk avoids the promises that async `yield*` creates even for partial lines.
    */
   static async *readNdjsonLines(
     stream: AsyncIterable<Buffer | string>,
@@ -375,7 +376,9 @@ export class BoundedUtf8StreamReader {
     const source = BoundedUtf8StreamReader.nonDestroyingSource(stream);
     for await (const chunk of source) {
       const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
-      yield* BoundedUtf8StreamReader.extractChunkLines(buf, state);
+      for (const line of BoundedUtf8StreamReader.extractChunkLines(buf, state)) {
+        yield line;
+      }
     }
     const tail = BoundedUtf8StreamReader.flushRemainingLine(state);
     if (tail.length > 0) {
