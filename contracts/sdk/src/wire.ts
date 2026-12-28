@@ -557,7 +557,7 @@ export class BoundedUtf8StreamReader {
   private static flushRemainingLine(state: NdjsonLineState): string {
     const suffix = state.streaming
       ? BoundedUtf8StreamReader.streamFragments(state).decode()
-      : state.scratch?.toString("utf8", 0, state.buffered) ?? "";
+      : (state.scratch?.toString("utf8", 0, state.buffered) ?? "");
     const line = state.pending + suffix;
     if (Buffer.byteLength(line, "utf8") > state.maxLineBytes) {
       throw new RequestBodyTooLargeError(state.maxLineBytes);
