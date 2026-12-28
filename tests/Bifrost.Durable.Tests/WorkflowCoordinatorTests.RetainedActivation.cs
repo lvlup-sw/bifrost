@@ -24,13 +24,14 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(current.Digest).IsNotEqualTo(older.Digest);
         var (olderActivation, currentActivation) = (WorkerActivation(older), WorkerActivation(current));
         var seen = new List<JobAttemptContext>();
-        var handlers = BuildRetainedWorker(current, currentActivation, workers => workers
+        await using var provider = BuildRetainedWorker(current, currentActivation, workers => workers
             .Retain(older.Worker, olderActivation, olderActivation.Workers)
             .Bind(ExecuteHandle(current), (_, input, attempt, _) =>
             {
                 seen.Add(attempt);
                 return ValueTask.FromResult(input + 1);
             }));
+        var handlers = provider.GetRequiredService<DurableWorkerHandlers>();
 
         var fromOlder = await handlers.InvokeAsync(WorkerRequest(older, olderActivation));
         var fromCurrent = await handlers.InvokeAsync(WorkerRequest(current, currentActivation));
@@ -57,10 +58,11 @@ public sealed partial class WorkflowCoordinatorTests
         };
         var (olderActivation, currentActivation) = (WorkerActivation(older), WorkerActivation(current));
         var legacyHandle = new JobHandle<int, int>(ExecuteHandle(current).Key, legacy, legacy);
-        var handlers = BuildRetainedWorker(current, currentActivation, workers => workers
+        await using var provider = BuildRetainedWorker(current, currentActivation, workers => workers
             .Retain(olderRole, olderActivation, olderActivation.Workers)
             .Bind(ExecuteHandle(current), (_, input, _, _) => ValueTask.FromResult(input + 1))
             .Bind(legacyHandle, (_, input, _, _) => ValueTask.FromResult(input * 10)));
+        var handlers = provider.GetRequiredService<DurableWorkerHandlers>();
 
         var fromOlder = await handlers.InvokeAsync(WorkerRequest(older, olderActivation) with { InputSchema = legacy, ResultSchema = legacy });
         var fromCurrent = await handlers.InvokeAsync(WorkerRequest(current, currentActivation));
@@ -75,8 +77,9 @@ public sealed partial class WorkflowCoordinatorTests
         var older = Compile(terminalFirst: true);
         var current = Compile(terminalFirst: true, supervisedRetry: true);
         var currentActivation = WorkerActivation(current);
-        var handlers = BuildRetainedWorker(current, currentActivation, workers => workers
+        await using var provider = BuildRetainedWorker(current, currentActivation, workers => workers
             .Bind(ExecuteHandle(current), (_, input, _, _) => ValueTask.FromResult(input)));
+        var handlers = provider.GetRequiredService<DurableWorkerHandlers>();
 
         await Assert.ThrowsAsync<InvalidOperationException>(async () =>
             await handlers.InvokeAsync(WorkerRequest(older, WorkerActivation(older))));
@@ -88,10 +91,11 @@ public sealed partial class WorkflowCoordinatorTests
         var older = Compile(terminalFirst: true, jobName: "legacy");
         var current = Compile(terminalFirst: true);
         var (olderActivation, currentActivation) = (WorkerActivation(older), WorkerActivation(current));
-        var handlers = BuildRetainedWorker(current, currentActivation, workers => workers
+        await using var provider = BuildRetainedWorker(current, currentActivation, workers => workers
             .Retain(older.Worker, olderActivation, olderActivation.Workers)
             .Bind(ExecuteHandle(current), (_, input, _, _) => ValueTask.FromResult(input))
             .Bind(ExecuteHandle(older), (_, input, _, _) => ValueTask.FromResult(input * 10)));
+        var handlers = provider.GetRequiredService<DurableWorkerHandlers>();
 
         await Assert.That((await handlers.InvokeAsync(WorkerRequest(older, olderActivation))).GetInt32()).IsEqualTo(20);
         var crossed = WorkerRequest(older, olderActivation) with { ActivationId = currentActivation.Identity };
@@ -105,9 +109,13 @@ public sealed partial class WorkflowCoordinatorTests
         var current = Compile(terminalFirst: true);
         var (olderActivation, currentActivation) = (WorkerActivation(older), WorkerActivation(current));
 
-        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => Task.FromResult(BuildRetainedWorker(current, currentActivation,
-            workers => workers.Retain(older.Worker, olderActivation, olderActivation.Workers)
-                .Bind(ExecuteHandle(current), (_, input, _, _) => ValueTask.FromResult(input)))));
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await using var provider = BuildRetainedWorker(current, currentActivation,
+                workers => workers.Retain(older.Worker, olderActivation, olderActivation.Workers)
+                    .Bind(ExecuteHandle(current), (_, input, _, _) => ValueTask.FromResult(input)));
+            provider.GetRequiredService<DurableWorkerHandlers>();
+        });
 
         await Assert.That(failure!.Message).Contains("legacy@1");
         await Assert.That(failure.Message).Contains(olderActivation.Identity);
@@ -194,12 +202,13 @@ public sealed partial class WorkflowCoordinatorTests
         return new(new(compiled.Worker.Header.ServiceKey, job.Name, job.Version), Schema, Schema);
     }
 
-    private static DurableWorkerHandlers BuildRetainedWorker(CompiledService current, ActivationManifest activation,
+    /// <summary>The caller disposes the provider after the last call. The handlers open a scope of it for each call.</summary>
+    private static ServiceProvider BuildRetainedWorker(CompiledService current, ActivationManifest activation,
         Action<DurableWorkerHandlerBuilder> bind)
     {
         var services = new ServiceCollection();
         bind(services.AddBifrostDurableWorker(current.Worker, activation, activation.Workers, FixtureFairnessJson.Default.Options));
-        return services.BuildServiceProvider().GetRequiredService<DurableWorkerHandlers>();
+        return services.BuildServiceProvider();
     }
 
     private static IsolatedWorkerRequest WorkerRequest(CompiledService compiled, ActivationManifest activation)

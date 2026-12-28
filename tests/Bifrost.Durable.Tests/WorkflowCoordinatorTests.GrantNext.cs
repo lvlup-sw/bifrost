@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
@@ -118,11 +119,13 @@ public sealed partial class WorkflowCoordinatorTests
                     timeout.Token);
             }
 
-            if (checkpoint.Transaction == ExecutionTransaction.Outcome && checkpoint.Moment == TransactionMoment.BeforeBegin)
+            if (checkpoint.Transaction != ExecutionTransaction.Outcome || checkpoint.Moment != TransactionMoment.BeforeBegin)
             {
-                this.Started.TrySetResult();
-                await this.Continue.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+                return;
             }
+
+            this.Started.TrySetResult();
+            await this.Continue.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
         }
     }
 
@@ -272,8 +275,8 @@ public sealed partial class WorkflowCoordinatorTests
     [RecoveryRuntimeTests.IndependentRecoveryRequired]
     public async Task GrantNextCommitsClaimPermitForTheActualWinner()
     {
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new EffectRevocationAuthority());
         var epoch = await gate.InitializeAsync($"grant-next-{Guid.NewGuid():N}");
         await using var fixture = await Fixture.StartAsync(pending: new() { Pool = 4, PerTenant = 4 }, allocationLimits: new() { Pool = 1, PerTenant = 1 }, recovery: new(gate, epoch));
@@ -287,19 +290,21 @@ public sealed partial class WorkflowCoordinatorTests
                 SELECT id FROM bifrost_recovery_control.permit WHERE installation=$1 AND tenant=$2 AND scope=$3
                     AND operation_id=$4 AND mutation=$5 AND workload_receipt AND disposition=1
                 """);
-            query.Parameters.AddWithValue(epoch.Installation);
-            query.Parameters.AddWithValue(intent.Run.Tenant);
-            query.Parameters.AddWithValue(intent.Run.Scope);
-            query.Parameters.AddWithValue(intent.InvocationId);
-            query.Parameters.AddWithValue((short)RecoveryMutation.Claim);
+            PgParamBuilder.For(query.Parameters)
+                .Text(epoch.Installation)
+                .Text(intent.Run.Tenant)
+                .Text(intent.Run.Scope)
+                .Uuid(intent.InvocationId)
+                .SmallInt((short)RecoveryMutation.Claim);
             var permit = (Guid)((await query.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
             await using var receipt = workload.CreateCommand("""
                 SELECT operation_id FROM bifrost_allocation.workload_receipt WHERE permit_id=$1 AND tenant=$2 AND scope=$3 AND mutation=$4
                 """);
-            receipt.Parameters.AddWithValue(permit);
-            receipt.Parameters.AddWithValue(intent.Run.Tenant);
-            receipt.Parameters.AddWithValue(intent.Run.Scope);
-            receipt.Parameters.AddWithValue((short)RecoveryMutation.Claim);
+            PgParamBuilder.For(receipt.Parameters)
+                .Uuid(permit)
+                .Text(intent.Run.Tenant)
+                .Text(intent.Run.Scope)
+                .SmallInt((short)RecoveryMutation.Claim);
             await Assert.That(await receipt.ExecuteScalarAsync()).IsEqualTo(intent.InvocationId);
         }
 

@@ -9,6 +9,7 @@ using Bifrost.Builders;
 using Bifrost.Contracts;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Microsoft.Extensions.DependencyInjection;
@@ -34,7 +35,7 @@ public sealed partial class WorkflowCoordinatorTests
         string poolName = "deadline-pool-" + prefix;
         var undoCalls = new ConcurrentQueue<int>();
 
-        await using var source = NpgsqlDataSource.Create(baseConn);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(baseConn);
         using var host = BuildKernelCompositionHost(
             source,
             CompileKernelDelayedUndoService(),
@@ -97,7 +98,7 @@ public sealed partial class WorkflowCoordinatorTests
             FROM moved
             WHERE q.tenant = $1 AND q.scope = moved.scope AND q.not_before IS NOT NULL
             """);
-        command.Parameters.AddWithValue(tenant);
+        PgParamBuilder.For(command.Parameters).Text(tenant);
         return await command.ExecuteNonQueryAsync(ct);
     }
 

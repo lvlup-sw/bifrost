@@ -12,6 +12,7 @@ using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Microsoft.Extensions.DependencyInjection;
@@ -38,8 +39,10 @@ public sealed partial class WorkflowCoordinatorTests
             await using var fixture = await StartCallerAdmissionFixtureAsync(
                 schema, service, policy, new() { Pool = int.MaxValue, PerTenant = int.MaxValue }, static (value, _) => ValueTask.FromResult(value + 10));
             var client = CallerAdmissionClient(fixture, policy);
-            await using var firstConnection = await fixture.Database.OpenConnectionAsync();
-            await using var secondConnection = await fixture.Database.OpenConnectionAsync();
+            await using var firstConnectionScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
+            var firstConnection = firstConnectionScope.Connection;
+            await using var secondConnectionScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
+            var secondConnection = secondConnectionScope.Connection;
             await using var first = await firstConnection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
             await using var second = await secondConnection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
             await SetLockTimeoutAsync(second);
@@ -49,10 +52,10 @@ public sealed partial class WorkflowCoordinatorTests
             var lane = (WorkflowStartResult.Accepted)await client.StartWorkflowAsync(handle, 3, "lane-1").AsTask().WaitAsync(TimeSpan.FromSeconds(20));
             await WaitForCallerAdmissionSuccessAsync(fixture, lane.Receipt);
 
-            await second.CommitAsync();
+            await FencedCommit.CommitOnceAsync(second);
             await stagedSecond.AfterCommitAsync();
             await WaitForCallerAdmissionSuccessAsync(fixture, stagedSecond.Receipt);
-            await first.CommitAsync();
+            await FencedCommit.CommitOnceAsync(first);
             await stagedFirst.AfterCommitAsync();
             await WaitForCallerAdmissionSuccessAsync(fixture, stagedFirst.Receipt);
         }
@@ -87,6 +90,16 @@ public sealed partial class WorkflowCoordinatorTests
                     await release.Task.WaitAsync(token);
                     return value + 10;
                 });
+            await ExerciseStartLanesAsync(fixture);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await DropCarrierSchemasAsync(schema);
+        }
+
+        async Task ExerciseStartLanesAsync(Fixture fixture)
+        {
             var client = CallerAdmissionClient(fixture, policy);
             var holder = (WorkflowStartResult.Accepted)await client.StartWorkflowAsync(handle, 1, "holder");
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
@@ -94,7 +107,21 @@ public sealed partial class WorkflowCoordinatorTests
             var accepted = new ConcurrentBag<WorkflowStartReceipt>();
             var refused = new ConcurrentBag<JobStartFailure>();
             using var gate = new Barrier(12);
-            await Task.WhenAll(Enumerable.Range(0, 12).Select(index => Task.Run(async () =>
+            await Task.WhenAll(Enumerable.Range(0, 12).Select(index => Task.Run(() => StartLaneAsync(index))));
+
+            await Assert.That(accepted.Count).IsEqualTo(3);
+            await Assert.That(refused.Count).IsEqualTo(9);
+            await Assert.That(refused.All(static reason => reason == JobStartFailure.Full)).IsTrue();
+            await Assert.That((long)(await fixture.ExecuteEffectFixtureSqlAsync(
+                "SELECT count(*) FROM bifrost_server.workflow_queue WHERE pool = $1 AND queue_kind = 0", fixture.PhysicalPool))!).IsEqualTo(3L);
+
+            release.TrySetResult();
+            foreach (var receipt in accepted.Append(holder.Receipt))
+            {
+                await WaitForCallerAdmissionSuccessAsync(fixture, receipt);
+            }
+
+            async Task StartLaneAsync(int index)
             {
                 gate.SignalAndWait();
                 if (index % 3 == 0)
@@ -112,7 +139,8 @@ public sealed partial class WorkflowCoordinatorTests
                     return;
                 }
 
-                await using var connection = await fixture.Database.OpenConnectionAsync();
+                await using var connectionScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
+                var connection = connectionScope.Connection;
                 await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
                 var staged = await client.StageStartAsync(handle, index + 2, $"caller-{index}", transaction);
                 await using (var work = new NpgsqlCommand("SELECT pg_sleep(0.02)", connection, transaction))
@@ -120,7 +148,7 @@ public sealed partial class WorkflowCoordinatorTests
                     await work.ExecuteNonQueryAsync();
                 }
 
-                await transaction.CommitAsync();
+                await FencedCommit.CommitOnceAsync(transaction);
                 if (staged is StagedWorkflowStart<int>.Accepted callerAccepted)
                 {
                     await callerAccepted.AfterCommitAsync();
@@ -130,24 +158,7 @@ public sealed partial class WorkflowCoordinatorTests
                 {
                     refused.Add(((StagedWorkflowStart<int>.Rejected)staged).Reason);
                 }
-            })));
-
-            await Assert.That(accepted.Count).IsEqualTo(3);
-            await Assert.That(refused.Count).IsEqualTo(9);
-            await Assert.That(refused.All(static reason => reason == JobStartFailure.Full)).IsTrue();
-            await Assert.That((long)(await fixture.ExecuteEffectFixtureSqlAsync(
-                "SELECT count(*) FROM bifrost_server.workflow_queue WHERE pool = $1 AND queue_kind = 0", fixture.PhysicalPool))!).IsEqualTo(3L);
-
-            release.TrySetResult();
-            foreach (var receipt in accepted.Append(holder.Receipt))
-            {
-                await WaitForCallerAdmissionSuccessAsync(fixture, receipt);
             }
-        }
-        finally
-        {
-            release.TrySetResult();
-            await DropCarrierSchemasAsync(schema);
         }
     }
 
@@ -169,11 +180,12 @@ public sealed partial class WorkflowCoordinatorTests
             await using var fixture = await StartCallerAdmissionFixtureAsync(
                 schema, service, policy, new() { Pool = limit, PerTenant = limit }, static (value, _) => ValueTask.FromResult(value + 10));
             var client = CallerAdmissionClient(fixture, policy);
-            await using var connection = await fixture.Database.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
+            var connection = connectionScope.Connection;
             await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
             await using (var remove = new NpgsqlCommand("DELETE FROM bifrost_allocation.pool WHERE pool = $1", connection, transaction))
             {
-                remove.Parameters.AddWithValue(fixture.PhysicalPool);
+                PgParamBuilder.For(remove.Parameters).Text(fixture.PhysicalPool);
                 await Assert.That(await remove.ExecuteNonQueryAsync()).IsEqualTo(1);
             }
 
@@ -182,7 +194,7 @@ public sealed partial class WorkflowCoordinatorTests
             await using (var queued = new NpgsqlCommand(
                 "SELECT count(*) FROM bifrost_server.workflow_queue WHERE pool = $1 AND queue_kind = 0", connection, transaction))
             {
-                queued.Parameters.AddWithValue(fixture.PhysicalPool);
+                PgParamBuilder.For(queued.Parameters).Text(fixture.PhysicalPool);
                 await Assert.That((long)(await queued.ExecuteScalarAsync())!).IsEqualTo(1L);
             }
 
@@ -210,7 +222,8 @@ public sealed partial class WorkflowCoordinatorTests
             await using var fixture = await StartCallerAdmissionFixtureAsync(
                 schema, service, policy, new() { Pool = 2, PerTenant = 2 }, static (value, _) => ValueTask.FromResult(value));
             var client = CallerAdmissionClient(fixture, policy);
-            await using var connection = await fixture.Database.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
+            var connection = connectionScope.Connection;
             await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
             foreach (string key in new[] { "fork-0", "fork-1", "fork-2" })
             {
@@ -220,7 +233,7 @@ public sealed partial class WorkflowCoordinatorTests
             await using (var pending = new NpgsqlCommand(
                 "SELECT count(*) FROM bifrost_server.workflow_queue WHERE pool = $1 AND queue_kind = 0 AND not_before IS NULL", connection, transaction))
             {
-                pending.Parameters.AddWithValue(fixture.PhysicalPool);
+                PgParamBuilder.For(pending.Parameters).Text(fixture.PhysicalPool);
                 await Assert.That((long)(await pending.ExecuteScalarAsync())!).IsEqualTo(6L);
             }
 
@@ -258,7 +271,8 @@ public sealed partial class WorkflowCoordinatorTests
             policy.Run = ("replaced", 1);
             _ = (WorkflowStartResult.Accepted)await client.StartWorkflowAsync(handle, 1, "generation-1");
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
-            await using var connection = await fixture.Database.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
+            var connection = connectionScope.Connection;
             await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
 
             policy.Run = ("replaced", 2);
@@ -279,7 +293,7 @@ public sealed partial class WorkflowCoordinatorTests
     private static async Task<bool> PoolRowIsFreeAsync(Fixture fixture)
     {
         await using var command = fixture.Database.CreateCommand("SELECT 1 FROM bifrost_allocation.pool WHERE pool = $1 FOR NO KEY UPDATE NOWAIT");
-        command.Parameters.AddWithValue(fixture.PhysicalPool);
+        PgParamBuilder.For(command.Parameters).Text(fixture.PhysicalPool);
         try
         {
             return await command.ExecuteScalarAsync() is not null;

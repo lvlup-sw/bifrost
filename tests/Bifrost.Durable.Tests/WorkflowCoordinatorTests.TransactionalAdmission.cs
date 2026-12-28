@@ -1,5 +1,6 @@
 using Bifrost.Contracts;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 
 using Npgsql;
@@ -253,12 +254,14 @@ public sealed partial class WorkflowCoordinatorTests
 
         public async ValueTask ReachAsync(TransactionCheckpoint checkpoint, CancellationToken cancellationToken = default)
         {
-            if (checkpoint is { Transaction: ExecutionTransaction.Request, Moment: TransactionMoment.BeforeCommit } &&
-                this.Entered.TrySetResult())
+            if (!(checkpoint is { Transaction: ExecutionTransaction.Request, Moment: TransactionMoment.BeforeCommit } &&
+                this.Entered.TrySetResult()))
             {
-                await this.Release.Task.WaitAsync(cancellationToken);
-                throw new FixtureFault();
+                return;
             }
+
+            await this.Release.Task.WaitAsync(cancellationToken);
+            throw new FixtureFault();
         }
     }
 
@@ -286,11 +289,11 @@ public sealed partial class WorkflowCoordinatorTests
                 });
 
             await fixture.ExecuteEffectFixtureSqlAsync($"""
-                CREATE SCHEMA {schema};
-                CREATE TABLE {schema}.quota (remaining integer NOT NULL);
-                INSERT INTO {schema}.quota VALUES (1);
-                CREATE TABLE {schema}.reservation (delivery text PRIMARY KEY, fence uuid NOT NULL, expires_at timestamptz NOT NULL, work_id uuid);
-                CREATE TABLE {schema}.input (work_id uuid PRIMARY KEY, reference text NOT NULL);
+                CREATE SCHEMA {PgIdentifier.Quote(schema)};
+                CREATE TABLE {PgIdentifier.Quote(schema)}.quota (remaining integer NOT NULL);
+                INSERT INTO {PgIdentifier.Quote(schema)}.quota VALUES (1);
+                CREATE TABLE {PgIdentifier.Quote(schema)}.reservation (delivery text PRIMARY KEY, fence uuid NOT NULL, expires_at timestamptz NOT NULL, work_id uuid);
+                CREATE TABLE {PgIdentifier.Quote(schema)}.input (work_id uuid PRIMARY KEY, reference text NOT NULL);
                 """);
             return new(fixture, handle, schema);
         }
@@ -298,7 +301,7 @@ public sealed partial class WorkflowCoordinatorTests
         public async Task<Guid> ReserveAsync(string delivery, bool expired = false)
         {
             return (Guid)((await this.Fixture.ExecuteEffectFixtureSqlAsync($"""
-                INSERT INTO {schema}.reservation (delivery, fence, expires_at)
+                INSERT INTO {PgIdentifier.Quote(schema)}.reservation (delivery, fence, expires_at)
                 VALUES ($1, gen_random_uuid(), clock_timestamp() + CASE WHEN $2 THEN interval '-1 hour' ELSE interval '1 hour' END)
                 RETURNING fence
                 """, delivery, expired)) ?? throw new InvalidOperationException("Expected non-null value."));
@@ -307,7 +310,7 @@ public sealed partial class WorkflowCoordinatorTests
         public async Task<Guid> ReclaimAsync(string delivery)
         {
             return (Guid)((await this.Fixture.ExecuteEffectFixtureSqlAsync($"""
-                UPDATE {schema}.reservation SET fence = gen_random_uuid(), expires_at = clock_timestamp() + interval '1 hour'
+                UPDATE {PgIdentifier.Quote(schema)}.reservation SET fence = gen_random_uuid(), expires_at = clock_timestamp() + interval '1 hour'
                 WHERE delivery = $1 AND expires_at <= clock_timestamp() AND work_id IS NULL
                 RETURNING fence
                 """, delivery)) ?? throw new InvalidOperationException("Expected non-null value."));
@@ -329,20 +332,21 @@ public sealed partial class WorkflowCoordinatorTests
         {
             var work = Guid.Parse(receipt.WorkId);
             await using var reservation = new NpgsqlCommand($"""
-                UPDATE {schema}.reservation SET work_id = $3
+                UPDATE {PgIdentifier.Quote(schema)}.reservation SET work_id = $3
                 WHERE delivery = $1 AND fence = $2 AND expires_at > clock_timestamp() AND work_id IS NULL
                 RETURNING work_id
                 """, transaction.Connection, transaction);
-            reservation.Parameters.AddWithValue(receipt.OperationKey);
-            reservation.Parameters.AddWithValue(fence);
-            reservation.Parameters.AddWithValue(work);
+            PgParamBuilder.For(reservation.Parameters)
+                .Text(receipt.OperationKey)
+                .Uuid(fence)
+                .Uuid(work);
             if (await reservation.ExecuteScalarAsync(cancellationToken) is null)
             {
                 return new(JobStartFailure.Conflict);
             }
 
             await using var quota = new NpgsqlCommand($"""
-                UPDATE {schema}.quota SET remaining = remaining - 1 WHERE remaining > 0 RETURNING remaining
+                UPDATE {PgIdentifier.Quote(schema)}.quota SET remaining = remaining - 1 WHERE remaining > 0 RETURNING remaining
                 """, transaction.Connection, transaction);
             if (await quota.ExecuteScalarAsync(cancellationToken) is null)
             {
@@ -350,17 +354,18 @@ public sealed partial class WorkflowCoordinatorTests
             }
 
             await using var pin = new NpgsqlCommand($"""
-                INSERT INTO {schema}.input (work_id, reference) VALUES ($1, $2)
+                INSERT INTO {PgIdentifier.Quote(schema)}.input (work_id, reference) VALUES ($1, $2)
                 """, transaction.Connection, transaction);
-            pin.Parameters.AddWithValue(work);
-            pin.Parameters.AddWithValue("immutable/" + receipt.OperationKey);
+            PgParamBuilder.For(pin.Parameters)
+                .Uuid(work)
+                .Text("immutable/" + receipt.OperationKey);
             await pin.ExecuteNonQueryAsync(cancellationToken);
             return null;
         }
 
         public async Task FailWriteAsync(NpgsqlTransaction transaction, CancellationToken cancellationToken)
         {
-            await using var command = new NpgsqlCommand($"UPDATE {schema}.quota SET remaining = NULL", transaction.Connection, transaction);
+            await using var command = new NpgsqlCommand($"UPDATE {PgIdentifier.Quote(schema)}.quota SET remaining = NULL", transaction.Connection, transaction);
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
 
@@ -372,7 +377,7 @@ public sealed partial class WorkflowCoordinatorTests
             var recovered = await this.RecoverAsync(producer, delivery);
             await Assert.That(recovered).IsEqualTo(new JobStartResult.Accepted(accepted.Receipt, true));
             var linked = await this.Fixture.ExecuteEffectFixtureSqlAsync($"""
-                SELECT i.reference FROM {schema}.reservation r JOIN {schema}.input i USING (work_id)
+                SELECT i.reference FROM {PgIdentifier.Quote(schema)}.reservation r JOIN {PgIdentifier.Quote(schema)}.input i USING (work_id)
                 WHERE r.delivery = $1 AND r.work_id = $2
                 """, delivery, work);
             await Assert.That(linked).IsEqualTo("immutable/" + delivery);
@@ -388,9 +393,9 @@ public sealed partial class WorkflowCoordinatorTests
         {
             var counts = (long[])((await this.Fixture.ExecuteEffectFixtureSqlAsync($"""
                 SELECT ARRAY[
-                    (SELECT remaining FROM {schema}.quota),
-                    (SELECT count(*) FROM {schema}.reservation WHERE work_id IS NOT NULL),
-                    (SELECT count(*) FROM {schema}.input),
+                    (SELECT remaining FROM {PgIdentifier.Quote(schema)}.quota),
+                    (SELECT count(*) FROM {PgIdentifier.Quote(schema)}.reservation WHERE work_id IS NOT NULL),
+                    (SELECT count(*) FROM {PgIdentifier.Quote(schema)}.input),
                     (SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = $1 AND work_id IS NOT NULL)
                 ]
                 """, this.Principal.TenantId)) ?? throw new InvalidOperationException("Expected non-null value."));

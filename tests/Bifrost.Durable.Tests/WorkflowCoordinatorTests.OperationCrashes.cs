@@ -172,19 +172,18 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(operation.Holding).IsEqualTo(cut == "provider");
             var outcome = ((await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1)) ?? throw new InvalidOperationException("Expected non-null value.")).Outcome.Kind;
             await Assert.That(outcome).IsEqualTo(cut == "provider" ? AllocationOutcomeKind.ReviewRequired : AllocationOutcomeKind.Succeeded);
-            if (cut == "provider")
-            {
-                await fixture.Services.ReconcileBifrostOperationAsync(claim.Address, operation.LaunchId, "first", operation.Grant,
-                    "provider-log", Json(3), token);
-                var status = await fixture.Services.GetBifrostOperationAsync(claim.Address, operation.LaunchId, "first", token);
-                await Assert.That((status ?? throw new InvalidOperationException("Expected non-null value.")).Holding).IsFalse();
-            }
+            if (cut != "provider") return;
+
+            await fixture.Services.ReconcileBifrostOperationAsync(claim.Address, operation.LaunchId, "first", operation.Grant,
+                "provider-log", Json(3), token);
+            var status = await fixture.Services.GetBifrostOperationAsync(claim.Address, operation.LaunchId, "first", token);
+            await Assert.That((status ?? throw new InvalidOperationException("Expected non-null value.")).Holding).IsFalse();
         }
         finally
         {
             foreach (var child in children)
             {
-                if (!child.HasExited) child.Kill(entireProcessTree: true);
+                ProcessChild(child);
                 await child.WaitForExitAsync();
                 child.Dispose();
             }
@@ -204,6 +203,11 @@ public sealed partial class WorkflowCoordinatorTests
             }
 
             return (child, await registered);
+        }
+
+        static void ProcessChild(Process child)
+        {
+            if (!child.HasExited) child.Kill(entireProcessTree: true);
         }
     }
 }

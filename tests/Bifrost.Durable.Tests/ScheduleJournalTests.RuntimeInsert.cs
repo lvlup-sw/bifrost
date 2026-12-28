@@ -5,6 +5,7 @@ using System.Text.Json;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.EntityFrameworkCore;
 using Bifrost.Durable.Workflow.Scheduling;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Scheduling;
 
@@ -27,14 +28,14 @@ public sealed partial class ScheduleJournalTests
         if (Environment.GetEnvironmentVariable(ScheduleChild) is { } child)
         {
             var args = JsonSerializer.Deserialize<InsertSettings>(child) ?? throw new InvalidOperationException("Expected non-null value.");
-            await using var workerSource = NpgsqlDataSource.Create(args.Connection);
+            await using var workerSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(args.Connection);
             await ScheduleOrderAsync(workerSource, args, false, token);
             await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
             return;
         }
 
         await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(token);
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         var now = ScheduleOccurrenceCalculator.CanonicalUtc(DateTimeOffset.UtcNow);
         var settings = new InsertSettings(db.ConnectionString, $"service-{Guid.NewGuid():N}", "red", now);
         var fixture = KeyedScheduleFixture.CreateNamed(settings.Service, now, "template") with { Tenant = settings.Tenant };

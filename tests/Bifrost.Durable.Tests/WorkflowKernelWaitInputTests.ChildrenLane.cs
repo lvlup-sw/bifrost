@@ -6,6 +6,7 @@
 
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Postgres;
 using Bifrost.Schema;
 using Bifrost.Tests.Shared;
 using Npgsql;
@@ -132,10 +133,7 @@ public sealed partial class WorkflowKernelWaitInputTests
             await WaitForBlockerAsync(bench, slot.ProcessId);
             await bench.ExecuteAsync(
                 "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'kernel' AND datname = current_database() AND state = 'active'");
-            for (int index = 1; index < 4; index++)
-            {
-                await Assert.ThrowsAsync<NpgsqlException>(async () => await pending[index]);
-            }
+            await VerifyAConnectionThatEndsInAFlushGivesItsAsync(pending);
         }
 
         await Assert.That((await pending[0]).Code).IsEqualTo(WaitInputCode.Applied);
@@ -145,6 +143,14 @@ public sealed partial class WorkflowKernelWaitInputTests
         ChildrenStartResult[] again = await Task.WhenAll(starts.Skip(1).Select(start => bench.Kernel.StartChildrenAsync(start, CancellationToken.None).AsTask()));
 
         await Assert.That(again.All(static result => result.Code == WaitInputCode.Applied)).IsTrue();
+
+        static async ValueTask VerifyAConnectionThatEndsInAFlushGivesItsAsync(Task<ChildrenStartResult>[] pending)
+        {
+            for (int index = 1; index < 4; index++)
+            {
+                await Assert.ThrowsAsync<NpgsqlException>(async () => await pending[index]);
+            }
+        }
     }
 
     /// <summary>
@@ -257,15 +263,16 @@ public sealed partial class WorkflowKernelWaitInputTests
             var random = new Random(seed);
             while (!done.IsCancellationRequested)
             {
-                await using var connection = await source.OpenConnectionAsync();
+                await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source);
+                var connection = connectionScope.Connection;
                 await using var transaction = await connection.BeginTransactionAsync();
                 await using var slots = new NpgsqlCommand(
                     "SELECT 1 FROM bifrost_server.workflow_slot WHERE scope = 'lane-' || $1 FOR UPDATE", connection, transaction);
-                slots.Parameters.AddWithValue(random.Next(60).ToString(System.Globalization.CultureInfo.InvariantCulture));
+                PgParamBuilder.For(slots.Parameters).Text(random.Next(60).ToString(System.Globalization.CultureInfo.InvariantCulture));
                 await slots.ExecuteNonQueryAsync();
                 await using var pool = new NpgsqlCommand(PoolRow, connection, transaction);
                 await pool.ExecuteNonQueryAsync();
-                await transaction.CommitAsync();
+                await FencedCommit.CommitOnceAsync(transaction);
             }
         }
     }
@@ -284,13 +291,13 @@ public sealed partial class WorkflowKernelWaitInputTests
         string other = bench.Kernel.BucketIdFor("t", "other:run");
         var cache = new BucketEpochDirectoryCache();
         await using (NpgsqlDataSource source = bench.NewSource("setup"))
-        await using (var connection = await source.OpenConnectionAsync())
-        await using (var transaction = await connection.BeginTransactionAsync())
+        await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(source))
+        await using (var transaction = await connectionScope.Connection.BeginTransactionAsync())
         {
             await SchemaMigrator.ApplyAsync("control", SchemaMigrator.CurrentTarget("control"), transaction, CancellationToken.None);
             await WorkflowKernel.InitializeBucketAsync(transaction, owned, "cell-a");
             await WorkflowKernel.InitializeBucketAsync(transaction, other, "cell-b");
-            await transaction.CommitAsync();
+            await FencedCommit.CommitOnceAsync(transaction);
             await cache.RefreshAsync(source, CancellationToken.None);
         }
 

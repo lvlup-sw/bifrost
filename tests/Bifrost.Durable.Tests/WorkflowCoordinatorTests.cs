@@ -1,10 +1,11 @@
 using System.Collections.Immutable;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
+using Bifrost.Buffers;
 using Bifrost.Contracts;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -134,30 +135,39 @@ public sealed partial class WorkflowCoordinatorTests
                 {
                     dispatch.Request("durable.request", Project).Deadline("durable.deadline", Deadline)
                         .OnSuccess("durable.reduce", Reduce, terminalFirst ? null : "second");
-                    if (cancellationSuccessor)
+                    if (!cancellationSuccessor)
                     {
-                        dispatch.OnCancelled("durable.cancel", Cancel, "second");
+                        return;
                     }
+
+                    dispatch.OnCancelled("durable.cancel", Cancel, "second");
                 },
                     policy =>
                     {
                         policy.Compensate("reverse-write", "durable.compensate", Compensate);
-                        if (supervisedRetry)
+                        if (!supervisedRetry)
                         {
-                            policy.Retry(2, retryDelay ?? TimeSpan.Zero);
+                            return;
                         }
+
+                        policy.Retry(2, retryDelay ?? TimeSpan.Zero);
                     });
 
             if (!terminalFirst)
             {
-                flow.Dispatch("second", job, dispatch => dispatch.Request("durable.request", Project).Deadline("durable.deadline", Deadline)
-                        .OnSuccess("durable.reduce", Reduce, "done"))
-                    .End("done");
+                ProcessDispatch(job, flow);
             }
         }
 
         var compiler = ServiceCompiler.Compile(definition.Build());
         return compiler.Service ?? throw new InvalidOperationException(string.Join(Environment.NewLine, compiler.Diagnostics));
+
+        static void ProcessDispatch(JobBuilder<int, int> job, WorkflowBuilder<int> flow)
+        {
+            flow.Dispatch("second", job, dispatch => dispatch.Request("durable.request", Project).Deadline("durable.deadline", Deadline)
+                    .OnSuccess("durable.reduce", Reduce, "done"))
+                .End("done");
+        }
     }
 
     private static int Project(int state) => state;
@@ -174,7 +184,7 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static int Merge(int _, ImmutableArray<JoinedWorkflowArm<int>> arms) => (arms[0].State * 100) + arms[1].State;
 
-    private static string Digest(string name) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(name)));
+    private static string Digest(string name) => Utf8Sha256.HexLower(name);
 
     private sealed class Fixture(IHost host, AsyncServiceScope scope, NpgsqlDataSource inspector, string digest, string pool, FaultObserver fault, string documentSchema)
         : IAsyncDisposable
@@ -258,24 +268,28 @@ public sealed partial class WorkflowCoordinatorTests
 
         public async Task MakeExternalRecheckDueAsync(SupervisedClaim claim)
         {
-            await using var connection = await inspector.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(inspector);
+            var connection = connectionScope.Connection;
             await using var command = new NpgsqlCommand(
                 "UPDATE bifrost_allocation.intent SET external_recheck_at = clock_timestamp() " +
                 "WHERE tenant = $1 AND work_id = $2 AND external_recheck_at IS NOT NULL", connection);
-            command.Parameters.AddWithValue(claim.Address.Tenant);
-            command.Parameters.AddWithValue(claim.WorkId);
+            PgParamBuilder.For(command.Parameters)
+                .Text(claim.Address.Tenant)
+                .Uuid(claim.WorkId);
             await Assert.That(await command.ExecuteNonQueryAsync()).IsEqualTo(1);
         }
 
         public async Task ExpireLeaseAsync(SupervisedClaim claim)
         {
-            await using var connection = await inspector.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(inspector);
+            var connection = connectionScope.Connection;
             await using var command = new NpgsqlCommand(
                 "UPDATE bifrost_allocation.intent SET lease_expires_at = clock_timestamp() - interval '1 second' " +
                 "WHERE tenant = $1 AND work_id = $2 AND lease_id = $3", connection);
-            command.Parameters.AddWithValue(claim.Address.Tenant);
-            command.Parameters.AddWithValue(claim.WorkId);
-            command.Parameters.AddWithValue(claim.LeaseId);
+            PgParamBuilder.For(command.Parameters)
+                .Text(claim.Address.Tenant)
+                .Uuid(claim.WorkId)
+                .Uuid(claim.LeaseId);
             await command.ExecuteNonQueryAsync();
         }
 
@@ -349,7 +363,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         public async Task<string?> ReadExactEffectAsync(OutcomeNotification proof)
         {
-            await using var connection = await inspector.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(inspector);
+            var connection = connectionScope.Connection;
             await using var tx = await connection.BeginTransactionAsync();
             return await scope.ServiceProvider.GetRequiredService<IDurableCompensationEvidence>()
                 .FindAppliedEffectAsync(tx, proof, CancellationToken.None);
@@ -357,12 +372,14 @@ public sealed partial class WorkflowCoordinatorTests
 
         public async Task<JsonElement> ReadSupervisorLaunchAsync(Guid launchId)
         {
-            await using var connection = await inspector.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(inspector);
+            var connection = connectionScope.Connection;
             await using var query = new NpgsqlCommand(
                 "SELECT payload::text FROM bifrost_allocation.supervisor_launch WHERE service_schema = $1 AND launch_id = $2",
                 connection);
-            query.Parameters.AddWithValue(documentSchema);
-            query.Parameters.AddWithValue(launchId);
+            PgParamBuilder.For(query.Parameters)
+                .Text(documentSchema)
+                .Uuid(launchId);
             using var document = JsonDocument.Parse((string)((await query.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value.")));
             return document.RootElement.Clone();
         }
@@ -419,10 +436,12 @@ public sealed partial class WorkflowCoordinatorTests
 
         public async Task<bool> HasAttemptAsync(string tenant, Guid workId)
         {
-            await using var connection = await inspector.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(inspector);
+            var connection = connectionScope.Connection;
             await using var query = new NpgsqlCommand("SELECT EXISTS (SELECT 1 FROM bifrost_allocation.attempt_event WHERE tenant = $1 AND work_id = $2)", connection);
-            query.Parameters.AddWithValue(tenant);
-            query.Parameters.AddWithValue(workId);
+            PgParamBuilder.For(query.Parameters)
+                .Text(tenant)
+                .Uuid(workId);
             return await query.ExecuteScalarAsync() is true;
         }
 
@@ -431,7 +450,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         public async Task<AllocationLease?> RollBackClaimAsync(string tenant, Guid work)
         {
-            await using var connection = await inspector.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(inspector);
+            var connection = connectionScope.Connection;
             await using var transaction = await connection.BeginTransactionAsync();
             var lease = await new PostgresAllocator().ClaimAsync(transaction, tenant, work, TimeSpan.FromMinutes(1));
             await transaction.RollbackAsync();
@@ -443,11 +463,13 @@ public sealed partial class WorkflowCoordinatorTests
 
         public async Task<long> CountIntentsAsync(WorkflowRunIdentity run)
         {
-            await using var connection = await inspector.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(inspector);
+            var connection = connectionScope.Connection;
             await using var command = new NpgsqlCommand(
                 "SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = $1 AND scope = $2", connection);
-            command.Parameters.AddWithValue(run.Tenant);
-            command.Parameters.AddWithValue(run.Scope);
+            PgParamBuilder.For(command.Parameters)
+                .Text(run.Tenant)
+                .Text(run.Scope);
             return (long)((await command.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
         }
 
@@ -462,13 +484,13 @@ public sealed partial class WorkflowCoordinatorTests
                 await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
                     async ct =>
                     {
-                        if (await load().WaitAsync(ct) is { } id)
+                        if (await load().WaitAsync(ct) is not { } id)
                         {
-                            found = id;
-                            return true;
+                            return false;
                         }
 
-                        return false;
+                        found = id;
+                        return true;
                     },
                     TimeSpan.FromMinutes(1),
                     timeout.Token);
@@ -614,7 +636,7 @@ public sealed partial class WorkflowCoordinatorTests
                 CompiledService[] graphs = retainedService is null ? [compiled] : [compiled, retainedService];
                 options.Services.AddSingleton(new DurableDispatchRoutes(
                     [.. graphs.Select(DurableDispatchRoutes.ManifestOf)],
-                    [.. graphs.SelectMany(graph => graph.Worker.Jobs.Select(job => (configureRoute ?? (route => route))(new DurableJobRoute(graph.Digest, job.Key, pool, allocationLimits ?? (fork ? new() { Pool = 2, PerTenant = 2 } : new() { Pool = 1, PerTenant = 1 })) { Pending = pending ?? new() { Pool = 64, PerTenant = 16 }, WorkClass = workClass })))],
+                    BuildRoutes(graphs),
                     fairnessKey is null ? [] :
                         [DurableFairnessBinding.Create(compiled.Digest, "logical", "durable.conversation",
                             new Schema<int>(Schema), FixtureFairnessJson.Default.Int32, fairnessKey)],
@@ -625,35 +647,7 @@ public sealed partial class WorkflowCoordinatorTests
                 {
                     if (inProcessWorker is not null || remoteOperations is not null)
                     {
-                        var handle = new JobHandle<int, int>(new(compiled.Worker.Header.ServiceKey, worker.Key.Name, worker.Key.Version), Schema, Schema);
-                        var workers = options.Services.AddBifrostDurableWorker(compiled.Worker, activation, activation.Workers, FixtureFairnessJson.Default.Options);
-                        if (retainedService is not null)
-                        {
-                            workers.Retain(retainedService.Worker, retained!.Manifest, retained.Manifest.Workers);
-                        }
-
-                        if (remoteOperations is not null)
-                        {
-                            workers.WithCapabilities(new HashSet<string> { OperationDependency.Capability });
-                            remoteOperations(workers, handle, activation.Identity);
-                        }
-                        else if (operationPolicy is null)
-                        {
-                            foreach (var job in bindEveryJob ? compiled.Worker.Jobs.ToArray() : new[] { worker })
-                            {
-                                workers.Bind(
-                                    new JobHandle<int, int>(new(compiled.Worker.Header.ServiceKey, job.Key.Name, job.Key.Version), Schema, Schema),
-                                    (_, input, attempt, ct) => inProcessWorker!(input, attempt, ct));
-                            }
-                        }
-                        else
-                        {
-                            workers.WithCapabilities(new HashSet<string> { OperationDependency.Capability })
-                                .BindResumable(handle, operationPolicy, (_, input, attempt, ct) => inProcessWorker!(input, attempt, ct),
-                                    (_, input, attempt, ct) => inProcessWorker!(input, attempt, ct));
-                        }
-
-                        options.Services.AddBifrostInProcessWorker();
+                        RegisterInProcessWorkers(options);
                     }
                     else
                     {
@@ -721,13 +715,7 @@ public sealed partial class WorkflowCoordinatorTests
                     }
                     else
                     {
-                        options.AddBifrostDurableRole(Check(RoleArtifacts.Requirements(compiled.Coordinator)));
-                        if (compiled.Coordinator.Header.RoleSchemaVersion != 2)
-                        {
-                            DurableSchemaPreflight.Register(options.Services, "workflow");
-                        }
-
-                        options.Services.AddScoped<DurableCoordinator>();
+                        RegisterCoordinator(compiled, options);
                     }
 
                     options.Services.AddScoped<DurableDispatcher>();
@@ -748,7 +736,7 @@ public sealed partial class WorkflowCoordinatorTests
                 }
 
                 await host.StartAsync();
-                return new Fixture(host, host.Services.CreateAsyncScope(), NpgsqlDataSource.Create(connection), compiled.Digest, pool, fault, schema + "doc")
+                return new Fixture(host, host.Services.CreateAsyncScope(), BifrostNpgsqlDataSourceDefaults.CreatePooled(connection), compiled.Digest, pool, fault, schema + "doc")
                 {
                     OwnedSchema = providerSchema is null ? schema : null,
                 };
@@ -757,6 +745,80 @@ public sealed partial class WorkflowCoordinatorTests
             {
                 host.Dispose();
                 throw;
+            }
+
+            DurableJobRoute[] BuildRoutes(CompiledService[] graphs)
+            {
+                var routes = new List<DurableJobRoute>();
+                foreach (var graph in graphs)
+                {
+                    foreach (var job in graph.Worker.Jobs)
+                    {
+                        var route = new DurableJobRoute(graph.Digest, job.Key, pool,
+                            allocationLimits ?? (fork ? new() { Pool = 2, PerTenant = 2 } : new() { Pool = 1, PerTenant = 1 }))
+                        {
+                            Pending = pending ?? new() { Pool = 64, PerTenant = 16 },
+                            WorkClass = workClass,
+                        };
+                        routes.Add(configureRoute is null ? route : configureRoute(route));
+                    }
+                }
+
+                return [.. routes];
+            }
+
+            void RegisterInProcessWorkers(WolverineOptions options)
+            {
+                var handle = new JobHandle<int, int>(new(compiled.Worker.Header.ServiceKey, worker.Key.Name, worker.Key.Version), Schema, Schema);
+                var workers = options.Services.AddBifrostDurableWorker(compiled.Worker, activation, activation.Workers, FixtureFairnessJson.Default.Options);
+                RegisterRetainedWorkers(retained, retainedService, workers);
+
+                if (remoteOperations is not null)
+                {
+                    workers.WithCapabilities(new HashSet<string> { OperationDependency.Capability });
+                    remoteOperations(workers, handle, activation.Identity);
+                }
+                else if (operationPolicy is null)
+                {
+                    foreach (var job in bindEveryJob ? compiled.Worker.Jobs.ToArray() : new[] { worker })
+                    {
+                        workers.Bind(
+                            new JobHandle<int, int>(new(compiled.Worker.Header.ServiceKey, job.Key.Name, job.Key.Version), Schema, Schema),
+                            InvokeWorkerAsync);
+                    }
+                }
+                else
+                {
+                    workers.WithCapabilities(new HashSet<string> { OperationDependency.Capability })
+                        .BindResumable(handle, operationPolicy, InvokeWorkerAsync, InvokeWorkerAsync);
+                }
+
+                options.Services.AddBifrostInProcessWorker();
+            }
+
+            ValueTask<int> InvokeWorkerAsync(IServiceProvider _, int input, JobAttemptContext attempt, CancellationToken token) =>
+                inProcessWorker!(input, attempt, token);
+
+            static void RegisterCoordinator(CompiledService compiled, WolverineOptions options)
+            {
+                options.AddBifrostDurableRole(Check(RoleArtifacts.Requirements(compiled.Coordinator)));
+                if (compiled.Coordinator.Header.RoleSchemaVersion != 2)
+                {
+                    DurableSchemaPreflight.Register(options.Services, "workflow");
+                }
+
+                options.Services.AddScoped<DurableCoordinator>();
+            }
+
+            static void RegisterRetainedWorkers(
+                WorkflowActivation? retained,
+                CompiledService? retainedService,
+                DurableWorkerHandlerBuilder workers)
+            {
+                if (retainedService is not null)
+                {
+                    workers.Retain(retainedService.Worker, retained!.Manifest, retained.Manifest.Workers);
+                }
             }
         }
 
@@ -767,11 +829,12 @@ public sealed partial class WorkflowCoordinatorTests
 
         public async Task<object?> ExecuteEffectFixtureSqlAsync(string sql, params object[] parameters)
         {
-            await using var connection = await inspector.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(inspector);
+            var connection = connectionScope.Connection;
             await using var command = new NpgsqlCommand(sql, connection);
             foreach (var parameter in parameters)
             {
-                command.Parameters.AddWithValue(parameter);
+                PgParamBuilder.For(command.Parameters).Dynamic(parameter);
             }
 
             return await command.ExecuteScalarAsync();
@@ -792,7 +855,7 @@ public sealed partial class WorkflowCoordinatorTests
             if (this.OwnedSchema is { } owned)
             {
                 await using var drop = inspector.CreateCommand(
-                    $"DROP SCHEMA IF EXISTS \"{owned}doc\", \"{owned}msg\", \"{owned}queue\" CASCADE");
+                    $"DROP SCHEMA IF EXISTS {PgIdentifier.Quote(owned + "doc")}, {PgIdentifier.Quote(owned + "msg")}, {PgIdentifier.Quote(owned + "queue")} CASCADE");
                 await drop.ExecuteNonQueryAsync();
             }
 
@@ -801,10 +864,11 @@ public sealed partial class WorkflowCoordinatorTests
 
         private async Task<T> ReadAllocationAsync<T>(Func<PostgresAllocator, NpgsqlTransaction, Task<T>> action)
         {
-            await using var connection = await inspector.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(inspector);
+            var connection = connectionScope.Connection;
             await using var tx = await connection.BeginTransactionAsync();
             var data = await action(new PostgresAllocator(), tx);
-            await tx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx);
             return data;
         }
     }
@@ -906,17 +970,19 @@ public sealed partial class WorkflowCoordinatorTests
                 throw new FixtureFault();
             }
 
-            if (checkpoint.Transaction == this.holdTransaction &&
+            if (!(checkpoint.Transaction == this.holdTransaction &&
                 checkpoint.Moment == TransactionMoment.AfterWrite &&
-                checkpoint.Write == this.holdWrite)
+                checkpoint.Write == this.holdWrite))
             {
-                var reachedTcs = this.reached ?? throw new InvalidOperationException("Expected non-null value.");
-                var releaseTcs = this.release ?? throw new InvalidOperationException("Expected non-null value.");
-                this.holdTransaction = null;
-                this.holdWrite = null;
-                reachedTcs.TrySetResult();
-                await releaseTcs.Task.WaitAsync(cancellationToken);
+                return;
             }
+
+            var reachedTcs = this.reached ?? throw new InvalidOperationException("Expected non-null value.");
+            var releaseTcs = this.release ?? throw new InvalidOperationException("Expected non-null value.");
+            this.holdTransaction = null;
+            this.holdWrite = null;
+            reachedTcs.TrySetResult();
+            await releaseTcs.Task.WaitAsync(cancellationToken);
         }
     }
 
@@ -952,12 +1018,13 @@ public sealed partial class WorkflowCoordinatorTests
         {
             var sql = "SELECT " + (audit ? "audit" : "decide") +
                 " FROM public.bifrost_fixture_review_grant WHERE tenant=$1 AND actor=$2 AND work_id=$3 AND case_id=$4" +
-                (audit ? string.Empty : " FOR SHARE");
+                (audit ? "" : " FOR SHARE");
             await using var grant = new NpgsqlCommand(sql, tx.Connection, tx);
-            grant.Parameters.AddWithValue(principal.TenantId);
-            grant.Parameters.AddWithValue(principal.ActorId);
-            grant.Parameters.AddWithValue(effect.WorkId ?? throw new InvalidOperationException("Expected non-null value."));
-            grant.Parameters.AddWithValue(effect.Id);
+            PgParamBuilder.For(grant.Parameters)
+                .Text(principal.TenantId)
+                .Text(principal.ActorId)
+                .Uuid(effect.WorkId ?? throw new InvalidOperationException("Expected non-null value."))
+                .Uuid(effect.Id);
             return await grant.ExecuteScalarAsync(ct) is true;
         }
     }

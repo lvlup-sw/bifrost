@@ -4,6 +4,7 @@ using System.Text.Json;
 using Bifrost.Contracts;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -22,7 +23,8 @@ public sealed partial class WorkflowCoordinatorTests
         var request = ToWire(intent);
         var producer = new RemoteJobPrincipal { TenantId = run.Tenant, ActorId = "producer" };
         var admission = fixture.CallerTransactionAdmission;
-        await using var connection = await fixture.Database.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
+        var connection = connectionScope.Connection;
         await using (var create = new NpgsqlCommand("CREATE TEMP TABLE domain_record(id uuid PRIMARY KEY, work_id text)", connection))
         {
             await create.ExecuteNonQueryAsync();
@@ -48,7 +50,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(staged.Admission.Disposition).IsEqualTo(RemoteJobAdmissionDisposition.Admitted);
             receipt = TestValue.Required(staged.Admission.Receipt);
             await InsertDomainRecordAsync(committed, intent.InvocationId, receipt.WorkId);
-            await committed.CommitAsync();
+            await FencedCommit.CommitOnceAsync(committed);
             await staged.Commit.AfterCommitAsync();
             await staged.Commit.AfterCommitAsync();
         }
@@ -68,7 +70,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(staged.Admission.Receipt).IsEqualTo(receipt);
             var conflict = await admission.SubmitAsync(again, producer, request with { Input = Json(32) });
             await Assert.That(conflict.Admission.Disposition).IsEqualTo(RemoteJobAdmissionDisposition.Conflict);
-            await again.CommitAsync();
+            await FencedCommit.CommitOnceAsync(again);
         }
 
         await using var serializable = await connection.BeginTransactionAsync(IsolationLevel.Serializable);
@@ -89,7 +91,8 @@ public sealed partial class WorkflowCoordinatorTests
         var typed = fixture.TypedCallerTransactionAdmission(key);
         var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
         var accepted = ToWire((await fixture.StageDispatchAsync(fixture.NewRun(), Json(27), window)) ?? throw new InvalidOperationException("Expected non-null value."));
-        await using var connection = await fixture.Database.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
 
         var invalid = await typed.SubmitAsync(transaction, new RemoteJobPrincipal { TenantId = accepted.TenantId, ActorId = "producer" }, accepted with { Input = Json(-1) });
@@ -99,7 +102,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(wrongVersion.Admission.Disposition).IsEqualTo(RemoteJobAdmissionDisposition.NotFound);
         var admitted = await typed.SubmitAsync(transaction, new RemoteJobPrincipal { TenantId = accepted.TenantId, ActorId = "producer" }, accepted);
         await Assert.That(admitted.Admission.Disposition).IsEqualTo(RemoteJobAdmissionDisposition.Admitted);
-        await transaction.CommitAsync();
+        await FencedCommit.CommitOnceAsync(transaction);
         await admitted.Commit.AfterCommitAsync();
         await Assert.That((await fixture.TypedAdmission(key).FindReceiptAsync(new RemoteJobPrincipal { TenantId = accepted.TenantId, ActorId = "producer" }, accepted)).Receipt)
             .IsEqualTo(admitted.Admission.Receipt);
@@ -125,7 +128,8 @@ public sealed partial class WorkflowCoordinatorTests
         });
         await using var scope = fixture.OpenEffectScope();
         var client = scope.ServiceProvider.GetRequiredService<DurableWorkflowClient>();
-        await using var connection = await fixture.Database.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
+        var connection = connectionScope.Connection;
         await using (var create = new NpgsqlCommand("CREATE TEMP TABLE workflow_domain_record(id uuid PRIMARY KEY, scope text)", connection))
         {
             await create.ExecuteNonQueryAsync();
@@ -137,8 +141,9 @@ public sealed partial class WorkflowCoordinatorTests
             var firstAccepted = (WorkflowStartResult.Accepted)staged.Result;
             await Assert.That(firstAccepted.Replayed).IsFalse();
             await using var insert = new NpgsqlCommand("INSERT INTO workflow_domain_record VALUES ($1, $2)", connection, rolledBack);
-            insert.Parameters.AddWithValue(Guid.NewGuid());
-            insert.Parameters.AddWithValue(firstAccepted.Receipt.Scope);
+            PgParamBuilder.For(insert.Parameters)
+                .Uuid(Guid.NewGuid())
+                .Text(firstAccepted.Receipt.Scope);
             await insert.ExecuteNonQueryAsync();
             await rolledBack.RollbackAsync();
         }
@@ -156,10 +161,11 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(accepted.Replayed).IsFalse();
             committedReceipt = accepted.Receipt;
             await using var insert = new NpgsqlCommand("INSERT INTO workflow_domain_record VALUES ($1, $2)", connection, committed);
-            insert.Parameters.AddWithValue(Guid.NewGuid());
-            insert.Parameters.AddWithValue(committedReceipt.Scope);
+            PgParamBuilder.For(insert.Parameters)
+                .Uuid(Guid.NewGuid())
+                .Text(committedReceipt.Scope);
             await insert.ExecuteNonQueryAsync();
-            await committed.CommitAsync();
+            await FencedCommit.CommitOnceAsync(committed);
             await staged.Commit.AfterCommitAsync();
         }
 
@@ -171,8 +177,9 @@ public sealed partial class WorkflowCoordinatorTests
     private static async Task InsertDomainRecordAsync(NpgsqlTransaction transaction, Guid id, string workId)
     {
         await using var insert = new NpgsqlCommand("INSERT INTO domain_record VALUES ($1, $2)", transaction.Connection, transaction);
-        insert.Parameters.AddWithValue(id);
-        insert.Parameters.AddWithValue(workId);
+        PgParamBuilder.For(insert.Parameters)
+            .Uuid(id)
+            .Text(workId);
         await insert.ExecuteNonQueryAsync();
     }
 

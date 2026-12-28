@@ -15,6 +15,7 @@ using Bifrost.Durable.Workflow.Effects;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Microsoft.Extensions.DependencyInjection;
@@ -165,7 +166,7 @@ public sealed partial class WorkflowCoordinatorTests
         string tenant = "tenant-" + prefix;
         string pool = "undo-pool-" + prefix;
         int secondStepRuns = 0;
-        await using var source = NpgsqlDataSource.Create(connection);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
         using var host = BuildKernelCompositionHost(
             source,
             CompileKernelFailingUndoService(),
@@ -368,6 +369,35 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(Volatile.Read(ref undoCalls)).IsEqualTo(1);
     }
 
+    /// <summary>
+    /// An operator rollback of a finished run holds no pooled connection while its first step commits. A nested checkout
+    /// from the same pool can wait forever when the pool is small, so the detector refuses it.
+    /// </summary>
+    /// <returns>A task that completes when the test ends.</returns>
+    [Test]
+    [NotInParallel]
+    public async Task AnOperatorRollbackHoldsNoConnectionWhileItsFirstStepCommits()
+    {
+        await using var bench = await CountBench.StartAsync(evidence: true);
+        var run = await bench.StartAsync("comp");
+        await bench.WaitForStatusAsync(run.Receipt.Scope, "Succeeded");
+        var request = new DurableRollbackRequest(
+            Guid.NewGuid(), "operator", new HashSet<string>(StringComparer.Ordinal) { DurableCoordinator.CompensationGrant }, "operator-rollback");
+
+        var rollback = await RollbackUnderPoolDetectionAsync(bench.Coordinator, run.Identity, request, bench.Token);
+
+        await Assert.That(rollback.Accepted).IsTrue().Because(rollback.Reason ?? string.Empty);
+        await Assert.That(rollback.Rollback?.RollbackId).IsEqualTo(request.DecisionId);
+        await Assert.That(rollback.Rollback?.Actor).IsEqualTo(request.Actor);
+    }
+
+    private static async Task<DurableRollbackResult> RollbackUnderPoolDetectionAsync(
+        DurableCoordinator coordinator, WorkflowRunIdentity run, DurableRollbackRequest request, CancellationToken cancellationToken)
+    {
+        using var detection = new PostgresPrimitiveIntegrationTests.PoolDetection();
+        return await coordinator.RollbackWorkflowAsync(run, request, cancellationToken);
+    }
+
     [Test]
     public async Task KernelWorkRerunEffectFreeReviewReplacesVisitWithInheritedEffectIdAsync()
     {
@@ -383,7 +413,7 @@ public sealed partial class WorkflowCoordinatorTests
         var seenWork = new ConcurrentQueue<Guid>();
         int step2Calls = 0;
 
-        await using var source = NpgsqlDataSource.Create(baseConn);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(baseConn);
         using var host = BuildKernelCompositionHost(
             source,
             service,
@@ -478,7 +508,7 @@ public sealed partial class WorkflowCoordinatorTests
         string tenant = "tenant-" + prefix;
         string poolName = "sub-pool-" + prefix;
 
-        await using var source = NpgsqlDataSource.Create(baseConn);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(baseConn);
         using var host = BuildKernelCompositionHost(
             source,
             service,
@@ -545,7 +575,7 @@ public sealed partial class WorkflowCoordinatorTests
         int activeChildren = 0;
         int maxActive = 0;
 
-        await using var source = NpgsqlDataSource.Create(baseConn);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(baseConn);
         using var host = BuildKernelCompositionHost(
             source,
             service,
@@ -640,10 +670,7 @@ public sealed partial class WorkflowCoordinatorTests
                 }
 
                 chainLen++;
-                if (chainLen == 1 && sel.Winner is { } winId)
-                {
-                    firstWinnerKey = sel.Children.FirstOrDefault(c => c.CallId == winId)?.Key;
-                }
+                ProcessChildren(chainLen, sel, ref firstWinnerKey);
 
                 cursorWalk = sel.Successor;
             }
@@ -665,6 +692,14 @@ public sealed partial class WorkflowCoordinatorTests
         finally
         {
             await DropMultiPoolRowsAndSchemasAsync(baseConn, prefix, [poolName]);
+        }
+
+        static void ProcessChildren(int chainLen, WorkflowChildSelection sel, ref string? firstWinnerKey)
+        {
+            if (chainLen == 1 && sel.Winner is { } winId)
+            {
+                firstWinnerKey = sel.Children.FirstOrDefault(c => c.CallId == winId)?.Key;
+            }
         }
     }
 
@@ -706,7 +741,7 @@ public sealed partial class WorkflowCoordinatorTests
             return ValueTask.FromResult(input + 5);
         };
 
-        await using var source = NpgsqlDataSource.Create(baseConn);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(baseConn);
         using var hostA = BuildKernelCompositionHost(
             source,
             service,
@@ -787,7 +822,7 @@ public sealed partial class WorkflowCoordinatorTests
         string poolName = "comp-pool-" + prefix;
         var unwindOrders = new ConcurrentQueue<int>();
 
-        await using var source = NpgsqlDataSource.Create(baseConn);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(baseConn);
         using var host = BuildKernelCompositionHost(
             source,
             service,
@@ -864,7 +899,7 @@ public sealed partial class WorkflowCoordinatorTests
         string poolName = "opr-pool-" + prefix;
         var unwindOrders = new ConcurrentQueue<int>();
 
-        await using var source = NpgsqlDataSource.Create(baseConn);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(baseConn);
         using var host = BuildKernelCompositionHost(
             source,
             service,
@@ -955,7 +990,7 @@ public sealed partial class WorkflowCoordinatorTests
         var unwindOrders = new ConcurrentQueue<int>();
         int undo3Attempts = 0;
 
-        await using var source = NpgsqlDataSource.Create(baseConn);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(baseConn);
         using var hostA = BuildKernelCompositionHost(
             source,
             service,
@@ -1642,13 +1677,13 @@ public sealed partial class WorkflowCoordinatorTests
             async token =>
             {
                 var sel = await history.ReadChildSelectionAsync(parentIdentity, null, token);
-                if (sel is not null && sel.Children.Length >= 2)
+                if (sel is null || sel.Children.Length < 2)
                 {
-                    found = sel;
-                    return true;
+                    return false;
                 }
 
-                return false;
+                found = sel;
+                return true;
             },
             TimeSpan.FromMinutes(1),
             ct);
@@ -1696,13 +1731,15 @@ public sealed partial class WorkflowCoordinatorTests
         await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
             async token =>
             {
-                await using var conn = await source.OpenConnectionAsync(token);
+                await using var connScope = await WorkflowConnectionScope.OpenAsync(source, token);
+                var conn = connScope.Connection;
                 await using var cmd = new NpgsqlCommand(
                     "SELECT status FROM bifrost_server.workflow_run WHERE service_schema = $1 AND tenant = $2 AND scope = $3",
                     conn);
-                cmd.Parameters.AddWithValue(serviceSchema);
-                cmd.Parameters.AddWithValue(tenant);
-                cmd.Parameters.AddWithValue(scope);
+                PgParamBuilder.For(cmd.Parameters)
+                    .Text(serviceSchema)
+                    .Text(tenant)
+                    .Text(scope);
                 return await cmd.ExecuteScalarAsync(token) is string st && string.Equals(st, expectedStatus, StringComparison.Ordinal);
             },
             TimeSpan.FromMinutes(1),
@@ -1716,7 +1753,8 @@ public sealed partial class WorkflowCoordinatorTests
         string scope,
         CancellationToken ct)
     {
-        await using var conn = await source.OpenConnectionAsync(ct);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+        var conn = connScope.Connection;
         await using var cmd = new NpgsqlCommand(
             """
             SELECT COALESCE(wr.staged_dispatch->>'i', cp.staged_dispatch->>'i'), wr.active_work_id
@@ -1732,13 +1770,14 @@ public sealed partial class WorkflowCoordinatorTests
             WHERE wr.service_schema = $1 AND wr.tenant = $2 AND wr.scope = $3
             """,
             conn);
-        cmd.Parameters.AddWithValue(serviceSchema);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(scope);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(serviceSchema)
+            .Text(tenant)
+            .Text(scope);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         await reader.ReadAsync(ct);
         Guid invId = Guid.Parse(reader.GetString(0));
-        Guid workId = await reader.IsDBNullAsync(1, ct) ? invId : reader.GetGuid(1);
+        Guid workId = PgRowReader.Over(reader).IsNull(1) ? invId : reader.GetGuid(1);
         return (invId, workId);
     }
 
@@ -1753,7 +1792,8 @@ public sealed partial class WorkflowCoordinatorTests
     {
         _ = host;
         _ = useWorkflowKernel;
-        await using var conn = await source.OpenConnectionAsync(ct);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+        var conn = connScope.Connection;
         await using var cmd = new NpgsqlCommand(
             """
             SELECT rb.completed
@@ -1762,9 +1802,10 @@ public sealed partial class WorkflowCoordinatorTests
             WHERE wr.service_schema = $1 AND wr.tenant = $2 AND wr.scope = $3
             """,
             conn);
-        cmd.Parameters.AddWithValue(serviceSchema);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(receipt.Scope);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(serviceSchema)
+            .Text(tenant)
+            .Text(receipt.Scope);
         return await cmd.ExecuteScalarAsync(ct) is true;
     }
 
@@ -1773,14 +1814,15 @@ public sealed partial class WorkflowCoordinatorTests
         string documentSchema,
         CancellationToken ct)
     {
-        await using var conn = await source.OpenConnectionAsync(ct);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+        var conn = connScope.Connection;
         await using var cmd = new NpgsqlCommand(
             """
             SELECT (SELECT count(*)::int FROM bifrost_allocation.visit_record WHERE service_schema = $1)
                  + (SELECT count(*)::int FROM bifrost_allocation.work_result WHERE service_schema = $1)
             """,
             conn);
-        cmd.Parameters.AddWithValue(documentSchema);
+        PgParamBuilder.For(cmd.Parameters).Text(documentSchema);
         return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture);
     }
 
@@ -1839,7 +1881,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             string connection = Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
             string prefix = "kundo" + Guid.NewGuid().ToString("N")[..12];
-            var source = NpgsqlDataSource.Create(connection);
+            var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
             var bench = new FailingUndoBench(connection, prefix, source, BuildKernelCompositionHost(
                 source,
                 service ?? CompileKernelFailingUndoService(),
@@ -1877,8 +1919,9 @@ public sealed partial class WorkflowCoordinatorTests
                 new WorkflowHandle<int>("kernel-failing-undo", workflow, 1, Schema), 5, workflow + "-1", this.Token);
             await using var cmd = this.source.CreateCommand(
                 "SELECT generation, graph_digest, deployment_id FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2");
-            cmd.Parameters.AddWithValue(this.Tenant);
-            cmd.Parameters.AddWithValue(started.Receipt.Scope);
+            PgParamBuilder.For(cmd.Parameters)
+                .Text(this.Tenant)
+                .Text(started.Receipt.Scope);
             await using var reader = await cmd.ExecuteReaderAsync(this.Token);
             await reader.ReadAsync(this.Token);
             return new WorkflowRunIdentity(

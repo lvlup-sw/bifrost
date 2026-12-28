@@ -5,6 +5,7 @@ using Bifrost.Contracts;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Microsoft.Extensions.DependencyInjection;
@@ -44,8 +45,11 @@ public sealed partial class WorkflowCoordinatorTests
         var handle = new WorkflowHandle<JsonElement>("kernel-review", ReviewWorkflow, 1, PortableStateSchema);
         var grants = new HashSet<string>(StringComparer.Ordinal) { DurableCoordinator.ReviewResolutionGrant };
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable)!);
         WorkflowRunIdentity run;
+
+        static string DescribeResult(DurableReviewResolution result) =>
+            result.Match(static _ => "resolved", static refusal => refusal.Kind.ToString());
 
         try
         {
@@ -67,7 +71,7 @@ public sealed partial class WorkflowCoordinatorTests
                 await fresh.Coordinator.MigrateReviewedRunAsync(run, new DurableRunMigrationRequest("ops", grants, new string('a', 64))),
                 await fresh.Coordinator.MigrateReviewedRunAsync(run with { Generation = run.Generation + 1 }, new DurableRunMigrationRequest("ops", grants, v2.Digest)),
             };
-            await Assert.That(string.Join(',', refusals.Select(static result => result.Match(static _ => "resolved", static refusal => refusal.Kind.ToString()))))
+            await Assert.That(string.Join(',', refusals.Select(DescribeResult)))
                 .IsEqualTo("Forbidden,NotFound,Superseded");
             await Assert.That(await ReviewFactsAsync(source, tenant, run.Scope)).IsEqualTo(before);
 
@@ -196,8 +200,9 @@ public sealed partial class WorkflowCoordinatorTests
             JOIN bifrost_server.workflow_checkpoint AS c ON c.run_id = wr.run_id AND c.revision = wr.revision
             WHERE wr.tenant = $1 AND wr.scope = $2
             """);
-        command.Parameters.AddWithValue(tenant);
-        command.Parameters.AddWithValue(scope);
+        PgParamBuilder.For(command.Parameters)
+            .Text(tenant)
+            .Text(scope);
         return (string)(await command.ExecuteScalarAsync())!;
     }
 

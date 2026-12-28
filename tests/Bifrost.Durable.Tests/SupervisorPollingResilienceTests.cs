@@ -270,7 +270,6 @@ public sealed partial class WorkflowCoordinatorTests
         var runner = new SupervisorRunner
         {
             LoseResponse = false,
-            CallTimeout = TimeSpan.FromMilliseconds(200),
             KnownJobUnknownRecheckInterval = TimeSpan.FromMinutes(2),
         };
         var limits = NewSupervisorLimits() with
@@ -284,20 +283,14 @@ public sealed partial class WorkflowCoordinatorTests
         var claim = await StartSupervisedAsync(fixture);
         var launch = (await supervisor.AdvanceAsync(claim)).LaunchId!.Value;
 
-        var gateWithoutRef = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        runner.Interpose = (call, _, _) => call == "lookup" ? gateWithoutRef.Task : Task.CompletedTask;
-        try
+        using (var lookup = new PausedLookup(runner))
         {
             var beforeNoRef = DateTimeOffset.UtcNow;
             var noRefResult = await supervisor.AdvanceAsync(claim);
             await Assert.That(noRefResult.Disposition).IsEqualTo(SupervisorDisposition.ScheduledRecheck);
             var noRefDelay = await RecheckAtAsync(fixture, claim) - beforeNoRef;
             await Assert.That(noRefDelay).IsLessThan(TimeSpan.FromSeconds(10));
-        }
-        finally
-        {
-            gateWithoutRef.TrySetResult();
-            runner.Interpose = null;
+            await Assert.That(lookup.Observed).IsTrue();
         }
 
         claim = await ReclaimAsync(fixture, supervisor, claim);
@@ -307,9 +300,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(waiting.Disposition).IsEqualTo(SupervisorDisposition.ScheduledRecheck);
         claim = await ReclaimAsync(fixture, supervisor, claim);
 
-        var gateWithRef = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        runner.Interpose = (call, _, _) => call == "lookup" ? gateWithRef.Task : Task.CompletedTask;
-        try
+        using (var lookup = new PausedLookup(runner))
         {
             var beforeKnown = DateTimeOffset.UtcNow;
             var knownResult = await supervisor.AdvanceAsync(claim);
@@ -321,11 +312,7 @@ public sealed partial class WorkflowCoordinatorTests
             var launchDoc = await fixture.ReadSupervisorLaunchAsync(launch);
             await Assert.That(launchDoc.GetProperty("ExternalReference").GetString()).IsEqualTo("agency-job-42");
             await Assert.That(launchDoc.GetProperty("UnknownCount").GetInt32()).IsEqualTo(1);
-        }
-        finally
-        {
-            gateWithRef.TrySetResult();
-            runner.Interpose = null;
+            await Assert.That(lookup.Observed).IsTrue();
         }
 
         claim = await ReclaimAsync(fixture, supervisor, claim);
@@ -337,7 +324,6 @@ public sealed partial class WorkflowCoordinatorTests
         var clampedRunner = new SupervisorRunner
         {
             LoseResponse = false,
-            CallTimeout = TimeSpan.FromMilliseconds(200),
             KnownJobUnknownRecheckInterval = TimeSpan.MaxValue,
             ReportedReference = "agency-job-clamped",
         };
@@ -355,9 +341,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await clampedSupervisor.AdvanceAsync(clampedClaim)).Disposition).IsEqualTo(SupervisorDisposition.ScheduledRecheck);
         clampedClaim = await ReclaimAsync(clampedFixture, clampedSupervisor, clampedClaim);
 
-        var clampedGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        clampedRunner.Interpose = (call, _, _) => call == "lookup" ? clampedGate.Task : Task.CompletedTask;
-        try
+        using (var lookup = new PausedLookup(clampedRunner))
         {
             var clampedResult = await clampedSupervisor.AdvanceAsync(clampedClaim);
             await Assert.That(clampedResult.Disposition).IsEqualTo(SupervisorDisposition.ScheduledRecheck);
@@ -365,20 +349,59 @@ public sealed partial class WorkflowCoordinatorTests
             var persistedDeadline = launchJson.GetProperty("Request").GetProperty("ExecutionDeadline").GetDateTimeOffset();
             if (launchJson.TryGetProperty("ExternalDeadline", out var extProp) && extProp.ValueKind == System.Text.Json.JsonValueKind.String)
             {
-                var externalDeadline = extProp.GetDateTimeOffset();
-                if (externalDeadline < persistedDeadline)
-                {
-                    persistedDeadline = externalDeadline;
-                }
+                ClampToExternalDeadline(ref persistedDeadline, extProp);
             }
 
             var scheduledRecheck = await RecheckAtAsync(clampedFixture, clampedClaim);
             await Assert.That((scheduledRecheck - persistedDeadline).Duration()).IsLessThan(TimeSpan.FromMilliseconds(5));
+            await Assert.That(lookup.Observed).IsTrue();
         }
-        finally
+
+        static void ClampToExternalDeadline(ref DateTimeOffset persistedDeadline, JsonElement extProp)
         {
-            clampedGate.TrySetResult();
-            clampedRunner.Interpose = null;
+            var externalDeadline = extProp.GetDateTimeOffset();
+            if (externalDeadline < persistedDeadline)
+            {
+                persistedDeadline = externalDeadline;
+            }
+        }
+    }
+
+    /// <summary>Only the intentionally blocked lookup gets the short budget. Launch still verifies its authority.</summary>
+    [Bifrost.Conventions.ResourcePrimitive]
+    [Bifrost.Conventions.MustScopeResource]
+    private sealed class PausedLookup : IDisposable
+    {
+        private readonly SupervisorRunner runner;
+        private readonly Bifrost.Tests.Shared.DeterministicLatch gate = new();
+        private readonly TimeSpan? previousTimeout;
+
+        internal PausedLookup(SupervisorRunner runner)
+        {
+            this.runner = runner;
+            this.previousTimeout = runner.CallTimeout;
+            runner.CallTimeout = TimeSpan.FromMilliseconds(200);
+            runner.Interpose = this.PauseAsync;
+        }
+
+        public bool Observed { get; private set; }
+
+        public void Dispose()
+        {
+            this.runner.Interpose = null;
+            this.runner.CallTimeout = this.previousTimeout;
+            this.gate.Release();
+        }
+
+        private Task PauseAsync(string call, Guid launch, CancellationToken token)
+        {
+            if (call != "lookup")
+            {
+                return Task.CompletedTask;
+            }
+
+            this.Observed = true;
+            return this.gate.WaitAsync(TimeSpan.FromSeconds(30));
         }
     }
 

@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Threading.Channels;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
@@ -46,18 +47,31 @@ public sealed partial class WorkflowCoordinatorTests
         {
             foreach (int depth in depths)
             {
-                foreach (string mode in modes)
-                {
-                    var cell = await RunDrainCellAsync(admin, mode, depth, slots, workers, batch);
-                    double perStep = cell.Steps == 0 ? 0 : 1.0 / cell.Steps;
-                    await output.WriteLineAsync(string.Join(',', mode, depth, cell.Steps, slots, workers, batch, repeat,
-                        cell.Elapsed.TotalMilliseconds.ToString("F1", CultureInfo.InvariantCulture),
-                        (cell.Steps / cell.Elapsed.TotalSeconds).ToString("F1", CultureInfo.InvariantCulture),
-                        cell.Commits, cell.WalBytes,
-                        (cell.Commits * perStep).ToString("F3", CultureInfo.InvariantCulture),
-                        (cell.WalBytes * perStep).ToString("F0", CultureInfo.InvariantCulture), cell.IdlePolls));
-                    await output.FlushAsync();
-                }
+                await ProcessModesAsync(modes, slots, workers, batch, admin, output, repeat, depth);
+            }
+        }
+
+        static async ValueTask ProcessModesAsync(
+            string[] modes,
+            int slots,
+            int workers,
+            int batch,
+            string admin,
+            StreamWriter output,
+            int repeat,
+            int depth)
+        {
+            foreach (string mode in modes)
+            {
+                var cell = await RunDrainCellAsync(admin, mode, depth, slots, workers, batch);
+                double perStep = cell.Steps == 0 ? 0 : 1.0 / cell.Steps;
+                await output.WriteLineAsync(string.Join(',', mode, depth, cell.Steps, slots, workers, batch, repeat,
+                    cell.Elapsed.TotalMilliseconds.ToString("F1", CultureInfo.InvariantCulture),
+                    (cell.Steps / cell.Elapsed.TotalSeconds).ToString("F1", CultureInfo.InvariantCulture),
+                    cell.Commits, cell.WalBytes,
+                    (cell.Commits * perStep).ToString("F3", CultureInfo.InvariantCulture),
+                    (cell.WalBytes * perStep).ToString("F0", CultureInfo.InvariantCulture), cell.IdlePolls));
+                await output.FlushAsync();
             }
         }
     }
@@ -67,7 +81,7 @@ public sealed partial class WorkflowCoordinatorTests
     private static async Task<DrainCell> RunDrainCellAsync(string admin, string mode, int runs, int slots, int workers, int batch)
     {
         string database = "drain_" + Guid.NewGuid().ToString("N")[..12];
-        await using (var control = NpgsqlDataSource.Create(admin))
+        await using (var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(admin))
         {
             await using var create = control.CreateCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(database));
             await create.ExecuteNonQueryAsync();
@@ -108,8 +122,8 @@ public sealed partial class WorkflowCoordinatorTests
         finally
         {
             NpgsqlConnection.ClearAllPools();
-            await using var control = NpgsqlDataSource.Create(admin);
-            await using var drop = control.CreateCommand($"DROP DATABASE IF EXISTS {database} WITH (FORCE)");
+            await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(admin);
+            await using var drop = control.CreateCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(database)} WITH (FORCE)");
             await drop.ExecuteNonQueryAsync();
         }
     }
@@ -121,7 +135,7 @@ public sealed partial class WorkflowCoordinatorTests
             return;
         }
 
-        await using var control = NpgsqlDataSource.Create(admin);
+        await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(admin);
         await using var reset = control.CreateCommand("SELECT pg_stat_statements_reset()");
         await reset.ExecuteNonQueryAsync();
     }
@@ -134,13 +148,13 @@ public sealed partial class WorkflowCoordinatorTests
             return;
         }
 
-        await using var control = NpgsqlDataSource.Create(admin);
+        await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(admin);
         await using var read = control.CreateCommand("""
             SELECT s.calls, round(s.total_exec_time::numeric, 1), s.rows, left(regexp_replace(s.query, '\s+', ' ', 'g'), 240)
             FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid
             WHERE d.datname = $1 ORDER BY s.calls DESC LIMIT 60
             """);
-        read.Parameters.AddWithValue(database);
+        PgParamBuilder.For(read.Parameters).Text(database);
         await using var rows = await read.ExecuteReaderAsync();
         await using var output = new StreamWriter(Path.Combine(directory, cell + ".tsv"));
         while (await rows.ReadAsync())
@@ -169,7 +183,8 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static async Task<(long Commits, long Wal)> ReadCountersAsync(NpgsqlDataSource source, string database)
     {
-        await using var connection = await source.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source);
+        var connection = connectionScope.Connection;
         await using (var flush = new NpgsqlCommand("SELECT pg_stat_force_next_flush()", connection))
         {
             await flush.ExecuteNonQueryAsync();
@@ -177,7 +192,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         await using var read = new NpgsqlCommand(
             "SELECT xact_commit, pg_wal_lsn_diff(pg_current_wal_lsn(), '0/0')::bigint FROM pg_stat_database WHERE datname = $1", connection);
-        read.Parameters.AddWithValue(database);
+        PgParamBuilder.For(read.Parameters).Text(database);
         await using var row = await read.ExecuteReaderAsync();
         await row.ReadAsync();
         return (row.GetInt64(0), row.GetInt64(1));
@@ -221,70 +236,14 @@ public sealed partial class WorkflowCoordinatorTests
         {
             using var failed = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             var queue = Channel.CreateUnbounded<SupervisedClaim>(new UnboundedChannelOptions { SingleReader = false, SingleWriter = true });
-            var released = new SemaphoreSlim(0);
+            using var released = new SemaphoreSlim(0);
             int outstanding = 0;
             var notifier = fixture.Services.GetRequiredService<IPoolWakeNotifier>();
-            var completers = Enumerable.Range(0, workers).Select(async _ =>
-            {
-                await using var scope = fixture.OpenEffectScope();
-                var writer = scope.ServiceProvider.GetRequiredService<DurableOutcomeWriter>();
-                try
-                {
-                    await foreach (var claim in queue.Reader.ReadAllAsync(failed.Token))
-                    {
-                        try
-                        {
-                            var result = await writer.CompleteAsync(claim.Address, claim.WorkId, claim.LeaseId,
-                                new(AllocationOutcomeKind.Succeeded), new(Schema, Json(1)), failed.Token);
-                            if (result.Status == OutcomeStatus.Applied)
-                            {
-                                Interlocked.Increment(ref this.applied);
-                            }
-                        }
-                        finally
-                        {
-                            Interlocked.Decrement(ref outstanding);
-                            released.Release();
-                        }
-                    }
-                }
-                catch
-                {
-                    await failed.CancelAsync();
-                    throw;
-                }
-            }).ToArray();
+            var completers = Enumerable.Range(0, workers).Select(_ => CompleteClaimsAsync()).ToArray();
 
             try
             {
-                await using (var scope = fixture.OpenEffectScope())
-                {
-                    var dispatcher = scope.ServiceProvider.GetRequiredService<DurableDispatcher>();
-                    while (Interlocked.Read(ref this.applied) < expected)
-                    {
-                        int room = slots - Volatile.Read(ref outstanding);
-                        if (room <= 0)
-                        {
-                            await released.WaitAsync(TimeSpan.FromMilliseconds(5), failed.Token);
-                            continue;
-                        }
-
-                        long epoch = notifier.ReadEpoch(fixture.PhysicalPool);
-                        var claims = await dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, this.roles, Lease, Math.Min(room, maxGrant), failed.Token)
-                            ?? throw new InvalidOperationException("The batch grant fell back to per-visit grants.");
-                        foreach (var claim in claims)
-                        {
-                            Interlocked.Increment(ref outstanding);
-                            queue.Writer.TryWrite(claim);
-                        }
-
-                        if (claims.Count == 0)
-                        {
-                            Interlocked.Increment(ref this.idlePolls);
-                            await notifier.WaitForWakeAsync(fixture.PhysicalPool, epoch, TimeSpan.FromMilliseconds(5), failed.Token);
-                        }
-                    }
-                }
+                await DispatchBatchesAsync();
             }
             catch
             {
@@ -295,6 +254,74 @@ public sealed partial class WorkflowCoordinatorTests
             {
                 queue.Writer.TryComplete();
                 await Task.WhenAll(completers);
+            }
+
+            async Task CompleteClaimsAsync()
+            {
+                await using var scope = fixture.OpenEffectScope();
+                var writer = scope.ServiceProvider.GetRequiredService<DurableOutcomeWriter>();
+                try
+                {
+                    await foreach (var claim in queue.Reader.ReadAllAsync(failed.Token))
+                    {
+                        await CompleteOneAsync(writer, claim);
+                    }
+                }
+                catch
+                {
+                    await failed.CancelAsync();
+                    throw;
+                }
+            }
+
+            async Task CompleteOneAsync(DurableOutcomeWriter writer, SupervisedClaim claim)
+            {
+                try
+                {
+                    var result = await writer.CompleteAsync(claim.Address, claim.WorkId, claim.LeaseId,
+                        new(AllocationOutcomeKind.Succeeded), new(Schema, Json(1)), failed.Token);
+                    if (result.Status == OutcomeStatus.Applied)
+                    {
+                        Interlocked.Increment(ref this.applied);
+                    }
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref outstanding);
+                    released.Release();
+                }
+            }
+
+            async Task DispatchBatchesAsync()
+            {
+                await using var scope = fixture.OpenEffectScope();
+                var dispatcher = scope.ServiceProvider.GetRequiredService<DurableDispatcher>();
+                while (Interlocked.Read(ref this.applied) < expected)
+                {
+                    int room = slots - Volatile.Read(ref outstanding);
+                    if (room <= 0)
+                    {
+                        await released.WaitAsync(TimeSpan.FromMilliseconds(5), failed.Token);
+                        continue;
+                    }
+
+                    long epoch = notifier.ReadEpoch(fixture.PhysicalPool);
+                    var claims = await dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, this.roles, Lease, Math.Min(room, maxGrant), failed.Token)
+                        ?? throw new InvalidOperationException("The batch grant fell back to per-visit grants.");
+                    foreach (var claim in claims)
+                    {
+                        Interlocked.Increment(ref outstanding);
+                        queue.Writer.TryWrite(claim);
+                    }
+
+                    if (claims.Count != 0)
+                    {
+                        continue;
+                    }
+
+                    Interlocked.Increment(ref this.idlePolls);
+                    await notifier.WaitForWakeAsync(fixture.PhysicalPool, epoch, TimeSpan.FromMilliseconds(5), failed.Token);
+                }
             }
         }
 
@@ -333,8 +360,8 @@ public sealed partial class WorkflowCoordinatorTests
             WorkflowTransactions transactions, PostgresAllocator allocator, CancellationToken cancellationToken)
         {
             IReadOnlyList<SupervisionCandidate> candidates;
-            await using (var connection = await fixture.Database.OpenConnectionAsync(cancellationToken))
-            await using (var read = await connection.BeginTransactionAsync(cancellationToken))
+            await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(fixture.Database, cancellationToken))
+            await using (var read = await connectionScope.Connection.BeginTransactionAsync(cancellationToken))
             {
                 candidates = await PostgresAllocator.ReadSupervisionCandidatesAsync(read, [fixture.PhysicalPool], Guid.Empty, 8, cancellationToken);
             }
