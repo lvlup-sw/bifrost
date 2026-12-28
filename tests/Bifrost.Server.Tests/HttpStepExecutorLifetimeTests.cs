@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using System.IO.Pipelines;
 using Bifrost.Postgres;
 using Npgsql;
 
@@ -52,6 +53,27 @@ public sealed class HttpStepExecutorLifetimeTests
             {
             }
         }
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task DuplexContentReleasesABackpressuredWriterWhetherOrNotTheUploadStarts(bool startUpload)
+    {
+        var pipe = new Pipe(new PipeOptions(pauseWriterThreshold: 64, resumeWriterThreshold: 32, useSynchronizationContext: false));
+        using var content = new HttpStepExecutor.DuplexPipeHttpContent(pipe.Reader);
+        using var target = new MemoryStream();
+        var blocked = pipe.Writer.WriteAsync(new byte[128]).AsTask();
+        await Assert.That(blocked.IsCompleted).IsFalse();
+        var upload = startUpload ? content.CopyToAsync(target) : Task.CompletedTask;
+        content.Dispose();
+
+        var flushed = await blocked.WaitAsync(TimeSpan.FromSeconds(10));
+        await pipe.Writer.CompleteAsync();
+        await upload.WaitAsync(TimeSpan.FromSeconds(10));
+        await Assert.That(flushed.IsCompleted).IsEqualTo(!startUpload);
+        await Assert.That(content.IsReaderCompleted).IsTrue();
+        await Assert.That(target.Length).IsEqualTo(startUpload ? 128L : 0L);
     }
 
     private static HttpStepExecutor CreateExecutor(HttpClient client, NpgsqlDataSource database)

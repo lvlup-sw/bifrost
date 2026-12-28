@@ -1968,9 +1968,27 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 
     internal sealed class DuplexPipeHttpContent(PipeReader reader) : HttpContent
     {
-        private int readerCompleted;
+        private const int Unclaimed = 0;
+        private const int Claimed = 1;
+        private const int Completed = 2;
+        private int readerState;
 
-        public bool IsReaderCompleted => Volatile.Read(ref this.readerCompleted) != 0;
+        public bool IsReaderCompleted => Volatile.Read(ref this.readerState) == Completed;
+
+        /// <summary>A peer can reject the request before the transport ever starts the upload.</summary>
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && this.TryClaimReader())
+            {
+                reader.Complete();
+                Volatile.Write(ref this.readerState, Completed);
+            }
+
+            base.Dispose(disposing);
+        }
+
+        private bool TryClaimReader() =>
+            Interlocked.CompareExchange(ref this.readerState, Claimed, Unclaimed) == Unclaimed;
 
         protected override bool TryComputeLength(out long length)
         {
@@ -1986,6 +2004,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             TransportContext? context,
             CancellationToken cancellationToken)
         {
+            ObjectDisposedException.ThrowIf(!this.TryClaimReader(), this);
             await using var completion = new ReaderCompletion(this);
             while (true)
             {
@@ -2024,7 +2043,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         private async ValueTask CompleteReaderAsync()
         {
             await reader.CompleteAsync();
-            Volatile.Write(ref this.readerCompleted, 1);
+            Volatile.Write(ref this.readerState, Completed);
         }
 
         [ResourcePrimitive]
