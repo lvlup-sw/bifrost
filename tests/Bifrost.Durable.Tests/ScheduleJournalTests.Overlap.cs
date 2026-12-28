@@ -1,6 +1,7 @@
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Hosting;
 using Bifrost.Durable.Workflow.Scheduling;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Scheduling;
 using Npgsql;
@@ -70,7 +71,7 @@ public sealed partial class ScheduleJournalTests
     public async Task TerminalOwnerWakesTheHeldSuccessorBeforeTheNextTick()
     {
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
-        await using var source = NpgsqlDataSource.Create(database.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         await OnDemandHostingTests.MigrateAsync(source);
         var journal = new PostgresWorkflowScheduleJournal(source);
         await journal.InitializeAsync();
@@ -160,13 +161,13 @@ public sealed partial class ScheduleJournalTests
         await Assert.That(second.Occurrence.Scope.Key).IsEqualTo("other");
         var independent = ((await fixture.Bindings.DeliverAsync(replica, second, now, Lease)) ?? throw new InvalidOperationException("Expected non-null value.")).Receipt ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(await journal.ClaimAsync(fixture.ServiceKey, now, Lease)).IsNull();
-        await using (var connection = await source.OpenConnectionAsync())
-        await using (var tx = await connection.BeginTransactionAsync())
+        await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(source))
+        await using (var tx = await connectionScope.Connection.BeginTransactionAsync())
         {
             var allocator = new PostgresAllocator();
             await Assert.That(await allocator.ClaimAsync(tx, fixture.Tenant, owner.WorkId, TimeSpan.FromMinutes(2))).IsNotNull();
             await Assert.That(await allocator.ClaimAsync(tx, fixture.Tenant, independent.WorkId, TimeSpan.FromMinutes(2))).IsNotNull();
-            await tx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx);
         }
 
         await Assert.That(await ReadScalarAsync(source,
@@ -186,11 +187,12 @@ public sealed partial class ScheduleJournalTests
 
     private static async Task CancelPollAsync(NpgsqlDataSource source, KeyedScheduleFixture fixture, Guid work)
     {
-        await using var connection = await source.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source);
+        var connection = connectionScope.Connection;
         await using var tx = await connection.BeginTransactionAsync();
         var settled = await new PostgresAllocator().DecideAsync(tx, fixture.Tenant, work,
             new(Guid.NewGuid(), 0, "operator", "stop poll", new(AllocationOutcomeKind.Cancelled, Reason: "stop poll")));
         await Assert.That(settled.Status).IsEqualTo(OutcomeStatus.Applied);
-        await tx.CommitAsync();
+        await FencedCommit.CommitOnceAsync(tx);
     }
 }

@@ -63,13 +63,7 @@ public sealed partial class WorkflowCoordinatorTests
             var signal = new WorkflowSignal { Name = "sig.go", PayloadSchema = Schema, DeliveryKey = "pinned-1" };
             await using (var unaware = await PinnedProgramHostAsync(v2, schema, retained: null))
             {
-                var refused = await CountedCoordinatorAsync(unaware);
-                await Assert.That(async () => await refused.Coordinator.DeliverSignalAsync(run, signal, Json(7), "caller"))
-                    .Throws<InvalidOperationException>();
-                var stillWaiting = (await unaware.ReadRunOrKernelAsync(run))!;
-                await Assert.That(stillWaiting.NextNode).IsEqualTo("wait-sig");
-                await Assert.That(stillWaiting.TerminalOutcome).IsNull();
-                await refused.Source.DisposeAsync();
+                await HandleCountedCoordinatorAsync(run, signal, unaware);
             }
 
             await using var second = await PinnedProgramHostAsync(v2, schema, retained: FixtureActivation(v1, WaitProtocolBinding), retainedService: v1);
@@ -109,6 +103,17 @@ public sealed partial class WorkflowCoordinatorTests
         finally
         {
             await DropCarrierSchemasAsync(schema);
+        }
+
+        static async ValueTask HandleCountedCoordinatorAsync(WorkflowRunIdentity run, WorkflowSignal signal, Fixture unaware)
+        {
+            var refused = await CountedCoordinatorAsync(unaware);
+            await Assert.That(async () => await refused.Coordinator.DeliverSignalAsync(run, signal, Json(7), "caller"))
+                .Throws<InvalidOperationException>();
+            var stillWaiting = (await unaware.ReadRunOrKernelAsync(run))!;
+            await Assert.That(stillWaiting.NextNode).IsEqualTo("wait-sig");
+            await Assert.That(stillWaiting.TerminalOutcome).IsNull();
+            await refused.Source.DisposeAsync();
         }
     }
 

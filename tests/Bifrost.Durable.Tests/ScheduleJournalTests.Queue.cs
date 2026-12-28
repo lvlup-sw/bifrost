@@ -1,6 +1,7 @@
 using System.Xml.Linq;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Scheduling;
+using Bifrost.Postgres;
 using Bifrost.Services.Scheduling;
 
 namespace Bifrost.Durable.Tests;
@@ -45,10 +46,11 @@ public sealed partial class ScheduleJournalTests
         var admitted = await fixture.Bindings.DeliverAsync(journal, owner, now, Lease);
         var work = ((admitted ?? throw new InvalidOperationException("Expected non-null value.")).Receipt ?? throw new InvalidOperationException("Expected non-null value.")).WorkId;
         var allocator = new PostgresAllocator();
-        await using var connection = await source.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source);
+        var connection = connectionScope.Connection;
         await using var tx = await connection.BeginTransactionAsync();
         var lease = await allocator.ClaimAsync(tx, fixture.Tenant, work, TimeSpan.FromMinutes(1));
-        await tx.CommitAsync();
+        await FencedCommit.CommitOnceAsync(tx);
         await SendAsync("CreateQueue", "QueueName", name);
         try
         {
@@ -69,7 +71,7 @@ public sealed partial class ScheduleJournalTests
             await using var finish = await connection.BeginTransactionAsync();
             var outcome = await allocator.CompleteAsync(finish, fixture.Tenant, work, (lease ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId, new(AllocationOutcomeKind.Succeeded, "{}"));
             await Assert.That(outcome.Status).IsEqualTo(OutcomeStatus.Applied);
-            await finish.CommitAsync();
+            await FencedCommit.CommitOnceAsync(finish);
             await peer.ReconcileDueAsync(fixture.ServiceKey, now, 1);
             await Assert.That(await peer.ClaimAsync(fixture.ServiceKey, now, Lease)).IsNull();
             var history = await peer.ReadHistoryAsync(spec.Scope);

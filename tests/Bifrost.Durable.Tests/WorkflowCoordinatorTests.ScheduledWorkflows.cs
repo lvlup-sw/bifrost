@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Text.Json;
 
 using Bifrost.Contracts;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Bifrost.Builders;
@@ -40,7 +41,7 @@ public sealed partial class WorkflowCoordinatorTests
         var bindings = new PostgresScheduleBindings(compiled.Dispatcher, compiled.Digest,
             [ScheduleProjection.Create("flow.seed", number, FixtureFairnessJson.Default.Int32, SeedFlow)], []);
         var policy = new ProducerPolicy { Allowed = false };
-        await using var db = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        await using var db = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable)!);
         await new PostgresWorkflowScheduleJournal(db).InitializeAsync(ct);
         await using var fixture = await Fixture.StartAsync(service: compiled, customBindings: InvokeScheduledBindings, configureProducer: services =>
         {

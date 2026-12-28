@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
@@ -39,7 +40,7 @@ public sealed partial class WorkflowCoordinatorTests
         database.Host = IPAddress.Loopback.ToString();
         database.Port = ((IPEndPoint)listener.LocalEndpoint).Port;
         database.Pooling = false;
-        await using var proxied = NpgsqlDataSource.Create(database.ConnectionString);
+        await using var proxied = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         var transactions = new WorkflowTransactions(proxied, fixture.Documents, new WithoutThePoolKernel(services),
             NullLogger<WorkflowTransactions>.Instance, observer: cut);
         var uncertain = new DurableCoordinator(transactions, services.GetRequiredService<PostgresAllocator>(), catalog,
@@ -64,7 +65,8 @@ public sealed partial class WorkflowCoordinatorTests
         var component = new RecoveryComponentRequirement(completion.Tenant, RecoveryReferenceKind.SchemaReader,
             $"{completion.ActivationId}:coordinatorReaders:{receipt.Schema}", receipt.CodecDigest);
         var schemas = ImmutableHashSet.CreateBuilder<string>();
-        await using var snapshotConnection = await services.GetRequiredService<WorkflowTransactions>().DataSource.OpenConnectionAsync();
+        await using var snapshotConnectionScope = await WorkflowConnectionScope.OpenAsync(services.GetRequiredService<WorkflowTransactions>().DataSource);
+        var snapshotConnection = snapshotConnectionScope.Connection;
         await using var snapshot = await snapshotConnection.BeginTransactionAsync();
         var schema = prefix + "doc";
         await RecoveryPostgresSnapshot.ReadTerminalSchemasAsync(snapshot, schema, [component], schemas, timeout.Token);
@@ -83,7 +85,7 @@ public sealed partial class WorkflowCoordinatorTests
             "UPDATE bifrost_server.workflow_emission_receipt SET payload = jsonb_set(payload, ARRAY['messageVersion'], 'false'::jsonb) WHERE service_schema = $1",
             snapshotConnection,
             snapshot);
-        malformed.Parameters.AddWithValue(schema);
+        PgParamBuilder.For(malformed.Parameters).Text(schema);
         await malformed.ExecuteNonQueryAsync(timeout.Token);
         await Assert.ThrowsAsync<RecoveryAssemblyFailure>(() => RecoveryPostgresSnapshot.ReadTerminalSchemasAsync(
             snapshot, schema, [component], schemas, timeout.Token));
@@ -108,6 +110,14 @@ public sealed partial class WorkflowCoordinatorTests
         {
             while (true)
             {
+                if (await ProcessListenerAsync(listener, host, port, ct))
+                {
+                    return;
+                }
+            }
+
+            async ValueTask<bool> ProcessListenerAsync(TcpListener listener, string host, int port, CancellationToken ct)
+            {
                 using var downstream = await listener.AcceptTcpClientAsync(ct);
                 using var upstream = new Socket(SocketType.Stream, ProtocolType.Tcp);
                 await upstream.ConnectAsync(host, port, ct);
@@ -118,10 +128,12 @@ public sealed partial class WorkflowCoordinatorTests
                 int querySentAfterArm = 0;
                 var requests = ForwardClientAsync(client, server, () =>
                 {
-                    if (Volatile.Read(ref startupReady) == 1 && this.committedCommandPending)
+                    if (Volatile.Read(ref startupReady) != 1 || !this.committedCommandPending)
                     {
-                        Volatile.Write(ref querySentAfterArm, 1);
+                        return;
                     }
+
+                    Volatile.Write(ref querySentAfterArm, 1);
                 }, stop.Token);
                 try
                 {
@@ -131,20 +143,18 @@ public sealed partial class WorkflowCoordinatorTests
                     while ((count = await server.ReadAsync(bytes, ct)) != 0)
                     {
                         bool hasReadyForQueryIdle = readyMatcher.Advance(bytes.AsSpan(0, count));
-                        if (Volatile.Read(ref querySentAfterArm) == 1 && this.committedCommandPending)
+                        bool awaitingCommit = Volatile.Read(ref querySentAfterArm) == 1 && this.committedCommandPending;
+                        if (awaitingCommit && hasReadyForQueryIdle)
                         {
-                            if (hasReadyForQueryIdle)
-                            {
-                                return;
-                            }
+                            return true;
+                        }
 
+                        if (awaitingCommit)
+                        {
                             continue;
                         }
 
-                        if (hasReadyForQueryIdle)
-                        {
-                            Volatile.Write(ref startupReady, 1);
-                        }
+                        MarkStartupReady(ref startupReady, hasReadyForQueryIdle);
 
                         await client.WriteAsync(bytes.AsMemory(0, count), ct);
                     }
@@ -161,6 +171,16 @@ public sealed partial class WorkflowCoordinatorTests
                     }
                     catch (IOException) when (stop.IsCancellationRequested)
                     {
+                    }
+                }
+
+                return false;
+
+                static void MarkStartupReady(ref int startupReady, bool hasReadyForQueryIdle)
+                {
+                    if (hasReadyForQueryIdle)
+                    {
+                        Volatile.Write(ref startupReady, 1);
                     }
                 }
             }
@@ -192,12 +212,7 @@ public sealed partial class WorkflowCoordinatorTests
                     byte b = data[i];
                     if (b == marker[this.matched])
                     {
-                        this.matched++;
-                        if (this.matched == marker.Length)
-                        {
-                            found = true;
-                            this.matched = 0;
-                        }
+                        found |= this.MatchByte(marker.Length);
                     }
                     else
                     {
@@ -206,6 +221,18 @@ public sealed partial class WorkflowCoordinatorTests
                 }
 
                 return found;
+            }
+
+            private bool MatchByte(int length)
+            {
+                this.matched++;
+                if (this.matched != length)
+                {
+                    return false;
+                }
+
+                this.matched = 0;
+                return true;
             }
         }
     }

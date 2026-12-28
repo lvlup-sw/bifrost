@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Npgsql;
 
 using Bifrost.Durable.Workflow.Recovery;
@@ -12,8 +13,8 @@ public sealed partial class WorkflowCoordinatorTests
     [RecoveryRuntimeTests.IndependentRecoveryRequired]
     public async Task AuthenticatedWorkflowIngressCommitsItsExactIndependentReceiptWithTheRun()
     {
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new SupervisorRevocationAuthority());
         var epoch = await gate.InitializeAsync($"workflow-receipts-{Guid.NewGuid():N}");
         await using var fixture = await Fixture.StartAsync(recovery: new(gate, epoch));
@@ -33,11 +34,12 @@ public sealed partial class WorkflowCoordinatorTests
             WHERE installation = $1 AND epoch = $2 AND tenant = $3 AND scope = $4
               AND operation_id = $5 AND mutation = 0 AND disposition = 1
             """);
-        committed.Parameters.AddWithValue(epoch.Installation);
-        committed.Parameters.AddWithValue(epoch.Value);
-        committed.Parameters.AddWithValue(run.Tenant);
-        committed.Parameters.AddWithValue(run.Scope);
-        committed.Parameters.AddWithValue(failed.OperationId);
+        PgParamBuilder.For(committed.Parameters)
+            .Text(epoch.Installation)
+            .BigInt(epoch.Value)
+            .Text(run.Tenant)
+            .Text(run.Scope)
+            .Uuid(failed.OperationId);
         var committedPermit = (Guid)((await committed.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
         await Assert.That(committedPermit).IsNotEqualTo(failed.PermitId);
         await Assert.That(await CountAsync(committedPermit, failed.OperationId)).IsEqualTo(1L);
@@ -48,12 +50,13 @@ public sealed partial class WorkflowCoordinatorTests
                 SELECT count(*) FROM bifrost_allocation.ingress_receipt
                 WHERE permit_id = $1 AND operation_id = $2 AND installation = $3 AND epoch = $4 AND tenant = $5 AND scope = $6
                 """);
-            receipt.Parameters.AddWithValue(permit);
-            receipt.Parameters.AddWithValue(operation);
-            receipt.Parameters.AddWithValue(epoch.Installation);
-            receipt.Parameters.AddWithValue(epoch.Value);
-            receipt.Parameters.AddWithValue(run.Tenant);
-            receipt.Parameters.AddWithValue(run.Scope);
+            PgParamBuilder.For(receipt.Parameters)
+                .Uuid(permit)
+                .Uuid(operation)
+                .Text(epoch.Installation)
+                .BigInt(epoch.Value)
+                .Text(run.Tenant)
+                .Text(run.Scope);
             return (long)((await receipt.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
         }
     }

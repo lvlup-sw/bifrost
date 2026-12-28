@@ -2,6 +2,7 @@ using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Hosting;
 using Bifrost.Durable.Workflow;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 
@@ -51,20 +52,20 @@ public sealed partial class WorkflowCoordinatorTests
         try
         {
             var empty = new NpgsqlConnectionStringBuilder(server) { Database = name, Pooling = false };
-            await using var emptySource = NpgsqlDataSource.Create(empty.ConnectionString);
+            await using var emptySource = BifrostNpgsqlDataSourceDefaults.CreatePooled(empty.ConnectionString);
             var pending = await new DurableHealthCheck(emptySource, ["allocator"], null).CheckHealthAsync(new HealthCheckContext());
             await Assert.That(pending.Status).IsEqualTo(HealthStatus.Unhealthy);
             await Assert.That(pending.Data["store.allocator"]).IsEqualTo("empty");
 
             var missing = new NpgsqlConnectionStringBuilder(server) { Database = name + "_missing", Pooling = false };
-            await using var missingSource = NpgsqlDataSource.Create(missing.ConnectionString);
+            await using var missingSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(missing.ConnectionString);
             var unreachable = await new DurableHealthCheck(missingSource, ["allocator"], null).CheckHealthAsync(new HealthCheckContext());
             await Assert.That(unreachable.Status).IsEqualTo(HealthStatus.Unhealthy);
             await Assert.That(unreachable.Data["storage"]).IsEqualTo("unavailable");
         }
         finally
         {
-            await using var drop = fixture.Database.CreateCommand($"DROP DATABASE IF EXISTS {name} WITH (FORCE)");
+            await using var drop = fixture.Database.CreateCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(name)} WITH (FORCE)");
             await drop.ExecuteNonQueryAsync();
         }
     }
@@ -82,7 +83,8 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(health.Entries["bifrost.durable"].Data["listener"]).IsEqualTo("listening");
 
         var hostDataSource = DurableWorkflowRegistration.DataSource(scope.ServiceProvider);
-        await using var connection = await hostDataSource.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(hostDataSource);
+        var connection = connectionScope.Connection;
         await using var countPrepared = new NpgsqlCommand(
             """
             SELECT

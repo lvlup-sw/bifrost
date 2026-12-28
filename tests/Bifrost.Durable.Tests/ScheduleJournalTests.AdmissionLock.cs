@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Bifrost.Postgres;
 using Npgsql;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
@@ -26,25 +27,27 @@ public sealed partial class ScheduleJournalTests
         var claim = (await journal.ClaimAsync(spec.Scope.Service, now, TimeSpan.FromSeconds(10), ct))!;
         var route = new DurableJobRoute(Digest, Job, "lock-" + Guid.NewGuid().ToString("N"), new() { Pool = 2, PerTenant = 2 });
         var payload = JsonSerializer.SerializeToElement("authorized input");
-        await using var blocker = await source.OpenConnectionAsync(ct);
+        await using var blockerScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+        var blocker = blockerScope.Connection;
         await using (var create = new NpgsqlCommand("INSERT INTO bifrost_allocation.pool(pool) VALUES($1)", blocker))
         {
-            create.Parameters.AddWithValue(route.Pool);
+            PgParamBuilder.For(create.Parameters).Text(route.Pool);
             await create.ExecuteNonQueryAsync(ct);
         }
 
         await using var tx = await blocker.BeginTransactionAsync(ct);
         await using (var take = new NpgsqlCommand("SELECT pool FROM bifrost_allocation.pool WHERE pool=$1 FOR UPDATE", blocker, tx))
         {
-            take.Parameters.AddWithValue(route.Pool);
+            PgParamBuilder.For(take.Parameters).Text(route.Pool);
             await take.ExecuteScalarAsync(ct);
         }
 
         var waiting = journal.AdmitAsync(claim, route, payload, now, TimeSpan.FromSeconds(1), ct);
-        await using var observer = await source.OpenConnectionAsync(ct);
+        await using var observerScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+        var observer = observerScope.Connection;
         await using (var observe = new NpgsqlCommand("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))", observer))
         {
-            observe.Parameters.AddWithValue(blocker.ProcessID);
+            PgParamBuilder.For(observe.Parameters).Int(blocker.ProcessID);
             while (!Equals(await observe.ExecuteScalarAsync(ct), true)) await Task.Delay(10, ct);
         }
 
@@ -53,7 +56,7 @@ public sealed partial class ScheduleJournalTests
         {
             await using (var probe = new NpgsqlCommand("SELECT id FROM bifrost_schedule.occurrence WHERE id=$1 FOR UPDATE NOWAIT", observer))
             {
-                probe.Parameters.AddWithValue(claim.Occurrence.Id);
+                PgParamBuilder.For(probe.Parameters).Text(claim.Occurrence.Id);
                 await Assert.That((string?)await probe.ExecuteScalarAsync(ct)).IsEqualTo(claim.Occurrence.Id);
             }
 

@@ -60,10 +60,12 @@ public sealed partial class WorkflowCoordinatorTests
         {
             response.EnsureSuccessStatusCode();
             using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
-            await Assert.That(json.RootElement.GetProperty("entries").EnumerateArray().All(item =>
-                item.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal)
-                    .SequenceEqual(["attempt", "kind", "recordedAt", "sequence"]))).IsTrue();
+            await Assert.That(json.RootElement.GetProperty("entries").EnumerateArray().All(HasExpectedFields)).IsTrue();
         }
+
+        static bool HasExpectedFields(JsonElement item) =>
+            item.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal)
+                .SequenceEqual(["attempt", "kind", "recordedAt", "sequence"]);
 
         await Refused(otherActor, work);
         await Refused(otherTenant, work);

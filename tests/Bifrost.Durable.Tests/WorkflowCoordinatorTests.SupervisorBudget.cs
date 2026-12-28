@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 
 using Bifrost.Durable.Allocation;
@@ -81,10 +82,11 @@ public sealed partial class WorkflowCoordinatorTests
         await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits);
         runner.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
         var claim = await StartSupervisedAsync(fixture);
-        await using var holder = await fixture.Database.OpenConnectionAsync();
+        await using var holderScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
+        var holder = holderScope.Connection;
         await using (var hold = new Npgsql.NpgsqlCommand("SELECT pg_advisory_lock(hashtextextended($1, 76331))", holder))
         {
-            hold.Parameters.AddWithValue(limits.Budget);
+            PgParamBuilder.For(hold.Parameters).Text(limits.Budget);
             await hold.ExecuteNonQueryAsync();
         }
 
@@ -158,11 +160,13 @@ public sealed partial class WorkflowCoordinatorTests
         SupervisedClaim? takeover = null;
         runner.Interpose = async (call, _, _) =>
         {
-            if (call == "start" && takeover is null)
+            if (call != "start" || takeover is not null)
             {
-                await fixture.ExpireLeaseAsync(claim);
-                takeover = await replacement.ClaimAsync(claim.Address, claim.WorkId);
+                return;
             }
+
+            await fixture.ExpireLeaseAsync(claim);
+            takeover = await replacement.ClaimAsync(claim.Address, claim.WorkId);
         };
 
         var result = await supervisor.AdvanceAsync(claim);

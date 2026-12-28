@@ -4,6 +4,7 @@ using System.Net.Http.Headers;
 using Bifrost.AspNetCore;
 using Bifrost.Client;
 using Bifrost.Contracts;
+using Bifrost.Postgres;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -26,7 +27,7 @@ public sealed partial class WorkflowCoordinatorTests
         var database = "archive_" + Guid.NewGuid().ToString("N");
         var schema = portable ? "bifrost_v3_archive" : "bifrost_durable";
         var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
-        await using var admin = NpgsqlDataSource.Create(settings.ConnectionString);
+        await using var admin = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings.ConnectionString);
         await using (var create = admin.CreateCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(database)))
         {
             await create.ExecuteNonQueryAsync();
@@ -36,12 +37,12 @@ public sealed partial class WorkflowCoordinatorTests
         try
         {
             settings.Database = database;
-            await using var source = NpgsqlDataSource.Create(settings.ConnectionString);
+            await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings.ConnectionString);
             var work = new RetainedBifrostWork(schema, "pool/a", Guid.NewGuid());
             var actionId = Guid.NewGuid();
             await SeedArchiveAsync(source, work, actionId, portable);
             settings.Options = "-c default_transaction_read_only=on";
-            await using var readOnly = NpgsqlDataSource.Create(settings.ConnectionString);
+            await using var readOnly = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings.ConnectionString);
             var access = new ArchiveFixtureAccess();
             await using var app = CreateArchiveHost(readOnly, schema, keys, access);
             await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
@@ -114,8 +115,8 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(await client.SearchArchivedWorkAsync(query)).IsNull();
 
             await using var expire = source.CreateCommand($"""
-                DELETE FROM "{schema}".work_event;
-                UPDATE "{schema}".work SET history_expired = true;
+                DELETE FROM {PgIdentifier.Quote(schema)}.work_event;
+                UPDATE {PgIdentifier.Quote(schema)}.work SET history_expired = true;
                 """);
             await expire.ExecuteNonQueryAsync();
             http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "producer-fixture");
@@ -125,7 +126,7 @@ public sealed partial class WorkflowCoordinatorTests
         }
         finally
         {
-            await using var drop = admin.CreateCommand($"""DROP DATABASE "{database}" WITH (FORCE) """);
+            await using var drop = admin.CreateCommand($"""DROP DATABASE {PgIdentifier.Quote(database)} WITH (FORCE) """);
             await drop.ExecuteNonQueryAsync();
             keys.Delete(recursive: true);
         }
@@ -172,39 +173,44 @@ public sealed partial class WorkflowCoordinatorTests
         string schema = work.SourceSchema;
         await using var migration = source.CreateCommand(portable ? sql.Replace("bifrost_v3", schema, StringComparison.Ordinal) : sql);
         await migration.ExecuteNonQueryAsync();
-        await using var pool = source.CreateCommand($"""INSERT INTO "{schema}".pool (name) VALUES ($1)""");
-        pool.Parameters.AddWithValue(work.Pool);
+        await using var pool = source.CreateCommand($"""INSERT INTO {PgIdentifier.Quote(schema)}.pool (name) VALUES ($1)""");
+        PgParamBuilder.For(pool.Parameters).Text(work.Pool);
         await pool.ExecuteNonQueryAsync();
 
-        string extraColumns = portable ? ", policy_generation, stripe, virtual_rank, revision" : string.Empty;
-        string extraValues = portable ? ", 1, 0, 0, 2" : string.Empty;
-        await using var item = source.CreateCommand($"""
-            INSERT INTO "{schema}".work (pool, tenant, work_id, source, request_id, schema_version, work_class, payload, accepted_at, job_type{extraColumns})
-            VALUES ($1, 'tenant-test', $2, 0, 'original-request', 1, 0, jsonb_build_object(), now(), 'invoice'{extraValues}),
-                ($1, 'tenant-test', gen_random_uuid(), 0, 'another-request', 1, 0, jsonb_build_object(), now() - interval '1 minute', 'invoice'{extraValues})
+        await using var item = source.CreateCommand(portable ? $"""
+            INSERT INTO {PgIdentifier.Quote(schema)}.work (pool, tenant, work_id, source, request_id, schema_version, work_class, payload, accepted_at, job_type, policy_generation, stripe, virtual_rank, revision)
+            VALUES ($1, 'tenant-test', $2, 0, 'original-request', 1, 0, jsonb_build_object(), now(), 'invoice', 1, 0, 0, 2),
+                ($1, 'tenant-test', gen_random_uuid(), 0, 'another-request', 1, 0, jsonb_build_object(), now() - interval '1 minute', 'invoice', 1, 0, 0, 2)
+            """ : $"""
+            INSERT INTO {PgIdentifier.Quote(schema)}.work (pool, tenant, work_id, source, request_id, schema_version, work_class, payload, accepted_at, job_type)
+            VALUES ($1, 'tenant-test', $2, 0, 'original-request', 1, 0, jsonb_build_object(), now(), 'invoice'),
+                ($1, 'tenant-test', gen_random_uuid(), 0, 'another-request', 1, 0, jsonb_build_object(), now() - interval '1 minute', 'invoice')
             """);
-        item.Parameters.AddWithValue(work.Pool);
-        item.Parameters.AddWithValue(work.WorkId);
+        PgParamBuilder.For(item.Parameters)
+            .Text(work.Pool)
+            .Uuid(work.WorkId);
         await item.ExecuteNonQueryAsync();
         await using var audit = source.CreateCommand($"""
-            INSERT INTO "{schema}".work_action (pool, tenant, work_id, action_id, kind, actor, reason, evidence,
+            INSERT INTO {PgIdentifier.Quote(schema)}.work_action (pool, tenant, work_id, action_id, kind, actor, reason, evidence,
                 expected_revision, disposition, resulting_revision, state)
             VALUES ($1, 'tenant-test', $2, $3, 0, 'original-actor', 'operator-reason', 'held-receipt', 1, NULL, 2, 6)
             """);
-        audit.Parameters.AddWithValue(work.Pool);
-        audit.Parameters.AddWithValue(work.WorkId);
-        audit.Parameters.AddWithValue(actionId);
+        PgParamBuilder.For(audit.Parameters)
+            .Text(work.Pool)
+            .Uuid(work.WorkId)
+            .Uuid(actionId);
         await audit.ExecuteNonQueryAsync();
         var events = portable
             ? $"""
-                INSERT INTO "{schema}".work_event (work_id, revision, kind, recorded_at, attempts, state, action_id, wait_count, external_stop_evidence, failure_count, wait_reason, next_eligible_at, external_deadline, dependency_permit_held, external_stop_actor, failure_code)
+                INSERT INTO {PgIdentifier.Quote(schema)}.work_event (work_id, revision, kind, recorded_at, attempts, state, action_id, wait_count, external_stop_evidence, failure_count, wait_reason, next_eligible_at, external_deadline, dependency_permit_held, external_stop_actor, failure_code)
                 VALUES ($1, 1, 1, now(), 0, 0, NULL, 0, NULL, 0, NULL, NULL, NULL, false, NULL, NULL),
                     ($1, 2, 20, now(), 1, 7, $2, 17, 'stop-proof', 3, 'provider-busy', '2030-03-04T01:00Z', '2030-03-04T02:00Z', true, 'reviewer', 'provider-timeout')
                 """
-            : $"""UPDATE "{schema}".work SET state = 6, last_action_id = $2 WHERE work_id = $1""";
+            : $"""UPDATE {PgIdentifier.Quote(schema)}.work SET state = 6, last_action_id = $2 WHERE work_id = $1""";
         await using var history = source.CreateCommand(events);
-        history.Parameters.AddWithValue(work.WorkId);
-        history.Parameters.AddWithValue(actionId);
+        PgParamBuilder.For(history.Parameters)
+            .Uuid(work.WorkId)
+            .Uuid(actionId);
         await history.ExecuteNonQueryAsync();
     }
 }

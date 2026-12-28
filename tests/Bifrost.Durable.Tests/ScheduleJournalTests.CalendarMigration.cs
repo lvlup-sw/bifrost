@@ -1,5 +1,6 @@
 using Bifrost.Durable.Workflow.Scheduling;
 using Bifrost.Execution.Scheduling;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Scheduling;
 
@@ -75,10 +76,11 @@ public sealed partial class ScheduleJournalTests
                     SET body=jsonb_set(body,'{NextAt}',to_jsonb($1::text))
                     WHERE service=$2 AND tenant=$3 AND schedule_key=$4
                     """);
-                old.Parameters.AddWithValue("2026-03-08T03:00:00-04:00");
-                old.Parameters.AddWithValue(spec.Scope.Service);
-                old.Parameters.AddWithValue(spec.Scope.Tenant);
-                old.Parameters.AddWithValue(spec.Scope.Key);
+                PgParamBuilder.For(old.Parameters)
+                    .Text("2026-03-08T03:00:00-04:00")
+                    .Text(spec.Scope.Service)
+                    .Text(spec.Scope.Tenant)
+                    .Text(spec.Scope.Key);
                 await Assert.That(await old.ExecuteNonQueryAsync()).IsEqualTo(1);
             }
 

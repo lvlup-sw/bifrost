@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
@@ -34,7 +35,7 @@ public sealed partial class WorkflowCoordinatorTests
         var compiled = compiler.Service ?? throw new InvalidOperationException(string.Join(Environment.NewLine, compiler.Diagnostics));
         var bindings = new PostgresScheduleBindings(compiled.Dispatcher, compiled.Digest,
             [ScheduleProjection.Create("seed", seed, NullSeedJson.Default.JsonElement, NullSeed)], []);
-        await using var db = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var db = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
         await new PostgresWorkflowScheduleJournal(db).InitializeAsync();
         var shared = "park" + Guid.NewGuid().ToString("N");
         Task<Fixture> HostAsync() => Fixture.StartAsync(providerSchema: shared, service: compiled, customBindings: (_, args, _) => args[1],

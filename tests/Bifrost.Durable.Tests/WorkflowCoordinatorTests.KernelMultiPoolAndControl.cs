@@ -10,6 +10,7 @@ using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution.Continuation;
 using Bifrost.Execution;
+using Bifrost.Postgres;
 using Bifrost.Services.Compilation;
 using Bifrost.Services.Routes;
 using Bifrost.Services;
@@ -340,7 +341,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         try
         {
-            await using var source = new NpgsqlDataSourceBuilder(connectionString).ApplyBifrostDefaults().Build();
+            await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString);
             using var host = BuildMultiPoolHost(
                 source,
                 prefix,
@@ -352,23 +353,11 @@ public sealed partial class WorkflowCoordinatorTests
                 computePerTenantLimit: 1,
                 ingestHandler: (_, input, _, _) =>
                 {
-                    int next = input + 10;
-                    if (input >= 200)
-                    {
-                        secondFinishedIngest.TrySetResult();
-                    }
-
-                    return ValueTask.FromResult(next);
+                    return ResolveTrySetResult(secondFinishedIngest, input);
                 },
                 computeHandler: async (_, input, _, token) =>
                 {
-                    if (input < 200)
-                    {
-                        firstEnteredCompute.TrySetResult();
-                        await releaseFirstCompute.Task.WaitAsync(token);
-                    }
-
-                    return input + 100;
+                    return await TrySetResultAsync(firstEnteredCompute, releaseFirstCompute, input, token);
                 },
                 settleHandler: (_, input, _, _) => ValueTask.FromResult(input + 900));
 
@@ -435,6 +424,32 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await DropMultiPoolRowsAndSchemasAsync(sourceConnectionString: connectionString, prefix, [poolA, poolB, poolC]);
         }
+
+        static ValueTask<int> ResolveTrySetResult(TaskCompletionSource secondFinishedIngest, int input)
+        {
+            int next = input + 10;
+            if (input >= 200)
+            {
+                secondFinishedIngest.TrySetResult();
+            }
+
+            return ValueTask.FromResult(next);
+        }
+
+        static async ValueTask<int> TrySetResultAsync(
+            TaskCompletionSource firstEnteredCompute,
+            TaskCompletionSource releaseFirstCompute,
+            int input,
+            CancellationToken token)
+        {
+            if (input < 200)
+            {
+                firstEnteredCompute.TrySetResult();
+                await releaseFirstCompute.Task.WaitAsync(token);
+            }
+
+            return input + 100;
+        }
     }
 
     private static async Task<ZeroDispatchArmObservation> RunZeroDispatchArmAsync(
@@ -453,7 +468,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         try
         {
-            await using var source = new NpgsqlDataSourceBuilder(connectionString).ApplyBifrostDefaults().Build();
+            await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString);
             using var host = BuildZeroDispatchHost(source, prefix, tenant, useWorkflowKernel);
 
             await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
@@ -507,7 +522,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         try
         {
-            await using var source = new NpgsqlDataSourceBuilder(connectionString).ApplyBifrostDefaults().Build();
+            await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString);
             using var host = BuildMultiPoolHost(
                 source,
                 prefix,
@@ -555,12 +570,14 @@ public sealed partial class WorkflowCoordinatorTests
             }
             else
             {
-                await using var conn = await source.OpenConnectionAsync(ct);
+                await using var connScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+                var conn = connScope.Connection;
                 await using var findWorkCmd = new NpgsqlCommand(
                     "SELECT work_id FROM bifrost_allocation.intent WHERE tenant = $1 AND scope = $2 AND work_id IS NOT NULL LIMIT 1",
                     conn);
-                findWorkCmd.Parameters.AddWithValue(tenant);
-                findWorkCmd.Parameters.AddWithValue(started.Receipt.Scope);
+                PgParamBuilder.For(findWorkCmd.Parameters)
+                    .Text(tenant)
+                    .Text(started.Receipt.Scope);
                 activeWorkId = (Guid)(await findWorkCmd.ExecuteScalarAsync(ct))!;
             }
 
@@ -719,12 +736,14 @@ public sealed partial class WorkflowCoordinatorTests
                     .Bind(KernelMultiPoolCatalog.Jobs.ComputeV1, computeHandler)
                     .Bind(KernelMultiPoolCatalog.Jobs.SettleV1, settleHandler);
 
-                if (!useWorkflowKernel && superviseFallback)
+                if (useWorkflowKernel || !superviseFallback)
                 {
-                    var poller = options.Services.Single(d => d.ImplementationType == typeof(SupervisorPollingService));
-                    options.Services.Remove(poller);
-                    options.Services.AddSingleton<SupervisorPollingService>();
+                    return;
                 }
+
+                var poller = options.Services.Single(d => d.ImplementationType == typeof(SupervisorPollingService));
+                options.Services.Remove(poller);
+                options.Services.AddSingleton<SupervisorPollingService>();
             })
             .Build();
     }
@@ -791,19 +810,20 @@ public sealed partial class WorkflowCoordinatorTests
         await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
             async token =>
             {
-                await using var conn = await source.OpenConnectionAsync(token);
+                await using var connScope = await WorkflowConnectionScope.OpenAsync(source, token);
+                var conn = connScope.Connection;
                 await using var cmd = new NpgsqlCommand(
                     "SELECT count(*) FROM bifrost_server.workflow_queue WHERE pool = $1 AND queue_kind = 3",
                     conn);
-                cmd.Parameters.AddWithValue(pool);
+                PgParamBuilder.For(cmd.Parameters).Text(pool);
                 long count = (long)(await cmd.ExecuteScalarAsync(token))!;
-                if (count >= expectedMin)
+                if (count < expectedMin)
                 {
-                    found = count;
-                    return true;
+                    return false;
                 }
 
-                return false;
+                found = count;
+                return true;
             },
             TimeSpan.FromMinutes(1),
             ct);
@@ -815,11 +835,12 @@ public sealed partial class WorkflowCoordinatorTests
         string pool,
         CancellationToken ct)
     {
-        await using var conn = await source.OpenConnectionAsync(ct);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+        var conn = connScope.Connection;
         await using var cmd = new NpgsqlCommand(
             "SELECT COALESCE((SELECT active_count FROM bifrost_allocation.pool WHERE pool = $1), 0)",
             conn);
-        cmd.Parameters.AddWithValue(pool);
+        PgParamBuilder.For(cmd.Parameters).Text(pool);
         return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct));
     }
 
@@ -828,11 +849,12 @@ public sealed partial class WorkflowCoordinatorTests
         string[] pools,
         CancellationToken ct)
     {
-        await using var conn = await source.OpenConnectionAsync(ct);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+        var conn = connScope.Connection;
         await using var cmd = new NpgsqlCommand(
             "SELECT count(*) FROM bifrost_server.workflow_queue WHERE pool = ANY($1::text[])",
             conn);
-        cmd.Parameters.AddWithValue(pools);
+        PgParamBuilder.For(cmd.Parameters).TextArray(pools);
         return (long)(await cmd.ExecuteScalarAsync(ct))!;
     }
 
@@ -842,8 +864,8 @@ public sealed partial class WorkflowCoordinatorTests
         string[] extraPools)
     {
         await DropCarrierSchemasAsync(prefix);
-        await using var conn = new NpgsqlConnection(sourceConnectionString);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(sourceConnectionString);
+        var conn = connScope.Connection;
         await using var cmd = new NpgsqlCommand(
             """
             WITH q AS (
@@ -856,7 +878,7 @@ public sealed partial class WorkflowCoordinatorTests
             DELETE FROM bifrost_allocation.pool WHERE pool = ANY($1::text[])
             """,
             conn);
-        cmd.Parameters.AddWithValue(extraPools);
+        PgParamBuilder.For(cmd.Parameters).TextArray(extraPools);
         await cmd.ExecuteNonQueryAsync();
     }
 
