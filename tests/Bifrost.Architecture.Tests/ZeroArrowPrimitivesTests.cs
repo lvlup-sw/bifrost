@@ -225,6 +225,52 @@ public sealed class ZeroArrowPrimitivesTests
     }
 
     [Test]
+    public async Task BoundedNdjsonFrameReader_DrainConsumesBufferedDataAndHonorsTheStreamBudget()
+    {
+        using var stream = new MemoryStream("a\nb\n"u8.ToArray());
+        using var reader = new BoundedNdjsonFrameReader(stream, maxTotalBytes: 4);
+        await Assert.That(await reader.ReadNextFrameAsync()).IsNotNull();
+        await Assert.That(reader.HasBufferedBytes).IsTrue();
+        await reader.DrainAsync(CancellationToken.None);
+        await Assert.That(reader.HasBufferedBytes).IsFalse();
+        await Assert.That(reader.TotalBytesRead).IsEqualTo(4L);
+        await Assert.That(await reader.ReadNextFrameAsync()).IsNull();
+
+        using var overflow = new ByteAtATimeStream("a\nb\nx"u8.ToArray());
+        using var limited = new BoundedNdjsonFrameReader(overflow, maxTotalBytes: 4);
+        await Assert.That(await limited.ReadNextFrameAsync()).IsNotNull();
+        await Assert.That(async () => await limited.DrainAsync(CancellationToken.None)).Throws<InvalidDataException>();
+    }
+
+    [Test]
+    public async Task BoundedNdjsonFrameReader_CancellationStopsBufferedFramesAndUncooperativeDrain()
+    {
+        using var stream = new MemoryStream("a\nb\n"u8.ToArray());
+        using var reader = new BoundedNdjsonFrameReader(stream);
+        await Assert.That(await reader.ReadNextFrameAsync()).IsNotNull();
+        var canceled = new CancellationToken(canceled: true);
+        await Assert.That(async () => await reader.ReadNextFrameAsync(canceled)).Throws<OperationCanceledException>();
+
+        using var stop = new CancellationTokenSource();
+        using var producer = new CancelAfterOneReadStream(stop);
+        using var drain = new BoundedNdjsonFrameReader(producer);
+        await Assert.That(async () => await drain.DrainAsync(stop.Token)).Throws<OperationCanceledException>();
+        await Assert.That(producer.Reads).IsEqualTo(1);
+    }
+
+    private sealed class CancelAfterOneReadStream(CancellationTokenSource stop) : MemoryStream
+    {
+        public int Reads { get; private set; }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            this.Reads++;
+            stop.Cancel();
+            return ValueTask.FromResult(this.Reads == 1 ? 1 : 0);
+        }
+    }
+
+    [Test]
     public async Task NdjsonPipeReader_PreservesRecordsAfterBlankLinesInACompletedPipe()
     {
         var pipe = new Pipe();

@@ -81,9 +81,15 @@ internal sealed class BoundedNdjsonFrameReader : IDisposable
     public async ValueTask DrainAsync(CancellationToken cancellationToken)
     {
         var buffer = this.RequireBuffer();
+        this.bufStart = 0;
+        this.bufLen = 0;
+        this.scanned = 0;
         while (!this.eof)
         {
-            this.eof = await this.stream.ReadAsync(buffer, cancellationToken) == 0;
+            cancellationToken.ThrowIfCancellationRequested();
+            int count = this.LimitReadSize(buffer.Length);
+            int read = await this.stream.ReadAsync(buffer.AsMemory(0, count), cancellationToken);
+            this.RecordRead(read);
         }
     }
 
@@ -98,6 +104,7 @@ internal sealed class BoundedNdjsonFrameReader : IDisposable
         var buffer = this.RequireBuffer();
         while (true)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             int before = this.bufLen;
             if (this.TryExtractBufferedFrame(buffer, out var frame))
             {
@@ -289,27 +296,29 @@ internal sealed class BoundedNdjsonFrameReader : IDisposable
 
         int writableOffset = this.bufStart + this.bufLen;
         long frameBudget = (long)this.maxFrameBytes + (this.checkedBom ? 1 : 4) - this.bufLen;
-        int writableCount = (int)Math.Min(buffer.Length - writableOffset, frameBudget);
-        if (this.maxTotalBytes - this.totalReceived < writableCount)
-        {
-            writableCount = (int)(this.maxTotalBytes - this.totalReceived) + 1;
-        }
-
+        int writableCount = this.LimitReadSize((int)Math.Min(buffer.Length - writableOffset, frameBudget));
         int bytesRead = await this.stream.ReadAsync(buffer.AsMemory(writableOffset, writableCount), cancellationToken);
-        if (bytesRead == 0)
-        {
-            this.eof = true;
-            return buffer;
-        }
+        this.RecordRead(bytesRead);
+        this.bufLen += bytesRead;
+        return buffer;
+    }
 
+    /// <summary>Read at most one byte past the budget to distinguish EOF from an oversized stream.</summary>
+    private int LimitReadSize(int available)
+    {
+        long remaining = this.maxTotalBytes - this.totalReceived;
+        return remaining < available ? (int)remaining + 1 : available;
+    }
+
+    private void RecordRead(int bytesRead)
+    {
         if (bytesRead > this.maxTotalBytes - this.totalReceived)
         {
             throw new InvalidDataException($"NDJSON stream exceeds the {this.maxTotalBytes}-byte limit.");
         }
 
         this.totalReceived += bytesRead;
-        this.bufLen += bytesRead;
-        return buffer;
+        this.eof = bytesRead == 0;
     }
 
     private void CompactIfNeeded(byte[] buffer)
