@@ -1,5 +1,6 @@
 using System.Globalization;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Tests.Shared;
@@ -312,7 +313,7 @@ internal static class LockWaitHarness
             holderEnded = true;
             if (lockWaitCase.Release == LockWaitRelease.Commit)
             {
-                await holderTransaction.CommitAsync(cancellationToken);
+                await FencedCommit.CommitOnceAsync(holderTransaction, cancellationToken);
             }
             else
             {
@@ -382,7 +383,7 @@ internal static class LockWaitHarness
             holderEnded = true;
             if (interleaving.Release == LockWaitRelease.Commit)
             {
-                await holderTransaction.CommitAsync(cancellationToken);
+                await FencedCommit.CommitOnceAsync(holderTransaction, cancellationToken);
             }
             else
             {
@@ -489,8 +490,9 @@ internal static class LockWaitHarness
                     "AND position(@statement::text in query) > 0 ORDER BY pid LIMIT 1",
                     observer))
                 {
-                    command.Parameters.AddWithValue("first", firstProcessId);
-                    command.Parameters.AddWithValue("statement", interleaving.SecondStatement);
+                    PgParamBuilder.For(command.Parameters)
+                        .Int("first", firstProcessId)
+                        .Text("statement", interleaving.SecondStatement);
                     if (await command.ExecuteScalarAsync(phase.Token) is int[] blockers)
                     {
                         return blockers;
@@ -541,7 +543,7 @@ internal static class LockWaitHarness
     {
         await using NpgsqlCommand command = new(lockWaitCase.LeaseExpirySql, holder, holderTransaction);
         await using NpgsqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken) || await reader.IsDBNullAsync(0, cancellationToken))
+        if (!await reader.ReadAsync(cancellationToken) || PgRowReader.Over(reader).IsNull(0))
         {
             throw new LockWaitHarnessException(
                 $"{lockWaitCase.Name}: the holder found no lease expiry. The row has no live lease, so the case proves nothing.");
@@ -566,7 +568,7 @@ internal static class LockWaitHarness
             while (true)
             {
                 await using NpgsqlCommand command = new("SELECT cardinality(pg_blocking_pids(@follower)) > 0", observer);
-                command.Parameters.AddWithValue("follower", followerProcessId);
+                PgParamBuilder.For(command.Parameters).Int("follower", followerProcessId);
                 if (await command.ExecuteScalarAsync(phase.Token) is true)
                 {
                     break;
@@ -851,7 +853,7 @@ internal static class LockWaitHarness
             SELECT pid, query FROM waits WHERE blocker = @holder ORDER BY pid
             """,
             connection);
-        command.Parameters.AddWithValue("holder", holderProcessId);
+        PgParamBuilder.For(command.Parameters).Int("holder", holderProcessId);
         command.Parameters.Add(new NpgsqlParameter("statement", NpgsqlTypes.NpgsqlDbType.Text) { Value = (object?)blockedStatement ?? DBNull.Value });
         List<int> blocked = [];
         List<string> statements = [];

@@ -1,5 +1,6 @@
 using System.Globalization;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Tests.Shared;
@@ -54,8 +55,9 @@ internal sealed class LockWaitWorkloadRole : IAsyncDisposable
                     $"GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA \"{schema}\" TO {name}",
                     transaction);
                 await using NpgsqlCommand check = new("SELECT has_schema_privilege(@role, @schema, 'CREATE')", connection, transaction);
-                check.Parameters.AddWithValue("role", name);
-                check.Parameters.AddWithValue("schema", schema);
+                PgParamBuilder.For(check.Parameters)
+                    .Text("role", name)
+                    .Text("schema", schema);
                 if (await check.ExecuteScalarAsync() is true)
                 {
                     throw new LockWaitHarnessException(
@@ -63,7 +65,7 @@ internal sealed class LockWaitWorkloadRole : IAsyncDisposable
                 }
             }
 
-            await transaction.CommitAsync();
+            await FencedCommit.CommitOnceAsync(transaction);
         }
 
         int commandTimeoutSeconds = Math.Max(180, (int)Math.Ceiling(TestTiming.Deadline(TimeSpan.FromSeconds(60)).TotalSeconds));

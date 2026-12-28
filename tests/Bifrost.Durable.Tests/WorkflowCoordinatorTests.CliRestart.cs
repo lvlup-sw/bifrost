@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using Bifrost.Durable.Workflow;
+using Bifrost.Postgres;
 using Bifrost.Server;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -17,7 +18,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         RequireTool();
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
-        await using var source = NpgsqlDataSource.Create(database.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         var writer = new TaskLogJournal(source, "deployment", "tenant", text => text);
         await writer.InstallAsync();
         var task = new TaskLogIdentity(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), "branch", "fetch", 1, "worker");

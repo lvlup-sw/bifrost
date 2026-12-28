@@ -11,6 +11,7 @@ using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Npgsql;
 
@@ -101,13 +102,15 @@ public sealed partial class WorkflowCoordinatorTests
         WorkflowRunIdentity[] shared = [.. byName["join-then-work"], .. byName["child-then-work"]];
         var failures = new ConcurrentQueue<Exception>();
         Task apply;
-        await using (var holder = await page.Host.Database.OpenConnectionAsync())
-        await using (var hold = await holder.BeginTransactionAsync())
+        await using (var holderScope = await WorkflowConnectionScope.OpenAsync(page.Host.Database))
+        await using (var hold = await holderScope.Connection.BeginTransactionAsync())
         {
+            var holder = holderScope.Connection;
             await using var row = new NpgsqlCommand(
                 "SELECT 1 FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2 FOR NO KEY UPDATE", holder, hold);
-            row.Parameters.AddWithValue(page.Tenant);
-            row.Parameters.AddWithValue(held.Scope);
+            PgParamBuilder.For(row.Parameters)
+                .Text(page.Tenant)
+                .Text(held.Scope);
             await Assert.That(await row.ExecuteScalarAsync()).IsEqualTo(1);
 
             apply = page.ApplyAsync(ready, failures.Enqueue, CancellationToken.None);
@@ -188,11 +191,12 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(due.Count).IsEqualTo(2);
         var failures = new ConcurrentQueue<Exception>();
         Task apply;
-        await using (var holder = await page.Host.Database.OpenConnectionAsync())
-        await using (var hold = await holder.BeginTransactionAsync())
+        await using (var holderScope = await WorkflowConnectionScope.OpenAsync(page.Host.Database))
+        await using (var hold = await holderScope.Connection.BeginTransactionAsync())
         {
+            var holder = holderScope.Connection;
             await using var row = new NpgsqlCommand("SELECT 1 FROM bifrost_allocation.pool WHERE pool = $1 FOR NO KEY UPDATE", holder, hold);
-            row.Parameters.AddWithValue(page.Host.PhysicalPool);
+            PgParamBuilder.For(row.Parameters).Text(page.Host.PhysicalPool);
             await Assert.That(await row.ExecuteScalarAsync()).IsEqualTo(1);
 
             apply = page.ApplyAsync(due, failures.Enqueue, CancellationToken.None);

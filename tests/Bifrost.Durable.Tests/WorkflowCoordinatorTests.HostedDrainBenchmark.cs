@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Threading.Channels;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
@@ -67,7 +68,7 @@ public sealed partial class WorkflowCoordinatorTests
     private static async Task<DrainCell> RunDrainCellAsync(string admin, string mode, int runs, int slots, int workers, int batch)
     {
         string database = "drain_" + Guid.NewGuid().ToString("N")[..12];
-        await using (var control = NpgsqlDataSource.Create(admin))
+        await using (var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(admin))
         {
             await using var create = control.CreateCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(database));
             await create.ExecuteNonQueryAsync();
@@ -108,7 +109,7 @@ public sealed partial class WorkflowCoordinatorTests
         finally
         {
             NpgsqlConnection.ClearAllPools();
-            await using var control = NpgsqlDataSource.Create(admin);
+            await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(admin);
             await using var drop = control.CreateCommand($"DROP DATABASE IF EXISTS {database} WITH (FORCE)");
             await drop.ExecuteNonQueryAsync();
         }
@@ -121,7 +122,7 @@ public sealed partial class WorkflowCoordinatorTests
             return;
         }
 
-        await using var control = NpgsqlDataSource.Create(admin);
+        await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(admin);
         await using var reset = control.CreateCommand("SELECT pg_stat_statements_reset()");
         await reset.ExecuteNonQueryAsync();
     }
@@ -134,13 +135,13 @@ public sealed partial class WorkflowCoordinatorTests
             return;
         }
 
-        await using var control = NpgsqlDataSource.Create(admin);
+        await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(admin);
         await using var read = control.CreateCommand("""
             SELECT s.calls, round(s.total_exec_time::numeric, 1), s.rows, left(regexp_replace(s.query, '\s+', ' ', 'g'), 240)
             FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid
             WHERE d.datname = $1 ORDER BY s.calls DESC LIMIT 60
             """);
-        read.Parameters.AddWithValue(database);
+        PgParamBuilder.For(read.Parameters).Text(database);
         await using var rows = await read.ExecuteReaderAsync();
         await using var output = new StreamWriter(Path.Combine(directory, cell + ".tsv"));
         while (await rows.ReadAsync())
@@ -169,7 +170,8 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static async Task<(long Commits, long Wal)> ReadCountersAsync(NpgsqlDataSource source, string database)
     {
-        await using var connection = await source.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source);
+        var connection = connectionScope.Connection;
         await using (var flush = new NpgsqlCommand("SELECT pg_stat_force_next_flush()", connection))
         {
             await flush.ExecuteNonQueryAsync();
@@ -177,7 +179,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         await using var read = new NpgsqlCommand(
             "SELECT xact_commit, pg_wal_lsn_diff(pg_current_wal_lsn(), '0/0')::bigint FROM pg_stat_database WHERE datname = $1", connection);
-        read.Parameters.AddWithValue(database);
+        PgParamBuilder.For(read.Parameters).Text(database);
         await using var row = await read.ExecuteReaderAsync();
         await row.ReadAsync();
         return (row.GetInt64(0), row.GetInt64(1));
@@ -333,8 +335,8 @@ public sealed partial class WorkflowCoordinatorTests
             WorkflowTransactions transactions, PostgresAllocator allocator, CancellationToken cancellationToken)
         {
             IReadOnlyList<SupervisionCandidate> candidates;
-            await using (var connection = await fixture.Database.OpenConnectionAsync(cancellationToken))
-            await using (var read = await connection.BeginTransactionAsync(cancellationToken))
+            await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(fixture.Database, cancellationToken))
+            await using (var read = await connectionScope.Connection.BeginTransactionAsync(cancellationToken))
             {
                 candidates = await PostgresAllocator.ReadSupervisionCandidatesAsync(read, [fixture.PhysicalPool], Guid.Empty, 8, cancellationToken);
             }

@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using Bifrost.AspNetCore;
 using Bifrost.Client;
+using Bifrost.Postgres;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -32,7 +33,7 @@ public sealed partial class WorkflowCoordinatorTests
         var ct = timeout.Token;
         var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("BIFROST_TEST_HISTORICAL_WORK_CONN"))
             { Options = "-c default_transaction_read_only=on" };
-        await using var archive = NpgsqlDataSource.Create(settings.ConnectionString);
+        await using var archive = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings.ConnectionString);
         var historical = new List<HistoricalWorkIdentity>();
         await using (var read = archive.CreateCommand("""
             SELECT work_id, request_id, job_type, schema_version, revision, payload_text FROM bifrost_durable.work

@@ -1,5 +1,6 @@
 using Bifrost.Durable.Workflow.Scheduling;
 using Bifrost.Execution.Scheduling;
+using Bifrost.Postgres;
 using Bifrost.Services.Scheduling;
 using System.Text.Json;
 using Bifrost.Execution;
@@ -27,7 +28,7 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task CentralFailureObserverIsIsolated()
     {
         await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         var seen = new ConcurrentQueue<Guid>();
         using var diagnostics = new ExecutionDiagnostics(source, [], failure =>
         {
@@ -50,7 +51,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(seen.Count).IsEqualTo(1);
         var pending = RunCustomAction(Guid.NewGuid());
         await diagnostics.EnqueueFailureAsync("tenant-test", pending, default);
-        await using var reopened = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var reopened = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         using var replacement = new ExecutionDiagnostics(reopened, [], failure => seen.Enqueue(failure.LaunchId));
         var drained = await Task.WhenAll(replacement.ReplayPendingAsync(10), diagnostics.ReplayPendingAsync(10));
         await Assert.That(drained.Sum()).IsEqualTo(1);
@@ -84,7 +85,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Property("Consumer", "248")]
     public async Task MetricDimensionsStayBounded()
     {
-        await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
         using var metrics = new ExecutionDiagnostics(source, ["orders", "reports"], _ => { });
         var observed = new ConcurrentDictionary<string, long>();
         using var listener = new MeterListener
@@ -125,7 +126,7 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task LogicalDurationCountsOnce()
     {
         await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         var elapsed = new ConcurrentQueue<double>();
         using var listener = new MeterListener
         {
@@ -167,7 +168,7 @@ public sealed partial class WorkflowCoordinatorTests
         var document = (await host.ReadRunAsync(run)) ?? throw new InvalidOperationException("Expected non-null value.");
         var finish = ((await host.FindOutcomeAsync(run.Tenant, work, 1)) ?? throw new InvalidOperationException("Expected non-null value.")).RecordedAt;
         await first.ReportDurationAsync(run.Tenant, document.Id, document.Inputs.CapturedAt, finish);
-        await using var reopened = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var reopened = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         using var peer = new ExecutionDiagnostics(reopened, [], _ => { });
         await peer.ReportDurationAsync(run.Tenant, document.Id, document.Inputs.CapturedAt, finish);
         await Assert.That(elapsed.Single()).IsEqualTo((finish - clock).TotalSeconds);

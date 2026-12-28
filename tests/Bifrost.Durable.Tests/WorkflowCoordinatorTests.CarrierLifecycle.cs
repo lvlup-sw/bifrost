@@ -12,6 +12,7 @@ using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Microsoft.Extensions.DependencyInjection;
@@ -125,8 +126,9 @@ public sealed partial class WorkflowCoordinatorTests
                 FROM bifrost_server.workflow_run
                 WHERE tenant = $1 AND scope = $2 AND status = 'Running'
                 """);
-            check.Parameters.AddWithValue(run.Tenant);
-            check.Parameters.AddWithValue(run.Scope);
+            PgParamBuilder.For(check.Parameters)
+                .Text(run.Tenant)
+                .Text(run.Scope);
             await Assert.That(await check.ExecuteScalarAsync(ct) is true).IsTrue()
                 .Because("the replacement host must be able to reclaim the interrupted step immediately");
         }
@@ -459,7 +461,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(await OpenKernelSlotCountAsync(baseConn, run)).IsEqualTo(1L)
                 .Because("the simulated crash left an orphaned workflow_slot row for the settled run");
 
-            await using var probe = NpgsqlDataSource.Create(baseConn);
+            await using var probe = BifrostNpgsqlDataSourceDefaults.CreatePooled(baseConn);
             var wake = new WorkflowWakeScope(probe, service, () => [new(pool, 1, 1)], [], () => true);
             await Assert.That(await WorkflowWakePlan.ReadAsync(wake, null, ct)).IsTypeOf<WorkflowWakePlan.Ready>();
 
@@ -479,16 +481,17 @@ public sealed partial class WorkflowCoordinatorTests
             }
 
             await Assert.That(await WorkflowWakePlan.ReadAsync(wake, null, ct)).IsTypeOf<WorkflowWakePlan.Idle>();
-            await using var verify = new NpgsqlConnection(baseConn);
-            await verify.OpenAsync(ct);
+            await using var verifyScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConn, ct);
+            var verify = verifyScope.Connection;
             await using var cmd = new NpgsqlCommand(
                 """
                 SELECT (SELECT active_count FROM bifrost_allocation.pool WHERE pool = $1),
                        coalesce((SELECT active_count FROM bifrost_allocation.pool_tenant_active WHERE pool = $1 AND tenant = $2), 0)
                 """,
                 verify);
-            cmd.Parameters.AddWithValue(pool);
-            cmd.Parameters.AddWithValue(run.Tenant);
+            PgParamBuilder.For(cmd.Parameters)
+                .Text(pool)
+                .Text(run.Tenant);
             await using var reader = await cmd.ExecuteReaderAsync(ct);
             await Assert.That(await reader.ReadAsync(ct)).IsTrue();
             await Assert.That(reader.GetInt32(0)).IsEqualTo(0).Because("the recovered slot returns to pool.active_count");
@@ -700,10 +703,10 @@ public sealed partial class WorkflowCoordinatorTests
                 """;
             var sampler = Task.Run(async () =>
             {
-                await using var connection = new NpgsqlConnection(baseConn);
-                await connection.OpenAsync(sampling.Token);
+                await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConn, sampling.Token);
+                var connection = connectionScope.Connection;
                 await using var cmd = new NpgsqlCommand(leasedQuery, connection);
-                cmd.Parameters.AddWithValue(host.PhysicalPool);
+                PgParamBuilder.For(cmd.Parameters).Text(host.PhysicalPool);
                 while (!sampling.IsCancellationRequested)
                 {
                     long leased = (long)(await cmd.ExecuteScalarAsync(sampling.Token))!;
@@ -861,26 +864,27 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static async Task<long> OpenKernelSlotCountAsync(string connection, WorkflowRunIdentity run)
     {
-        await using var conn = new NpgsqlConnection(connection);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connection);
+        var conn = connScope.Connection;
         await using var cmd = new NpgsqlCommand(
             "SELECT count(*) FROM bifrost_server.workflow_slot WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4",
             conn);
-        cmd.Parameters.AddWithValue(run.Tenant);
-        cmd.Parameters.AddWithValue(run.Workflow.Name);
-        cmd.Parameters.AddWithValue(run.Workflow.Version);
-        cmd.Parameters.AddWithValue(run.Scope);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(run.Tenant)
+            .Text(run.Workflow.Name)
+            .Int(run.Workflow.Version)
+            .Text(run.Scope);
         return (long)(await cmd.ExecuteScalarAsync())!;
     }
 
     private static async Task<int> ExecuteAsync(string connection, string sql, params object[] parameters)
     {
-        await using var conn = new NpgsqlConnection(connection);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connection);
+        var conn = connScope.Connection;
         await using var cmd = new NpgsqlCommand(sql, conn);
         foreach (var parameter in parameters)
         {
-            cmd.Parameters.AddWithValue(parameter);
+            PgParamBuilder.For(cmd.Parameters).Dynamic(parameter);
         }
 
         return await cmd.ExecuteNonQueryAsync();

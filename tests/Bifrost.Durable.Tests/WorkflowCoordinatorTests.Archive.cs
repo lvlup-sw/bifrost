@@ -4,6 +4,7 @@ using System.Net.Http.Headers;
 using Bifrost.AspNetCore;
 using Bifrost.Client;
 using Bifrost.Contracts;
+using Bifrost.Postgres;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -26,7 +27,7 @@ public sealed partial class WorkflowCoordinatorTests
         var database = "archive_" + Guid.NewGuid().ToString("N");
         var schema = portable ? "bifrost_v3_archive" : "bifrost_durable";
         var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
-        await using var admin = NpgsqlDataSource.Create(settings.ConnectionString);
+        await using var admin = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings.ConnectionString);
         await using (var create = admin.CreateCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(database)))
         {
             await create.ExecuteNonQueryAsync();
@@ -36,12 +37,12 @@ public sealed partial class WorkflowCoordinatorTests
         try
         {
             settings.Database = database;
-            await using var source = NpgsqlDataSource.Create(settings.ConnectionString);
+            await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings.ConnectionString);
             var work = new RetainedBifrostWork(schema, "pool/a", Guid.NewGuid());
             var actionId = Guid.NewGuid();
             await SeedArchiveAsync(source, work, actionId, portable);
             settings.Options = "-c default_transaction_read_only=on";
-            await using var readOnly = NpgsqlDataSource.Create(settings.ConnectionString);
+            await using var readOnly = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings.ConnectionString);
             var access = new ArchiveFixtureAccess();
             await using var app = CreateArchiveHost(readOnly, schema, keys, access);
             await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
@@ -173,7 +174,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var migration = source.CreateCommand(portable ? sql.Replace("bifrost_v3", schema, StringComparison.Ordinal) : sql);
         await migration.ExecuteNonQueryAsync();
         await using var pool = source.CreateCommand($"""INSERT INTO "{schema}".pool (name) VALUES ($1)""");
-        pool.Parameters.AddWithValue(work.Pool);
+        PgParamBuilder.For(pool.Parameters).Text(work.Pool);
         await pool.ExecuteNonQueryAsync();
 
         string extraColumns = portable ? ", policy_generation, stripe, virtual_rank, revision" : string.Empty;
@@ -183,17 +184,19 @@ public sealed partial class WorkflowCoordinatorTests
             VALUES ($1, 'tenant-test', $2, 0, 'original-request', 1, 0, jsonb_build_object(), now(), 'invoice'{extraValues}),
                 ($1, 'tenant-test', gen_random_uuid(), 0, 'another-request', 1, 0, jsonb_build_object(), now() - interval '1 minute', 'invoice'{extraValues})
             """);
-        item.Parameters.AddWithValue(work.Pool);
-        item.Parameters.AddWithValue(work.WorkId);
+        PgParamBuilder.For(item.Parameters)
+            .Text(work.Pool)
+            .Uuid(work.WorkId);
         await item.ExecuteNonQueryAsync();
         await using var audit = source.CreateCommand($"""
             INSERT INTO "{schema}".work_action (pool, tenant, work_id, action_id, kind, actor, reason, evidence,
                 expected_revision, disposition, resulting_revision, state)
             VALUES ($1, 'tenant-test', $2, $3, 0, 'original-actor', 'operator-reason', 'held-receipt', 1, NULL, 2, 6)
             """);
-        audit.Parameters.AddWithValue(work.Pool);
-        audit.Parameters.AddWithValue(work.WorkId);
-        audit.Parameters.AddWithValue(actionId);
+        PgParamBuilder.For(audit.Parameters)
+            .Text(work.Pool)
+            .Uuid(work.WorkId)
+            .Uuid(actionId);
         await audit.ExecuteNonQueryAsync();
         var events = portable
             ? $"""
@@ -203,8 +206,9 @@ public sealed partial class WorkflowCoordinatorTests
                 """
             : $"""UPDATE "{schema}".work SET state = 6, last_action_id = $2 WHERE work_id = $1""";
         await using var history = source.CreateCommand(events);
-        history.Parameters.AddWithValue(work.WorkId);
-        history.Parameters.AddWithValue(actionId);
+        PgParamBuilder.For(history.Parameters)
+            .Uuid(work.WorkId)
+            .Uuid(actionId);
         await history.ExecuteNonQueryAsync();
     }
 }

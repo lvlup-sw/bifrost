@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Bifrost.Builders;
@@ -93,8 +94,9 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await CountEmissionReceiptsAsync()).IsEqualTo(1L);
         await Assert.That(await CountProbeAsync(nameof(ProbePublicationIntent))).IsEqualTo(1L);
         await Assert.That(await CountProbeAsync(nameof(ProbePublisherDelivery))).IsEqualTo(1L);
-        await using (var probeConn = await restarted.Database.OpenConnectionAsync())
+        await using (var probeConnScope = await WorkflowConnectionScope.OpenAsync(restarted.Database))
         {
+            var probeConn = probeConnScope.Connection;
             var intent = await TerminalProbeStore.LoadAsync<ProbePublicationIntent>(probeConn, null, restarted.Documents.SchemaName, crash.Emission, default);
             await Assert.That(intent!.Candidate).IsEqualTo(digest);
         }
@@ -110,48 +112,49 @@ public sealed partial class WorkflowCoordinatorTests
 
         async Task<long> CountEmissionReceiptsAsync(string predicate = "TRUE")
         {
-            await using var inspect = NpgsqlDataSource.Create(connection);
+            await using var inspect = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
             await using var command = inspect.CreateCommand(
                 $"SELECT count(*) FROM bifrost_server.workflow_emission_receipt WHERE service_schema = $1 AND ({predicate})");
-            command.Parameters.AddWithValue(schema + "doc");
+            PgParamBuilder.For(command.Parameters).Text(schema + "doc");
             return (long)(await command.ExecuteScalarAsync())!;
         }
 
         async Task<long> CountKernelApprovalAsync(string predicate)
         {
-            await using var inspect = NpgsqlDataSource.Create(connection);
+            await using var inspect = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
             await using var command = inspect.CreateCommand(
                 $"SELECT count(*) FROM bifrost_server.workflow_approval WHERE tenant = $1 AND scope = $2 AND ({predicate})");
-            command.Parameters.AddWithValue(open.Run.Tenant);
-            command.Parameters.AddWithValue(open.Run.Scope);
+            PgParamBuilder.For(command.Parameters)
+                .Text(open.Run.Tenant)
+                .Text(open.Run.Scope);
             return (long)(await command.ExecuteScalarAsync())!;
         }
 
         async Task<long> CountKernelRunAsync(string predicate)
         {
-            await using var inspect = NpgsqlDataSource.Create(connection);
+            await using var inspect = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
             await using var command = inspect.CreateCommand(
                 $"SELECT count(*) FROM bifrost_server.workflow_run WHERE service_schema = $1 AND ({predicate})");
-            command.Parameters.AddWithValue(schema + "doc");
+            PgParamBuilder.For(command.Parameters).Text(schema + "doc");
             return (long)(await command.ExecuteScalarAsync())!;
         }
 
         async Task<long> CountProbeAsync(string kind)
         {
-            await using var inspect = NpgsqlDataSource.Create(connection);
+            await using var inspect = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
             await using var command = inspect.CreateCommand(
                 $"""SELECT count(*) FROM "{schema}doc".terminal_probe_record WHERE kind = $1""");
-            command.Parameters.AddWithValue(kind);
+            PgParamBuilder.For(command.Parameters).Text(kind);
             return (long)(await command.ExecuteScalarAsync())!;
         }
 
         async Task<long> CountAsync(string table, string predicate = "TRUE", params object[] arguments)
         {
-            await using var inspect = NpgsqlDataSource.Create(connection);
+            await using var inspect = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
             await using var command = inspect.CreateCommand($"SELECT count(*) FROM {schema}{table} WHERE {predicate}");
             foreach (var argument in arguments)
             {
-                command.Parameters.AddWithValue(argument);
+                PgParamBuilder.For(command.Parameters).Dynamic(argument);
             }
 
             return (long)(await command.ExecuteScalarAsync())!;
@@ -278,7 +281,8 @@ public sealed partial class WorkflowCoordinatorTests
                     options.ListenToPostgresqlQueue("publisher").UseDurableInbox();
                 }
             });
-        await using var conn = await fixture.Database.OpenConnectionAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
+        var conn = connScope.Connection;
         await TerminalProbeStore.EnsureTableAsync(conn, null, fixture.Documents.SchemaName, default);
         return fixture;
     }

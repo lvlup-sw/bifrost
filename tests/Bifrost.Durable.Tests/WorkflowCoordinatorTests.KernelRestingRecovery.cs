@@ -15,6 +15,7 @@ using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Microsoft.Extensions.DependencyInjection;
@@ -58,8 +59,9 @@ public sealed partial class WorkflowCoordinatorTests
 
         try
         {
-            await using var source = NpgsqlDataSource.Create(connection);
-            await using var caller = await source.OpenConnectionAsync();
+            await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
+            await using var callerScope = await WorkflowConnectionScope.OpenAsync(source);
+            var caller = callerScope.Connection;
             await using (var callerTx = await caller.BeginTransactionAsync(IsolationLevel.ReadCommitted))
             {
                 await using (var first = await RestingFixtureAsync(service, schema, policy))
@@ -71,13 +73,13 @@ public sealed partial class WorkflowCoordinatorTests
                     pool = first.PhysicalPool;
                 }
 
-                await callerTx.CommitAsync();
+                await FencedCommit.CommitOnceAsync(callerTx);
             }
 
             await using (var queued = source.CreateCommand(
                 "SELECT count(*), min(pool), max(pool) FROM bifrost_server.workflow_queue WHERE tenant = $1 AND queue_kind = 0"))
             {
-                queued.Parameters.AddWithValue(tenant);
+                PgParamBuilder.For(queued.Parameters).Text(tenant);
                 await using var reader = await queued.ExecuteReaderAsync();
                 await Assert.That(await reader.ReadAsync()).IsTrue();
                 await Assert.That(reader.GetInt64(0)).IsEqualTo(2L);
@@ -87,7 +89,8 @@ public sealed partial class WorkflowCoordinatorTests
 
             var limits = (new WorkflowPendingLimits { Pool = 65_536, PerTenant = 65_536 }, new AllocationLimits { Pool = 128, PerTenant = 128 });
             string ordering = limits.Item2.OrderingIdentity;
-            await using var claimConnection = await source.OpenConnectionAsync();
+            await using var claimConnectionScope = await WorkflowConnectionScope.OpenAsync(source);
+            var claimConnection = claimConnectionScope.Connection;
             var expiring = (await new WaitProtocolKernel(source, documentSchema, pool, TimeSpan.FromSeconds(1), ordering)
                 .ClaimQueuedLeasesOnConnectionAsync(claimConnection, pool, limits.Item1, limits.Item2, 1, CancellationToken.None)).Single();
             var held = (await new WaitProtocolKernel(source, documentSchema, pool, TimeSpan.FromHours(1), ordering)
@@ -142,7 +145,8 @@ public sealed partial class WorkflowCoordinatorTests
             await using var fixture = await RestingFixtureAsync(
                 RestingService(), schema, policy, Environment.GetEnvironmentVariable(ConnectionVariable)! + ";Application Name=" + application);
             var client = new DurableWorkflowClient(fixture.Coordinator, policy, principal, JsonSerializerOptions.Web);
-            await using var caller = await fixture.Database.OpenConnectionAsync();
+            await using var callerScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
+            var caller = callerScope.Connection;
             WorkflowRunIdentity run;
             await using (var openTx = await caller.BeginTransactionAsync(IsolationLevel.ReadCommitted))
             {
@@ -151,8 +155,9 @@ public sealed partial class WorkflowCoordinatorTests
                 await using (var inside = new NpgsqlCommand(
                     "SELECT current_node FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2", caller, openTx))
                 {
-                    inside.Parameters.AddWithValue(tenant);
-                    inside.Parameters.AddWithValue(run.Scope);
+                    PgParamBuilder.For(inside.Parameters)
+                        .Text(tenant)
+                        .Text(run.Scope);
                     await Assert.That(await inside.ExecuteScalarAsync()).IsEqualTo("gate");
                 }
 
@@ -164,7 +169,7 @@ public sealed partial class WorkflowCoordinatorTests
                 await openTx.SaveAsync("control");
                 await using (var holdPool = new NpgsqlCommand("SELECT 1 FROM bifrost_allocation.pool WHERE pool = $1 FOR UPDATE", caller, openTx))
                 {
-                    holdPool.Parameters.AddWithValue(fixture.PhysicalPool);
+                    PgParamBuilder.For(holdPool.Parameters).Text(fixture.PhysicalPool);
                     await Assert.That(await holdPool.ExecuteScalarAsync()).IsEqualTo(1);
                 }
 
@@ -183,7 +188,7 @@ public sealed partial class WorkflowCoordinatorTests
                 await openTx.RollbackAsync("control");
                 await Assert.That(await delayed is WorkflowStartResult.Accepted).IsTrue();
 
-                await openTx.CommitAsync();
+                await FencedCommit.CommitOnceAsync(openTx);
                 await staged.AfterCommitAsync();
             }
 
@@ -229,8 +234,9 @@ public sealed partial class WorkflowCoordinatorTests
 
         try
         {
-            await using var source = NpgsqlDataSource.Create(connection);
-            await using var caller = await source.OpenConnectionAsync();
+            await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
+            await using var callerScope = await WorkflowConnectionScope.OpenAsync(source);
+            var caller = callerScope.Connection;
             await using (var callerTx = await caller.BeginTransactionAsync(IsolationLevel.ReadCommitted))
             {
                 await using (var first = await RestingFixtureAsync(service, schema, policy))
@@ -241,19 +247,20 @@ public sealed partial class WorkflowCoordinatorTests
                     documentSchema = first.Documents.Options.DatabaseSchemaName;
                 }
 
-                await callerTx.CommitAsync();
+                await FencedCommit.CommitOnceAsync(callerTx);
             }
 
             string pool;
             await using (var queued = source.CreateCommand("SELECT min(pool) FROM bifrost_server.workflow_queue WHERE tenant = $1 AND queue_kind = 0"))
             {
-                queued.Parameters.AddWithValue(tenant);
+                PgParamBuilder.For(queued.Parameters).Text(tenant);
                 pool = (string)(await queued.ExecuteScalarAsync())!;
             }
 
             var limits = (new WorkflowPendingLimits { Pool = 64, PerTenant = 16 }, new AllocationLimits { Pool = 128, PerTenant = 128 });
             string ordering = limits.Item2.OrderingIdentity;
-            await using var claimConnection = await source.OpenConnectionAsync();
+            await using var claimConnectionScope = await WorkflowConnectionScope.OpenAsync(source);
+            var claimConnection = claimConnectionScope.Connection;
             double scale = TestTiming.Scale;
             var lost = (await new WaitProtocolKernel(source, documentSchema, pool, TimeSpan.FromSeconds(4) * scale, ordering)
                 .ClaimQueuedLeasesOnConnectionAsync(claimConnection, pool, limits.Item1, limits.Item2, 1, CancellationToken.None)).Single();
@@ -264,9 +271,10 @@ public sealed partial class WorkflowCoordinatorTests
             await using (var still = source.CreateCommand(
                 "SELECT lease_id = $3 AND lease_expires_at > clock_timestamp() FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2"))
             {
-                still.Parameters.AddWithValue(tenant);
-                still.Parameters.AddWithValue(lost.Run.Scope);
-                still.Parameters.AddWithValue(lost.Grant.Lease!.LeaseId);
+                PgParamBuilder.For(still.Parameters)
+                    .Text(tenant)
+                    .Text(lost.Run.Scope)
+                    .Uuid(lost.Grant.Lease!.LeaseId);
                 await Assert.That(await still.ExecuteScalarAsync() is true).IsTrue();
             }
 
@@ -280,8 +288,9 @@ public sealed partial class WorkflowCoordinatorTests
                 WHERE wr.tenant = $1 AND wr.scope = $2
                 """))
             {
-                attempts.Parameters.AddWithValue(tenant);
-                attempts.Parameters.AddWithValue(lost.Run.Scope);
+                PgParamBuilder.For(attempts.Parameters)
+                    .Text(tenant)
+                    .Text(lost.Run.Scope);
                 await Assert.That(await attempts.ExecuteScalarAsync()).IsEqualTo("6");
             }
 
@@ -315,9 +324,9 @@ public sealed partial class WorkflowCoordinatorTests
 
         try
         {
-            await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
-            await using (var caller = await source.OpenConnectionAsync())
-            await using (var callerTx = await caller.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+            await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+            await using (var callerScope = await WorkflowConnectionScope.OpenAsync(source))
+            await using (var callerTx = await callerScope.Connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
             {
                 await using (var first = await RestingFixtureAsync(service, schema, policy))
                 {
@@ -326,7 +335,7 @@ public sealed partial class WorkflowCoordinatorTests
                     await Assert.That(await client.StageStartAsync(handle, 4, "control", callerTx) is StagedWorkflowStart<int>.Accepted).IsTrue();
                 }
 
-                await callerTx.CommitAsync();
+                await FencedCommit.CommitOnceAsync(callerTx);
             }
 
             string dropped;
@@ -337,13 +346,13 @@ public sealed partial class WorkflowCoordinatorTests
                 RETURNING scope
                 """))
             {
-                drop.Parameters.AddWithValue(tenant);
+                PgParamBuilder.For(drop.Parameters).Text(tenant);
                 dropped = (string)(await drop.ExecuteScalarAsync())!;
             }
 
             await using (var left = source.CreateCommand("SELECT count(*) FROM bifrost_server.workflow_queue WHERE tenant = $1 AND queue_kind = 0"))
             {
-                left.Parameters.AddWithValue(tenant);
+                PgParamBuilder.For(left.Parameters).Text(tenant);
                 await Assert.That((long)(await left.ExecuteScalarAsync())!).IsEqualTo(1L);
             }
 
@@ -400,7 +409,7 @@ public sealed partial class WorkflowCoordinatorTests
             {
             }
 
-            await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+            await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable)!);
             var duties = new List<(string Position, DurableDuty Duty)>();
             foreach (var field in typeof(WorkflowDurablePosition).GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static))
             {
@@ -441,8 +450,9 @@ public sealed partial class WorkflowCoordinatorTests
                 string[] parts = function.Split('.');
                 await using var command = source.CreateCommand(
                     "SELECT count(*) FROM pg_proc AS p JOIN pg_namespace AS n ON n.oid = p.pronamespace WHERE n.nspname = $1 AND p.proname = $2");
-                command.Parameters.AddWithValue(parts[0]);
-                command.Parameters.AddWithValue(parts[^1]);
+                PgParamBuilder.For(command.Parameters)
+                    .Text(parts[0])
+                    .Text(parts[^1]);
                 if ((long)(await command.ExecuteScalarAsync())! == 0)
                 {
                     problems.Add(position + ": " + function);
@@ -498,8 +508,9 @@ public sealed partial class WorkflowCoordinatorTests
             {
                 await using var command = source.CreateCommand(
                     "SELECT lease_expires_at < clock_timestamp() FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2");
-                command.Parameters.AddWithValue(tenant);
-                command.Parameters.AddWithValue(scope);
+                PgParamBuilder.For(command.Parameters)
+                    .Text(tenant)
+                    .Text(scope);
                 return await command.ExecuteScalarAsync(token) is true;
             },
             budget,
@@ -509,8 +520,9 @@ public sealed partial class WorkflowCoordinatorTests
     private static async Task<string?> RunStatusAsync(NpgsqlDataSource source, string tenant, string scope)
     {
         await using var command = source.CreateCommand("SELECT status FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2");
-        command.Parameters.AddWithValue(tenant);
-        command.Parameters.AddWithValue(scope);
+        PgParamBuilder.For(command.Parameters)
+            .Text(tenant)
+            .Text(scope);
         return (string?)await command.ExecuteScalarAsync();
     }
 
@@ -518,8 +530,9 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var command = source.CreateCommand(
             "SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1 AND workflow_name = 'nap-parent' AND status = $2");
-        command.Parameters.AddWithValue(tenant);
-        command.Parameters.AddWithValue(status);
+        PgParamBuilder.For(command.Parameters)
+            .Text(tenant)
+            .Text(status);
         return (long)(await command.ExecuteScalarAsync())!;
     }
 
@@ -532,7 +545,7 @@ public sealed partial class WorkflowCoordinatorTests
             JOIN bifrost_server.workflow_checkpoint AS c ON c.run_id = wr.run_id AND c.revision = wr.revision
             WHERE wr.tenant = $1 AND wr.workflow_name = 'nap-parent' AND wr.status = 'Succeeded'
             """);
-        command.Parameters.AddWithValue(tenant);
+        PgParamBuilder.For(command.Parameters).Text(tenant);
         return int.Parse((string)(await command.ExecuteScalarAsync())!, System.Globalization.CultureInfo.InvariantCulture);
     }
 

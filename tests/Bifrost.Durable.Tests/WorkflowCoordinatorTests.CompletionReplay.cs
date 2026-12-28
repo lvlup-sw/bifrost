@@ -1,6 +1,8 @@
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
+using Bifrost.Postgres;
+using NpgsqlTypes;
 
 namespace Bifrost.Durable.Tests;
 
@@ -13,7 +15,8 @@ public sealed partial class WorkflowCoordinatorTests
         var success = new AllocationOutcome(AllocationOutcomeKind.Succeeded);
         var frames = new List<int[]>();
         var ids = new List<Guid>();
-        await using var connection = await fixture.Database.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
+        var connection = connectionScope.Connection;
 
         async Task ObserveAsync()
         {
@@ -21,7 +24,7 @@ public sealed partial class WorkflowCoordinatorTests
                 SELECT (SELECT count(*)::int FROM bifrost_allocation.outcome WHERE work_id = ANY ($1)),
                        (SELECT count(*)::int FROM bifrost_allocation.work_result WHERE work_id = ANY ($1))
                 """);
-            command.Parameters.AddWithValue(ids.ToArray());
+            PgParamBuilder.For(command.Parameters).Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(ids.ToArray()));
             await using var reader = await command.ExecuteReaderAsync();
             await Assert.That(await reader.ReadAsync()).IsTrue();
             frames.Add([reader.GetInt32(0), reader.GetInt32(1)]);
@@ -36,7 +39,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             committed = await fixture.Writer.CompleteAsync(transaction, first.Address, first.WorkId, first.LeaseId,
                 success, new(Schema, Json(112)));
-            await transaction.CommitAsync();
+            await FencedCommit.CommitOnceAsync(transaction);
             await committed.Commit.AfterCommitAsync();
         }
 
@@ -62,7 +65,7 @@ public sealed partial class WorkflowCoordinatorTests
             var conflict = await fixture.Writer.CompleteAsync(transaction, second.Address, second.WorkId, second.LeaseId,
                 success, new(Schema, Json(115)));
             await Assert.That(conflict.IsRecorded).IsFalse();
-            await transaction.CommitAsync();
+            await FencedCommit.CommitOnceAsync(transaction);
             await retry.Commit.AfterCommitAsync();
         }
 

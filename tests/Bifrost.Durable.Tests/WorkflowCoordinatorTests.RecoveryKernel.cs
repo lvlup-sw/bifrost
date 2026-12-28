@@ -12,6 +12,7 @@ using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 using Npgsql;
@@ -54,7 +55,8 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(kernel.IsSupervisedKernelPool(host.PhysicalPool)).IsTrue();
         var principal = new RemoteJobPrincipal { TenantId = "tenant-test", ActorId = "author" };
         var client = new DurableWorkflowClient(host.Coordinator, new ProducerPolicy(), principal, JsonSerializerOptions.Web);
-        await using var connection = await host.Database.OpenConnectionAsync(ct);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(host.Database, ct);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(ct);
         var started = await client.StartWorkflowAsync(workflow, 41, "first", transaction, ct);
         await Assert.That(started.Result is WorkflowStartResult.Accepted).IsTrue();
@@ -62,7 +64,7 @@ public sealed partial class WorkflowCoordinatorTests
             "SELECT epoch FROM bifrost_allocation.managed_epoch WHERE installation = 'wake-test' FOR UPDATE NOWAIT");
         var blocked = await Assert.ThrowsAsync<PostgresException>(() => probe.ExecuteScalarAsync(ct));
         await Assert.That(blocked?.SqlState).IsEqualTo(PostgresErrorCodes.LockNotAvailable);
-        await transaction.CommitAsync(ct);
+        await FencedCommit.CommitOnceAsync(transaction, ct);
         await started.Commit.AfterCommitAsync();
         await using var move = host.Database.CreateCommand(
             "UPDATE bifrost_allocation.managed_epoch SET epoch = epoch + 1 WHERE installation = 'wake-test'");
@@ -80,9 +82,9 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task AnIndependentFenceRefusesASignalInACallerTransaction()
     {
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")
+        await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")
             ?? throw new InvalidOperationException("Set BIFROST_RECOVERY_CONTROL_TEST_CONN."));
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_DURABLE_WAL_TEST_CONN")
+        await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable("BIFROST_DURABLE_WAL_TEST_CONN")
             ?? Environment.GetEnvironmentVariable(ConnectionVariable)!);
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new EffectRevocationAuthority());
         string installation = "kernel-batches-" + Guid.NewGuid().ToString("N")[..12];
@@ -115,8 +117,8 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.ThrowsAsync<RecoveryGateException>(() => coordinator.DeliverSignalAsync(
             stopped.Identity, bench.Signal("after-fence"), JsonSerializer.SerializeToElement(5), "caller", bench.Token));
         var client = new DurableWorkflowClient(coordinator, new ProducerPolicy(), new RemoteJobPrincipal { TenantId = bench.Tenant, ActorId = "caller" }, JsonSerializerOptions.Web);
-        await using (var connection = await bench.Observer.OpenConnectionAsync(bench.Token))
-        await using (var transaction = await connection.BeginTransactionAsync(bench.Token))
+        await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(bench.Observer, bench.Token))
+        await using (var transaction = await connectionScope.Connection.BeginTransactionAsync(bench.Token))
         {
             await Assert.ThrowsAsync<RecoveryGateException>(() =>
                 client.SendSignalAsync(stopped.Identity, bench.Signal("after-fence-tx"), 5, transaction, bench.Token).AsTask());
@@ -137,22 +139,23 @@ public sealed partial class WorkflowCoordinatorTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var ct = timeout.Token;
         await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(ct);
-        await using var source = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(db.ConnectionString) { MaxPoolSize = 1, Timeout = 3 }.ConnectionString);
-        await using (var migrate = await source.OpenConnectionAsync(ct))
-        await using (var schema = await migrate.BeginTransactionAsync(ct))
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(db.ConnectionString) { MaxPoolSize = 1, Timeout = 3 }.ConnectionString);
+        await using (var migrateScope = await WorkflowConnectionScope.OpenAsync(source, ct))
+        await using (var schema = await migrateScope.Connection.BeginTransactionAsync(ct))
         {
             await Bifrost.Schema.SchemaMigrator.ApplyAsync("allocator", Bifrost.Schema.SchemaMigrator.CurrentTarget("allocator"), schema, ct);
-            await schema.CommitAsync(ct);
+            await FencedCommit.CommitOnceAsync(schema, ct);
         }
 
         const string installation = "one-connection";
         var gate = new ManagedRecoveryRuntimeGate(source, ManagedOptions(installation, new GatedHighWater()));
         var epoch = await gate.StartAsync(ct);
-        await using var connection = await source.OpenConnectionAsync(ct);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(ct);
         await using (await gate.EnterStagedAsync(transaction, epoch, ct))
         {
-            await transaction.CommitAsync(ct);
+            await FencedCommit.CommitOnceAsync(transaction, ct);
         }
 
         await using var next = await connection.BeginTransactionAsync(ct);
@@ -193,7 +196,7 @@ public sealed partial class WorkflowCoordinatorTests
             services: services => AddManagedRecovery(services, installation, new GatedHighWater()), lateServices: EnforceRecoveryEpochAtLaunch);
         await Assert.That(KernelRecoveryFence.Of(bench.Exchanges.DataSource)).IsNotNull()
             .Because("a host with a managed recovery session runs the kernel and enrolls its fence");
-        await using var second = NpgsqlDataSource.Create(bench.Exchanges.DataSource.ConnectionString);
+        await using var second = BifrostNpgsqlDataSourceDefaults.CreatePooled(bench.Exchanges.DataSource.ConnectionString);
         var gate = new ManagedRecoveryRuntimeGate(second, ManagedOptions(installation, new GatedHighWater()));
         var epoch = await gate.StartAsync(bench.Token);
         var session = new RecoveryRuntimeSession(gate, epoch);
@@ -380,8 +383,9 @@ public sealed partial class WorkflowCoordinatorTests
             JOIN bifrost_server.workflow_run AS r ON r.run_id = l.run_id
             WHERE r.tenant = $1 AND r.scope = $2
             """);
-        command.Parameters.AddWithValue(bench.Tenant);
-        command.Parameters.AddWithValue(scope);
+        PgParamBuilder.For(command.Parameters)
+            .Text(bench.Tenant)
+            .Text(scope);
         await using var reader = await command.ExecuteReaderAsync(bench.Token);
         await reader.ReadAsync(bench.Token);
         return (reader.GetGuid(0), reader.GetGuid(1));
@@ -403,8 +407,8 @@ public sealed partial class WorkflowCoordinatorTests
     [Arguments(false)]
     public async Task TheIndependentGateTakesOnePermitForEachKernelBatch(bool fenced)
     {
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_DURABLE_WAL_TEST_CONN")
+        await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable("BIFROST_DURABLE_WAL_TEST_CONN")
             ?? Environment.GetEnvironmentVariable(ConnectionVariable)!);
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new EffectRevocationAuthority());
         string installation = "kernel-batches-" + Guid.NewGuid().ToString("N")[..12];
@@ -568,8 +572,9 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var command = bench.Observer.CreateCommand(
             "SELECT revision, status, COALESCE(current_node, ''), COALESCE(lease_id::text, '') FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2");
-        command.Parameters.AddWithValue(bench.Tenant);
-        command.Parameters.AddWithValue(scope);
+        PgParamBuilder.For(command.Parameters)
+            .Text(bench.Tenant)
+            .Text(scope);
         await using var reader = await command.ExecuteReaderAsync(bench.Token);
         await reader.ReadAsync(bench.Token);
         return new KernelRunFacts(reader.GetInt32(0), reader.GetString(1), reader.GetString(2), reader.GetString(3));
@@ -579,8 +584,9 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var command = bench.Observer.CreateCommand(
             "SELECT count(*) FROM bifrost_server.workflow_signal WHERE tenant = $1 AND scope = $2");
-        command.Parameters.AddWithValue(bench.Tenant);
-        command.Parameters.AddWithValue(scope);
+        PgParamBuilder.For(command.Parameters)
+            .Text(bench.Tenant)
+            .Text(scope);
         return (long)(await command.ExecuteScalarAsync(bench.Token))!;
     }
 
@@ -590,7 +596,7 @@ public sealed partial class WorkflowCoordinatorTests
             SELECT id, disposition FROM bifrost_recovery_control.permit
             WHERE installation = $1 AND tenant IS NULL AND workload_receipt AND mutation = 2
             """);
-        command.Parameters.AddWithValue(installation);
+        PgParamBuilder.For(command.Parameters).Text(installation);
         List<(Guid, short)> permits = [];
         await using var reader = await command.ExecuteReaderAsync();
         while (await reader.ReadAsync())

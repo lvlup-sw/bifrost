@@ -14,6 +14,7 @@ using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Microsoft.Extensions.DependencyInjection;
@@ -105,14 +106,15 @@ public sealed partial class WorkflowCoordinatorTests
                 var client = new DurableWorkflowClient(fixture.Coordinator, policy, principal, JsonSerializerOptions.Web);
                 await using var scope = fixture.OpenEffectScope();
                 var runs = RunClient(scope.ServiceProvider, tenant);
-                await using var conn = await fixture.Database.OpenConnectionAsync();
+                await using var connScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
+                var conn = connScope.Connection;
 
                 await using (var rollbackTx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted))
                 {
                     var stagedRollback = (StagedWorkflowStart<int>.Accepted)await client.StageStartAsync(handle, 15, "ord-rb", rollbackTx);
                     await using (var ins = new NpgsqlCommand($"INSERT INTO {ledgerTable}(order_key, run_id) VALUES ('ord-rb', $1)", conn, rollbackTx))
                     {
-                        ins.Parameters.AddWithValue(stagedRollback.Id.Value);
+                        PgParamBuilder.For(ins.Parameters).Text(stagedRollback.Id.Value);
                         await ins.ExecuteNonQueryAsync();
                     }
 
@@ -130,12 +132,12 @@ public sealed partial class WorkflowCoordinatorTests
                     await Assert.That(policy.Seen).IsSameReferenceAs(commitTx);
                     await using (var ins = new NpgsqlCommand($"INSERT INTO {ledgerTable}(order_key, run_id) VALUES ('ord-ok', $1)", conn, commitTx))
                     {
-                        ins.Parameters.AddWithValue(stagedCommit.Id.Value);
+                        PgParamBuilder.For(ins.Parameters).Text(stagedCommit.Id.Value);
                         await ins.ExecuteNonQueryAsync();
                     }
 
                     await Assert.That(await runs.GetRunAsync(handle, stagedCommit.Id)).IsNull();
-                    await commitTx.CommitAsync();
+                    await FencedCommit.CommitOnceAsync(commitTx);
                     await Assert.That(await runs.GetRunAsync(handle, stagedCommit.Id)).IsNotNull();
                     await stagedCommit.AfterCommitAsync();
                 }
@@ -160,7 +162,7 @@ public sealed partial class WorkflowCoordinatorTests
                     await Assert.That(replaySame.Receipt).IsEqualTo(stagedCommit.Receipt);
                     var replayConflict = (StagedWorkflowStart<int>.Rejected)await client.StageStartAsync(handle, 99, "ord-ok", replayTx);
                     await Assert.That(replayConflict.Reason).IsEqualTo(JobStartFailure.Conflict);
-                    await replayTx.CommitAsync();
+                    await FencedCommit.CommitOnceAsync(replayTx);
                 }
 
                 await using (var query = fixture.Documents.QuerySession())
@@ -176,7 +178,7 @@ public sealed partial class WorkflowCoordinatorTests
                 await using (var unnotifiedTx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted))
                 {
                     var stagedUnnotified = (StagedWorkflowStart<int>.Accepted)await client.StageStartAsync(handle, 50, "ord-crash", unnotifiedTx);
-                    await unnotifiedTx.CommitAsync();
+                    await FencedCommit.CommitOnceAsync(unnotifiedTx);
                     unnotifiedReceipt = stagedUnnotified.Receipt;
                 }
             }
@@ -262,7 +264,8 @@ public sealed partial class WorkflowCoordinatorTests
 
             string auditTable = schema + "doc.signal_audit";
             await fixture.ExecuteEffectFixtureSqlAsync($"CREATE SCHEMA IF NOT EXISTS {schema}doc; CREATE TABLE {auditTable}(delivery text PRIMARY KEY)");
-            await using var conn = await fixture.Database.OpenConnectionAsync();
+            await using var connScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
+            var conn = connScope.Connection;
 
             await using (var rbTx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted))
             {
@@ -298,7 +301,7 @@ public sealed partial class WorkflowCoordinatorTests
                     await ins.ExecuteNonQueryAsync();
                 }
 
-                await okTx.CommitAsync();
+                await FencedCommit.CommitOnceAsync(okTx);
                 await okCommit.AfterCommitAsync();
             }
 

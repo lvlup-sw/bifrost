@@ -1,5 +1,6 @@
 using System.Globalization;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Tests.Shared;
@@ -53,7 +54,7 @@ internal sealed class LockWaitScratchTable : IAsyncDisposable
             $"INSERT INTO {schema}.lease (id, owner, expires_at) VALUES (1, 'first', clock_timestamp() + make_interval(secs => @seconds)) " +
             "RETURNING expires_at",
             connection);
-        command.Parameters.AddWithValue("seconds", lease.TotalSeconds);
+        PgParamBuilder.For(command.Parameters).Double("seconds", lease.TotalSeconds);
         await using NpgsqlDataReader reader = await command.ExecuteReaderAsync();
         await reader.ReadAsync();
         return new LockWaitScratchTable(connectionString, schema, reader.GetFieldValue<DateTimeOffset>(0));
@@ -79,7 +80,7 @@ internal sealed class LockWaitScratchTable : IAsyncDisposable
             connection,
             transaction);
         int rows = await decide.ExecuteNonQueryAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
         return rows == 1 ? "Written" : "Stale";
     }
 
@@ -92,7 +93,7 @@ internal sealed class LockWaitScratchTable : IAsyncDisposable
         await using NpgsqlConnection observer = await this.OpenAsync(cancellationToken);
         await using NpgsqlCommand takeLock = new(this.LockRowAndReadWritesSql, first);
         await using NpgsqlCommand blocked = new("SELECT cardinality(pg_blocking_pids(@pid)) > 0", observer);
-        blocked.Parameters.AddWithValue("pid", first.ProcessID);
+        PgParamBuilder.For(blocked.Parameters).Int("pid", first.ProcessID);
         Task<int> waiting = takeLock.ExecuteNonQueryAsync(cancellationToken);
         while (await blocked.ExecuteScalarAsync(cancellationToken) is not true)
         {
@@ -129,7 +130,7 @@ internal sealed class LockWaitScratchTable : IAsyncDisposable
 
         await using NpgsqlCommand write = new($"UPDATE {this.schema}.lease SET writes = writes + 1 WHERE id = 1", connection, transaction);
         await write.ExecuteNonQueryAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
         return "Written";
     }
 

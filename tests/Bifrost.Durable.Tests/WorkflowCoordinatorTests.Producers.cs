@@ -6,6 +6,7 @@ using Bifrost.Durable.Allocation;
 using Bifrost.Durable.EntityFrameworkCore;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -106,7 +107,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(ReferenceEquals(writer, fixture.Writer)).IsFalse();
         var store = await ModuleStoreAsync(fixture.Database, tenant);
         await using var foreign = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
-        await using var source = NpgsqlDataSource.Create(foreign.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(foreign.ConnectionString);
         var wrong = await ModuleStoreAsync(source, tenant);
         Task<bool> FinishAsync(ProducerStore selected, Guid leaseId) => selected.ExecuteAsync(tenant, lease.WorkId, session => WriteAsync(session, leaseId));
         async Task WriteAsync(ProducerSession session, Guid leaseId)

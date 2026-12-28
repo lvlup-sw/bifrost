@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Npgsql;
 
 using Bifrost.Durable.Allocation;
@@ -28,14 +29,15 @@ public sealed partial class WorkflowCoordinatorTests
 
         var visit = (await fixture.ReadVisitAsync(eligible.InvocationId)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(visit.Route.Limits.RelaxedPriority).IsEqualTo(limits.RelaxedPriority);
-        await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
-        await using var connection = await source.OpenConnectionAsync();
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source);
+        var connection = connectionScope.Connection;
         await using var read = new NpgsqlCommand("""
             SELECT relaxed_version, relaxed_sizing_input, relaxed_explicit, relaxed_stripes,
                 last_workflow_tenant, last_workflow_position
             FROM bifrost_allocation.pool WHERE pool = $1
             """, connection);
-        read.Parameters.AddWithValue(visit.Route.Pool);
+        PgParamBuilder.For(read.Parameters).Text(visit.Route.Pool);
         await using (var row = await read.ExecuteReaderAsync())
         {
             await Assert.That(await row.ReadAsync()).IsTrue();

@@ -9,6 +9,7 @@ using System.Globalization;
 using System.Text.Json;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
@@ -111,8 +112,9 @@ public sealed partial class WorkflowCoordinatorTests
             WHERE r.tenant = $1 AND r.scope = $2 AND c.staged_dispatch ? 'u'
             ORDER BY c.revision
             """);
-        command.Parameters.AddWithValue(tenant);
-        command.Parameters.AddWithValue(scope);
+        PgParamBuilder.For(command.Parameters)
+            .Text(tenant)
+            .Text(scope);
         List<(string, DateTimeOffset, DateTimeOffset)> rows = [];
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))

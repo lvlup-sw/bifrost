@@ -1,6 +1,7 @@
 using System.Text.Json;
 
 using Bifrost.Contracts;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Bifrost.Builders;
@@ -88,7 +89,7 @@ public sealed partial class WorkflowCoordinatorTests
         var registration = new WorkflowSchedule(schedule, before.Dispatcher.Schedules.Single(), before.Digest, DateTimeOffset.UtcNow,
             TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(5));
         string deferred;
-        await using (var db = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!))
+        await using (var db = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable)!))
         {
             await new PostgresWorkflowScheduleJournal(db).InitializeAsync(ct);
         }

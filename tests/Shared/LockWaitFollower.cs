@@ -1,4 +1,6 @@
+using Bifrost.Postgres;
 using Npgsql;
+using NpgsqlTypes;
 
 namespace Bifrost.Tests.Shared;
 
@@ -54,7 +56,7 @@ internal sealed class LockWaitFollower(string sql) : IAsyncDisposable
             await using NpgsqlCommand capture = new(
                 "SELECT ARRAY(SELECT virtualxid FROM pg_locks WHERE pid = ANY(@writers) AND locktype = 'virtualxid' AND mode = 'ExclusiveLock' AND granted)",
                 this.connection, this.transaction);
-            capture.Parameters.AddWithValue("writers", writers.ToArray());
+            PgParamBuilder.For(capture.Parameters).Array("writers", NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(writers.ToArray()));
             transactions = (string[])(await capture.ExecuteScalarAsync(cancellationToken))!;
             if (transactions.Length != writers.Count)
             {
@@ -111,7 +113,7 @@ internal sealed class LockWaitFollower(string sql) : IAsyncDisposable
                 await using NpgsqlCommand pending = new(
                     "SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'virtualxid' AND virtualxid = ANY(@transactions) AND mode = 'ExclusiveLock' AND granted)",
                     this.connection, this.transaction);
-                pending.Parameters.AddWithValue("transactions", transactions);
+                PgParamBuilder.For(pending.Parameters).TextArray("transactions", transactions);
                 while (await pending.ExecuteScalarAsync(this.stop.Token) is true)
                 {
                     await Task.Delay(10, this.stop.Token);
@@ -127,7 +129,7 @@ internal sealed class LockWaitFollower(string sql) : IAsyncDisposable
                     object?[] row = new object?[reader.FieldCount];
                     for (int field = 0; field < row.Length; field++)
                     {
-                        row[field] = await reader.IsDBNullAsync(field, this.stop.Token) ? null : reader.GetValue(field);
+                        row[field] = PgRowReader.Over(reader).IsNull(field) ? null : reader.GetValue(field);
                     }
 
                     read.Add(row);

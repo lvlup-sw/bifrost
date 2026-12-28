@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 
 using Bifrost.Durable.Workflow.Effects;
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.Tests;
@@ -18,14 +19,14 @@ public sealed partial class WorkflowCoordinatorTests
         await using var host = await Fixture.StartAsync(effects: true, connectionString: CommandConnection);
         var authority = await host.Effects.GetProviderAuthorityAsync(token);
         var name = "peer-" + Guid.NewGuid().ToString("N");
-        await using var left = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(CommandConnection) { Pooling = false, ApplicationName = name }.ConnectionString);
-        await using var right = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(CommandConnection) { Pooling = false }.ConnectionString);
+        await using var left = BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(CommandConnection) { Pooling = false, ApplicationName = name }.ConnectionString);
+        await using var right = BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(CommandConnection) { Pooling = false }.ConnectionString);
         using var slow = new LoopbackPeer();
         using var healthy = new LoopbackPeer();
         Task<DurablePeerMailbox?> OpenAsync(NpgsqlDataSource store) =>
             DurablePeerMailbox.TryOpenAsync(store, authority, name, 1, slow.ConnectAsync, token);
 
-        await using var pooled = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(CommandConnection) { Pooling = true }.ConnectionString);
+        await using var pooled = BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(CommandConnection) { Pooling = true }.ConnectionString);
         await Assert.ThrowsAsync<ArgumentException>(() => OpenAsync(pooled));
         var owners = await Task.WhenAll(OpenAsync(left), OpenAsync(right));
         await Assert.That(owners.Count(o => o is not null)).IsEqualTo(1);
@@ -64,7 +65,7 @@ public sealed partial class WorkflowCoordinatorTests
             SELECT pg_terminate_backend(pid,5000) FROM pg_stat_activity
             WHERE application_name=$1 AND query LIKE 'SELECT pg_current_xact_id()%'
             """);
-        kill.Parameters.AddWithValue(name);
+        PgParamBuilder.For(kill.Parameters).Text(name);
         await Assert.That((bool)(await kill.ExecuteScalarAsync(token))!).IsTrue();
         await using var next = (await OpenAsync(right))!;
         await Assert.That(await next.ExchangeAsync<int>(slow.RoundTripAsync, token)).IsEqualTo(42);

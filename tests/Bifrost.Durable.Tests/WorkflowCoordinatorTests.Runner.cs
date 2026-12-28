@@ -8,6 +8,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 
+using Bifrost.Postgres;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -33,7 +34,7 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task AcceptedStartDeferralWithoutAProviderIdentityRecordsAKnownRefusal()
     {
         var primary = Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
-        await using var workload = NpgsqlDataSource.Create(primary);
+        await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(primary);
         var installation = $"deferred-runner-{Guid.NewGuid():N}";
         var gate = ManagedRecoveryFixture.Gate(workload, installation, ManagedRecoveryFixture.HighWaterDirectory());
         var recovery = new RecoveryRuntimeSession(gate, new RecoveryEpoch(installation, 1));
@@ -49,7 +50,7 @@ public sealed partial class WorkflowCoordinatorTests
             await fixture.Supervisor.AdvanceAsync(claim);
             var request = capture.CapturedRequest ?? throw new InvalidOperationException("Expected non-null value.");
 
-            await using var ledger = NpgsqlDataSource.Create(ledgerConnection);
+            await using var ledger = BifrostNpgsqlDataSourceDefaults.CreatePooled(ledgerConnection);
             await TrustedWorkerRunner.MigrateAsync(ledger);
             var permits = new RecordingRecoveryGate(gate);
             var backend = new RunnerIsolationBackend(ledger, epoch, loseResponses: false)
@@ -127,7 +128,7 @@ public sealed partial class WorkflowCoordinatorTests
         await fixture.Supervisor.AdvanceAsync(claim);
         var request = capture.CapturedRequest ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(request.IngressActor).IsEqualTo(principal.ActorId);
-        await using var runnerStore = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var runnerStore = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
         await TrustedWorkerRunner.MigrateAsync(runnerStore);
         var backend = new RunnerIsolationBackend(runnerStore);
         var first = fixture.NewTrustedRunner(runnerStore, new RunnerDeployments(), backend);
@@ -208,8 +209,8 @@ public sealed partial class WorkflowCoordinatorTests
     [NotInParallel]
     public async Task ProtectedRunnerCommitsAcceptanceOnlyInItsIndependentLedger()
     {
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new EffectRevocationAuthority());
         var epoch = await gate.InitializeAsync($"native-runner-{Guid.NewGuid():N}");
         var recovery = new RecoveryRuntimeSession(gate, epoch);
@@ -249,11 +250,12 @@ public sealed partial class WorkflowCoordinatorTests
             WHERE installation = $1 AND epoch = $2 AND tenant = $3 AND scope = $4
                 AND operation_id = $5 AND mutation = 3 AND disposition = 1
             """);
-        permit.Parameters.AddWithValue(epoch.Installation);
-        permit.Parameters.AddWithValue(epoch.Value);
-        permit.Parameters.AddWithValue(claim.Address.Tenant);
-        permit.Parameters.AddWithValue(claim.Address.Scope);
-        permit.Parameters.AddWithValue(request.LaunchId);
+        PgParamBuilder.For(permit.Parameters)
+            .Text(epoch.Installation)
+            .BigInt(epoch.Value)
+            .Text(claim.Address.Tenant)
+            .Text(claim.Address.Scope)
+            .Uuid(request.LaunchId);
         await Assert.That(await permit.ExecuteScalarAsync()).IsEqualTo(1L);
 
         var scope = new RecoveryScope(claim.Address.Tenant, claim.Address.Scope);
@@ -286,7 +288,7 @@ public sealed partial class WorkflowCoordinatorTests
         var claim = await StartSupervisedAsync(fixture);
         await fixture.Supervisor.AdvanceAsync(claim);
         var request = capture.CapturedRequest!;
-        await using var runnerStore = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        await using var runnerStore = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable)!);
         await TrustedWorkerRunner.MigrateAsync(runnerStore);
         var backend = new RunnerIsolationBackend(runnerStore, loseResponses: false);
         var runner = fixture.NewTrustedRunner(runnerStore, new RunnerDeployments(), backend);
@@ -382,7 +384,7 @@ public sealed partial class WorkflowCoordinatorTests
             var duplicateHash = await WriteAsync(expected.WorkerIdentity, expected.Image, duplicate: true);
             await Assert.ThrowsAsync<InvalidDataException>(() => PinnedWorkerIsolationDeployments.LoadAsync(manifestPath, duplicateHash));
 
-            await using var runnerStore = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
+            await using var runnerStore = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
             await TrustedWorkerRunner.MigrateAsync(runnerStore);
             var backend = new RunnerIsolationBackend(runnerStore, loseResponses: false) { RefuseStart = true };
             var originalRunner = fixture.NewTrustedRunner(runnerStore, deployments, backend);
@@ -484,7 +486,7 @@ public sealed partial class WorkflowCoordinatorTests
             Func<CancellationToken, ValueTask<bool>> authorizeAcceptance, CancellationToken cancellationToken)
         {
             await using var count = database.CreateCommand("SELECT count(*) FROM bifrost_worker_runner.launch WHERE launch_id = $1");
-            count.Parameters.AddWithValue(launch.Request.LaunchId);
+            PgParamBuilder.For(count.Parameters).Uuid(launch.Request.LaunchId);
             this.ReservationSeen = await count.ExecuteScalarAsync(cancellationToken) is 1L;
             if (this.DeferUntil is { } retryAt)
             {

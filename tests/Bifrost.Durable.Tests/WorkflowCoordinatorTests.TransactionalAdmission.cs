@@ -1,5 +1,6 @@
 using Bifrost.Contracts;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 
 using Npgsql;
@@ -333,9 +334,10 @@ public sealed partial class WorkflowCoordinatorTests
                 WHERE delivery = $1 AND fence = $2 AND expires_at > clock_timestamp() AND work_id IS NULL
                 RETURNING work_id
                 """, transaction.Connection, transaction);
-            reservation.Parameters.AddWithValue(receipt.OperationKey);
-            reservation.Parameters.AddWithValue(fence);
-            reservation.Parameters.AddWithValue(work);
+            PgParamBuilder.For(reservation.Parameters)
+                .Text(receipt.OperationKey)
+                .Uuid(fence)
+                .Uuid(work);
             if (await reservation.ExecuteScalarAsync(cancellationToken) is null)
             {
                 return new(JobStartFailure.Conflict);
@@ -352,8 +354,9 @@ public sealed partial class WorkflowCoordinatorTests
             await using var pin = new NpgsqlCommand($"""
                 INSERT INTO {schema}.input (work_id, reference) VALUES ($1, $2)
                 """, transaction.Connection, transaction);
-            pin.Parameters.AddWithValue(work);
-            pin.Parameters.AddWithValue("immutable/" + receipt.OperationKey);
+            PgParamBuilder.For(pin.Parameters)
+                .Uuid(work)
+                .Text("immutable/" + receipt.OperationKey);
             await pin.ExecuteNonQueryAsync(cancellationToken);
             return null;
         }

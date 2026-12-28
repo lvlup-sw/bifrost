@@ -14,6 +14,7 @@ using Bifrost.Durable.Workflow.Effects;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Bifrost.Services.Routes;
@@ -357,7 +358,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         try
         {
-            await using var source = new NpgsqlDataSourceBuilder(connectionString).ApplyBifrostDefaults().Build();
+            await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString);
             using var host = BuildKernelRetryHost(
                 source,
                 prefix,
@@ -384,8 +385,9 @@ public sealed partial class WorkflowCoordinatorTests
 
             WorkflowRunIdentity kernelTxIdentity;
             await using (var txScope = host.Services.CreateAsyncScope())
-            await using (var conn = await source.OpenConnectionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(source, ct))
             {
+                var conn = connScope.Connection;
                 await using var tx = await conn.BeginTransactionAsync(ct);
                 var rawClient = txScope.ServiceProvider.GetRequiredService<DurableWorkflowClient>();
                 string deliveryKey = "kernel-caller-tx-" + Guid.NewGuid().ToString("N");
@@ -405,7 +407,7 @@ public sealed partial class WorkflowCoordinatorTests
                 {
                     ActivationId = accepted.Receipt.ActivationId,
                 };
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
                 await postCommit.AfterCommitAsync();
                 var client = txScope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
                 var run = await client.GetRunAsync(handle, DurableWorkflowRuns.Identifier(kernelTxIdentity, handle, deliveryKey), ct);
@@ -448,8 +450,9 @@ public sealed partial class WorkflowCoordinatorTests
 
             WorkflowRunIdentity txRunIdentity;
             await using (var txScope = fallbackHost.Services.CreateAsyncScope())
-            await using (var conn = await source.OpenConnectionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(source, ct))
             {
+                var conn = connScope.Connection;
                 await using var tx = await conn.BeginTransactionAsync(ct);
                 var rawClient = txScope.ServiceProvider.GetRequiredService<DurableWorkflowClient>();
                 string deliveryKey = "caller-tx-" + Guid.NewGuid().ToString("N");
@@ -469,7 +472,7 @@ public sealed partial class WorkflowCoordinatorTests
                 {
                     ActivationId = accepted.Receipt.ActivationId,
                 };
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
                 await postCommit.AfterCommitAsync();
                 var client = txScope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
                 var run = await client.GetRunAsync(handle, DurableWorkflowRuns.Identifier(txRunIdentity, handle, deliveryKey), ct);
@@ -500,13 +503,15 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(fallbackLaunches).IsEqualTo(0)
                 .Because("caller-transaction retries run in-place on the workflow kernel while SupervisorPollingService remains dormant");
 
-            await using (var checkConn = await source.OpenConnectionAsync(ct))
+            await using (var checkConnScope = await WorkflowConnectionScope.OpenAsync(source, ct))
             {
+                var checkConn = checkConnScope.Connection;
                 await using var txKernelCmd = new NpgsqlCommand(
                     "SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2",
                     checkConn);
-                txKernelCmd.Parameters.AddWithValue(tenant);
-                txKernelCmd.Parameters.AddWithValue(txRunIdentity.Scope);
+                PgParamBuilder.For(txKernelCmd.Parameters)
+                    .Text(tenant)
+                    .Text(txRunIdentity.Scope);
                 await Assert.That((long)(await txKernelCmd.ExecuteScalarAsync(ct))!).IsEqualTo(1L);
             }
 
@@ -546,7 +551,7 @@ public sealed partial class WorkflowCoordinatorTests
             var host2Effects = new ConcurrentQueue<(int Input, Guid EffectId)>();
             WorkflowRunId runId1;
 
-            await using (var source1 = new NpgsqlDataSourceBuilder(connectionString).ApplyBifrostDefaults().Build())
+            await using (var source1 = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString))
             {
                 using (var host1 = BuildKernelRetryHost(
                     source1,
@@ -622,7 +627,7 @@ public sealed partial class WorkflowCoordinatorTests
             var enteredFinalAttempt = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             WorkflowRunId runId2;
 
-            await using (var source2 = new NpgsqlDataSourceBuilder(connectionString).ApplyBifrostDefaults().Build())
+            await using (var source2 = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString))
             {
                 using (var host1 = BuildKernelRetryHost(
                     source2,
@@ -801,7 +806,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         try
         {
-            await using var source = new NpgsqlDataSourceBuilder(connectionString).ApplyBifrostDefaults().Build();
+            await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString);
             IHost? builtHost = null;
             using var host = BuildKernelRetryHost(
                 source,
@@ -971,7 +976,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         try
         {
-            await using var source = new NpgsqlDataSourceBuilder(connectionString).ApplyBifrostDefaults().Build();
+            await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString);
             using var host = BuildKernelRetryHost(
                 source,
                 prefix,
@@ -1135,7 +1140,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         try
         {
-            await using var source = new NpgsqlDataSourceBuilder(connectionString).ApplyBifrostDefaults().Build();
+            await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString);
             using var host = BuildKernelRetryHost(
                 source,
                 prefix,
@@ -1218,7 +1223,8 @@ public sealed partial class WorkflowCoordinatorTests
         Guid workId,
         CancellationToken ct)
     {
-        await using var conn = await source.OpenConnectionAsync(ct);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+        var conn = connScope.Connection;
         await using var cmd = new NpgsqlCommand(
             """
             SELECT count(*) FILTER (WHERE kind <> 3)::integer,
@@ -1226,8 +1232,9 @@ public sealed partial class WorkflowCoordinatorTests
             FROM bifrost_allocation.read_attempt_journal($1, $2)
             """,
             conn);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(workId);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(tenant)
+            .Uuid(workId);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         await reader.ReadAsync(ct);
         return (reader.GetInt32(0), reader.GetInt32(1));
@@ -1239,12 +1246,14 @@ public sealed partial class WorkflowCoordinatorTests
         Guid workId,
         CancellationToken ct)
     {
-        await using var conn = await source.OpenConnectionAsync(ct);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+        var conn = connScope.Connection;
         await using var cmd = new NpgsqlCommand(
             "SELECT outcome_kind FROM bifrost_allocation.intent WHERE tenant = $1 AND work_id = $2",
             conn);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(workId);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(tenant)
+            .Uuid(workId);
         short raw = Convert.ToInt16(await cmd.ExecuteScalarAsync(ct));
         return (AllocationOutcomeKind)raw switch
         {
@@ -1274,7 +1283,8 @@ public sealed partial class WorkflowCoordinatorTests
         WorkflowStartReceipt receipt,
         CancellationToken ct)
     {
-        await using var conn = await source.OpenConnectionAsync(ct);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+        var conn = connScope.Connection;
         await using var cmd = new NpgsqlCommand(
             """
             SELECT active_work_id
@@ -1282,10 +1292,11 @@ public sealed partial class WorkflowCoordinatorTests
             WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
             """,
             conn);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(receipt.Workflow);
-        cmd.Parameters.AddWithValue(receipt.Version);
-        cmd.Parameters.AddWithValue(receipt.Scope);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(tenant)
+            .Text(receipt.Workflow)
+            .Int(receipt.Version)
+            .Text(receipt.Scope);
         return await cmd.ExecuteScalarAsync(ct) is Guid g ? g : Guid.Empty;
     }
 
@@ -1306,11 +1317,12 @@ public sealed partial class WorkflowCoordinatorTests
             martenDocs += await query.Query<WorkflowResultDocument>().CountAsync(ct);
         }
 
-        await using var conn = await source.OpenConnectionAsync(ct);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+        var conn = connScope.Connection;
         await using var intentCmd = new NpgsqlCommand(
             "SELECT count(*) FROM bifrost_allocation.intent WHERE pool = $1",
             conn);
-        intentCmd.Parameters.AddWithValue(prefix);
+        PgParamBuilder.For(intentCmd.Parameters).Text(prefix);
         long intentRows = (long)(await intentCmd.ExecuteScalarAsync(ct))!;
 
         _ = useWorkflowKernel;
@@ -1330,7 +1342,7 @@ public sealed partial class WorkflowCoordinatorTests
             ORDER BY revision ASC
             """,
             conn);
-        cpCmd.Parameters.AddWithValue(kernelRow.RunId);
+        PgParamBuilder.For(cpCmd.Parameters).Uuid(kernelRow.RunId);
         var nodes = new List<string>();
         await using (var reader = await cpCmd.ExecuteReaderAsync(ct))
         {
@@ -1490,7 +1502,7 @@ public sealed partial class WorkflowCoordinatorTests
             var failedOnceEffects = new ConcurrentDictionary<Guid, byte>();
             long dispatchCounter = 0;
 
-            await using var source = new NpgsqlDataSourceBuilder(cellConn).ApplyBifrostDefaults().Build();
+            await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(cellConn);
             using var host = Host.CreateDefaultBuilder()
                 .ConfigureLogging(logging => logging.ClearProviders())
                 .UseWolverine(options =>
@@ -1542,7 +1554,8 @@ public sealed partial class WorkflowCoordinatorTests
             Interlocked.Exchange(ref dispatchCounter, 0);
             failedOnceEffects.Clear();
 
-            await using var observerConn = await source.OpenConnectionAsync(ct);
+            await using var observerConnScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+            var observerConn = observerConnScope.Connection;
             uint dbOid;
             await using (var oidCmd = new NpgsqlCommand("SELECT oid FROM pg_database WHERE datname = current_database()", observerConn))
             {
@@ -1551,7 +1564,7 @@ public sealed partial class WorkflowCoordinatorTests
 
             await using (var resetCmd = new NpgsqlCommand("SELECT pg_stat_statements_reset(0, $1::oid, 0)", observerConn))
             {
-                resetCmd.Parameters.AddWithValue((long)dbOid);
+                PgParamBuilder.For(resetCmd.Parameters).BigInt((long)dbOid);
                 await resetCmd.ExecuteNonQueryAsync(ct);
             }
 
@@ -1568,7 +1581,7 @@ public sealed partial class WorkflowCoordinatorTests
             long walBytes;
             await using (var walAfterCmd = new NpgsqlCommand("SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint", observerConn))
             {
-                walAfterCmd.Parameters.AddWithValue(beforeWal);
+                PgParamBuilder.For(walAfterCmd.Parameters).Text(beforeWal);
                 walBytes = (long)(await walAfterCmd.ExecuteScalarAsync(ct))!;
             }
 
@@ -1607,8 +1620,9 @@ public sealed partial class WorkflowCoordinatorTests
                 """,
                 observerConn))
             {
-                countCmd.Parameters.AddWithValue(schemas.Documents);
-                countCmd.Parameters.AddWithValue(prefix);
+                PgParamBuilder.For(countCmd.Parameters)
+                    .Text(schemas.Documents)
+                    .Text(prefix);
                 await using var r = await countCmd.ExecuteReaderAsync(ct);
                 await r.ReadAsync(ct);
                 kernelRunRows = r.GetInt64(0);
