@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
-"""Run matched durable dispatch benchmarks across Bifrost, Warp, TickerQ, Hangfire, Restate, DBOS, and optionally Inngest.
+"""Run matched durable dispatch and workflow benchmarks across Bifrost, Warp, TickerQ, Hangfire, Restate, DBOS and Inngest.
 
-Every engine runs the same number of interleaved rounds in one session. Each round shuffles the engine order,
-gives every PostgreSQL engine a fresh PostgreSQL container, and pins the store (PostgreSQL or Restate) and the
-worker processes to disjoint CPU sets. summary.csv reports the median of each cell with its range.
+Every engine runs the same number of interleaved rounds in one session. Each odd round shuffles the engine order and the
+round after it runs the reverse, gives every PostgreSQL engine a fresh PostgreSQL container, and pins the store
+(PostgreSQL or Restate) and the worker processes to disjoint CPU sets. summary.csv reports the median of each cell with
+its range.
+
+Suites A to D follow CONTRACT.md: matrix.json names their arms, profile.json holds their settings, and suite_schema.py
+checks each row. Exit code 3 means that at least one block failed; host.json names it. Exit code 4 means that no block
+failed, but that a standard session of the suites cannot qualify because of its host.
 """
 import argparse
 import contextlib
@@ -18,6 +23,7 @@ import platform
 import random
 import secrets
 import shutil
+import signal
 import socket
 import statistics
 import subprocess
@@ -35,7 +41,13 @@ import suite_schema  # noqa: E402
 WARP_COMMIT = "128ac1bbc9cf67f121446175766ab0557001d1e7"
 RESTATE_IMAGE = "docker.io/restatedev/restate:1.8.1"
 POSTGRES_IMAGE = "docker.io/library/postgres:16"
+VECTOR_IMAGE = "docker.io/pgvector/pgvector:pg16"
+RABBITMQ_IMAGE = "docker.io/library/rabbitmq:4-alpine"
 STORE_DATA_DIR: Path | None = None
+# Every container of a run has the label bifrost-bench=SESSION, so a killed driver leaves nothing behind.
+SESSION = secrets.token_hex(6)
+# How the containers of the round were held on their CPUs.
+PIN_MODES: set[str] = set()
 ROOT = HERE.parents[2]
 BIFROST_PROJ = HERE / "BifrostBench/BifrostBench.csproj"
 EXTERNAL_PROJ = HERE / "ExternalSchedulersBench/ExternalSchedulersBench.csproj"
@@ -64,30 +76,39 @@ DEFAULT_RESTATE_MODES = (
     "restate-strict4,restate-w32,restate-w128,restate-default,restate-default-p4,"
     "restate-keyed-rules,restate-go-default,restate-go-default-p4,restate-go-keyed-rules,restate-go-workflow"
 )
-SUITE_A_DBOS_MODES = "dbos-wf-fork4,dbos-wf-branch-loop,dbos-wf-saga-0,dbos-wf-saga-retry,dbos-wf-saga-compensate"
-SUITE_A_RESTATE_MODES = (
-    "restate-go-wf-fork4,restate-go-wf-branch-loop,"
-    "restate-go-wf-saga-0,restate-go-wf-saga-retry,restate-go-wf-saga-compensate"
+VALID_SUITES = ("baseline", *suite_schema.SUITES, "all")
+# The stores that a suite driver starts itself, or that it gets besides PostgreSQL.
+DRIVER_IMAGES = {"external": ("restate",), "wolverine": ("rabbitmq",), "inngest": ("inngest", "redis")}
+# An Inngest server repeats a lost step only after its retry interval. These workloads kill a worker, so they get the shortest interval.
+WORKER_KILL_ENTRIES = ("crash-takeover", "memo-replay")
+# The only variables of the caller that a build or a driver gets. A variable that is not here cannot change a result.
+PASSED_VARIABLES = (
+    "PATH", "HOME", "USER", "TMPDIR", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "DBUS_SESSION_BUS_ADDRESS",
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "no_proxy", "all_proxy",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "CURL_CA_BUNDLE", "DOCKER_HOST", "DOCKER_CONFIG", "CONTAINER_HOST",
+    "DOTNET_ROOT", "DOTNET_CLI_HOME", "DOTNET_CLI_TELEMETRY_OPTOUT", "DOTNET_NOLOGO", "DOTNET_SKIP_FIRST_TIME_EXPERIENCE", "NUGET_PACKAGES",
+    "GOROOT", "GOPATH", "GOCACHE", "GOMODCACHE", "GOPROXY", "GOSUMDB", "GONOSUMDB", "GOPRIVATE", "GOTOOLCHAIN",
 )
-SUITE_A_INNGEST_MODES = (
-    "inngest-wf-fork4",
-    "inngest-wf-branch-loop",
-    "inngest-wf-saga-0",
-    "inngest-wf-saga-retry",
-    "inngest-wf-saga-compensate",
-)
-SUITE_B_DBOS_MODES = "dbos-wf-sleep-timers,dbos-wf-signal-late,dbos-wf-signal-early,dbos-wf-tx-admit-emit"
-SUITE_B_RESTATE_MODES = "restate-go-wf-sleep-timers,restate-go-wf-signal-late"
-SUITE_B_INNGEST_MODES = (
-    "inngest-wf-sleep-timers",
-    "inngest-wf-signal-late",
-)
-SUITE_C_DBOS_MODES = "dbos-c1-partitioned-noisy-neighbor,dbos-wf-payload-io-matrix"
-SUITE_C_RESTATE_MODES = "restate-go-c1-keyed-noisy-neighbor,restate-go-wf-payload-io-matrix"
-SUITE_C_INNGEST_MODES = (
-    "inngest-wf-payload-io-matrix",
-)
-VALID_SUITES = ("baseline", "suite-a", "suite-b", "suite-c", "suite-d", "all")
+PASSED_PREFIXES = ("BENCH_", "BIFROST_BENCH_", "npm_config_", "NPM_CONFIG_")
+# The passed variables that host.json records. A proxy address can hold a password, so the others stay out.
+RECORDED_VARIABLES = ("BENCH_", "BIFROST_BENCH_", "DOTNET_", "GOTOOLCHAIN")
+# The directory in OUT that holds the drivers of the session.
+DRIVERS = "drivers"
+# A host that does not meet these limits at the start of a round cannot give a qualified session.
+MIN_CORES = 2
+MAX_BUSY_CPUS = 0.5
+MAX_FSYNC_RATIO = 1.5
+# The time of one load sample. The pause before a block ends with one, and lasts at most MAX_SETTLE_S longer on a busy host.
+BUSY_SAMPLE_S = 2.0
+MAX_SETTLE_S = 60.0
+# The memory of the host beside two full store containers: for the drivers, the engine servers outside a container and the system.
+HOST_RESERVE_GB = 8
+# What a session needs from the host besides its CPU model, images and disk. A resume refuses another value.
+MACHINE = ("dotnet_runtimes", "node", "kernel", "container_runtime", "nproc", "memory_gib")
+# The settings of a plain `go build -trimpath`. The gate refuses a driver that was built in another way.
+GO_BUILD = {"-buildmode": "exe", "-compiler": "gc", "-trimpath": "true", "GOOS": "linux", "GOAMD64": "v1", "GOARM64": "v8.0"}
+GO_BUILD_FREE = ("GOARCH", "CGO_ENABLED", "DefaultGODEBUG", "vcs")
+POSTGRES_DATA = "/var/lib/postgresql/data"
 DEFAULT_HTTP2_MAX_STREAMS = 1024
 CROSS_SDK_EQUIVALENCE_PAIRS = (
     ("restate-default", "restate-go-default"),
@@ -117,6 +138,11 @@ LATENCY_DBOS_MODES = "dbos-latency"
 WARP_ENGINES = ("warp-dispatcher", "warp-dispatcher-prefetch")
 WARP_WORKERS = ("4", "10", "default")
 
+# The memory limit of each store container of the baseline modes. The suites take theirs from the profile.
+BASELINE_MEMORY_GB = 4
+# /dev/shm of each store container. The 64 MB of Docker are less than one segment of a parallel VACUUM, query or index build
+# of PostgreSQL, so a statement on a large table fails there. Used pages count toward the memory limit.
+STORE_SHM = "1g"
 # PostgreSQL settings every PostgreSQL engine runs under. Durability is the stock, fully synchronous configuration;
 # memory and checkpoint spacing follow the PostgreSQL tuning guidance for a 4 GiB server, and statement statistics
 # track top-level statements without planning time (track_planning taxes engines that issue many statements).
@@ -164,7 +190,13 @@ def inflight_limit(family: str, arm: str, mode: str) -> str:
     return ""
 
 
-def run_build(dotnet: str, project: Path, cwd: Path, log_path: Path, env: dict[str, str]) -> None:
+def driver_environment() -> dict[str, str]:
+    """The part of the caller's environment that a build and a driver get."""
+    return {k: v for k, v in os.environ.items() if k in PASSED_VARIABLES or k.startswith(PASSED_PREFIXES)}
+
+
+def run_build(dotnet: str, project: Path, cwd: Path, target: Path, log_path: Path, env: dict[str, str]) -> None:
+    """Build PROJECT and copy its output to TARGET."""
     with log_path.open("w", encoding="utf-8") as log:
         subprocess.run(
             [dotnet, "build", str(project), "-c", "Release", "-m:1", "--nologo"],
@@ -174,13 +206,115 @@ def run_build(dotnet: str, project: Path, cwd: Path, log_path: Path, env: dict[s
             check=True,
             env=env,
         )
+    shutil.copytree((cwd / project).parent / "bin/Release/net10.0", target, symlinks=True)
 
 
-def capture(cmd: list[str], cwd: Path | None = None) -> str:
+def go_build_settings(go: str, binary: Path) -> dict[str, str]:
+    """The settings that the Go linker recorded in BINARY."""
+    lines = capture([go, "version", "-m", str(binary)]).splitlines()
+    return dict(line.split("\t", 2)[2].split("=", 1) for line in lines if line.startswith("\tbuild\t"))
+
+
+def capture(cmd: list[str], cwd: Path | None = None, env: dict[str, str] | None = None) -> str:
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=120, cwd=cwd).stdout.strip()
+        return subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=120, cwd=cwd, env=env).stdout.strip()
     except (OSError, subprocess.TimeoutExpired):
         return ""
+
+
+def kill_marked(mark: str) -> None:
+    """Kill each process that has MARK in its environment. A driver can start a server or a worker in another process group."""
+    wanted = mark.encode() + b"\0"
+    for _ in range(500):
+        found = []
+        for process in Path("/proc").glob("[0-9]*"):
+            with contextlib.suppress(OSError):
+                # A Podman monitor inherits the environment too, and the removal of its container needs it.
+                if wanted in (process / "environ").read_bytes() and (process / "comm").read_text().strip() not in ("conmon", "catatonit"):
+                    found.append(int(process.name))
+        if not found:
+            return
+        for pid in found:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+        time.sleep(0.02)
+    raise RuntimeError(f"These processes of a driver stay after SIGKILL: {found}")
+
+
+def run_driver(cmd: list[str], *, env: dict[str, str], timeout: float | None = None, cwd: Path | None = None, log=None, capture_output: bool = False) -> str:
+    """Run a driver in its own process group. No process that it started is left when this returns or raises."""
+    token = secrets.token_hex(8)
+    stdout = subprocess.PIPE if capture_output else log
+    process = subprocess.Popen(cmd, env={**env, "BENCH_DRIVER": token}, cwd=cwd, stdout=stdout, stderr=subprocess.STDOUT if log else None, text=True, start_new_session=True)
+    try:
+        output, _ = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        # Some Python versions report the time that is left and not the limit.
+        raise subprocess.TimeoutExpired(cmd, timeout) from None
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+        kill_marked(f"BENCH_DRIVER={token}")
+    if process.returncode:
+        raise subprocess.CalledProcessError(process.returncode, cmd)
+    return output or ""
+
+
+def unwind_on_signals() -> None:
+    """End with the clean-up of every driver and container when a terminal closes or another program asks for the end."""
+    # nohup ignores SIGHUP, so that the session outlives its terminal.
+    caught = [number for number in (signal.SIGTERM, signal.SIGHUP) if signal.getsignal(number) != signal.SIG_IGN]
+
+    def stop(number: int, _: object) -> None:
+        # The shell and the kernel can both send SIGHUP, and the second one must not stop the clean-up.
+        for each in caught:
+            signal.signal(each, signal.SIG_IGN)
+        sys.exit(128 + number)
+
+    for number in caught:
+        signal.signal(number, stop)
+
+
+def failure_text(error: Exception) -> str:
+    """The reason of a failed block. A driver's command line holds the store password, so it is left out."""
+    if isinstance(error, subprocess.CalledProcessError):
+        return f"exit code {error.returncode}"
+    if isinstance(error, subprocess.TimeoutExpired):
+        return f"no result after {error.timeout:g} s"
+    return f"{type(error).__name__}: {error}"
+
+
+def remove_session_containers(engine: str, keep: tuple[str, ...] = ()) -> None:
+    for _ in range(20):
+        found = subprocess.check_output([engine, "ps", "-aq", "--no-trunc", "--filter", f"label=bifrost-bench={SESSION}"], text=True).split()
+        left = [cid for cid in found if cid not in keep]
+        # The engine refuses a container that a dead driver's `run --rm` or `rm -f` still removes, so list again.
+        if not left or subprocess.run([engine, "rm", "-f", "-v", *left], capture_output=True).returncode == 0:
+            return
+        time.sleep(0.5)
+    raise RuntimeError(f"These containers stay after rm: {', '.join(left)}")
+
+
+def resolve_image(engine: str, reference: str) -> dict[str, str]:
+    """The image as `name@sha256:...`, so that every round and a resumed session run the same bytes."""
+    inspect = [engine, "image", "inspect", "--format", "{{.Id}} {{json .RepoDigests}}", reference]
+    found = subprocess.run(inspect, capture_output=True, text=True)
+    if found.returncode:
+        subprocess.run([engine, "pull", "-q", reference], stdout=subprocess.DEVNULL, check=True)
+        found = subprocess.run(inspect, capture_output=True, text=True, check=True)
+    image_id, digests = found.stdout.split(" ", 1)
+    name, _, digest = reference.partition("@")
+    if not digest:
+        name = name.rsplit(":", 1)[0] if ":" in name.rsplit("/", 1)[-1] else name
+
+        def short(repository: str) -> str:
+            return repository.removeprefix("docker.io/").removeprefix("library/")
+
+        digest = next((d.split("@")[1] for d in json.loads(digests) or [] if short(d.split("@")[0]) == short(name)), "")
+        if not digest:
+            raise RuntimeError(f"{reference} has no registry digest, so its version cannot be recorded")
+    return {"reference": reference, "pinned": f"{name}@{digest}", "digest": digest, "id": image_id}
 
 
 def calibrate_fsync(engine: str, store_cpus: str, out: Path) -> dict[str, object]:
@@ -188,7 +322,7 @@ def calibrate_fsync(engine: str, store_cpus: str, out: Path) -> dict[str, object
     cid, pinned_mode, data_dir = start_store(
         engine,
         store_cpus,
-        ["-e", f"POSTGRES_PASSWORD={secrets.token_hex(16)}", POSTGRES_IMAGE, "sleep", "120"],
+        ["-e", f"PGDATA={POSTGRES_DATA}", "-e", f"POSTGRES_PASSWORD={secrets.token_hex(16)}", POSTGRES_IMAGE, "sleep", "120"],
     )
     try:
         raw = subprocess.check_output(
@@ -220,17 +354,30 @@ def calibrate_fsync(engine: str, store_cpus: str, out: Path) -> dict[str, object
         stop_store(engine, cid, data_dir)
 
 
-def start_store(engine: str, cpus: str, args: list[str]) -> tuple[str, str, Path | None]:
-    """Place calibration and each PostgreSQL instance on separate, fresh directories on the selected disk."""
+def session_directory(kind: str) -> Path:
+    """A new directory on the store disk. Its name holds the session, so that a resume finds what a killed run left."""
+    return Path(tempfile.mkdtemp(prefix=f"{kind}-{SESSION}-", dir=STORE_DATA_DIR))
+
+
+def remove_session_directories(engine: str) -> None:
+    """Remove the directories of this session only. Other sessions can share the store disk."""
+    if STORE_DATA_DIR is not None:
+        for kind in ("store", "driver"):
+            for directory in sorted(STORE_DATA_DIR.glob(f"{kind}-{SESSION}-*")):
+                remove_store_mount(engine, directory)
+
+
+def start_store(engine: str, cpus: str, args: list[str], destination: str = POSTGRES_DATA, memory_gb: int = BASELINE_MEMORY_GB) -> tuple[str, str, Path | None]:
+    """Place calibration and each store instance on separate, fresh directories on the selected disk."""
     directory = None
     mount = []
     if STORE_DATA_DIR is not None:
-        directory = Path(tempfile.mkdtemp(prefix="store-", dir=STORE_DATA_DIR))
-        mount = ["-v", f"{directory}:/var/lib/postgresql/data:Z"]
+        directory = session_directory("store")
+        mount = ["-v", f"{directory}:{destination}:Z"]
         if engine == "docker" and os.getuid() != 0:
             mount += ["--user", f"{os.getuid()}:{os.getgid()}"]
     try:
-        cid, mode = start_pinned_container(engine, cpus, ["-e", "PGDATA=/var/lib/postgresql/data", *args], mount)
+        cid, mode = start_pinned_container(engine, cpus, args, mount, memory_gb)
         return cid, mode, directory
     except BaseException:
         remove_store_mount(engine, directory)
@@ -243,7 +390,12 @@ def remove_store_mount(engine: str, directory: Path | None) -> None:
     if engine == "podman":
         subprocess.run([engine, "unshare", "rm", "-rf", "--", str(directory)], check=True)
     else:
-        shutil.rmtree(directory)
+        try:
+            shutil.rmtree(directory)
+        except PermissionError:
+            # A driver's container that runs as root leaves files that only root can delete.
+            subprocess.run([engine, "run", "--rm", "--user", "0", "--entrypoint", "rm", "-v", f"{directory.parent}:/stores", POSTGRES_IMAGE,
+                            "-rf", "--", f"/stores/{directory.name}"], check=True)
 
 
 def stop_store(engine: str, cid: str, directory: Path | None) -> None:
@@ -251,12 +403,14 @@ def stop_store(engine: str, cid: str, directory: Path | None) -> None:
     remove_store_mount(engine, directory)
 
 
-def start_pinned_container(engine: str, store_cpus: str, tail_args: list[str], extra_run_args: list[str] | None = None) -> tuple[str, str]:
+def start_pinned_container(engine: str, store_cpus: str, tail_args: list[str], extra_run_args: list[str] | None = None, memory_gb: int = BASELINE_MEMORY_GB) -> tuple[str, str]:
     """Starts a container pinned to store_cpus via cgroup cpuset or host taskset when rootless cpuset is undelegated."""
     probe_name = f"bifrost-bench-store-{secrets.token_hex(6)}"
-    base = [engine, "run", "-d", "--memory=4g", *(extra_run_args or [])]
+    # Without --memory-swap, Docker gives a container as much swap as memory.
+    base = [engine, "run", "-d", f"--memory={memory_gb}g", f"--memory-swap={memory_gb}g", f"--shm-size={STORE_SHM}", "--label", f"bifrost-bench={SESSION}", *(extra_run_args or [])]
     probe = subprocess.run([*base, "--name", probe_name, f"--cpuset-cpus={store_cpus}", *tail_args], capture_output=True, text=True)
     if probe.returncode == 0:
+        PIN_MODES.add("cgroup-cpuset")
         return probe.stdout.strip(), "cgroup-cpuset"
     subprocess.run([engine, "rm", "-f", "-v", probe_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
     if "cpuset" not in probe.stderr:
@@ -270,24 +424,242 @@ def start_pinned_container(engine: str, store_cpus: str, tail_args: list[str], e
     except BaseException:
         subprocess.run([engine, "rm", "-f", "-v", probe_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
         raise
+    PIN_MODES.add("host-taskset+cpus-quota")
     return cid, "host-taskset+cpus-quota"
 
 
-def write_host_json(out: Path, args: argparse.Namespace, tools: dict[str, str], bifrost_commit: str, bifrost_describe: str) -> None:
+def fsync_usecs(directory: Path, seconds: float = 1.0) -> float:
+    """The median time of one 8 kB write with fdatasync, in microseconds."""
+    samples = []
+    with tempfile.NamedTemporaryFile(dir=directory, prefix="fsync-", buffering=0) as stream:
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            stream.seek(0)
+            before = time.perf_counter()
+            stream.write(bytes(8192))
+            os.fdatasync(stream.fileno())
+            samples.append((time.perf_counter() - before) * 1e6)
+    return round(statistics.median(samples), 1)
+
+
+def busy_cpus(seconds: float = BUSY_SAMPLE_S) -> float:
+    """The number of CPUs that other programs use now. The load average still holds the block before."""
+    def ticks() -> tuple[int, int]:
+        fields = [int(v) for v in Path("/proc/stat").read_text(encoding="ascii").split("\n", 1)[0].split()[1:9]]
+        return sum(fields), sum(fields) - fields[3] - fields[4]
+    before = ticks()
+    time.sleep(seconds)
+    total, busy = (b - a for a, b in zip(before, ticks()))
+    return round(busy / max(1, total) * (os.cpu_count() or 1), 2)
+
+
+def settle(cooldown: float, patience: float) -> float:
+    """Pause for COOLDOWN seconds before a block, and up to PATIENCE seconds longer while other programs use the host.
+
+    Returns the load in the last sample, which ends the pause. A pause is never shorter than this sample.
+    """
+    time.sleep(max(0.0, cooldown - BUSY_SAMPLE_S))
+    end = time.monotonic() + BUSY_SAMPLE_S + patience
+    while (busy := busy_cpus()) > MAX_BUSY_CPUS and time.monotonic() < end:
+        pass
+    return busy
+
+
+def busy_errors(busy: object) -> list[str]:
+    """Why the load of other programs before a round or a block is too high for a comparison."""
+    if isinstance(busy, (int, float)) and busy <= MAX_BUSY_CPUS:
+        return []
+    return [f"other programs used {busy} CPUs, and the limit is {MAX_BUSY_CPUS}"]
+
+
+def cpu_topology() -> list[list[int]]:
+    """Each CPU of the host as [cpu, core, socket]."""
+    lines = capture(["lscpu", "-p=CPU,CORE,SOCKET"]).splitlines()
+    return [[int(v or 0) for v in line.split(",")] for line in lines if not line.startswith("#")]
+
+
+def host_fit(cooldown: float, patience: float, others: list[dict[str, object]]) -> dict[str, object]:
+    """The state of the host at the start of a round: its CPUs, its load after a pause and the speed of its store disk.
+
+    A session that waits for a quiet host compares the disk with the OTHERS, its finished rounds. One slow sample can be an
+    accident, so the probe then runs a second time, and that result counts.
+    """
+    fit = {"cpus": cpu_topology(), "busy_cpus": settle(cooldown, patience), "loadavg": Path("/proc/loadavg").read_text(encoding="ascii").split()[:3],
+           "fsync_usecs": fsync_usecs(STORE_DATA_DIR) if STORE_DATA_DIR else None}
+    if patience and None in drifted_rounds([*others, {"round": None, "host_fit": fit}]):
+        fit.update(first_fsync_usecs=fit["fsync_usecs"], fsync_usecs=fsync_usecs(STORE_DATA_DIR))
+    return fit
+
+
+def host_fit_errors(fit: dict[str, object], store_cpus: str, worker_cpus: str) -> list[str]:
+    """Why a comparison on this host is not fair. A small host can still run the smoke profile."""
+    cores = {cpu: (core, socket_id) for cpu, core, socket_id in fit.get("cpus") or []}
+    sides = {"--store-cpus": parse_cpuset(store_cpus), "--worker-cpus": parse_cpuset(worker_cpus)}
+    errors, used = [], []
+    for option, cpus in sides.items():
+        if missing := sorted(cpus - cores.keys()):
+            errors.append(f"{option} names CPUs that the host does not have: {missing}")
+        used.append({cores[cpu] for cpu in cpus & cores.keys()})
+        if len(used[-1]) < MIN_CORES:
+            errors.append(f"{option} has {len(used[-1])} physical core(s), and each side needs {MIN_CORES}")
+    if shared := sorted(used[0] & used[1]):
+        errors.append(f"the stores and the workers share the physical cores {[core for core, _ in shared]}")
+    return errors + busy_errors(fit.get("busy_cpus"))
+
+
+def round_host_errors(record: dict[str, object], locked: dict[str, object]) -> list[str]:
+    """The limits of the gate that the host samples of one round break."""
+    errors = host_fit_errors(record.get("host_fit") or {}, locked.get("--store-cpus") or "", locked.get("--worker-cpus") or "")
+    for block in record.get("suite_order") or []:
+        errors += [f"{e} before the block {block}" for e in busy_errors((record.get("busy_cpus") or {}).get(block))]
+    if record.get("pin_modes") != ["cgroup-cpuset"]:
+        errors.append(f"the containers were held on their CPUs by {record.get('pin_modes')}, not by a cgroup cpuset")
+    return errors
+
+
+def drifted_rounds(rounds: list[dict[str, object]]) -> list[object]:
+    """The rounds without which the fsync times of the others differ by at most MAX_FSYNC_RATIO. The one farthest from the middle goes first."""
+    times = {r.get("round"): (r.get("host_fit") or {}).get("fsync_usecs") for r in rounds}
+    left = {rnd: usecs for rnd, usecs in times.items() if usecs}
+    while left and max(left.values()) > MAX_FSYNC_RATIO * min(left.values()):
+        middle = statistics.median_low(left.values())
+        del left[max(left, key=lambda rnd: max(left[rnd] / middle, middle / left[rnd]))]
+    return [rnd for rnd in times if rnd not in left]
+
+
+def waits_for_host(locked: dict[str, object]) -> bool:
+    """Only a session of the suites with the standard profile can qualify, so only its host has limits."""
+    return locked.get("--profile") == "standard" and bool(parse_suites(locked.get("--suites") or "baseline") - {"baseline"})
+
+
+def unfit_rounds(host: dict[str, object]) -> dict[int, list[str]]:
+    """Each finished round that cannot qualify because of its host, with the reasons."""
+    locked = host.get("locked") or {}
+    if not waits_for_host(locked):
+        return {}
+    finished = [r for r in host["rounds"] if r.get("finished_utc")]
+    drifted = drifted_rounds(finished)
+    errors = {r["round"]: round_host_errors(r, locked) for r in finished}
+    for r in finished:
+        if r["round"] in drifted:
+            errors[r["round"]].append(f"its fsync time of {(r.get('host_fit') or {}).get('fsync_usecs')} us differs from the other rounds by more than the factor {MAX_FSYNC_RATIO}")
+    return {rnd: found for rnd, found in errors.items() if found}
+
+
+def fixed_host_errors(host: dict[str, object], store_memory_gb: int) -> list[str]:
+    """The limits of the gate that no round can repair: the store disk and the memory."""
+    errors, disk, memory = [], host.get("store_disk") or {}, host.get("memory_gib") or 0
+    if not disk.get("device") or disk.get("filesystem") in (None, "", "tmpfs", "ramfs", "overlay"):
+        errors.append(f"the stores need one recorded disk, not {disk!r}")
+    if memory < (needed := 2 * store_memory_gb + HOST_RESERVE_GB):
+        errors.append(f"the host has {memory} GiB of memory, and two stores of {store_memory_gb} GB with a reserve of {HOST_RESERVE_GB} GB need {needed}")
+    return errors
+
+
+def save_host_json(out: Path, host: dict[str, object]) -> None:
+    """Replace host.json in one step, so an interrupted session keeps the record of its last finished block."""
+    temporary = out / "host.json.tmp"
+    temporary.write_text(json.dumps(host, indent=2) + "\n", encoding="utf-8")
+    temporary.replace(out / "host.json")
+
+
+def cpu_model() -> str:
+    return next((line.split(":", 1)[1].strip() for line in capture(["lscpu"]).splitlines() if line.startswith("Model name")), "")
+
+
+def source_is_dirty(prebuilt: Path | None, describe: str) -> bool:
+    return describe.endswith("-dirty") if prebuilt else bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT))
+
+
+def store_disk() -> dict[str, object] | None:
+    """The disk that every store of a suite session shares. The name of its device can change with a restart, so `disks` has the model and the size."""
+    if STORE_DATA_DIR is None:
+        return None
+    source, _, filesystem = capture(["findmnt", "-vT", str(STORE_DATA_DIR), "-no", "SOURCE,FSTYPE"]).rpartition(" ")
+    source, disks = source.strip(), []
+    nodes = json.loads(capture(["lsblk", "-Jsbo", "TYPE,MODEL,SIZE", source]) or "{}").get("blockdevices", [])
+    while nodes:
+        node = nodes.pop()
+        nodes += node.get("children", [])
+        if node["type"] == "disk":
+            disks.append(f"{(node['model'] or 'no model').strip()}, {node['size']} bytes")
+    return {"directory": str(STORE_DATA_DIR), "device": os.stat(STORE_DATA_DIR).st_dev, "source": source, "filesystem": filesystem, "disks": sorted(disks)}
+
+
+def memory_gib() -> int:
+    """The memory of the host. The exact size changes by some kB with each boot."""
+    total = next(line for line in Path("/proc/meminfo").read_text(encoding="ascii").splitlines() if line.startswith("MemTotal"))
+    return round(int(total.split()[1]) / 2**20)
+
+
+def machine(engine: str, dotnet: str) -> dict[str, object]:
+    """The values of MACHINE. The drivers are copied into the session, but they run on the .NET and the Node of the host."""
+    return {
+        "dotnet_runtimes": capture([dotnet, "--list-runtimes"]).splitlines(),
+        "node": capture(["node", "--version"]),
+        "kernel": capture(["uname", "-r"]),
+        "container_runtime": capture([engine, "version", "--format", "{{.Server.Version}}"]) or capture([engine, "--version"]),
+        "nproc": os.cpu_count(),
+        "memory_gib": memory_gib(),
+    }
+
+
+def session_lock(args: argparse.Namespace, commit: str, dirty: bool, images: dict[str, dict[str, str]], suite_hashes: dict[str, str],
+                 host_machine: dict[str, object]) -> dict[str, object]:
+    """Everything that must stay the same for all rounds of a session."""
+    free = ("out", "resume_from_round", "seed")
+    disk = store_disk()
+    return {
+        **{f"--{k.replace('_', '-')}": None if v is None else str(v) for k, v in vars(args).items() if k not in free},
+        "commit": commit,
+        "dirty": dirty,
+        "cpu_model": cpu_model(),
+        "images": {name: image["pinned"] for name, image in images.items()},
+        "postgres_settings": dict(POSTGRES_SETTINGS),
+        "store_disk": disk and [disk["disks"] or disk["source"], disk["filesystem"]],
+        "environment": {k: v for k, v in sorted(driver_environment().items()) if k.startswith(RECORDED_VARIABLES)},
+        **host_machine,
+        **suite_hashes,
+    }
+
+
+def is_clean(record: dict[str, object]) -> bool:
+    return bool(record.get("finished_utc")) and record.get("failed_blocks") == []
+
+
+def check_resume(host: dict[str, object], lock: dict[str, object], first_round: int) -> None:
+    """Refuse a resume that would mix two configurations or that has a hole in the kept rounds."""
+    recorded = host.get("locked")
+    if not isinstance(recorded, dict):
+        raise ValueError("The session has no lock record, so it cannot be resumed")
+    for key in sorted(recorded.keys() | lock.keys()):
+        if recorded.get(key) != lock.get(key):
+            raise ValueError(f"Resumed rounds must use the original {key} setting: {recorded.get(key)!r}, not {lock.get(key)!r}")
+    if lock["dirty"]:
+        raise ValueError("Resumed rounds need a clean checkout, because a dirty one has no fixed revision")
+    kept = [r["round"] for r in host["rounds"] if r.get("finished_utc") and r["round"] < first_round]
+    if kept != list(range(1, first_round)):
+        raise ValueError(f"Rounds 1 to {first_round - 1} must be finished; the session has {kept}")
+    if first_round not in unfit_rounds(host) and any(r["round"] == first_round and is_clean(r) for r in host["rounds"]):
+        raise ValueError(f"Round {first_round} finished with no failed block and no broken limit of the host, so it cannot run again")
+
+
+def new_host_json(out: Path, args: argparse.Namespace, tools: dict[str, str], host_machine: dict[str, object], bifrost_commit: str, bifrost_describe: str) -> dict[str, object]:
     """Records the host, immutable Bifrost SHA, and WAL fsync calibration the session ran under."""
-    fsync_calibration = calibrate_fsync(args.engine, args.store_cpus, out)
-    host = {
-        "started_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+    return {
+        "session": SESSION,
+        "argv": sys.argv[1:],
+        "started_utc": utc_now(),
         "bifrost_commit": bifrost_commit,
         "bifrost_describe": bifrost_describe,
         "platform": platform.platform(),
-        "kernel": capture(["uname", "-r"]),
+        **host_machine,
         "lscpu": capture(["lscpu"]),
-        "nproc": os.cpu_count(),
         "meminfo_total": next((line for line in Path("/proc/meminfo").read_text().splitlines() if line.startswith("MemTotal")), ""),
         "disk": capture(["df", "-hT", str(STORE_DATA_DIR or ("/var/lib/docker" if Path("/var/lib/docker").exists() else "/"))]),
+        "store_disk": store_disk(),
         "block_devices": capture(["lsblk", "-d", "-o", "NAME,ROTA,SIZE,MODEL"]),
-        "container_runtime": capture([args.engine, "version", "--format", "{{.Server.Version}}"]) or capture([args.engine, "--version"]),
+        "container_root": capture([args.engine, "info", "--format", "{{.DockerRootDir}}" if args.engine == "docker" else "{{.Store.GraphRoot}}"]),
         "loadavg_start": Path("/proc/loadavg").read_text().strip(),
         "store_cpus": args.store_cpus,
         "store_data_dir": str(STORE_DATA_DIR) if STORE_DATA_DIR else None,
@@ -299,22 +671,17 @@ def write_host_json(out: Path, args: argparse.Namespace, tools: dict[str, str], 
         "wal_segment_mb": args.wal_segment_mb,
         "warm_wal": args.warm_wal,
         "bifrost_latency_modes": args.bifrost_latency_modes,
-        "suites": getattr(args, "suites", "baseline"),
-        "pg_image": POSTGRES_IMAGE,
-        "pg_test_fsync": fsync_calibration,
+        "suites": args.suites,
+        "pg_image": args.pg_image,
+        "pg_test_fsync": calibrate_fsync(args.engine, args.store_cpus, out),
         "inngest_modes": args.inngest_modes,
         "tools": tools,
+        "rounds": [],
     }
-    (out / "host.json").write_text(json.dumps(host, indent=2) + "\n", encoding="utf-8")
 
 
-def finish_host_json(out: Path, rounds: list[dict[str, object]]) -> None:
-    path = out / "host.json"
-    host = json.loads(path.read_text(encoding="utf-8"))
-    host["finished_utc"] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
-    host["loadavg_end"] = Path("/proc/loadavg").read_text().strip()
-    host["rounds"] = rounds
-    path.write_text(json.dumps(host, indent=2) + "\n", encoding="utf-8")
+def utc_now() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 
 
 def verify_wal_reserve(psql, requested: int) -> int:
@@ -339,24 +706,38 @@ def verify_wal_reserve(psql, requested: int) -> int:
     return usable
 
 
+def free_ports(count: int) -> list[str]:
+    """Free ports of 127.0.0.1 for containers on the network of the host."""
+    with contextlib.ExitStack() as reservations:
+        sockets = [reservations.enter_context(socket.socket()) for _ in range(count)]
+        for sock in sockets:
+            sock.bind(("127.0.0.1", 0))
+        return [str(sock.getsockname()[1]) for sock in sockets]
+
+
 class Postgres:
-    """A fresh, CPU-pinned PostgreSQL 16 container with the suite's settings verified."""
+    """A fresh, CPU-pinned PostgreSQL 16 container with the suite's settings verified.
+
+    It uses the network of the host. A published port sends each round trip through a proxy process that is not pinned.
+    """
 
     def __init__(self, engine: str, store_cpus: str, out: Path, wal_segment_mb: int = 16, warm_wal: bool = False,
-                 reserve_segments: int = 24, reserve_mb: int = 512) -> None:
+                 reserve_segments: int = 24, reserve_mb: int = 512, image: str | None = None, memory_gb: int = BASELINE_MEMORY_GB) -> None:
         if warm_wal and (wal_segment_mb != 16 or not 1 <= reserve_segments <= 512 or
                          not 16 * reserve_segments <= reserve_mb <= 8192):
             raise ValueError("The requested reserve must fit in min_wal_size on a disposable 16 MiB cluster")
         self.engine = engine
         self.password = secrets.token_hex(20)
-        tail = ["-p", "127.0.0.1::5432", "-e", f"POSTGRES_PASSWORD={self.password}", POSTGRES_IMAGE]
+        [self.port] = free_ports(1)
+        tail = ["--network", "host", "-e", f"PGPORT={self.port}", "-e", f"PGDATA={POSTGRES_DATA}", "-e", f"POSTGRES_PASSWORD={self.password}", image or POSTGRES_IMAGE,
+                "-c", "listen_addresses=127.0.0.1", "-c", f"port={self.port}"]
         if wal_segment_mb != 16:
             tail[:0] = ["-e", f"POSTGRES_INITDB_ARGS=--wal-segsize={wal_segment_mb}"]
         for key, value in POSTGRES_SETTINGS.items():
             tail += ["-c", f"{key}={value}"]
         if warm_wal:
             tail += ["-c", f"min_wal_size={reserve_mb}MB"]
-        self.cid, _, self.data_dir = start_store(engine, store_cpus, tail)
+        self.cid, _, self.data_dir = start_store(engine, store_cpus, tail, memory_gb=memory_gb)
         try:
             # The image's entrypoint runs a temporary, socket-only server for initdb and then restarts, so every
             # call goes over TCP, which only the final server accepts.
@@ -396,26 +777,32 @@ class Postgres:
             segments = int(self.psql("SELECT count(*) FROM pg_ls_waldir() WHERE name ~ '^[0-9A-F]{24}$'"))
             if warm_wal:
                 usable = verify_wal_reserve(self.psql, reserve_segments)
-            config = [self.psql("SELECT version()").strip(), f"wal_segment_size={segment}",
-                      f"min_wal_size={self.psql('SHOW min_wal_size').strip()}", f"initial_wal_segments={segments}"]
+            version = self.psql("SELECT version()").strip()
+            self.major = str(int(self.psql("SHOW server_version_num")) // 10000)
+            config = [version, f"wal_segment_size={segment}",
+                      f"min_wal_size={self.psql('SHOW min_wal_size').strip()}", f"initial_wal_segments={segments}",
+                      f"initial_wal_lsn={self.psql('SELECT pg_current_wal_insert_lsn()').strip()}"]
             if warm_wal:
                 config += [f"verified_wal_segments={usable}", f"reserve_seconds={time.monotonic() - reserve_start:.4f}",
                            f"reserve_bytes={self.psql('SELECT sum(size) FROM pg_ls_waldir()').strip()}"]
             config += [f"{k}={v}" for k, v in zip(ASSERTED_SETTINGS, settings)]
             (out / "postgres.txt").write_text("\n".join(config) + "\n", encoding="utf-8")
-            port = subprocess.check_output([engine, "port", self.cid, "5432/tcp"], text=True).strip().splitlines()[0].rsplit(":", 1)[1]
         except BaseException:
             self.close()
             raise
-        self.port = port
-        self.conn = f"Host=127.0.0.1;Port={port};Username=postgres;Password={self.password}"
-        self.url = f"postgres://postgres:{self.password}@127.0.0.1:{port}"
+        self.conn = f"Host=127.0.0.1;Port={self.port};Username=postgres;Password={self.password}"
+        self.url = f"postgres://postgres:{self.password}@127.0.0.1:{self.port}"
 
     def exec_psql(self) -> list[str]:
-        return [self.engine, "exec", "-e", f"PGPASSWORD={self.password}", self.cid, "psql", "-h", "127.0.0.1", "-U", "postgres", "-XAtq", "-v", "ON_ERROR_STOP=1"]
+        return [self.engine, "exec", "-e", f"PGPASSWORD={self.password}", self.cid, "psql", "-h", "127.0.0.1", "-p", self.port, "-U", "postgres", "-XAtq", "-v", "ON_ERROR_STOP=1"]
 
     def psql(self, sql: str) -> str:
         return subprocess.check_output([*self.exec_psql(), "-c", sql], text=True)
+
+    def killed_backends(self) -> int:
+        """The number of server processes that SIGKILL ended. PostgreSQL restarts after one, so the container itself still runs."""
+        logs = subprocess.run([self.engine, "logs", self.cid], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace").stdout
+        return logs.count("was terminated by signal 9")
 
     def close(self) -> None:
         stop_store(self.engine, self.cid, self.data_dir)
@@ -424,7 +811,8 @@ class Postgres:
 def verify_restate_durability(engine: str, dotnet: str, external_dll: Path, modes: str, out: Path) -> None:
     """Dumps the effective configuration for each Restate server environment the run uses and checks durability.
 
-    The dump runs with exactly the environment the measured containers get, which the runner prints itself. The log server must fsync its
+    The dump runs with the environment of the measured containers, which the runner prints itself, except the listen addresses, because each
+    container gets its own free ports. The log server must fsync its
     write-ahead log; the default log provider must be the replicated loglet, here at replication factor 1 on one node.
     """
     seen: dict[str, str] = {}
@@ -453,35 +841,41 @@ def verify_restate_durability(engine: str, dotnet: str, external_dll: Path, mode
         (out / f"{label}.toml").write_text(f"# env: {env}\n# partitions={cfg.get('default-num-partitions')} replication={cfg.get('default-replication')}\n" + dump, encoding="utf-8")
 
 
-def run_inngest_barrier_probe(args, pg: Postgres, pin: list[str], probe_mode: str = "barrier-probe") -> dict[str, object]:
-    """Run InngestBench's durability barrier probe against an isolated Inngest server."""
-    with contextlib.ExitStack() as stack:
-        def start(command):
-            cid, _ = start_pinned_container(args.engine, args.store_cpus, command)
-            stack.callback(subprocess.run, [args.engine, "rm", "-fv", cid], stdout=subprocess.DEVNULL)
-            return cid
+def inngest_server_flags(contract: dict[str, object], cell: dict[str, object], action: str) -> tuple[str, ...]:
+    """The server options of CONTRACT.md section 4. A stock arm gets none of the tuned options."""
+    flags = {} if cell["arm"].startswith("inngest-stock-") else {
+        "--queue-workers": contract["inngest_queue_workers"], "--tick": contract["client_poll_ms"],
+        "--postgres-max-open-conns": contract["worker_db_connections"], "--postgres-max-idle-conns": contract["worker_db_connections"]}
+    if action == "suite-run" and cell["entry"] in WORKER_KILL_ENTRIES:
+        flags["--retry-interval"] = contract["inngest_retry_interval_s"]
+    return tuple(str(part) for flag in flags.items() for part in flag)
 
-        redis = start(["-p", "127.0.0.1::6379", REDIS_IMAGE, "redis-server", "--appendonly", "yes",
-                       "--appendfsync", "always", "--save", ""])
-        redis_port = subprocess.check_output([args.engine, "port", redis, "6379/tcp"], text=True).strip().rsplit(":", 1)[1]
-        db_name = f"inngest_probe_{secrets.token_hex(4)}"
-        pg.psql(f"DROP DATABASE IF EXISTS {db_name}")
-        pg.psql(f"CREATE DATABASE {db_name}")
-        with contextlib.ExitStack() as reservations:
-            ports = []
-            for _ in range(4):
-                sock = reservations.enter_context(socket.socket())
-                sock.bind(("127.0.0.1", 0))
-                ports.append(str(sock.getsockname()[1]))
-        port, gateway, executor_rpc, gateway_rpc = ports
-        base_url = f"http://127.0.0.1:{port}"
+
+@contextlib.contextmanager
+def inngest_services(engine: str, store_cpus: str, database: str, images: tuple[str, str] = (INNGEST_IMAGE, REDIS_IMAGE),
+                     server_flags: tuple[str, ...] = (), redis_flags: tuple[str, ...] = (), memory_gb: int = BASELINE_MEMORY_GB):
+    """A fresh self-hosted Inngest server and its Redis queue against DATABASE. Yields the `inngest` section of store.json."""
+    with contextlib.ExitStack() as stack:
+        [redis_port] = free_ports(1)
+        redis, _, directory = start_store(engine, store_cpus, [
+            "--network", "host", images[1], "redis-server", "--bind", "127.0.0.1", "--port", redis_port, "--appendonly", "yes", "--appendfsync", "always", "--save", "", *redis_flags], "/data", memory_gb)
+        stack.callback(stop_store, engine, redis, directory)
+        for _ in range(50):
+            if subprocess.run([engine, "exec", redis, "redis-cli", "-p", redis_port, "ping"], capture_output=True, text=True).stdout.strip() == "PONG":
+                break
+            time.sleep(0.1)
+        else:
+            raise RuntimeError("The Redis of Inngest did not start")
+        port, gateway, executor_rpc, gateway_rpc = free_ports(4)
+        base_url, redis_url = f"http://127.0.0.1:{port}", f"redis://127.0.0.1:{redis_port}"
         event_key, signing_key = secrets.token_hex(32), secrets.token_hex(32)
-        database = f"{pg.url}/{db_name}?sslmode=disable"
-        start(["--network", "host", INNGEST_IMAGE, "inngest", "start", "--no-ui",
-               "--host", "127.0.0.1", "--port", port, "--connect-gateway-port", gateway,
-               "--connect-executor-grpc-port", executor_rpc, "--connect-gateway-grpc-port", gateway_rpc,
-               "--postgres-uri", database, "--redis-uri", f"redis://127.0.0.1:{redis_port}",
-               "--event-key", event_key, "--signing-key", signing_key])
+        server, _ = start_pinned_container(engine, store_cpus, [
+            "--network", "host", images[0], "inngest", "start", "--no-ui",
+            "--host", "127.0.0.1", "--port", port, "--connect-gateway-port", gateway,
+            "--connect-executor-grpc-port", executor_rpc, "--connect-gateway-grpc-port", gateway_rpc,
+            "--postgres-uri", database, "--redis-uri", redis_url,
+            "--event-key", event_key, "--signing-key", signing_key, *server_flags], memory_gb=memory_gb)
+        stack.callback(subprocess.run, [engine, "rm", "-fv", server], stdout=subprocess.DEVNULL)
         for _ in range(150):
             try:
                 with urllib.request.urlopen(base_url + "/health", timeout=1) as response:
@@ -490,23 +884,32 @@ def run_inngest_barrier_probe(args, pg: Postgres, pin: list[str], probe_mode: st
             except OSError:
                 time.sleep(0.2)
         else:
-            raise RuntimeError("Inngest barrier-probe server did not become healthy")
-        probe_env = {k: v for k, v in os.environ.items() if not k.startswith("INNGEST_")}
-        probe_env.update(INNGEST_BASE_URL=base_url, INNGEST_EVENT_KEY=event_key, INNGEST_SIGNING_KEY=signing_key,
-                         INNGEST_DEV="0", BENCH_DATABASE_URL=database)
-        output = subprocess.check_output([*pin, "node", "bench.mjs", probe_mode], cwd=INNGEST_DIR, text=True, env=probe_env)
-        return json.loads(output.strip().splitlines()[-1])
+            raise RuntimeError("Inngest did not become healthy")
+        yield {"base_url": base_url, "event_key": event_key, "signing_key": signing_key, "postgres_url": database,
+               "containers": {"server": server, "redis": redis}}
 
 
-def _expand_suite_arm_verdicts(prefix: str, workloads: tuple[str, ...], verdict: dict[str, object]) -> dict[str, dict[str, object]]:
-    verified = bool(verdict.get("step_barrier_verified", verdict.get("passed")))
-    entry = {**verdict, "passed": verified}
-    return {f"{prefix}-{w}": dict(entry) for w in workloads}
+def inngest_env(services: dict[str, object]) -> dict[str, str]:
+    """The variables of the baseline Inngest modes."""
+    env = driver_environment()
+    env.update(INNGEST_BASE_URL=services["base_url"], INNGEST_EVENT_KEY=services["event_key"], INNGEST_SIGNING_KEY=services["signing_key"],
+               INNGEST_DEV="0", BENCH_DATABASE_URL=services["postgres_url"])
+    return env
+
+
+def run_inngest_barrier_probe(args, pg: Postgres, pin: list[str], directory: Path) -> dict[str, object]:
+    """Run InngestBench's durability barrier probe against an isolated Inngest server."""
+    db_name = f"inngest_probe_{secrets.token_hex(4)}"
+    pg.psql(f"CREATE DATABASE {db_name}")
+    with inngest_services(args.engine, args.store_cpus, f"{pg.url}/{db_name}?sslmode=disable") as services:
+        output = run_driver([*pin, "node", "bench.mjs", "barrier-probe"], cwd=directory, env=inngest_env(services), capture_output=True)
+    return json.loads(output.strip().splitlines()[-1])
 
 
 def run_parity_preflight(
     args,
     out: Path,
+    host: dict[str, object],
     pin: list[str],
     env: dict[str, str],
     worker_count: int,
@@ -521,167 +924,37 @@ def run_parity_preflight(
     run_bifrost_server_workflow: bool,
     run_dbos_workflow: bool,
     run_inngest_workflow: bool,
-    run_suite_a: bool = False,
-    run_restate_suite_a: bool = False,
-    run_bifrost_suite_a: bool = False,
-    run_bifrost_server_suite_a: bool = False,
-    run_dbos_suite_a: bool = False,
-    run_inngest_suite_a: bool = False,
-    bifrost_wolverine_dll: Path | None = None,
-    run_suite_b: bool = False,
-    run_restate_suite_b: bool = False,
-    run_bifrost_suite_b: bool = False,
-    run_bifrost_wolverine_suite_b: bool = False,
-    run_bifrost_server_suite_b: bool = False,
-    run_dbos_suite_b: bool = False,
-    run_inngest_suite_b: bool = False,
-    run_suite_c: bool = False,
-    run_restate_suite_c: bool = False,
-    run_bifrost_suite_c: bool = False,
-    run_bifrost_server_suite_c: bool = False,
-    run_dbos_suite_c: bool = False,
-    run_inngest_suite_c: bool = False,
-    run_suite_d: bool = False,
-    run_bifrost_suite_d: bool = False,
-    bifrost_subsystems_dll: Path | None = None,
 ) -> dict[str, object]:
     """Fail-closed parity preflight across all selected workflow engines and Restate endpoints."""
     arms: dict[str, dict[str, object]] = {}
     failures: list[str] = []
 
-    if (run_restate or run_restate_suite_a or run_restate_suite_b or run_restate_suite_c) and external_dll is not None:
-        restate_modes_for_probe = []
-        if run_restate:
-            restate_modes_for_probe.append(args.restate_modes)
-        if run_restate_suite_a:
-            restate_modes_for_probe.append(SUITE_A_RESTATE_MODES)
-        if run_restate_suite_b:
-            restate_modes_for_probe.append(SUITE_B_RESTATE_MODES)
-        if run_restate_suite_c:
-            restate_modes_for_probe.append(SUITE_C_RESTATE_MODES)
-        cmd = [*pin, dotnet, str(external_dll), "--restate-preflight", args.engine, RESTATE_IMAGE, ",".join(restate_modes_for_probe), args.store_cpus]
+    if run_restate:
+        cmd = [*pin, dotnet, str(external_dll), "--restate-preflight", args.engine, RESTATE_IMAGE, args.restate_modes, args.store_cpus]
         if args.allow_unverified_barrier:
             cmd.append("--allow-unverified-barrier")
-        raw = subprocess.check_output(cmd, text=True, env=env)
-        restate_verdict = json.loads(raw.strip().splitlines()[-1])
+        restate_verdict = json.loads(run_driver(cmd, env=env, capture_output=True).strip().splitlines()[-1])
         arms.update(restate_verdict.get("arms", {}))
         failures.extend(restate_verdict.get("failures", []))
 
-    need_pg_probe = (
-        run_bifrost_workflow
-        or run_bifrost_server_workflow
-        or run_dbos_workflow
-        or run_inngest_workflow
-        or run_bifrost_suite_a
-        or run_bifrost_server_suite_a
-        or run_dbos_suite_a
-        or run_inngest_suite_a
-        or run_bifrost_suite_b
-        or run_bifrost_wolverine_suite_b
-        or run_bifrost_server_suite_b
-        or run_dbos_suite_b
-        or run_inngest_suite_b
-        or run_bifrost_suite_c
-        or run_bifrost_server_suite_c
-        or run_dbos_suite_c
-        or run_inngest_suite_c
-        or run_bifrost_suite_d
-    )
-    if need_pg_probe:
+    if run_bifrost_workflow or run_bifrost_server_workflow or run_dbos_workflow or run_inngest_workflow:
         pg = Postgres(args.engine, args.store_cpus, out, args.wal_segment_mb, args.warm_wal)
         try:
-            probes: list[tuple[str, list[str], tuple[str, tuple[str, ...]] | None]] = []
-            if run_bifrost_workflow and bifrost_workflow_dll is not None:
-                probes.append(("bifrost-workflow", [*pin, dotnet, str(bifrost_workflow_dll), pg.conn, "--barrier-probe"], None))
-            if run_bifrost_server_workflow and bifrost_server_dll is not None:
-                probes.append(("bifrost-server-workflow", [*pin, dotnet, str(bifrost_server_dll), pg.conn, "barrier-probe"], None))
-            if run_dbos_workflow and dbos_bin is not None:
-                probes.append(("dbos-workflow", [*pin, str(dbos_bin), "--barrier-probe", pg.url], None))
-            if run_suite_a and run_bifrost_suite_a and bifrost_workflow_dll is not None:
-                probes.append(("bifrost-suite-a", [*pin, dotnet, str(bifrost_workflow_dll), pg.conn, "--barrier-probe-suite-a"], ("bifrost-wf", suite_schema.SUITE_A_WORKLOADS)))
-            if run_suite_a and run_bifrost_server_suite_a and bifrost_server_dll is not None:
-                probes.append(("bifrost-server-suite-a", [*pin, dotnet, str(bifrost_server_dll), pg.conn, "suite-a-barrier-probe"], ("bifrost-server-wf", suite_schema.SUITE_A_WORKLOADS)))
-            if run_suite_a and run_dbos_suite_a and dbos_bin is not None:
-                probes.append(("dbos-suite-a", [*pin, str(dbos_bin), "--barrier-probe-suite-a", pg.url], ("dbos-wf", suite_schema.SUITE_A_WORKLOADS)))
-            if run_suite_b and run_bifrost_suite_b and bifrost_workflow_dll is not None:
-                probes.append(("bifrost-suite-b", [*pin, dotnet, str(bifrost_workflow_dll), pg.conn, "--barrier-probe-suite-b"], ("bifrost-wf", suite_schema.SUITE_B_WORKLOADS)))
-            if run_suite_b and run_bifrost_wolverine_suite_b and bifrost_wolverine_dll is not None:
-                probes.append(("bifrost-wolverine-suite-b", [*pin, dotnet, str(bifrost_wolverine_dll), pg.conn, "--barrier-probe-suite-b"], ("bifrost-wolverine", ("tx-admit-emit",))))
-            if run_suite_b and run_bifrost_server_suite_b and bifrost_server_dll is not None:
-                probes.append(("bifrost-server-suite-b", [*pin, dotnet, str(bifrost_server_dll), pg.conn, "suite-b-barrier-probe"], ("bifrost-server-wf", suite_schema.SUITE_B_WORKLOADS)))
-            if run_suite_b and run_dbos_suite_b and dbos_bin is not None:
-                probes.append(("dbos-suite-b", [*pin, str(dbos_bin), "--barrier-probe-suite-b", pg.url], ("dbos-wf", suite_schema.SUITE_B_WORKLOADS)))
-            if run_suite_c and run_bifrost_suite_c and bifrost_workflow_dll is not None:
-                probes.append(("bifrost-suite-c", [*pin, dotnet, str(bifrost_workflow_dll), pg.conn, "--barrier-probe-suite-c"], None))
-            if run_suite_c and run_bifrost_server_suite_c and bifrost_server_dll is not None:
-                probes.append(("bifrost-server-suite-c", [*pin, dotnet, str(bifrost_server_dll), pg.conn, "suite-c-barrier-probe"], None))
-            if run_suite_c and run_dbos_suite_c and dbos_bin is not None:
-                probes.append(("dbos-suite-c", [*pin, str(dbos_bin), "--barrier-probe-suite-c", pg.url], None))
-            if run_suite_d and run_bifrost_suite_d and bifrost_subsystems_dll is not None:
-                probes.append(("bifrost-suite-d", [*pin, dotnet, str(bifrost_subsystems_dll), pg.conn, "--barrier-probe-suite-d"], None))
-            for arm_name, cmd, suite_expand in probes:
-                raw = subprocess.check_output(cmd, text=True, env=env)
-                verdict = json.loads(raw.strip().splitlines()[-1])
-                verified = bool(verdict.get("step_barrier_verified", verdict.get("passed")))
-                arms[arm_name] = {
-                    **verdict,
-                    "passed": verified,
-                }
-                if isinstance(verdict.get("arms"), dict):
-                    arms.update(verdict["arms"])
-                elif suite_expand is not None:
-                    prefix, workloads = suite_expand
-                    arms.update(_expand_suite_arm_verdicts(prefix, workloads, verdict))
-                if not verified and not args.allow_unverified_barrier:
-                    failures.append(f"{arm_name}: step durability barrier probe FAILED ({verdict.get('detail') or verdict.get('arms')})")
+            probes: list[tuple[str, list[str]]] = []
+            if run_bifrost_workflow:
+                probes.append(("bifrost-workflow", [*pin, dotnet, str(bifrost_workflow_dll), pg.conn, "--barrier-probe"]))
+            if run_bifrost_server_workflow:
+                probes.append(("bifrost-server-workflow", [*pin, dotnet, str(bifrost_server_dll), pg.conn, "barrier-probe"]))
+            if run_dbos_workflow:
+                probes.append(("dbos-workflow", [*pin, str(dbos_bin), "--barrier-probe", pg.url]))
+            verdicts = [(arm, json.loads(run_driver(cmd, env=env, capture_output=True).strip().splitlines()[-1])) for arm, cmd in probes]
             if run_inngest_workflow:
-                verdict = run_inngest_barrier_probe(args, pg, pin, "barrier-probe")
-                verified = bool(verdict.get("step_barrier_verified"))
-                arms["inngest-workflow"] = {
-                    **verdict,
-                    "passed": verified,
-                }
-                if not verified and not args.allow_unverified_barrier:
-                    failures.append(f"inngest-workflow: step durability barrier probe FAILED ({verdict.get('detail')})")
-            if run_suite_a and run_inngest_suite_a:
-                verdict = run_inngest_barrier_probe(args, pg, pin, "suite-a-barrier-probe")
+                verdicts.append(("inngest-workflow", run_inngest_barrier_probe(args, pg, pin, out / DRIVERS / INNGEST_DIR.name)))
+            for arm, verdict in verdicts:
                 verified = bool(verdict.get("step_barrier_verified", verdict.get("passed")))
-                arms["inngest-suite-a"] = {
-                    **verdict,
-                    "passed": verified,
-                }
-                if isinstance(verdict.get("arms"), dict):
-                    arms.update(verdict["arms"])
-                else:
-                    arms.update(_expand_suite_arm_verdicts("inngest-wf", suite_schema.SUITE_A_WORKLOADS, verdict))
+                arms[arm] = {**verdict, "passed": verified}
                 if not verified and not args.allow_unverified_barrier:
-                    failures.append(f"inngest-suite-a: step durability barrier probe FAILED ({verdict.get('detail') or verdict.get('arms')})")
-            if run_suite_b and run_inngest_suite_b:
-                verdict = run_inngest_barrier_probe(args, pg, pin, "suite-b-barrier-probe")
-                verified = bool(verdict.get("step_barrier_verified", verdict.get("passed")))
-                arms["inngest-suite-b"] = {
-                    **verdict,
-                    "passed": verified,
-                }
-                if isinstance(verdict.get("arms"), dict):
-                    arms.update(verdict["arms"])
-                else:
-                    arms.update(_expand_suite_arm_verdicts("inngest-wf", ("sleep-timers", "signal-late"), verdict))
-                if not verified and not args.allow_unverified_barrier:
-                    failures.append(f"inngest-suite-b: step durability barrier probe FAILED ({verdict.get('detail') or verdict.get('arms')})")
-            if run_suite_c and run_inngest_suite_c:
-                verdict = run_inngest_barrier_probe(args, pg, pin, "suite-c-barrier-probe")
-                verified = bool(verdict.get("step_barrier_verified", verdict.get("passed")))
-                arms["inngest-suite-c"] = {
-                    **verdict,
-                    "passed": verified,
-                }
-                if isinstance(verdict.get("arms"), dict):
-                    arms.update(verdict["arms"])
-                else:
-                    arms.update(_expand_suite_arm_verdicts("inngest-wf", ("payload-io-matrix",), verdict))
-                if not verified and not args.allow_unverified_barrier:
-                    failures.append(f"inngest-suite-c: step durability barrier probe FAILED ({verdict.get('detail') or verdict.get('arms')})")
+                    failures.append(f"{arm}: step durability barrier probe FAILED ({verdict.get('detail')})")
         finally:
             pg.close()
 
@@ -692,19 +965,11 @@ def run_parity_preflight(
         "arms": arms,
         "failures": failures,
     }
-    record_parity_preflight(out, result)
+    host["parity_preflight"] = result
+    save_host_json(out, host)
     if failures:
         raise RuntimeError("Benchmark parity preflight failed: " + "; ".join(failures))
     return result
-
-
-def record_parity_preflight(out: Path, verdict: dict[str, object]) -> None:
-    path = out / "host.json"
-    if not path.exists():
-        return
-    host = json.loads(path.read_text(encoding="utf-8"))
-    host["parity_preflight"] = verdict
-    path.write_text(json.dumps(host, indent=2) + "\n", encoding="utf-8")
 
 
 def verify_cross_sdk_work_equivalence(summary_rows: list[dict[str, object]], max_relative_delta: float = 0.05) -> None:
@@ -730,47 +995,12 @@ def verify_cross_sdk_work_equivalence(summary_rows: list[dict[str, object]], max
 
 def run_inngest(args, pg: Postgres, mode: str, pin: list[str], output: Path, rnd: int = 1) -> None:
     """Run an isolated self-hosted server, queue and Node SDK worker against this round's store."""
-    with contextlib.ExitStack() as stack:
-        def start(command):
-            cid, _ = start_pinned_container(args.engine, args.store_cpus, command)
-            stack.callback(subprocess.run, [args.engine, "rm", "-fv", cid], stdout=subprocess.DEVNULL)
-            return cid
-
-        redis = start(["-p", "127.0.0.1::6379", REDIS_IMAGE, "redis-server", "--appendonly", "yes",
-                       "--appendfsync", "always", "--save", ""])
-        redis_port = subprocess.check_output([args.engine, "port", redis, "6379/tcp"], text=True).strip().rsplit(":", 1)[1]
-        with contextlib.ExitStack() as reservations:
-            ports = []
-            for _ in range(4):
-                sock = reservations.enter_context(socket.socket())
-                sock.bind(("127.0.0.1", 0))
-                ports.append(str(sock.getsockname()[1]))
-        port, gateway, executor_rpc, gateway_rpc = ports
-        base_url = f"http://127.0.0.1:{port}"
-        event_key, signing_key = secrets.token_hex(32), secrets.token_hex(32)
-        database = pg.url + "/postgres?sslmode=disable"
-        start(["--network", "host", INNGEST_IMAGE, "inngest", "start", "--no-ui",
-               "--host", "127.0.0.1", "--port", port, "--connect-gateway-port", gateway,
-               "--connect-executor-grpc-port", executor_rpc, "--connect-gateway-grpc-port", gateway_rpc,
-               "--postgres-uri", database, "--redis-uri", f"redis://127.0.0.1:{redis_port}",
-               "--event-key", event_key, "--signing-key", signing_key])
-        for _ in range(100):
-            try:
-                with urllib.request.urlopen(base_url + "/health", timeout=1):
-                    break
-            except OSError:
-                time.sleep(0.2)
-        else:
-            raise RuntimeError("Inngest did not become healthy")
-        env = {k: v for k, v in os.environ.items() if not k.startswith("INNGEST_")}
-        env.update(INNGEST_BASE_URL=base_url, INNGEST_EVENT_KEY=event_key, INNGEST_SIGNING_KEY=signing_key,
-                   INNGEST_DEV="0", BENCH_DATABASE_URL=database)
+    with inngest_services(args.engine, args.store_cpus, pg.url + "/postgres?sslmode=disable") as services:
+        env = inngest_env(services)
         if mode == "inngest-latency":
             env.update(BENCH_LATENCY_DIR=str(output.parent.resolve() / "latency"), BENCH_ROUND=str(rnd),
                        BENCH_LATENCY_RATES=args.latency_rates, BENCH_LATENCY_SECONDS=args.latency_seconds)
-        depths_arg = args.suite_depths if mode.startswith("inngest-wf-") else args.depths
-        result = subprocess.check_output([*pin, "node", "bench.mjs", mode, depths_arg],
-                                         cwd=INNGEST_DIR, text=True, env=env)
+        result = run_driver([*pin, "node", "bench.mjs", mode, args.depths], cwd=output.parent / DRIVERS / INNGEST_DIR.name, env=env, capture_output=True)
         rows = json.loads(result.strip().splitlines()[-1])
         if mode == "inngest-latency":
             rates = list(map(int, args.latency_rates.split(",")))
@@ -784,28 +1014,24 @@ def run_inngest(args, pg: Postgres, mode: str, pin: list[str], output: Path, rnd
                         or cell["jobs"] != cell["completed"]):
                     raise ValueError("Incomplete Inngest latency measurement")
         else:
-            write_inngest(output, mode, rows, list(map(int, depths_arg.split(","))))
+            write_inngest(output, mode, rows, list(map(int, args.depths.split(","))))
 
 
 def write_inngest(output: Path, mode: str, rows: list[dict], depths: list[int]) -> None:
-    is_matrix = mode == "inngest-wf-payload-io-matrix"
-    if (not is_matrix and [r["jobs"] for r in rows] != depths) or (is_matrix and not rows) or any(
+    if [r["jobs"] for r in rows] != depths or any(
         r["completed"] != r["jobs"] or not math.isfinite(r["seconds"]) or r["seconds"] <= 0 for r in rows
     ):
         raise ValueError(f"{mode}: missing or invalid measurement")
-    workflow = mode == "inngest-workflow" or mode.startswith("inngest-wf-")
-    steps_mult = suite_schema.LOGICAL_STEPS_PER_RUN.get(suite_schema.workload_from_arm(mode), WORKFLOW_STEPS) if workflow else 1
+    workflow = mode == "inngest-workflow"
     with output.open("w", newline="") as stream:
         writer = csv.writer(stream)
-        writer.writerow("engine,mode,jobs,drain_s,drain_per_s,handler_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,completed_workflows,payload_bytes,handler_delay_ms,p50_ms,p95_ms,p99_ms,wake_lag_p99_ms".split(","))
+        writer.writerow("engine,mode,jobs,drain_s,drain_per_s,handler_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,completed_workflows".split(","))
         for row in rows:
             jobs, seconds = row["jobs"], row["seconds"]
             rate = jobs / seconds
             writer.writerow([
-                "Inngest 1.57.0 (live)", mode, jobs, seconds, rate, rate * steps_mult,
+                "Inngest 1.57.0 (live)", mode, jobs, seconds, rate, rate * (WORKFLOW_STEPS if workflow else 1),
                 "", "", "", "", row["completed"] if workflow else "",
-                row.get("payload_bytes", "64"), row.get("handler_delay_ms", "0"),
-                row.get("p50_ms", ""), row.get("p95_ms", ""), row.get("p99_ms", ""), row.get("wake_lag_p99_ms", ""),
             ])
 
 
@@ -820,21 +1046,53 @@ def parse_suites(raw: str) -> set[str]:
     selected = set(tokens)
     if "all" in selected:
         selected.discard("all")
-        selected.update({"baseline", "suite-a", "suite-b", "suite-c", "suite-d"})
+        selected.update({"baseline", *suite_schema.SUITES})
     return selected
+
+
+def file_hashes(directory: Path) -> dict[str, str]:
+    """The SHA-256 of every file below DIRECTORY."""
+    hashes = {}
+    for path in sorted(directory.rglob("*")):
+        if path.is_file():
+            with path.open("rb") as stream:
+                hashes[path.relative_to(directory).as_posix()] = hashlib.file_digest(stream, "sha256").hexdigest()
+    return hashes
 
 
 def verify_prebuilt(directory: Path) -> dict:
     """Verify every binary and dependency, including unexpected files, before starting a store."""
     manifest = json.loads((directory / "build.json").read_text(encoding="utf-8"))
-    actual = {}
-    for path in sorted(directory.rglob("*")):
-        if path.is_file() and path != directory / "build.json":
-            with path.open("rb") as stream:
-                actual[path.relative_to(directory).as_posix()] = hashlib.file_digest(stream, "sha256").hexdigest()
+    actual = file_hashes(directory)
+    del actual["build.json"]
     if not actual or actual != manifest["sha256"]:
         raise ValueError("Prebuilt files differ from the build manifest")
     return manifest
+
+
+def driver_digests(out: Path) -> dict[str, str]:
+    """One SHA-256 for each driver of the session, over the paths and the hashes of its files."""
+    lines: dict[str, list[str]] = {}
+    for path, digest in file_hashes(out / DRIVERS).items():
+        lines.setdefault(path.split("/", 1)[0], []).append(f"{digest}  {path}\n")
+    return {name: suite_schema.sha256("".join(files).encode()) for name, files in lines.items()}
+
+
+def check_drivers(out: Path, host: dict[str, object]) -> None:
+    """Stop when a program of the session changed, because its rounds then measured two builds."""
+    recorded, found = host.get("drivers") or {}, driver_digests(out)
+    if changed := sorted(name for name in recorded.keys() | found.keys() if recorded.get(name) != found.get(name)):
+        raise RuntimeError(f"These drivers in {out / DRIVERS} changed: {', '.join(changed)}")
+
+
+def build_warp(dotnet: str, warp_dir: Path, target: Path, log_path: Path, env: dict[str, str]) -> None:
+    subprocess.run(["git", "clone", "--quiet", "https://github.com/moberghr/warp.git", str(warp_dir)], check=True)
+    subprocess.run(["git", "checkout", "--quiet", "--detach", WARP_COMMIT], cwd=warp_dir, check=True)
+    for proj in ("Warp.Core", "Warp.Worker", "providers/Warp.Provider.PostgreSql"):
+        name = Path(proj).name + ".csproj"
+        cs = warp_dir / "src/core" / proj / name
+        cs.write_text(cs.read_text(encoding="utf-8").replace("net10.0;net11.0", "net10.0"), encoding="utf-8")
+    run_build(dotnet, WARP_PROJ, warp_dir, target, log_path, env)
 
 
 def verify_keyed_server_output(path):
@@ -846,23 +1104,195 @@ def verify_keyed_server_output(path):
 
 
 def block_samples(out: Path, rnd: int) -> set[Path]:
-    return {*out.glob(f"*.r{rnd}.csv"), *(out / "latency").glob(f"*__r{rnd}.csv"), *(out / "warp").glob(f"*_r{rnd}.*")}
+    return {*out.glob(f"*.r{rnd}.csv"), *(out / "latency").glob(f"*__r{rnd}.csv"), *(out / "warp").glob(f"*_r{rnd}.*"),
+            *(out / "suites").glob(f"*.r{rnd}"), *(out / "suites").glob(f"*.r{rnd}.csv")}
+
+
+def quarantine(out: Path, folder: str, rnd: int, block: str, prior: set[Path]) -> Path:
+    """Move everything that a block wrote out of the way of the reports."""
+    invalid = out / folder / f"{block}.r{rnd}.{time.time_ns()}"
+    invalid.mkdir(parents=True)
+    for sample in block_samples(out, rnd) - prior:
+        target = invalid / sample.relative_to(out)
+        target.parent.mkdir(exist_ok=True)
+        sample.rename(target)
+    return invalid
+
+
+def supersede(out: Path, host: dict[str, object], rnd: int) -> None:
+    """Keep the record and the files of an earlier attempt of a round, outside the reports."""
+    old = [r for r in host["rounds"] if r["round"] == rnd]
+    if not old and not block_samples(out, rnd):
+        return
+    unfit = unfit_rounds(host).get(rnd)
+    folder = quarantine(out, "superseded", rnd, "round", set())
+    host.setdefault("superseded", []).extend(dict(r, files=str(folder.relative_to(out)), **({"host_errors": unfit} if unfit else {})) for r in old)
+    host["rounds"] = [r for r in host["rounds"] if r["round"] != rnd]
+
+
+def in_round_order(seed: int, rnd: int, shuffle) -> list:
+    """Rounds come in pairs: SHUFFLE gives the random order of the first one, and the second one runs it in reverse."""
+    order = shuffle(random.Random(f"{seed}:{(rnd + 1) // 2}"))
+    return order if rnd % 2 else order[::-1]
 
 
 def check_block_clock(out: Path, rnd: int, block: str, before: float, prior: set[Path]) -> None:
     """Exclude clock jumps including suspend. A block may write several latency and drain files."""
     if abs(time.time() - time.monotonic() - before) <= 1:
         return
-    invalid = out / "interrupted" / f"{block}.r{rnd}.{time.time_ns()}"
-    invalid.mkdir(parents=True)
-    for sample in block_samples(out, rnd) - prior:
-        target = invalid / sample.relative_to(out)
-        target.parent.mkdir(exist_ok=True)
-        sample.rename(target)
+    invalid = quarantine(out, "interrupted", rnd, block, prior)
     raise RuntimeError(f"Clock changed during {block} in round {rnd}. Preserved samples in {invalid}.")
 
 
-def main() -> None:
+@contextlib.contextmanager
+def suite_store(engine: str, store_cpus: str, driver: str, images: dict[str, dict[str, str]], pg: Postgres | None):
+    """Yield store.json for one driver call. Its containers and data directory are gone afterwards. PG belongs to the caller."""
+    data_dir = session_directory("driver")
+    try:
+        store: dict[str, object] = {
+            "container_engine": engine, "session": SESSION, "store_cpus": store_cpus, "data_dir": str(data_dir),
+            "images": {name: images[name]["pinned"] for name in DRIVER_IMAGES.get(driver, ())},
+        }
+        if pg is not None:
+            store["postgres"] = {"npgsql": pg.conn, "url": pg.url, "container": pg.cid}
+        yield store
+    finally:
+        try:
+            remove_session_containers(engine, () if pg is None else (pg.cid,))
+        finally:
+            remove_store_mount(engine, data_dir)
+
+
+def call_suite_driver(action: str, command: list[str], cells: list[dict], store: dict[str, object], stem: Path, env: dict[str, str], timeout: float) -> Path:
+    """Run `suite-probe` or `suite-run`. STEM names the cells, the log and the output, which stay as evidence."""
+    cells_path, store_path, log_path = (stem.with_name(f"{stem.name}.{kind}") for kind in ("cells.json", "store.json", "log"))
+    output = stem.with_name(f"{stem.name}.{'rows.csv' if action == 'suite-run' else 'verdicts.json'}")
+    cells_path.write_text(suite_schema.cells_json(cells), encoding="utf-8")
+    # The store passwords are only needed during the call.
+    store_path.touch(mode=0o600)
+    store_path.write_text(json.dumps(store, indent=2) + "\n", encoding="utf-8")
+    try:
+        with log_path.open("w", encoding="utf-8") as log:
+            run_driver([*command, action, "--store", str(store_path), "--cells", str(cells_path), "--out", str(output)], env=env, timeout=timeout, log=log)
+    finally:
+        store_path.unlink()
+    return output
+
+
+class SuiteRunner:
+    """Runs the cells of Suites A to D. A block is one workload, one engine and one driver. Each cell of it gets a fresh store."""
+
+    def __init__(self, args, out: Path, cells: list[dict], commands: dict[str, list[str]], images: dict[str, dict[str, str]], env: dict[str, str]) -> None:
+        self.args, self.out, self.cells, self.commands, self.images = args, out, cells, commands, images
+        self.env = dict(env)
+        self.matrix = json.loads((out / "matrix.json").read_bytes())
+        raw = (out / "profile.json").read_bytes()
+        self.profile, self.digest = json.loads(raw), suite_schema.sha256(raw)
+        self.timeout = self.profile["session"]["cell_timeout_s"] + 30
+
+    def call(self, action: str, cells: list[dict], directory: Path) -> tuple[list[Path], str | None]:
+        """The driver calls of a block. Each measured cell gets a new driver process and a new store, so that every engine starts it equally cold.
+
+        The probes of a driver share one PostgreSQL container. One call can probe many arms, but not for Inngest, because its server binds to one database.
+        """
+        driver, args = cells[0]["driver"], self.args
+        needs_postgres, memory_gb = driver != "external", self.profile["contract"]["store_memory_gb"]
+        image = self.images["pgvector" if cells[0]["vector_store"] else "postgres"]["pinned"] if needs_postgres else None
+        directory.mkdir(parents=True)
+        pg, major, outputs = None, None, []
+        try:
+            for index, batch in enumerate([[c] for c in cells] if action == "suite-run" or driver == "inngest" else [cells], 1):
+                if pg and action == "suite-run":
+                    pg.close()
+                    pg = None
+                if needs_postgres and pg is None:
+                    pg = Postgres(args.engine, args.store_cpus, directory, args.wal_segment_mb, args.warm_wal, image=image, memory_gb=memory_gb)
+                    (directory / "postgres.txt").rename(directory / f"{index}.postgres.txt")
+                    major = pg.major
+                with suite_store(args.engine, args.store_cpus, driver, self.images, pg) as store, contextlib.ExitStack() as stack:
+                    if driver == "inngest":
+                        pg.psql(f"CREATE DATABASE inngest_{index}")
+                        # An append-only file that Redis rewrites hides the bytes that it wrote.
+                        store["inngest"] = stack.enter_context(inngest_services(
+                            args.engine, args.store_cpus, f"{pg.url}/inngest_{index}?sslmode=disable", (self.images["inngest"]["pinned"], self.images["redis"]["pinned"]),
+                            inngest_server_flags(self.profile["contract"], batch[0], action), ("--auto-aof-rewrite-percentage", "0"), memory_gb))
+                        store["inngest"]["containers"]["postgres"] = pg.cid
+                    outputs.append(call_suite_driver(action, self.commands[driver], batch, store, directory / str(index), self.env, self.timeout * len(batch)))
+            return outputs, major
+        except (subprocess.SubprocessError, OSError, ValueError, RuntimeError) as error:
+            if pg and (killed := pg.killed_backends()):
+                raise RuntimeError(f"{failure_text(error)}. SIGKILL ended {killed} PostgreSQL process(es), so the store probably reached its memory limit of {memory_gb} GB") from error
+            raise
+        finally:
+            if pg:
+                pg.close()
+
+    def preflight(self) -> dict[str, object]:
+        """Probe each arm once on its own store image. Record every verdict before the caller decides.
+
+        An arm with several cells is probed with the most turns, because a replay cell without turns has no step to prove.
+        """
+        arms, effective, failures, majors = {}, {}, [], set()
+        groups: dict[tuple[str, bool], dict[str, dict]] = {}
+        for cell in sorted(self.cells, key=lambda c: -c["params"].get("turns", 0)):
+            groups.setdefault((cell["driver"], cell["vector_store"]), {}).setdefault(cell["arm"], cell)
+        shutil.rmtree(self.out / "suite-probes", ignore_errors=True)
+        for (driver, vector), group in groups.items():
+            name = driver + ("-vector" if vector else "")
+            directory = self.out / "suite-probes" / name
+            try:
+                _, major = self.call("suite-probe", list(group.values()), directory)
+                majors |= {major} - {None}
+            except (subprocess.SubprocessError, OSError, ValueError, RuntimeError) as error:
+                failures.append(f"{name}: suite-probe failed ({failure_text(error)}; see {directory})")
+            probed: list[str] = []
+            for path in sorted(directory.glob("*.verdicts.json")):
+                try:
+                    verdicts = json.loads(path.read_text(encoding="utf-8"))
+                    asked = [c["arm"] for c in json.loads(path.with_name(path.name.replace("verdicts", "cells")).read_text(encoding="utf-8"))]
+                    failures += [f"{name}: {e}" for e in suite_schema.check_verdicts(verdicts, asked, self.profile, self.digest, suite_schema.has_retry_delay(self.matrix, driver))]
+                    effective[name] = verdicts["effective"]
+                    arms.update({arm: verdicts["arms"][arm] for arm in asked})
+                    probed += asked
+                except (ValueError, KeyError, TypeError, AttributeError) as error:
+                    failures.append(f"{name}: malformed {path.name} ({type(error).__name__}: {error})")
+            if missing := sorted(set(group) - set(probed)):
+                failures.append(f"{name}: no verdict for {', '.join(missing)}")
+        if len(majors) > 1:
+            failures.append(f"--pg-image and --vector-image have different PostgreSQL majors: {sorted(majors)}")
+        return {"passed": not failures, "pg_major": "/".join(sorted(majors)), "arms": arms, "effective": effective, "failures": failures}
+
+    def order(self, seed: int, rnd: int) -> list[tuple[str, list[dict]]]:
+        """Shuffle the workloads, the engines of each workload and the cells of each engine. An even round reverses the round before it."""
+        entries: dict[str, dict[str, list[dict]]] = {}
+        for cell in self.cells:
+            entries.setdefault(cell["entry"], {}).setdefault(suite_schema.block_name(cell), []).append(cell)
+
+        def shuffle(rng: random.Random) -> list[tuple[str, dict]]:
+            blocks = [(name, cells) for entry in rng.sample(list(entries.values()), len(entries)) for name, cells in rng.sample(list(entry.items()), len(entry))]
+            return [(name, cell) for name, cells in blocks for cell in rng.sample(cells, len(cells))]
+
+        order: dict[str, list[dict]] = {}
+        for name, cell in in_round_order(seed, rnd, shuffle):
+            order.setdefault(name, []).append(cell)
+        return list(order.items())
+
+    def run(self, name: str, cells: list[dict], rnd: int) -> str:
+        """Write suites/<block>.r<round>.csv only after every row passed the contract checks. Returns its SHA-256."""
+        self.env["BENCH_ROUND"] = str(rnd)
+        outputs, _ = self.call("suite-run", cells, self.out / "suites" / f"{name}.r{rnd}")
+        rows = [row for path in outputs for row in suite_schema.read_rows(path)]
+        suite_schema.check_block(rows, cells, self.profile, self.digest)
+        path = self.out / "suites" / f"{name}.r{rnd}.csv"
+        suite_schema.write_csv(path, suite_schema.ROW_COLUMNS, rows)
+        return suite_schema.sha256(path.read_bytes())
+
+    def report(self, exclusions: list[dict], preflight: dict[str, object]) -> None:
+        rows = suite_schema.session_rows(self.out, self.cells, preflight)
+        print(suite_schema.write_reports(self.out, rows, self.cells, exclusions, self.profile, preflight["pg_major"]), flush=True)
+
+
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("out", type=Path, help="New directory for benchmark CSVs, JSONs, and logs.")
     parser.add_argument("--depths", default="64,2048,20000", help="Comma-separated backlog sizes.")
@@ -882,49 +1312,48 @@ def main() -> None:
     parser.add_argument("--engine", default="podman", help="Container runtime (podman or docker).")
     parser.add_argument("--repeats", type=int, default=5, help="Interleaved rounds; every engine runs every cell once per round. Use an odd number.")
     parser.add_argument("--store-cpus", default="0,1", help="CPU set for the PostgreSQL and Restate containers.")
-    parser.add_argument("--worker-cpus", default="2-5", help="CPU set for every worker, driver and SDK endpoint process.")
+    parser.add_argument("--worker-cpus", default="2-5", help="CPU set for every worker, driver and SDK endpoint process. It must share no physical core with --store-cpus.")
     parser.add_argument("--seed", type=int, default=None, help="Seed for the per-round engine order (recorded in host.json).")
     parser.add_argument("--bifrost-workflow-depths", default="64,2048,20000", help="Runs per Bifrost workflow cell (or 'none' to skip the arm).")
     parser.add_argument("--latency-rates", default="100,1000,4000", help="Offered jobs/s for the paced-latency workload (or 'none' to skip it).")
-    parser.add_argument("--resume-from-round", type=int, default=1, help="Rerun an interrupted session in OUT from this round, keeping the earlier rounds (reuses the recorded seed).")
+    parser.add_argument("--resume-from-round", type=int, default=None, help="Continue a session in OUT from this round. Each round with no failed block and no broken limit of the host stays, and a repeated one goes to OUT/superseded (reuses the recorded seed and drivers).")
     parser.add_argument("--latency-seconds", default="20", help="Measured seconds per latency cell, after a 3 s ramp.")
-    parser.add_argument("--store-data-dir", type=Path, help="Parent directory for fresh PostgreSQL clusters and pg_test_fsync.")
+    parser.add_argument("--store-data-dir", type=Path, help="Parent directory for fresh stores and pg_test_fsync. Suites A to D need it, so that every engine's store is on one disk.")
     parser.add_argument("--wal-compression", choices=("off", "lz4", "pglz", "zstd"), default="off",
                         help="Set wal_compression on every PostgreSQL store in this session.")
     parser.add_argument("--wal-segment-mb", type=int, choices=(16, 32, 64, 128, 256), default=16,
                         help="PostgreSQL initdb WAL segment size in MiB. Record larger segments as a separate storage experiment.")
     parser.add_argument("--warm-wal", action="store_true",
                         help="Measure a separately labelled warm store with recycled 16 MiB WAL segments and min_wal_size=512MB.")
-    parser.add_argument("--block-cooldown-seconds", type=float, default=0.0, help="Idle seconds before each block so consumer NVMe volatile-cache flush budgets recover equally for every engine.")
+    parser.add_argument("--block-cooldown-seconds", type=float, default=0.0, help="Idle seconds before each block, so that the disk and the CPU recover equally for every engine. The pause ends with a 2 s sample of the load, so it is never shorter. The README recommends 10 for Suites A to D.")
     parser.add_argument("--allow-unverified-barrier", action="store_true",
                         help="Diagnostic only: allow workflow arms that fail the sequential step durability barrier probe.")
     parser.add_argument("--suites", default="baseline",
                         help="Comma-separated benchmark suites to run (baseline, suite-a, suite-b, suite-c, suite-d, all; default baseline).")
-    parser.add_argument("--suite-depths", default="64,256",
-                        help="Comma-separated run counts for Suite A-D cells (default 64,256).")
-    parser.add_argument("--skip-wolverine", action="store_true",
-                        help="Skip the opt-in Bifrost.Durable.Wolverine outbox/inbox arm in Suite B3.")
-    global POSTGRES_IMAGE
+    parser.add_argument("--profile", choices=("standard", "smoke"), default="standard",
+                        help="Settings of Suites A to D (profile.json). Only standard sessions can qualify; smoke is a functional check.")
+    parser.add_argument("--workloads", default=None, help="Comma-separated matrix.json entries to run from the selected suites (default all).")
+    parser.add_argument("--suite-engines", default=None, help="Comma-separated matrix.json engines to run in Suites A to D (default all).")
+    parser.add_argument("--vector-image", default=VECTOR_IMAGE,
+                        help=f"PostgreSQL image with pgvector for the vector workloads (default {VECTOR_IMAGE}; same major as --pg-image).")
+    global POSTGRES_IMAGE, RESTATE_IMAGE, SESSION
     parser.add_argument("--pg-image", default=POSTGRES_IMAGE,
                         help=f"PostgreSQL container image (default {POSTGRES_IMAGE}; supports PostgreSQL 16–19).")
     args = parser.parse_args()
-    POSTGRES_IMAGE = args.pg_image
+    unwind_on_signals()
     try:
         selected_suites = parse_suites(args.suites)
+        run_baseline = "baseline" in selected_suites
+        suites = selected_suites - {"baseline"}
+        profile = suite_schema.resolve(args.profile)
+        suite_cells, exclusions = suite_schema.expected(
+            json.loads(profile), json.loads(suite_schema.MATRIX.read_bytes()), suites,
+            args.workloads and args.workloads.split(","), args.suite_engines and args.suite_engines.split(","))
+        if suites and not suite_cells:
+            raise ValueError("The selected workloads have no arm for the selected engines")
     except ValueError as exc:
         parser.error(str(exc))
-    run_baseline = "baseline" in selected_suites
-    run_suite_a = "suite-a" in selected_suites
-    run_suite_b = "suite-b" in selected_suites
-    run_suite_c = "suite-c" in selected_suites
-    run_suite_d = "suite-d" in selected_suites
-    if run_suite_d and "pgvector" not in POSTGRES_IMAGE:
-        # Suite D2 requires the pgvector extension; map stock postgres:<major> images to pgvector/pgvector:pg<major>.
-        for major in ("16", "17", "18", "19"):
-            if POSTGRES_IMAGE.endswith(f":{major}"):
-                POSTGRES_IMAGE = f"pgvector/pgvector:pg{major}"
-                args.pg_image = POSTGRES_IMAGE
-                break
+    suite_drivers = {cell["driver"] for cell in suite_cells}
     inngest_modes = [] if args.inngest_modes == "none" else args.inngest_modes.split(",")
     if len(set(inngest_modes)) != len(inngest_modes) or set(inngest_modes) - {"inngest-live", "inngest-workflow", "inngest-latency"}:
         parser.error("Select distinct inngest-live,inngest-workflow,inngest-latency modes or none")
@@ -935,31 +1364,23 @@ def main() -> None:
             parser.error("Inngest latency requires distinct positive rates and a positive integer duration")
     if inngest_modes and any(not d.isdecimal() or int(d) < 1 for d in args.depths.split(",")):
         parser.error("Inngest depths must be positive integers")
-    if inngest_modes and args.prebuilt:
+    if (inngest_modes or "inngest" in suite_drivers) and args.prebuilt:
         parser.error("Inngest requires a source checkout")
     global STORE_DATA_DIR
     STORE_DATA_DIR = args.store_data_dir.resolve() if args.store_data_dir else None
     if STORE_DATA_DIR is not None and not STORE_DATA_DIR.is_dir():
         parser.error("--store-data-dir must be an existing directory")
+    if suites and STORE_DATA_DIR is None:
+        parser.error("Suites A to D need --store-data-dir, so that every engine's store is on one disk")
     POSTGRES_SETTINGS["wal_compression"] = args.wal_compression
     if args.warm_wal and args.wal_segment_mb != 16:
         parser.error("--warm-wal requires 16 MiB WAL segments")
-    resuming = args.resume_from_round > 1
+    resuming = args.resume_from_round is not None
     if resuming:
         # The per-round engine order comes from the seed, so a resumed session replays the orders the original drew.
         host = json.loads((args.out / "host.json").read_text(encoding="utf-8"))
-        if args.wal_compression != host["postgres_settings"].get("wal_compression", "off"):
-            parser.error("Resumed rounds must use the original --wal-compression setting")
-        if host.get("store_data_dir") != (str(STORE_DATA_DIR) if STORE_DATA_DIR else None):
-            parser.error("Resumed rounds must use the original --store-data-dir setting")
-        if args.bifrost_latency_modes != host.get("bifrost_latency_modes", "hosted"):
-            parser.error("Resumed rounds must use the original --bifrost-latency-modes setting")
-        if args.warm_wal != host.get("warm_wal", False):
-            parser.error("Resumed rounds must use the original --warm-wal setting")
-        if args.wal_segment_mb != host.get("wal_segment_mb", 16):
-            parser.error("Resumed rounds must use the original --wal-segment-mb setting")
-        if args.inngest_modes != host.get("inngest_modes", "none"):
-            parser.error("Resumed rounds must use the original --inngest-modes setting")
+        if args.seed not in (None, host["order_seed"]):
+            parser.error(f"Resumed rounds must use the original --seed setting: {host['order_seed']}")
         args.seed = host["order_seed"]
     if args.seed is None:
         args.seed = secrets.randbelow(2**31)
@@ -979,10 +1400,13 @@ def main() -> None:
         raise RuntimeError(f"--worker-cpus {args.worker_cpus} names no CPU this process may use")
     pin = [taskset, "-c", args.worker_cpus]
     env = {
-        **os.environ,
+        **driver_environment(),
+        "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
         "DOTNET_PROCESSOR_COUNT": str(worker_count),
         "GOMAXPROCS": str(worker_count),
         "BENCH_HTTP2_MAX_STREAMS": str(DEFAULT_HTTP2_MAX_STREAMS),
+        # `go env -w` keeps flags in the home directory, and they change only the drivers in Go.
+        "GOENV": "off",
     }
     prebuilt = args.prebuilt.resolve() if args.prebuilt else None
     if prebuilt:
@@ -998,9 +1422,9 @@ def main() -> None:
             parser.error("This session used --prebuilt")
         bifrost_commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
         bifrost_describe = capture(["git", "describe", "--tags", "--always", "--dirty"], cwd=ROOT)
+    dirty = source_is_dirty(prebuilt, bifrost_describe)
 
-    bifrost_enabled = args.bifrost_modes.lower() != "none"
-    run_bifrost = run_baseline and bifrost_enabled
+    run_bifrost = run_baseline and args.bifrost_modes.lower() != "none"
     server_mode_tokens = {m.strip().lower() for m in args.bifrost_server_modes.split(",") if m.strip()}
     run_bifrost_server_any = "none" not in server_mode_tokens and len(server_mode_tokens) > 0
     run_bifrost_server_drain = run_baseline and run_bifrost_server_any and ("default" in server_mode_tokens or "drain" in server_mode_tokens or "all" in server_mode_tokens)
@@ -1017,101 +1441,130 @@ def main() -> None:
         if run_baseline and run_bifrost_server_any and args.bifrost_server_workflow_depths.lower() != "none" and (arm in server_mode_tokens or "portable-all" in server_mode_tokens)
     ]
     run_external = run_baseline and args.external_modes.lower() != "none"
-    restate_enabled = args.restate_modes.lower() != "none"
-    dbos_enabled = args.dbos_modes.lower() != "none"
-    run_restate = run_baseline and restate_enabled
-    run_dbos = run_baseline and dbos_enabled
+    run_restate = run_baseline and args.restate_modes.lower() != "none"
+    run_dbos = run_baseline and args.dbos_modes.lower() != "none"
     run_warp = run_baseline and not args.skip_warp
 
-    run_bifrost_suite_a = run_suite_a and bifrost_enabled
-    run_bifrost_server_suite_a = run_suite_a and run_bifrost_server_any
-    run_dbos_suite_a = run_suite_a and dbos_enabled
-    run_restate_suite_a = run_suite_a and restate_enabled
-    run_inngest_suite_a = run_suite_a and bool(inngest_modes)
+    need_dbos = run_dbos or "dbos" in suite_drivers
+    need_restate = run_restate or "external" in suite_drivers
+    need_inngest = run_baseline and bool(inngest_modes) or "inngest" in suite_drivers
 
-    run_bifrost_suite_b = run_suite_b and bifrost_enabled
-    run_bifrost_wolverine_suite_b = run_suite_b and bifrost_enabled and not args.skip_wolverine
-    run_bifrost_server_suite_b = run_suite_b and run_bifrost_server_any
-    run_dbos_suite_b = run_suite_b and dbos_enabled
-    run_restate_suite_b = run_suite_b and restate_enabled
-    run_inngest_suite_b = run_suite_b and bool(inngest_modes)
+    # The server driver looks for this script above its own directory. It imports the SDK by a path in the checkout.
+    env.setdefault("BIFROST_BENCH_ARMS_SCRIPT", str(BIFROST_SERVER_PROJ.parent / "portable-arms.mjs"))
 
-    run_bifrost_suite_c = run_suite_c and bifrost_enabled
-    run_bifrost_server_suite_c = run_suite_c and run_bifrost_server_any
-    run_dbos_suite_c = run_suite_c and dbos_enabled
-    run_restate_suite_c = run_suite_c and restate_enabled
-    run_inngest_suite_c = run_suite_c and bool(inngest_modes)
-
-    run_bifrost_suite_d = run_suite_d and bifrost_enabled
+    references = {"postgres": args.pg_image}
+    if need_restate:
+        references["restate"] = RESTATE_IMAGE
+    if need_inngest:
+        references |= {"inngest": INNGEST_IMAGE, "redis": REDIS_IMAGE}
+    if any(cell["vector_store"] for cell in suite_cells):
+        references["pgvector"] = args.vector_image
+    if "wolverine" in suite_drivers:
+        references["rabbitmq"] = RABBITMQ_IMAGE
+    # A tag can move during a session, so resumed rounds take the recorded digests.
+    recorded_images = host.get("images", {}) if resuming else {}
+    images = {name: resolve_image(args.engine, recorded_images.get(name, {}).get("pinned", reference)) for name, reference in references.items()}
+    POSTGRES_IMAGE = images["postgres"]["pinned"]
+    RESTATE_IMAGE = images.get("restate", {}).get("pinned", RESTATE_IMAGE)
+    matrix_bytes = suite_schema.MATRIX.read_bytes()
+    suite_hashes = {"profile_sha256": suite_schema.sha256(profile), "matrix_sha256": suite_schema.sha256(matrix_bytes)} if suites else {}
+    host_machine = machine(args.engine, dotnet)
+    lock = session_lock(args, bifrost_commit, dirty, images, suite_hashes, host_machine)
+    if resuming:
+        try:
+            check_resume(host, lock, args.resume_from_round)
+        except ValueError as exc:
+            parser.error(str(exc))
+        SESSION = host["session"]
+        remove_session_containers(args.engine)
+        remove_session_directories(args.engine)
+        host.pop("finished_utc", None)
+        host.setdefault("resumed", []).append({"utc": utc_now(), "from_round": args.resume_from_round, "argv": sys.argv[1:]})
+        check_drivers(out, host)
 
     tools = {"dotnet": capture([dotnet, "--list-runtimes" if prebuilt else "--version"])}
+    # Every driver runs from a copy in OUT, so a build or an edit in the checkout cannot change a session. Resumed rounds use the same copy.
+    drivers = out / DRIVERS
 
-    if inngest_modes:
-        node = capture(["node", "--version"])
+    if need_inngest:
+        node = str(host_machine["node"])
         if not node or int(node.lstrip("v").split(".")[0]) < 20 or not shutil.which("npm"):
             parser.error("Inngest requires Node.js 20+ and npm")
         sdk = json.loads((INNGEST_DIR / "package.json").read_text())["dependencies"]["inngest"]
         tools.update(node=node, inngest=INNGEST_IMAGE, inngest_sdk=sdk, redis=REDIS_IMAGE)
-        subprocess.run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=INNGEST_DIR, check=True)
+        if not resuming:
+            shutil.copytree(INNGEST_DIR, drivers / INNGEST_DIR.name, ignore=shutil.ignore_patterns("node_modules"))
+            shutil.copytree(HERE / "testdata", drivers / "testdata")
+            subprocess.run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=drivers / INNGEST_DIR.name, env=env, check=True)
 
     def executable(project: Path, label: str, cwd: Path) -> Path:
-        if prebuilt:
-            return prebuilt / project.stem / (project.stem + ".dll")
-        run_build(dotnet, project, cwd, out / f"{label}-build.log", env)
-        return project.parent / "bin/Release/net10.0" / (project.stem + ".dll")
+        target = drivers / project.stem
+        if prebuilt and not resuming:
+            shutil.copytree(prebuilt / project.stem, target, symlinks=True)
+        elif not resuming:
+            run_build(dotnet, project, cwd, target, out / f"{label}-build.log", env)
+        return target / (project.stem + ".dll")
 
     run_bifrost_workflow = run_bifrost and args.bifrost_workflow_depths.lower() != "none"
     bifrost_dll = executable(BIFROST_PROJ, "bifrost", ROOT) if run_bifrost else None
-    bifrost_workflow_dll = executable(BIFROST_WORKFLOW_PROJ, "bifrost-workflow", ROOT) if (run_bifrost_workflow or run_bifrost_suite_a or run_bifrost_suite_b or run_bifrost_suite_c) else None
-    bifrost_wolverine_dll = executable(BIFROST_WOLVERINE_PROJ, "bifrost-wolverine", ROOT) if run_bifrost_wolverine_suite_b else None
-    bifrost_subsystems_dll = executable(BIFROST_SUBSYSTEMS_PROJ, "bifrost-subsystems", ROOT) if run_bifrost_suite_d else None
+    bifrost_workflow_dll = executable(BIFROST_WORKFLOW_PROJ, "bifrost-workflow", ROOT) if run_bifrost_workflow or "workflow" in suite_drivers else None
     bifrost_server_dll = None
-    if run_bifrost_server_drain or run_bifrost_server_keyed or run_bifrost_server_workflow or portable_arm_blocks or run_bifrost_server_suite_a or run_bifrost_server_suite_b or run_bifrost_server_suite_c:
+    if run_bifrost_server_drain or run_bifrost_server_keyed or run_bifrost_server_workflow or portable_arm_blocks or "server" in suite_drivers:
         bifrost_server_dll = executable(BIFROST_SERVER_PROJ, "bifrost-server", ROOT)
-    need_external = run_external or run_restate or run_restate_suite_a or run_restate_suite_b or run_restate_suite_c
-    external_dll = executable(EXTERNAL_PROJ, "external", EXTERNAL_PROJ.parent) if need_external else None
+    external_dll = executable(EXTERNAL_PROJ, "external", EXTERNAL_PROJ.parent) if run_external or need_restate else None
+    suite_dlls = {"workflow": bifrost_workflow_dll, "server": bifrost_server_dll, "external": external_dll}
+    for driver, project in (("wolverine", BIFROST_WOLVERINE_PROJ), ("subsystems", BIFROST_SUBSYSTEMS_PROJ)):
+        if driver in suite_drivers:
+            suite_dlls[driver] = executable(project, f"bifrost-{driver}", ROOT)
 
-    need_dbos = run_dbos or run_dbos_suite_a or run_dbos_suite_b or run_dbos_suite_c
-    need_restate = run_restate or run_restate_suite_a or run_restate_suite_b or run_restate_suite_c
     go = shutil.which(args.go)
-    if (need_dbos or need_restate) and not go and not prebuilt:
+    if (need_dbos or need_restate) and not go and not prebuilt and not resuming:
         raise RuntimeError("Go 1.26+ is required for the DBOS arm and the official-SDK Restate arm (or skip both)")
-    dbos_bin = None
+    for needed, directory, label in ((need_dbos, DBOS_DIR, "dbos"), (need_restate, RESTATE_GO_DIR, "restate-go")):
+        if not needed or resuming:
+            continue
+        drivers.mkdir(exist_ok=True)
+        if prebuilt:
+            shutil.copy2(prebuilt / directory.name, drivers)
+            continue
+        with (out / f"{label}-build.log").open("w", encoding="utf-8") as log:
+            subprocess.run([go, "build", "-trimpath", "-o", str(drivers / directory.name), "."], cwd=directory, stdout=log, stderr=subprocess.STDOUT, check=True, env=env)
+    dbos_bin = drivers / DBOS_DIR.name
+    env["RESTATE_GO_BENCH_BIN"] = str(drivers / RESTATE_GO_DIR.name)
     if prebuilt and (need_dbos or need_restate):
         tools["go"] = manifest["go"]
-        dbos_bin = prebuilt / "DbosBench"
-        env["RESTATE_GO_BENCH_BIN"] = str(prebuilt / "RestateGoBench")
-    if need_dbos and not prebuilt:
-        dbos_bin = out / "dbosbench"
-        with (out / "dbos-build.log").open("w", encoding="utf-8") as log:
-            subprocess.run([go, "build", "-trimpath", "-o", str(dbos_bin), "."], cwd=DBOS_DIR, stdout=log, stderr=subprocess.STDOUT, check=True)
-    if need_restate and not prebuilt:
-        restate_go_bin = out / "restategobench"
-        with (out / "restate-go-build.log").open("w", encoding="utf-8") as log:
-            subprocess.run([go, "build", "-trimpath", "-o", str(restate_go_bin), "."], cwd=RESTATE_GO_DIR, stdout=log, stderr=subprocess.STDOUT, check=True)
-        env["RESTATE_GO_BENCH_BIN"] = str(restate_go_bin)
-    if go and not prebuilt:
+    elif go and not prebuilt:
         # The modules pin go 1.26; with GOTOOLCHAIN=auto the go command may run a newer toolchain than its own.
-        tools["go"] = capture([go, "env", "GOVERSION"], cwd=DBOS_DIR)
+        tools["go"] = capture([go, "env", "GOVERSION"], cwd=DBOS_DIR, env=env)
+
+    warp_dll = drivers / "Warp.Comparison" / WARP_DLL.name
+    if run_warp and prebuilt and manifest["warp"] != WARP_COMMIT:
+        raise ValueError("Prebuilt Warp revision differs from the pinned comparison")
+    if run_warp and prebuilt and not resuming:
+        shutil.copytree(prebuilt / "warp" / WARP_DLL.parent, warp_dll.parent, symlinks=True)
+    elif run_warp and not resuming:
+        with tempfile.TemporaryDirectory() as tmp:
+            build_warp(dotnet, Path(tmp) / "warp", warp_dll.parent, out / "warp-build.log", env)
 
     if not resuming:
-        write_host_json(out, args, tools, bifrost_commit, bifrost_describe)
-    rng = random.Random(args.seed)
-    round_log: list[dict[str, object]] = []
-
-    with tempfile.TemporaryDirectory() as tmp:
-        warp_dir = (prebuilt or Path(tmp)) / "warp"
-        if run_warp and prebuilt and manifest["warp"] != WARP_COMMIT:
-            raise ValueError("Prebuilt Warp revision differs from the pinned comparison")
-        if run_warp and not prebuilt:
-            subprocess.run(["git", "clone", "--quiet", "https://github.com/moberghr/warp.git", str(warp_dir)], check=True)
-            subprocess.run(["git", "checkout", "--quiet", "--detach", WARP_COMMIT], cwd=warp_dir, check=True)
-            for proj in ("Warp.Core", "Warp.Worker", "providers/Warp.Provider.PostgreSql"):
-                name = Path(proj).name + ".csproj"
-                cs = warp_dir / "src/core" / proj / name
-                cs.write_text(cs.read_text(encoding="utf-8").replace("net10.0;net11.0", "net10.0"), encoding="utf-8")
-            run_build(dotnet, WARP_PROJ, warp_dir, out / "warp-build.log", env)
-
+        lock["dirty"] = dirty = dirty or source_is_dirty(prebuilt, bifrost_describe)
+        host = new_host_json(out, args, tools, host_machine, bifrost_commit, bifrost_describe)
+        host.update(dirty=dirty, diagnostic=args.allow_unverified_barrier, images=images, locked=lock, drivers=driver_digests(out),
+                    go_builds={name: go_build_settings(go, drivers / name) for name in (DBOS_DIR.name, RESTATE_GO_DIR.name) if go and (drivers / name).exists()})
+    save_host_json(out, host)
+    if suites:
+        (out / "suites").mkdir(exist_ok=True)
+        (out / "profile.json").write_bytes(profile)
+        (out / "matrix.json").write_bytes(matrix_bytes)
+        env["BENCH_PROFILE"] = str(out / "profile.json")
+        commands = {name: [*pin, dotnet, str(dll)] for name, dll in suite_dlls.items() if dll}
+        commands |= {"dbos": [*pin, str(dbos_bin)], "inngest": [*pin, "node", str(drivers / INNGEST_DIR.name / "bench.mjs")]}
+        runner = SuiteRunner(args, out, suite_cells, commands, images, env)
+    fixed = fixed_host_errors(host, runner.profile["contract"]["store_memory_gb"]) if waits_for_host(lock) else []
+    for error in fixed:
+        print(f"warning: this session cannot qualify: {error}", flush=True)
+    with contextlib.ExitStack() as stack:
+        stack.callback(remove_session_containers, args.engine)
         (out / "commits.txt").write_text(
             f"Bifrost {bifrost_commit}\nWarp {WARP_COMMIT if run_warp else 'skipped'}\n"
             "TickerQ 10.3.0\nHangfire 1.8.25 (Hangfire.PostgreSql 1.21.1)\n"
@@ -1120,19 +1573,12 @@ def main() -> None:
             f"PostgreSQL {POSTGRES_IMAGE}\n",
             encoding="utf-8",
         )
-        if need_restate:
-            restate_durability_modes = ",".join(
-                m for m in (
-                    args.restate_modes if run_restate else "",
-                    SUITE_A_RESTATE_MODES if run_restate_suite_a else "",
-                    SUITE_B_RESTATE_MODES if run_restate_suite_b else "",
-                    SUITE_C_RESTATE_MODES if run_restate_suite_c else "",
-                ) if m
-            )
-            verify_restate_durability(args.engine, dotnet, external_dll, restate_durability_modes, out)
+        if run_restate:
+            verify_restate_durability(args.engine, dotnet, external_dll, args.restate_modes, out)
         run_parity_preflight(
             args,
             out,
+            host,
             pin,
             env,
             worker_count,
@@ -1146,30 +1592,12 @@ def main() -> None:
             run_bifrost_server_workflow=run_bifrost_server_workflow,
             run_dbos_workflow=run_dbos and any(m.strip() in ("all", "dbos-workflow") for m in args.dbos_modes.split(",")),
             run_inngest_workflow=run_baseline and "inngest-workflow" in inngest_modes,
-            run_suite_a=run_suite_a,
-            run_restate_suite_a=run_restate_suite_a,
-            run_bifrost_suite_a=run_bifrost_suite_a,
-            run_bifrost_server_suite_a=run_bifrost_server_suite_a,
-            run_dbos_suite_a=run_dbos_suite_a,
-            run_inngest_suite_a=run_inngest_suite_a,
-            bifrost_wolverine_dll=bifrost_wolverine_dll,
-            run_suite_b=run_suite_b,
-            run_restate_suite_b=run_restate_suite_b,
-            run_bifrost_suite_b=run_bifrost_suite_b,
-            run_bifrost_wolverine_suite_b=run_bifrost_wolverine_suite_b,
-            run_bifrost_server_suite_b=run_bifrost_server_suite_b,
-            run_dbos_suite_b=run_dbos_suite_b,
-            run_inngest_suite_b=run_inngest_suite_b,
-            run_suite_c=run_suite_c,
-            run_restate_suite_c=run_restate_suite_c,
-            run_bifrost_suite_c=run_bifrost_suite_c,
-            run_bifrost_server_suite_c=run_bifrost_server_suite_c,
-            run_dbos_suite_c=run_dbos_suite_c,
-            run_inngest_suite_c=run_inngest_suite_c,
-            run_suite_d=run_suite_d,
-            run_bifrost_suite_d=run_bifrost_suite_d,
-            bifrost_subsystems_dll=bifrost_subsystems_dll,
         )
+        if suites:
+            host["suite_preflight"] = runner.preflight()
+            save_host_json(out, host)
+            if host["suite_preflight"]["failures"] and not args.allow_unverified_barrier:
+                raise RuntimeError("Suite preflight failed: " + "; ".join(host["suite_preflight"]["failures"]))
 
         blocks = []
         if run_bifrost:
@@ -1199,265 +1627,114 @@ def main() -> None:
             blocks += [f"{b}-latency" for b in ("bifrost", "bifrost-server", "external", "dbos", "restate") if b in blocks]
             env.update({"BENCH_HOSTED_MODES": args.bifrost_latency_modes, "BENCH_LATENCY_RATES": args.latency_rates, "BENCH_LATENCY_SECONDS": args.latency_seconds, "BENCH_LATENCY_DIR": str(out / "latency")})
 
-        if run_bifrost_suite_a:
-            blocks.append("bifrost-suite-a")
-        if run_bifrost_server_suite_a:
-            blocks.append("bifrost-server-suite-a")
-        if run_dbos_suite_a:
-            blocks.append("dbos-suite-a")
-        if run_restate_suite_a:
-            blocks.append("restate-suite-a")
-        if run_inngest_suite_a:
-            blocks.extend(SUITE_A_INNGEST_MODES)
+        def drive(*cmd: object) -> None:
+            run_driver([*pin, *map(str, cmd)], env=env)
 
-        if run_bifrost_suite_b:
-            blocks.append("bifrost-suite-b")
-        if run_bifrost_wolverine_suite_b:
-            blocks.append("bifrost-wolverine-suite-b")
-        if run_bifrost_server_suite_b:
-            blocks.append("bifrost-server-suite-b")
-        if run_dbos_suite_b:
-            blocks.append("dbos-suite-b")
-        if run_restate_suite_b:
-            blocks.append("restate-suite-b")
-        if run_inngest_suite_b:
-            blocks.extend(SUITE_B_INNGEST_MODES)
+        def run_block(block: str, rnd: int) -> None:
+            target = out / f"{block}.r{rnd}.csv"
+            if block in ("restate", "restate-latency"):
+                modes, depths = (args.restate_modes, args.depths) if block == "restate" else (LATENCY_RESTATE_MODES, "64")
+                drive(dotnet, external_dll, "--restate", args.engine, RESTATE_IMAGE, modes, depths, target, "1", args.store_cpus)
+                return
+            pg = Postgres(args.engine, args.store_cpus, out, args.wal_segment_mb, args.warm_wal)
+            try:
+                if block == "bifrost":
+                    drive(dotnet, bifrost_dll, pg.conn, args.bifrost_modes, args.bifrost_policies, args.depths, target, "1")
+                elif block == "bifrost-workflow":
+                    drive(dotnet, bifrost_workflow_dll, pg.conn, args.bifrost_workflow_depths, target)
+                elif block == "bifrost-server":
+                    drive(dotnet, bifrost_server_dll, pg.conn, "drain", args.depths, target)
+                elif block == "bifrost-server-keyed":
+                    drive(dotnet, bifrost_server_dll, pg.conn, "keyed", args.depths, target)
+                    verify_keyed_server_output(target)
+                elif block == "bifrost-server-latency":
+                    drive(dotnet, bifrost_server_dll, pg.conn, "latency", "64", target)
+                elif block == "bifrost-server-workflow" or block in portable_arm_blocks:
+                    drive(dotnet, bifrost_server_dll, pg.conn, block.removeprefix("bifrost-server-"), args.bifrost_server_workflow_depths, target)
+                elif block == "external":
+                    drive(dotnet, external_dll, pg.conn, args.external_modes, args.depths, target)
+                elif block in inngest_modes:
+                    run_inngest(args, pg, block, pin, target, rnd)
+                elif block == "dbos":
+                    # DBOS runs as a Go process (no official .NET SDK); fresh database per cell.
+                    drive(dbos_bin, pg.url, args.dbos_modes, args.depths, target)
+                elif block == "warp":
+                    run_warp_round(pg, dotnet, warp_dll, out, args.depths, rnd, pin, env)
+                elif block == "bifrost-latency":
+                    drive(dotnet, bifrost_dll, pg.conn, "latency", LATENCY_BIFROST_POLICIES, "64", target, "1")
+                elif block == "external-latency":
+                    drive(dotnet, external_dll, pg.conn, LATENCY_EXTERNAL_MODES, "64", target)
+                elif block == "dbos-latency":
+                    drive(dbos_bin, pg.url, LATENCY_DBOS_MODES, "64", target)
+            finally:
+                pg.close()
 
-        if run_bifrost_suite_c:
-            blocks.append("bifrost-suite-c")
-        if run_bifrost_server_suite_c:
-            blocks.append("bifrost-server-suite-c")
-        if run_dbos_suite_c:
-            blocks.append("dbos-suite-c")
-        if run_restate_suite_c:
-            blocks.append("restate-suite-c")
-        if run_inngest_suite_c:
-            blocks.extend(SUITE_C_INNGEST_MODES)
-
-        if run_bifrost_suite_d:
-            blocks.append("bifrost-suite-d")
-
+        strict = waits_for_host(lock)
+        patience = MAX_SETTLE_S if strict else 0.0
         for rnd in range(1, args.repeats + 1):
-            order = blocks[:]
-            rng.shuffle(order)
-            if rnd < args.resume_from_round:
-                round_log.append({"round": rnd, "order": order, "kept_from_interrupted_session": True})
+            if any(r["round"] == rnd and (rnd < (args.resume_from_round or 1) or is_clean(r) and rnd not in unfit_rounds(host)) for r in host["rounds"]):
                 continue
-            for stale in block_samples(out, rnd):
-                stale.unlink()
-            round_log.append({"round": rnd, "order": order, "started_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "failed_blocks": []})
-            print(f"=== round {rnd}/{args.repeats}: {' -> '.join(order)}", flush=True)
+            supersede(out, host, rnd)
+            order = in_round_order(args.seed, rnd, lambda rng: rng.sample(blocks, len(blocks)))
+            suite_order = runner.order(args.seed, rnd) if suites else []
+            PIN_MODES.clear()
+            record = {"round": rnd, "order": order, "suite_order": [name for name, _ in suite_order], "started_utc": utc_now(),
+                      "host_fit": host_fit(args.block_cooldown_seconds, patience, [r for r in host["rounds"] if r.get("finished_utc")]),
+                      "busy_cpus": {}, "block_sha256": {}, "failed_blocks": [], "failures": {}}
+            host["rounds"] = sorted([*host["rounds"], record], key=lambda r: r["round"])
+            save_host_json(out, host)
+            if strict:
+                for error in host_fit_errors(record["host_fit"], args.store_cpus, args.worker_cpus):
+                    print(f"warning: this round cannot qualify: {error}", flush=True)
+                if drifted := drifted_rounds([r for r in host["rounds"] if r is record or r.get("finished_utc")]):
+                    print(f"warning: the fsync times of the rounds {drifted} and of the others differ by more than the factor {MAX_FSYNC_RATIO}, so the session cannot qualify with both", flush=True)
+            print(f"=== round {rnd}/{args.repeats}: {' -> '.join([*order, *record['suite_order']])}", flush=True)
             env["BENCH_ROUND"] = str(rnd)
-            for block in order:
-                if args.block_cooldown_seconds > 0:
-                    time.sleep(args.block_cooldown_seconds)
+            for block, run in [*((b, lambda b=b: run_block(b, rnd)) for b in order), *((b, lambda b=b, c=c: runner.run(b, c, rnd)) for b, c in suite_order)]:
+                busy = record["busy_cpus"][block] = settle(args.block_cooldown_seconds, patience)
+                if strict and (error := "".join(busy_errors(busy))):
+                    print(f"warning: this round cannot qualify: {error} before the block {block}", flush=True)
                 prior = block_samples(out, rnd)
                 before = time.time() - time.monotonic()
                 try:
-                    if block == "restate-latency":
-                        subprocess.run(
-                            [*pin, dotnet, str(external_dll), "--restate", args.engine, RESTATE_IMAGE, LATENCY_RESTATE_MODES, "64", str(out / f"restate-latency.r{rnd}.csv"), "1", args.store_cpus],
-                            check=True,
-                            env=env,
-                        )
-                        continue
-                    if block == "restate":
-                        subprocess.run(
-                            [*pin, dotnet, str(external_dll), "--restate", args.engine, RESTATE_IMAGE, args.restate_modes, args.depths, str(out / f"restate.r{rnd}.csv"), "1", args.store_cpus],
-                            check=True,
-                            env=env,
-                        )
-                        continue
-                    if block == "restate-suite-a":
-                        subprocess.run(
-                            [*pin, dotnet, str(external_dll), "--restate", args.engine, RESTATE_IMAGE, SUITE_A_RESTATE_MODES, args.suite_depths, str(out / f"restate-suite-a.r{rnd}.csv"), "1", args.store_cpus],
-                            check=True,
-                            env=env,
-                        )
-                        continue
-                    if block == "restate-suite-b":
-                        subprocess.run(
-                            [*pin, dotnet, str(external_dll), "--restate", args.engine, RESTATE_IMAGE, SUITE_B_RESTATE_MODES, args.suite_depths, str(out / f"restate-suite-b.r{rnd}.csv"), "1", args.store_cpus],
-                            check=True,
-                            env=env,
-                        )
-                        continue
-                    if block == "restate-suite-c":
-                        subprocess.run(
-                            [*pin, dotnet, str(external_dll), "--restate", args.engine, RESTATE_IMAGE, SUITE_C_RESTATE_MODES, args.suite_depths, str(out / f"restate-suite-c.r{rnd}.csv"), "1", args.store_cpus],
-                            check=True,
-                            env=env,
-                        )
-                        continue
-                    pg = Postgres(args.engine, args.store_cpus, out, args.wal_segment_mb, args.warm_wal)
-                    try:
-                        if block == "bifrost":
-                            subprocess.run(
-                                [*pin, dotnet, str(bifrost_dll), pg.conn, args.bifrost_modes, args.bifrost_policies, args.depths, str(out / f"bifrost.r{rnd}.csv"), "1"],
-                                check=True,
-                                env=env,
-                            )
-                        elif block == "bifrost-workflow":
-                            subprocess.run(
-                                [*pin, dotnet, str(bifrost_workflow_dll), pg.conn, args.bifrost_workflow_depths, str(out / f"bifrost-workflow.r{rnd}.csv")],
-                                check=True,
-                                env=env,
-                            )
-                        elif block == "bifrost-suite-a":
-                            subprocess.run(
-                                [*pin, dotnet, str(bifrost_workflow_dll), pg.conn, "--mode", "suite-a", args.suite_depths, str(out / f"bifrost-suite-a.r{rnd}.csv")],
-                                check=True,
-                                env=env,
-                            )
-                        elif block == "bifrost-suite-b":
-                            subprocess.run(
-                                [*pin, dotnet, str(bifrost_workflow_dll), pg.conn, "--mode", "suite-b", args.suite_depths, str(out / f"bifrost-suite-b.r{rnd}.csv")],
-                                check=True,
-                                env=env,
-                            )
-                        elif block == "bifrost-suite-c":
-                            subprocess.run(
-                                [*pin, dotnet, str(bifrost_workflow_dll), pg.conn, "--mode", "suite-c", args.suite_depths, str(out / f"bifrost-suite-c.r{rnd}.csv")],
-                                check=True,
-                                env=env,
-                            )
-                        elif block == "bifrost-suite-d":
-                            subprocess.run(
-                                [*pin, dotnet, str(bifrost_subsystems_dll), pg.conn, "--mode", "suite-d", "--depths", args.suite_depths, "--out", str(out / f"bifrost-suite-d.r{rnd}.csv")],
-                                check=True,
-                                env=env,
-                            )
-                        elif block == "bifrost-wolverine-suite-b":
-                            subprocess.run(
-                                [*pin, dotnet, str(bifrost_wolverine_dll), pg.conn, args.suite_depths, str(out / f"bifrost-wolverine-suite-b.r{rnd}.csv")],
-                                check=True,
-                                env=env,
-                            )
-                        elif block in ("bifrost-server", "bifrost-server-keyed"):
-                            server_mode = "keyed" if block.endswith("-keyed") else "drain"
-                            subprocess.run(
-                                [*pin, dotnet, str(bifrost_server_dll), pg.conn, server_mode, args.depths, str(out / f"{block}.r{rnd}.csv")],
-                                check=True,
-                                env=env,
-                            )
-                            if server_mode == "keyed":
-                                verify_keyed_server_output(out / f"{block}.r{rnd}.csv")
-                        elif block == "bifrost-server-workflow":
-                            subprocess.run(
-                                [*pin, dotnet, str(bifrost_server_dll), pg.conn, "workflow", args.bifrost_server_workflow_depths, str(out / f"bifrost-server-workflow.r{rnd}.csv")],
-                                check=True,
-                                env=env,
-                            )
-                        elif block in portable_arm_blocks:
-                            subprocess.run(
-                                [*pin, dotnet, str(bifrost_server_dll), pg.conn, block.removeprefix("bifrost-server-"), args.bifrost_server_workflow_depths, str(out / f"{block}.r{rnd}.csv")],
-                                check=True,
-                                env=env,
-                            )
-                        elif block == "bifrost-server-suite-a":
-                            subprocess.run(
-                                [*pin, dotnet, str(bifrost_server_dll), pg.conn, "suite-a", args.suite_depths, str(out / f"bifrost-server-suite-a.r{rnd}.csv")],
-                                check=True,
-                                env=env,
-                            )
-                        elif block == "bifrost-server-suite-b":
-                            subprocess.run(
-                                [*pin, dotnet, str(bifrost_server_dll), pg.conn, "suite-b", args.suite_depths, str(out / f"bifrost-server-suite-b.r{rnd}.csv")],
-                                check=True,
-                                env=env,
-                            )
-                        elif block == "bifrost-server-suite-c":
-                            subprocess.run(
-                                [*pin, dotnet, str(bifrost_server_dll), pg.conn, "suite-c", args.suite_depths, str(out / f"bifrost-server-suite-c.r{rnd}.csv")],
-                                check=True,
-                                env=env,
-                            )
-                        elif block == "bifrost-server-latency":
-                            subprocess.run(
-                                [*pin, dotnet, str(bifrost_server_dll), pg.conn, "latency", "64", str(out / f"bifrost-server-latency.r{rnd}.csv")],
-                                check=True,
-                                env=env,
-                            )
-                        elif block == "external":
-                            subprocess.run(
-                                [*pin, dotnet, str(external_dll), pg.conn, args.external_modes, args.depths, str(out / f"external.r{rnd}.csv")],
-                                check=True,
-                                env=env,
-                            )
-                        elif block in inngest_modes or block in SUITE_A_INNGEST_MODES or block in SUITE_B_INNGEST_MODES or block in SUITE_C_INNGEST_MODES:
-                            run_inngest(args, pg, block, pin, out / f"{block}.r{rnd}.csv", rnd)
-                        elif block == "dbos":
-                            # DBOS runs as a Go process (no official .NET SDK); fresh database per cell.
-                            subprocess.run([*pin, str(dbos_bin), pg.url, args.dbos_modes, args.depths, str(out / f"dbos.r{rnd}.csv")], check=True, env=env)
-                        elif block == "dbos-suite-a":
-                            subprocess.run([*pin, str(dbos_bin), pg.url, SUITE_A_DBOS_MODES, args.suite_depths, str(out / f"dbos-suite-a.r{rnd}.csv")], check=True, env=env)
-                        elif block == "dbos-suite-b":
-                            subprocess.run([*pin, str(dbos_bin), pg.url, SUITE_B_DBOS_MODES, args.suite_depths, str(out / f"dbos-suite-b.r{rnd}.csv")], check=True, env=env)
-                        elif block == "dbos-suite-c":
-                            subprocess.run([*pin, str(dbos_bin), pg.url, SUITE_C_DBOS_MODES, args.suite_depths, str(out / f"dbos-suite-c.r{rnd}.csv")], check=True, env=env)
-                        elif block == "warp":
-                            run_warp_round(pg, dotnet, warp_dir, out, args.depths, rnd, pin, env)
-                        elif block == "bifrost-latency":
-                            subprocess.run(
-                                [*pin, dotnet, str(bifrost_dll), pg.conn, "latency", LATENCY_BIFROST_POLICIES, "64", str(out / f"bifrost-latency.r{rnd}.csv"), "1"],
-                                check=True,
-                                env=env,
-                            )
-                        elif block == "external-latency":
-                            subprocess.run(
-                                [*pin, dotnet, str(external_dll), pg.conn, LATENCY_EXTERNAL_MODES, "64", str(out / f"external-latency.r{rnd}.csv")],
-                                check=True,
-                                env=env,
-                            )
-                        elif block == "dbos-latency":
-                            subprocess.run([*pin, str(dbos_bin), pg.url, LATENCY_DBOS_MODES, "64", str(out / f"dbos-latency.r{rnd}.csv")], check=True, env=env)
-                    finally:
-                        pg.close()
-                except subprocess.CalledProcessError as error:
+                    if digest := run():
+                        record["block_sha256"][block] = digest
+                except (subprocess.SubprocessError, OSError, ValueError, RuntimeError) as error:
                     # One failed block costs its own cells, not the session; the round log records it.
-                    print(f"block {block} failed in round {rnd} with exit code {error.returncode}", flush=True)
-                    round_log[-1]["failed_blocks"].append(block)
+                    record["failed_blocks"].append(block)
+                    record["failures"][block] = failure_text(error)
+                    folder = quarantine(out, "failed", rnd, block, prior)
+                    print(f"block {block} failed in round {rnd}: {failure_text(error)} (files in {folder})", flush=True)
                 finally:
+                    remove_session_containers(args.engine)
+                    save_host_json(out, host)
                     check_block_clock(out, rnd, block, before, prior)
+            check_drivers(out, host)
+            record.update(finished_utc=utc_now(), pin_modes=sorted(PIN_MODES))
+            save_host_json(out, host)
 
-    merge_rounds(out, "bifrost", args.repeats)
-    merge_rounds(out, "bifrost-workflow", args.repeats)
-    merge_rounds(out, "bifrost-server", args.repeats)
-    merge_rounds(out, "bifrost-server-keyed", args.repeats)
-    merge_rounds(out, "bifrost-server-workflow", args.repeats)
-    for arm in PORTABLE_SERVER_ARMS:
-        merge_rounds(out, f"bifrost-server-{arm}", args.repeats)
-    merge_rounds(out, "external", args.repeats)
-    for mode in inngest_modes:
-        if mode != "inngest-latency":
-            merge_rounds(out, mode, args.repeats)
-    merge_rounds(out, "dbos", args.repeats)
-    merge_rounds(out, "restate", args.repeats)
-    for suite_block in (
-        "bifrost-suite-a",
-        "bifrost-server-suite-a",
-        "dbos-suite-a",
-        "restate-suite-a",
-        *SUITE_A_INNGEST_MODES,
-        "bifrost-suite-b",
-        "bifrost-wolverine-suite-b",
-        "bifrost-server-suite-b",
-        "dbos-suite-b",
-        "restate-suite-b",
-        *SUITE_B_INNGEST_MODES,
-        "bifrost-suite-c",
-        "bifrost-server-suite-c",
-        "dbos-suite-c",
-        "restate-suite-c",
-        *SUITE_C_INNGEST_MODES,
-        "bifrost-suite-d",
-    ):
-        merge_rounds(out, suite_block, args.repeats)
-    finish_host_json(out, round_log)
-    write_unified_csv(out)
-    write_summary_csv(out)
-    write_latency_csv(out)
-    write_suite_summary_for_session(out)
+    host["finished_utc"] = utc_now()
+    host["loadavg_end"] = Path("/proc/loadavg").read_text().strip()
+    save_host_json(out, host)
+    if suites:
+        runner.report(exclusions, host["suite_preflight"])
+    if run_baseline:
+        for name in ("bifrost", "bifrost-workflow", "bifrost-server", "bifrost-server-keyed", "bifrost-server-workflow",
+                     *(f"bifrost-server-{arm}" for arm in PORTABLE_SERVER_ARMS), "external",
+                     *(mode for mode in inngest_modes if mode != "inngest-latency"), "dbos", "restate"):
+            merge_rounds(out, name, args.repeats)
+        write_unified_csv(out)
+        write_summary_csv(out)
+        write_latency_csv(out)
+    failed = [f"{block} (round {r['round']})" for r in host["rounds"] for block in r["failed_blocks"]]
+    if failed:
+        print(f"{len(failed)} failed block(s): {', '.join(failed)}", flush=True)
+    unfit = unfit_rounds(host)
+    for rnd, errors in unfit.items():
+        print(f"round {rnd} cannot qualify because of its host, and it can run again with --resume-from-round {rnd}: {'; '.join(errors)}", flush=True)
+    for error in fixed:
+        print(f"this session cannot qualify: {error}", flush=True)
+    return 3 if failed else 4 if unfit or fixed else 0
 
 
 def parse_cpuset(spec: str) -> set[int]:
@@ -1494,7 +1771,7 @@ def store_cpu_ns(pg: "Postgres") -> int:
         return -1
 
 
-def run_warp_round(pg: Postgres, dotnet: str, warp_dir: Path, out: Path, depths_csv: str, rnd: int, pin: list[str], env: dict[str, str]) -> None:
+def run_warp_round(pg: Postgres, dotnet: str, warp_dll: Path, out: Path, depths_csv: str, rnd: int, pin: list[str], env: dict[str, str]) -> None:
     """Runs upstream Warp.Comparison at 4 workers, at its README benchmark's 10 workers, and at its default worker count."""
     warp_out = out / "warp"
     warp_out.mkdir(exist_ok=True)
@@ -1509,7 +1786,7 @@ def run_warp_round(pg: Postgres, dotnet: str, warp_dir: Path, out: Path, depths_
                 cmd = [
                     *pin,
                     dotnet,
-                    str(warp_dir / WARP_DLL),
+                    str(warp_dll),
                     "run",
                     f"--engine={arm}",
                     "--job=noop",
@@ -1527,7 +1804,7 @@ def run_warp_round(pg: Postgres, dotnet: str, warp_dir: Path, out: Path, depths_
                 # left out: around the whole process it is mostly .NET start-up.
                 syncs_before = wal_sync_count(pg)
                 store_before = store_cpu_ns(pg)
-                subprocess.run(cmd, check=True, env=env)
+                run_driver(cmd, env=env)
                 store_after = store_cpu_ns(pg)
                 syncs = wal_sync_count(pg) - syncs_before
                 (warp_out / f"{arm}_{label}_{size}_r{rnd}.syncs").write_text(str(syncs), encoding="utf-8")
@@ -1857,58 +2134,5 @@ def write_unified_csv(out: Path) -> None:
         w.writerows(rows)
 
 
-def _detect_pg_major(out: Path, host: dict[str, object]) -> str:
-    pg_txt = out / "postgres.txt"
-    if pg_txt.exists():
-        first_line = pg_txt.read_text(encoding="utf-8").splitlines()[0] if pg_txt.read_text(encoding="utf-8").splitlines() else ""
-        parts = first_line.split()
-        if len(parts) >= 2 and parts[0] == "PostgreSQL":
-            return parts[1].split(".")[0]
-    image = str(host.get("pg_image") or POSTGRES_IMAGE)
-    if ":" in image:
-        tag = image.rsplit(":", 1)[1]
-        major = tag.split("-", 1)[0].split(".", 1)[0].removeprefix("pg")
-        if major.isdigit():
-            return major
-    return "16"
-
-
-def write_suite_summary_for_session(out: Path) -> None:
-    """Write DR-1 suite-summary.csv when any Suite A-D merged CSV exists in the session directory."""
-    suite_files = [
-        out / "bifrost-suite-a.csv",
-        out / "bifrost-server-suite-a.csv",
-        out / "dbos-suite-a.csv",
-        out / "restate-suite-a.csv",
-        *(out / f"{mode}.csv" for mode in SUITE_A_INNGEST_MODES),
-        out / "bifrost-suite-b.csv",
-        out / "bifrost-wolverine-suite-b.csv",
-        out / "bifrost-server-suite-b.csv",
-        out / "dbos-suite-b.csv",
-        out / "restate-suite-b.csv",
-        *(out / f"{mode}.csv" for mode in SUITE_B_INNGEST_MODES),
-        out / "bifrost-suite-c.csv",
-        out / "bifrost-server-suite-c.csv",
-        out / "dbos-suite-c.csv",
-        out / "restate-suite-c.csv",
-        *(out / f"{mode}.csv" for mode in SUITE_C_INNGEST_MODES),
-        out / "bifrost-suite-d.csv",
-    ]
-    raw_rows: list[dict[str, object]] = []
-    for path in suite_files:
-        if not path.exists():
-            continue
-        with path.open(encoding="utf-8") as stream:
-            for row in csv.DictReader(stream):
-                raw_rows.append(dict(row))
-    if not raw_rows:
-        return
-    host_path = out / "host.json"
-    host = json.loads(host_path.read_text(encoding="utf-8")) if host_path.exists() else {}
-    pg_major = _detect_pg_major(out, host)
-    preflight = host.get("parity_preflight") if isinstance(host, dict) else None
-    suite_schema.write_suite_summary_csv(out / "suite-summary.csv", raw_rows, pg_major, preflight)
-
-
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

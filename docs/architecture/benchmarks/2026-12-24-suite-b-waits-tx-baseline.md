@@ -1,48 +1,52 @@
-# Suite B: Durable Waits, Signals, Approvals, and Transactional Boundaries (PG 16 & PG 19 Baseline)
+# Suite B of 2026-12-24: timers, signals, approvals and transactional messages (withdrawn)
 
-This report records the live verification baseline for Suite B (`B1` durable sleep timers, `B2` external signals/approvals/awakeables, and `B3` caller-owned atomic transaction admission + `End.Emit` outbox) from Epic #657.
+> **Withdrawn on 2026-12-27.** The figures of this session are withdrawn as a comparison. Do not quote them, rank engines
+> by them or compute ratios from them. The harness did not give each engine equal work and equal settings, each cell ran
+> once, and the session cannot be reproduced. No qualified session replaces them yet.
 
-- **Data source:** [`2026-12-24-suite-b-waits-tx-baseline.csv`](2026-12-24-suite-b-waits-tx-baseline.csv) (36 validated cells: 18 arms on PostgreSQL 16 and 18 arms on PostgreSQL 19).
-- **Hardware pinning:** `--store-cpus 0,1 --worker-cpus 2,3`, `BENCH_HTTP2_MAX_STREAMS=1024`, `--suite-depths 64 --repeats 1`, stock durable PostgreSQL (`fsync=on`, `synchronous_commit=on`, `full_page_writes=on`).
-- **Fail-closed verification:** All 36 cells passed `qualify.check_suite_summary` with `barrier_verified=true` and `census_verified=true`.
-- **Scale invariant check (`B1` at 2,048 timers):** Embedded `bifrost-wf-sleep-timers` at depth `2,048` on PostgreSQL 16 completed all 2,048 staggered sleeps (`53.5 runs/s`, `5,202.6 B/run` WAL, `9.89 ms/run` DB time, `wake_lag_p99 = 16,678.9 ms`) while holding at most `128` active `workflow_slot` rows (zero slot leaks while sleeping).
-- **Invariant `U-1`:** `BifrostWorkflowBench` stays strictly free of Wolverine and Marten dependencies; the opt-in Wolverine PostgreSQL outbox + durable inbox arm runs in its own isolated project (`BifrostWolverineBench`).
+Date of the session: 2026-12-24. Tracking: [#657](https://github.com/lvlup-sw/bifrost/issues/657).
+Scope: `sleep-timers`, the signal and approval workloads and `tx-admit-emit` on PostgreSQL 16 and 19.
+Recorded rows: [`2026-12-24-suite-b-waits-tx-baseline.csv`](./2026-12-24-suite-b-waits-tx-baseline.csv), 36 cells. The file is kept as history and nothing reads it.
 
-## Bucket 1: Embedded In-Process (`embedded-in-process`)
+## Why the figures are withdrawn
 
-| Suite | Arm | PG 16 runs/s | PG 16 WAL B/run | PG 16 p99 ms | PG 19 runs/s | PG 19 WAL B/run | PG 19 p99 ms |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| B1 | `bifrost-wf-sleep-timers` | 96.9 | 5,631.3 | 467.0 | 89.0 | 7,060.6 | 450.7 |
-| B1 | `dbos-wf-sleep-timers` | 42.7 | 3,556.9 | 294.9 | 68.8 | 4,837.6 | 347.4 |
-| B2 | `bifrost-wf-signal-late` | 63.9 | 7,959.8 | 443.8 | 68.0 | 10,651.6 | 463.2 |
-| B2 | `dbos-wf-signal-late` | 43.3 | 4,897.3 | 1,101.2 | 39.1 | 6,835.9 | 337.5 |
-| B2 | `bifrost-wf-signal-early` | 68.0 | 8,813.4 | 252.7 | 62.6 | 11,183.3 | 242.7 |
-| B2 | `dbos-wf-signal-early` | 40.6 | 4,922.2 | 1,095.1 | 18.7 | 6,674.5 | 1,782.0 |
-| B2 | `bifrost-wf-approval` | 70.0 | 7,807.9 | 343.2 | 68.2 | 9,408.8 | 440.9 |
-| B3 | `bifrost-wf-tx-admit-emit` | 42.1 | 9,497.4 | — | 40.4 | 11,730.0 | — |
-| B3 | `bifrost-wolverine-tx-admit-emit` | 10.3 | 13,840.1 | — | 9.8 | 16,802.4 | — |
-| B3 | `dbos-wf-tx-admit-emit` | 42.2 | 3,217.3 | — | 30.7 | 4,635.8 | — |
+These points apply to all four sessions of that date:
 
-## Bucket 2: HTTP/2 Server (`http2-server`)
+- The command of this session was `compare.py --suites suite-b --suite-depths 64 --repeats 1`. One round for each cell supports no ranking, because the change between rounds is not known.
+- The measured windows were short. Over the four sessions they were about 5 ms to 13 s, and the longest was one whole crash trial with the setup of its database.
+- `census_verified=true` in the CSV is no evidence. The value was a default of the schema, and no driver wrote it.
+- `barrier_verified=true` came from one preflight probe, and some arms inherited the verdict of another arm.
+- The commit and WAL sync counters are not reliable. Some drivers read them while the worker pools were open, so commits were missing. They also counted the polls of the harness. The error can go in both directions.
+- The report names no revision and no host, and no `host.json` was kept. The harness did not record image digests.
+- The check that accepted the CSV did not look at the number of rounds or at missing arms and engines.
 
-| Suite | Arm | PG 16 runs/s | PG 16 WAL B/run | PG 16 p99 ms | PG 19 runs/s | PG 19 WAL B/run | PG 19 p99 ms |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| B1 | `bifrost-server-wf-sleep-timers` | 99.1 | 5,992.5 | 409.5 | 90.2 | 7,792.6 | 434.6 |
-| B1 | `restate-go-wf-sleep-timers` | 148.6 | 3,227.0 | — | 171.5 | 3,226.1 | — |
-| B2 | `bifrost-server-wf-signal-late` | 55.6 | 8,772.6 | 581.9 | 52.6 | 11,143.1 | 678.1 |
-| B2 | `bifrost-server-wf-signal-early` | 42.1 | 9,104.4 | 1,108.5 | 40.0 | 11,265.6 | 1,266.7 |
-| B2 | `restate-go-wf-signal-late` | 207.5 | 3,452.8 | — | 215.9 | 3,454.8 | — |
-| B3 | `bifrost-server-wf-tx-admit-emit` | 39.2 | 10,231.4 | — | 72.4 | 15,803.1 | — |
+These points apply to this suite:
 
-## Bucket 3: Event-Driven Broker (`event-driven-broker`)
+- Bifrost observed results each 10 ms. DBOS used its default queue poll of 1 s and result poll of 1 s.
+- The late signals of DBOS went out after a fixed 25 ms and not after proof that the run waits.
+- The Restate latency was measured and then discarded, and its cells were blank without a reason.
+- In `tx-admit-emit` the DBOS arm inserted the order and started the workflow in two steps, although its client can do both in one transaction. Its order inserts were not in its costs.
+- The design named a RabbitMQ arm. The session had none, and the report did not say so.
 
-| Suite | Arm | PG 16 runs/s | PG 19 runs/s | Notes |
-| --- | --- | ---: | ---: | --- |
-| B1 | `inngest-wf-sleep-timers` | 11.5 | 5.7 | Inngest rounds sub-second `step.sleep` up to 1 s resolution. |
-| B2 | `inngest-wf-signal-late` | 11.3 | 11.0 | `step.waitForEvent` matched by `data.key`. |
+## Claims that are withdrawn
 
-## Key Takeaways
+| Claim of the first version | Why it does not hold |
+| --- | --- |
+| ~~2,048 parked runs held at most 128 slots, with zero slot leaks~~ | The runs never slept all at the same time, and the check could not see a sleeping run that holds a slot. |
+| ~~`wake_lag_p99` is 16,678.9 ms at 2,048 timers~~ | The clock started before the admission of the run, so the value contains the time to start the runs. |
+| ~~Bifrost and Bifrost.Server outpace DBOS Go on durable timers~~ | DBOS used polls of 1 s, and the wake clock started at a different point in each engine. The same rows gave DBOS the lower p99 and Restate the higher throughput, and the report did not say so. |
+| ~~Embedded Bifrost handles early signals faster than DBOS Go, 68.0 against 40.6 runs/s~~ | DBOS polled its queue each 1 s, and one such wait is most of the 1.6 s that its cell took. |
+| ~~Zero orphaned mailbox rows, compared with DBOS Go~~ | The rows contain no mailbox count. |
+| ~~Atomic admission and `End.Emit` run at 42.1 runs/s against 10.3 runs/s through Wolverine~~ | The Wolverine arm also waited for the delivery to its inbox. The two arms did unequal work. |
 
-1. **Slot release under durable timers (`B1`):** Both embedded `WorkflowKernel` and `Bifrost.Server` release active `workflow_slot` rows while sleeping (`0` held slots in the probe, `<= 128` at 2,048 parked runs) and outpace DBOS Go (`96.9` vs. `42.7 runs/s` on PG 16; `89.0` vs. `68.8 runs/s` on PG 19).
-2. **Early-buffered signals (`B2`):** Embedded Bifrost handles early-buffered signals at `68.0` / `62.6 runs/s` (p99 `253` / `243 ms`) with zero orphaned mailbox rows, compared to DBOS Go's `40.6` / `18.7 runs/s` (p99 `1,095` / `1,782 ms`).
-3. **Pure-SQL vs. Wolverine outbox (`B3`):** Atomic caller-owned `NpgsqlTransaction` admission plus `End.Emit` runs at `42.1` / `40.4 runs/s` on pure SQL vs. `10.3` / `9.8 runs/s` through the opt-in Wolverine PostgreSQL outbox + durable inbox adapter (both verified with a rollback negative control leaving `0` domain rows and `0` workflow rows).
+## What replaces them
+
+The suite was rewritten. The parked loads now start 2,048 to 10,000 runs, prove from the store that all of them wait and hold no slot, and only then release them on a fixed schedule. RabbitMQ and Wolverine are two separate diagnostic arms.
+
+- [CONTRACT.md](../../../verification/benchmarks/postgres-dispatch/CONTRACT.md) states the work, the load, the census and the row of each workload.
+- [matrix.json](../../../verification/benchmarks/postgres-dispatch/matrix.json) lists the arms, the roles, the exclusions with their reasons and the notes.
+- [profile.json](../../../verification/benchmarks/postgres-dispatch/profile.json) holds the depths, windows, limits and the minimum number of rounds.
+- `qualify.py --suites` refuses a session that misses a cell, a round or a verified census. See the [harness README](../../../verification/benchmarks/postgres-dispatch/README.md#qualify-a-session).
+- The [design of 2026-12-27](../../designs/2026-12-27-cross-engine-benchmark-suites.md) gives the state of each item of #657.
+
+New figures need a full session on a dedicated host. They get their own dated report, and this one stays withdrawn.

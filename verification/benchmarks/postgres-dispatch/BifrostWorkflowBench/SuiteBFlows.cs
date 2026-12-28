@@ -9,141 +9,78 @@ using Bifrost.Services.Routes;
 
 namespace BifrostWorkflowBench;
 
-internal sealed record SleepState(int Run, DateTimeOffset Deadline, int DelayMs, int Value);
+internal sealed record SignalState(int Run, DateTimeOffset Deadline, int Value, int Signal);
 
-internal sealed record SignalState(int Run, DateTimeOffset Deadline, int Value, int SignalValue);
+internal sealed record SleepState(int Run, DateTimeOffset Deadline, int Value, DateTimeOffset Due);
 
-internal sealed record ApprovalState(int Run, DateTimeOffset Deadline, int Value, bool Approved);
-
-internal sealed record TxEmitState(int Run, DateTimeOffset Deadline, int Value);
-
-internal sealed record OrderCompleted(
-    Guid EmissionId,
-    string Scope,
-    long Revision,
-    string End,
-    int Run,
-    int Amount) : IWorkflowTerminalMessage;
-
-[Bifrost.Services.Service(Service)]
-[IncludesWorkflow<SleepTimerFlow>]
-[IncludesWorkflow<SignalWaitFlow>]
-[IncludesWorkflow<ApprovalWaitFlow>]
-[IncludesWorkflow<TxEmitFlow>]
+[Bifrost.Services.Service("bench-suite-b")]
+[IncludesWorkflow<SleepFlow>]
+[IncludesWorkflow<SignalFlow>]
+[IncludesWorkflow<ApprovalFlow>]
 internal static partial class SuiteBService
 {
-    internal const string Service = "bench-suite-b";
-    internal const string PoolKey = "suite-b";
-    internal const string NumberSchema = "bench.suiteb.number.v1";
+    internal const string ApprovalGrant = "bench.approver";
 
-    public static Pool SuiteBPool { get; } = new(PoolKey);
+    public static Pool Work { get; } = new(SuiteHost.PoolKey);
 
-    public static MessageContract<int> NumberContract { get; } = new(NumberSchema, 1);
+    public static WorkflowSignal<int> Ready { get; } = new("bench.ready", new MessageContract<int>(SuiteHost.NumberSchema, 1));
 
-    public static WorkflowSignal<int> ReadySignal { get; } = new("bench.ready", NumberContract);
+    public static Job<StepInput, int> Before { get; } = new("before", 1) { InputSchema = SuiteHost.InputSchema, ResultSchema = SuiteHost.NumberSchema, Pool = Work, HandlerKey = "bench.before", Recovery = JobRecovery.Idempotent };
 
-    public static MessageContract<OrderCompleted> OrderCompletedContract { get; } = new("bench.suiteb.order-completed.v1", 1);
+    public static Job<StepInput, int> After { get; } = new("after", 1) { InputSchema = SuiteHost.InputSchema, ResultSchema = SuiteHost.NumberSchema, Pool = Work, HandlerKey = "bench.after", Recovery = JobRecovery.Idempotent };
 
-    public static Job<int, int> AfterWakeWork { get; } = new("after-wake", 1)
-    {
-        InputSchema = NumberSchema,
-        ResultSchema = NumberSchema,
-        Pool = SuiteBPool,
-        HandlerKey = "bench.suiteb.after-wake",
-        Recovery = JobRecovery.Idempotent,
-    };
+    public static Job<StepInput, int> Request { get; } = new("request", 1) { InputSchema = SuiteHost.InputSchema, ResultSchema = SuiteHost.NumberSchema, Pool = Work, HandlerKey = "bench.request", Recovery = JobRecovery.Idempotent };
 
-    public static Job<int, int> RequestWork { get; } = new("request-work", 1)
-    {
-        InputSchema = NumberSchema,
-        ResultSchema = NumberSchema,
-        Pool = SuiteBPool,
-        HandlerKey = "bench.suiteb.request",
-        Recovery = JobRecovery.Idempotent,
-    };
+    public static Job<StepInput, int> Apply { get; } = new("apply", 1) { InputSchema = SuiteHost.InputSchema, ResultSchema = SuiteHost.NumberSchema, Pool = Work, HandlerKey = "bench.apply", Recovery = JobRecovery.Idempotent };
 
-    public static Job<int, int> ApplyWork { get; } = new("apply-work", 1)
-    {
-        InputSchema = NumberSchema,
-        ResultSchema = NumberSchema,
-        Pool = SuiteBPool,
-        HandlerKey = "bench.suiteb.apply",
-        Recovery = JobRecovery.Idempotent,
-    };
-
-    public static Job<int, int> ProcessOrderWork { get; } = new("process-order", 1)
-    {
-        InputSchema = NumberSchema,
-        ResultSchema = NumberSchema,
-        Pool = SuiteBPool,
-        HandlerKey = "bench.suiteb.process-order",
-        Recovery = JobRecovery.Idempotent,
-    };
-
-    [Binding("bench.suiteb.sleep-duration")]
-    internal static TimeSpan SelectSleepDuration(SleepState state) => TimeSpan.FromMilliseconds(state.DelayMs);
-
-    [Binding("bench.suiteb.emit-order")]
-    internal static OrderCompleted ProjectOrderCompleted(TxEmitState state, CompletionReceipt receipt) =>
-        new(receipt.EmissionId, receipt.Scope, receipt.Revision, receipt.End, state.Run, state.Value);
+    // The engine evaluates the duration once and stores the due time of the timer.
+    [Binding("bench.until-due")]
+    internal static TimeSpan UntilDue(SleepState state) => state.Due - DateTimeOffset.UtcNow;
 }
 
-[Workflow("b1-sleep", 1, "bench.suiteb.sleep.v1")]
-internal sealed class SleepTimerFlow : Workflow<SleepState>
+[Workflow("sleep", 1, "bench.sleep.v1")]
+internal sealed class SleepFlow : Workflow<SleepState>
 {
     public override WorkflowPlan<SleepState> Flow =>
     [
-        Step("prepare", static s => s with { Value = s.Run + 1 }),
-        Delay("sleep-timer", SuiteBService.SelectSleepDuration),
-        Dispatch("after-wake", SuiteBService.AfterWakeWork, static s => s.Value, static s => s.Deadline, static (s, r) => s with { Value = r }),
+        Dispatch("before", SuiteBService.Before, static s => new StepInput(s.Run, s.Value), static s => s.Deadline, static (s, r) => s with { Value = r }),
+        Delay("sleep", SuiteBService.UntilDue),
+        Dispatch("after", SuiteBService.After, static s => new StepInput(s.Run, s.Value), static s => s.Deadline, static (s, r) => s with { Value = r }),
         Finish("done"),
     ];
 }
 
-[Workflow("b2-signal", 1, "bench.suiteb.signal.v1")]
-internal sealed class SignalWaitFlow : Workflow<SignalState>
+/// <summary>The driver replaces the wait timeout with the timeout of the profile.</summary>
+[Workflow("signal", 1, "bench.signal.v1")]
+internal sealed class SignalFlow : Workflow<SignalState>
 {
     public override WorkflowPlan<SignalState> Flow =>
     [
-        Dispatch("request", SuiteBService.RequestWork, static s => s.Run, static s => s.Deadline, static (s, r) => s with { Value = r }),
-        AwaitSignal<int>(
-            "wait-signal",
-            SuiteBService.ReadySignal,
-            static (s, payload) => s with { SignalValue = payload }),
-        Dispatch("apply", SuiteBService.ApplyWork, static s => s.Value + s.SignalValue, static s => s.Deadline, static (s, r) => s with { Value = r }),
+        Dispatch("request", SuiteBService.Request, static s => new StepInput(s.Run, s.Value), static s => s.Deadline, static (s, r) => s with { Value = r }),
+        AwaitSignal<int>("wait", SuiteBService.Ready, static (s, value) => s with { Signal = value }, timeout: TimeSpan.FromMinutes(1)),
+        Dispatch("apply", SuiteBService.Apply, static s => new StepInput(s.Run, s.Value, s.Signal), static s => s.Deadline, static (s, r) => s with { Value = r }),
         Finish("done"),
     ];
 }
 
-[Workflow("b2-approval", 1, "bench.suiteb.approval.v1")]
-internal sealed class ApprovalWaitFlow : Workflow<ApprovalState>
+/// <summary>The driver replaces the wait timeout with the timeout of the profile.</summary>
+[Workflow("approval", 1, "bench.run.v1")]
+internal sealed class ApprovalFlow : Workflow<RunState>
 {
-    public override WorkflowPlan<ApprovalState> Flow =>
+    public override WorkflowPlan<RunState> Flow =>
     [
-        Dispatch("request", SuiteBService.RequestWork, static s => s.Run, static s => s.Deadline, static (s, r) => s with { Value = r }),
-        Approve("approve-gate", "bench.approve"),
-        Dispatch("apply", SuiteBService.ApplyWork, static s => s.Value + 500, static s => s.Deadline, static (s, r) => s with { Value = r, Approved = true }),
+        Dispatch("request", SuiteBService.Request, static s => new StepInput(s.Run, s.Value), static s => s.Deadline, static (s, r) => s with { Value = r }),
+        Approve("wait", SuiteBService.ApprovalGrant, timeout: TimeSpan.FromMinutes(1)),
+        Dispatch("apply", SuiteBService.Apply, static s => new StepInput(s.Run, s.Value, 1), static s => s.Deadline, static (s, r) => s with { Value = r }),
         Finish("done"),
-    ];
-}
-
-[Workflow("b3-tx-emit", 1, "bench.suiteb.txemit.v1")]
-internal sealed class TxEmitFlow : Workflow<TxEmitState>
-{
-    public override WorkflowPlan<TxEmitState> Flow =>
-    [
-        Dispatch("process", SuiteBService.ProcessOrderWork, static s => s.Run, static s => s.Deadline, static (s, r) => s with { Value = r }),
-        Emit("emitted", SuiteBService.OrderCompletedContract, SuiteBService.ProjectOrderCompleted),
     ];
 }
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
-[JsonSerializable(typeof(SleepState))]
+[JsonSerializable(typeof(StepInput))]
+[JsonSerializable(typeof(RunState))]
 [JsonSerializable(typeof(SignalState))]
-[JsonSerializable(typeof(ApprovalState))]
-[JsonSerializable(typeof(TxEmitState))]
-[JsonSerializable(typeof(OrderCompleted))]
-[JsonSerializable(typeof(CompletionReceipt))]
+[JsonSerializable(typeof(SleepState))]
 [JsonSerializable(typeof(DateTimeOffset))]
 [JsonSerializable(typeof(TimeSpan))]
 [JsonSerializable(typeof(int))]

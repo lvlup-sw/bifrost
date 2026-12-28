@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# The PR steps that need no container or database: repository conventions and quality gates.
+# The PR steps that need no container or database: repository conventions and quality gates, and the Python tests of the
+# benchmark harness if the branch changes it.
 # Run before every push. The pre-push hook, the Claude Code push gate and Remit call it, so a
 # branch fails here in seconds instead of in the Buildkite build after /bk.
 #
@@ -19,5 +20,7 @@ echo "--- Repository conventions (base ${base:0:12})"
 bash scripts/ci/conventions.sh "$base"
 echo '--- Quality gates'
 bash scripts/ci/quality.sh
-echo '--- Benchmark harness parity tests'
-python3 -m unittest discover -s verification/benchmarks/postgres-dispatch -p 'test_*.py'
+if ! git diff --quiet "$base" HEAD -- verification/benchmarks/postgres-dispatch scripts/bench scripts/benchmarks benchmarks/src; then
+  echo '--- Benchmark harness, without a build or a server'
+  bash scripts/ci/dispatch-benchmarks.sh python
+fi

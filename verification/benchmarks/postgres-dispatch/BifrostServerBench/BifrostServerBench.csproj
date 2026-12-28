@@ -1,15 +1,15 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="../Shared/Suite.props" />
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <!-- One garbage collector mode for all .NET drivers: see "Garbage collector" in README.md. -->
+    <ServerGarbageCollection>true</ServerGarbageCollection>
     <IsPackable>false</IsPackable>
     <IsPublishable>false</IsPublishable>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../Shared/BenchWal.cs" Link="Shared/BenchWal.cs" />
     <Compile Include="../Shared/WorkflowCensus.cs" Link="Shared/WorkflowCensus.cs" />
-    <Compile Include="../Shared/BenchCpu.cs" Link="Shared/BenchCpu.cs" />
-    <Compile Include="../Shared/BenchLatency.cs" Link="Shared/BenchLatency.cs" />
     <ProjectReference Include="../../../../src/Bifrost.Platform.Contracts/Bifrost.Platform.Contracts.csproj" />
     <ProjectReference Include="../../../../src/Bifrost.Server/Bifrost.Server.csproj" />
     <ProjectReference Include="../../../../src/Bifrost.Server.Sdk/Bifrost.Server.Sdk.csproj" />

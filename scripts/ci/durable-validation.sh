@@ -136,6 +136,8 @@ if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
 
   if [[ "$mode" == source-with-coverage ]]; then
     bash scripts/ci/coverage.sh --validation --build-only
+    # Before the tests, because some of them have deadlines of one second.
+    bash scripts/ci/dispatch-benchmarks.sh drivers
   else
     echo "--- Building the full solution"
     dotnet build bifrost.slnx --configuration Release
@@ -179,6 +181,8 @@ if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
 
   echo "--- Verifying scheduler replay"
   dotnet tests/Bifrost.Benchmarks.Tests/bin/Release/net10.0/Bifrost.Benchmarks.Tests.dll
+  echo "--- Verifying the benchmark harness library"
+  dotnet tests/Bifrost.DispatchBenchmarks.Tests/bin/Release/net10.0/Bifrost.DispatchBenchmarks.Tests.dll
   # The protected PR coverage and samples jobs run these checks on code changes.
   if [[ "$mode" == source ]]; then
     dotnet tests/Bifrost.Concurrency.Tests/bin/Release/net10.0/Bifrost.Concurrency.Tests.dll --maximum-parallel-tests 2

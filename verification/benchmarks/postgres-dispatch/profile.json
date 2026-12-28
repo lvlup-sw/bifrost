@@ -1,0 +1,731 @@
+{
+  "schema": 1,
+  "contract": {
+    "seed": 657,
+    "producers": 64,
+    "max_executing_handlers": 128,
+    "http2_max_streams": 1024,
+    "client_poll_ms": 10,
+    "warmup_runs": 1024,
+    "settle_ms": 1200,
+    "worker_db_connections": 128,
+    "store_memory_gb": 8,
+    "lease_s": 30,
+    "restate_inactivity_timeout_ms": 100,
+    "inngest_queue_workers": 512,
+    "inngest_retry_interval_s": 1,
+    "retry": {
+      "max_attempts": 3,
+      "delay_ms": 0,
+      "fault_every": 10
+    },
+    "terminal": {
+      "max_attempts": 1
+    }
+  },
+  "session": {
+    "min_rounds": 5,
+    "min_window_s": 10,
+    "min_effect": 0.05,
+    "min_p99_samples": 1000,
+    "cell_timeout_s": 900
+  },
+  "workloads": {
+    "fork4": {
+      "load": "closed",
+      "ramp_s": 10,
+      "window_s": 12,
+      "cells": [
+        {
+          "depth": 128
+        },
+        {
+          "depth": 1024
+        }
+      ]
+    },
+    "fork8": {
+      "load": "closed",
+      "ramp_s": 10,
+      "window_s": 12,
+      "cells": [
+        {
+          "depth": 128
+        },
+        {
+          "depth": 1024
+        }
+      ]
+    },
+    "branch-loop": {
+      "load": "closed",
+      "ramp_s": 10,
+      "window_s": 12,
+      "cells": [
+        {
+          "depth": 128
+        },
+        {
+          "depth": 1024
+        }
+      ]
+    },
+    "saga-0": {
+      "load": "closed",
+      "ramp_s": 10,
+      "window_s": 12,
+      "cells": [
+        {
+          "depth": 128
+        },
+        {
+          "depth": 1024
+        }
+      ]
+    },
+    "saga-retry": {
+      "load": "closed",
+      "ramp_s": 10,
+      "window_s": 12,
+      "cells": [
+        {
+          "depth": 128
+        },
+        {
+          "depth": 1024
+        }
+      ]
+    },
+    "saga-compensate": {
+      "load": "closed",
+      "ramp_s": 10,
+      "window_s": 12,
+      "cells": [
+        {
+          "depth": 128
+        },
+        {
+          "depth": 1024
+        }
+      ]
+    },
+    "fork4-paced": {
+      "load": "open",
+      "ramp_s": 3,
+      "window_s": 42,
+      "cells": [
+        {
+          "depth": 25
+        }
+      ]
+    },
+    "branch-loop-paced": {
+      "load": "open",
+      "ramp_s": 3,
+      "window_s": 42,
+      "cells": [
+        {
+          "depth": 25
+        }
+      ]
+    },
+    "saga-0-paced": {
+      "load": "open",
+      "ramp_s": 3,
+      "window_s": 42,
+      "cells": [
+        {
+          "depth": 25
+        }
+      ]
+    },
+    "sleep-timers": {
+      "load": "parked",
+      "cells": [
+        {
+          "depth": 2048,
+          "release_per_s": 200,
+          "lead_s": 30
+        },
+        {
+          "depth": 2048,
+          "release_per_s": 2000,
+          "lead_s": 30
+        },
+        {
+          "depth": 10000,
+          "release_per_s": 500,
+          "lead_s": 120
+        }
+      ],
+      "min_window_s": 0,
+      "warmup_runs": 256
+    },
+    "signal-late": {
+      "load": "parked",
+      "cells": [
+        {
+          "depth": 2048,
+          "release_per_s": 100
+        }
+      ],
+      "min_window_s": 10,
+      "warmup_runs": 256
+    },
+    "approval": {
+      "load": "parked",
+      "cells": [
+        {
+          "depth": 2048,
+          "release_per_s": 100
+        }
+      ],
+      "min_window_s": 10,
+      "warmup_runs": 256
+    },
+    "signal-early": {
+      "load": "closed",
+      "ramp_s": 10,
+      "window_s": 12,
+      "cells": [
+        {
+          "depth": 128
+        }
+      ]
+    },
+    "tx-admit-emit": {
+      "load": "closed",
+      "ramp_s": 10,
+      "window_s": 12,
+      "cells": [
+        {
+          "depth": 128
+        },
+        {
+          "depth": 1024
+        }
+      ]
+    },
+    "tx-admit-emit-paced": {
+      "load": "open",
+      "ramp_s": 3,
+      "window_s": 42,
+      "cells": [
+        {
+          "depth": 25
+        }
+      ]
+    },
+    "noisy-neighbor": {
+      "load": "open",
+      "ramp_s": 5,
+      "window_s": 20,
+      "cells": [
+        {
+          "depth": 5000
+        }
+      ],
+      "noisy_low_water": 2500,
+      "quiet_tenants": 10,
+      "quiet_rate_per_s": 20,
+      "per_tenant_cap": 32,
+      "relaxed_selectors": 4,
+      "relaxed_stripes": 16,
+      "handler_delay_ms": 20,
+      "payload_bytes": 64,
+      "payload_kind": "json",
+      "warmup_runs": 256
+    },
+    "payload-io-matrix": {
+      "load": "closed",
+      "ramp_s": 10,
+      "window_s": 12,
+      "cells": [
+        {
+          "depth": 128,
+          "payload_kind": "json",
+          "payload_bytes": 64,
+          "handler_delay_ms": 0
+        },
+        {
+          "depth": 128,
+          "payload_kind": "json",
+          "payload_bytes": 64,
+          "handler_delay_ms": 10
+        },
+        {
+          "depth": 128,
+          "payload_kind": "json",
+          "payload_bytes": 64,
+          "handler_delay_ms": 50
+        },
+        {
+          "depth": 128,
+          "payload_kind": "json",
+          "payload_bytes": 4096,
+          "handler_delay_ms": 0
+        },
+        {
+          "depth": 128,
+          "payload_kind": "json",
+          "payload_bytes": 4096,
+          "handler_delay_ms": 10
+        },
+        {
+          "depth": 128,
+          "payload_kind": "json",
+          "payload_bytes": 4096,
+          "handler_delay_ms": 50
+        },
+        {
+          "depth": 128,
+          "payload_kind": "json",
+          "payload_bytes": 32768,
+          "handler_delay_ms": 0
+        },
+        {
+          "depth": 128,
+          "payload_kind": "json",
+          "payload_bytes": 32768,
+          "handler_delay_ms": 10
+        },
+        {
+          "depth": 128,
+          "payload_kind": "json",
+          "payload_bytes": 32768,
+          "handler_delay_ms": 50
+        },
+        {
+          "depth": 128,
+          "payload_kind": "random",
+          "payload_bytes": 32768,
+          "handler_delay_ms": 0
+        }
+      ],
+      "warmup_runs": 256
+    },
+    "run-search": {
+      "load": "fixed",
+      "cells": [
+        {
+          "depth": 250000
+        },
+        {
+          "depth": 1000000
+        }
+      ],
+      "window_s": 60,
+      "live_in_flight": 32,
+      "history_tenants": 50,
+      "page_size": 50,
+      "min_samples": 100,
+      "min_window_s": 0
+    },
+    "schedules": {
+      "load": "open",
+      "ramp_s": 3,
+      "window_s": 42,
+      "cells": [
+        {
+          "depth": 25
+        }
+      ],
+      "schedule_count": 25,
+      "schedule_every_s": 1
+    },
+    "crash-takeover": {
+      "load": "fixed",
+      "cells": [
+        {
+          "depth": 64
+        }
+      ],
+      "trials": 5,
+      "lease_s": 5,
+      "hold_ms": 2000,
+      "min_window_s": 0,
+      "min_samples": 5,
+      "warmup_runs": 64
+    },
+    "memo-write": {
+      "load": "fixed",
+      "cells": [
+        {
+          "depth": 128,
+          "turns": 1
+        },
+        {
+          "depth": 128,
+          "turns": 5
+        },
+        {
+          "depth": 128,
+          "turns": 20
+        }
+      ],
+      "result_bytes": 256,
+      "min_samples": 1000,
+      "min_window_s": 0
+    },
+    "memo-replay": {
+      "load": "fixed",
+      "cells": [
+        {
+          "depth": 64,
+          "turns": 0
+        },
+        {
+          "depth": 64,
+          "turns": 1
+        },
+        {
+          "depth": 64,
+          "turns": 5
+        },
+        {
+          "depth": 64,
+          "turns": 20
+        }
+      ],
+      "result_bytes": 256,
+      "lease_s": 5,
+      "min_samples": 64,
+      "min_window_s": 0,
+      "warmup_runs": 64
+    },
+    "agent-stream": {
+      "load": "closed",
+      "ramp_s": 10,
+      "window_s": 12,
+      "cells": [
+        {
+          "depth": 128
+        }
+      ],
+      "chunks": 32,
+      "chunk_delay_ms": 5
+    },
+    "vector-search": {
+      "load": "fixed",
+      "cells": [
+        {
+          "depth": 100000,
+          "ef_search": 40
+        },
+        {
+          "depth": 100000,
+          "ef_search": 100
+        },
+        {
+          "depth": 100000,
+          "ef_search": 200
+        }
+      ],
+      "dims": 384,
+      "categories": 10,
+      "queries": 1000,
+      "top_k": 10,
+      "max_scan_tuples": 20000,
+      "iterative_scan": "strict_order",
+      "min_samples": 1000,
+      "min_window_s": 0
+    },
+    "forward-reply": {
+      "load": "open",
+      "ramp_s": 3,
+      "window_s": 42,
+      "cells": [
+        {
+          "depth": 25
+        }
+      ],
+      "relay_poll_ms": 250
+    },
+    "escrow-transfer": {
+      "load": "fixed",
+      "cells": [
+        {
+          "depth": 128
+        }
+      ],
+      "relay_poll_ms": 250,
+      "min_samples": 1000,
+      "min_window_s": 0
+    },
+    "drained-cutover": {
+      "load": "fixed",
+      "cells": [
+        {
+          "depth": 20
+        }
+      ],
+      "moves_per_s": 1,
+      "side_runs": 8,
+      "background_per_s": 25,
+      "relay_poll_ms": 250,
+      "min_samples": 20,
+      "min_window_s": 0
+    },
+    "cell-crash": {
+      "load": "fixed",
+      "cells": [
+        {
+          "depth": 64
+        }
+      ],
+      "trials": 5,
+      "lease_s": 5,
+      "relay_poll_ms": 250,
+      "min_samples": 5,
+      "min_window_s": 0,
+      "warmup_runs": 64
+    }
+  },
+  "overlays": {
+    "smoke": {
+      "contract": {
+        "warmup_runs": 4,
+        "settle_ms": 200
+      },
+      "session": {
+        "min_rounds": 1,
+        "min_window_s": 0,
+        "min_p99_samples": 1,
+        "cell_timeout_s": 120
+      },
+      "workloads": {
+        "*": {
+          "min_window_s": 0,
+          "ramp_s": 1,
+          "window_s": 2,
+          "trials": 1,
+          "min_samples": 1,
+          "warmup_runs": 4
+        },
+        "fork4": {
+          "cells": [
+            {
+              "depth": 8
+            }
+          ]
+        },
+        "fork8": {
+          "cells": [
+            {
+              "depth": 8
+            }
+          ]
+        },
+        "branch-loop": {
+          "cells": [
+            {
+              "depth": 8
+            }
+          ]
+        },
+        "saga-0": {
+          "cells": [
+            {
+              "depth": 8
+            }
+          ]
+        },
+        "saga-retry": {
+          "cells": [
+            {
+              "depth": 8
+            }
+          ]
+        },
+        "saga-compensate": {
+          "cells": [
+            {
+              "depth": 8
+            }
+          ]
+        },
+        "signal-early": {
+          "cells": [
+            {
+              "depth": 8
+            }
+          ]
+        },
+        "tx-admit-emit": {
+          "cells": [
+            {
+              "depth": 8
+            }
+          ]
+        },
+        "agent-stream": {
+          "cells": [
+            {
+              "depth": 8
+            }
+          ]
+        },
+        "fork4-paced": {
+          "cells": [
+            {
+              "depth": 10
+            }
+          ]
+        },
+        "branch-loop-paced": {
+          "cells": [
+            {
+              "depth": 10
+            }
+          ]
+        },
+        "saga-0-paced": {
+          "cells": [
+            {
+              "depth": 10
+            }
+          ]
+        },
+        "tx-admit-emit-paced": {
+          "cells": [
+            {
+              "depth": 10
+            }
+          ]
+        },
+        "schedules": {
+          "cells": [
+            {
+              "depth": 10
+            }
+          ]
+        },
+        "forward-reply": {
+          "cells": [
+            {
+              "depth": 10
+            }
+          ]
+        },
+        "sleep-timers": {
+          "cells": [
+            {
+              "depth": 32,
+              "release_per_s": 20,
+              "lead_s": 8
+            }
+          ]
+        },
+        "signal-late": {
+          "cells": [
+            {
+              "depth": 16,
+              "release_per_s": 20
+            }
+          ]
+        },
+        "approval": {
+          "cells": [
+            {
+              "depth": 16,
+              "release_per_s": 20
+            }
+          ]
+        },
+        "noisy-neighbor": {
+          "cells": [
+            {
+              "depth": 200
+            }
+          ],
+          "noisy_low_water": 100,
+          "handler_delay_ms": 250,
+          "quiet_rate_per_s": 5
+        },
+        "payload-io-matrix": {
+          "cells": [
+            {
+              "depth": 8,
+              "payload_kind": "json",
+              "payload_bytes": 4096,
+              "handler_delay_ms": 10
+            },
+            {
+              "depth": 8,
+              "payload_kind": "random",
+              "payload_bytes": 32768,
+              "handler_delay_ms": 0
+            }
+          ]
+        },
+        "run-search": {
+          "cells": [
+            {
+              "depth": 2000
+            }
+          ],
+          "live_in_flight": 4,
+          "history_tenants": 5
+        },
+        "crash-takeover": {
+          "cells": [
+            {
+              "depth": 8
+            }
+          ]
+        },
+        "memo-write": {
+          "cells": [
+            {
+              "depth": 8,
+              "turns": 5
+            }
+          ]
+        },
+        "memo-replay": {
+          "cells": [
+            {
+              "depth": 4,
+              "turns": 0
+            },
+            {
+              "depth": 4,
+              "turns": 5
+            }
+          ]
+        },
+        "vector-search": {
+          "cells": [
+            {
+              "depth": 2000,
+              "ef_search": 40
+            }
+          ],
+          "queries": 50
+        },
+        "escrow-transfer": {
+          "cells": [
+            {
+              "depth": 8
+            }
+          ]
+        },
+        "drained-cutover": {
+          "cells": [
+            {
+              "depth": 2
+            }
+          ],
+          "background_per_s": 5
+        },
+        "cell-crash": {
+          "cells": [
+            {
+              "depth": 8
+            }
+          ]
+        }
+      }
+    }
+  }
+}

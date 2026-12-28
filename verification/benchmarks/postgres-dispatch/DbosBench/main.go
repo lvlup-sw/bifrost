@@ -24,8 +24,11 @@
 // Usage:
 //
 //	dbosbench <postgres-base-url> <modes|all> <depths> [out.csv]
+//	dbosbench suite-probe --store <store.json> --cells <cells.json> --out <verdicts.json>
+//	dbosbench suite-run --store <store.json> --cells <cells.json> --out <rows.csv>
 //
 // where postgres-base-url is postgres://user:password@host:port (no database).
+// The suite commands follow ../CONTRACT.md; their code is in the suite_*.go files.
 package main
 
 import (
@@ -64,7 +67,6 @@ const (
 
 // allModes lists the arms in output order.
 var allModes = []string{"dbos-default", "dbos-local-w4", "dbos-local-w32", "dbos-keyed-local", "dbos-keyed-poll10", "dbos-keyed", "dbos-workflow", "dbos-latency"}
-var suiteAModes = []string{"dbos-wf-fork4", "dbos-wf-branch-loop", "dbos-wf-saga-0", "dbos-wf-saga-retry", "dbos-wf-saga-compensate"}
 
 // queueOptions maps a mode to its DBOS queue configuration.
 //
@@ -81,9 +83,7 @@ var suiteAModes = []string{"dbos-wf-fork4", "dbos-wf-branch-loop", "dbos-wf-saga
 //   - dbos-workflow: dbos-default's queue, running a workflow of three durable steps (RunAsStep) per run.
 func queueOptions(mode string) ([]dbos.QueueOption, bool) {
 	switch mode {
-	case "dbos-default", "dbos-workflow", "dbos-latency",
-		"dbos-wf-fork4", "dbos-wf-branch-loop", "dbos-wf-saga-0", "dbos-wf-saga-retry", "dbos-wf-saga-compensate",
-		"dbos-wf-sleep-timers", "dbos-wf-signal-late", "dbos-wf-signal-early", "dbos-wf-tx-admit-emit":
+	case "dbos-default", "dbos-workflow", "dbos-latency":
 		return nil, false
 	case "dbos-local-w4":
 		return []dbos.QueueOption{dbos.WithWorkerConcurrency(4), dbos.WithQueueBasePollingInterval(10 * time.Millisecond)}, false
@@ -140,55 +140,23 @@ func steps3(ctx dbos.Context, input int) (int, error) {
 
 // workflowFor names the registered workflow a mode enqueues.
 func workflowFor(mode string) string {
-	switch mode {
-	case "dbos-workflow":
+	if mode == "dbos-workflow" {
 		return stepsName
-	case "dbos-wf-fork4":
-		return fork4Name
-	case "dbos-wf-branch-loop":
-		return branchLoopName
-	case "dbos-wf-saga-0":
-		return saga0Name
-	case "dbos-wf-saga-retry":
-		return sagaRetryName
-	case "dbos-wf-saga-compensate":
-		return sagaCompName
-	case "dbos-wf-sleep-timers":
-		return sleepTimerName
-	case "dbos-wf-signal-late", "dbos-wf-signal-early":
-		return signalWaitName
-	case "dbos-wf-tx-admit-emit":
-		return txAdmitEmitName
-	default:
-		return workflowName
 	}
+	return workflowName
 }
 
 func main() {
+	if len(os.Args) > 1 && strings.HasPrefix(os.Args[1], "suite-") {
+		if err := runSuiteCommand(os.Args[1], os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, os.Args[1], "failed:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 2 && os.Args[1] == "--barrier-probe" {
 		if err := runBarrierProbe(os.Args[2]); err != nil {
 			fmt.Fprintln(os.Stderr, "barrier probe failed:", err)
-			os.Exit(1)
-		}
-		return
-	}
-	if len(os.Args) > 2 && os.Args[1] == "--barrier-probe-suite-a" {
-		if err := runSuiteABarrierProbe(os.Args[2]); err != nil {
-			fmt.Fprintln(os.Stderr, "suite-a barrier probe failed:", err)
-			os.Exit(1)
-		}
-		return
-	}
-	if len(os.Args) > 2 && os.Args[1] == "--barrier-probe-suite-b" {
-		if err := runSuiteBBarrierProbe(os.Args[2]); err != nil {
-			fmt.Fprintln(os.Stderr, "suite-b barrier probe failed:", err)
-			os.Exit(1)
-		}
-		return
-	}
-	if len(os.Args) > 2 && os.Args[1] == "--barrier-probe-suite-c" {
-		if err := runSuiteCBarrierProbe(os.Args[2]); err != nil {
-			fmt.Fprintln(os.Stderr, "suite-c barrier probe failed:", err)
 			os.Exit(1)
 		}
 		return
@@ -305,33 +273,11 @@ func runSuite(baseURL, modeFilter, depthsCSV, outPath string) error {
 			modes = append(modes, m)
 		}
 	}
-	for _, m := range suiteAModes {
-		if strings.EqualFold(modeFilter, "suite-a") || containsFold(requested, m) {
-			modes = append(modes, m)
-		}
-	}
-	hasSuiteB := false
-	for _, m := range suiteBModes {
-		if strings.EqualFold(modeFilter, "suite-b") || containsFold(requested, m) {
-			modes = append(modes, m)
-			hasSuiteB = true
-		}
-	}
-	suiteCModes := []string{"dbos-c1-partitioned-noisy-neighbor", "dbos-wf-payload-io-matrix"}
-	var selectedC []string
-	for _, m := range suiteCModes {
-		if strings.EqualFold(modeFilter, "suite-c") || containsFold(requested, m) {
-			selectedC = append(selectedC, m)
-		}
-	}
 	var depths []int
 	for _, d := range strings.Split(depthsCSV, ",") {
 		if strings.TrimSpace(d) != "" {
 			depths = append(depths, mustAtoi(d))
 		}
-	}
-	if len(selectedC) > 0 && len(modes) == 0 {
-		return runSuiteCSuite(baseURL, selectedC, depths, outPath)
 	}
 
 	var out io.Writer = os.Stdout
@@ -343,11 +289,7 @@ func runSuite(baseURL, modeFilter, depthsCSV, outPath string) error {
 		defer f.Close()
 		out = io.MultiWriter(os.Stdout, f)
 	}
-	if hasSuiteB {
-		fmt.Fprintln(out, "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,wal_syncs_per_job,store_cpu_ms_per_job,worker_cpu_ms_per_job,completed_workflows,p50_ms,p95_ms,p99_ms,wake_lag_p99_ms")
-	} else {
-		fmt.Fprintln(out, "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,wal_syncs_per_job,store_cpu_ms_per_job,worker_cpu_ms_per_job,completed_workflows")
-	}
+	fmt.Fprintln(out, "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,wal_syncs_per_job,store_cpu_ms_per_job,worker_cpu_ms_per_job,completed_workflows")
 
 	self, err := os.Executable()
 	if err != nil {
@@ -434,15 +376,12 @@ func newDBOS(ctx context.Context, url, mode string) (dbos.Context, dbos.Queue, e
 	}
 	dbos.RegisterWorkflow(dctx, noop, dbos.WithWorkflowName(workflowName))
 	dbos.RegisterWorkflow(dctx, steps3, dbos.WithWorkflowName(stepsName))
-	registerSuiteAWorkflows(dctx)
-	registerSuiteBWorkflows(dctx)
 	opts, _ := queueOptions(mode)
 	opts = append(opts, dbos.WithQueueOnConflict(dbos.QueueConflictAlwaysUpdate))
 	q, err := dbos.RegisterQueue(dctx, queueName, opts...)
 	if err != nil {
 		return nil, nil, err
 	}
-	activeQueue = q
 	return dctx, q, nil
 }
 
@@ -459,16 +398,6 @@ func runChild(baseURL, dbName, mode string, jobs int) error {
 	}
 	defer harness.Close(ctx)
 
-	if mode == "dbos-wf-tx-admit-emit" {
-		dbosBOrderConnURL = workerURL
-		if _, err := harness.Exec(ctx, commentPrefix+`
-			CREATE TABLE IF NOT EXISTS bench_orders (order_id integer PRIMARY KEY, status text NOT NULL, amount integer NOT NULL);
-			CREATE TABLE IF NOT EXISTS bench_order_emissions (order_id integer PRIMARY KEY, amount integer NOT NULL);
-		`); err != nil {
-			return err
-		}
-	}
-
 	// One executor for the whole cell: migrations, queue registration, application
 	// version, plan caches and the warm pool all carry into the measured drain.
 	worker, _, err := newDBOS(ctx, fmt.Sprintf("%s&pool_max_conns=%d", workerURL, workerPoolConns), mode)
@@ -479,26 +408,10 @@ func runChild(baseURL, dbName, mode string, jobs int) error {
 	if err := dbos.Launch(worker); err != nil {
 		return fmt.Errorf("launch: %w", err)
 	}
-	warmup := warmupJobs
-	if isSuiteAMode(mode) || isSuiteBMode(mode) {
-		warmup = 32
-	}
-	dbosBMeasuring.Store(false)
-	resetSuiteBMetrics()
-	if mode == "dbos-wf-tx-admit-emit" {
-		if err := insertBenchOrders(ctx, harness, 1_000_000, warmup); err != nil {
-			return fmt.Errorf("warmup orders: %w", err)
-		}
-	}
-	if err := preload(ctx, workerURL, "warm", queueName, workflowFor(mode), warmup, keyed); err != nil {
+	if err := preload(ctx, workerURL, "warm", queueName, workflowFor(mode), warmupJobs, keyed); err != nil {
 		return fmt.Errorf("warmup preload: %w", err)
 	}
-	if mode == "dbos-wf-signal-late" || mode == "dbos-wf-signal-early" {
-		if err := deliverDbosSignals(ctx, workerURL, "warm", warmup, mode == "dbos-wf-signal-late"); err != nil {
-			return fmt.Errorf("warmup signals: %w", err)
-		}
-	}
-	if err := waitSucceeded(ctx, harness, "warm-%", workflowFor(mode), warmup, 3*time.Minute); err != nil {
+	if err := waitSucceeded(ctx, harness, "warm-%", workflowFor(mode), warmupJobs, 3*time.Minute); err != nil {
 		return fmt.Errorf("warmup drain: %w", err)
 	}
 
@@ -510,7 +423,7 @@ func runChild(baseURL, dbName, mode string, jobs int) error {
 		return err
 	}
 
-	liveWorkflow := mode == "dbos-workflow" || isSuiteAMode(mode) || isSuiteBMode(mode)
+	liveWorkflow := mode == "dbos-workflow"
 	if !liveWorkflow {
 		// Preload the measured backlog through the official client onto a queue no
 		// executor polls (outside the window).
@@ -548,22 +461,10 @@ func runChild(baseURL, dbName, mode string, jobs int) error {
 
 	handled.Store(0)
 	lastHandleNs.Store(0)
-	resetSuiteBMetrics()
-	dbosBMeasuring.Store(true)
 	if liveWorkflow {
 		clockStart = time.Now()
-		if mode == "dbos-wf-tx-admit-emit" {
-			if err := insertBenchOrders(ctx, harness, 0, jobs); err != nil {
-				return fmt.Errorf("measured orders: %w", err)
-			}
-		}
 		if err := preload(ctx, workerURL, "job", queueName, workflowFor(mode), jobs, keyed); err != nil {
 			return fmt.Errorf("live workflow submit: %w", err)
-		}
-		if mode == "dbos-wf-signal-late" || mode == "dbos-wf-signal-early" {
-			if err := deliverDbosSignals(ctx, workerURL, "job", jobs, mode == "dbos-wf-signal-late"); err != nil {
-				return fmt.Errorf("measured signals: %w", err)
-			}
 		}
 	} else {
 		tx, err := harness.Begin(ctx)
@@ -593,7 +494,6 @@ func runChild(baseURL, dbName, mode string, jobs int) error {
 		return err
 	}
 	drain := time.Since(clockStart).Seconds()
-	dbosBMeasuring.Store(false)
 	handler := time.Duration(lastHandleNs.Load()).Seconds()
 	cpuAfter, err := readCPU(ctx, monitor)
 	if err != nil {
@@ -620,15 +520,6 @@ func runChild(baseURL, dbName, mode string, jobs int) error {
 	if count != int64(jobs) {
 		return fmt.Errorf("expected %d SUCCESS rows, got %d", jobs, count)
 	}
-	if mode == "dbos-wf-signal-late" || mode == "dbos-wf-signal-early" {
-		var unread int64
-		if err := harness.QueryRow(ctx, commentPrefix+"SELECT count(*)::bigint FROM dbos.notifications WHERE consumed = false").Scan(&unread); err != nil {
-			return err
-		}
-		if unread != 0 {
-			return fmt.Errorf("expected 0 orphan DBOS notifications, got %d", unread)
-		}
-	}
 
 	n := float64(jobs)
 	drainRate := n / drain
@@ -638,21 +529,8 @@ func runChild(baseURL, dbName, mode string, jobs int) error {
 		eventRate = n / eventSpan
 	}
 	completed := ""
-	if mode == "dbos-workflow" || isSuiteAMode(mode) || isSuiteBMode(mode) {
+	if liveWorkflow {
 		completed = strconv.FormatInt(count, 10)
-	}
-	if isSuiteBMode(mode) {
-		p50, p95, p99, wakeLagP99 := suiteBLatencyCSV(mode)
-		fmt.Printf("ROW:%s,DBOS-Go-1.10.0,%d,%.4f,%.1f,%.4f,%.1f,%.4f,%.1f,%.4f,%.3f,%.1f,%.3f,%.4f,%s,%s,%s,%s,%s,%s,%s\n",
-			mode, jobs, drain, drainRate, handler, handlerRate, eventSpan, eventRate,
-			float64(max64(0, after.commits-before.commits))/n,
-			float64(max64(0, after.statements-before.statements))/n,
-			float64(max64(0, after.walBytes-before.walBytes))/n,
-			maxf(0, after.dbMs-before.dbMs)/n,
-			float64(max64(0, after.walSyncs-before.walSyncs))/n,
-			msPerJob(cpuBefore.storeNs, cpuAfter.storeNs, jobs),
-			msPerJob(cpuBefore.workerNs, cpuAfter.workerNs, jobs), completed, p50, p95, p99, wakeLagP99)
-		return nil
 	}
 	fmt.Printf("ROW:%s,DBOS-Go-1.10.0,%d,%.4f,%.1f,%.4f,%.1f,%.4f,%.1f,%.4f,%.3f,%.1f,%.3f,%.4f,%s,%s,%s\n",
 		mode, jobs, drain, drainRate, handler, handlerRate, eventSpan, eventRate,

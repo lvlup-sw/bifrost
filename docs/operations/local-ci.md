@@ -18,8 +18,10 @@ Run `scripts/ci/local.sh --help` for every option.
 ## Before every push
 
 `local.sh` runs only when you call it. `scripts/ci/fast-gates.sh` runs the two PR steps that
-need no container or database, `conventions` and `quality`, in about ten seconds. It
-compares `HEAD` with its merge base on `origin/main`, or with `BASE_SHA` when that is set.
+need no container or database, `conventions` and `quality`, in a few minutes. If the branch changes
+the cross-engine benchmark harness, it also runs the Python tests of the `dispatch-benchmarks` step,
+which take about a minute. It compares `HEAD` with its merge base on `origin/main`, or with
+`BASE_SHA` when that is set.
 Three places call it, so a branch fails before the push and not in the Buildkite build:
 
 | Caller | When it runs | Setup |

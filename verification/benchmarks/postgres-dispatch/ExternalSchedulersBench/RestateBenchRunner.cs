@@ -46,46 +46,23 @@ internal static class RestateBenchRunner
         "restate-go-keyed-rules",
         "restate-workflow",
         "restate-go-workflow",
-        "restate-go-wf-fork4",
-        "restate-go-wf-branch-loop",
-        "restate-go-wf-saga-0",
-        "restate-go-wf-saga-retry",
-        "restate-go-wf-saga-compensate",
-        "restate-go-wf-sleep-timers",
-        "restate-go-wf-signal-late",
-        "restate-go-c1-keyed-noisy-neighbor",
-        "restate-go-wf-payload-io-matrix",
         "restate-latency",
         "restate-go-latency",
     ];
 
-    private static bool IsSuiteAMode(string mode) =>
-        mode is "restate-go-wf-fork4" or "restate-go-wf-branch-loop" or "restate-go-wf-saga-0" or "restate-go-wf-saga-retry" or "restate-go-wf-saga-compensate";
-
-    private static bool IsSuiteBMode(string mode) =>
-        mode is "restate-go-wf-sleep-timers" or "restate-go-wf-signal-late";
-
-    public static bool IsSuiteCMode(string mode) =>
-        mode is "restate-go-c1-keyed-noisy-neighbor" or "restate-go-wf-payload-io-matrix";
+    private static readonly string[] NewVolume = ["--mount", "type=volume,dst=/restate-data"];
 
     /// <summary>Partition count for the tuned arm, which matches the store's two vCPUs better than the 24-partition default.</summary>
-    private const int TunedPartitions = 4;
+    internal const int TunedPartitions = 4;
 
-    /// <summary>Server environment shared by every arm; the tuned arm adds <see cref="ServerEnvironment"/>'s partition override.</summary>
+    /// <summary>The settings that differ from the defaults of the server. Each container also gets the addresses of its <see cref="RestatePorts"/>.</summary>
     /// <remarks>
     /// The rule-book poll is the one non-default setting. On a single node the scoped arms release their backlog by
     /// replacing a concurrency-1 hold rule, and the server picks the new rule up on this poll (default 30 s).
     /// </remarks>
     public static IReadOnlyList<string> ServerEnvironment(string mode)
     {
-        var env = new List<string>
-        {
-            "RESTATE_WORKER__RULE_BOOK_POLL_INTERVAL=5ms",
-            "RESTATE_BIND_ADDRESS=0.0.0.0:5122",
-            "RESTATE_INGRESS__BIND_ADDRESS=0.0.0.0:8080",
-            "RESTATE_ADMIN__BIND_ADDRESS=0.0.0.0:9070",
-            "RESTATE_ADMIN__QUERY_ENGINE__PGSQL_BIND_ADDRESS=0.0.0.0:9071",
-        };
+        List<string> env = ["RESTATE_WORKER__RULE_BOOK_POLL_INTERVAL=5ms"];
         if (mode.EndsWith("-p4", StringComparison.Ordinal))
         {
             env.Add(string.Create(CultureInfo.InvariantCulture, $"RESTATE_DEFAULT_NUM_PARTITIONS={TunedPartitions}"));
@@ -134,12 +111,11 @@ internal static class RestateBenchRunner
             string containerName = string.Create(
                 CultureInfo.InvariantCulture,
                 $"agy-restate-preflight-{(official ? "go" : "dotnet")}-{Environment.ProcessId}");
-            string cid = await StartPinnedRestateContainerAsync(containerEngine, containerName, storeCpuset, "restate-default", restateImage);
+            RestatePorts ports = RestatePorts.Free();
+            string cid = await StartPinnedRestateContainerAsync(containerEngine, containerName, storeCpuset, ports, ServerEnvironment("restate-default"), NewVolume, restateImage);
             try
             {
-                int ingressPort = await ReadMappedPortAsync(containerEngine, cid, "8080/tcp");
-                int adminPort = await ReadMappedPortAsync(containerEngine, cid, "9070/tcp");
-
+                (int ingressPort, int adminPort, _) = ports;
                 using var handler = new SocketsHttpHandler
                 {
                     EnableMultipleHttp2Connections = true,
@@ -161,7 +137,7 @@ internal static class RestateBenchRunner
                 try
                 {
                     int rawEndpointPort = goEndpoint?.ServicePort ?? GetBoundPort(app!);
-                    await using DelayingTcpProxy? proxy = needsWorkflowBarrier ? DelayingTcpProxy.Start(rawEndpointPort) : null;
+                    await using RestateRelay? proxy = needsWorkflowBarrier ? RestateRelay.Start(rawEndpointPort) : null;
                     int endpointPort = proxy?.ListenPort ?? rawEndpointPort;
                     await RegisterDeploymentAsync(http, adminPort, endpointPort);
 
@@ -216,128 +192,9 @@ internal static class RestateBenchRunner
                         }
                     }
 
-                    bool needsSuiteABarrier = official && sdkModes.Any(IsSuiteAMode);
-                    bool suiteAForkOk = false;
-                    bool suiteABranchOk = false;
-                    bool suiteASagaOk = false;
-                    string? suiteADetail = null;
-                    if (needsSuiteABarrier)
-                    {
-                        string queryUrl = string.Create(CultureInfo.InvariantCulture, $"http://127.0.0.1:{adminPort}/query");
-                        using var probeReq = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{ingressPort}/DispatchBenchService/SuiteABarrierProbe")
-                        {
-                            Content = new StringContent(JsonSerializer.Serialize(new { adminQueryUrl = queryUrl }), Encoding.UTF8, JsonMediaType),
-                        };
-                        using var probeResp = await http.SendAsync(probeReq);
-                        probeResp.EnsureSuccessStatusCode();
-                        using var doc = JsonDocument.Parse(await probeResp.Content.ReadAsStringAsync());
-                        suiteAForkOk = doc.RootElement.GetProperty("fork4Verified").GetBoolean();
-                        suiteABranchOk = doc.RootElement.GetProperty("branchLoopVerified").GetBoolean();
-                        suiteASagaOk = doc.RootElement.GetProperty("sagaCompensateVerified").GetBoolean();
-                        suiteADetail = doc.RootElement.GetProperty("detail").GetString();
-                        if ((!suiteAForkOk || !suiteABranchOk || !suiteASagaOk) && !allowUnverifiedBarrier)
-                        {
-                            failures.Add($"{sdkName}: Suite A barrier probe FAILED ({suiteADetail})");
-                        }
-                    }
-
-                    bool needsSuiteBBarrier = official && sdkModes.Any(IsSuiteBMode);
-                    bool suiteBSleepOk = false;
-                    bool suiteBSignalOk = false;
-                    string? suiteBDetail = null;
-                    if (needsSuiteBBarrier && goEndpoint is not null)
-                    {
-                        await goEndpoint.ResetSuiteBAsync();
-                        string queryUrl = string.Create(CultureInfo.InvariantCulture, $"http://127.0.0.1:{adminPort}/query");
-                        using var resolveCts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-                        Task resolver = Task.Run(async () =>
-                        {
-                            while (!resolveCts.Token.IsCancellationRequested)
-                            {
-                                string statsJson = await goEndpoint.ReadSuiteBStatsJsonAsync(resolveCts.Token);
-                                using var statsDoc = JsonDocument.Parse(statsJson);
-                                if (statsDoc.RootElement.TryGetProperty("awakeables", out var awks) &&
-                                    awks.TryGetProperty("-999", out var awkIdEl))
-                                {
-                                    string awkId = awkIdEl.GetString()!;
-                                    using var resReq = new HttpRequestMessage(
-                                        HttpMethod.Post,
-                                        $"http://127.0.0.1:{ingressPort}/restate/awakeables/{Uri.EscapeDataString(awkId)}/resolve")
-                                    {
-                                        Content = new StringContent("77", Encoding.UTF8, JsonMediaType),
-                                    };
-                                    using var resResp = await http.SendAsync(resReq, resolveCts.Token);
-                                    resResp.EnsureSuccessStatusCode();
-                                    return;
-                                }
-
-                                await Task.Delay(10, resolveCts.Token);
-                            }
-                        }, CancellationToken.None);
-
-                        using var probeReq = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{ingressPort}/DispatchBenchService/SuiteBBarrierProbe")
-                        {
-                            Content = new StringContent(JsonSerializer.Serialize(new { adminQueryUrl = queryUrl }), Encoding.UTF8, JsonMediaType),
-                        };
-                        using var probeResp = await http.SendAsync(probeReq);
-                        probeResp.EnsureSuccessStatusCode();
-                        await resolver;
-                        string rawStr = JsonSerializer.Deserialize<string>(await probeResp.Content.ReadAsStringAsync())!;
-                        using var doc = JsonDocument.Parse(rawStr);
-                        var armsEl = doc.RootElement.GetProperty("arms");
-                        suiteBSleepOk = armsEl.GetProperty("restate-go-wf-sleep-timers").GetProperty("step_barrier_verified").GetBoolean();
-                        suiteBSignalOk = armsEl.GetProperty("restate-go-wf-signal-late").GetProperty("step_barrier_verified").GetBoolean();
-                        suiteBDetail = rawStr;
-                        if ((!suiteBSleepOk || !suiteBSignalOk) && !allowUnverifiedBarrier)
-                        {
-                            failures.Add($"{sdkName}: Suite B barrier probe FAILED ({suiteBDetail})");
-                        }
-                    }
-
-                    bool needsSuiteCBarrier = official && sdkModes.Any(IsSuiteCMode);
-                    bool suiteCC1Ok = false;
-                    bool suiteCC2Ok = false;
-                    string? suiteCDetail = null;
-                    if (needsSuiteCBarrier)
-                    {
-                        string queryUrl = string.Create(CultureInfo.InvariantCulture, $"http://127.0.0.1:{adminPort}/query");
-                        using var probeReq = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{ingressPort}/DispatchBenchService/SuiteCBarrierProbe")
-                        {
-                            Content = new StringContent(JsonSerializer.Serialize(new { adminQueryUrl = queryUrl }), Encoding.UTF8, JsonMediaType),
-                        };
-                        using var probeResp = await http.SendAsync(probeReq);
-                        probeResp.EnsureSuccessStatusCode();
-                        using var doc = JsonDocument.Parse(await probeResp.Content.ReadAsStringAsync());
-                        suiteCC1Ok = doc.RootElement.GetProperty("c1Ok").GetBoolean();
-                        suiteCC2Ok = doc.RootElement.GetProperty("c2Ok").GetBoolean();
-                        suiteCDetail = doc.RootElement.GetProperty("detail").GetString();
-                        if ((!suiteCC1Ok || !suiteCC2Ok) && !allowUnverifiedBarrier)
-                        {
-                            failures.Add($"{sdkName}: Suite C barrier probe FAILED ({suiteCDetail})");
-                        }
-                    }
-
                     foreach (string mode in sdkModes)
                     {
                         bool isWorkflow = mode.EndsWith("-workflow", StringComparison.Ordinal);
-                        bool isSuiteA = IsSuiteAMode(mode);
-                        bool isSuiteB = IsSuiteBMode(mode);
-                        bool isSuiteC = IsSuiteCMode(mode);
-                        bool? modeBarrier = isWorkflow
-                            ? barrierVerified
-                            : isSuiteA
-                                ? mode switch
-                                {
-                                    "restate-go-wf-fork4" => suiteAForkOk,
-                                    "restate-go-wf-branch-loop" => suiteABranchOk,
-                                    _ => suiteASagaOk,
-                                }
-                                : isSuiteB
-                                    ? mode == "restate-go-wf-sleep-timers" ? suiteBSleepOk : suiteBSignalOk
-                                    : isSuiteC
-                                        ? mode == "restate-go-c1-keyed-noisy-neighbor" ? suiteCC1Ok : suiteCC2Ok
-                                        : null;
-                        string? modeDetail = isWorkflow ? barrierDetail : (isSuiteA ? suiteADetail : (isSuiteB ? suiteBDetail : (isSuiteC ? suiteCDetail : null)));
                         armResults[mode] = new Dictionary<string, object?>
                         {
                             ["sdk"] = sdkName,
@@ -345,12 +202,12 @@ internal static class RestateBenchRunner
                             ["worker_cpus"] = actualCpus,
                             ["log_mode"] = actualLogMode,
                             ["steady_state_log_bytes"] = logBytes,
-                            ["step_barrier_verified"] = modeBarrier,
-                            ["step_barrier_detail"] = modeDetail,
+                            ["step_barrier_verified"] = isWorkflow ? barrierVerified : null,
+                            ["step_barrier_detail"] = isWorkflow ? barrierDetail : null,
                             ["passed"] = actualStreams == expectedStreams
                                 && actualCpus == expectedCpus
                                 && logBytes == 0
-                                && (!(isWorkflow || isSuiteA || isSuiteB || isSuiteC) || modeBarrier == true),
+                                && (!isWorkflow || barrierVerified == true),
                         };
                     }
                 }
@@ -396,7 +253,7 @@ internal static class RestateBenchRunner
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
             kestrel.Limits.Http2.MaxStreamsPerConnection = http2MaxStreams;
-            kestrel.Listen(IPAddress.Any, 0, listen => listen.Protocols = HttpProtocols.Http2);
+            kestrel.Listen(IPAddress.Loopback, 0, listen => listen.Protocols = HttpProtocols.Http2);
         });
         builder.Services.AddRestate(opts =>
         {
@@ -434,122 +291,7 @@ internal static class RestateBenchRunner
         return new BarrierProbeResult(ok, count, gapMs, detail);
     }
 
-    /// <summary>
-    /// Minimal TCP relay used only during preflight to inject a deterministic delay on server-to-SDK packets
-    /// so BarrierProbe can distinguish a real RunCompletionNotification wait from fire-and-forget pipelining.
-    /// </summary>
-    private sealed class DelayingTcpProxy : IAsyncDisposable
-    {
-        private readonly System.Net.Sockets.TcpListener listener;
-        private readonly CancellationTokenSource cts = new();
-        private readonly Task acceptLoop;
-        private int delayServerToSdkMs;
-
-        private DelayingTcpProxy(System.Net.Sockets.TcpListener listener, int targetPort)
-        {
-            this.listener = listener;
-            this.ListenPort = ((IPEndPoint)listener.LocalEndpoint).Port;
-            this.acceptLoop = Task.Run(() => this.AcceptLoopAsync(targetPort));
-        }
-
-        public int ListenPort { get; }
-
-        public int DelayServerToSdkMs
-        {
-            get => Volatile.Read(ref this.delayServerToSdkMs);
-            set => Volatile.Write(ref this.delayServerToSdkMs, value);
-        }
-
-        public static DelayingTcpProxy Start(int targetPort)
-        {
-            var listener = new System.Net.Sockets.TcpListener(IPAddress.Any, 0);
-            listener.Start();
-            return new DelayingTcpProxy(listener, targetPort);
-        }
-
-        private async Task AcceptLoopAsync(int targetPort)
-        {
-            try
-            {
-                while (!this.cts.IsCancellationRequested)
-                {
-                    var inbound = await this.listener.AcceptTcpClientAsync(this.cts.Token);
-                    _ = Task.Run(() => this.PumpConnectionAsync(inbound, targetPort));
-                }
-            }
-            catch (OperationCanceledException)
-            {
-            }
-            catch (ObjectDisposedException)
-            {
-            }
-        }
-
-        private async Task PumpConnectionAsync(System.Net.Sockets.TcpClient inbound, int targetPort)
-        {
-            using (inbound)
-            using (var outbound = new System.Net.Sockets.TcpClient())
-            {
-                try
-                {
-                    await outbound.ConnectAsync(IPAddress.Loopback, targetPort, this.cts.Token);
-                    var inStream = inbound.GetStream();
-                    var outStream = outbound.GetStream();
-                    var serverToSdk = this.CopyAsync(inStream, outStream, applyDelay: true);
-                    var sdkToServer = this.CopyAsync(outStream, inStream, applyDelay: false);
-                    await Task.WhenAny(serverToSdk, sdkToServer);
-                }
-                catch (IOException)
-                {
-                }
-                catch (OperationCanceledException)
-                {
-                }
-            }
-        }
-
-        private async Task CopyAsync(Stream src, Stream dst, bool applyDelay)
-        {
-            byte[] buf = new byte[16384];
-            while (true)
-            {
-                int n = await src.ReadAsync(buf, this.cts.Token);
-                if (n <= 0)
-                {
-                    break;
-                }
-
-                if (applyDelay)
-                {
-                    int delay = this.DelayServerToSdkMs;
-                    if (delay > 0)
-                    {
-                        await Task.Delay(delay, this.cts.Token);
-                    }
-                }
-
-                await dst.WriteAsync(buf.AsMemory(0, n), this.cts.Token);
-                await dst.FlushAsync(this.cts.Token);
-            }
-        }
-
-        public async ValueTask DisposeAsync()
-        {
-            await this.cts.CancelAsync();
-            this.listener.Stop();
-            try
-            {
-                await this.acceptLoop;
-            }
-            catch (OperationCanceledException)
-            {
-            }
-
-            this.cts.Dispose();
-        }
-    }
-
-    private static async Task StopAndRemoveContainerAsync(string containerEngine, string cid)
+    internal static async Task StopAndRemoveContainerAsync(string containerEngine, string cid)
     {
         try
         {
@@ -569,9 +311,8 @@ internal static class RestateBenchRunner
     }
 
     /// <remarks>
-    /// The container binds IPv4 explicitly: the image's default "[::]" listeners fail on hosts without IPv6. Its data
-    /// directory is a fresh volume, as PostgreSQL's is, so both stores fsync to the same kind of storage rather than
-    /// Restate writing through the container's overlay filesystem.
+    /// The data directory of the container is a fresh volume, as PostgreSQL's is, so both stores fsync to the same kind of
+    /// storage rather than Restate writing through the container's overlay filesystem.
     /// </remarks>
     public static async Task<string> RunCellInFreshContainerAsync(
         string containerEngine,
@@ -584,14 +325,12 @@ internal static class RestateBenchRunner
             CultureInfo.InvariantCulture,
             $"agy-restate-{mode.Replace("restate-", string.Empty, StringComparison.Ordinal)}-{jobs}-{Environment.ProcessId}");
 
-        string cid = await StartPinnedRestateContainerAsync(containerEngine, containerName, storeCpuset, mode, restateImage);
+        RestatePorts ports = RestatePorts.Free();
+        string cid = await StartPinnedRestateContainerAsync(containerEngine, containerName, storeCpuset, ports, ServerEnvironment(mode), NewVolume, restateImage);
 
         try
         {
-            int ingressPort = await ReadMappedPortAsync(containerEngine, cid, "8080/tcp");
-            int adminPort = await ReadMappedPortAsync(containerEngine, cid, "9070/tcp");
-            int metricsPort = await ReadMappedPortAsync(containerEngine, cid, "5122/tcp");
-
+            (int ingressPort, int adminPort, int metricsPort) = ports;
             using var handler = new SocketsHttpHandler
             {
                 EnableMultipleHttp2Connections = true,
@@ -623,7 +362,7 @@ internal static class RestateBenchRunner
                 await RegisterDeploymentAsync(http, adminPort, endpointPort);
 
                 bool isVirtualObject = mode == "restate-virtual-object";
-                bool isLiveSend = mode == "restate-live-send" || mode.EndsWith("-workflow", StringComparison.Ordinal) || IsSuiteAMode(mode) || IsSuiteBMode(mode);
+                bool isLiveSend = mode == "restate-live-send" || mode.EndsWith("-workflow", StringComparison.Ordinal);
                 bool isKeyedRules = mode is "restate-keyed-rules" or "restate-go-keyed-rules";
 
                 await WarmupAsync(gates, http, ingressPort, adminPort, isVirtualObject, 200);
@@ -635,17 +374,9 @@ internal static class RestateBenchRunner
                     await RunLatencyAsync(gates, http, ingressPort, adminPort, mode, rate: jobs);
                     row = string.Empty;
                 }
-                else if (mode == "restate-go-c1-keyed-noisy-neighbor")
-                {
-                    row = await RunSuiteCC1KeyedAsync(containerEngine, cid, http, ingressPort, metricsPort, mode, jobs);
-                }
-                else if (mode == "restate-go-wf-payload-io-matrix")
-                {
-                    row = await RunSuiteCC2MatrixAsync(gates, containerEngine, cid, http, ingressPort, adminPort, metricsPort, mode, jobs);
-                }
                 else if (isLiveSend)
                 {
-                    row = await RunLiveSendAsync(gates, goEndpoint, containerEngine, cid, http, ingressPort, adminPort, metricsPort, mode, jobs);
+                    row = await RunLiveSendAsync(gates, containerEngine, cid, http, ingressPort, adminPort, metricsPort, mode, jobs);
                 }
                 else if (isVirtualObject)
                 {
@@ -831,7 +562,6 @@ internal static class RestateBenchRunner
 
     private static async Task<string> RunLiveSendAsync(
         IRestateGates gates,
-        RestateGoEndpoint? goEndpoint,
         string containerEngine,
         string cid,
         HttpClient http,
@@ -841,94 +571,20 @@ internal static class RestateBenchRunner
         string mode,
         int jobs)
     {
-        string handlerName = mode switch
-        {
-            "restate-go-wf-fork4" => "Fork4",
-            "restate-go-wf-branch-loop" => "BranchLoop",
-            "restate-go-wf-saga-0" or "restate-go-wf-saga-retry" or "restate-go-wf-saga-compensate" => "Saga",
-            "restate-go-wf-sleep-timers" => "SleepTimer",
-            "restate-go-wf-signal-late" => "SignalAwakeable",
-            _ => mode.EndsWith("-workflow", StringComparison.Ordinal) ? "Steps3" : "Run",
-        };
-        string? sagaProfile = mode switch
-        {
-            "restate-go-wf-saga-0" => "saga-0",
-            "restate-go-wf-saga-retry" => "saga-retry",
-            "restate-go-wf-saga-compensate" => "saga-compensate",
-            _ => null,
-        };
-        Func<int, string>? payloadFactory = sagaProfile is null
-            ? null
-            : idx => string.Create(CultureInfo.InvariantCulture, $"{{\"runId\":{idx},\"mode\":\"{sagaProfile}\"}}");
+        string handlerName = mode.EndsWith("-workflow", StringComparison.Ordinal) ? "Steps3" : "Run";
 
         using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(10));
         long sinceMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 1;
         await gates.ResetAsync(expectedJobs: jobs, expectedHolds: 0);
-        if (IsSuiteBMode(mode) && goEndpoint is not null)
-        {
-            await goEndpoint.ResetSuiteBAsync(cts.Token);
-        }
-
         var before = await ReadCountersAsync(containerEngine, cid, http, metricsPort);
         long startTick = Stopwatch.GetTimestamp();
-
-        Task awakeableResolver = Task.CompletedTask;
-        if (mode == "restate-go-wf-signal-late" && goEndpoint is not null)
-        {
-            awakeableResolver = Task.Run(async () =>
-            {
-                var resolved = new HashSet<string>(StringComparer.Ordinal);
-                while (resolved.Count < jobs && !cts.Token.IsCancellationRequested)
-                {
-                    string statsJson = await goEndpoint.ReadSuiteBStatsJsonAsync(cts.Token);
-                    using var doc = JsonDocument.Parse(statsJson);
-                    var batch = new List<(int RunId, string AwkId)>();
-                    if (doc.RootElement.TryGetProperty("awakeables", out var awks))
-                    {
-                        foreach (var prop in awks.EnumerateObject())
-                        {
-                            if (int.TryParse(prop.Name, CultureInfo.InvariantCulture, out int runId) && runId >= 0)
-                            {
-                                string awkId = prop.Value.GetString()!;
-                                if (resolved.Add(awkId))
-                                {
-                                    batch.Add((runId, awkId));
-                                }
-                            }
-                        }
-                    }
-
-                    if (batch.Count > 0)
-                    {
-                        await Task.WhenAll(batch.Select(async item =>
-                        {
-                            await goEndpoint.MarkSuiteBSentAsync(item.AwkId, cts.Token);
-                            using var req = new HttpRequestMessage(
-                                HttpMethod.Post,
-                                $"http://127.0.0.1:{ingressPort}/restate/awakeables/{Uri.EscapeDataString(item.AwkId)}/resolve")
-                            {
-                                Content = new StringContent((100 + item.RunId).ToString(CultureInfo.InvariantCulture), Encoding.UTF8, JsonMediaType),
-                            };
-                            using var resp = await http.SendAsync(req, cts.Token);
-                            resp.EnsureSuccessStatusCode();
-                        }));
-                    }
-                    else
-                    {
-                        await Task.Delay(5, cts.Token);
-                    }
-                }
-            }, CancellationToken.None);
-        }
 
         await SendBatchAsync(
             http,
             jobs,
             _ => ($"http://127.0.0.1:{ingressPort}/restate/send/DispatchBenchService/{handlerName}", null),
-            cts.Token,
-            payloadFactory);
+            cts.Token);
 
-        await awakeableResolver;
         await gates.WaitJobsCompletedAsync(cts.Token);
         double eventSpan = await WaitDurableCompletedAsync(
             http,
@@ -944,240 +600,6 @@ internal static class RestateBenchRunner
 
         var after = await ReadCountersAsync(containerEngine, cid, http, metricsPort);
         return FormatCsvRow(mode, jobs, drainSeconds, handlerSeconds, firstToLastHandler, before, after);
-    }
-
-    // The noisy tenant builds a backlog before the quiet tenants start sending requests.
-    private static async Task<string> RunSuiteCC1KeyedAsync(
-        string containerEngine,
-        string cid,
-        HttpClient http,
-        int ingressPort,
-        int metricsPort,
-        string mode,
-        int jobs)
-    {
-        int windowSec = int.TryParse(Environment.GetEnvironmentVariable("BENCH_C1_SECONDS"), CultureInfo.InvariantCulture, out int parsedSec) && parsedSec > 0
-            ? parsedSec
-            : 6;
-        const int quietTenantCount = 10;
-        int quietPerTenant = Math.Max(8, 10 * windowSec);
-        int totalQuiet = quietTenantCount * quietPerTenant;
-        int noisyInitial = Math.Max(256, jobs * 4);
-
-        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(6));
-        var before = await ReadCountersAsync(containerEngine, cid, http, metricsPort);
-        long startTick = Stopwatch.GetTimestamp();
-
-        await SendBatchAsync(
-            http,
-            noisyInitial,
-            _ => ($"http://127.0.0.1:{ingressPort}/restate/send/C1TenantObject/noisy-0/RunWork", null),
-            cts.Token);
-
-        using var noisyCts = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
-        Task noisyFlood = Task.Run(async () =>
-        {
-            int seq = noisyInitial;
-            while (!noisyCts.Token.IsCancellationRequested)
-            {
-                try
-                {
-                    await SendAsync(
-                        http,
-                        $"http://127.0.0.1:{ingressPort}/restate/send/C1TenantObject/noisy-0/RunWork",
-                        seq.ToString(CultureInfo.InvariantCulture),
-                        limitKey: null,
-                        noisyCts.Token);
-                    seq++;
-                    await Task.Delay(5, noisyCts.Token);
-                }
-                catch (OperationCanceledException)
-                {
-                    break;
-                }
-            }
-        }, CancellationToken.None);
-
-        var quietLatencies = new System.Collections.Concurrent.ConcurrentBag<double>();
-        var perTenantRates = new double[quietTenantCount];
-        var quietTasks = new Task[quietTenantCount];
-        for (int t = 0; t < quietTenantCount; t++)
-        {
-            int tenantIdx = t;
-            quietTasks[t] = Task.Run(async () =>
-            {
-                string tenantUrl = $"http://127.0.0.1:{ingressPort}/C1TenantObject/quiet-{tenantIdx}/RunWork";
-                long tenantStart = Stopwatch.GetTimestamp();
-                double intervalMs = (windowSec * 1000.0) / quietPerTenant;
-                for (int i = 0; i < quietPerTenant; i++)
-                {
-                    double dueMs = i * intervalMs;
-                    double elapsedMs = Stopwatch.GetElapsedTime(tenantStart).TotalMilliseconds;
-                    if (dueMs > elapsedMs + 1.0)
-                    {
-                        await Task.Delay(TimeSpan.FromMilliseconds(dueMs - elapsedMs), cts.Token);
-                    }
-
-                    long callStart = Stopwatch.GetTimestamp();
-                    using var req = new HttpRequestMessage(HttpMethod.Post, tenantUrl)
-                    {
-                        Version = HttpVersion.Version20,
-                        VersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
-                        Content = new StringContent(i.ToString(CultureInfo.InvariantCulture), Encoding.UTF8, JsonMediaType),
-                    };
-                    using var resp = await http.SendAsync(req, cts.Token);
-                    resp.EnsureSuccessStatusCode();
-                    string body = await resp.Content.ReadAsStringAsync(cts.Token);
-                    int got = int.Parse(body.Trim(), CultureInfo.InvariantCulture);
-                    if (got != i + 1)
-                    {
-                        throw new InvalidOperationException($"Restate C1 checksum mismatch for quiet-{tenantIdx}/{i}: got {got}, expected {i + 1}");
-                    }
-
-                    quietLatencies.Add(Stopwatch.GetElapsedTime(callStart).TotalMilliseconds);
-                }
-
-                double tenantSec = Math.Max(0.001, Stopwatch.GetElapsedTime(tenantStart).TotalSeconds);
-                perTenantRates[tenantIdx] = quietPerTenant / tenantSec;
-            }, cts.Token);
-        }
-
-        await Task.WhenAll(quietTasks);
-        await noisyCts.CancelAsync();
-        await noisyFlood;
-
-        double drainSeconds = Stopwatch.GetElapsedTime(startTick).TotalSeconds;
-        var after = await ReadCountersAsync(containerEngine, cid, http, metricsPort);
-
-        double[] sorted = quietLatencies.ToArray();
-        Array.Sort(sorted);
-        double p50 = Percentile(sorted, 0.50);
-        double p95 = Percentile(sorted, 0.95);
-        double p99 = Percentile(sorted, 0.99);
-        double jain = ComputeJain(perTenantRates);
-
-        string baseRow = FormatCsvRow(mode, totalQuiet, drainSeconds, drainSeconds, drainSeconds, before, after);
-        return string.Create(
-            CultureInfo.InvariantCulture,
-            $"{baseRow},{totalQuiet},64,2,{p50:F3},{p95:F3},{p99:F3},{p99:F3},,{jain:F4}");
-    }
-
-    private static async Task<string> RunSuiteCC2MatrixAsync(
-        IRestateGates gates,
-        string containerEngine,
-        string cid,
-        HttpClient http,
-        int ingressPort,
-        int adminPort,
-        int metricsPort,
-        string mode,
-        int jobs)
-    {
-        int[] payloads = ParseIntListEnv("BENCH_C2_PAYLOADS", [64, 4096, 32768]);
-        int[] delays = ParseIntListEnv("BENCH_C2_DELAYS", [0, 10, 50]);
-        var rows = new List<string>(payloads.Length * delays.Length);
-
-        foreach (int payloadBytes in payloads)
-        {
-            foreach (int delayMs in delays)
-            {
-                using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(10));
-                long sinceMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 1;
-                await gates.ResetAsync(expectedJobs: jobs, expectedHolds: 0);
-
-                var before = await ReadCountersAsync(containerEngine, cid, http, metricsPort);
-                long startTick = Stopwatch.GetTimestamp();
-
-                await SendBatchAsync(
-                    http,
-                    jobs,
-                    _ => ($"http://127.0.0.1:{ingressPort}/restate/send/DispatchBenchService/C2PayloadIo", null),
-                    cts.Token,
-                    idx => JsonSerializer.Serialize(new
-                    {
-                        runId = idx,
-                        payload = BuildC2Payload(idx, payloadBytes),
-                        delayMs,
-                    }));
-
-                await gates.WaitJobsCompletedAsync(cts.Token);
-                double eventSpan = await WaitDurableCompletedAsync(
-                    http,
-                    adminPort,
-                    "DispatchBenchService",
-                    "C2PayloadIo",
-                    expectedCompleted: jobs,
-                    cts.Token,
-                    sinceMs);
-                double drainSeconds = Stopwatch.GetElapsedTime(startTick).TotalSeconds;
-                var (handlerSeconds, handlerSpan) = await gates.ReadHandlerSpanAsync(startTick, drainSeconds);
-                double firstToLastHandler = eventSpan > 0 ? eventSpan : handlerSpan;
-                var after = await ReadCountersAsync(containerEngine, cid, http, metricsPort);
-
-                string baseRow = FormatCsvRow(mode, jobs, drainSeconds, handlerSeconds, firstToLastHandler, before, after);
-                rows.Add(string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"{baseRow},{jobs},{payloadBytes},{delayMs},,,,,,"));
-            }
-        }
-
-        return string.Join('\n', rows);
-    }
-
-    private static string BuildC2Payload(int runId, int targetBytes)
-    {
-        string prefix = string.Create(CultureInfo.InvariantCulture, $"run:{runId:D8}:");
-        if (targetBytes <= prefix.Length)
-        {
-            return prefix[..targetBytes];
-        }
-
-        char fill = (char)('a' + (runId % 26));
-        return prefix + new string(fill, targetBytes - prefix.Length);
-    }
-
-    private static int[] ParseIntListEnv(string envVar, int[] fallback)
-    {
-        string? raw = Environment.GetEnvironmentVariable(envVar);
-        if (string.IsNullOrWhiteSpace(raw))
-        {
-            return fallback;
-        }
-
-        int[] parsed = raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(s => int.TryParse(s, CultureInfo.InvariantCulture, out int v) ? v : -1)
-            .Where(v => v >= 0)
-            .ToArray();
-        return parsed.Length > 0 ? parsed : fallback;
-    }
-
-    private static double Percentile(double[] sorted, double q)
-    {
-        if (sorted.Length == 0)
-        {
-            return 0.0;
-        }
-
-        int idx = Math.Clamp((int)Math.Ceiling(q * sorted.Length) - 1, 0, sorted.Length - 1);
-        return sorted[idx];
-    }
-
-    private static double ComputeJain(double[] values)
-    {
-        if (values.Length == 0)
-        {
-            return 1.0;
-        }
-
-        double sum = 0.0;
-        double sumSq = 0.0;
-        foreach (double v in values)
-        {
-            sum += v;
-            sumSq += v * v;
-        }
-
-        return sumSq <= 0.0 ? 1.0 : (sum * sum) / (values.Length * sumSq);
     }
 
     private static string FormatCsvRow(
@@ -1301,8 +723,7 @@ internal static class RestateBenchRunner
         HttpClient http,
         int total,
         Func<int, (string Url, string? LimitKey)> routeFactory,
-        CancellationToken ct,
-        Func<int, string>? payloadFactory = null)
+        CancellationToken ct)
     {
         int next = -1;
         int workers = Math.Min(64, Math.Max(4, total));
@@ -1321,8 +742,7 @@ internal static class RestateBenchRunner
                         }
 
                         var (url, limitKey) = routeFactory(idx);
-                        string payload = payloadFactory is not null ? payloadFactory(idx) : idx.ToString(CultureInfo.InvariantCulture);
-                        await SendAsync(http, url, payload, limitKey, ct);
+                        await SendAsync(http, url, idx.ToString(CultureInfo.InvariantCulture), limitKey, ct);
                     }
                 },
                 ct);
@@ -1352,7 +772,7 @@ internal static class RestateBenchRunner
         }
     }
 
-    private static async Task PutRulesAsync(HttpClient http, int adminPort, string jsonBody)
+    internal static async Task PutRulesAsync(HttpClient http, int adminPort, string jsonBody)
     {
         using var req = new HttpRequestMessage(HttpMethod.Put, $"http://127.0.0.1:{adminPort}/limits/rules")
         {
@@ -1366,11 +786,11 @@ internal static class RestateBenchRunner
         }
     }
 
-    private static async Task RegisterDeploymentAsync(HttpClient http, int adminPort, int kestrelPort)
+    internal static async Task RegisterDeploymentAsync(HttpClient http, int adminPort, int kestrelPort)
     {
         string body = string.Create(
             CultureInfo.InvariantCulture,
-            $"{{\"uri\":\"http://host.containers.internal:{kestrelPort}\"}}");
+            $"{{\"uri\":\"http://127.0.0.1:{kestrelPort}\"}}");
         using var req = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{adminPort}/deployments")
         {
             Content = new StringContent(body, Encoding.UTF8, JsonMediaType),
@@ -1383,7 +803,7 @@ internal static class RestateBenchRunner
         }
     }
 
-    private static async Task WaitClusterReadyAsync(HttpClient http, int adminPort, TimeSpan timeout)
+    internal static async Task WaitClusterReadyAsync(HttpClient http, int adminPort, TimeSpan timeout)
     {
         long start = Stopwatch.GetTimestamp();
         while (true)
@@ -1527,21 +947,22 @@ internal static class RestateBenchRunner
         var server = app.Services.GetRequiredService<IServer>();
         var addresses = server.Features.Get<IServerAddressesFeature>()?.Addresses
             ?? throw new InvalidOperationException("Missing Kestrel server addresses.");
-        string first = addresses.First();
-        return new Uri(first.Replace("0.0.0.0", "127.0.0.1", StringComparison.Ordinal)
-            .Replace("[::]", "127.0.0.1", StringComparison.Ordinal)).Port;
+        return new Uri(addresses.First()).Port;
     }
 
     /// <summary>
-    /// Starts the Restate container pinned to <paramref name="storeCpuset"/>, falling back to a quota plus host
-    /// <c>taskset</c> when rootless cgroup <c>cpuset</c> delegation is unavailable.
+    /// Starts the Restate container on the network of the host, pinned to <paramref name="storeCpuset"/>, falling back to a
+    /// quota plus host <c>taskset</c> when rootless cgroup <c>cpuset</c> delegation is unavailable.
     /// </summary>
-    private static async Task<string> StartPinnedRestateContainerAsync(
+    internal static async Task<string> StartPinnedRestateContainerAsync(
         string containerEngine,
         string containerName,
         string storeCpuset,
-        string mode,
-        string restateImage)
+        RestatePorts ports,
+        IEnumerable<string> environment,
+        IEnumerable<string> options,
+        string restateImage,
+        int memoryGb = 4)
     {
         List<string> BuildArgs(string cpuFlag)
         {
@@ -1552,18 +973,17 @@ internal static class RestateBenchRunner
                 "--name",
                 containerName,
                 cpuFlag,
-                "--memory=4g",
-                "--mount",
-                "type=volume,dst=/restate-data",
-                "--add-host=host.containers.internal:host-gateway",
+                $"--memory={memoryGb}g",
+                "--network=host",
             };
-            foreach (string variable in ServerEnvironment(mode))
+            list.AddRange(options);
+            foreach (string variable in ports.Environment.Concat(environment))
             {
                 list.Add("-e");
                 list.Add(variable);
             }
 
-            list.AddRange(["-p", "127.0.0.1::8080", "-p", "127.0.0.1::9070", "-p", "127.0.0.1::5122", restateImage]);
+            list.Add(restateImage);
             return list;
         }
 
@@ -1638,14 +1058,7 @@ internal static class RestateBenchRunner
         return Math.Max(1, total);
     }
 
-    private static async Task<int> ReadMappedPortAsync(string containerEngine, string cid, string portSpec)
-    {
-        string raw = await ExecCaptureAsync(containerEngine, ["port", cid, portSpec], TimeSpan.FromSeconds(10));
-        string line = raw.Split('\n', StringSplitOptions.RemoveEmptyEntries)[0].Trim();
-        return int.Parse(line.Split(':')[^1], CultureInfo.InvariantCulture);
-    }
-
-    private static async Task<string> ExecCaptureAsync(string fileName, string[] args, TimeSpan timeout)
+    internal static async Task<string> ExecCaptureAsync(string fileName, string[] args, TimeSpan timeout)
     {
         var psi = new ProcessStartInfo
         {
@@ -1680,4 +1093,21 @@ internal static class RestateBenchRunner
         long WalBytes,
         double ServerCpuMs,
         long WorkerCpuNs);
+}
+
+/// <summary>The listeners of one Restate server, which are free ports of 127.0.0.1. The node port serves the metrics. The server opens no other port.</summary>
+internal readonly record struct RestatePorts(int Ingress, int Admin, int Node)
+{
+    public IReadOnlyList<string> Environment =>
+    [
+        string.Create(CultureInfo.InvariantCulture, $"RESTATE_BIND_ADDRESS=127.0.0.1:{Node}"),
+        string.Create(CultureInfo.InvariantCulture, $"RESTATE_INGRESS__BIND_ADDRESS=127.0.0.1:{Ingress}"),
+        string.Create(CultureInfo.InvariantCulture, $"RESTATE_ADMIN__BIND_ADDRESS=127.0.0.1:{Admin}"),
+    ];
+
+    public static RestatePorts Free()
+    {
+        int[] ports = RestateGoEndpoint.FreePorts(3);
+        return new(ports[0], ports[1], ports[2]);
+    }
 }

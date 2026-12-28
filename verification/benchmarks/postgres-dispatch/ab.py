@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Interleaved A/B runner for the #528 gate campaign.
 
-Runs two or more bench arms alternately on one fresh, CPU-pinned PostgreSQL 16 store, records the store's fdatasync
-latency before and after, and applies the campaign's decision rule (docs/plans/2026-12-11-issue-528-gate-campaign.md,
+Runs two or more bench arms in a balanced order: a random order of the cells and the arms in each odd round, and its
+reverse in the next round. Each cell of each arm gets a fresh, CPU-pinned PostgreSQL 16 store. The runner records the
+fdatasync latency of the store disk before and after, and applies the campaign's decision rule (docs/plans/2026-12-11-issue-528-gate-campaign.md,
 section 3) against the first arm.
 
 An arm is a directory with one subdirectory per published bench (BifrostWorkflowBench/, BifrostServerBench/,
@@ -20,6 +21,11 @@ Cells:
     srvdrain:N     server HTTP/2 drain          (BifrostServerBench <conn> drain N)
     srvkeyed:N     server HTTP/2 keyed drain    (BifrostServerBench <conn> keyed N)
     drain:MODE:POLICY:N  embedded dispatch drain (BifrostBench <conn> MODE POLICY N)
+    emb-ENTRY[:N], srv-ENTRY[:N], sub-ENTRY[:N], wlv-ENTRY[:N]
+                   the cells of a matrix.json entry through `suite-run` (CONTRACT.md): embedded, server, subsystems and
+                   Wolverine bench, with the settings of --profile. N selects one depth of the profile. Each profile cell
+                   gets its own driver call and result, the profile sets the warm-up, and the verdict is the paired one of
+                   the contract. These cells use wal_compression=off, as the contract says. The other cells use lz4.
 
 Named low-depth, keyed-guard, and certification cells:
     emb:64, emb:2048, emb:20000
@@ -33,15 +39,18 @@ Cell presets (--cells):
     keyed-guard  drain:hosted:KeyedRelaxed:64,drain:hosted:KeyedRelaxed:20000
     gate         emb:2048,srv:2048,emb:20000,srv:20000,drain:hosted:Fifo:20000,drain:hosted:Relaxed:20000,drain:hosted:KeyedRelaxed:20000,srvdrain:20000
     post-t2      emb:64,emb:2048,emb:20000,srv:64,srv:2048,srv:20000,srvdrain:64,srvdrain:20000,drain:hosted:Fifo:20000,drain:hosted:Relaxed:20000,drain:hosted:KeyedRelaxed:64,drain:hosted:KeyedRelaxed:20000
+    suite-a, suite-b, suite-c, suite-d    every Bifrost cell of that suite
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import datetime
 import json
-import os
+import re
+import secrets
 import statistics
 import subprocess
 import sys
@@ -52,7 +61,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import compare  # noqa: E402  (shares the store and pinning code with the full suite)
+import suite_schema  # noqa: E402
 
+# The contract sets off for the suite cells. The gate campaign of the other cells uses lz4.
+WAL_COMPRESSION = {"suite": "off", "baseline": "lz4"}
 MIN_GAIN = 0.03
 NOISE_MULTIPLE = 2.0
 GUARD_REGRESSION = 0.03
@@ -121,55 +133,18 @@ POST_T2_CELLS = (
     "drain:hosted:KeyedRelaxed:64",
     "drain:hosted:KeyedRelaxed:20000",
 )
-SUITE_A_CELLS = (
-    "emb-fork4:64",
-    "emb-branch-loop:64",
-    "emb-saga-retry:64",
-    "emb-saga-compensate:64",
-    "srv-fork4:64",
-    "srv-branch-loop:64",
-    "srv-saga-retry:64",
-    "srv-saga-compensate:64",
-)
-SUITE_A_EMB_MODES = ("fork4", "fork8", "branch-loop", "saga-0", "saga-retry", "saga-compensate")
-SUITE_A_SRV_MODES = ("fork4", "branch-loop", "saga-0", "saga-retry", "saga-compensate")
-SUITE_B_CELLS = (
-    "emb-sleep-timers:64",
-    "emb-signal-late:64",
-    "emb-signal-early:64",
-    "emb-approval:64",
-    "emb-tx-admit-emit:64",
-    "srv-sleep-timers:64",
-    "srv-signal-late:64",
-    "srv-signal-early:64",
-    "srv-tx-admit-emit:64",
-)
-SUITE_B_EMB_MODES = ("sleep-timers", "signal-late", "signal-early", "approval", "tx-admit-emit")
-SUITE_B_SRV_MODES = ("sleep-timers", "signal-late", "signal-early", "tx-admit-emit")
-SUITE_C_CELLS = (
-    "emb-noisy-neighbor:64",
-    "emb-payload-io-matrix:64",
-    "emb-mixed-ops-crash:64",
-    "srv-noisy-neighbor:64",
-    "srv-payload-io-matrix:64",
-)
-SUITE_C_EMB_MODES = ("noisy-neighbor", "payload-io-matrix", "mixed-ops-crash")
-SUITE_C_SRV_MODES = ("noisy-neighbor", "payload-io-matrix")
-SUITE_D_CELLS = (
-    "sub-agents-memo:32",
-    "sub-ontology-guardrails:32",
-    "sub-multicell-r14:32",
-)
-SUITE_D_SUB_MODES = ("agents-memo", "ontology-guardrails", "multicell-r14")
+# Selector prefix -> (driver name in matrix.json, bench).
+SUITE_BENCHES = {
+    "emb": ("workflow", "BifrostWorkflowBench.dll"),
+    "srv": ("server", "BifrostServerBench.dll"),
+    "sub": ("subsystems", "BifrostSubsystemsBench.dll"),
+    "wlv": ("wolverine", "BifrostWolverineBench.dll"),
+}
 CELL_PRESETS: dict[str, tuple[str, ...]] = {
     "low-depth": LOW_DEPTH_CELLS,
     "keyed-guard": KEYED_GUARD_CELLS,
     "gate": GATE_CELLS,
     "post-t2": POST_T2_CELLS,
-    "suite-a": SUITE_A_CELLS,
-    "suite-b": SUITE_B_CELLS,
-    "suite-c": SUITE_C_CELLS,
-    "suite-d": SUITE_D_CELLS,
 }
 
 
@@ -187,6 +162,13 @@ class Cell:
     args: list[str]
     higher_is_better: bool = True
     metric: str = "drain_per_s"
+    suite: list[dict] = field(default_factory=list)  # The profile cells of a suite selector. results() splits them.
+
+    def results(self) -> list[Cell]:
+        """One entry for each driver call and its result row."""
+        if not self.suite:
+            return [self]
+        return [Cell(suite_schema.label(c), self.dll, [], c["better"] == "higher", c["metric"], [c]) for c in self.suite]
 
 
 NAMED_CELLS: dict[str, Cell] = {
@@ -234,7 +216,19 @@ def parse_depth(raw: str, selector: str) -> str:
     return str(depth)
 
 
-def parse_cell(text: str) -> Cell:
+def parse_suite_cell(token: str, suite_cells: list[dict]) -> Cell:
+    selector, _, depth = token.partition(":")
+    prefix, _, entry = selector.partition("-")
+    driver, dll = SUITE_BENCHES[prefix]
+    if depth:
+        depth = parse_depth(depth, token)
+    found = [c for c in suite_cells if c["driver"] == driver and c["entry"] == entry and depth in ("", str(c["depth"]))]
+    if not found:
+        raise argparse.ArgumentTypeError(f"cell {token!r}: the profile and the matrix have no such cell for the {driver} bench")
+    return Cell(selector + (f":{depth}" if depth else ""), dll, [], suite=found)
+
+
+def parse_cell(text: str, suite_cells: list[dict]) -> Cell:
     token = text.strip()
     if token in NAMED_CELLS:
         named = NAMED_CELLS[token]
@@ -244,24 +238,11 @@ def parse_cell(text: str) -> Cell:
     if kind == "emb" and len(parts) == 2:
         depth = parse_depth(parts[1], token)
         return Cell(f"emb:{depth}", "BifrostWorkflowBench.dll", [depth])
-    if kind.startswith("emb-") and len(parts) == 2:
-        mode = kind[len("emb-"):]
-        if mode in SUITE_A_EMB_MODES or mode in SUITE_B_EMB_MODES or mode in SUITE_C_EMB_MODES:
-            depth = parse_depth(parts[1], token)
-            return Cell(f"emb-{mode}:{depth}", "BifrostWorkflowBench.dll", ["--mode", mode, depth])
+    if kind.partition("-")[0] in SUITE_BENCHES and "-" in kind and len(parts) <= 2:
+        return parse_suite_cell(token, suite_cells)
     if kind == "srv" and len(parts) == 2:
         depth = parse_depth(parts[1], token)
         return Cell(f"srv:{depth}", "BifrostServerBench.dll", ["workflow", depth])
-    if kind.startswith("srv-") and len(parts) == 2:
-        mode = kind[len("srv-"):]
-        if mode in SUITE_A_SRV_MODES or mode in SUITE_B_SRV_MODES or mode in SUITE_C_SRV_MODES:
-            depth = parse_depth(parts[1], token)
-            return Cell(f"srv-{mode}:{depth}", "BifrostServerBench.dll", [mode, depth])
-    if kind.startswith("sub-") and len(parts) == 2:
-        mode = kind[len("sub-"):]
-        if mode in SUITE_D_SUB_MODES:
-            depth = parse_depth(parts[1], token)
-            return Cell(f"sub-{mode}:{depth}", "BifrostSubsystemsBench.dll", ["--mode", mode, "--depths", depth])
     if kind == "srvinproc" and len(parts) == 2:
         depth = parse_depth(parts[1], token)
         return Cell(f"srvinproc:{depth}", "BifrostServerBench.dll", ["workflow-inproc", depth])
@@ -283,43 +264,35 @@ def parse_cell(text: str) -> Cell:
     raise argparse.ArgumentTypeError(f"unknown cell {text!r}")
 
 
-def parse_cells(text: str) -> list[Cell]:
+def parse_cells(text: str, suite_cells: list[dict]) -> list[Cell]:
+    presets = dict(CELL_PRESETS)
+    for suite in suite_schema.SUITES:
+        presets[suite] = tuple(dict.fromkeys(
+            f"{prefix}-{c['entry']}" for c in suite_cells if c["suite"] == suite for prefix, (driver, _) in SUITE_BENCHES.items() if c["driver"] == driver))
     cells: list[Cell] = []
     seen: set[str] = set()
     for raw in text.split(","):
         token = raw.strip()
         if not token:
             continue
-        expanded = CELL_PRESETS.get(token.lower(), (token,))
+        expanded = presets.get(token.lower(), (token,))
         for selector in expanded:
-            cell = parse_cell(selector)
+            cell = parse_cell(selector, suite_cells)
             if cell.label not in seen:
                 seen.add(cell.label)
                 cells.append(cell)
     if not cells:
         raise argparse.ArgumentTypeError("--cells requires at least one cell selector or preset")
+    labels = [result.label for cell in cells for result in cell.results()]
+    if repeated := sorted({label for label in labels if labels.count(label) > 1}):
+        raise argparse.ArgumentTypeError(f"--cells selects {', '.join(repeated)} more than once")
     return cells
 
 
-def fdatasync_usecs(pg: compare.Postgres) -> float | None:
-    """Median-free single sample of 8 kB fdatasync latency on the store's data volume."""
-    probe = subprocess.run(
-        [pg.engine, "exec", pg.cid, "pg_test_fsync", "-s", "2", "-f", "/var/lib/postgresql/data/ab_fsync.tmp"],
-        capture_output=True,
-        text=True,
-    )
-    in_single = False
-    for line in probe.stdout.splitlines():
-        if "one 8kB write" in line:
-            in_single = True
-            continue
-        if in_single and line.strip().startswith("fdatasync"):
-            parts = line.split()
-            try:
-                return float(parts[3])
-            except (IndexError, ValueError):
-                return None
-    return None
+def fdatasync_usecs(engine: str, store_cpus: str, out: Path) -> float | None:
+    """The latency of one 8 kB write with fdatasync on the store's data volume."""
+    methods = compare.calibrate_fsync(engine, store_cpus, out)["single_8kb_write"]
+    return methods.get("fdatasync", {}).get("usecs_per_op")
 
 
 def last_row(path: Path) -> dict[str, str] | None:
@@ -338,7 +311,8 @@ def with_warmup(cell: Cell, warmup: str) -> list[str]:
     return [*cell.args[:-1], f"{warmup},{cell.args[-1]}"]
 
 
-def run_cell(arm: Arm, cell: Cell, pg: compare.Postgres, out: Path, rnd: int, worker_cpus: str, timeout: int, warmup: str = "") -> dict[str, object]:
+def run_cell(arm: Arm, cell: Cell, args: argparse.Namespace, out: Path, rnd: int, suite: SuiteSession | None) -> dict[str, object]:
+    """Run one cell of one arm against its own new store."""
     # Each bench is published to its own folder (ARM/BifrostWorkflowBench/...), because the benches pin different
     # Microsoft.Extensions versions and one shared output folder would mix them.
     dll = arm.directory / Path(cell.dll).stem / cell.dll
@@ -346,48 +320,80 @@ def run_cell(arm: Arm, cell: Cell, pg: compare.Postgres, out: Path, rnd: int, wo
         dll = arm.directory / cell.dll
     if not dll.exists():
         raise FileNotFoundError(f"arm {arm.name} has no {cell.dll} in {arm.directory}")
-    safe = cell.label.replace(":", "-")
-    csv_path = out / f"{arm.name}.{safe}.r{rnd}.csv"
-    log_path = out / f"{arm.name}.{safe}.r{rnd}.log"
-    worker_count = len(compare.parse_cpuset(worker_cpus))
-    env = {**os.environ, "DOTNET_PROCESSOR_COUNT": str(worker_count), **arm.env}
-    cmd = ["taskset", "-c", worker_cpus, "dotnet", str(dll), pg.conn, *with_warmup(cell, warmup), str(csv_path)]
+    stem = out / f"{arm.name}.{re.sub(r'[^A-Za-z0-9.=_]+', '-', cell.label)}.r{rnd}"
+    env = {**compare.driver_environment(), "DOTNET_PROCESSOR_COUNT": str(len(compare.parse_cpuset(args.worker_cpus))), **arm.env}
+    command = ["taskset", "-c", args.worker_cpus, "dotnet", str(dll)]
+    compare.POSTGRES_SETTINGS["wal_compression"] = WAL_COMPRESSION["suite" if cell.suite else "baseline"]
     started = time.monotonic()
-    with log_path.open("w", encoding="utf-8") as log:
-        result = subprocess.run(cmd, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=timeout, check=False)
-    row = last_row(csv_path) or {}
-    depth = cell.args[-1]
-    workflow = cell.label.startswith(("emb:", "emb-", "srv:", "srv-", "srvinproc:"))
-    qualified = row.get("jobs") == depth and (
-        not workflow or "completed_workflows" not in row or row.get("completed_workflows") == depth
-    )
-    record: dict[str, object] = {
+    row: dict[str, str] = {}
+    code = 0
+    try:
+        image = suite.images["pgvector"]["pinned"] if cell.suite and cell.suite[0]["vector_store"] else None
+        memory_gb = suite.profile["contract"]["store_memory_gb"] if cell.suite else compare.BASELINE_MEMORY_GB
+        with contextlib.closing(compare.Postgres(args.engine, args.store_cpus, out, image=image, memory_gb=memory_gb)) as pg:
+            if cell.suite:
+                row = suite.run(command, cell.suite[0], pg, stem, env)
+            else:
+                csv_path = stem.with_name(stem.name + ".csv")
+                with stem.with_name(stem.name + ".log").open("w", encoding="utf-8") as log:
+                    compare.run_driver([*command, pg.conn, *with_warmup(cell, args.warmup), str(csv_path)], env=env, timeout=args.timeout, log=log)
+                row = last_row(csv_path) or {}
+    except subprocess.CalledProcessError as error:
+        code = error.returncode
+    except (subprocess.TimeoutExpired, OSError, ValueError, RuntimeError) as error:
+        code = 1
+        print(f"{stem.name}: {compare.failure_text(error)}", flush=True)
+    qualified = code == 0 and bool(row)
+    if qualified and not cell.suite:
+        depth = cell.args[-1]
+        workflow = cell.label.startswith(("emb:", "srv:", "srvinproc:"))
+        qualified = row.get("jobs") == depth and (
+            not workflow or "completed_workflows" not in row or row.get("completed_workflows") == depth
+        )
+    return {
         "arm": arm.name,
         "cell": cell.label,
         "round": rnd,
-        "exit": result.returncode or (0 if qualified else 1),
-        "qualified": qualified and result.returncode == 0,
+        "exit": code or (0 if qualified else 1),
+        "qualified": qualified,
         "wall_s": round(time.monotonic() - started, 2),
-        **row,
+        # The `arm` of a suite row names the engine arm, which the cell label holds already.
+        **{k: v for k, v in row.items() if k != "arm"},
     }
-    return record
 
 
-def summarize(records: list[dict[str, object]], arms: list[Arm], cells: list[Cell]) -> tuple[list[dict[str, object]], list[str]]:
+class SuiteSession:
+    """The profile and the images that the suite cells of all arms share."""
+
+    def __init__(self, engine: str, store_cpus: str, profile_path: Path, images: dict[str, dict[str, str]]) -> None:
+        raw = profile_path.read_bytes()
+        self.engine, self.store_cpus, self.profile_path, self.images = engine, store_cpus, profile_path, images
+        self.profile, self.digest = json.loads(raw), suite_schema.sha256(raw)
+
+    def run(self, command: list[str], cell: dict, pg: compare.Postgres, stem: Path, env: dict[str, str]) -> dict[str, str]:
+        timeout = self.profile["session"]["cell_timeout_s"] + 30
+        with compare.suite_store(self.engine, self.store_cpus, cell["driver"], self.images, pg) as store:
+            output = compare.call_suite_driver("suite-run", command, [cell], store, stem, {**env, "BENCH_PROFILE": str(self.profile_path)}, timeout)
+        rows = suite_schema.read_rows(output)
+        suite_schema.check_block(rows, [cell], self.profile, self.digest)
+        return rows[0]
+
+
+def summarize(records: list[dict[str, object]], arms: list[Arm], cells: list[Cell], min_effect: float) -> tuple[list[dict[str, object]], list[str]]:
     lines: list[str] = []
     summary: list[dict[str, object]] = []
     base = arms[0].name
     cell_width = max((len(c.label) for c in cells), default=22)
     cell_width = max(22, cell_width)
     for cell in cells:
-        per_arm: dict[str, list[float]] = {}
+        by_round: dict[str, dict[int, float]] = {}
         for arm in arms:
-            values = [
-                float(r[cell.metric])
+            by_round[arm.name] = {
+                r["round"]: float(r[cell.metric])
                 for r in records
                 if r["arm"] == arm.name and r["cell"] == cell.label and r.get("exit") == 0 and r.get(cell.metric) not in (None, "")
-            ]
-            per_arm[arm.name] = values
+            }
+        per_arm = {name: list(values.values()) for name, values in by_round.items()}
         cvs = [statistics.pstdev(v) / statistics.mean(v) for v in per_arm.values() if len(v) >= 2 and statistics.mean(v) > 0]
         noise = max(cvs) if cvs else 0.0
         base_values = per_arm.get(base, [])
@@ -402,6 +408,10 @@ def summarize(records: list[dict[str, object]], arms: list[Arm], cells: list[Cel
             gain = (ratio - 1.0) if cell.higher_is_better else (1.0 - ratio)
             if arm.name == base:
                 decision = "baseline"
+            elif cell.suite:
+                common = by_round[arm.name].keys() & by_round[base].keys()
+                a, b = ({n: by_round[name][n] for n in common} for name in (arm.name, base))
+                decision = suite_schema.paired(a, b, "higher" if cell.higher_is_better else "lower", min_effect)["verdict"]
             elif min(len(values), len(base_values)) < 2:
                 decision = "too-few-rounds"
             elif gain >= MIN_GAIN and gain >= NOISE_MULTIPLE * noise:
@@ -423,7 +433,8 @@ def summarize(records: list[dict[str, object]], arms: list[Arm], cells: list[Cel
                 "decision": decision,
             }
             extra = {}
-            for column in ("worker_cpu_ms_per_job", "store_cpu_ms_per_job", "wal_b_per_job", "stmts_per_job", "commits_per_job"):
+            unit = "unit" if cell.suite else "job"
+            for column in (f"{name}_per_{unit}" for name in ("worker_cpu_ms", "store_cpu_ms", "wal_b", "stmts", "commits")):
                 col_values = [float(r[column]) for r in records if r["arm"] == arm.name and r["cell"] == cell.label and r.get(column) not in (None, "")]
                 if col_values:
                     extra[column] = round(statistics.median(col_values), 3)
@@ -432,7 +443,7 @@ def summarize(records: list[dict[str, object]], arms: list[Arm], cells: list[Cel
             lines.append(
                 f"{cell.label:{cell_width}} {arm.name:14} median {median:10.1f}  [{min(values):.1f}..{max(values):.1f}]  "
                 f"x{ratio:.3f}  cv {noise:.3f}  {decision:9}  "
-                + "  ".join(f"{k.replace('_per_job', '')}={v}" for k, v in extra.items())
+                + "  ".join(f"{k.rpartition('_per_')[0]}={v}" for k, v in extra.items())
             )
     return summary, lines
 
@@ -443,19 +454,22 @@ def main() -> int:
     parser.add_argument(
         "--cells",
         required=True,
-        help="Comma-separated cell selectors or presets (low-depth, keyed-guard, gate, post-t2), e.g. emb:64,emb:2048,srv:64,srv:2048.",
+        help="Comma-separated cell selectors or presets (low-depth, keyed-guard, gate, post-t2, suite-a to suite-d), e.g. emb:64,srv:2048,emb-fork4.",
     )
+    parser.add_argument("--profile", choices=("standard", "smoke"), default="standard", help="Settings of the suite cells (profile.json).")
+    parser.add_argument("--vector-image", default=compare.VECTOR_IMAGE, help="PostgreSQL image for the vector workloads.")
     parser.add_argument("--rounds", type=int, default=3)
+    parser.add_argument("--seed", type=int, default=None, help="Seed for the order of the cells and the arms (recorded in session.json).")
     parser.add_argument("--out", required=True)
     parser.add_argument("--engine", default="podman")
     parser.add_argument("--store-cpus", default="0,1")
     parser.add_argument("--worker-cpus", default="2,3")
     parser.add_argument("--store-data-dir", default=None, help="Host directory for the store's data files (local SSD or NVMe).")
-    parser.add_argument("--timeout", type=int, default=1200, help="Seconds per cell run.")
+    parser.add_argument("--timeout", type=int, default=1200, help="Seconds per baseline cell run. The profile limits the suite cells.")
     parser.add_argument(
         "--warmup",
         default="",
-        help="Comma-separated depths run first in the same process (e.g. 64 as compare.py does, or 2048,2048,2048 for steady state).",
+        help="Comma-separated depths run first in the same process of a baseline cell (e.g. 64 as compare.py does, or 2048,2048,2048 for steady state).",
     )
     parser.add_argument("--max-fsync-drift", type=float, default=0.25, help="Flag the session when fdatasync moves by more than this fraction.")
     args = parser.parse_args()
@@ -465,15 +479,27 @@ def main() -> int:
     names = [a.name for a in args.arm]
     if len(set(names)) != len(names):
         parser.error("arm names must be unique")
+    compare.unwind_on_signals()
+    profile_bytes = suite_schema.resolve(args.profile)
+    profile = json.loads(profile_bytes)
+    suite_cells, _ = suite_schema.expected(profile, json.loads(suite_schema.MATRIX.read_bytes()), suite_schema.SUITES)
     try:
-        cells = parse_cells(args.cells)
+        cells = parse_cells(args.cells, suite_cells)
     except argparse.ArgumentTypeError as exc:
         parser.error(str(exc))
+    selected = [c for cell in cells for c in cell.suite]
+    if selected and not args.store_data_dir:
+        parser.error("suite cells need --store-data-dir")
 
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     compare.STORE_DATA_DIR = Path(args.store_data_dir).resolve() if args.store_data_dir else None
-    compare.POSTGRES_SETTINGS["wal_compression"] = "lz4"
+    seed = secrets.randbelow(2**31) if args.seed is None else args.seed
+    images = {name: compare.resolve_image(args.engine, reference) for name, reference, needed in (
+        ("postgres", compare.POSTGRES_IMAGE, True),
+        ("pgvector", args.vector_image, any(c["vector_store"] for c in selected)),
+        ("rabbitmq", compare.RABBITMQ_IMAGE, any(c["driver"] == "wolverine" for c in selected))) if needed}
+    compare.POSTGRES_IMAGE = images["postgres"]["pinned"]
 
     session: dict[str, object] = {
         "started_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
@@ -485,30 +511,38 @@ def main() -> int:
         "worker_cpus": args.worker_cpus,
         "store_data_dir": args.store_data_dir,
         "lscpu_model": next((l.split(":", 1)[1].strip() for l in compare.capture(["lscpu"]).splitlines() if l.startswith("Model name")), ""),
-        "postgres_settings": compare.POSTGRES_SETTINGS,
+        "postgres_settings": {k: v for k, v in compare.POSTGRES_SETTINGS.items() if k != "wal_compression"},
+        "wal_compression": WAL_COMPRESSION,
+        "images": images,
+        "seed": seed,
     }
-    progress_width = max(18, *(len(c.label) for c in cells))
+    suite = None
+    if selected:
+        (out / "profile.json").write_bytes(profile_bytes)
+        suite = SuiteSession(args.engine, args.store_cpus, out / "profile.json", images)
+        session.update(profile=args.profile, profile_sha256=suite.digest)
+    results = [result for cell in cells for result in cell.results()]
+    progress_width = max(18, *(len(c.label) for c in results))
     records: list[dict[str, object]] = []
-    pg = compare.Postgres(args.engine, args.store_cpus, out)
     try:
-        session["fdatasync_us_before"] = fdatasync_usecs(pg)
-        print(f"store {pg.conn.split(';')[1]}  fdatasync {session['fdatasync_us_before']} us", flush=True)
+        session["fdatasync_us_before"] = fdatasync_usecs(args.engine, args.store_cpus, out)
+        print(f"fdatasync {session['fdatasync_us_before']} us", flush=True)
         for rnd in range(1, args.rounds + 1):
-            # Alternate the arm order each round so neither arm always runs on a warmer store.
-            order = args.arm if rnd % 2 == 1 else list(reversed(args.arm))
-            for cell in cells:
-                for arm in order:
-                    record = run_cell(arm, cell, pg, out, rnd, args.worker_cpus, args.timeout, args.warmup)
-                    records.append(record)
-                    print(
-                        f"r{rnd} {cell.label:{progress_width}} {arm.name:14} exit={record['exit']} "
-                        f"{cell.metric}={record.get(cell.metric, '-')} worker={record.get('worker_cpu_ms_per_job', '-')} "
-                        f"store={record.get('store_cpu_ms_per_job', '-')} wal={record.get('wal_b_per_job', '-')}",
-                        flush=True,
-                    )
-        session["fdatasync_us_after"] = fdatasync_usecs(pg)
+            order = compare.in_round_order(seed, rnd, lambda rng: [
+                (cell, arm) for cell in rng.sample(results, len(results)) for arm in rng.sample(args.arm, len(args.arm))])
+            for cell, arm in order:
+                record = run_cell(arm, cell, args, out, rnd, suite)
+                records.append(record)
+                unit = "unit" if cell.suite else "job"
+                print(
+                    f"r{rnd} {cell.label:{progress_width}} {arm.name:14} exit={record['exit']} "
+                    f"{cell.metric}={record.get(cell.metric, '-')} worker={record.get(f'worker_cpu_ms_per_{unit}', '-')} "
+                    f"store={record.get(f'store_cpu_ms_per_{unit}', '-')} wal={record.get(f'wal_b_per_{unit}', '-')}",
+                    flush=True,
+                )
+        session["fdatasync_us_after"] = fdatasync_usecs(args.engine, args.store_cpus, out)
     finally:
-        pg.close()
+        compare.remove_session_containers(args.engine)
 
     before, after = session.get("fdatasync_us_before"), session.get("fdatasync_us_after")
     drift = abs(after / before - 1.0) if isinstance(before, float) and isinstance(after, float) and before > 0 else None
@@ -526,7 +560,7 @@ def main() -> int:
         writer.writeheader()
         writer.writerows(records)
 
-    summary, lines = summarize(records, args.arm, cells)
+    summary, lines = summarize(records, args.arm, results, profile["session"]["min_effect"])
     session["summary"] = summary
     (out / "session.json").write_text(json.dumps(session, indent=2) + "\n", encoding="utf-8")
     header = f"fdatasync {before} -> {after} us" + (f" (drift {drift:.0%})" if drift is not None else "")

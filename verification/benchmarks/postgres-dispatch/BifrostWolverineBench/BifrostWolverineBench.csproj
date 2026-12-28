@@ -1,16 +1,21 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <!-- One garbage collector mode for all .NET drivers: see "Garbage collector" in README.md. -->
+    <ServerGarbageCollection>true</ServerGarbageCollection>
     <IsPackable>false</IsPackable>
     <IsPublishable>false</IsPublishable>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <BifrostServiceRole>Coordinator</BifrostServiceRole>
   </PropertyGroup>
+  <Import Project="../Shared/Suite.props" />
   <ItemGroup>
-    <Compile Include="../Shared/BenchWal.cs" Link="Shared/BenchWal.cs" />
-    <Compile Include="../Shared/BenchCpu.cs" Link="Shared/BenchCpu.cs" />
+    <Compile Include="../BifrostWorkflowBench/SuiteHost.cs;../BifrostWorkflowBench/SuiteOrders.cs" LinkBase="BifrostWorkflowBench" />
     <PackageReference Include="Microsoft.Extensions.Hosting" />
+    <PackageReference Include="WolverineFx.RuntimeCompilation" />
     <ProjectReference Include="../../../../src/Bifrost.Durable/Bifrost.Durable.csproj" />
+    <ProjectReference Include="../../../../src/Bifrost.Durable.EntityFrameworkCore/Bifrost.Durable.EntityFrameworkCore.csproj" />
+    <ProjectReference Include="../../../../src/Bifrost.Durable.RabbitMQ/Bifrost.Durable.RabbitMQ.csproj" />
     <ProjectReference Include="../../../../src/Bifrost.Durable.Wolverine/Bifrost.Durable.Wolverine.csproj" />
     <ProjectReference Include="../../../../src/Bifrost.Generators/Bifrost.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     <CompilerVisibleProperty Include="BifrostServiceRole" />
