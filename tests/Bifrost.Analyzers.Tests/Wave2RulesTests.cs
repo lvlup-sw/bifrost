@@ -593,6 +593,40 @@ public sealed class Wave2RulesTests
     }
 
     [Test]
+    public async Task Bfi014DoesNotTrustAnAssertionInsideALocalFunction()
+    {
+        var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi014, string.Empty);
+        const string source = """
+            using System.Threading.Tasks;
+            using TUnit.Assertions;
+            using TUnit.Assertions.Extensions;
+
+            public sealed class Sample
+            {
+                public async Task Check(string? value)
+                {
+                    await Assert.That(value).IsNotNull();
+                    value = null;
+                    int Deferred() => value!.Length;
+                    _ = Deferred();
+                }
+
+                public async Task CheckBefore(string? value)
+                {
+                    await Assert.That(value).IsNotNull();
+                    int Deferred() => value!.Length;
+                    value = null;
+                    _ = Deferred();
+                }
+            }
+            """;
+        var result = await AnalyzerHarness.RunAsync(source, scope, productReferences: true);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi014, BfiCatalog.Bfi014]);
+    }
+
+    [Test]
     public async Task Bfi014OnlyTrustsTUnitAssertionsForTheGuardedValue()
     {
         var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi014, string.Empty);

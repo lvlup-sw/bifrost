@@ -17,7 +17,7 @@ dotnet add package LevelUp.Bifrost.Ontology.Embeddings
 services.AddOpenAiEmbeddings(options =>
 {
     options.Endpoint = "https://api.openai.com/v1";
-    options.ApiKey = configuration["Embeddings:ApiKey"] ?? throw new InvalidOperationException("Expected non-null value.");
+    options.ApiKey = configuration["Embeddings:ApiKey"] ?? throw new InvalidOperationException("Set Embeddings:ApiKey in the configuration.");
     options.Model = "text-embedding-3-small";
     options.Dimensions = 1536;
 });

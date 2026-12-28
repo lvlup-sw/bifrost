@@ -85,8 +85,12 @@ class QueueBaseTests(unittest.TestCase):
                        dict(BUILDKITE_COMMIT=self.first), dict(BUILDKITE_BRANCH='other')]:
             with self.subTest(change=change):
                 result = self.run_typescript(**change)
-                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn('error:', result.stderr)
+
+    def test_a_queue_scan_that_cannot_start_does_not_look_like_findings(self):
+        result = self.run_typescript()
+        self.assertEqual(result.returncode, 2, result.stderr)
 
     def test_queue_scans_the_tested_commit_read_only_and_preserves_exit_codes(self):
         snapshot = Path('tools/conventions/typescript')

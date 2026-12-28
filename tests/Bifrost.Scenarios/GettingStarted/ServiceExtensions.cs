@@ -33,7 +33,7 @@ internal static class ServiceExtensions
         services.AddBifrostQuartzWake(options =>
         {
             options.Service = "documents";
-            options.ConnectionString = configuration.GetConnectionString("Workflows") ?? throw new InvalidOperationException("Expected non-null value.");
+            options.ConnectionString = configuration.GetConnectionString("Workflows") ?? throw new InvalidOperationException("Set ConnectionStrings:Workflows in the configuration.");
             options.WakeInterval = TimeSpan.FromSeconds(5);
         });
         #endregion
@@ -61,7 +61,7 @@ internal static class ServiceExtensions
         services.AddOpenAiEmbeddings(options =>
         {
             options.Endpoint = "https://api.openai.com/v1";
-            options.ApiKey = configuration["Embeddings:ApiKey"] ?? throw new InvalidOperationException("Expected non-null value.");
+            options.ApiKey = configuration["Embeddings:ApiKey"] ?? throw new InvalidOperationException("Set Embeddings:ApiKey in the configuration.");
             options.Model = "text-embedding-3-small";
             options.Dimensions = 1536;
         });
@@ -74,7 +74,7 @@ internal static class ServiceExtensions
         #region pgvector-object-sets
         services.AddPgVectorObjectSets(options =>
         {
-            options.ConnectionString = configuration.GetConnectionString("Ontology") ?? throw new InvalidOperationException("Expected non-null value.");
+            options.ConnectionString = configuration.GetConnectionString("Ontology") ?? throw new InvalidOperationException("Set ConnectionStrings:Ontology in the configuration.");
             options.Schema = "ontology";
             options.AutoCreateSchema = true;
             options.IndexType = PgVectorIndexType.Hnsw;
