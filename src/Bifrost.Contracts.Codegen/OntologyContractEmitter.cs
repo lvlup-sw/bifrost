@@ -178,24 +178,29 @@ internal sealed class OntologyContractEmitter(string outputDir) : ISchemaEmissio
 
         if (action.Guarantees.Count > 0)
         {
-            sb.AppendLine("                    Ensures =");
-            sb.AppendLine("                    [");
-            foreach (var guarantee in action.Guarantees)
-            {
-                sb.Append("                        new ActionGuarantee(")
-                    .Append(guarantee.Predicate.Emit());
-                if (guarantee.Description is not null)
-                {
-                    sb.Append(", ").Append(Literal(guarantee.Description));
-                }
-
-                sb.AppendLine("),");
-            }
-
-            sb.AppendLine("                    ],");
+            EmitActionGuarantees(sb, action);
         }
 
         sb.AppendLine("                },");
+    }
+
+    private static void EmitActionGuarantees(StringBuilder sb, ContractAction action)
+    {
+        sb.AppendLine("                    Ensures =");
+        sb.AppendLine("                    [");
+        foreach (var guarantee in action.Guarantees)
+        {
+            sb.Append("                        new ActionGuarantee(")
+                .Append(guarantee.Predicate.Emit());
+            if (guarantee.Description is not null)
+            {
+                sb.Append(", ").Append(Literal(guarantee.Description));
+            }
+
+            sb.AppendLine("),");
+        }
+
+        sb.AppendLine("                    ],");
     }
 
     private static string MapObjectKind(string kind) => kind.ToLowerInvariant() switch
@@ -579,17 +584,7 @@ internal sealed class OntologyContractEmitter(string outputDir) : ISchemaEmissio
                     continue;
                 }
 
-                if (predicate is AggregateContractPredicate aggregate && aggregate.All == all)
-                {
-                    foreach (var nested in aggregate.Predicates)
-                    {
-                        unique[nested.CanonicalToken] = nested;
-                    }
-                }
-                else
-                {
-                    unique[predicate.CanonicalToken] = predicate;
-                }
+                AddAggregateMember(unique, all, predicate);
             }
 
             return unique.Count switch
@@ -598,6 +593,23 @@ internal sealed class OntologyContractEmitter(string outputDir) : ISchemaEmissio
                 1 => unique.Values.First(),
                 _ => new AggregateContractPredicate(all, unique.Values.ToArray()),
             };
+        }
+
+        private static void AddAggregateMember(
+            SortedDictionary<string, ContractPredicate> unique,
+            bool all,
+            ContractPredicate predicate)
+        {
+            if (predicate is not AggregateContractPredicate aggregate || aggregate.All != all)
+            {
+                unique[predicate.CanonicalToken] = predicate;
+                return;
+            }
+
+            foreach (var nested in aggregate.Predicates)
+            {
+                unique[nested.CanonicalToken] = nested;
+            }
         }
 
         private static ContractPredicate NormalizeNot(ContractPredicate predicate) => predicate switch

@@ -136,19 +136,22 @@ internal static class ContractFamilies
 
                 break;
             case JsonObject obj:
-                foreach (var (key, child) in obj.ToList())
-                {
-                    if (key == "$ref" && child is JsonValue reference && reference.TryGetValue<string>(out var target))
-                    {
-                        obj[key] = PlainReference(target, fileName);
-                    }
-                    else
-                    {
-                        Rewrite(child, fileName);
-                    }
-                }
-
+                RewriteObject(obj, fileName);
                 break;
+        }
+    }
+
+    private static void RewriteObject(JsonObject obj, string fileName)
+    {
+        foreach (var (key, child) in obj.ToList())
+        {
+            if (key == "$ref" && child is JsonValue reference && reference.TryGetValue<string>(out var target))
+            {
+                obj[key] = PlainReference(target, fileName);
+                continue;
+            }
+
+            Rewrite(child, fileName);
         }
     }
 

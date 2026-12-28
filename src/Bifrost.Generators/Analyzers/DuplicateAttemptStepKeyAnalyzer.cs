@@ -9,6 +9,7 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Threading;
+using Bifrost.Analyzers.Shared;
 using Bifrost.Generators.Diagnostics;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -80,31 +81,7 @@ public sealed class DuplicateAttemptStepKeyAnalyzer : DiagnosticAnalyzer
         if (context.Node is GlobalStatementSyntax &&
             context.Node.Parent is CompilationUnitSyntax unit)
         {
-            SyntaxNode? firstGlobal = null;
-            foreach (var member in unit.Members)
-            {
-                if (member is GlobalStatementSyntax)
-                {
-                    firstGlobal = member;
-                    break;
-                }
-            }
-
-            if (!ReferenceEquals(firstGlobal, context.Node))
-            {
-                return;
-            }
-
-            var globals = new List<SyntaxNode>();
-            foreach (var member in unit.Members)
-            {
-                if (member is GlobalStatementSyntax)
-                {
-                    globals.Add(member);
-                }
-            }
-
-            InspectNodes(globals, context, jobAttemptContextType, handlerAttemptContextType);
+            AnalyzeGlobalStatements(unit, context, jobAttemptContextType, handlerAttemptContextType);
             return;
         }
 
@@ -153,6 +130,39 @@ public sealed class DuplicateAttemptStepKeyAnalyzer : DiagnosticAnalyzer
         InspectNodes(new[] { context.Node }, context, jobAttemptContextType, handlerAttemptContextType);
     }
 
+    private static void AnalyzeGlobalStatements(
+        CompilationUnitSyntax unit,
+        SyntaxNodeAnalysisContext context,
+        INamedTypeSymbol? jobAttemptContextType,
+        INamedTypeSymbol? handlerAttemptContextType)
+    {
+        SyntaxNode? firstGlobal = null;
+        foreach (var member in unit.Members)
+        {
+            if (member is GlobalStatementSyntax)
+            {
+                firstGlobal = member;
+                break;
+            }
+        }
+
+        if (!ReferenceEquals(firstGlobal, context.Node))
+        {
+            return;
+        }
+
+        var globals = new List<SyntaxNode>();
+        foreach (var member in unit.Members)
+        {
+            if (member is GlobalStatementSyntax)
+            {
+                globals.Add(member);
+            }
+        }
+
+        InspectNodes(globals, context, jobAttemptContextType, handlerAttemptContextType);
+    }
+
     private static void InspectNodes(
         IEnumerable<SyntaxNode> roots,
         SyntaxNodeAnalysisContext context,
@@ -196,9 +206,7 @@ public sealed class DuplicateAttemptStepKeyAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        var containingType = method.ReducedFrom is not null
-            ? (method.ReducedFrom.Parameters.Length > 0 ? method.ReducedFrom.Parameters[0].Type : method.ContainingType)
-            : method.ContainingType;
+        var containingType = ResolveInvocationContainingType(method);
         if (!IsAttemptContextType(containingType, jobAttemptContextType, handlerAttemptContextType))
         {
             return;
@@ -229,15 +237,27 @@ public sealed class DuplicateAttemptStepKeyAnalyzer : DiagnosticAnalyzer
             seenByOwner[ownerSymbol] = keys;
         }
 
-        if (!keys.Add(stepKey))
+        if (keys.Add(stepKey))
         {
-            string containerDisplay = ResolveDisplayContainerName(stepKeyArg, context.ContainingSymbol);
-            context.ReportDiagnostic(Diagnostic.Create(
-                WorkflowDiagnostics.DuplicateAttemptStepKey,
-                stepKeyArg.Expression.GetLocation(),
-                containerDisplay,
-                stepKey));
+            return;
         }
+
+        string containerDisplay = ResolveDisplayContainerName(stepKeyArg, context.ContainingSymbol);
+        context.ReportDiagnostic(Diagnostic.Create(
+            WorkflowDiagnostics.DuplicateAttemptStepKey,
+            stepKeyArg.Expression.GetLocation(),
+            containerDisplay,
+            stepKey));
+    }
+
+    private static ITypeSymbol? ResolveInvocationContainingType(IMethodSymbol method)
+    {
+        if (method.ReducedFrom is not { } reduced)
+        {
+            return method.ContainingType;
+        }
+
+        return reduced.Parameters.Length > 0 ? reduced.Parameters[0].Type : method.ContainingType;
     }
 
     private static bool IsRunAsyncSyntax(InvocationExpressionSyntax invocation, out ExpressionSyntax? receiver)
@@ -365,9 +385,14 @@ public sealed class DuplicateAttemptStepKeyAnalyzer : DiagnosticAnalyzer
         return key;
     }
 
-    private static string SymbolKeyOf(ISymbol symbol) =>
-        symbol.Kind + ":" + symbol.ToDisplayString() + "@" +
-        (symbol.Locations.Length > 0 ? symbol.Locations[0].SourceSpan.Start.ToString(CultureInfo.InvariantCulture) : string.Empty);
+    private static string SymbolKeyOf(ISymbol symbol)
+    {
+        var location = RoslynSymbols.SourceLocationOrNone(symbol);
+        var offset = location != Location.None
+            ? location.SourceSpan.Start.ToString(CultureInfo.InvariantCulture)
+            : string.Empty;
+        return symbol.Kind + ":" + symbol.ToDisplayString() + "@" + offset;
+    }
 
     private static ExpressionSyntax UnwrapReceiver(ExpressionSyntax expression)
     {

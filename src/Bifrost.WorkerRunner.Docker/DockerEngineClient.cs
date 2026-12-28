@@ -1,9 +1,12 @@
 using System.Formats.Tar;
+using System.IO.Pipes;
 using System.Net;
 using System.Net.Http.Json;
 using System.Net.Sockets;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+
+using Bifrost.Concurrency;
 
 namespace Bifrost.WorkerRunner.Docker;
 
@@ -37,56 +40,7 @@ internal sealed class DockerEngineClient : IDisposable
         }
 
         var handler = new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(5) };
-        Uri baseAddress;
-        if (endpoint.Scheme == "unix")
-        {
-            string path = endpoint.AbsolutePath;
-            handler.ConnectCallback = async (_, ct) =>
-            {
-                var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
-                try
-                {
-                    await socket.ConnectAsync(new UnixDomainSocketEndPoint(path), ct);
-                    return new NetworkStream(socket, ownsSocket: true);
-                }
-                catch
-                {
-                    socket.Dispose();
-                    throw;
-                }
-            };
-            baseAddress = new Uri("http://docker.local/");
-        }
-        else if (endpoint.Scheme == "npipe")
-        {
-            string pipe = endpoint.Segments[^1];
-            handler.ConnectCallback = async (_, ct) =>
-            {
-                var stream = new System.IO.Pipes.NamedPipeClientStream(".", pipe, System.IO.Pipes.PipeDirection.InOut,
-                    System.IO.Pipes.PipeOptions.Asynchronous);
-                try
-                {
-                    await stream.ConnectAsync(ct);
-                    return stream;
-                }
-                catch
-                {
-                    await stream.DisposeAsync();
-                    throw;
-                }
-            };
-            baseAddress = new Uri("http://docker.local/");
-        }
-        else if (endpoint.Scheme is "http" or "tcp")
-        {
-            baseAddress = new UriBuilder(endpoint) { Scheme = "http" }.Uri;
-        }
-        else
-        {
-            handler.Dispose();
-            throw new ArgumentException($"The Docker endpoint scheme '{endpoint.Scheme}' is not supported.", nameof(endpoint));
-        }
-
+        Uri baseAddress = ConfigureEndpoint(handler, endpoint);
         this.http = new HttpClient(handler) { BaseAddress = baseAddress, Timeout = Timeout.InfiniteTimeSpan };
     }
 
@@ -141,6 +95,78 @@ internal sealed class DockerEngineClient : IDisposable
     internal Task<bool> KillContainerAsync(string container, CancellationToken cancellationToken) =>
         this.CallAsync(RequestTimeout, token => this.KillContainerCoreAsync(container, token), cancellationToken);
 
+    private static Uri ConfigureEndpoint(SocketsHttpHandler handler, Uri endpoint)
+    {
+        switch (endpoint.Scheme)
+        {
+            case "unix":
+                string path = endpoint.AbsolutePath;
+                handler.ConnectCallback = (_, ct) => ConnectUnixSocketAsync(path, ct);
+                return new Uri("http://docker.local/");
+
+            case "npipe":
+                string pipe = endpoint.Segments[^1];
+                handler.ConnectCallback = (_, ct) => ConnectNamedPipeAsync(pipe, ct);
+                return new Uri("http://docker.local/");
+
+            case "http" or "tcp":
+                return new UriBuilder(endpoint) { Scheme = "http" }.Uri;
+
+            default:
+                handler.Dispose();
+                throw new ArgumentException($"The Docker endpoint scheme '{endpoint.Scheme}' is not supported.", nameof(endpoint));
+        }
+    }
+
+    private static async ValueTask<Stream> ConnectUnixSocketAsync(string path, CancellationToken cancellationToken)
+    {
+        var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+        try
+        {
+            await socket.ConnectAsync(new UnixDomainSocketEndPoint(path), cancellationToken);
+            return new NetworkStream(socket, ownsSocket: true);
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
+        }
+    }
+
+    private static async ValueTask<Stream> ConnectNamedPipeAsync(string pipe, CancellationToken cancellationToken)
+    {
+        var stream = new NamedPipeClientStream(".", pipe, PipeDirection.InOut, PipeOptions.Asynchronous);
+        try
+        {
+            await stream.ConnectAsync(cancellationToken);
+            return stream;
+        }
+        catch
+        {
+            await stream.DisposeAsync();
+            throw;
+        }
+    }
+
+    private static Dictionary<string, string> ExtractContainerLabels(JsonObject body)
+    {
+        var labels = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (body["Config"]?["Labels"] is not JsonObject labelObject)
+        {
+            return labels;
+        }
+
+        foreach (var (key, value) in labelObject)
+        {
+            if (value?.GetValueKind() == JsonValueKind.String)
+            {
+                labels[key] = value.GetValue<string>();
+            }
+        }
+
+        return labels;
+    }
+
     private async Task<DockerContainerState?> InspectContainerCoreAsync(string name, CancellationToken cancellationToken)
     {
         using var response = await this.SendAsync(HttpMethod.Get, $"containers/{name}/json", null, cancellationToken);
@@ -153,17 +179,7 @@ internal sealed class DockerEngineClient : IDisposable
         var body = await response.Content.ReadFromJsonAsync<JsonObject>(cancellationToken)
             ?? throw new DockerEngineException("The Engine returned an empty container description.");
         var state = body["State"] as JsonObject;
-        var labels = new Dictionary<string, string>(StringComparer.Ordinal);
-        if (body["Config"]?["Labels"] is JsonObject labelObject)
-        {
-            foreach (var (key, value) in labelObject)
-            {
-                if (value?.GetValueKind() == JsonValueKind.String)
-                {
-                    labels[key] = value.GetValue<string>();
-                }
-            }
-        }
+        var labels = ExtractContainerLabels(body);
 
         return new DockerContainerState(
             body["Id"]?.GetValue<string>() ?? throw new DockerEngineException("The container has no ID."),
@@ -307,15 +323,26 @@ internal sealed class DockerEngineClient : IDisposable
 
     private async Task<T> CallAsync<T>(TimeSpan timeout, Func<CancellationToken, Task<T>> call, CancellationToken cancellationToken)
     {
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        limit.CancelAfter(timeout);
+        using var limit = DeadlineScope.Start(cancellationToken, timeout);
         try
         {
             return await call(limit.Token);
         }
-        catch (OperationCanceledException error) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException error)
         {
-            throw new DockerEngineException($"The Docker Engine did not answer within {timeout.TotalSeconds:0} seconds.", error);
+            if (limit.IsDeadlineExpired)
+            {
+                throw limit.Translate(
+                    error,
+                    () => new DockerEngineException($"The Docker Engine did not answer within {timeout.TotalSeconds:0} seconds.", error));
+            }
+
+            if (!cancellationToken.IsCancellationRequested)
+            {
+                throw new DockerEngineException($"The Docker Engine did not answer within {timeout.TotalSeconds:0} seconds.", error);
+            }
+
+            throw;
         }
         catch (Exception error) when (error is HttpRequestException or IOException or SocketException or JsonException
             or InvalidDataException or InvalidOperationException or FormatException or NotSupportedException)

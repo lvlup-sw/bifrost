@@ -6,7 +6,6 @@
 
 using System.Collections.Immutable;
 #if !BIFROST_ANALYZER
-using System.Buffers;
 using System.Numerics;
 #endif
 #if BIFROST_ANALYZER
@@ -131,53 +130,32 @@ public static partial class HostPreflight
         var regLen = registeredBindings.Length;
         var bucketCount = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(16, regLen * 2));
         var mask = bucketCount - 1;
-        var buf = ArrayPool<int>.Shared.Rent(bucketCount + regLen);
-        try
+        using var lease = Bifrost.Buffers.PooledArrayLease<int>.Rent(bucketCount + regLen);
+        var bufSpan = lease.Span;
+        var buckets = bufSpan.Slice(0, bucketCount);
+        buckets.Clear();
+        var next = bufSpan.Slice(bucketCount, regLen);
+
+        for (var i = 0; i < regLen; i++)
         {
-            var buckets = buf.AsSpan(0, bucketCount);
-            buckets.Clear();
-            var next = buf.AsSpan(bucketCount, regLen);
-
-            for (var i = 0; i < regLen; i++)
-            {
-                var id = registeredBindings[i].Id;
-                var b = (id is null ? 0 : StringComparer.Ordinal.GetHashCode(id)) & mask;
-                next[i] = buckets[b];
-                buckets[b] = i + 1;
-            }
-
-            for (var i = 0; i < requiredBindings.Length; i++)
-            {
-                var required = requiredBindings[i];
-                var b = (required.Id is null ? 0 : StringComparer.Ordinal.GetHashCode(required.Id)) & mask;
-                var matchCount = 0;
-                BindingReference? firstMatch = null;
-                for (var cur = buckets[b]; cur != 0; cur = next[cur - 1])
-                {
-                    var candidate = registeredBindings[cur - 1];
-                    if (StringComparer.Ordinal.Equals(candidate.Id, required.Id))
-                    {
-                        firstMatch ??= candidate;
-                        if (++matchCount > 1)
-                        {
-                            break;
-                        }
-                    }
-                }
-
-                if (matchCount == 0)
-                {
-                    (diagnostics ??= []).Add(new("BF201", $"bindings/{required.Id}", "The required binding is missing."));
-                }
-                else if (matchCount != 1 || !SameBindingSignature(firstMatch!, required))
-                {
-                    (diagnostics ??= []).Add(new("BF202", $"bindings/{required.Id}", "The binding must have one registration with the compiled schema signature."));
-                }
-            }
+            var id = registeredBindings[i].Id;
+            var b = (id is null ? 0 : StringComparer.Ordinal.GetHashCode(id)) & mask;
+            next[i] = buckets[b];
+            buckets[b] = i + 1;
         }
-        finally
+
+        for (var i = 0; i < requiredBindings.Length; i++)
         {
-            ArrayPool<int>.Shared.Return(buf, clearArray: false);
+            var required = requiredBindings[i];
+            var matchCount = CountBindingMatches(registeredBindings, buckets, next, mask, required.Id, out var firstMatch);
+            if (matchCount == 0)
+            {
+                (diagnostics ??= []).Add(new("BF201", $"bindings/{required.Id}", "The required binding is missing."));
+            }
+            else if (matchCount != 1 || firstMatch is null || !SameBindingSignature(firstMatch, required))
+            {
+                (diagnostics ??= []).Add(new("BF202", $"bindings/{required.Id}", "The binding must have one registration with the compiled schema signature."));
+            }
         }
 #else
         var index = new Dictionary<string, (BindingReference First, int Count)>(registeredBindings.Length, StringComparer.Ordinal);
@@ -208,6 +186,37 @@ public static partial class HostPreflight
         }
 #endif
     }
+
+#if !BIFROST_ANALYZER
+    private static int CountBindingMatches(
+        ImmutableArray<BindingReference> registeredBindings,
+        ReadOnlySpan<int> buckets,
+        ReadOnlySpan<int> next,
+        int mask,
+        string? requiredId,
+        out BindingReference? firstMatch)
+    {
+        var b = (requiredId is null ? 0 : StringComparer.Ordinal.GetHashCode(requiredId)) & mask;
+        var matchCount = 0;
+        firstMatch = null;
+        for (var cur = buckets[b]; cur != 0; cur = next[cur - 1])
+        {
+            var candidate = registeredBindings[cur - 1];
+            if (!StringComparer.Ordinal.Equals(candidate.Id, requiredId))
+            {
+                continue;
+            }
+
+            firstMatch ??= candidate;
+            if (++matchCount > 1)
+            {
+                break;
+            }
+        }
+
+        return matchCount;
+    }
+#endif
 
     private static bool TryMatchAlignedUniqueBindings(
         ImmutableArray<BindingReference> requiredBindings,
@@ -272,42 +281,7 @@ public static partial class HostPreflight
 
         if (configured.Length <= 12)
         {
-#if NET11_0_OR_GREATER
-        requiredSmallLoop:
-            for (var i = 0; i < required.Length; i++)
-            {
-                var id = required[i];
-                for (var j = 0; j < configured.Length; j++)
-                {
-                    if (StringComparer.Ordinal.Equals(configured[j], id))
-                    {
-                        continue requiredSmallLoop;
-                    }
-                }
-
-                (diagnostics ??= []).Add(new(code, $"{category}/{id}", "The required registration is missing."));
-            }
-#else
-            for (var i = 0; i < required.Length; i++)
-            {
-                var id = required[i];
-                var found = false;
-                for (var j = 0; j < configured.Length; j++)
-                {
-                    if (StringComparer.Ordinal.Equals(configured[j], id))
-                    {
-                        found = true;
-                        break;
-                    }
-                }
-
-                if (!found)
-                {
-                    (diagnostics ??= []).Add(new(code, $"{category}/{id}", "The required registration is missing."));
-                }
-            }
-#endif
-
+            AddMissingSmall(ref diagnostics, required, configured, category, code);
             return;
         }
 
@@ -315,62 +289,27 @@ public static partial class HostPreflight
         var cfgLen = configured.Length;
         var bucketCount = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(16, cfgLen * 2));
         var mask = bucketCount - 1;
-        var buf = ArrayPool<int>.Shared.Rent(bucketCount + cfgLen);
-        try
+        using var lease = Bifrost.Buffers.PooledArrayLease<int>.Rent(bucketCount + cfgLen);
+        var bufSpan = lease.Span;
+        var buckets = bufSpan.Slice(0, bucketCount);
+        buckets.Clear();
+        var next = bufSpan.Slice(bucketCount, cfgLen);
+
+        for (var i = 0; i < cfgLen; i++)
         {
-            var buckets = buf.AsSpan(0, bucketCount);
-            buckets.Clear();
-            var next = buf.AsSpan(bucketCount, cfgLen);
+            var item = configured[i];
+            var b = (item is null ? 0 : StringComparer.Ordinal.GetHashCode(item)) & mask;
+            next[i] = buckets[b];
+            buckets[b] = i + 1;
+        }
 
-            for (var i = 0; i < cfgLen; i++)
+        for (var i = 0; i < required.Length; i++)
+        {
+            var id = required[i];
+            if (!BucketContainsString(configured, buckets, next, mask, id))
             {
-                var item = configured[i];
-                var b = (item is null ? 0 : StringComparer.Ordinal.GetHashCode(item)) & mask;
-                next[i] = buckets[b];
-                buckets[b] = i + 1;
-            }
-
-#if NET11_0_OR_GREATER
-        requiredBucketLoop:
-            for (var i = 0; i < required.Length; i++)
-            {
-                var id = required[i];
-                var b = (id is null ? 0 : StringComparer.Ordinal.GetHashCode(id)) & mask;
-                for (var cur = buckets[b]; cur != 0; cur = next[cur - 1])
-                {
-                    if (StringComparer.Ordinal.Equals(configured[cur - 1], id))
-                    {
-                        continue requiredBucketLoop;
-                    }
-                }
-
                 (diagnostics ??= []).Add(new(code, $"{category}/{id}", "The required registration is missing."));
             }
-#else
-            for (var i = 0; i < required.Length; i++)
-            {
-                var id = required[i];
-                var b = (id is null ? 0 : StringComparer.Ordinal.GetHashCode(id)) & mask;
-                var found = false;
-                for (var cur = buckets[b]; cur != 0; cur = next[cur - 1])
-                {
-                    if (StringComparer.Ordinal.Equals(configured[cur - 1], id))
-                    {
-                        found = true;
-                        break;
-                    }
-                }
-
-                if (!found)
-                {
-                    (diagnostics ??= []).Add(new(code, $"{category}/{id}", "The required registration is missing."));
-                }
-            }
-#endif
-        }
-        finally
-        {
-            ArrayPool<int>.Shared.Return(buf, clearArray: false);
         }
 #else
         var registered = GraphValidator.CreateStringHashSet(configured.Length);
@@ -389,6 +328,57 @@ public static partial class HostPreflight
         }
 #endif
     }
+
+    private static void AddMissingSmall(
+        ref List<CompilerDiagnostic>? diagnostics,
+        ImmutableArray<string> required,
+        ImmutableArray<string> configured,
+        string category,
+        string code)
+    {
+        for (var i = 0; i < required.Length; i++)
+        {
+            var id = required[i];
+            if (!ContainsOrdinal(configured, id))
+            {
+                (diagnostics ??= []).Add(new(code, $"{category}/{id}", "The required registration is missing."));
+            }
+        }
+    }
+
+    private static bool ContainsOrdinal(ImmutableArray<string> configured, string id)
+    {
+        for (var j = 0; j < configured.Length; j++)
+        {
+            if (StringComparer.Ordinal.Equals(configured[j], id))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+#if !BIFROST_ANALYZER
+    private static bool BucketContainsString(
+        ImmutableArray<string> configured,
+        ReadOnlySpan<int> buckets,
+        ReadOnlySpan<int> next,
+        int mask,
+        string? id)
+    {
+        var b = (id is null ? 0 : StringComparer.Ordinal.GetHashCode(id)) & mask;
+        for (var cur = buckets[b]; cur != 0; cur = next[cur - 1])
+        {
+            if (StringComparer.Ordinal.Equals(configured[cur - 1], id))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+#endif
 
     private static bool ContainsOrderedSubsequence(ImmutableArray<string> required, ImmutableArray<string> configured)
     {
@@ -442,57 +432,36 @@ public static partial class HostPreflight
         var regLen = registeredResources.Length;
         var bucketCount = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(16, regLen * 2));
         var mask = bucketCount - 1;
-        var buf = ArrayPool<int>.Shared.Rent(bucketCount + regLen);
-        try
+        using var lease = Bifrost.Buffers.PooledArrayLease<int>.Rent(bucketCount + regLen);
+        var bufSpan = lease.Span;
+        var buckets = bufSpan.Slice(0, bucketCount);
+        buckets.Clear();
+        var next = bufSpan.Slice(bucketCount, regLen);
+
+        for (var i = 0; i < regLen; i++)
         {
-            var buckets = buf.AsSpan(0, bucketCount);
-            buckets.Clear();
-            var next = buf.AsSpan(bucketCount, regLen);
-
-            for (var i = 0; i < regLen; i++)
-            {
-                var name = registeredResources[i].Name;
-                var b = (name is null ? 0 : StringComparer.Ordinal.GetHashCode(name)) & mask;
-                next[i] = buckets[b];
-                buckets[b] = i + 1;
-            }
-
-            for (var i = 0; i < requiredResources.Length; i++)
-            {
-                var required = requiredResources[i];
-                var b = (required.Name is null ? 0 : StringComparer.Ordinal.GetHashCode(required.Name)) & mask;
-                var totalNameMatches = 0;
-                var exactKindMatches = 0;
-                for (var cur = buckets[b]; cur != 0; cur = next[cur - 1])
-                {
-                    var candidate = registeredResources[cur - 1];
-                    if (StringComparer.Ordinal.Equals(candidate.Name, required.Name))
-                    {
-                        totalNameMatches++;
-                        if (candidate.Kind == required.Kind)
-                        {
-                            exactKindMatches++;
-                        }
-                    }
-                }
-
-                if (totalNameMatches == 0)
-                {
-                    (diagnostics ??= []).Add(new("BF205", $"resources/{required.Kind}/{required.Name}", "The required logical resource is missing."));
-                }
-                else if (exactKindMatches == 0)
-                {
-                    (diagnostics ??= []).Add(new("BF206", $"resources/{required.Kind}/{required.Name}", "The logical resource is registered with a different kind."));
-                }
-                else if (exactKindMatches != 1)
-                {
-                    (diagnostics ??= []).Add(new("BF206", $"resources/{required.Kind}/{required.Name}", "The logical resource must have one registration."));
-                }
-            }
+            var name = registeredResources[i].Name;
+            var b = (name is null ? 0 : StringComparer.Ordinal.GetHashCode(name)) & mask;
+            next[i] = buckets[b];
+            buckets[b] = i + 1;
         }
-        finally
+
+        for (var i = 0; i < requiredResources.Length; i++)
         {
-            ArrayPool<int>.Shared.Return(buf, clearArray: false);
+            var required = requiredResources[i];
+            var totalNameMatches = CountResourceMatches(registeredResources, buckets, next, mask, required, out var exactKindMatches);
+            if (totalNameMatches == 0)
+            {
+                (diagnostics ??= []).Add(new("BF205", $"resources/{required.Kind}/{required.Name}", "The required logical resource is missing."));
+            }
+            else if (exactKindMatches == 0)
+            {
+                (diagnostics ??= []).Add(new("BF206", $"resources/{required.Kind}/{required.Name}", "The logical resource is registered with a different kind."));
+            }
+            else if (exactKindMatches != 1)
+            {
+                (diagnostics ??= []).Add(new("BF206", $"resources/{required.Kind}/{required.Name}", "The logical resource must have one registration."));
+            }
         }
 #else
         var byName = new Dictionary<string, (LogicalResource First, int ExactCount, int TotalCount)>(registeredResources.Length, StringComparer.Ordinal);
@@ -519,22 +488,7 @@ public static partial class HostPreflight
                 continue;
             }
 
-            var matchCount = 0;
-            if (entry.TotalCount == 1)
-            {
-                matchCount = entry.First.Kind == required.Kind ? 1 : 0;
-            }
-            else
-            {
-                for (var j = 0; j < registeredResources.Length; j++)
-                {
-                    var candidate = registeredResources[j];
-                    if (candidate.Kind == required.Kind && StringComparer.Ordinal.Equals(candidate.Name, required.Name))
-                    {
-                        matchCount++;
-                    }
-                }
-            }
+            var matchCount = ResolveExactRegisteredResourceCount(entry, registeredResources, required);
 
             if (matchCount == 0)
             {
@@ -547,6 +501,67 @@ public static partial class HostPreflight
         }
 #endif
     }
+
+#if !BIFROST_ANALYZER
+    private static int CountResourceMatches(
+        ImmutableArray<LogicalResource> registeredResources,
+        ReadOnlySpan<int> buckets,
+        ReadOnlySpan<int> next,
+        int mask,
+        LogicalResource required,
+        out int exactKindMatches)
+    {
+        var b = (required.Name is null ? 0 : StringComparer.Ordinal.GetHashCode(required.Name)) & mask;
+        var totalNameMatches = 0;
+        exactKindMatches = 0;
+        for (var cur = buckets[b]; cur != 0; cur = next[cur - 1])
+        {
+            var candidate = registeredResources[cur - 1];
+            if (!StringComparer.Ordinal.Equals(candidate.Name, required.Name))
+            {
+                continue;
+            }
+
+            totalNameMatches++;
+            if (candidate.Kind == required.Kind)
+            {
+                exactKindMatches++;
+            }
+        }
+
+        return totalNameMatches;
+    }
+#else
+    private static int ResolveExactRegisteredResourceCount(
+        (LogicalResource First, int ExactCount, int TotalCount) entry,
+        ImmutableArray<LogicalResource> registeredResources,
+        LogicalResource required)
+    {
+        if (entry.TotalCount == 1)
+        {
+            return entry.First.Kind == required.Kind ? 1 : 0;
+        }
+
+        return CountExactRegisteredResources(registeredResources, required);
+    }
+
+    private static int CountExactRegisteredResources(
+        ImmutableArray<LogicalResource> registeredResources,
+        LogicalResource required)
+    {
+        var matchCount = 0;
+        for (var j = 0; j < registeredResources.Length; j++)
+        {
+            var candidate = registeredResources[j];
+            if (candidate.Kind == required.Kind && StringComparer.Ordinal.Equals(candidate.Name, required.Name))
+            {
+                matchCount++;
+            }
+        }
+
+        return matchCount;
+    }
+#endif
 
     private static bool TryMatchAlignedUniqueResources(
         ImmutableArray<LogicalResource> requiredResources,
@@ -561,14 +576,16 @@ public static partial class HostPreflight
                 return false;
             }
 
-            if (i > 0)
+            if (i == 0)
             {
-                var prev = requiredResources[i - 1];
-                var kindCmp = ((int)prev.Kind).CompareTo((int)req.Kind);
-                if (kindCmp > 0 || (kindCmp == 0 && StringComparer.Ordinal.Compare(prev.Name, req.Name) >= 0))
-                {
-                    return false;
-                }
+                continue;
+            }
+
+            var prev = requiredResources[i - 1];
+            var kindCmp = ((int)prev.Kind).CompareTo((int)req.Kind);
+            if (kindCmp > 0 || (kindCmp == 0 && StringComparer.Ordinal.Compare(prev.Name, req.Name) >= 0))
+            {
+                return false;
             }
         }
 

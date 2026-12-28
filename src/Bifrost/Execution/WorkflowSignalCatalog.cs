@@ -61,39 +61,36 @@ internal sealed class WorkflowSignalCatalog
             return settings;
         }
 
-        var buffer = new ArrayBufferWriter<byte>();
-        using (var writer = new Utf8JsonWriter(buffer))
+        using var writerScope = Bifrost.Buffers.PooledJsonWriterScope.Rent();
+        var writer = writerScope.Writer;
+        writer.WriteStartObject();
+        foreach (var property in settings.EnumerateObject())
         {
+            property.WriteTo(writer);
+        }
+
+        writer.WriteStartArray(Mapping);
+        foreach (var (workflow, name, schema) in this.waits.OrderBy(w => w.Workflow.Name, StringComparer.Ordinal)
+            .ThenBy(w => w.Workflow.Version).ThenBy(w => w.Name, StringComparer.Ordinal).ThenBy(w => w.Schema, StringComparer.Ordinal))
+        {
+            var entry = this.Entries[name];
+            var component = components.SingleOrDefault(item => item.Name == schema)
+                ?? throw new InvalidOperationException($"Missing activated signal reader for '{schema}'.");
             writer.WriteStartObject();
-            foreach (var property in settings.EnumerateObject())
-            {
-                property.WriteTo(writer);
-            }
-
-            writer.WriteStartArray(Mapping);
-            foreach (var (workflow, name, schema) in this.waits.OrderBy(w => w.Workflow.Name, StringComparer.Ordinal)
-                .ThenBy(w => w.Workflow.Version).ThenBy(w => w.Name, StringComparer.Ordinal).ThenBy(w => w.Schema, StringComparer.Ordinal))
-            {
-                var entry = this.Entries[name];
-                var component = components.SingleOrDefault(item => item.Name == schema)
-                    ?? throw new InvalidOperationException($"Missing activated signal reader for '{schema}'.");
-                writer.WriteStartObject();
-                writer.WriteString("workflow", workflow.Name);
-                writer.WriteNumber("workflowVersion", workflow.Version);
-                writer.WriteString("signal", name);
-                writer.WriteString("schema", schema);
-                writer.WriteNumber("version", entry.Version);
-                writer.WriteString("reader", component.Digest);
-                writer.WriteString("shapeV1", ReaderShape.Digest(entry.Reader));
-                writer.WriteEndObject();
-            }
-
-            writer.WriteEndArray();
+            writer.WriteString("workflow", workflow.Name);
+            writer.WriteNumber("workflowVersion", workflow.Version);
+            writer.WriteString("signal", name);
+            writer.WriteString("schema", schema);
+            writer.WriteNumber("version", entry.Version);
+            writer.WriteString("reader", component.Digest);
+            writer.WriteString("shapeV1", ReaderShape.Digest(entry.Reader));
             writer.WriteEndObject();
         }
 
-        using var document = JsonDocument.Parse(buffer.WrittenMemory);
-        return document.RootElement.Clone();
+        writer.WriteEndArray();
+        writer.WriteEndObject();
+        writer.Flush();
+        return Bifrost.Buffers.DetachedJson.ParseElement(writerScope.WrittenSpan);
     }
 
     // Number nodes on first encounter along sorted wire edges. Back-references close cycles
@@ -139,19 +136,17 @@ internal sealed class WorkflowSignalCatalog
         {
             var graph = new ReaderShape();
             graph.Index(root);
-            var buffer = new ArrayBufferWriter<byte>();
-            using (var writer = new Utf8JsonWriter(buffer))
+            using var writerScope = Bifrost.Buffers.PooledJsonWriterScope.Rent();
+            var writer = writerScope.Writer;
+            writer.WriteStartArray();
+            while (graph.pending.TryDequeue(out var reader))
             {
-                writer.WriteStartArray();
-                while (graph.pending.TryDequeue(out var reader))
-                {
-                    graph.WriteNode(writer, reader);
-                }
-
-                writer.WriteEndArray();
+                graph.WriteNode(writer, reader);
             }
 
-            return Convert.ToHexStringLower(SHA256.HashData(buffer.WrittenSpan));
+            writer.WriteEndArray();
+            writer.Flush();
+            return Bifrost.Buffers.Utf8Sha256.HexLower(writerScope.WrittenSpan);
         }
 
         private int Index(JsonTypeInfo reader)
@@ -210,10 +205,7 @@ internal sealed class WorkflowSignalCatalog
             }
             else if (reader.ElementType is { } element)
             {
-                var type = reader.Type;
-                writer.WriteString("collection", type.IsSZArray ? "sequence"
-                    : type.IsGenericType && Collections.TryGetValue(type.GetGenericTypeDefinition(), out var semantics)
-                        ? semantics : throw Unsupported());
+                writer.WriteString("collection", ResolveCollectionKind(reader.Type));
                 if (reader.KeyType is { } key)
                 {
                     writer.WriteNumber("key", this.Index(options.GetTypeInfo(key)));
@@ -233,50 +225,70 @@ internal sealed class WorkflowSignalCatalog
             writer.WriteEndObject();
         }
 
+        private static string ResolveCollectionKind(Type type)
+        {
+            if (type.IsSZArray)
+            {
+                return "sequence";
+            }
+
+            if (type.IsGenericType && Collections.TryGetValue(type.GetGenericTypeDefinition(), out var semantics))
+            {
+                return semantics;
+            }
+
+            throw Unsupported();
+        }
+
         private void WriteMembers(Utf8JsonWriter writer, JsonTypeInfo reader)
         {
             writer.WriteStartArray("members");
             foreach (var member in reader.Properties.Where(m => m.Get is not null || m.Set is not null)
                 .OrderBy(m => m.Name, StringComparer.Ordinal))
             {
-                writer.WriteStartObject();
-                writer.WriteString("name", member.Name);
-                writer.WriteBoolean("required", member.IsRequired);
-                writer.WriteBoolean("extension", member.IsExtensionData);
-                writer.WriteBoolean("get", member.Get is not null);
-                writer.WriteBoolean("set", member.Set is not null);
-                writer.WriteBoolean("getNullable", member.IsGetNullable);
-                writer.WriteBoolean("setNullable", member.IsSetNullable);
-                writer.WriteBoolean("parameter", member.AssociatedParameter is not null);
-                if (member.AssociatedParameter is { } parameter)
-                {
-                    writer.WriteBoolean("parameterNullable", parameter.IsNullable);
-                    if (parameter.HasDefaultValue)
-                    {
-                        WriteDefault(writer, parameter.DefaultValue);
-                    }
-                }
-
-                writer.WriteNumber("numbers", (int)(member.NumberHandling ?? reader.NumberHandling ?? reader.Options.NumberHandling));
-                writer.WriteNumber("creation", (int)(member.ObjectCreationHandling ?? reader.PreferredPropertyObjectCreationHandling
-                    ?? reader.Options.PreferredObjectCreationHandling));
-                if (member.CustomConverter is IWorkflowUnionReader union)
-                {
-                    this.WriteUnion(writer, union);
-                }
-                else if (member.CustomConverter is null)
-                {
-                    writer.WriteNumber("reader", this.Index(reader.Options.GetTypeInfo(member.PropertyType)));
-                }
-                else
-                {
-                    throw Unsupported();
-                }
-
-                writer.WriteEndObject();
+                this.WriteMember(writer, reader, member);
             }
 
             writer.WriteEndArray();
+        }
+
+        private void WriteMember(Utf8JsonWriter writer, JsonTypeInfo reader, JsonPropertyInfo member)
+        {
+            writer.WriteStartObject();
+            writer.WriteString("name", member.Name);
+            writer.WriteBoolean("required", member.IsRequired);
+            writer.WriteBoolean("extension", member.IsExtensionData);
+            writer.WriteBoolean("get", member.Get is not null);
+            writer.WriteBoolean("set", member.Set is not null);
+            writer.WriteBoolean("getNullable", member.IsGetNullable);
+            writer.WriteBoolean("setNullable", member.IsSetNullable);
+            writer.WriteBoolean("parameter", member.AssociatedParameter is not null);
+            if (member.AssociatedParameter is { } parameter)
+            {
+                writer.WriteBoolean("parameterNullable", parameter.IsNullable);
+                if (parameter.HasDefaultValue)
+                {
+                    WriteDefault(writer, parameter.DefaultValue);
+                }
+            }
+
+            writer.WriteNumber("numbers", (int)(member.NumberHandling ?? reader.NumberHandling ?? reader.Options.NumberHandling));
+            writer.WriteNumber("creation", (int)(member.ObjectCreationHandling ?? reader.PreferredPropertyObjectCreationHandling
+                ?? reader.Options.PreferredObjectCreationHandling));
+            if (member.CustomConverter is IWorkflowUnionReader union)
+            {
+                this.WriteUnion(writer, union);
+            }
+            else if (member.CustomConverter is null)
+            {
+                writer.WriteNumber("reader", this.Index(reader.Options.GetTypeInfo(member.PropertyType)));
+            }
+            else
+            {
+                throw Unsupported();
+            }
+
+            writer.WriteEndObject();
         }
 
         // Missing, null and literal defaults are different reader behaviors. Preserve exact
@@ -382,11 +394,7 @@ internal sealed class WorkflowSignalCatalog
 
         if (this.source is WorkflowActivation original)
         {
-            if (original.Manifest.GraphDigest != this.Digest || original.Manifest.EffectiveSettings.TryGetProperty(Mapping, out _) ||
-                this.readers.Values.Any(entry => entry.Version != 1 || entry.Reader.Options.PropertyNamingPolicy != JsonNamingPolicy.CamelCase
-                    || !entry.Reader.Options.PropertyNameCaseInsensitive || entry.Reader.Options.Converters.Count != 0
-                    || entry.Reader.Options.NumberHandling != System.Text.Json.Serialization.JsonNumberHandling.AllowReadingFromString
-                    || !original.Manifest.CoordinatorReaders.Any(pin => pin.Name == entry.Schema)))
+            if (!this.IsCompatibleRetainedActivation(original))
             {
                 throw new InvalidOperationException("Retain the original deployment to serve this signal reader.");
             }
@@ -395,6 +403,42 @@ internal sealed class WorkflowSignalCatalog
         }
 
         this.frozen = this.readers.ToFrozenDictionary(StringComparer.Ordinal);
+    }
+
+    private bool IsCompatibleRetainedActivation(WorkflowActivation original)
+    {
+        if (original.Manifest.GraphDigest != this.Digest || original.Manifest.EffectiveSettings.TryGetProperty(Mapping, out _))
+        {
+            return false;
+        }
+
+        var coordinatorReaders = original.Manifest.CoordinatorReaders;
+        foreach (var entry in this.readers.Values)
+        {
+            if (!IsCompatibleLegacyReader(entry, coordinatorReaders))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsCompatibleLegacyReader(
+        (string Schema, int Version, JsonTypeInfo Reader) entry,
+        ImmutableArray<ActivationComponent> coordinatorReaders)
+    {
+        var options = entry.Reader.Options;
+        if (entry.Version != 1
+            || options.PropertyNamingPolicy != JsonNamingPolicy.CamelCase
+            || !options.PropertyNameCaseInsensitive
+            || options.Converters.Count != 0
+            || options.NumberHandling != System.Text.Json.Serialization.JsonNumberHandling.AllowReadingFromString)
+        {
+            return false;
+        }
+
+        return coordinatorReaders.Any(pin => pin.Name == entry.Schema);
     }
 
     internal bool TryResolve<TPayload>(VersionedKey workflow, WorkflowSignal<TPayload> signal,

@@ -172,23 +172,26 @@ internal static class CompilationDeclarationFingerprint
         for (var i = 0; i < refs.Length; i++)
         {
             var tree = refs[i].SyntaxTree;
-            var exists = false;
-            for (var j = 0; j < builder.Count; j++)
-            {
-                if (ReferenceEquals(builder[j], tree))
-                {
-                    exists = true;
-                    break;
-                }
-            }
-
-            if (!exists)
+            if (!ContainsTree(builder, tree))
             {
                 builder.Add(tree);
             }
         }
 
         return builder.ToImmutable();
+    }
+
+    private static bool ContainsTree(ImmutableArray<SyntaxTree>.Builder builder, SyntaxTree candidate)
+    {
+        for (var j = 0; j < builder.Count; j++)
+        {
+            if (ReferenceEquals(builder[j], candidate))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static CompilationDeclarationStamp ComputeStamp(Compilation compilation)
@@ -275,71 +278,96 @@ internal static class CompilationDeclarationFingerprint
                 continue;
             }
 
-            var current = item.AsNode();
-            if (current is null)
+            if (item.AsNode() is not { } current)
             {
                 continue;
             }
 
             MixInt(current.RawKind, ref h1, ref h2);
+            PushNodeChildren(stack, current, inAttr);
+        }
+    }
 
-            if (current is TypeDeclarationSyntax typeDeclaration)
+    private static void PushNodeChildren(
+        Stack<(SyntaxNodeOrToken Item, bool InAttributedType, bool IsSentinel)> stack,
+        SyntaxNode current,
+        bool inAttr)
+    {
+        if (current is TypeDeclarationSyntax typeDeclaration)
+        {
+            var preserveBodies = inAttr
+                || typeDeclaration.AttributeLists.Count > 0
+                || typeDeclaration.Modifiers.Any(SyntaxKind.PartialKeyword)
+                || HasWorkflowDeclarationBase(typeDeclaration.BaseList);
+            PushAllChildren(stack, typeDeclaration.ChildNodesAndTokens(), preserveBodies);
+            return;
+        }
+
+        if (!inAttr
+            && current is MethodDeclarationSyntax method
+            && CanElideMethodBody(method))
+        {
+            stack.Push((default, false, true));
+            PushElidedCallableChildren(stack, method.ChildNodesAndTokens(), excludeInitializer: false);
+            return;
+        }
+
+        if (!inAttr
+            && current is ConstructorDeclarationSyntax constructor
+            && CanElideConstructorBody(constructor))
+        {
+            stack.Push((default, false, true));
+            PushElidedCallableChildren(stack, constructor.ChildNodesAndTokens(), excludeInitializer: true);
+            return;
+        }
+
+        PushAllChildren(stack, current.ChildNodesAndTokens(), inAttr);
+    }
+
+    private static void PushAllChildren(
+        Stack<(SyntaxNodeOrToken Item, bool InAttributedType, bool IsSentinel)> stack,
+        ChildSyntaxList children,
+        bool inAttr)
+    {
+        for (int i = children.Count - 1; i >= 0; i--)
+        {
+            stack.Push((children[i], inAttr, false));
+        }
+    }
+
+    private static void PushElidedCallableChildren(
+        Stack<(SyntaxNodeOrToken Item, bool InAttributedType, bool IsSentinel)> stack,
+        ChildSyntaxList children,
+        bool excludeInitializer)
+    {
+        for (int i = children.Count - 1; i >= 0; i--)
+        {
+            var child = children[i];
+            if (ShouldIncludeElidedChild(child, excludeInitializer))
             {
-                var preserveBodies = inAttr
-                    || typeDeclaration.AttributeLists.Count > 0
-                    || typeDeclaration.Modifiers.Any(SyntaxKind.PartialKeyword)
-                    || HasWorkflowDeclarationBase(typeDeclaration.BaseList);
-                var children = typeDeclaration.ChildNodesAndTokens();
-                for (int i = children.Count - 1; i >= 0; i--)
-                {
-                    stack.Push((children[i], preserveBodies, false));
-                }
-
-                continue;
-            }
-
-            if (!inAttr
-                && current is MethodDeclarationSyntax method
-                && CanElideMethodBody(method))
-            {
-                stack.Push((default, false, true));
-                var children = method.ChildNodesAndTokens();
-                for (int i = children.Count - 1; i >= 0; i--)
-                {
-                    var child = children[i];
-                    if (child.IsToken || (child.AsNode() is { } cn && cn is not BlockSyntax && cn is not ArrowExpressionClauseSyntax))
-                    {
-                        stack.Push((child, false, false));
-                    }
-                }
-
-                continue;
-            }
-
-            if (!inAttr
-                && current is ConstructorDeclarationSyntax constructor
-                && CanElideConstructorBody(constructor))
-            {
-                stack.Push((default, false, true));
-                var children = constructor.ChildNodesAndTokens();
-                for (int i = children.Count - 1; i >= 0; i--)
-                {
-                    var child = children[i];
-                    if (child.IsToken || (child.AsNode() is { } cn && cn is not BlockSyntax && cn is not ArrowExpressionClauseSyntax && cn is not ConstructorInitializerSyntax))
-                    {
-                        stack.Push((child, false, false));
-                    }
-                }
-
-                continue;
-            }
-
-            var allChildren = current.ChildNodesAndTokens();
-            for (int i = allChildren.Count - 1; i >= 0; i--)
-            {
-                stack.Push((allChildren[i], inAttr, false));
+                stack.Push((child, false, false));
             }
         }
+    }
+
+    private static bool ShouldIncludeElidedChild(SyntaxNodeOrToken child, bool excludeInitializer)
+    {
+        if (child.IsToken)
+        {
+            return true;
+        }
+
+        if (child.AsNode() is not { } node)
+        {
+            return false;
+        }
+
+        if (node is BlockSyntax or ArrowExpressionClauseSyntax)
+        {
+            return false;
+        }
+
+        return !excludeInitializer || node is not ConstructorInitializerSyntax;
     }
 
     private static bool CanElideMethodBody(MethodDeclarationSyntax method)

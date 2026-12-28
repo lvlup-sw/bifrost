@@ -129,16 +129,7 @@ public static class RoleArtifacts
 
         foreach (var job in jobs)
         {
-            if (!job.OperationDependencies.IsDefaultOrEmpty)
-            {
-                foreach (var name in job.OperationDependencies)
-                    resourceSet.Add(new LogicalResource(LogicalResourceKind.Dependency, name));
-            }
-
-            if (job.Dependency is { } dependency)
-            {
-                resourceSet.Add(new LogicalResource(LogicalResourceKind.Dependency, dependency));
-            }
+            AddJobDependencies(resourceSet, job);
         }
 
         ImmutableArray<LogicalResource> orderedResources;
@@ -155,6 +146,22 @@ public static class RoleArtifacts
         }
 
         return new RoleRequirements(manifest.Header, namedBindings, ToSortedImmutableStrings(schemas), orderedResources);
+    }
+
+    private static void AddJobDependencies(HashSet<LogicalResource> resourceSet, DispatchJobContract job)
+    {
+        if (!job.OperationDependencies.IsDefaultOrEmpty)
+        {
+            foreach (var name in job.OperationDependencies)
+            {
+                resourceSet.Add(new LogicalResource(LogicalResourceKind.Dependency, name));
+            }
+        }
+
+        if (job.Dependency is { } dependency)
+        {
+            resourceSet.Add(new LogicalResource(LogicalResourceKind.Dependency, dependency));
+        }
     }
 
     /// <summary>Discovers worker requirements from its role artifact.</summary>
@@ -223,15 +230,17 @@ public static class RoleArtifacts
                 throw new InvalidOperationException("The coordinator manifest contains a null workflow definition.");
             }
 
-            if (definition.Key == workflow)
+            if (definition.Key != workflow)
             {
-                if (matched is not null)
-                {
-                    throw new InvalidOperationException("Sequence contains more than one matching element");
-                }
-
-                matched = definition;
+                continue;
             }
+
+            if (matched is not null)
+            {
+                throw new InvalidOperationException("Sequence contains more than one matching element");
+            }
+
+            matched = definition;
         }
 
         if (matched is null)
@@ -352,57 +361,36 @@ public static class RoleArtifacts
 
     private static bool HasMatchingBinding(ImmutableArray<BindingReference> bindings, BindingReference projection)
     {
-#if NET11_0_OR_GREATER
-    candidateLoop:
-        for (var i = 0; i < bindings.Length; i++)
-        {
-            var candidate = bindings[i];
-            if (!StringComparer.Ordinal.Equals(candidate.Id, projection.Id)
-                || !StringComparer.Ordinal.Equals(candidate.OutputSchema, projection.OutputSchema)
-                || candidate.InputSchemas.IsDefault
-                || candidate.InputSchemas.Length != projection.InputSchemas.Length)
-            {
-                continue;
-            }
-
-            for (var j = 0; j < candidate.InputSchemas.Length; j++)
-            {
-                if (!StringComparer.Ordinal.Equals(candidate.InputSchemas[j], projection.InputSchemas[j]))
-                {
-                    continue candidateLoop;
-                }
-            }
-
-            return true;
-        }
-#else
         for (var i = 0; i < bindings.Length; i++)
         {
             var candidate = bindings[i];
             if (StringComparer.Ordinal.Equals(candidate.Id, projection.Id)
                 && StringComparer.Ordinal.Equals(candidate.OutputSchema, projection.OutputSchema)
-                && !candidate.InputSchemas.IsDefault
-                && candidate.InputSchemas.Length == projection.InputSchemas.Length)
+                && InputSchemasEqual(candidate.InputSchemas, projection.InputSchemas))
             {
-                var match = true;
-                for (var j = 0; j < candidate.InputSchemas.Length; j++)
-                {
-                    if (!StringComparer.Ordinal.Equals(candidate.InputSchemas[j], projection.InputSchemas[j]))
-                    {
-                        match = false;
-                        break;
-                    }
-                }
-
-                if (match)
-                {
-                    return true;
-                }
+                return true;
             }
         }
-#endif
 
         return false;
+    }
+
+    private static bool InputSchemasEqual(ImmutableArray<string> left, ImmutableArray<string> right)
+    {
+        if (left.IsDefault || left.Length != right.Length)
+        {
+            return false;
+        }
+
+        for (var j = 0; j < left.Length; j++)
+        {
+            if (!StringComparer.Ordinal.Equals(left[j], right[j]))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static void RequireRole(RoleManifestHeader? header, ServiceRole role, int version, string digest)
@@ -421,36 +409,7 @@ public static class RoleArtifacts
         {
             foreach (var node in workflow.Nodes)
             {
-                TryAddBinding(bindingMap, node.Function);
-                if (node.Dispatch is { } dispatch)
-                {
-                    keys.Add(dispatch.Job);
-                    TryAddBinding(bindingMap, dispatch.Request);
-                    TryAddBinding(bindingMap, dispatch.Operation);
-                    TryAddBinding(bindingMap, dispatch.Deadline);
-                }
-
-                if (node.Subworkflow is { } subworkflow)
-                {
-                    TryAddBinding(bindingMap, subworkflow.Input);
-                    TryAddBinding(bindingMap, subworkflow.Completion);
-                }
-
-                TryAddBinding(bindingMap, node.Compensation?.Function);
-                if (node.Compensation?.Dispatch is { } compDispatch)
-                {
-                    keys.Add(compDispatch.Job);
-                    TryAddBinding(bindingMap, compDispatch.Request);
-                    TryAddBinding(bindingMap, compDispatch.Operation);
-                    TryAddBinding(bindingMap, compDispatch.Deadline);
-                    TryAddBinding(bindingMap, compDispatch.OnSuccess);
-                }
-
-                TryAddBinding(bindingMap, node.Emit?.Projection);
-                foreach (var edge in node.Edges)
-                {
-                    TryAddBinding(bindingMap, edge.Function);
-                }
+                CollectCoordinatorNodeContracts(node, keys, bindingMap);
             }
         }
 
@@ -468,6 +427,43 @@ public static class RoleArtifacts
             graph.Workflows,
             jobBuilder.ToImmutable(),
             ToSortedBindings(bindingMap));
+    }
+
+    private static void CollectCoordinatorNodeContracts(
+        NodeDefinition node,
+        HashSet<VersionedKey> keys,
+        Dictionary<string, BindingReference> bindingMap)
+    {
+        TryAddBinding(bindingMap, node.Function);
+        if (node.Dispatch is { } dispatch)
+        {
+            keys.Add(dispatch.Job);
+            TryAddBinding(bindingMap, dispatch.Request);
+            TryAddBinding(bindingMap, dispatch.Operation);
+            TryAddBinding(bindingMap, dispatch.Deadline);
+        }
+
+        if (node.Subworkflow is { } subworkflow)
+        {
+            TryAddBinding(bindingMap, subworkflow.Input);
+            TryAddBinding(bindingMap, subworkflow.Completion);
+        }
+
+        TryAddBinding(bindingMap, node.Compensation?.Function);
+        if (node.Compensation?.Dispatch is { } compDispatch)
+        {
+            keys.Add(compDispatch.Job);
+            TryAddBinding(bindingMap, compDispatch.Request);
+            TryAddBinding(bindingMap, compDispatch.Operation);
+            TryAddBinding(bindingMap, compDispatch.Deadline);
+            TryAddBinding(bindingMap, compDispatch.OnSuccess);
+        }
+
+        TryAddBinding(bindingMap, node.Emit?.Projection);
+        foreach (var edge in node.Edges)
+        {
+            TryAddBinding(bindingMap, edge.Function);
+        }
     }
 
     internal static DispatcherManifest Dispatcher(ServiceDefinition graph, string digest)
@@ -621,15 +617,16 @@ public static class RoleArtifacts
         for (var i = 0; i < bindings.Length; i++)
         {
             var binding = bindings[i];
-            if (!binding.InputSchemas.IsDefault)
+            schemas.Add(binding.OutputSchema);
+            if (binding.InputSchemas.IsDefault)
             {
-                foreach (var input in binding.InputSchemas)
-                {
-                    schemas.Add(input);
-                }
+                continue;
             }
 
-            schemas.Add(binding.OutputSchema);
+            foreach (var input in binding.InputSchemas)
+            {
+                schemas.Add(input);
+            }
         }
     }
 
@@ -653,21 +650,31 @@ public static class RoleArtifacts
             return [];
         }
 
+        if (IsStrictlySortedOrdinal(values))
+        {
+            return values;
+        }
+
+        var set = GraphValidator.CreateStringHashSet(values.Length);
+        foreach (var item in values)
+        {
+            set.Add(item);
+        }
+
+        return ToSortedImmutableStrings(set);
+    }
+
+    private static bool IsStrictlySortedOrdinal(ImmutableArray<string> values)
+    {
         for (var i = 1; i < values.Length; i++)
         {
             if (StringComparer.Ordinal.Compare(values[i - 1], values[i]) >= 0)
             {
-                var set = GraphValidator.CreateStringHashSet(values.Length);
-                foreach (var item in values)
-                {
-                    set.Add(item);
-                }
-
-                return ToSortedImmutableStrings(set);
+                return false;
             }
         }
 
-        return values;
+        return true;
     }
 
     private static RoleManifestHeader Header(ServiceDefinition graph, string digest, ServiceRole role)

@@ -394,16 +394,7 @@ public sealed class NonThrowingComparableAnalyzer : DiagnosticAnalyzer
                 return true;
         }
 
-        if (type is INamedTypeSymbol named)
-        {
-            string fullName = named.ToDisplayString();
-            if (TrustedMetadataNames.Contains(fullName))
-            {
-                return true;
-            }
-        }
-
-        return false;
+        return type is INamedTypeSymbol named && TrustedMetadataNames.Contains(named.ToDisplayString());
     }
 
     private static bool HasAttribute(INamedTypeSymbol type, INamedTypeSymbol marker)

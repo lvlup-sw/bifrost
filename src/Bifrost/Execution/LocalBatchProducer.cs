@@ -112,36 +112,7 @@ public sealed class LocalBatchProducer<T, TResult> : IAsyncDisposable
         {
             if (this.items.TryGetValue(delivery, out var prior)) return Replay(prior);
             ObjectDisposedException.ThrowIf(this.closed, this);
-            var now = this.clock.GetUtcNow();
-            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(deadline, now);
-            int count = this.counts.GetValueOrDefault(partition);
-            if (this.pending >= this.binding.Pending || count >= this.binding.PendingPerKey) return null;
-            if (this.open.TryGetValue(partition, out var group) &&
-                BatchRules.Before(this.policy, group.Due, now, group.Bytes, payload.Length) is { } reason)
-            {
-                this.Seal(group, reason == BatchFlushReason.Age ? group.TimerReason : reason);
-                group = null;
-            }
-
-            if (group is null) this.open.Add(partition, group = new(partition, now.Add(this.policy.MaxAge)));
-            var member = new Entry(delivery, partition, payload, deadline);
-            this.items.Add(delivery, member);
-            this.pending++;
-            this.counts[partition] = count + 1;
-            group.Items.Add(member);
-            group.Bytes += payload.Length;
-            if (BatchRules.After(this.policy, group.Items.Count, group.Bytes) is { } full)
-            {
-                this.Seal(group, full);
-            }
-            else
-            {
-                group.Due = BatchRules.FlushAt(this.policy, group.Due, deadline, now);
-                if (group.Due <= now) this.Seal(group, group.TimerReason);
-            }
-
-            this.Arm(now);
-            return member.Receipt;
+            return this.AdmitLocked(delivery, partition, payload, deadline);
         }
 
         LocalBatchReceipt<TResult> Replay(Entry prior) =>
@@ -162,24 +133,7 @@ public sealed class LocalBatchProducer<T, TResult> : IAsyncDisposable
         lock (this.gate)
         {
             if (!this.items.TryGetValue(new(tenant, scope, deliveryKey), out var item)) return null;
-            if (!item.Done)
-            {
-                item.Cancelled = true;
-                if (!item.Sending)
-                {
-                    if (item.Batch is null)
-                    {
-                        var group = this.open[item.Partition];
-                        group.Items.Remove(item);
-                        group.Bytes -= item.Payload.Length;
-                        if (group.Items.Count == 0) this.open.Remove(item.Partition);
-                    }
-
-                    this.Finish(item, new(item.Id, BatchDisposition.Cancelled));
-                    this.Arm(this.clock.GetUtcNow());
-                }
-            }
-
+            this.CancelEntryLocked(item);
             return item.Receipt;
         }
     }
@@ -189,26 +143,114 @@ public sealed class LocalBatchProducer<T, TResult> : IAsyncDisposable
     {
         lock (this.gate)
         {
-            if (!this.closed)
-            {
-                this.closed = true;
-                foreach (var group in this.open.Values.ToArray()) this.Seal(group, BatchFlushReason.Drain);
-                if (this.running == 0) this.drained.TrySetResult();
-            }
+            this.CloseAndDrainLocked();
         }
 
         await this.timer.DisposeAsync();
         await this.drained.Task.WaitAsync(CancellationToken.None);
     }
 
+    private LocalBatchReceipt<TResult>? AdmitLocked(
+        Delivery delivery,
+        Partition partition,
+        byte[] payload,
+        DateTimeOffset deadline)
+    {
+        var now = this.clock.GetUtcNow();
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(deadline, now);
+        int count = this.counts.GetValueOrDefault(partition);
+        if (this.pending >= this.binding.Pending || count >= this.binding.PendingPerKey) return null;
+        if (this.open.TryGetValue(partition, out var group) &&
+            BatchRules.Before(this.policy, group.Due, now, group.Bytes, payload.Length) is { } reason)
+        {
+            this.Seal(group, reason == BatchFlushReason.Age ? group.TimerReason : reason);
+            group = null;
+        }
+
+        if (group is null) this.open.Add(partition, group = new(partition, now.Add(this.policy.MaxAge)));
+        var member = new Entry(delivery, partition, payload, deadline);
+        this.items.Add(delivery, member);
+        this.pending++;
+        this.counts[partition] = count + 1;
+        group.Items.Add(member);
+        group.Bytes += payload.Length;
+        if (BatchRules.After(this.policy, group.Items.Count, group.Bytes) is { } full)
+        {
+            this.Seal(group, full);
+        }
+        else
+        {
+            group.Due = BatchRules.FlushAt(this.policy, group.Due, deadline, now);
+            if (group.Due <= now) this.Seal(group, group.TimerReason);
+        }
+
+        this.Arm(now);
+        return member.Receipt;
+    }
+
+    private void CancelEntryLocked(Entry item)
+    {
+        if (item.Done)
+        {
+            return;
+        }
+
+        item.Cancelled = true;
+        if (item.Sending)
+        {
+            return;
+        }
+
+        if (item.Batch is null)
+        {
+            var group = this.open[item.Partition];
+            group.Items.Remove(item);
+            group.Bytes -= item.Payload.Length;
+            if (group.Items.Count == 0) this.open.Remove(item.Partition);
+        }
+
+        this.Finish(item, new(item.Id, BatchDisposition.Cancelled));
+        this.Arm(this.clock.GetUtcNow());
+    }
+
+    private void CloseAndDrainLocked()
+    {
+        if (this.closed)
+        {
+            return;
+        }
+
+        this.closed = true;
+        foreach (var group in this.open.Values.ToArray()) this.Seal(group, BatchFlushReason.Drain);
+        if (this.running == 0) this.drained.TrySetResult();
+    }
+
     private void Arm(DateTimeOffset now)
     {
         if (this.closed) return;
+        this.timer.Change(this.ComputeTimerDelayLocked(now), Timeout.InfiniteTimeSpan);
+    }
+
+    private TimeSpan ComputeTimerDelayLocked(DateTimeOffset now)
+    {
+        if (this.open.Count == 0)
+        {
+            return Timeout.InfiniteTimeSpan;
+        }
+
         var next = this.open.Values.Select(group => group.Due).DefaultIfEmpty(DateTimeOffset.MaxValue).Min();
         var delay = next - now;
-        this.timer.Change(this.open.Count == 0 ? Timeout.InfiniteTimeSpan :
-            delay > TimeSpan.FromDays(30) ? TimeSpan.FromDays(30) :
-            delay <= TimeSpan.Zero ? TimeSpan.Zero : TimeSpan.FromMilliseconds(Math.Ceiling(delay.TotalMilliseconds)), Timeout.InfiniteTimeSpan);
+        if (delay > TimeSpan.FromDays(30))
+        {
+            return TimeSpan.FromDays(30);
+        }
+
+        if (delay <= TimeSpan.Zero)
+        {
+            return TimeSpan.Zero;
+        }
+
+        return TimeSpan.FromMilliseconds(Math.Ceiling(delay.TotalMilliseconds));
     }
 
     private void Tick()
@@ -256,44 +298,90 @@ public sealed class LocalBatchProducer<T, TResult> : IAsyncDisposable
 
         lock (this.gate)
         {
-            var outstanding = group.Items.Where(item => !item.Done).ToArray();
-            var valid = BatchRules.Valid(outstanding.Select(item => item.Id), results);
-            var outcomes = valid ? results.ToDictionary(result => result.Id) : null;
-            var retry = new Group(group.Partition, this.clock.GetUtcNow());
-            foreach (var item in outstanding)
-            {
-                var outcome = outcomes is not null ? outcomes[item.Id] : item.Sending
-                    ? new BatchOutcome<TResult>(item.Id, BatchDisposition.ReviewRequired, Reason: error)
-                    : new BatchOutcome<TResult>(item.Id, item.Deadline <= retry.Due ? BatchDisposition.Expired : BatchDisposition.Failed, Reason: error);
-                item.Sending = false;
-                if (outcome.Disposition == BatchDisposition.Retry)
-                {
-                    if (item.Cancelled)
-                    {
-                        outcome = new(item.Id, BatchDisposition.Cancelled);
-                    }
-                    else if (item.Deadline <= retry.Due)
-                    {
-                        outcome = new(item.Id, BatchDisposition.Expired);
-                    }
-                    else if (item.Attempts >= this.policy.MaxAttempts)
-                    {
-                        outcome = new(item.Id, BatchDisposition.Failed, Reason: "Retry limit reached.");
-                    }
-                    else
-                    {
-                        retry.Items.Add(item);
-                        continue;
-                    }
-                }
+            this.CompleteExecutedBatchLocked(group, results, error);
+        }
+    }
 
-                this.Finish(item, outcome);
+    private void CompleteExecutedBatchLocked(Group group, ImmutableArray<BatchOutcome<TResult>> results, string error)
+    {
+        var outstanding = group.Items.Where(item => !item.Done).ToArray();
+        var valid = BatchRules.Valid(outstanding.Select(item => item.Id), results);
+        var outcomes = valid ? results.ToDictionary(result => result.Id) : null;
+        var retry = new Group(group.Partition, this.clock.GetUtcNow());
+        foreach (var item in outstanding)
+        {
+            this.ProcessCompletedItemLocked(item, outcomes, retry, error);
+        }
+
+        if (retry.Items.Count != 0) this.Seal(retry, BatchFlushReason.Retry);
+        this.running--;
+        if (this.closed && this.running == 0) this.drained.TrySetResult();
+    }
+
+    private void ProcessCompletedItemLocked(
+        Entry item,
+        Dictionary<Guid, BatchOutcome<TResult>>? outcomes,
+        Group retry,
+        string error)
+    {
+        var outcome = ResolveInitialOutcome(item, outcomes, retry.Due, error);
+        item.Sending = false;
+        if (outcome.Disposition == BatchDisposition.Retry)
+        {
+            if (this.TryEnqueueRetryOrReplaceOutcome(item, retry, out var terminalOutcome))
+            {
+                return;
             }
 
-            if (retry.Items.Count != 0) this.Seal(retry, BatchFlushReason.Retry);
-            this.running--;
-            if (this.closed && this.running == 0) this.drained.TrySetResult();
+            outcome = terminalOutcome;
         }
+
+        this.Finish(item, outcome);
+    }
+
+    private static BatchOutcome<TResult> ResolveInitialOutcome(
+        Entry item,
+        Dictionary<Guid, BatchOutcome<TResult>>? outcomes,
+        DateTimeOffset retryDue,
+        string error)
+    {
+        if (outcomes is not null)
+        {
+            return outcomes[item.Id];
+        }
+
+        if (item.Sending)
+        {
+            return new BatchOutcome<TResult>(item.Id, BatchDisposition.ReviewRequired, Reason: error);
+        }
+
+        var disposition = item.Deadline <= retryDue ? BatchDisposition.Expired : BatchDisposition.Failed;
+        return new BatchOutcome<TResult>(item.Id, disposition, Reason: error);
+    }
+
+    private bool TryEnqueueRetryOrReplaceOutcome(Entry item, Group retry, out BatchOutcome<TResult> terminalOutcome)
+    {
+        if (item.Cancelled)
+        {
+            terminalOutcome = new(item.Id, BatchDisposition.Cancelled);
+            return false;
+        }
+
+        if (item.Deadline <= retry.Due)
+        {
+            terminalOutcome = new(item.Id, BatchDisposition.Expired);
+            return false;
+        }
+
+        if (item.Attempts >= this.policy.MaxAttempts)
+        {
+            terminalOutcome = new(item.Id, BatchDisposition.Failed, Reason: "Retry limit reached.");
+            return false;
+        }
+
+        retry.Items.Add(item);
+        terminalOutcome = default!;
+        return true;
     }
 
     private BatchRequest<T> Begin(Group group)
@@ -301,30 +389,36 @@ public sealed class LocalBatchProducer<T, TResult> : IAsyncDisposable
         Entry[] eligible;
         lock (this.gate)
         {
-            if (group.Started is null)
-            {
-                var now = this.clock.GetUtcNow();
-                foreach (var item in group.Items.Where(item => !item.Done))
-                {
-                    if (item.Deadline <= now)
-                    {
-                        this.Finish(item, new(item.Id, BatchDisposition.Expired));
-                    }
-                    else
-                    {
-                        item.Sending = true;
-                        item.Attempts++;
-                    }
-                }
-
-                group.Started = group.Items.Where(item => item.Sending).ToArray();
-            }
-
-            eligible = group.Started;
+            eligible = group.Started ??= this.StartGroupItemsLocked(group);
         }
 
         return new(group.Id, group.Partition.Key,
             [.. eligible.Select(item => new BatchMember<T>(item.Id, JsonSerializer.Deserialize(item.Payload, this.binding.Input)!))]);
+    }
+
+    private Entry[] StartGroupItemsLocked(Group group)
+    {
+        var now = this.clock.GetUtcNow();
+        var started = new List<Entry>(group.Items.Count);
+        foreach (var item in group.Items)
+        {
+            if (item.Done)
+            {
+                continue;
+            }
+
+            if (item.Deadline <= now)
+            {
+                this.Finish(item, new(item.Id, BatchDisposition.Expired));
+                continue;
+            }
+
+            item.Sending = true;
+            item.Attempts++;
+            started.Add(item);
+        }
+
+        return started.ToArray();
     }
 
     private void Finish(Entry entry, BatchOutcome<TResult> outcome)

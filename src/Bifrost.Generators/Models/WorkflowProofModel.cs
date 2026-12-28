@@ -120,27 +120,9 @@ internal sealed record WorkflowProofModel(
             var forkLoc = nodeLocations is not null && nodeLocations.TryGetValue(node.Key, out var loc)
                 ? loc
                 : workflowLocation;
-            if (StructuredWorkflowFork.Resolve(nodesByKey, node) is { } structured)
+            if (TryBuildProofFork(nodesByKey, proofNodes, node, forkLoc) is { } proofFork)
             {
-                var arms = ImmutableArray.CreateBuilder<WorkflowProofForkArm>(structured.Arms.Length);
-                for (var i = 0; i < structured.Arms.Length; i++)
-                {
-                    var arm = structured.Arms[i];
-                    var armNodeKeys = CollectArmNodes(nodesByKey, arm.Entry, structured.Join);
-                    var tailKey = FindArmTailActionKey(proofNodes, nodesByKey, arm.Entry, structured.Join);
-                    arms.Add(new WorkflowProofForkArm(
-                        i,
-                        arm.Label,
-                        arm.Entry,
-                        new EquatableArray<string>(armNodeKeys),
-                        tailKey));
-                }
-
-                proofForks.Add(new WorkflowProofFork(
-                    node.Key,
-                    structured.Join,
-                    forkLoc,
-                    new EquatableArray<WorkflowProofForkArm>(arms.ToImmutable())));
+                proofForks.Add(proofFork);
             }
         }
 
@@ -154,6 +136,38 @@ internal sealed record WorkflowProofModel(
             new EquatableArray<WorkflowProofFork>(proofForks.ToImmutable()),
             EquatableArray<string>.Empty,
             isImportedPortableJson);
+    }
+
+    private static WorkflowProofFork? TryBuildProofFork(
+        IReadOnlyDictionary<string, NodeDefinition> nodesByKey,
+        IReadOnlyList<WorkflowProofNode> proofNodes,
+        NodeDefinition node,
+        EquatableLocation forkLoc)
+    {
+        if (StructuredWorkflowFork.Resolve(nodesByKey, node) is not { } structured)
+        {
+            return null;
+        }
+
+        var arms = ImmutableArray.CreateBuilder<WorkflowProofForkArm>(structured.Arms.Length);
+        for (var i = 0; i < structured.Arms.Length; i++)
+        {
+            var arm = structured.Arms[i];
+            var armNodeKeys = CollectArmNodes(nodesByKey, arm.Entry, structured.Join);
+            var tailKey = FindArmTailActionKey(proofNodes, nodesByKey, arm.Entry, structured.Join);
+            arms.Add(new WorkflowProofForkArm(
+                i,
+                arm.Label,
+                arm.Entry,
+                new EquatableArray<string>(armNodeKeys),
+                tailKey));
+        }
+
+        return new WorkflowProofFork(
+            node.Key,
+            structured.Join,
+            forkLoc,
+            new EquatableArray<WorkflowProofForkArm>(arms.ToImmutable()));
     }
 
     private static WorkflowActionReferenceModel? ToActionModel(WorkflowActionReference? reference) =>
@@ -184,16 +198,21 @@ internal sealed record WorkflowProofModel(
             }
 
             ordered.Add(current);
-            foreach (var edge in node.Edges)
-            {
-                if (edge.Target is { } target && !string.Equals(target, joinKey, StringComparison.Ordinal))
-                {
-                    queue.Enqueue(target);
-                }
-            }
+            EnqueueArmTargets(queue, node, joinKey);
         }
 
         return ordered.ToImmutableArray();
+    }
+
+    private static void EnqueueArmTargets(Queue<string> queue, NodeDefinition node, string joinKey)
+    {
+        foreach (var edge in node.Edges)
+        {
+            if (edge.Target is { } target && !string.Equals(target, joinKey, StringComparison.Ordinal))
+            {
+                queue.Enqueue(target);
+            }
+        }
     }
 
     private static string? FindArmTailActionKey(
@@ -228,24 +247,41 @@ internal sealed record WorkflowProofModel(
                 continue;
             }
 
-            foreach (var edge in node.Edges)
+            if (TryFindImmediateArmJoinTail(queue, occurrenceSet, node, current, joinKey))
             {
-                if (edge.Target is { } target)
-                {
-                    if (string.Equals(target, joinKey, StringComparison.Ordinal) && occurrenceSet.Contains(current))
-                    {
-                        return current;
-                    }
-
-                    if (!string.Equals(target, joinKey, StringComparison.Ordinal))
-                    {
-                        queue.Enqueue(target);
-                    }
-                }
+                return current;
             }
         }
 
         return lastSeen;
+    }
+
+    private static bool TryFindImmediateArmJoinTail(
+        Queue<string> queue,
+        HashSet<string> occurrenceSet,
+        NodeDefinition node,
+        string current,
+        string joinKey)
+    {
+        foreach (var edge in node.Edges)
+        {
+            if (edge.Target is not { } target)
+            {
+                continue;
+            }
+
+            if (string.Equals(target, joinKey, StringComparison.Ordinal) && occurrenceSet.Contains(current))
+            {
+                return true;
+            }
+
+            if (!string.Equals(target, joinKey, StringComparison.Ordinal))
+            {
+                queue.Enqueue(target);
+            }
+        }
+
+        return false;
     }
 }
 

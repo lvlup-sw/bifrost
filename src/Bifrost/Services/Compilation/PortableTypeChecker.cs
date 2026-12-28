@@ -202,22 +202,7 @@ internal static class PortableTypeChecker
         switch (shape.GetProperty("type").GetString())
         {
             case "object":
-                var members = new Dictionary<string, PType>(StringComparer.Ordinal);
-                foreach (var member in shape.GetProperty("properties").EnumerateObject())
-                {
-                    members[member.Name] = FromShape(member.Value);
-                }
-
-                var required = new HashSet<string>(StringComparer.Ordinal);
-                if (shape.TryGetProperty("required", out var names))
-                {
-                    foreach (var name in names.EnumerateArray())
-                    {
-                        required.Add(name.GetString()!);
-                    }
-                }
-
-                return new PType(Kind.Object, nullable, members, required, shape.GetProperty("closed").GetBoolean(), null);
+                return ReadObjectShape(shape, nullable);
             case "array":
                 return new PType(Kind.Array, nullable, null, null, true, FromShape(shape.GetProperty("items")));
             case "string":
@@ -239,6 +224,26 @@ internal static class PortableTypeChecker
             default:
                 return Scalar(Kind.Boolean, nullable);
         }
+    }
+
+    private static PType ReadObjectShape(JsonElement shape, bool nullable)
+    {
+        var members = new Dictionary<string, PType>(StringComparer.Ordinal);
+        foreach (var member in shape.GetProperty("properties").EnumerateObject())
+        {
+            members[member.Name] = FromShape(member.Value);
+        }
+
+        var required = new HashSet<string>(StringComparer.Ordinal);
+        if (shape.TryGetProperty("required", out var names))
+        {
+            foreach (var name in names.EnumerateArray())
+            {
+                required.Add(name.GetString()!);
+            }
+        }
+
+        return new PType(Kind.Object, nullable, members, required, shape.GetProperty("closed").GetBoolean(), null);
     }
 
     private static string Name(Kind kind) => kind.ToString().ToLowerInvariant();
@@ -457,7 +462,7 @@ internal static class PortableTypeChecker
 
                 var left = condition.GetProperty("left");
                 var right = condition.GetProperty("right");
-                var read = IsNull(right) ? left : IsNull(left) ? right : default;
+                var read = TryFindNullComparedOperand(left, right);
                 if (read.ValueKind != JsonValueKind.Object || read.GetProperty("kind").GetString() != "field"
                     || !inputs.TryGetValue(read.GetProperty("input").GetString()!, out var input))
                 {
@@ -477,6 +482,16 @@ internal static class PortableTypeChecker
             default:
                 return inputs;
         }
+    }
+
+    private static JsonElement TryFindNullComparedOperand(JsonElement left, JsonElement right)
+    {
+        if (IsNull(right))
+        {
+            return left;
+        }
+
+        return IsNull(left) ? right : default;
     }
 
     private static bool IsNull(JsonElement expression) =>
@@ -647,19 +662,24 @@ internal static class PortableTypeChecker
 
                 return ArrayOf(items);
             case "text":
-                foreach (var part in expression.GetProperty("parts").EnumerateArray())
-                {
-                    var type = Type(part, inputs, level + 1);
-                    if (type.Kind != Kind.Any)
-                    {
-                        Require(type, Kind.String, "text");
-                    }
-                }
-
-                return StringType;
+                return CheckTextExpression(expression, inputs, level);
             default:
                 return Update(expression, inputs, level);
         }
+    }
+
+    private static PType CheckTextExpression(JsonElement expression, Dictionary<string, PType> inputs, int level)
+    {
+        foreach (var part in expression.GetProperty("parts").EnumerateArray())
+        {
+            var type = Type(part, inputs, level + 1);
+            if (type.Kind != Kind.Any)
+            {
+                Require(type, Kind.String, "text");
+            }
+        }
+
+        return StringType;
     }
 
     /// <summary>
@@ -909,37 +929,40 @@ internal static class PortableTypeChecker
         private static string Key(JsonElement key) =>
             key.GetProperty("name").GetString() + ":" + key.GetProperty("version").GetInt32().ToString(CultureInfo.InvariantCulture);
 
-        private static IEnumerable<JsonElement> InputPaths(JsonElement expression, string input)
-        {
-            switch (expression.ValueKind)
+        private static IEnumerable<JsonElement> InputPaths(JsonElement expression, string input) =>
+            expression.ValueKind switch
             {
-                case JsonValueKind.Object:
-                    if (expression.TryGetProperty("kind", out var kind) && kind.ValueKind == JsonValueKind.String && kind.GetString() == "field"
-                        && expression.GetProperty("input").GetString() == input)
-                    {
-                        yield return expression.GetProperty("path");
-                        yield break;
-                    }
+                JsonValueKind.Object => EnumerateObjectInputPaths(expression, input),
+                JsonValueKind.Array => EnumerateArrayInputPaths(expression, input),
+                _ => [],
+            };
 
-                    foreach (var member in expression.EnumerateObject())
-                    {
-                        foreach (var found in InputPaths(member.Value, input))
-                        {
-                            yield return found;
-                        }
-                    }
+        private static IEnumerable<JsonElement> EnumerateObjectInputPaths(JsonElement expression, string input)
+        {
+            if (expression.TryGetProperty("kind", out var kind) && kind.ValueKind == JsonValueKind.String && kind.GetString() == "field"
+                && expression.GetProperty("input").GetString() == input)
+            {
+                yield return expression.GetProperty("path");
+                yield break;
+            }
 
-                    break;
-                case JsonValueKind.Array:
-                    foreach (var item in expression.EnumerateArray())
-                    {
-                        foreach (var found in InputPaths(item, input))
-                        {
-                            yield return found;
-                        }
-                    }
+            foreach (var member in expression.EnumerateObject())
+            {
+                foreach (var found in InputPaths(member.Value, input))
+                {
+                    yield return found;
+                }
+            }
+        }
 
-                    break;
+        private static IEnumerable<JsonElement> EnumerateArrayInputPaths(JsonElement expression, string input)
+        {
+            foreach (var item in expression.EnumerateArray())
+            {
+                foreach (var found in InputPaths(item, input))
+                {
+                    yield return found;
+                }
             }
         }
 
@@ -991,31 +1014,51 @@ internal static class PortableTypeChecker
                     return fault;
                 }
 
-                foreach (var job in this.jobs.Values)
+                if (this.CheckPoolSelectorJobs(key, expression, pointer, input) is { } jobFault)
                 {
-                    if (job.GetProperty("pool").GetString() != key || !this.schemas.TryGetValue(job.GetProperty("inputSchema").GetString()!, out var request))
-                    {
-                        continue;
-                    }
+                    return jobFault;
+                }
+            }
 
-                    foreach (var path in InputPaths(expression, "input"))
+            return null;
+        }
+
+        private CompilerDiagnostic? CheckPoolSelectorJobs(string? poolKey, JsonElement expression, string pointer, PType routingInput)
+        {
+            foreach (var job in this.jobs.Values)
+            {
+                if (job.GetProperty("pool").GetString() != poolKey || !this.schemas.TryGetValue(job.GetProperty("inputSchema").GetString()!, out var request))
+                {
+                    continue;
+                }
+
+                foreach (var path in InputPaths(expression, "input"))
+                {
+                    if (CheckJobSelectorPath(request, routingInput, path, pointer) is { } fault)
                     {
-                        try
-                        {
-                            if (!SameType(Field(request, path), Field(input, path)))
-                            {
-                                return Fault(TypeFault, pointer, "A job of the pool has a request whose member differs from the routing input.");
-                            }
-                        }
-                        catch (Exception error) when (error is TypeFaultException or LimitException)
-                        {
-                            return Fault(TypeFault, pointer, "A job of the pool has a request without a member that the selector reads.");
-                        }
+                        return fault;
                     }
                 }
             }
 
             return null;
+        }
+
+        private static CompilerDiagnostic? CheckJobSelectorPath(PType request, PType routingInput, JsonElement path, string pointer)
+        {
+            try
+            {
+                if (!SameType(Field(request, path), Field(routingInput, path)))
+                {
+                    return Fault(TypeFault, pointer, "A job of the pool has a request whose member differs from the routing input.");
+                }
+
+                return null;
+            }
+            catch (Exception error) when (error is TypeFaultException or LimitException)
+            {
+                return Fault(TypeFault, pointer, "A job of the pool has a request without a member that the selector reads.");
+            }
         }
 
         private CompilerDiagnostic? CheckSchedule(JsonElement schedule, string at)
@@ -1052,51 +1095,54 @@ internal static class PortableTypeChecker
             var steps = workflow.GetProperty("steps");
             for (var i = 0; i < steps.GetArrayLength(); i++)
             {
-                var step = steps[i];
-                var here = at + "/steps/" + Index(i);
-                var kind = step.GetProperty("kind").GetString();
-                PType? result = null;
-                PType? payload = null;
-                CompilerDiagnostic? fault = null;
-                switch (kind)
-                {
-                    case "Step":
-                        fault = Expect(step.GetProperty("expression"), here + "/expression", onlyState, state);
-                        break;
-                    case "Sleep":
-                        fault = this.Optional(step, "duration", here, onlyState, DurationType);
-                        break;
-                    case "Dispatch":
-                        fault = this.CheckDispatch(step.GetProperty("dispatch"), here + "/dispatch", onlyState, out result);
-                        break;
-                    case "Join":
-                        fault = this.Optional(step, "merge", here, Inputs(("state", state), ("arms", ArrayOf(Arm(state)))), state);
-                        break;
-                    case "Subworkflow":
-                        fault = this.CheckChildCall(step.GetProperty("subworkflow"), here + "/subworkflow", state);
-                        break;
-                    case "Signal":
-                        payload = this.Schema(step.GetProperty("signal"), "payloadSchema", here + "/signal", out fault);
-                        break;
-                    case "End" when step.TryGetProperty("emit", out var emit):
-                        var message = this.Schema(emit, "messageSchema", here + "/emit", out fault);
-                        if (message is not null)
-                        {
-                            fault = Expect(emit.GetProperty("projection"), here + "/emit/projection", Inputs(("state", state), ("receipt", ReceiptType)), message);
-                        }
-
-                        break;
-                }
-
-                fault ??= this.CheckRoutes(step, here, state, result, payload);
-                fault ??= this.CheckCompensation(step, here, state);
-                if (fault is not null)
+                if (this.CheckWorkflowStep(steps[i], at + "/steps/" + Index(i), state, onlyState) is { } fault)
                 {
                     return fault;
                 }
             }
 
             return this.CheckMigrations(workflow, at, state);
+        }
+
+        private CompilerDiagnostic? CheckWorkflowStep(JsonElement step, string here, PType state, Dictionary<string, PType> onlyState)
+        {
+            var kind = step.GetProperty("kind").GetString();
+            PType? result = null;
+            PType? payload = null;
+            CompilerDiagnostic? fault = null;
+            switch (kind)
+            {
+                case "Step":
+                    fault = Expect(step.GetProperty("expression"), here + "/expression", onlyState, state);
+                    break;
+                case "Sleep":
+                    fault = this.Optional(step, "duration", here, onlyState, DurationType);
+                    break;
+                case "Dispatch":
+                    fault = this.CheckDispatch(step.GetProperty("dispatch"), here + "/dispatch", onlyState, out result);
+                    break;
+                case "Join":
+                    fault = this.Optional(step, "merge", here, Inputs(("state", state), ("arms", ArrayOf(Arm(state)))), state);
+                    break;
+                case "Subworkflow":
+                    fault = this.CheckChildCall(step.GetProperty("subworkflow"), here + "/subworkflow", state);
+                    break;
+                case "Signal":
+                    payload = this.Schema(step.GetProperty("signal"), "payloadSchema", here + "/signal", out fault);
+                    break;
+                case "End" when step.TryGetProperty("emit", out var emit):
+                    var message = this.Schema(emit, "messageSchema", here + "/emit", out fault);
+                    if (message is not null)
+                    {
+                        fault = Expect(emit.GetProperty("projection"), here + "/emit/projection", Inputs(("state", state), ("receipt", ReceiptType)), message);
+                    }
+
+                    break;
+            }
+
+            fault ??= this.CheckRoutes(step, here, state, result, payload);
+            fault ??= this.CheckCompensation(step, here, state);
+            return fault;
         }
 
         private static PType Arm(PType state) =>

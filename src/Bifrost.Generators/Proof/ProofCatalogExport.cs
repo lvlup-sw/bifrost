@@ -12,6 +12,7 @@ using System.Text;
 using System.Threading;
 
 using Bifrost.Analyzers.Proof;
+using Bifrost.Analyzers.Shared;
 using Bifrost.Generators.Diagnostics;
 using Bifrost.Generators.Helpers;
 
@@ -266,7 +267,8 @@ internal static class ProofCatalogExport
             }
 
             if (attribute.ConstructorArguments.Length == 1
-                && attribute.ConstructorArguments[0].Value is string value)
+                && RoslynSymbols.TryGetConstructorArg(attribute, 0, out var arg)
+                && arg.Value is string value)
             {
                 json = value;
                 return true;

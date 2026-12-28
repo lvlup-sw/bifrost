@@ -154,8 +154,18 @@ public sealed record DurableSubmittedWork(string Tenant, string? Subkey, string 
 
     /// <summary>The admission source of the current work item, preserved across its attempts.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
-    public DurableSubmissionSource Source => this.RerunDecisionId.HasValue ? DurableSubmissionSource.Rerun :
-        this.ScheduleKey is not null ? DurableSubmissionSource.Schedule : DurableSubmissionSource.Immediate;
+    public DurableSubmissionSource Source
+    {
+        get
+        {
+            if (this.RerunDecisionId.HasValue)
+            {
+                return DurableSubmissionSource.Rerun;
+            }
+
+            return this.ScheduleKey is not null ? DurableSubmissionSource.Schedule : DurableSubmissionSource.Immediate;
+        }
+    }
 
     /// <summary>The trusted schedule key for a scheduled delivery.</summary>
     public string? ScheduleKey { get; init; }

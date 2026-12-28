@@ -162,48 +162,63 @@ public sealed class LocalScheduleEventLog : IDisposable
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         var wake = new ResettableWakeSignal();
+        using var waiterScope = new WaiterRegistrationScope(this, wake);
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var (page, ticket, isStopped) = this.ReadNextPage(service, scope, after, wake);
+            after = page.Through;
+            if (page.LostHistory || page.Items.Count != 0)
+            {
+                yield return page;
+            }
+
+            if (isStopped)
+            {
+                yield break;
+            }
+
+            await wake.WaitAsync(ticket, cancellationToken);
+        }
+    }
+
+    private (LocalScheduleEventPage Page, long Ticket, bool IsStopped) ReadNextPage(
+        string service,
+        ScheduleScope? scope,
+        long after,
+        ResettableWakeSignal wake)
+    {
         lock (this.gate)
         {
-            this.waiters.Add(wake);
+            var page = this.Page(service, scope, after);
+            bool isStopped = this.stopped;
+            long ticket = isStopped ? 0 : wake.PrepareWait();
+            return (page, ticket, isStopped);
         }
+    }
 
-        try
+    [Bifrost.Conventions.MustScopeResource]
+    [Bifrost.Conventions.ResourcePrimitive]
+    private readonly struct WaiterRegistrationScope : IDisposable
+    {
+        private readonly LocalScheduleEventLog owner;
+        private readonly ResettableWakeSignal wake;
+
+        public WaiterRegistrationScope(LocalScheduleEventLog owner, ResettableWakeSignal wake)
         {
-            while (true)
+            this.owner = owner;
+            this.wake = wake;
+            lock (owner.gate)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                LocalScheduleEventPage page;
-                long ticket = 0;
-                bool isStopped;
-                lock (this.gate)
-                {
-                    page = this.Page(service, scope, after);
-                    isStopped = this.stopped;
-                    if (!isStopped)
-                    {
-                        ticket = wake.PrepareWait();
-                    }
-                }
-
-                after = page.Through;
-                if (page.LostHistory || page.Items.Count != 0)
-                {
-                    yield return page;
-                }
-
-                if (isStopped)
-                {
-                    yield break;
-                }
-
-                await wake.WaitAsync(ticket, cancellationToken);
+                owner.waiters.Add(wake);
             }
         }
-        finally
+
+        public void Dispose()
         {
-            lock (this.gate)
+            lock (this.owner.gate)
             {
-                this.waiters.Remove(wake);
+                this.owner.waiters.Remove(this.wake);
             }
         }
     }

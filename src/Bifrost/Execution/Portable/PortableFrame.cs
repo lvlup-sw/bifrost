@@ -6,6 +6,7 @@
 
 using System.Globalization;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
@@ -543,9 +544,50 @@ internal sealed class PortableFrame
         }
     }
 
-    private static string IntegerText(in PortableValue value) => value.Kind != PortableValueKind.Integer
-        ? throw Fault(PortableFaultKind.Type, "Only an integer converts to its base-10 string.")
-        : value.IsBig ? PortableText.BigDigits(in value) : value.Small.ToString(CultureInfo.InvariantCulture);
+    private static string IntegerText(in PortableValue value)
+    {
+        if (value.Kind != PortableValueKind.Integer)
+        {
+            throw Fault(PortableFaultKind.Type, "Only an integer converts to its base-10 string.");
+        }
+
+        return value.IsBig ? PortableText.BigDigits(in value) : value.Small.ToString(CultureInfo.InvariantCulture);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ExecuteJumpIfFalse(in PortableValue value, int target, ref int at)
+    {
+        if (!Truth(in value))
+        {
+            at = target - 1;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ExecuteJumpIfFalseKeep(in PortableValue value, int target, ref int at, ref int top)
+    {
+        if (Truth(in value))
+        {
+            top--;
+        }
+        else
+        {
+            at = target - 1;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ExecuteJumpIfTrueKeep(in PortableValue value, int target, ref int at, ref int top)
+    {
+        if (Truth(in value))
+        {
+            at = target - 1;
+        }
+        else
+        {
+            top--;
+        }
+    }
 
     private static int SharedPrefix(byte[][] left, byte[][] right)
     {
@@ -637,33 +679,13 @@ internal sealed class PortableFrame
                     at = op.A - 1;
                     break;
                 case PortableOpCode.JumpIfFalse:
-                    if (!Truth(in values[--top]))
-                    {
-                        at = op.A - 1;
-                    }
-
+                    ExecuteJumpIfFalse(in values[--top], op.A, ref at);
                     break;
                 case PortableOpCode.JumpIfFalseKeep:
-                    if (Truth(in values[top - 1]))
-                    {
-                        top--;
-                    }
-                    else
-                    {
-                        at = op.A - 1;
-                    }
-
+                    ExecuteJumpIfFalseKeep(in values[top - 1], op.A, ref at, ref top);
                     break;
                 case PortableOpCode.JumpIfTrueKeep:
-                    if (Truth(in values[top - 1]))
-                    {
-                        at = op.A - 1;
-                    }
-                    else
-                    {
-                        top--;
-                    }
-
+                    ExecuteJumpIfTrueKeep(in values[top - 1], op.A, ref at, ref top);
                     break;
                 case PortableOpCode.RequireBoolean:
                     _ = Truth(in values[top - 1]);
@@ -983,32 +1005,26 @@ internal sealed class PortableFrame
 
         var current = target;
         int held = 0;
-        try
+        using var clearLocal = new LocalClearScope(this.local, ref held);
+        for (int index = 0; index < values.Length; index++)
         {
-            for (int index = 0; index < values.Length; index++)
+            var path = assignments.Paths[index];
+            if (path.Length > 1 && !this.HasParentIn(in current, this.local.AsSpan(0, held), path))
             {
-                var path = assignments.Paths[index];
-                if (path.Length > 1 && !this.HasParentIn(in current, this.local.AsSpan(0, held), path))
-                {
-                    throw Fault(PortableFaultKind.Missing, "An update sets a member of an object that is absent.");
-                }
-
-                if (held == MaximumEntries)
-                {
-                    current = this.Updated(in current, this.local.AsSpan(0, held), 0);
-                    Array.Clear(this.local, 0, held);
-                    held = 0;
-                }
-
-                this.Set(this.local, ref held, path, in values[index], assignments.Shapes[index]);
+                throw Fault(PortableFaultKind.Missing, "An update sets a member of an object that is absent.");
             }
 
-            return this.Updated(in current, this.local.AsSpan(0, held), 0);
+            if (held == MaximumEntries)
+            {
+                current = this.Updated(in current, this.local.AsSpan(0, held), 0);
+                Array.Clear(this.local, 0, held);
+                held = 0;
+            }
+
+            this.Set(this.local, ref held, path, in values[index], assignments.Shapes[index]);
         }
-        finally
-        {
-            Array.Clear(this.local, 0, held);
-        }
+
+        return this.Updated(in current, this.local.AsSpan(0, held), 0);
     }
 
     private PortableValue Updated(in PortableValue target, ReadOnlySpan<Entry> list, int floor)
@@ -1040,24 +1056,7 @@ internal sealed class PortableFrame
         Array.Copy(this.entries, 0, this.saved, 0, savedCount);
         try
         {
-            for (int index = 0; index < values.Length; index++)
-            {
-                var path = assignments.Paths[index];
-                if (path.Length > 1 && !this.HasParent(path))
-                {
-                    throw Fault(PortableFaultKind.Missing, "An update sets a member of an object that is absent.");
-                }
-
-                if (this.count == MaximumEntries)
-                {
-                    this.root = this.Updated(in this.root, this.entries.AsSpan(0, this.count), 0);
-                    Array.Clear(this.entries, 0, this.count);
-                    this.count = 0;
-                    this.replaced = true;
-                }
-
-                this.Set(this.entries, ref this.count, path, in values[index], assignments.Shapes[index]);
-            }
+            this.ApplyAssignmentsCore(assignments, values);
         }
         catch
         {
@@ -1071,6 +1070,29 @@ internal sealed class PortableFrame
         finally
         {
             Array.Clear(this.saved, 0, savedCount);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void ApplyAssignmentsCore(PortableAssignments assignments, ReadOnlySpan<PortableValue> values)
+    {
+        for (int index = 0; index < values.Length; index++)
+        {
+            var path = assignments.Paths[index];
+            if (path.Length > 1 && !this.HasParent(path))
+            {
+                throw Fault(PortableFaultKind.Missing, "An update sets a member of an object that is absent.");
+            }
+
+            if (this.count == MaximumEntries)
+            {
+                this.root = this.Updated(in this.root, this.entries.AsSpan(0, this.count), 0);
+                Array.Clear(this.entries, 0, this.count);
+                this.count = 0;
+                this.replaced = true;
+            }
+
+            this.Set(this.entries, ref this.count, path, in values[index], assignments.Shapes[index]);
         }
     }
 
@@ -1129,11 +1151,13 @@ internal sealed class PortableFrame
                 return;
             }
 
-            if (shared == path.Length)
+            if (shared != path.Length)
             {
-                list[index--] = list[--held];
-                list[held] = default;
+                continue;
             }
+
+            list[index--] = list[--held];
+            list[held] = default;
         }
 
         list[held++] = new Entry(path, value, shape);
@@ -1168,33 +1192,7 @@ internal sealed class PortableFrame
         while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
         {
             int nameStart = (int)reader.TokenStartIndex;
-            int exact = -1;
-            byte[]? under = null;
-            bool repeated = false;
-            for (int index = 0; index < list.Length; index++)
-            {
-                ref readonly var entry = ref list[index];
-                if (!this.Belongs(in entry, floor, depth) || !reader.ValueTextEquals(entry.Path[depth]))
-                {
-                    continue;
-                }
-
-                if ((done & (1UL << index)) != 0)
-                {
-                    repeated = true;
-                    continue;
-                }
-
-                done |= 1UL << index;
-                if (entry.Path.Length == depth + 1)
-                {
-                    exact = index;
-                }
-                else
-                {
-                    under = entry.Path[depth];
-                }
-            }
+            this.ClassifyPropertyEntries(ref reader, list, floor, depth, ref done, out int exact, out byte[]? under, out bool repeated);
 
             reader.Read();
             int valueStart = (int)reader.TokenStartIndex;
@@ -1574,6 +1572,56 @@ internal sealed class PortableFrame
         this.Limit(value.Length);
         value.CopyTo(this.Reserve(value.Length));
         this.used += value.Length;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void ClassifyPropertyEntries(
+        ref Utf8JsonReader reader,
+        ReadOnlySpan<Entry> list,
+        int floor,
+        int depth,
+        ref ulong done,
+        out int exact,
+        out byte[]? under,
+        out bool repeated)
+    {
+        exact = -1;
+        under = null;
+        repeated = false;
+        for (int index = 0; index < list.Length; index++)
+        {
+            ref readonly var entry = ref list[index];
+            if (!this.Belongs(in entry, floor, depth) || !reader.ValueTextEquals(entry.Path[depth]))
+            {
+                continue;
+            }
+
+            if ((done & (1UL << index)) != 0)
+            {
+                repeated = true;
+                continue;
+            }
+
+            done |= 1UL << index;
+            if (entry.Path.Length == depth + 1)
+            {
+                exact = index;
+            }
+            else
+            {
+                under = entry.Path[depth];
+            }
+        }
+    }
+
+    [Bifrost.Conventions.MustScopeResource]
+    [Bifrost.Conventions.ResourcePrimitive]
+    private readonly ref struct LocalClearScope(Entry[] local, ref int held) : IDisposable
+    {
+        private readonly Entry[] local = local;
+        private readonly ref int held = ref held;
+
+        public void Dispose() => Array.Clear(this.local, 0, this.held);
     }
 
     /// <summary>One changed member: its path, its new value and the schema of its place.</summary>

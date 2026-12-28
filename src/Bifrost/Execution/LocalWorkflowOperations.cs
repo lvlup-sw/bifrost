@@ -273,36 +273,29 @@ internal sealed class LocalWorkflowEntry
     {
         ArgumentNullException.ThrowIfNull(signal);
         ArgumentException.ThrowIfNullOrWhiteSpace(deliveryKey);
-        await this.Lifetime.Signals.WaitAsync(cancellationToken);
-        try
+        using var signalLease = await this.Lifetime.Signals.AcquireAsync(cancellationToken);
+        var key = (signal.Name, deliveryKey);
+        if (!this.deliveries.Contains(key))
         {
-            var key = (signal.Name, deliveryKey);
-            if (!this.deliveries.Contains(key))
+            if (this.Execution.IsCompleted)
             {
-                if (this.Execution.IsCompleted)
-                {
-                    return WorkflowSignalDisposition.Ignored;
-                }
-
-                if (this.deliveries.Count >= this.capacity)
-                {
-                    throw new InvalidOperationException("Local signal capacity exhausted. Increase AddLocalWorkflows capacity.");
-                }
+                return WorkflowSignalDisposition.Ignored;
             }
 
-            var delivery = await this.runner.SignalAsync(this.Identity.Workflow, this.scope, this.signals, signal, payload,
-                deliveryKey, cancellationToken);
-            if (delivery is WorkflowSignalDisposition.Buffered or WorkflowSignalDisposition.Consumed)
+            if (this.deliveries.Count >= this.capacity)
             {
-                this.deliveries.Add(key);
+                throw new InvalidOperationException("Local signal capacity exhausted. Increase AddLocalWorkflows capacity.");
             }
+        }
 
-            return delivery;
-        }
-        finally
+        var delivery = await this.runner.SignalAsync(this.Identity.Workflow, this.scope, this.signals, signal, payload,
+            deliveryKey, cancellationToken);
+        if (delivery is WorkflowSignalDisposition.Buffered or WorkflowSignalDisposition.Consumed)
         {
-            this.Lifetime.Signals.Release();
+            this.deliveries.Add(key);
         }
+
+        return delivery;
     }
 
     private async Task<LocalWorkflowJsonResult> ExecuteAsync()

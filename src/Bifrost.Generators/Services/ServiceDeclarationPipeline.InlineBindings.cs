@@ -27,20 +27,7 @@ internal static partial class ServiceDeclarationPipeline
         else
         {
             var names = new HashSet<string>(inline.Parameters.Select(p => p.Name), StringComparer.Ordinal);
-            parameters = inline.Parameters.Select(p =>
-            {
-                var parameterName = p.Name;
-                if (p.IsDiscard)
-                {
-                    parameterName = "discard" + p.Ordinal.ToString(CultureInfo.InvariantCulture);
-                    while (!names.Add(parameterName))
-                    {
-                        parameterName += "_";
-                    }
-                }
-
-                return p.Type.ToDisplayString(BindingTypeFormat) + " @" + parameterName;
-            });
+            parameters = inline.Parameters.Select(p => FormatInlineParameter(p, names));
             returnType = inline.ReturnType;
         }
 
@@ -49,6 +36,21 @@ internal static partial class ServiceDeclarationPipeline
             .Append(' ').Append(name).Append('(').Append(string.Join(", ", parameters)).Append(") => ")
             .Append(expression).Append(";\n");
         return new(name, false, null);
+    }
+
+    private static string FormatInlineParameter(IParameterSymbol parameter, HashSet<string> names)
+    {
+        var parameterName = parameter.Name;
+        if (parameter.IsDiscard)
+        {
+            parameterName = "discard" + parameter.Ordinal.ToString(CultureInfo.InvariantCulture);
+            while (!names.Add(parameterName))
+            {
+                parameterName += "_";
+            }
+        }
+
+        return parameter.Type.ToDisplayString(BindingTypeFormat) + " @" + parameterName;
     }
 
     /// <summary>
@@ -134,9 +136,18 @@ internal static partial class ServiceDeclarationPipeline
     /// Renders one part of an interpolated string as a term of a concatenation. An integer is written with the invariant
     /// culture, which is the form of the portable <c>integer-to-string</c> operator.
     /// </summary>
-    private static string RenderPart(Node part) => part.Type?.SpecialType == SpecialType.System_String
-        ? " + " + (part.Kind == OperationKind.Literal ? Literal(part.Constant) : "(" + RenderInline(part) + ")")
-        : " + (" + RenderInline(part) + ").ToString(" + Invariant + ")";
+    private static string RenderPart(Node part)
+    {
+        if (part.Type?.SpecialType != SpecialType.System_String)
+        {
+            return " + (" + RenderInline(part) + ").ToString(" + Invariant + ")";
+        }
+
+        var stringTerm = part.Kind == OperationKind.Literal
+            ? Literal(part.Constant)
+            : "(" + RenderInline(part) + ")";
+        return " + " + stringTerm;
+    }
 
     private static string Literal(object? value) => value switch
     {

@@ -475,16 +475,7 @@ internal static class MinimalJsonReader
 
             if (c == '\\')
             {
-                if (sb is null)
-                {
-                    var prefixLength = cursor.Position - 1 - start;
-                    sb = new StringBuilder(prefixLength + 16);
-                    if (prefixLength > 0)
-                    {
-                        cursor.AppendSlice(sb, start, prefixLength);
-                    }
-                }
-
+                sb ??= CreatePrefixedBuilder(ref cursor, start);
                 sb.Append(ParseEscape(ref cursor));
                 continue;
             }
@@ -496,6 +487,18 @@ internal static class MinimalJsonReader
 
             sb?.Append(c);
         }
+    }
+
+    private static StringBuilder CreatePrefixedBuilder(ref Cursor cursor, int start)
+    {
+        var prefixLength = cursor.Position - 1 - start;
+        var builder = new StringBuilder(prefixLength + 16);
+        if (prefixLength > 0)
+        {
+            cursor.AppendSlice(builder, start, prefixLength);
+        }
+
+        return builder;
     }
 
     private static char ParseEscape(ref Cursor cursor)

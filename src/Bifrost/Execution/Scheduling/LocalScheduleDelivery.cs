@@ -358,14 +358,8 @@ public sealed class LocalScheduleDelivery
     private async Task<bool> RunDueAsync(int limit, LocalScheduleHealth? health, CancellationToken cancellationToken)
     {
         await this.pass.WaitAsync(cancellationToken);
-        try
-        {
-            return await this.RunPassAsync(limit, health, cancellationToken);
-        }
-        finally
-        {
-            this.pass.Release();
-        }
+        using var passScope = new PassLeaseScope(this.pass);
+        return await this.RunPassAsync(limit, health, cancellationToken);
     }
 
     private async Task<bool> RunPassAsync(int limit, LocalScheduleHealth? health, CancellationToken cancellationToken)
@@ -380,32 +374,49 @@ public sealed class LocalScheduleDelivery
                 return index > 0 || (await this.journal.ReadDueAsync(this.bindings.Service, this.clock.GetUtcNow(), 1, cancellationToken)).Count > 0;
             }
 
-            try
-            {
-                var binding = this.bindings.Resolve(claim.Occurrence);
-                if (binding is null)
-                {
-                    if (await this.journal.SettleAsync(claim, ScheduleSettlement.Reconcile, this.clock.GetUtcNow(), cancellationToken: cancellationToken))
-                    {
-                        health?.RecordOffer(success: false);
-                    }
-
-                    continue;
-                }
-
-                var offer = binding.Prepare(claim.Occurrence, this.targets);
-                if (this.journal.OfferLocal(claim, this.clock.GetUtcNow(), TimeSpan.FromSeconds(1), offer, cancellationToken) is { } settlement)
-                {
-                    health?.RecordOffer(settlement == ScheduleSettlement.Delivered);
-                }
-            }
-            catch (Exception) when (!cancellationToken.IsCancellationRequested)
-            {
-                health?.RecordOffer(success: false);
-                throw;
-            }
+            await this.DeliverClaimAsync(claim, health, cancellationToken);
         }
 
         return true;
+    }
+
+    private async Task DeliverClaimAsync(ScheduleDeliveryClaim claim, LocalScheduleHealth? health, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await this.DeliverClaimCoreAsync(claim, health, cancellationToken);
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            health?.RecordOffer(success: false);
+            throw;
+        }
+    }
+
+    private async Task DeliverClaimCoreAsync(ScheduleDeliveryClaim claim, LocalScheduleHealth? health, CancellationToken cancellationToken)
+    {
+        var binding = this.bindings.Resolve(claim.Occurrence);
+        if (binding is null)
+        {
+            if (await this.journal.SettleAsync(claim, ScheduleSettlement.Reconcile, this.clock.GetUtcNow(), cancellationToken: cancellationToken))
+            {
+                health?.RecordOffer(success: false);
+            }
+
+            return;
+        }
+
+        var offer = binding.Prepare(claim.Occurrence, this.targets);
+        if (this.journal.OfferLocal(claim, this.clock.GetUtcNow(), TimeSpan.FromSeconds(1), offer, cancellationToken) is { } settlement)
+        {
+            health?.RecordOffer(settlement == ScheduleSettlement.Delivered);
+        }
+    }
+
+    [Bifrost.Conventions.MustScopeResource]
+    [Bifrost.Conventions.ResourcePrimitive]
+    private readonly struct PassLeaseScope(SemaphoreSlim pass) : IDisposable
+    {
+        public void Dispose() => pass.Release();
     }
 }

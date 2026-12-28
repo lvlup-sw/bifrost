@@ -196,25 +196,33 @@ internal sealed class LocalWorkHistory(int terminalLimit)
             counters.Add(state, 1);
         }
 
-        if (state is LocalWorkState.Succeeded or LocalWorkState.Failed or LocalWorkState.Cancelled or LocalWorkState.Abandoned)
+        if (state is not (LocalWorkState.Succeeded or LocalWorkState.Failed or LocalWorkState.Cancelled or LocalWorkState.Abandoned))
         {
-            this.terminal.Enqueue(workId);
-            if (this.terminal.Count > terminalLimit)
-            {
-                var evicted = this.terminal.Dequeue();
-                if (this.items.Remove(evicted, out var evictedItem) &&
-                    this.countsByTenant.TryGetValue(evictedItem.Tenant, out var evictedCounters))
-                {
-                    evictedCounters.Add(evictedItem.Current.State, -1);
-                    if (evictedCounters.IsEmpty)
-                    {
-                        this.countsByTenant.Remove(evictedItem.Tenant);
-                    }
-                }
+            return;
+        }
 
-                this.commands.Remove(evicted);
+        this.terminal.Enqueue(workId);
+        if (this.terminal.Count <= terminalLimit)
+        {
+            return;
+        }
+
+        this.EvictTerminalItem(this.terminal.Dequeue());
+    }
+
+    private void EvictTerminalItem(Guid evicted)
+    {
+        if (this.items.Remove(evicted, out var evictedItem) &&
+            this.countsByTenant.TryGetValue(evictedItem.Tenant, out var evictedCounters))
+        {
+            evictedCounters.Add(evictedItem.Current.State, -1);
+            if (evictedCounters.IsEmpty)
+            {
+                this.countsByTenant.Remove(evictedItem.Tenant);
             }
         }
+
+        this.commands.Remove(evicted);
     }
 
     internal LocalWorkSnapshot? Find(string tenant, Guid workId) =>

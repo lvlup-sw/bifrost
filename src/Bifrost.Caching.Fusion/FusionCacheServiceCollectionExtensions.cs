@@ -106,54 +106,13 @@ public static class FusionCacheServiceCollectionExtensions
         if (options.HasRedisL2)
         {
             cacheConnectionKey = CacheConnectionKey;
-            services.AddKeyedSingleton(CacheConnectionKey, (_, _) =>
-                options.ConnectionMultiplexerFactory is { } factory
-                    ? new SharedRedisConnection(factory, owned: false)
-                    : SharedRedisConnection.FromConfiguration(
-                        SharedRedisConnection.BuildConfiguration(options.RedisConnectionString!, options, "cache")));
-
-            services.AddStackExchangeRedisCache(redis =>
-            {
-                if (!string.IsNullOrWhiteSpace(options.RedisInstanceName))
-                {
-                    redis.InstanceName = options.RedisInstanceName;
-                }
-            });
-            if (options.ConnectionMultiplexerFactory is { } hostFactory && IsRedisCacheForceReconnectEnabled())
-            {
-                services.AddOptions<RedisCacheOptions>().Configure(redis =>
-                    redis.ConnectionMultiplexerFactory = async () => NonOwningConnectionMultiplexer.Wrap(await hostFactory()));
-            }
-            else if (IsRedisCacheForceReconnectEnabled())
-            {
-                var l2Configuration = SharedRedisConnection.BuildConfiguration(options.RedisConnectionString!, options, "cache");
-                services.AddOptions<RedisCacheOptions>().Configure(redis =>
-                    redis.ConnectionMultiplexerFactory = async () => await ConnectionMultiplexer.ConnectAsync(l2Configuration));
-            }
-            else
-            {
-                services.AddOptions<RedisCacheOptions>().Configure<IServiceProvider>((redis, sp) =>
-                    redis.ConnectionMultiplexerFactory = ResolveConnection(sp, CacheConnectionKey).GetSharedAsync);
-            }
+            ConfigureRedisL2(services, options);
         }
 
         if (options.EnableRedisBackplane
             && (cacheConnectionKey is not null || options.HasSeparateBackplane))
         {
-            var backplaneConnectionKey = cacheConnectionKey;
-            if (options.HasSeparateBackplane)
-            {
-                backplaneConnectionKey = BackplaneConnectionKey;
-                services.AddKeyedSingleton(BackplaneConnectionKey, (_, _) =>
-                    options.BackplaneConnectionMultiplexerFactory is { } backplaneFactory
-                        ? new SharedRedisConnection(backplaneFactory, owned: false)
-                        : SharedRedisConnection.FromConfiguration(
-                            SharedRedisConnection.BuildConfiguration(options.BackplaneRedisConnectionString!, options, "backplane")));
-            }
-
-            services.AddFusionCacheStackExchangeRedisBackplane(_ => { });
-            services.AddOptions<RedisBackplaneOptions>().Configure<IServiceProvider>((backplane, sp) =>
-                backplane.ConnectionMultiplexerFactory = ResolveConnection(sp, backplaneConnectionKey!).GetSharedAsync);
+            ConfigureRedisBackplane(services, options, cacheConnectionKey);
         }
 
         if (options.EnableDistributedLocker)
@@ -225,6 +184,103 @@ public static class FusionCacheServiceCollectionExtensions
     /// </summary>
     internal static bool IsRedisCacheForceReconnectEnabled() =>
         AppContext.TryGetSwitch(RedisCacheForceReconnectSwitch, out var enabled) && enabled;
+
+    private static void ConfigureRedisL2(IServiceCollection services, BifrostFusionCacheOptions options)
+    {
+        services.AddKeyedSingleton(
+            CacheConnectionKey,
+            (_, _) => CreateCacheConnection(options));
+
+        services.AddStackExchangeRedisCache(redis =>
+        {
+            if (!string.IsNullOrWhiteSpace(options.RedisInstanceName))
+            {
+                redis.InstanceName = options.RedisInstanceName;
+            }
+        });
+
+        if (options.ConnectionMultiplexerFactory is { } hostFactory && IsRedisCacheForceReconnectEnabled())
+        {
+            ConfigureNonOwningReconnectFactory(services, hostFactory);
+            return;
+        }
+
+        if (IsRedisCacheForceReconnectEnabled())
+        {
+            var connectionString = options.RedisConnectionString
+                ?? throw new InvalidOperationException("RedisConnectionString is required when Redis L2 is enabled.");
+            var l2Configuration = SharedRedisConnection.BuildConfiguration(connectionString, options, "cache");
+            ConfigureStandaloneReconnectFactory(services, l2Configuration);
+            return;
+        }
+
+        services.AddOptions<RedisCacheOptions>().Configure<IServiceProvider>((redis, sp) =>
+            redis.ConnectionMultiplexerFactory = ResolveConnection(sp, CacheConnectionKey).GetSharedAsync);
+    }
+
+    private static void ConfigureNonOwningReconnectFactory(
+        IServiceCollection services,
+        Func<Task<IConnectionMultiplexer>> hostFactory) =>
+        services.AddOptions<RedisCacheOptions>().Configure(redis =>
+            redis.ConnectionMultiplexerFactory = async () => NonOwningConnectionMultiplexer.Wrap(await hostFactory()));
+
+    private static void ConfigureStandaloneReconnectFactory(
+        IServiceCollection services,
+        ConfigurationOptions l2Configuration) =>
+        services.AddOptions<RedisCacheOptions>().Configure(redis =>
+            redis.ConnectionMultiplexerFactory = async () => await ConnectionMultiplexer.ConnectAsync(l2Configuration));
+
+    private static void ConfigureRedisBackplane(
+        IServiceCollection services,
+        BifrostFusionCacheOptions options,
+        object? cacheConnectionKey)
+    {
+        var backplaneConnectionKey = cacheConnectionKey;
+        if (options.HasSeparateBackplane)
+        {
+            backplaneConnectionKey = BackplaneConnectionKey;
+            RegisterSeparateBackplaneConnection(services, options);
+        }
+
+        var resolvedKey = backplaneConnectionKey
+            ?? throw new InvalidOperationException("Backplane connection key must be resolved.");
+        services.AddFusionCacheStackExchangeRedisBackplane(_ => { });
+        services.AddOptions<RedisBackplaneOptions>().Configure<IServiceProvider>((backplane, sp) =>
+            backplane.ConnectionMultiplexerFactory = ResolveConnection(sp, resolvedKey).GetSharedAsync);
+    }
+
+    private static void RegisterSeparateBackplaneConnection(
+        IServiceCollection services,
+        BifrostFusionCacheOptions options) =>
+        services.AddKeyedSingleton(
+            BackplaneConnectionKey,
+            (_, _) => CreateBackplaneConnection(options));
+
+    private static SharedRedisConnection CreateCacheConnection(BifrostFusionCacheOptions options)
+    {
+        if (options.ConnectionMultiplexerFactory is { } factory)
+        {
+            return new SharedRedisConnection(factory, owned: false);
+        }
+
+        var connectionString = options.RedisConnectionString
+            ?? throw new InvalidOperationException("RedisConnectionString is required when Redis L2 is enabled.");
+        return SharedRedisConnection.FromConfiguration(
+            SharedRedisConnection.BuildConfiguration(connectionString, options, "cache"));
+    }
+
+    private static SharedRedisConnection CreateBackplaneConnection(BifrostFusionCacheOptions options)
+    {
+        if (options.BackplaneConnectionMultiplexerFactory is { } backplaneFactory)
+        {
+            return new SharedRedisConnection(backplaneFactory, owned: false);
+        }
+
+        var connectionString = options.BackplaneRedisConnectionString
+            ?? throw new InvalidOperationException("BackplaneRedisConnectionString is required for a separate backplane.");
+        return SharedRedisConnection.FromConfiguration(
+            SharedRedisConnection.BuildConfiguration(connectionString, options, "backplane"));
+    }
 
     private static SharedRedisConnection ResolveConnection(IServiceProvider services, object key) =>
         services.GetRequiredKeyedService<SharedRedisConnection>(key);

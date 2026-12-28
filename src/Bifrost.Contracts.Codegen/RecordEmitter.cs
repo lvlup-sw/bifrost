@@ -99,19 +99,7 @@ public static class RecordEmitter
         {
             var fileName = Path.GetFileName(schemaFile);
             var text = await File.ReadAllTextAsync(schemaFile);
-            foreach (var (memberFile, family, root) in ContractFamilies.Expand(fileName, text))
-            {
-                using var parsed = JsonDocument.Parse(root);
-                if (!docs.TryAdd(memberFile, SchemaDoc.Classify(memberFile, parsed.RootElement)))
-                {
-                    throw new InvalidOperationException($"{fileName}: member {memberFile} is declared twice.");
-                }
-
-                if (family is not null)
-                {
-                    familyOf[memberFile] = family;
-                }
-            }
+            ExpandSchemaFile(fileName, text, docs, familyOf);
         }
 
         var armToUnion = BuildArmIndex(docs);
@@ -135,13 +123,7 @@ public static class RecordEmitter
 
             if (familyOf.TryGetValue(doc.FileName, out var family))
             {
-                if (!familySources.TryGetValue(family, out var members))
-                {
-                    members = [];
-                    familySources[family] = members;
-                }
-
-                members.Add(source);
+                AddFamilySource(familySources, family, source);
                 continue;
             }
 
@@ -180,6 +162,41 @@ public static class RecordEmitter
         return 0;
     }
 
+    private static void ExpandSchemaFile(
+        string fileName,
+        string text,
+        Dictionary<string, SchemaDoc> docs,
+        Dictionary<string, string> familyOf)
+    {
+        foreach (var (memberFile, family, root) in ContractFamilies.Expand(fileName, text))
+        {
+            using var parsed = JsonDocument.Parse(root);
+            if (!docs.TryAdd(memberFile, SchemaDoc.Classify(memberFile, parsed.RootElement)))
+            {
+                throw new InvalidOperationException($"{fileName}: member {memberFile} is declared twice.");
+            }
+
+            if (family is not null)
+            {
+                familyOf[memberFile] = family;
+            }
+        }
+    }
+
+    private static void AddFamilySource(
+        SortedDictionary<string, List<GeneratedSource>> familySources,
+        string family,
+        GeneratedSource source)
+    {
+        if (!familySources.TryGetValue(family, out var members))
+        {
+            members = [];
+            familySources[family] = members;
+        }
+
+        members.Add(source);
+    }
+
     /// <summary>
     /// True for the AGWF catalog schemas owned by <see cref="AgwfCatalogEmitter"/>
     /// (the <c>AgwfCode</c> enum and every <c>AgwfEntry*</c> data model).
@@ -211,36 +228,55 @@ public static class RecordEmitter
                 ValidateStructuralUnion(doc, docs);
             }
 
-            foreach (var armFile in doc.UnionArmRefs)
-            {
-                if (!docs.TryGetValue(armFile, out var arm))
-                {
-                    continue;
-                }
-
-                if (doc.Kind == SchemaKind.StructuralUnion)
-                {
-                    if (arm.Kind != SchemaKind.Record || !arm.Closed)
-                    {
-                        throw new InvalidOperationException($"Structural union {doc.TypeName} requires closed object arms.");
-                    }
-
-                    index[armFile] = new ArmBinding(doc.TypeName, null, null);
-                    continue;
-                }
-
-                var discriminator = arm.Properties
-                    .FirstOrDefault(p => string.Equals(p.WireName, discriminatorName, StringComparison.Ordinal))
-                    ?.ConstValue;
-
-                if (discriminator is not null)
-                {
-                    index[armFile] = new ArmBinding(doc.TypeName, discriminatorName, discriminator);
-                }
-            }
+            IndexUnionArms(index, doc, docs, discriminatorName);
         }
 
         return index;
+    }
+
+    private static void IndexUnionArms(
+        Dictionary<string, ArmBinding> index,
+        SchemaDoc doc,
+        IReadOnlyDictionary<string, SchemaDoc> docs,
+        string? discriminatorName)
+    {
+        foreach (var armFile in doc.UnionArmRefs)
+        {
+            if (!docs.TryGetValue(armFile, out var arm))
+            {
+                continue;
+            }
+
+            if (doc.Kind == SchemaKind.StructuralUnion)
+            {
+                if (arm.Kind != SchemaKind.Record || !arm.Closed)
+                {
+                    throw new InvalidOperationException($"Structural union {doc.TypeName} requires closed object arms.");
+                }
+
+                index[armFile] = new ArmBinding(doc.TypeName, null, null);
+                continue;
+            }
+
+            var discriminator = FindDiscriminatorConst(arm, discriminatorName);
+            if (discriminator is not null)
+            {
+                index[armFile] = new ArmBinding(doc.TypeName, discriminatorName, discriminator);
+            }
+        }
+    }
+
+    private static string? FindDiscriminatorConst(SchemaDoc arm, string? discriminatorName)
+    {
+        foreach (var property in arm.Properties)
+        {
+            if (string.Equals(property.WireName, discriminatorName, StringComparison.Ordinal))
+            {
+                return property.ConstValue;
+            }
+        }
+
+        return null;
     }
 
     // Candidate = a property pinned to a const on EVERY arm.
@@ -563,15 +599,10 @@ public static class RecordEmitter
                 .ToList()
             : [];
         var nonWhitespaceProperties = emitProps
-            .Select(property => new
-            {
-                Property = property,
-                RequiresNonWhitespace = string.Equals(
-                    property.Pattern,
-                    ContainsNonWhitespacePattern,
-                    StringComparison.Ordinal),
-            })
-            .Where(item => item.RequiresNonWhitespace)
+            .Where(property => string.Equals(
+                property.Pattern,
+                ContainsNonWhitespacePattern,
+                StringComparison.Ordinal))
             .ToList();
         var constrainedProperties = emitProps
             .Where(p => (doc.Validated && (p.ConstValue is not null || p.IntegerConst is not null))
@@ -669,97 +700,120 @@ public static class RecordEmitter
 
         if (requiresValidation)
         {
-            sb.AppendLine();
-            sb.AppendLine("    void IJsonOnDeserialized.OnDeserialized() =>");
-            sb.AppendLine("        ValidateRequiredReferences();");
-            sb.AppendLine();
-            sb.AppendLine("    void IJsonOnSerializing.OnSerializing() =>");
-            sb.AppendLine("        ValidateRequiredReferences();");
-            sb.AppendLine();
-            sb.AppendLine("    private void ValidateRequiredReferences()");
-            sb.AppendLine("    {");
-            foreach (var property in validatedReferenceProperties)
-            {
-                sb.Append("        global::Bifrost.Contracts.ContractJsonValidation.")
-                    .Append(property.IsArray ? "RequireNoNullElements" : "RequireNotNull")
-                    .Append('(').Append(ToPascalCase(property.WireName)).Append(", \"")
-                    .Append(doc.TypeName).Append('.').Append(property.WireName).AppendLine("\");");
-            }
-
-            foreach (var property in constrainedProperties)
-            {
-                var name = ToPascalCase(property.WireName);
-                var condition = property.ConstValue is not null
-                    ? $"{name} != {JsonSerializer.Serialize(property.ConstValue)}"
-                    : property.IntegerConst is not null
-                        ? $"{name} != {property.IntegerConst.Value.ToString(CultureInfo.InvariantCulture)}"
-                        : $"{name} is not null && {name}.Length < {property.MinLength}";
-                sb.Append("        if (").Append(condition).AppendLine(")");
-                sb.AppendLine("        {");
-                sb.Append("            throw new global::System.Text.Json.JsonException(\"")
-                    .Append(doc.TypeName).Append('.').Append(property.WireName)
-                    .AppendLine(" violates its declared constraint.\");");
-                sb.AppendLine("        }");
-            }
-
-            foreach (var item in nonWhitespaceProperties)
-            {
-                var property = item.Property;
-                if (item.RequiresNonWhitespace)
-                {
-                    sb.Append("        global::Bifrost.Contracts.ContractJsonValidation.RequireNonWhitespace(")
-                        .Append(ToPascalCase(property.WireName)).Append(", \"")
-                        .Append(doc.TypeName).Append('.').Append(property.WireName)
-                        .Append("\", required: ").Append(property.Required ? "true" : "false")
-                        .AppendLine(");");
-                }
-            }
-
-            foreach (var (property, item) in constrainedItemProperties)
-            {
-                var name = ToPascalCase(property.WireName);
-                var wire = doc.TypeName + "." + property.WireName;
-                if (item.Pattern == ContainsNonWhitespacePattern)
-                {
-                    sb.Append("        global::Bifrost.Contracts.ContractJsonValidation.RequireNonWhitespaceElements(")
-                        .Append(name).Append(", \"").Append(wire).AppendLine("\");");
-                }
-
-                if (item.MinLength is not null && !(item.MinLength <= 1 && item.Pattern == ContainsNonWhitespacePattern))
-                {
-                    sb.Append("        global::Bifrost.Contracts.ContractJsonValidation.RequireElementMinLength(")
-                        .Append(name).Append(", ").Append(item.MinLength.Value.ToString(CultureInfo.InvariantCulture))
-                        .Append(", \"").Append(wire).AppendLine("\");");
-                }
-
-                if (property.UniqueItems)
-                {
-                    sb.Append("        global::Bifrost.Contracts.ContractJsonValidation.RequireUniqueElements(")
-                        .Append(name).Append(", \"").Append(wire).AppendLine("\");");
-                }
-            }
-
-            if (string.Equals(doc.TypeName, "ActionPropertyReferenceV1", StringComparison.Ordinal))
-            {
-                sb.AppendLine(
-                    "        global::Bifrost.Contracts.ContractJsonValidation.RequireEnumTypeName("
-                    + "ScalarKind == ActionPredicateScalarKindV1.Enum, EnumTypeName, "
-                    + "\"ActionPropertyReferenceV1.enumTypeName\");");
-            }
-
-            if (doc.TypeName == "ActionPropertyReferenceV2")
-            {
-                sb.AppendLine("        if ((EnumTypeName is not null) != (ScalarKind == ActionPredicateScalarKindV1.Enum))");
-                sb.AppendLine("        {");
-                sb.AppendLine("            throw new global::System.Text.Json.JsonException(\"enumTypeName is required exactly for enum properties.\");");
-                sb.AppendLine("        }");
-            }
-
-            sb.AppendLine("    }");
+            EmitValidationMethods(
+                sb,
+                doc,
+                validatedReferenceProperties,
+                constrainedProperties,
+                nonWhitespaceProperties,
+                constrainedItemProperties);
         }
 
         sb.AppendLine("}");
         return new GeneratedSource(usings, sb.ToString());
+    }
+
+    private static void EmitValidationMethods(
+        StringBuilder sb,
+        SchemaDoc doc,
+        IReadOnlyList<PropertyInfo> validatedReferenceProperties,
+        IReadOnlyList<PropertyInfo> constrainedProperties,
+        IReadOnlyList<PropertyInfo> nonWhitespaceProperties,
+        IReadOnlyList<(PropertyInfo Property, (string? Pattern, int? MinLength) Item)> constrainedItemProperties)
+    {
+        sb.AppendLine();
+        sb.AppendLine("    void IJsonOnDeserialized.OnDeserialized() =>");
+        sb.AppendLine("        ValidateRequiredReferences();");
+        sb.AppendLine();
+        sb.AppendLine("    void IJsonOnSerializing.OnSerializing() =>");
+        sb.AppendLine("        ValidateRequiredReferences();");
+        sb.AppendLine();
+        sb.AppendLine("    private void ValidateRequiredReferences()");
+        sb.AppendLine("    {");
+        foreach (var property in validatedReferenceProperties)
+        {
+            sb.Append("        global::Bifrost.Contracts.ContractJsonValidation.")
+                .Append(property.IsArray ? "RequireNoNullElements" : "RequireNotNull")
+                .Append('(').Append(ToPascalCase(property.WireName)).Append(", \"")
+                .Append(doc.TypeName).Append('.').Append(property.WireName).AppendLine("\");");
+        }
+
+        foreach (var property in constrainedProperties)
+        {
+            var condition = BuildPropertyConstraintCondition(ToPascalCase(property.WireName), property);
+            sb.Append("        if (").Append(condition).AppendLine(")");
+            sb.AppendLine("        {");
+            sb.Append("            throw new global::System.Text.Json.JsonException(\"")
+                .Append(doc.TypeName).Append('.').Append(property.WireName)
+                .AppendLine(" violates its declared constraint.\");");
+            sb.AppendLine("        }");
+        }
+
+        foreach (var property in nonWhitespaceProperties)
+        {
+            sb.Append("        global::Bifrost.Contracts.ContractJsonValidation.RequireNonWhitespace(")
+                .Append(ToPascalCase(property.WireName)).Append(", \"")
+                .Append(doc.TypeName).Append('.').Append(property.WireName)
+                .Append("\", required: ").Append(property.Required ? "true" : "false")
+                .AppendLine(");");
+        }
+
+        foreach (var (property, item) in constrainedItemProperties)
+        {
+            var name = ToPascalCase(property.WireName);
+            var wire = doc.TypeName + "." + property.WireName;
+            if (item.Pattern == ContainsNonWhitespacePattern)
+            {
+                sb.Append("        global::Bifrost.Contracts.ContractJsonValidation.RequireNonWhitespaceElements(")
+                    .Append(name).Append(", \"").Append(wire).AppendLine("\");");
+            }
+
+            if (item.MinLength is not null && !(item.MinLength <= 1 && item.Pattern == ContainsNonWhitespacePattern))
+            {
+                sb.Append("        global::Bifrost.Contracts.ContractJsonValidation.RequireElementMinLength(")
+                    .Append(name).Append(", ").Append(item.MinLength.Value.ToString(CultureInfo.InvariantCulture))
+                    .Append(", \"").Append(wire).AppendLine("\");");
+            }
+
+            if (property.UniqueItems)
+            {
+                sb.Append("        global::Bifrost.Contracts.ContractJsonValidation.RequireUniqueElements(")
+                    .Append(name).Append(", \"").Append(wire).AppendLine("\");");
+            }
+        }
+
+        if (string.Equals(doc.TypeName, "ActionPropertyReferenceV1", StringComparison.Ordinal))
+        {
+            sb.AppendLine(
+                "        global::Bifrost.Contracts.ContractJsonValidation.RequireEnumTypeName("
+                + "ScalarKind == ActionPredicateScalarKindV1.Enum, EnumTypeName, "
+                + "\"ActionPropertyReferenceV1.enumTypeName\");");
+        }
+
+        if (doc.TypeName == "ActionPropertyReferenceV2")
+        {
+            sb.AppendLine("        if ((EnumTypeName is not null) != (ScalarKind == ActionPredicateScalarKindV1.Enum))");
+            sb.AppendLine("        {");
+            sb.AppendLine("            throw new global::System.Text.Json.JsonException(\"enumTypeName is required exactly for enum properties.\");");
+            sb.AppendLine("        }");
+        }
+
+        sb.AppendLine("    }");
+    }
+
+    private static string BuildPropertyConstraintCondition(string name, PropertyInfo property)
+    {
+        if (property.ConstValue is not null)
+        {
+            return $"{name} != {JsonSerializer.Serialize(property.ConstValue)}";
+        }
+
+        if (property.IntegerConst is not null)
+        {
+            return $"{name} != {property.IntegerConst.Value.ToString(CultureInfo.InvariantCulture)}";
+        }
+
+        return $"{name} is not null && {name}.Length < {property.MinLength}";
     }
 
     // A $ref to a record/open-object is a reference type; an enum ref
@@ -824,33 +878,35 @@ public static class RecordEmitter
         string refName, IReadOnlyDictionary<string, SchemaDoc> docs, out bool isEnum)
     {
         isEnum = false;
-        if (docs.TryGetValue(refName, out var target))
+        if (!docs.TryGetValue(refName, out var target))
         {
-            switch (target.Kind)
-            {
-                case SchemaKind.Enum:
-                    isEnum = true;
-                    return target.TypeName;
-                case SchemaKind.Record:
-                case SchemaKind.DiscriminatedUnion:
-                case SchemaKind.StructuralUnion:
-                    return target.TypeName;
-            }
+            return "object";
+        }
 
-            if (target.MapValueRef is not null)
-            {
-                return $"IReadOnlyDictionary<string, {ResolveRef(target.MapValueRef, docs, out _)}>";
-            }
+        switch (target.Kind)
+        {
+            case SchemaKind.Enum:
+                isEnum = true;
+                return target.TypeName;
+            case SchemaKind.Record:
+            case SchemaKind.DiscriminatedUnion:
+            case SchemaKind.StructuralUnion:
+                return target.TypeName;
+        }
 
-            if (target.MapValueScalar is not null)
-            {
-                return $"IReadOnlyDictionary<string, {MapScalar(target.MapValueScalar)}>";
-            }
+        if (target.MapValueRef is not null)
+        {
+            return $"IReadOnlyDictionary<string, {ResolveRef(target.MapValueRef, docs, out _)}>";
+        }
 
-            if (target.UnderlyingScalarType is not null)
-            {
-                return MapScalar(target.UnderlyingScalarType);
-            }
+        if (target.MapValueScalar is not null)
+        {
+            return $"IReadOnlyDictionary<string, {MapScalar(target.MapValueScalar)}>";
+        }
+
+        if (target.UnderlyingScalarType is not null)
+        {
+            return MapScalar(target.UnderlyingScalarType);
         }
 
         return "object";
@@ -1275,36 +1331,7 @@ public static class RecordEmitter
                 && pt.ValueKind == JsonValueKind.String
                 && pt.GetString() == "array")
             {
-                string? itemRef = null;
-                string? itemScalar = null;
-                string? itemPattern = null;
-                int? itemMinLength = null;
-                if (prop.TryGetProperty("items", out var items))
-                {
-                    if (items.TryGetProperty("$ref", out var iref))
-                    {
-                        itemRef = Path.GetFileName(iref.GetString());
-                    }
-                    else if (items.TryGetProperty("type", out var itype))
-                    {
-                        itemScalar = itype.GetString();
-                        itemPattern = ReadPattern(items);
-                        itemMinLength = items.TryGetProperty("minLength", out var itemLength) ? itemLength.GetInt32() : null;
-                    }
-                }
-
-                return new PropertyInfo
-                {
-                    WireName = wireName,
-                    Description = description,
-                    Required = required,
-                    IsArray = true,
-                    ItemRef = itemRef,
-                    ItemScalarType = itemScalar,
-                    ItemPattern = itemPattern,
-                    ItemMinLength = itemMinLength,
-                    UniqueItems = prop.TryGetProperty("uniqueItems", out var unique) && unique.ValueKind == JsonValueKind.True,
-                };
+                return ReadArrayProperty(wireName, description, prop, required);
             }
 
             if (prop.TryGetProperty("$ref", out var refEl))
@@ -1352,6 +1379,44 @@ public static class RecordEmitter
                 IsWideInteger = isWideInteger,
                 Pattern = ReadPattern(prop),
                 MinLength = prop.TryGetProperty("minLength", out var length) ? length.GetInt32() : null,
+            };
+        }
+
+        private static PropertyInfo ReadArrayProperty(
+            string wireName,
+            string? description,
+            JsonElement prop,
+            bool required)
+        {
+            string? itemRef = null;
+            string? itemScalar = null;
+            string? itemPattern = null;
+            int? itemMinLength = null;
+            if (prop.TryGetProperty("items", out var items))
+            {
+                if (items.TryGetProperty("$ref", out var iref))
+                {
+                    itemRef = Path.GetFileName(iref.GetString());
+                }
+                else if (items.TryGetProperty("type", out var itype))
+                {
+                    itemScalar = itype.GetString();
+                    itemPattern = ReadPattern(items);
+                    itemMinLength = items.TryGetProperty("minLength", out var itemLength) ? itemLength.GetInt32() : null;
+                }
+            }
+
+            return new PropertyInfo
+            {
+                WireName = wireName,
+                Description = description,
+                Required = required,
+                IsArray = true,
+                ItemRef = itemRef,
+                ItemScalarType = itemScalar,
+                ItemPattern = itemPattern,
+                ItemMinLength = itemMinLength,
+                UniqueItems = prop.TryGetProperty("uniqueItems", out var unique) && unique.ValueKind == JsonValueKind.True,
             };
         }
 

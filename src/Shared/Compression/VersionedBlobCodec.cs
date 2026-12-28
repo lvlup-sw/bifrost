@@ -390,63 +390,56 @@ internal static class VersionedBlobCodec
             throw new InvalidDataException("Truncated Brotli-compressed blob payload.");
         }
 
-        BrotliDecoder decoder = default;
-        try
+        using BrotliDecoder decoder = default;
+        ReadOnlySpan<byte> remaining = compressed;
+        var status = OperationStatus.DestinationTooSmall;
+        int nextRequestSize = Math.Max(256, compressed.Length * 2);
+
+        while (status != OperationStatus.Done)
         {
-            ReadOnlySpan<byte> remaining = compressed;
-            var status = OperationStatus.DestinationTooSmall;
-            int nextRequestSize = Math.Max(256, compressed.Length * 2);
+            Span<byte> output = destination.GetSpan(nextRequestSize);
+            status = decoder.Decompress(remaining, output, out int bytesConsumed, out int bytesWritten);
 
-            while (status != OperationStatus.Done)
+            if (bytesWritten > 0)
             {
-                Span<byte> output = destination.GetSpan(nextRequestSize);
-                status = decoder.Decompress(remaining, output, out int bytesConsumed, out int bytesWritten);
-
-                if (bytesWritten > 0)
+                if (destination.WrittenCount + bytesWritten > maxDecompressedBytes)
                 {
-                    if (destination.WrittenCount + bytesWritten > maxDecompressedBytes)
+                    throw new InvalidDataException(
+                        $"Decompressed blob exceeds maximum allowed size of {maxDecompressedBytes} bytes.");
+                }
+
+                destination.Advance(bytesWritten);
+            }
+
+            remaining = remaining[bytesConsumed..];
+
+            switch (status)
+            {
+                case OperationStatus.Done:
+                    if (!remaining.IsEmpty)
                     {
-                        throw new InvalidDataException(
-                            $"Decompressed blob exceeds maximum allowed size of {maxDecompressedBytes} bytes.");
+                        throw new InvalidDataException("Trailing bytes found after Brotli-compressed stream.");
                     }
 
-                    destination.Advance(bytesWritten);
-                }
+                    break;
 
-                remaining = remaining[bytesConsumed..];
+                case OperationStatus.DestinationTooSmall:
+                    nextRequestSize = Math.Max(4096, Math.Min(maxDecompressedBytes - destination.WrittenCount + 1, output.Length * 2));
+                    break;
 
-                switch (status)
-                {
-                    case OperationStatus.Done:
-                        if (!remaining.IsEmpty)
-                        {
-                            throw new InvalidDataException("Trailing bytes found after Brotli-compressed stream.");
-                        }
+                case OperationStatus.NeedMoreData:
+                    if (remaining.IsEmpty)
+                    {
+                        throw new InvalidDataException("Truncated Brotli-compressed blob payload.");
+                    }
 
-                        break;
+                    nextRequestSize = 4096;
+                    break;
 
-                    case OperationStatus.DestinationTooSmall:
-                        nextRequestSize = Math.Max(4096, Math.Min(maxDecompressedBytes - destination.WrittenCount + 1, output.Length * 2));
-                        break;
-
-                    case OperationStatus.NeedMoreData:
-                        if (remaining.IsEmpty)
-                        {
-                            throw new InvalidDataException("Truncated Brotli-compressed blob payload.");
-                        }
-
-                        nextRequestSize = 4096;
-                        break;
-
-                    case OperationStatus.InvalidData:
-                    default:
-                        throw new InvalidDataException("Corrupt Brotli-compressed blob payload.");
-                }
+                case OperationStatus.InvalidData:
+                default:
+                    throw new InvalidDataException("Corrupt Brotli-compressed blob payload.");
             }
-        }
-        finally
-        {
-            decoder.Dispose();
         }
     }
 

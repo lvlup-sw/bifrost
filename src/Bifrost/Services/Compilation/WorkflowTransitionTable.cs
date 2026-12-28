@@ -83,23 +83,32 @@ public sealed class WorkflowTransitionTable
         {
             var node = workflow.Nodes[i];
             int loopSlotIndex = node.Kind == NodeKind.Loop ? loopCount++ : -1;
-            CompiledForkPlan? compiledFork = null;
-            if (allArraysInitialized && node.Kind == NodeKind.Fork && StructuredWorkflowFork.Resolve(map, node) is { } forkPlan)
-            {
-                var armIndices = new int[forkPlan.Arms.Length];
-                for (int a = 0; a < armIndices.Length; a++)
-                {
-                    armIndices[a] = ResolveIndex(indexMap, forkPlan.Arms[a].Entry);
-                }
-
-                compiledFork = new CompiledForkPlan(forkPlan, ResolveIndex(indexMap, forkPlan.Join), armIndices);
-            }
-
+            CompiledForkPlan? compiledFork = BuildCompiledFork(map, indexMap, node, allArraysInitialized);
             slots[i] = BuildNodeSlot(node, indexMap, loopSlotIndex, allArraysInitialized, compiledFork);
         }
 
         this._slots = slots;
         this.LoopCount = loopCount;
+    }
+
+    private static CompiledForkPlan? BuildCompiledFork(
+        Dictionary<string, NodeDefinition> map,
+        Dictionary<string, int> indexMap,
+        NodeDefinition node,
+        bool allArraysInitialized)
+    {
+        if (!allArraysInitialized || node.Kind != NodeKind.Fork || StructuredWorkflowFork.Resolve(map, node) is not { } forkPlan)
+        {
+            return null;
+        }
+
+        var armIndices = new int[forkPlan.Arms.Length];
+        for (int a = 0; a < armIndices.Length; a++)
+        {
+            armIndices[a] = ResolveIndex(indexMap, forkPlan.Arms[a].Entry);
+        }
+
+        return new CompiledForkPlan(forkPlan, ResolveIndex(indexMap, forkPlan.Join), armIndices);
     }
 
     /// <summary>The versioned workflow key.</summary>
@@ -256,27 +265,27 @@ public sealed class WorkflowTransitionTable
         in JsonElement state,
         out int targetIndex)
     {
-        if (slot.IsBranchPrevalidated)
+        if (!slot.IsBranchPrevalidated)
         {
-            var cases = slot.BranchCaseEdges;
-            var targets = slot.BranchCaseTargets;
-            for (int i = 0; i < cases.Length; i++)
-            {
-                var candidate = cases[i];
-                if (functions.Guard(candidate.Function!, node, i, in state))
-                {
-                    targetIndex = targets[i];
-                    return candidate;
-                }
-            }
-
-            targetIndex = slot.OtherwiseTarget;
-            return slot.OtherwiseEdge!;
+            var selected = SelectBranchUnvalidated(slot.Definition, node, ref functions, in state);
+            targetIndex = this.ResolveTargetIndex(selected.Target);
+            return selected;
         }
 
-        var selected = SelectBranchUnvalidated(slot.Definition, node, ref functions, in state);
-        targetIndex = this.ResolveTargetIndex(selected.Target);
-        return selected;
+        var cases = slot.BranchCaseEdges;
+        var targets = slot.BranchCaseTargets;
+        for (int i = 0; i < cases.Length; i++)
+        {
+            var candidate = cases[i];
+            if (functions.Guard(candidate.Function!, node, i, in state))
+            {
+                targetIndex = targets[i];
+                return candidate;
+            }
+        }
+
+        targetIndex = slot.OtherwiseTarget;
+        return slot.OtherwiseEdge!;
     }
 
     /// <summary>Selects the next iteration of a loop, or its exit when the guard is false or the loop is at its limit.</summary>
@@ -533,123 +542,22 @@ public sealed class WorkflowTransitionTable
                 compiledFork: null);
         }
 
-        EdgeDefinition?[]? edgesByKind = null;
-        int[]? targetsByKind = null;
-        if (node.Edges.Length > 0)
-        {
-            edgesByKind = new EdgeDefinition?[EdgeKindSlotCount];
-            targetsByKind = new int[EdgeKindSlotCount];
-            for (int k = 0; k < EdgeKindSlotCount; k++)
-            {
-                targetsByKind[k] = -1;
-            }
-
-            foreach (var edge in node.Edges)
-            {
-                if (edge is not null && (uint)edge.Kind < EdgeKindSlotCount && edgesByKind[(int)edge.Kind] is null)
-                {
-                    int slot = (int)edge.Kind;
-                    edgesByKind[slot] = edge;
-                    targetsByKind[slot] = ResolveIndex(indexMap, edge.Target);
-                }
-            }
-        }
-
-        bool isBranchPrevalidated = false;
-        EdgeDefinition[] branchCaseEdges = Array.Empty<EdgeDefinition>();
-        int[] branchCaseTargets = Array.Empty<int>();
-        EdgeDefinition? otherwiseEdge = null;
-        int otherwiseTarget = -1;
-        if (node.Kind == NodeKind.Branch)
-        {
-            var cases = new List<EdgeDefinition>(node.Edges.Length);
-            bool valid = true;
-            foreach (var edge in node.Edges)
-            {
-                if (edge is null)
-                {
-                    valid = false;
-                    break;
-                }
-
-                if (edge.Kind == EdgeKind.Otherwise)
-                {
-                    otherwiseEdge = edge;
-                    otherwiseTarget = ResolveIndex(indexMap, edge.Target);
-                    break;
-                }
-
-                if (edge.Kind != EdgeKind.Case || edge.Function is null)
-                {
-                    valid = false;
-                    break;
-                }
-
-                cases.Add(edge);
-            }
-
-            if (valid && otherwiseEdge is not null)
-            {
-                isBranchPrevalidated = true;
-                if (cases.Count > 0)
-                {
-                    branchCaseEdges = cases.ToArray();
-                    branchCaseTargets = new int[branchCaseEdges.Length];
-                    for (int c = 0; c < branchCaseEdges.Length; c++)
-                    {
-                        branchCaseTargets[c] = ResolveIndex(indexMap, branchCaseEdges[c].Target);
-                    }
-                }
-            }
-        }
-
-        bool isLoopPrevalidated = false;
-        int loopMaxIterations = 0;
-        EdgeDefinition? iterateEdge = null;
-        int iterateTarget = -1;
-        EdgeDefinition? exitEdge = null;
-        int exitTarget = -1;
-        if (node.Kind == NodeKind.Loop && node.MaxIterations is > 0)
-        {
-            bool valid = true;
-            foreach (var edge in node.Edges)
-            {
-                if (edge is null)
-                {
-                    valid = false;
-                    break;
-                }
-
-                if (edge.Kind == EdgeKind.Iterate)
-                {
-                    if (iterateEdge is not null)
-                    {
-                        valid = false;
-                        break;
-                    }
-
-                    iterateEdge = edge;
-                }
-                else if (edge.Kind == EdgeKind.Exit)
-                {
-                    if (exitEdge is not null)
-                    {
-                        valid = false;
-                        break;
-                    }
-
-                    exitEdge = edge;
-                }
-            }
-
-            if (valid && iterateEdge is { Function: not null } && exitEdge is not null)
-            {
-                isLoopPrevalidated = true;
-                loopMaxIterations = node.MaxIterations.Value;
-                iterateTarget = ResolveIndex(indexMap, iterateEdge.Target);
-                exitTarget = ResolveIndex(indexMap, exitEdge.Target);
-            }
-        }
+        BuildEdgesByKind(node.Edges, indexMap, out var edgesByKind, out var targetsByKind);
+        bool isBranchPrevalidated = TryPrevalidateBranch(
+            node,
+            indexMap,
+            out var branchCaseEdges,
+            out var branchCaseTargets,
+            out var otherwiseEdge,
+            out var otherwiseTarget);
+        bool isLoopPrevalidated = TryPrevalidateLoop(
+            node,
+            indexMap,
+            out var loopMaxIterations,
+            out var iterateEdge,
+            out var iterateTarget,
+            out var exitEdge,
+            out var exitTarget);
 
         return new NodeSlot(
             node.Key,
@@ -671,6 +579,172 @@ public sealed class WorkflowTransitionTable
             exitTarget,
             hasPrecomputedFork,
             compiledFork);
+    }
+
+    private static void BuildEdgesByKind(
+        ImmutableArray<EdgeDefinition> edges,
+        Dictionary<string, int> indexMap,
+        out EdgeDefinition?[]? edgesByKind,
+        out int[]? targetsByKind)
+    {
+        if (edges.Length == 0)
+        {
+            edgesByKind = null;
+            targetsByKind = null;
+            return;
+        }
+
+        edgesByKind = new EdgeDefinition?[EdgeKindSlotCount];
+        targetsByKind = new int[EdgeKindSlotCount];
+        for (int k = 0; k < EdgeKindSlotCount; k++)
+        {
+            targetsByKind[k] = -1;
+        }
+
+        foreach (var edge in edges)
+        {
+            if (edge is null || (uint)edge.Kind >= EdgeKindSlotCount || edgesByKind[(int)edge.Kind] is not null)
+            {
+                continue;
+            }
+
+            int slot = (int)edge.Kind;
+            edgesByKind[slot] = edge;
+            targetsByKind[slot] = ResolveIndex(indexMap, edge.Target);
+        }
+    }
+
+    private static bool TryPrevalidateBranch(
+        NodeDefinition node,
+        Dictionary<string, int> indexMap,
+        out EdgeDefinition[] branchCaseEdges,
+        out int[] branchCaseTargets,
+        out EdgeDefinition? otherwiseEdge,
+        out int otherwiseTarget)
+    {
+        branchCaseEdges = Array.Empty<EdgeDefinition>();
+        branchCaseTargets = Array.Empty<int>();
+        otherwiseEdge = null;
+        otherwiseTarget = -1;
+        if (node.Kind != NodeKind.Branch)
+        {
+            return false;
+        }
+
+        var cases = new List<EdgeDefinition>(node.Edges.Length);
+        foreach (var edge in node.Edges)
+        {
+            if (edge is null)
+            {
+                return false;
+            }
+
+            if (edge.Kind == EdgeKind.Otherwise)
+            {
+                otherwiseEdge = edge;
+                otherwiseTarget = ResolveIndex(indexMap, edge.Target);
+                break;
+            }
+
+            if (edge.Kind != EdgeKind.Case || edge.Function is null)
+            {
+                return false;
+            }
+
+            cases.Add(edge);
+        }
+
+        if (otherwiseEdge is null)
+        {
+            return false;
+        }
+
+        if (cases.Count == 0)
+        {
+            return true;
+        }
+
+        branchCaseEdges = cases.ToArray();
+        branchCaseTargets = new int[branchCaseEdges.Length];
+        for (int c = 0; c < branchCaseEdges.Length; c++)
+        {
+            branchCaseTargets[c] = ResolveIndex(indexMap, branchCaseEdges[c].Target);
+        }
+
+        return true;
+    }
+
+    private static bool TryPrevalidateLoop(
+        NodeDefinition node,
+        Dictionary<string, int> indexMap,
+        out int loopMaxIterations,
+        out EdgeDefinition? iterateEdge,
+        out int iterateTarget,
+        out EdgeDefinition? exitEdge,
+        out int exitTarget)
+    {
+        loopMaxIterations = 0;
+        iterateEdge = null;
+        iterateTarget = -1;
+        exitEdge = null;
+        exitTarget = -1;
+        if (node.Kind != NodeKind.Loop || node.MaxIterations is not { } maxIterations || maxIterations <= 0)
+        {
+            return false;
+        }
+
+        foreach (var edge in node.Edges)
+        {
+            if (!TryClassifyLoopEdge(edge, ref iterateEdge, ref exitEdge))
+            {
+                return false;
+            }
+        }
+
+        if (iterateEdge is not { Function: not null } || exitEdge is null)
+        {
+            return false;
+        }
+
+        loopMaxIterations = maxIterations;
+        iterateTarget = ResolveIndex(indexMap, iterateEdge.Target);
+        exitTarget = ResolveIndex(indexMap, exitEdge.Target);
+        return true;
+    }
+
+    private static bool TryClassifyLoopEdge(
+        EdgeDefinition? edge,
+        ref EdgeDefinition? iterateEdge,
+        ref EdgeDefinition? exitEdge)
+    {
+        if (edge is null)
+        {
+            return false;
+        }
+
+        if (edge.Kind == EdgeKind.Iterate)
+        {
+            if (iterateEdge is not null)
+            {
+                return false;
+            }
+
+            iterateEdge = edge;
+            return true;
+        }
+
+        if (edge.Kind != EdgeKind.Exit)
+        {
+            return true;
+        }
+
+        if (exitEdge is not null)
+        {
+            return false;
+        }
+
+        exitEdge = edge;
+        return true;
     }
 
     private NodeDefinition RequireKind(string node, NodeKind kind)

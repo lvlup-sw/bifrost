@@ -43,16 +43,11 @@ internal static class TopSlotArena
     internal static ulong[] Allocate(int stripeCount, out int alignedBaseOffset)
     {
         ulong[] arena = new ulong[(stripeCount * StrideWords) + 8];
-        GCHandle pin = GCHandle.Alloc(arena, GCHandleType.Pinned);
         int padWords;
-        try
+        using (var pin = new PinnedArenaScope(arena))
         {
-            nint addr0 = pin.AddrOfPinnedObject();
+            nint addr0 = pin.Address;
             padWords = (int)(((64 - (addr0 & 63)) & 63) >> 3);
-        }
-        finally
-        {
-            pin.Free();
         }
 
         alignedBaseOffset = padWords;
@@ -62,6 +57,18 @@ internal static class TopSlotArena
         }
 
         return arena;
+    }
+
+    [Bifrost.Conventions.ResourcePrimitive]
+    private readonly struct PinnedArenaScope : IDisposable
+    {
+        private readonly GCHandle _pin;
+
+        public PinnedArenaScope(ulong[] arena) => _pin = GCHandle.Alloc(arena, GCHandleType.Pinned);
+
+        public nint Address => _pin.AddrOfPinnedObject();
+
+        public void Dispose() => _pin.Free();
     }
 }
 
@@ -200,41 +207,17 @@ internal static class TopSlot<TPriority>
         if (UsesPacked32)
         {
             ulong word = Volatile.Read(ref slot);
-            if ((word & TopSlotArena.TopWriterBit) == 0UL)
-            {
-                if ((word & TopSlotArena.TopEmptyBit) != 0UL)
-                {
-                    top = default!;
-                    empty = true;
-                    return true;
-                }
-
-                top = Unpack32((uint)(word >> 32));
-                empty = false;
-                return true;
-            }
-
-            return TryReadInlineSpin(ref slot, out top, out empty);
+            return (word & TopSlotArena.TopWriterBit) == 0UL
+                ? DecodeSettledPacked32(word, out top, out empty)
+                : TryReadInlineSpin(ref slot, out top, out empty);
         }
 
         if (UsesAtomic64)
         {
             ulong word = Volatile.Read(ref slot);
-            if ((word & TopSlotArena.TopWriterBit) == 0UL)
-            {
-                if ((word & TopSlotArena.TopEmptyBit) != 0UL)
-                {
-                    top = default!;
-                    empty = true;
-                    return true;
-                }
-
-                top = Unsafe.BitCast<ulong, TPriority>(Volatile.Read(ref Unsafe.Add(ref slot, 1)));
-                empty = false;
-                return true;
-            }
-
-            return TryReadInlineSpin(ref slot, out top, out empty);
+            return (word & TopSlotArena.TopWriterBit) == 0UL
+                ? DecodeSettledAtomic64(ref slot, word, out top, out empty)
+                : TryReadInlineSpin(ref slot, out top, out empty);
         }
 
         return TryReadSeqlockInline(ref slot, out top, out empty) ||
@@ -247,48 +230,58 @@ internal static class TopSlot<TPriority>
         if (UsesPacked32)
         {
             ulong word = Volatile.Read(ref slot);
-            if ((word & TopSlotArena.TopWriterBit) == 0UL)
-            {
-                if ((word & TopSlotArena.TopEmptyBit) != 0UL)
-                {
-                    top = default!;
-                    empty = true;
-                    return true;
-                }
-
-                top = Unpack32((uint)(word >> 32));
-                empty = false;
-                return true;
-            }
-
-            top = default!;
-            empty = false;
-            return false;
+            return (word & TopSlotArena.TopWriterBit) == 0UL
+                ? DecodeSettledPacked32(word, out top, out empty)
+                : FailInlineRead(out top, out empty);
         }
 
         if (UsesAtomic64)
         {
             ulong word = Volatile.Read(ref slot);
-            if ((word & TopSlotArena.TopWriterBit) == 0UL)
-            {
-                if ((word & TopSlotArena.TopEmptyBit) != 0UL)
-                {
-                    top = default!;
-                    empty = true;
-                    return true;
-                }
-
-                top = Unsafe.BitCast<ulong, TPriority>(Volatile.Read(ref Unsafe.Add(ref slot, 1)));
-                empty = false;
-                return true;
-            }
-
-            top = default!;
-            empty = false;
-            return false;
+            return (word & TopSlotArena.TopWriterBit) == 0UL
+                ? DecodeSettledAtomic64(ref slot, word, out top, out empty)
+                : FailInlineRead(out top, out empty);
         }
 
         return TryReadSeqlockInline(ref slot, out top, out empty);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool DecodeSettledPacked32(ulong word, out TPriority top, out bool empty)
+    {
+        if ((word & TopSlotArena.TopEmptyBit) != 0UL)
+        {
+            top = default!;
+            empty = true;
+            return true;
+        }
+
+        top = Unpack32((uint)(word >> 32));
+        empty = false;
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool DecodeSettledAtomic64(ref ulong slot, ulong word, out TPriority top, out bool empty)
+    {
+        if ((word & TopSlotArena.TopEmptyBit) != 0UL)
+        {
+            top = default!;
+            empty = true;
+            return true;
+        }
+
+        top = Unsafe.BitCast<ulong, TPriority>(Volatile.Read(ref Unsafe.Add(ref slot, 1)));
+        empty = false;
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool FailInlineRead(out TPriority top, out bool empty)
+    {
+        top = default!;
+        empty = false;
+        return false;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -336,24 +329,13 @@ internal static class TopSlot<TPriority>
             ulong word = Volatile.Read(ref slot);
             if ((word & TopSlotArena.TopWriterBit) == 0UL)
             {
-                if ((word & TopSlotArena.TopEmptyBit) != 0UL)
-                {
-                    top = default!;
-                    empty = true;
-                    return true;
-                }
-
-                top = UsesPacked32
-                    ? Unpack32((uint)(word >> 32))
-                    : Unsafe.BitCast<ulong, TPriority>(Volatile.Read(ref Unsafe.Add(ref slot, 1)));
-                empty = false;
-                return true;
+                return UsesPacked32
+                    ? DecodeSettledPacked32(word, out top, out empty)
+                    : DecodeSettledAtomic64(ref slot, word, out top, out empty);
             }
         }
 
-        top = default!;
-        empty = false;
-        return false;
+        return FailInlineRead(out top, out empty);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -367,22 +349,22 @@ internal static class TopSlot<TPriority>
             return true;
         }
 
-        if ((before & TopSlotArena.TopWriterBit) == 0UL)
+        if ((before & TopSlotArena.TopWriterBit) != 0UL)
         {
-            TPriority candidate = Unsafe.As<ulong, TPriority>(ref Unsafe.Add(ref slot, 1));
-            Volatile.ReadBarrier();
-            ulong after = Volatile.Read(ref slot);
-            if (before == after)
-            {
-                top = candidate;
-                empty = false;
-                return true;
-            }
+            return FailInlineRead(out top, out empty);
         }
 
-        top = default!;
-        empty = false;
-        return false;
+        TPriority candidate = Unsafe.As<ulong, TPriority>(ref Unsafe.Add(ref slot, 1));
+        Volatile.ReadBarrier();
+        ulong after = Volatile.Read(ref slot);
+        if (before == after)
+        {
+            top = candidate;
+            empty = false;
+            return true;
+        }
+
+        return FailInlineRead(out top, out empty);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

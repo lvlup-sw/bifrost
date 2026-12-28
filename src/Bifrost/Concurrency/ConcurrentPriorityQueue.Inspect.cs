@@ -5,9 +5,9 @@
 // =============================================================================
 
 using System.Diagnostics.CodeAnalysis;
-using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using Bifrost.Collections;
 
 namespace Bifrost.Concurrency;
 
@@ -32,53 +32,9 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 break;
             }
 
-            if (!UsesIndirectStorage)
+            if (TryPeekWinner(winner, scannedMin, readVolatile, out element, out priority))
             {
-                StripeStorage<TElement, TPriority>[] direct = _directQueues!;
-                StripeStorage<TElement, TPriority> stripe = readVolatile ? Volatile.Read(ref direct[winner]) : direct[winner];
-                if (!stripe.TryEnterLock())
-                {
-                    continue;
-                }
-
-                try
-                {
-                    if (stripe.TryPeekLiveMin(out TElement rootElement, out TPriority rootPriority) &&
-                        CompareEffective(rootPriority, scannedMin) <= 0)
-                    {
-                        element = rootElement;
-                        priority = rootPriority;
-                        return true;
-                    }
-                }
-                finally
-                {
-                    stripe.ExitLock();
-                }
-            }
-            else
-            {
-                StripeStorage<int, TPriority>[] indirect = _indirectQueues!;
-                StripeStorage<int, TPriority> stripe = readVolatile ? Volatile.Read(ref indirect[winner]) : indirect[winner];
-                if (!stripe.TryEnterLock())
-                {
-                    continue;
-                }
-
-                try
-                {
-                    if (stripe.TryPeekLiveMin(out int rootHandle, out TPriority rootPriority) &&
-                        CompareEffective(rootPriority, scannedMin) <= 0)
-                    {
-                        element = _payloadSlabs![winner].Read(rootHandle);
-                        priority = rootPriority;
-                        return true;
-                    }
-                }
-                finally
-                {
-                    stripe.ExitLock();
-                }
+                return true;
             }
         }
 
@@ -100,70 +56,175 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 break;
             }
 
-            if (!UsesIndirectStorage)
+            if (TryDequeueWinner(winner, hasRunnerUp, runnerUp, readVolatile, out element, out priority))
             {
-                StripeStorage<TElement, TPriority>[] direct = _directQueues!;
-                StripeStorage<TElement, TPriority> stripe = readVolatile ? Volatile.Read(ref direct[winner]) : direct[winner];
-                if (!stripe.TryEnterLock())
-                {
-                    continue;
-                }
-
-                try
-                {
-                    bool revalidated =
-                        stripe.TryPeekLiveMin(out _, out TPriority rootPriority) &&
-                        (!hasRunnerUp || CompareEffective(rootPriority, runnerUp) <= 0);
-                    if (!revalidated)
-                    {
-                        continue;
-                    }
-
-                    if (stripe.PopHeldRoot(out element, out priority) == SubQueuePopStatus.Success)
-                    {
-                        return true;
-                    }
-                }
-                finally
-                {
-                    stripe.ExitLock();
-                }
-            }
-            else
-            {
-                StripeStorage<int, TPriority>[] indirect = _indirectQueues!;
-                StripeStorage<int, TPriority> stripe = readVolatile ? Volatile.Read(ref indirect[winner]) : indirect[winner];
-                if (!stripe.TryEnterLock())
-                {
-                    continue;
-                }
-
-                try
-                {
-                    bool revalidated =
-                        stripe.TryPeekLiveMin(out _, out TPriority rootPriority) &&
-                        (!hasRunnerUp || CompareEffective(rootPriority, runnerUp) <= 0);
-                    if (!revalidated)
-                    {
-                        continue;
-                    }
-
-                    if (stripe.PopHeldRoot(out int handle, out priority) == SubQueuePopStatus.Success)
-                    {
-                        element = _payloadSlabs![winner].Consume(handle);
-                        return true;
-                    }
-                }
-                finally
-                {
-                    stripe.ExitLock();
-                }
+                return true;
             }
         }
 
         element = default;
         priority = default;
         return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryPeekWinner(
+        int winner,
+        TPriority scannedMin,
+        bool readVolatile,
+        [MaybeNullWhen(false)] out TElement element,
+        [MaybeNullWhen(false)] out TPriority priority)
+    {
+        if (!UsesIndirectStorage)
+        {
+            return TryPeekDirectWinner(winner, scannedMin, readVolatile, out element, out priority);
+        }
+
+        return TryPeekIndirectWinner(winner, scannedMin, readVolatile, out element, out priority);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryDequeueWinner(
+        int winner,
+        bool hasRunnerUp,
+        TPriority runnerUp,
+        bool readVolatile,
+        [MaybeNullWhen(false)] out TElement element,
+        [MaybeNullWhen(false)] out TPriority priority)
+    {
+        if (!UsesIndirectStorage)
+        {
+            return TryDequeueDirectWinner(winner, hasRunnerUp, runnerUp, readVolatile, out element, out priority);
+        }
+
+        return TryDequeueIndirectWinner(winner, hasRunnerUp, runnerUp, readVolatile, out element, out priority);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryPeekDirectWinner(
+        int winner,
+        TPriority scannedMin,
+        bool readVolatile,
+        [MaybeNullWhen(false)] out TElement element,
+        [MaybeNullWhen(false)] out TPriority priority)
+    {
+        StripeStorage<TElement, TPriority>[] direct = _directQueues!;
+        StripeStorage<TElement, TPriority> stripe = readVolatile ? Volatile.Read(ref direct[winner]) : direct[winner];
+        if (!stripe.TryEnterLock())
+        {
+            element = default;
+            priority = default;
+            return false;
+        }
+
+        using var lockScope = new StripeStorage<TElement, TPriority>.LockScope(stripe);
+        if (stripe.TryPeekLiveMin(out TElement rootElement, out TPriority rootPriority) &&
+            CompareEffective(rootPriority, scannedMin) <= 0)
+        {
+            element = rootElement;
+            priority = rootPriority;
+            return true;
+        }
+
+        element = default;
+        priority = default;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryPeekIndirectWinner(
+        int winner,
+        TPriority scannedMin,
+        bool readVolatile,
+        [MaybeNullWhen(false)] out TElement element,
+        [MaybeNullWhen(false)] out TPriority priority)
+    {
+        StripeStorage<int, TPriority>[] indirect = _indirectQueues!;
+        StripeStorage<int, TPriority> stripe = readVolatile ? Volatile.Read(ref indirect[winner]) : indirect[winner];
+        if (!stripe.TryEnterLock())
+        {
+            element = default;
+            priority = default;
+            return false;
+        }
+
+        using var lockScope = new StripeStorage<int, TPriority>.LockScope(stripe);
+        if (stripe.TryPeekLiveMin(out int rootHandle, out TPriority rootPriority) &&
+            CompareEffective(rootPriority, scannedMin) <= 0)
+        {
+            element = _payloadSlabs![winner].Read(rootHandle);
+            priority = rootPriority;
+            return true;
+        }
+
+        element = default;
+        priority = default;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryDequeueDirectWinner(
+        int winner,
+        bool hasRunnerUp,
+        TPriority runnerUp,
+        bool readVolatile,
+        [MaybeNullWhen(false)] out TElement element,
+        [MaybeNullWhen(false)] out TPriority priority)
+    {
+        StripeStorage<TElement, TPriority>[] direct = _directQueues!;
+        StripeStorage<TElement, TPriority> stripe = readVolatile ? Volatile.Read(ref direct[winner]) : direct[winner];
+        if (!stripe.TryEnterLock())
+        {
+            element = default;
+            priority = default;
+            return false;
+        }
+
+        using var lockScope = new StripeStorage<TElement, TPriority>.LockScope(stripe);
+        bool revalidated =
+            stripe.TryPeekLiveMin(out _, out TPriority rootPriority) &&
+            (!hasRunnerUp || CompareEffective(rootPriority, runnerUp) <= 0);
+        if (!revalidated)
+        {
+            element = default;
+            priority = default;
+            return false;
+        }
+
+        return stripe.PopHeldRoot(out element, out priority) == SubQueuePopStatus.Success;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryDequeueIndirectWinner(
+        int winner,
+        bool hasRunnerUp,
+        TPriority runnerUp,
+        bool readVolatile,
+        [MaybeNullWhen(false)] out TElement element,
+        [MaybeNullWhen(false)] out TPriority priority)
+    {
+        StripeStorage<int, TPriority>[] indirect = _indirectQueues!;
+        StripeStorage<int, TPriority> stripe = readVolatile ? Volatile.Read(ref indirect[winner]) : indirect[winner];
+        if (!stripe.TryEnterLock())
+        {
+            element = default;
+            priority = default;
+            return false;
+        }
+
+        using var lockScope = new StripeStorage<int, TPriority>.LockScope(stripe);
+        bool revalidated =
+            stripe.TryPeekLiveMin(out _, out TPriority rootPriority) &&
+            (!hasRunnerUp || CompareEffective(rootPriority, runnerUp) <= 0);
+        if (!revalidated || stripe.PopHeldRoot(out int handle, out priority) != SubQueuePopStatus.Success)
+        {
+            element = default;
+            priority = default;
+            return false;
+        }
+
+        element = _payloadSlabs![winner].Consume(handle);
+        return true;
     }
 
     private bool TryScanForMinimum(out int winner, out TPriority minimum)
@@ -182,29 +243,12 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             ulong bits = Volatile.Read(ref occupancy[w << OccupancyStrideShift]);
             int wordBase = w << 6;
 
-            while (bits != 0)
+            foreach (int bit in BitMask64.SetBits(bits))
             {
-                int i = wordBase + BitOperations.TrailingZeroCount(bits);
-                bits &= bits - 1;
-
-                TPriority top;
-                bool empty;
-                if (TopSlot<TPriority>.UsesInline && arena is not null)
+                int i = wordBase + bit;
+                if (!TryReadObservedCandidateTop(arena, arenaBaseOffset, i, out TPriority top))
                 {
-                    ref ulong slot = ref Unsafe.Add(
-                        ref MemoryMarshal.GetArrayDataReference(arena),
-                        arenaBaseOffset + (i << TopSlotArena.StrideShift));
-                    if (!TopSlot<TPriority>.TryReadInline(ref slot, out top, out empty) || empty)
-                    {
-                        continue;
-                    }
-                }
-                else
-                {
-                    if (!TryReadStripeTopAt(i, out top, out empty) || empty)
-                    {
-                        continue;
-                    }
+                    continue;
                 }
 
                 if (found && CompareEffective(top, minimum) >= 0)
@@ -243,53 +287,63 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             ulong bits = Volatile.Read(ref occupancy[w << OccupancyStrideShift]);
             int wordBase = w << 6;
 
-            while (bits != 0)
+            foreach (int bit in BitMask64.SetBits(bits))
             {
-                int i = wordBase + BitOperations.TrailingZeroCount(bits);
-                bits &= bits - 1;
-
-                TPriority top;
-                bool empty;
-                if (TopSlot<TPriority>.UsesInline && arena is not null)
+                int i = wordBase + bit;
+                if (!TryReadObservedCandidateTop(arena, arenaBaseOffset, i, out TPriority top))
                 {
-                    ref ulong slot = ref Unsafe.Add(
-                        ref MemoryMarshal.GetArrayDataReference(arena),
-                        arenaBaseOffset + (i << TopSlotArena.StrideShift));
-                    if (!TopSlot<TPriority>.TryReadInline(ref slot, out top, out empty) || empty)
-                    {
-                        continue;
-                    }
-                }
-                else
-                {
-                    if (!TryReadStripeTopAt(i, out top, out empty) || empty)
-                    {
-                        continue;
-                    }
+                    continue;
                 }
 
-                if (winner < 0)
-                {
-                    winner = i;
-                    minimum = top;
-                }
-                else if (CompareEffective(top, minimum) < 0)
-                {
-                    second = minimum;
-                    hasSecond = true;
-                    minimum = top;
-                    winner = i;
-                }
-                else if (!hasSecond || CompareEffective(top, second) < 0)
-                {
-                    second = top;
-                    hasSecond = true;
-                }
+                ObserveMinAndRunnerUpCandidate(i, top, ref winner, ref minimum, ref second, ref hasSecond);
             }
         }
 
         runnerUp = second;
         hasRunnerUp = hasSecond;
         return winner;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryReadObservedCandidateTop(ulong[]? arena, int arenaBaseOffset, int index, out TPriority top)
+    {
+        bool empty;
+        if (TopSlot<TPriority>.UsesInline && arena is not null)
+        {
+            ref ulong slot = ref Unsafe.Add(
+                ref MemoryMarshal.GetArrayDataReference(arena),
+                arenaBaseOffset + (index << TopSlotArena.StrideShift));
+            return TopSlot<TPriority>.TryReadInline(ref slot, out top, out empty) && !empty;
+        }
+
+        return TryReadStripeTopAt(index, out top, out empty) && !empty;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void ObserveMinAndRunnerUpCandidate(
+        int index,
+        TPriority top,
+        ref int winner,
+        ref TPriority minimum,
+        ref TPriority second,
+        ref bool hasSecond)
+    {
+        if (winner < 0)
+        {
+            winner = index;
+            minimum = top;
+        }
+        else if (CompareEffective(top, minimum) < 0)
+        {
+            second = minimum;
+            hasSecond = true;
+            minimum = top;
+            winner = index;
+        }
+        else if (!hasSecond || CompareEffective(top, second) < 0)
+        {
+            second = top;
+            hasSecond = true;
+        }
     }
 }
