@@ -276,25 +276,26 @@ internal readonly ref struct PgParamBuilder
     /// <summary>Detaches a prepared command's view before returning the backing column to the pool.</summary>
     [ResourcePrimitive]
     [MustScopeResource]
-    internal struct PreparedColumn<T> : IDisposable
+    internal readonly struct PreparedColumn<T> : IDisposable
     {
         private readonly NpgsqlParameter<ArraySegment<T>> parameter;
-        private PooledUnnestColumn<T> column;
+        private readonly PooledUnnestColumn<T> column;
 
         internal PreparedColumn(NpgsqlParameter<ArraySegment<T>> parameter, int count)
         {
+            if (parameter.TypedValue.Count != 0)
+            {
+                throw new InvalidOperationException("The prepared parameter already has an active column.");
+            }
+
             this.parameter = parameter;
             this.column = PooledUnnestColumn<T>.Rent(count);
             this.parameter.TypedValue = this.column.Segment;
         }
 
-        public readonly ref T this[int index] => ref this.column.Span[index];
+        public ref T this[int index] => ref this.column.Span[index];
 
-        public void Dispose()
-        {
-            this.parameter.TypedValue = ArraySegment<T>.Empty;
-            this.column.Dispose();
-        }
+        public void Dispose() => this.column.Return(this.parameter);
     }
 
     /// <summary>Appends a positional <c>text[]</c> scalar array parameter (for array-typed table columns or predicates).</summary>

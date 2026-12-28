@@ -10,12 +10,14 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
-using System.Threading;
+using Npgsql;
 #if BIFROST_SCHEMA_LOCAL
+using Bifrost.Schema.Buffers;
 using Bifrost.Schema.Conventions;
 
 namespace Bifrost.Schema.Postgres;
 #else
+using Bifrost.Buffers;
 using Bifrost.Conventions;
 
 namespace Bifrost.Postgres;
@@ -30,33 +32,53 @@ namespace Bifrost.Postgres;
 /// <typeparam name="T">The PostgreSQL column element type.</typeparam>
 [MustScopeResource]
 [ResourcePrimitive]
-internal struct PooledUnnestColumn<T> : IDisposable
+internal readonly struct PooledUnnestColumn<T> : IDisposable
 {
-    private T[]? array;
-    private int count;
-    private bool returnToPool;
+    private readonly T[]? array;
+    private readonly int count;
+    private readonly Ownership ownership;
+    private readonly PooledLeaseToken lease;
 
-    private PooledUnnestColumn(T[]? array, int count, bool returnToPool)
+    private PooledUnnestColumn(T[] array, int count, bool returnToPool)
     {
         this.array = array;
         this.count = count;
-        this.returnToPool = returnToPool;
+        this.ownership = returnToPool ? Ownership.Rental : Ownership.Borrowed;
+        this.lease = returnToPool ? PooledLeaseToken.Acquire() : default;
     }
 
+    private PooledUnnestColumn(PooledUnnestColumn<T> owner)
+    {
+        this.array = owner.array;
+        this.count = owner.count;
+        this.lease = owner.lease;
+        this.ownership = owner.ownership == Ownership.Rental ? Ownership.View : owner.ownership;
+    }
+
+    private enum Ownership
+    {
+        Borrowed,
+        Rental,
+        View,
+    }
+
+    private T[]? ActiveBuffer =>
+        this.ownership == Ownership.Borrowed || this.lease.IsActive ? this.array : null;
+
     /// <summary>Gets the exact logical row count of this column.</summary>
-    public readonly int Count => this.count;
+    public int Count => this.ActiveBuffer is null ? 0 : this.count;
 
     /// <summary>Gets a writable <see cref="Span{T}"/> of length <see cref="Count"/>.</summary>
-    public readonly Span<T> Span => this.array is { } buf ? buf.AsSpan(0, this.count) : Span<T>.Empty;
+    public Span<T> Span => this.ActiveBuffer is { } buf ? buf.AsSpan(0, this.count) : Span<T>.Empty;
 
     /// <summary>Gets an <see cref="ArraySegment{T}"/> of exact length <see cref="Count"/> for Npgsql array parameter binding.</summary>
-    public readonly ArraySegment<T> Segment =>
-        this.array is { } buf ? new ArraySegment<T>(buf, 0, this.count) : ArraySegment<T>.Empty;
+    public ArraySegment<T> Segment =>
+        this.ActiveBuffer is { } buf ? new ArraySegment<T>(buf, 0, this.count) : ArraySegment<T>.Empty;
 
     /// <summary>Gets or sets the element at <paramref name="index"/> within <see cref="Count"/>.</summary>
     /// <param name="index">The zero-based row index.</param>
     /// <returns>A reference to the column slot.</returns>
-    public readonly ref T this[int index]
+    public ref T this[int index]
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         get => ref this.Span[index];
@@ -140,22 +162,28 @@ internal struct PooledUnnestColumn<T> : IDisposable
         return new PooledUnnestColumn<T>(borrowedBuffer, count, returnToPool: false);
     }
 
+    /// <summary>A batch retains ownership. Its borrowed column stops exposing the array when the batch returns it.</summary>
+    internal PooledUnnestColumn<T> Borrow() => new(this);
+
     /// <summary>Clears reference slots and returns the rented array to <see cref="ArrayPool{T}.Shared"/> when owned.</summary>
-    public void Dispose()
+    public void Dispose() => this.Return(null);
+
+    /// <summary>Only the copy winning the return may detach a prepared command's view.</summary>
+    internal void Return(NpgsqlParameter<ArraySegment<T>>? parameter)
     {
-        var active = Interlocked.Exchange(ref this.array, null);
-        int activeCount = this.count;
-        bool owned = this.returnToPool;
-        this.count = 0;
-        this.returnToPool = false;
-        if (!owned || active is null || active.Length == 0)
+        if (this.ownership != Ownership.Rental || this.array is not { } active || !this.lease.TryRelease())
         {
             return;
         }
 
-        if (RuntimeHelpers.IsReferenceOrContainsReferences<T>() && activeCount > 0)
+        if (parameter is not null && ReferenceEquals(parameter.TypedValue.Array, active))
         {
-            active.AsSpan(0, Math.Min(activeCount, active.Length)).Clear();
+            parameter.TypedValue = ArraySegment<T>.Empty;
+        }
+
+        if (RuntimeHelpers.IsReferenceOrContainsReferences<T>())
+        {
+            active.AsSpan(0, this.count).Clear();
         }
 
         ArrayPool<T>.Shared.Return(active);
