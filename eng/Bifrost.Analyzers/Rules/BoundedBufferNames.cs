@@ -118,7 +118,8 @@ internal static class BoundedBufferNames
         {
             "Sha256Hex" => Is(type, "PortablePlatform", BifrostServices) || Is(type, "PortablePlatform", GeneratorModel),
             "HexLower" => Is(type, "Utf8Sha256", BifrostBuffers) &&
-                method.Parameters[0].Type is INamedTypeSymbol { TypeArguments: [{ SpecialType: SpecialType.System_Byte }] },
+                method.Parameters[0].Type is INamedTypeSymbol { TypeArguments.Length: 1 } span &&
+                span.TypeArguments[0].SpecialType == SpecialType.System_Byte,
             _ => false,
         };
     }
