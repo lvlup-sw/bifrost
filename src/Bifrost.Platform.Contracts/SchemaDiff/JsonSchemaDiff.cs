@@ -324,8 +324,10 @@ public static class JsonSchemaDiff
             return;
         }
 
-        var previousMembers = previousEnum.EnumerateArray().ToArray();
-        var nextMembers = nextEnum.EnumerateArray().ToArray();
+        using var previousValues = previousEnum.EnumerateArray();
+        using var nextValues = nextEnum.EnumerateArray();
+        var previousMembers = previousValues.ToArray();
+        var nextMembers = nextValues.ToArray();
 
         foreach (var member in previousMembers)
         {
@@ -502,8 +504,10 @@ public static class JsonSchemaDiff
             return;
         }
 
-        var previousArms = previousUnion.EnumerateArray().ToArray();
-        var nextArms = nextUnion.EnumerateArray().ToArray();
+        using var previousItems = previousUnion.EnumerateArray();
+        using var nextItems = nextUnion.EnumerateArray();
+        var previousArms = previousItems.ToArray();
+        var nextArms = nextItems.ToArray();
         foreach (var arm in previousArms)
         {
             if (!ContainsEquivalent(nextArms, arm))

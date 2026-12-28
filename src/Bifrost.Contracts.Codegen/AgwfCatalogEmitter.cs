@@ -111,10 +111,8 @@ public static class AgwfCatalogEmitter
         using (var enumSchema = JsonDocument.Parse(
                    await File.ReadAllTextAsync(enumSchemaPath)))
         {
-            var enumCodes = enumSchema.RootElement.GetProperty("enum")
-                .EnumerateArray()
-                .Select(item => item.GetString())
-                .ToArray();
+            using var enumItems = enumSchema.RootElement.GetProperty("enum").EnumerateArray();
+            var enumCodes = enumItems.Select(item => item.GetString()).ToArray();
             var entryCodes = entries.Select(entry => entry.Id).ToArray();
             if (!enumCodes.SequenceEqual(entryCodes, StringComparer.Ordinal))
             {

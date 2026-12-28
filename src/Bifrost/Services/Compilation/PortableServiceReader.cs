@@ -1379,7 +1379,11 @@ internal static class PortableServiceReader
 
         private static VersionedKey Key(JsonElement key) => new(key.GetProperty("name").GetString()!, key.GetProperty("version").GetInt32());
 
-        private static ImmutableArray<string> Strings(JsonElement items) => [.. items.EnumerateArray().Select(item => item.GetString()!)];
+        private static ImmutableArray<string> Strings(JsonElement items)
+        {
+            using var values = items.EnumerateArray();
+            return [.. values.Select(item => item.GetString()!)];
+        }
 
         private static ImmutableArray<T> Items<T>(JsonElement items, string pointer, Func<JsonElement, string, T> read) =>
             Items(items, pointer, read, static (item, at, callback) => callback(item, at));

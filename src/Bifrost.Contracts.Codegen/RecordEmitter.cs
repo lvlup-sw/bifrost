@@ -1186,7 +1186,8 @@ public static class RecordEmitter
 
             if (root.TryGetProperty("enum", out var enumEl) && enumEl.ValueKind == JsonValueKind.Array)
             {
-                var values = enumEl.EnumerateArray()
+                using var members = enumEl.EnumerateArray();
+                var values = members
                     .Where(e => e.ValueKind == JsonValueKind.String)
                     .Select(e => e.GetString()!)
                     .ToList();
@@ -1203,7 +1204,8 @@ public static class RecordEmitter
             if ((root.TryGetProperty("anyOf", out var anyOfEl) || root.TryGetProperty("oneOf", out anyOfEl))
                 && anyOfEl.ValueKind == JsonValueKind.Array)
             {
-                var armRefs = anyOfEl.EnumerateArray()
+                using var arms = anyOfEl.EnumerateArray();
+                var armRefs = arms
                     .Where(a => a.TryGetProperty("$ref", out _))
                     .Select(a => Path.GetFileName(a.GetProperty("$ref").GetString())!)
                     .ToList();
@@ -1231,12 +1233,9 @@ public static class RecordEmitter
             if (isObject
                 && root.TryGetProperty("properties", out var propsEl)
                 && propsEl.ValueKind == JsonValueKind.Object
-                && propsEl.EnumerateObject().Any())
+                && propsEl.GetPropertyCount() != 0)
             {
-                var required = root.TryGetProperty("required", out var reqEl) && reqEl.ValueKind == JsonValueKind.Array
-                    ? reqEl.EnumerateArray().Select(e => e.GetString()).ToHashSet(StringComparer.Ordinal)
-                    : new HashSet<string?>();
-
+                var required = ReadRequired(root);
                 var props = new List<PropertyInfo>();
                 foreach (var p in propsEl.EnumerateObject())
                 {
@@ -1420,12 +1419,27 @@ public static class RecordEmitter
             };
         }
 
+        /// <summary>The names in the <c>required</c> array of an object schema; empty when it has none.</summary>
+        private static HashSet<string?> ReadRequired(JsonElement schema)
+        {
+            if (!schema.TryGetProperty("required", out var required) || required.ValueKind != JsonValueKind.Array)
+            {
+                return [];
+            }
+
+            using var names = required.EnumerateArray();
+            return names.Select(name => name.GetString()).ToHashSet(StringComparer.Ordinal);
+        }
+
         /// <summary>
         /// True when a property schema carries no assertion keyword: only
         /// annotations such as <c>description</c>, so any JSON value validates.
         /// </summary>
-        private static bool IsEmptySchema(JsonElement schema) =>
-            !schema.EnumerateObject().Any(member => member.Name is not ("description" or "title" or "default" or "format"));
+        private static bool IsEmptySchema(JsonElement schema)
+        {
+            using var members = schema.EnumerateObject();
+            return !members.Any(member => member.Name is not ("description" or "title" or "default" or "format"));
+        }
 
         private static string? ReadPattern(JsonElement schema) =>
             schema.TryGetProperty("pattern", out var pattern)
