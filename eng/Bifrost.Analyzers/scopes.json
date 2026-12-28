@@ -1047,9 +1047,73 @@
     },
 
     "BFI024": {
-      "projects": [],
-      "owners": [],
-      "lists": {},
+      "projects": [
+        "Bifrost",
+        "Bifrost.Agents",
+        "Bifrost.Agents.AgentFramework",
+        "Bifrost.Agents.AgentFramework.Npgsql",
+        "Bifrost.Agents.Mcp",
+        "Bifrost.AspNetCore",
+        "Bifrost.Aspire",
+        "Bifrost.Caching.Fusion",
+        "Bifrost.Client",
+        "Bifrost.Contracts",
+        "Bifrost.Contracts.Codegen",
+        "Bifrost.Durable",
+        "Bifrost.Durable.EntityFrameworkCore",
+        "Bifrost.Durable.RabbitMQ",
+        "Bifrost.Durable.Redis",
+        "Bifrost.Durable.Wolverine",
+        "Bifrost.Generators",
+        "Bifrost.Infrastructure",
+        "Bifrost.Inspector",
+        "Bifrost.Ontology",
+        "Bifrost.Ontology.Embeddings",
+        "Bifrost.Ontology.Generators",
+        "Bifrost.Ontology.MCP",
+        "Bifrost.Ontology.MCP.Hosting",
+        "Bifrost.Ontology.Npgsql",
+        "Bifrost.Platform.Contracts",
+        "Bifrost.Quartz",
+        "Bifrost.Schema",
+        "Bifrost.Schema.Tool",
+        "Bifrost.Server",
+        "Bifrost.Server.Sdk",
+        "Bifrost.Testing",
+        "Bifrost.WorkerRunner.Docker",
+        "Bifrost.WorkerRunner.Hosting",
+        "Bifrost.WorkerRunner.Testing"
+      ],
+      "lists": {
+        "bitsetOwners": [
+          "Bifrost.Collections.BitMask64"
+        ],
+        "graphWalkOwners": [
+          "Bifrost.Collections.BoundedGraphWalk`1",
+          "Bifrost.Collections.WorkflowGraphWalk",
+          "Bifrost.Collections.DirectedCycleDetector"
+        ],
+        "modelTypes": [
+          "Bifrost.Services.ServiceDefinition",
+          "Bifrost.Services.WorkflowDefinition",
+          "Bifrost.Services.NodeDefinition",
+          "Bifrost.Services.EdgeDefinition",
+          "Bifrost.Generators.ServiceModel.ServiceDefinition",
+          "Bifrost.Generators.ServiceModel.WorkflowDefinition",
+          "Bifrost.Generators.ServiceModel.NodeDefinition",
+          "Bifrost.Generators.ServiceModel.EdgeDefinition",
+          "Bifrost.Ontology.Descriptors.ObjectTypeDescriptor",
+          "Bifrost.Ontology.Descriptors.PropertyDescriptor",
+          "Bifrost.Ontology.Descriptors.LinkDescriptor",
+          "Bifrost.Ontology.Query.OntologyNodeRef",
+          "Microsoft.CodeAnalysis.ITypeSymbol",
+          "System.Text.Json.Serialization.Metadata.JsonTypeInfo"
+        ]
+      },
+      "settings": {
+        "bitsetEntryPoint": "BitMask64.SetBits or BitMask64.SetBitsRotated",
+        "graphWalkEntryPoint": "BoundedGraphWalk, WorkflowGraphWalk, or DirectedCycleDetector"
+      },
       "entryPoint": "BitMask64.SetBits, BoundedGraphWalk, WorkflowGraphWalk, or DirectedCycleDetector"
     },
 
