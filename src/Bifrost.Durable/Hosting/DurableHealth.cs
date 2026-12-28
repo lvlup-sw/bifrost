@@ -2,6 +2,7 @@ using System.Data;
 
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
+using Bifrost.Postgres;
 using Bifrost.Schema;
 
 using Microsoft.Extensions.DependencyInjection;
@@ -33,7 +34,7 @@ public static class DurableHealthChecks
                     ?? provider.GetRequiredService<NpgsqlDataSource>();
                 var notifier = provider.GetService<PostgresWakeNotifier>()
                     ?? (PostgresWorkDispatcherRegistration.HasHostedDispatchers(provider)
-                        ? PostgresWakeNotifier.SharedFor(dataSource)
+                        ? PostgresWakeNotifier.Shared(dataSource).Notifier
                         : null);
                 return new DurableHealthCheck(
                     dataSource,
@@ -73,25 +74,14 @@ internal sealed class DurableHealthCheck(
 
         try
         {
-            await using var connection = await database.OpenConnectionAsync(cancellationToken);
+            await using var scope = await WorkflowConnectionScope.OpenAsync(database, cancellationToken);
+            var connection = scope.Connection;
             await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
-            await using (var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, transaction))
-            {
-                await readOnly.ExecuteNonQueryAsync(cancellationToken);
-            }
+            await using var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, transaction);
+            await readOnly.ExecuteNonQueryAsync(cancellationToken);
 
             data["storage"] = "reachable";
-            var pending = new List<string>();
-            foreach (var store in this.stores)
-            {
-                var plan = await SchemaMigrator.PlanAsync(store, transaction, cancellationToken);
-                data["store." + store] = plan.State;
-                if (plan.State != "current")
-                {
-                    pending.Add(store);
-                }
-            }
-
+            var pending = await this.CollectPendingStoresAsync(transaction, data, cancellationToken);
             await transaction.RollbackAsync(cancellationToken);
             if (pending.Count > 0)
             {
@@ -118,5 +108,24 @@ internal sealed class DurableHealthCheck(
         }
 
         return HealthCheckResult.Healthy("Durable storage is reachable and its stores are current.", data);
+    }
+
+    private async Task<List<string>> CollectPendingStoresAsync(
+        NpgsqlTransaction transaction,
+        Dictionary<string, object> data,
+        CancellationToken cancellationToken)
+    {
+        var pending = new List<string>();
+        foreach (var store in this.stores)
+        {
+            var plan = await SchemaMigrator.PlanAsync(store, transaction, cancellationToken);
+            data["store." + store] = plan.State;
+            if (plan.State != "current")
+            {
+                pending.Add(store);
+            }
+        }
+
+        return pending;
     }
 }

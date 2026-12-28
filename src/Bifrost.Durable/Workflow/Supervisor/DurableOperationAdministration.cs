@@ -46,9 +46,11 @@ public static class DurableOperationAdministration
         ArgumentException.ThrowIfNullOrWhiteSpace(stepKey);
         await using var scope = services.CreateAsyncScope();
         var transactions = scope.ServiceProvider.GetRequiredService<WorkflowTransactions>();
-        return await transactions.ExecuteScopedAsync<DurableOperationStatus?>(ExecutionTransaction.Outcome,
-            address.InvocationId, null, SupervisorStore.Scope(address), async (context, ct) =>
+        return await transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome,
+            address.InvocationId, null, SupervisorStore.Scope(address), (address, launchId, stepKey, grant, evidence, result),
+            static async Task<DurableOperationStatus?> (state, context, ct) =>
             {
+                var (address, launchId, stepKey, grant, evidence, result) = state;
                 var launch = await SqlSupervisorAndBatchStore.LoadLaunchAsync(context, launchId, ct);
                 if (launch?.Request.Address != address || !launch.Metered) return null;
                 var key = new AttemptStepKey(address.Tenant, launch.Request.EffectId.ToString("N"), stepKey);

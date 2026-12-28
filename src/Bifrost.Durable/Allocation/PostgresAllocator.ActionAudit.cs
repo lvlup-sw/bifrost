@@ -1,6 +1,7 @@
 using Npgsql;
 
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 
 namespace Bifrost.Durable.Allocation;
 
@@ -28,8 +29,8 @@ public sealed partial class PostgresAllocator
             return null;
         }
 
-        string? reason = await reader.IsDBNullAsync(4, cancellationToken) ? null : reader.GetString(4);
-        return new(ReadReceipt(reader), reader.GetString(3), reason, reader.GetInt64(5), reader.GetInt64(6),
-            (AllocationOutcomeKind)reader.GetInt16(7), AsUtc(reader.GetDateTime(8)));
+        var row = PgRowReader.Over(reader);
+        return new(ReadReceipt(reader), row.String(3), row.StringOrNull(4), row.Int64(5), row.Int64(6),
+            (AllocationOutcomeKind)row.Int16(7), AsUtc(reader.GetDateTime(8)));
     }
 }

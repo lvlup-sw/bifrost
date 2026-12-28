@@ -11,6 +11,7 @@ using Microsoft.Extensions.Logging;
 
 using Npgsql;
 
+using Bifrost.Conventions;
 using Bifrost.Durable.Hosting;
 using Bifrost.Durable.Workflow;
 
@@ -80,16 +81,34 @@ public static partial class PostgresWorkDispatcherRegistration
         var resolved = new PostgresWorkDispatcherOptions();
         configure?.Invoke(resolved);
         PostgresAllocator.ValidateBatchGrantInputs(pool, 1, limits, resolved.LeaseDuration, out _);
-        if (services.Any(descriptor => descriptor.ServiceType == typeof(PostgresWorkDispatcher) && Equals(descriptor.ServiceKey, pool)))
+        var registration = new DispatcherRegistration(pool, limits, handler, singletonHandlerFactory, resolved, dataSourceResolver);
+        if (services.Any(registration.MatchesPool))
         {
             throw new InvalidOperationException($"Register one PostgresWorkDispatcher per physical pool ('{pool}').");
         }
 
         services.TryAddSingleton<HostedDispatcherMarker>();
         services.TryAddSingleton<DurableStartupReadiness>();
-        string warmerKey = $"dispatcher:{pool}";
-        services.AddSingleton(new DurableStartupReadiness.RequiredWarmer(warmerKey));
-        services.AddKeyedSingleton(pool, (provider, _) =>
+        services.AddSingleton(new DurableStartupReadiness.RequiredWarmer(registration.WarmerKey));
+        services.AddKeyedSingleton(pool, registration.CreateDispatcher);
+        services.AddSingleton<IHostedService>(registration.CreateHost);
+        return services;
+    }
+
+    private sealed class DispatcherRegistration(
+        string pool,
+        AllocationLimits limits,
+        Func<IServiceProvider, AllocatedWorkGrant, CancellationToken, ValueTask<AllocationOutcome>>? handler,
+        Func<IServiceProvider, Func<AllocatedWorkGrant, CancellationToken, ValueTask<AllocationOutcome>>>? singletonHandlerFactory,
+        PostgresWorkDispatcherOptions resolved,
+        Func<IServiceProvider, NpgsqlDataSource>? dataSourceResolver)
+    {
+        internal string WarmerKey { get; } = $"dispatcher:{pool}";
+
+        internal bool MatchesPool(ServiceDescriptor descriptor) =>
+            descriptor.ServiceType == typeof(PostgresWorkDispatcher) && Equals(descriptor.ServiceKey, pool);
+
+        internal PostgresWorkDispatcher CreateDispatcher(IServiceProvider provider, object? key)
         {
             if (provider.GetService<DurableDispatchRoutes>()?.GetPoolCeiling(pool) is not null)
             {
@@ -98,49 +117,46 @@ public static partial class PostgresWorkDispatcherRegistration
                     "without linking their workflow documents. Set DurableWorkflowOptions.BatchDispatch to grant durable pools in batches.");
             }
 
-            var dataSource = dataSourceResolver is not null
-                ? dataSourceResolver(provider)
-                : DurableWorkflowRegistration.TryGetDataSource(provider)
-                    ?? provider.GetRequiredService<NpgsqlDataSource>();
             var effectiveOptions = resolved with { Drain = provider.GetService<DurableWorkerDrain>() };
             if (effectiveOptions.WakeNotifier is null && provider.GetService<IPoolWakeNotifier>() is { } registeredWakeNotifier)
             {
                 effectiveOptions = effectiveOptions with { WakeNotifier = registeredWakeNotifier };
             }
 
-            Func<AllocatedWorkGrant, CancellationToken, ValueTask<AllocationOutcome>> boundHandler;
-            if (singletonHandlerFactory is not null)
-            {
-                boundHandler = singletonHandlerFactory(provider);
-            }
-            else
-            {
-                var scopeFactory = provider.GetRequiredService<IServiceScopeFactory>();
-                var scopedHandler = handler!;
-                boundHandler = async (grant, ct) =>
-                {
-                    await using var scope = scopeFactory.CreateAsyncScope();
-                    return await scopedHandler(scope.ServiceProvider, grant, ct);
-                };
-            }
-
+            Func<AllocatedWorkGrant, CancellationToken, ValueTask<AllocationOutcome>> boundHandler = singletonHandlerFactory is not null
+                ? singletonHandlerFactory(provider)
+                : new ScopedHandler(provider.GetRequiredService<IServiceScopeFactory>(), handler!).InvokeAsync;
             return new PostgresWorkDispatcher(
-                dataSource,
+                dataSourceResolver is not null
+                    ? dataSourceResolver(provider)
+                    : DurableWorkflowRegistration.TryGetDataSource(provider)
+                        ?? provider.GetRequiredService<NpgsqlDataSource>(),
                 pool,
                 limits,
                 boundHandler,
                 effectiveOptions);
-        });
-        services.AddSingleton<IHostedService>(provider =>
+        }
+
+        internal IHostedService CreateHost(IServiceProvider provider) =>
             new HostedPostgresWorkDispatcher(
                 pool,
-                warmerKey,
+                this.WarmerKey,
                 provider.GetRequiredKeyedService<PostgresWorkDispatcher>(pool),
                 resolved.PollDelay,
                 provider.GetKeyedService<DeferredPoolStartup>(pool),
                 provider.GetRequiredService<DurableStartupReadiness>(),
-                provider.GetRequiredService<ILoggerFactory>().CreateLogger<PostgresWorkDispatcher>()));
-        return services;
+                provider.GetRequiredService<ILoggerFactory>().CreateLogger<PostgresWorkDispatcher>());
+    }
+
+    private sealed class ScopedHandler(
+        IServiceScopeFactory scopeFactory,
+        Func<IServiceProvider, AllocatedWorkGrant, CancellationToken, ValueTask<AllocationOutcome>> handler)
+    {
+        internal async ValueTask<AllocationOutcome> InvokeAsync(AllocatedWorkGrant grant, CancellationToken token)
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            return await handler(scope.ServiceProvider, grant, token);
+        }
     }
 
     internal static bool HasHostedDispatchers(IServiceProvider provider) =>
@@ -205,19 +221,26 @@ public static partial class PostgresWorkDispatcherRegistration
 
         public override async Task StopAsync(CancellationToken cancellationToken)
         {
-            try
-            {
-                await base.StopAsync(cancellationToken);
-            }
-            finally
-            {
-                if (Interlocked.Exchange(ref this.wakeScope, null) is { } scope)
-                {
-                    await scope.DisposeAsync();
-                }
-            }
+            await using var cleanup = new WakeScopeCleanup(this);
+            await base.StopAsync(cancellationToken);
         }
 
+        [ResourcePrimitive]
+        [MustScopeResource]
+        private readonly struct WakeScopeCleanup(HostedPostgresWorkDispatcher owner) : IAsyncDisposable
+        {
+            public ValueTask DisposeAsync() =>
+                Interlocked.Exchange(ref owner.wakeScope, null)?.DisposeAsync() ?? default;
+        }
+
+        [ResourcePrimitive]
+        [MustScopeResource]
+        private readonly struct DeferredStartupScope(DeferredPoolStartup? startup) : IDisposable
+        {
+            public void Dispose() => startup?.Close();
+        }
+
+        [RetryPolicy]
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
             var backoff = retryDelay > TimeSpan.FromMilliseconds(50) ? retryDelay : TimeSpan.FromMilliseconds(250);
@@ -225,15 +248,8 @@ public static partial class PostgresWorkDispatcherRegistration
             {
                 try
                 {
-                    if (deferred is not null)
-                    {
-                        await deferred.InitializeAsync(stoppingToken);
-                        await this.WarmAsync(stoppingToken);
-                        stoppingToken.ThrowIfCancellationRequested();
-                        if (!deferred.TryOpen()) return;
-                    }
-
-                    await dispatcher.RunAsync(stoppingToken);
+                    using var startup = new DeferredStartupScope(deferred);
+                    await this.RunDispatcherOnceAsync(stoppingToken);
                     return;
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -242,20 +258,33 @@ public static partial class PostgresWorkDispatcherRegistration
                 }
                 catch (Exception error)
                 {
-                    deferred?.Close();
                     LogDispatcherFault(logger, pool, error);
                     await Task.Delay(backoff, stoppingToken);
-                    if (deferred is not null)
-                    {
-                        backoff = TimeSpan.FromMilliseconds(Math.Min(5000, backoff.TotalMilliseconds * 2));
-                    }
-                }
-                finally
-                {
-                    deferred?.Close();
+                    backoff = this.NextBackoff(backoff);
                 }
             }
         }
+
+        private async Task RunDispatcherOnceAsync(CancellationToken stoppingToken)
+        {
+            if (deferred is not null)
+            {
+                await deferred.InitializeAsync(stoppingToken);
+                await this.WarmAsync(stoppingToken);
+                stoppingToken.ThrowIfCancellationRequested();
+                if (!deferred.TryOpen())
+                {
+                    return;
+                }
+            }
+
+            await dispatcher.RunAsync(stoppingToken);
+        }
+
+        private TimeSpan NextBackoff(TimeSpan current) =>
+            deferred is null
+                ? current
+                : TimeSpan.FromMilliseconds(Math.Min(5000, current.TotalMilliseconds * 2));
 
         [LoggerMessage(
             EventId = 1205,

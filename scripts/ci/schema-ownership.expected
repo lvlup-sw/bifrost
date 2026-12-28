@@ -21,7 +21,7 @@ src/Bifrost.Durable/Workflow/Diagnostics/TaskLogJournal.cs:            CREATE SC
 src/Bifrost.Durable/Workflow/Diagnostics/TaskLogJournal.cs:            CREATE TABLE IF NOT EXISTS bifrost_diagnostics.run_budget(
 src/Bifrost.Durable/Workflow/Diagnostics/TaskLogJournal.cs:            CREATE TABLE IF NOT EXISTS bifrost_diagnostics.segment(
 src/Bifrost.Durable/Workflow/Diagnostics/TaskLogJournal.cs:            CREATE TABLE IF NOT EXISTS bifrost_diagnostics.task_log(
-src/Bifrost.Durable/Workflow/Hosting/DurableWorkflowRegistration.cs:                $"CREATE SCHEMA IF NOT EXISTS \"{scopedDocuments.SchemaName.Replace("\"", "\"\"", StringComparison.Ordinal)}\"",
+src/Bifrost.Durable/Workflow/Hosting/DurableWorkflowRegistration.cs:                $"CREATE SCHEMA IF NOT EXISTS {PgIdentifier.Quote(scopedDocuments.SchemaName)}",
 src/Bifrost.Durable/Workflow/Recovery/RecoveryPartition.cs:            CREATE SCHEMA IF NOT EXISTS bifrost_partition;
 src/Bifrost.Durable/Workflow/Recovery/RecoveryPartition.cs:            CREATE TABLE IF NOT EXISTS bifrost_partition.definition(
 src/Bifrost.Durable/Workflow/Recovery/RecoveryPartition.cs:            CREATE TABLE IF NOT EXISTS bifrost_partition.owner(

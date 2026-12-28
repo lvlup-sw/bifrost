@@ -1,3 +1,4 @@
+using Bifrost.Concurrency;
 using Npgsql;
 
 namespace Bifrost.Durable.Allocation;
@@ -124,17 +125,10 @@ internal sealed class PlannerPinnedCommand : IAsyncDisposable
             return await direct.ExecuteReaderAsync(cancellationToken);
         }
 
-        var reader = await (this.batch ?? throw new InvalidOperationException("Expected batch.")).ExecuteReaderAsync(cancellationToken);
-        try
-        {
-            await SkipPinAsync(reader, cancellationToken);
-            return reader;
-        }
-        catch
-        {
-            await reader.DisposeAsync();
-            throw;
-        }
+        var batch = this.batch ?? throw new InvalidOperationException("Expected batch.");
+        await using var reader = ResourceAcquisition.OwnAsync(await batch.ExecuteReaderAsync(cancellationToken));
+        await SkipPinAsync(reader.Value, cancellationToken);
+        return reader.Transfer();
     }
 
     /// <summary>Runs the statement and returns the first column of its first row.</summary>

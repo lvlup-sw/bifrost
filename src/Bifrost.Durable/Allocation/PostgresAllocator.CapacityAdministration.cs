@@ -1,4 +1,5 @@
 using Bifrost.Execution;
+using Bifrost.Postgres;
 
 using Npgsql;
 
@@ -37,23 +38,33 @@ public sealed partial class PostgresAllocator
                    statement_timestamp() - min(entered) FILTER (WHERE NOT running)
             FROM scoped
             """);
-        AddTextParam(command, pool);
-        AddTextParam(command, tenant);
-        AddFairnessKey(command, key);
+        PgParamBuilder.For(command.Parameters)
+            .Text(pool)
+            .Text(tenant)
+            .Text(key);
         await using var rows = await command.ExecuteReaderAsync(cancellationToken);
-        if (!await rows.ReadAsync(cancellationToken) || await rows.IsDBNullAsync(0, cancellationToken) ||
-            !rows.GetString(0).StartsWith(CapacityDeployment.Prefix, StringComparison.Ordinal)) return null;
-        var policy = CapacityDeployment.Read(rows.GetString(0));
+        if (!await rows.ReadAsync(cancellationToken))
+        {
+            return null;
+        }
+
+        var row = PgRowReader.Over(rows);
+        if (row.StringOrNull(0) is not { } rawPolicy || !rawPolicy.StartsWith(CapacityDeployment.Prefix, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var policy = CapacityDeployment.Read(rawPolicy);
         var plan = policy.Plan();
         int ceiling = key is null ? plan.Ceiling(tenant) : Math.Min(plan.Ceiling(tenant), plan.KeyCeiling(tenant, key));
         int floor = plan.Floor(tenant, key);
-        long allocated = rows.GetInt64(1);
-        long waiting = rows.GetInt64(3);
-        long running = rows.GetInt64(2);
-        long blocked = Math.Max(rows.GetInt64(4), waiting - Math.Max(0, ceiling - running));
+        long allocated = row.Int64(1);
+        long waiting = row.Int64(3);
+        long running = row.Int64(2);
+        long blocked = Math.Max(row.Int64(4), waiting - Math.Max(0, ceiling - running));
         return new(policy.Policy.Revision, policy.Policy.Mode, floor, ceiling, allocated, running,
             Math.Max(0, allocated - floor), waiting, blocked,
-            await rows.IsDBNullAsync(5, cancellationToken) ? null : rows.GetTimeSpan(5));
+            row.TimeSpanOrNull(5));
     }
 
     /// <summary>Atomically installs the next revision on a drained capacity pool. An expected-revision mismatch fails.</summary>

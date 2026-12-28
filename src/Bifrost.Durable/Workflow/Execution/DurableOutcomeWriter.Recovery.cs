@@ -5,6 +5,8 @@ using Bifrost.Durable.Allocation;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 
+using Bifrost.Postgres;
+using Bifrost.Transport;
 using Npgsql;
 
 namespace Bifrost.Durable.Workflow;
@@ -22,12 +24,14 @@ public sealed partial class DurableOutcomeWriter
     /// <summary>Retries only the same fenced database transition after transient storage or commit acknowledgment loss.</summary>
     /// <remarks>Malformed typed results are held. Use CompleteReconciledAsync for external effects. No handler runs here.
     /// After three attempts the last exception escapes. Keep the same lease and result for reconciliation.</remarks>
+    [Bifrost.Conventions.RetryPolicy]
     public async Task<OutcomeResult> CompleteWithRecoveryAsync(DispatchAddress address, Guid workId, Guid leaseId,
         AllocationOutcome outcome, DurableTypedResult? result = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(address);
         ArgumentNullException.ThrowIfNull(outcome);
-        for (int attempt = 0; ; attempt++)
+        var retry = PostgresTransientRetry.Start(maxAttempts: 3);
+        while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
             try
@@ -40,11 +44,14 @@ public sealed partial class DurableOutcomeWriter
                 return await this.CompleteWithRecoveryAsync(address, workId, leaseId,
                     new(AllocationOutcomeKind.ReviewRequired, Reason: "Corrupt transition"), null, cancellationToken);
             }
-            catch (Exception error) when (attempt < 2 && (error is NpgsqlException { IsTransient: true } ||
-                (error is WorkflowCommitUncertainException { Step: ExecutionTransaction.Outcome } uncertain &&
-                    uncertain.InvocationId == address.InvocationId)))
+            catch (NpgsqlException error) when (retry.ShouldRetry(error))
             {
-                await Task.Delay(Random.Shared.Next(25, 51) << attempt, cancellationToken);
+                await retry.DelayNextAsync(RetryTiming.Milliseconds(25, 51) * (1 << (retry.Attempt - 1)), cancellationToken);
+            }
+            catch (WorkflowCommitUncertainException error) when (error.Step == ExecutionTransaction.Outcome &&
+                error.InvocationId == address.InvocationId && retry.Attempt < retry.MaxAttempts)
+            {
+                await retry.DelayNextAsync(RetryTiming.Milliseconds(25, 51) * (1 << (retry.Attempt - 1)), cancellationToken);
             }
         }
     }

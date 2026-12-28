@@ -4,8 +4,11 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Concurrency;
+using Bifrost.Conventions;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Microsoft.Extensions.Logging;
 using Npgsql;
@@ -43,19 +46,19 @@ internal sealed partial class TerminalMessageRelay : IAsyncDisposable
     private readonly ILogger logger;
     private readonly TimeSpan lease;
     private readonly TimeSpan? sweepInterval;
-    private readonly SemaphoreSlim signal = new(0, 1);
-    private readonly CancellationTokenSource stopping = new();
+    private readonly AsyncMonotonicWakeSignal signal = new();
+    private readonly TrackedLoopOwner worker = new();
     private readonly Lock gate = new();
-    private Task? loop;
+    private TaskCompletionSource? shutdown;
     private ITimer? recoveryTimer;
     private DateTimeOffset recoveryDueAt;
     private ITimer? sweepTimer;
     private bool recoverRequested;
     private bool stopped;
-    private long requested;
+    private bool started;
     private long served;
     private long statementCount;
-    private TaskCompletionSource passCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly AsyncMonotonicWakeSignal passCompleted = new();
 
     /// <summary>Initializes a relay for one service schema.</summary>
     /// <param name="messages">The codec catalog that turns a receipt back into its message.</param>
@@ -118,30 +121,18 @@ internal sealed partial class TerminalMessageRelay : IAsyncDisposable
     }
 
     /// <summary>Asks for a pass after a commit that staged a receipt. Calls that come during a pass give one more pass.</summary>
-    internal void Wake()
-    {
-        lock (this.gate)
-        {
-            if (this.stopped)
-            {
-                return;
-            }
-
-            this.requested++;
-            this.EnsureStartedLocked();
-        }
-
-        try
-        {
-            this.signal.Release();
-        }
-        catch (Exception error) when (error is SemaphoreFullException or ObjectDisposedException)
-        {
-        }
-    }
+    internal void Wake() => this.RequestPass(recover: false);
 
     /// <summary>Asks for a recovery pass: claim every free receipt, then arm a timer for claims that must end first.</summary>
-    internal void StartRecovery()
+    internal void StartRecovery() => this.RequestPass(recover: true);
+
+    private static void TriggerSweep(object? state)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        ((TerminalMessageRelay)state).StartRecovery();
+    }
+
+    private void RequestPass(bool recover)
     {
         lock (this.gate)
         {
@@ -150,39 +141,31 @@ internal sealed partial class TerminalMessageRelay : IAsyncDisposable
                 return;
             }
 
-            this.recoverRequested = true;
-            if (this.sweepInterval is { } interval && this.sweepTimer is null)
+            if (recover && this.sweepInterval is { } interval && this.sweepTimer is null)
             {
-                this.sweepTimer = this.clock.CreateTimer(static state => ((TerminalMessageRelay)state!).StartRecovery(), this, interval, interval);
+                this.sweepTimer = this.clock.CreateTimer(TriggerSweep, this, interval, interval);
             }
-        }
 
-        this.Wake();
+            this.recoverRequested |= recover;
+            this.EnsureStartedLocked();
+            this.signal.Notify();
+        }
     }
 
     /// <summary>Waits until every pass asked for before this call has finished.</summary>
+    /// <exception cref="OperationCanceledException">Shutdown returned an unstarted pass to recovery.</exception>
     internal async Task DrainAsync(CancellationToken cancellationToken)
     {
-        long wanted;
-        lock (this.gate)
+        long wanted = this.signal.Observe();
+        long observed = this.passCompleted.Observe();
+        while (Volatile.Read(ref this.served) < wanted)
         {
-            wanted = this.requested;
-        }
-
-        while (true)
-        {
-            Task completed;
-            lock (this.gate)
+            if (observed < 0)
             {
-                if (this.served >= wanted)
-                {
-                    return;
-                }
-
-                completed = this.passCompleted.Task;
+                throw new TaskCanceledException("The relay stopped before the requested pass could run.");
             }
 
-            await completed.WaitAsync(cancellationToken);
+            observed = await this.passCompleted.WaitForNextAsync(observed, cancellationToken);
         }
     }
 
@@ -191,105 +174,89 @@ internal sealed partial class TerminalMessageRelay : IAsyncDisposable
     /// The pass that runs is not cancelled, so it settles the receipts that it claimed and no claim must end before the next
     /// host can send them. Receipts that no pass took wait for the recovery pass of the next host.
     /// </remarks>
-    internal async Task StopAsync()
+    internal Task StopAsync() =>
+        TrackedLoopOwner.StopOnceAsync(ref this.shutdown, this, static relay => relay.StopCoreAsync());
+
+    private async Task StopCoreAsync()
     {
-        Task? running;
-        bool first;
         lock (this.gate)
         {
-            first = !this.stopped;
             this.stopped = true;
-            running = this.loop;
             this.recoveryTimer?.Dispose();
             this.recoveryTimer = null;
             this.sweepTimer?.Dispose();
             this.sweepTimer = null;
+            this.signal.Dispose();
         }
 
-        if (first)
+        using (this.passCompleted)
         {
-            await this.stopping.CancelAsync();
-        }
-
-        if (running is not null)
-        {
-            try
-            {
-                await running;
-            }
-            catch (OperationCanceledException)
-            {
-            }
+            await this.worker.DisposeAsync();
         }
     }
 
     /// <inheritdoc />
-    public async ValueTask DisposeAsync()
-    {
-        await this.StopAsync();
-        this.stopping.Dispose();
-        this.signal.Dispose();
-    }
+    public ValueTask DisposeAsync() => new(this.StopAsync());
 
     private void EnsureStartedLocked()
     {
-        this.loop ??= Task.Run(() => this.RunAsync(this.stopping.Token, CancellationToken.None));
+        if (this.started)
+        {
+            return;
+        }
+
+        _ = this.worker.StartLoop(this.RunAsync);
+        this.started = true;
     }
 
-    private async Task RunAsync(CancellationToken stopToken, CancellationToken cancellationToken)
+    [RetryPolicy]
+    private async Task RunAsync(CancellationToken stoppingToken)
     {
-        while (!stopToken.IsCancellationRequested)
+        while (await this.signal.WaitForNextAsync(this.served, CancellationToken.None) >= 0)
         {
-            try
-            {
-                await this.signal.WaitAsync(stopToken);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
-
             long target;
             bool recover;
             lock (this.gate)
             {
-                target = this.requested;
+                if (this.stopped)
+                {
+                    return;
+                }
+
+                target = this.signal.Observe();
                 recover = this.recoverRequested;
                 this.recoverRequested = false;
             }
 
+            using var pass = new PassCompletion(this, target);
             try
             {
-                await this.PassAsync(recover, cancellationToken);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                return;
+                await this.PassAsync(recover, stoppingToken);
             }
             catch (Exception error)
             {
                 LogPassFailure(this.logger, error);
                 this.ArmRecovery(this.lease);
             }
-            finally
-            {
-                TaskCompletionSource done;
-                lock (this.gate)
-                {
-                    this.served = target;
-                    done = this.passCompleted;
-                    this.passCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                }
+        }
+    }
 
-                done.TrySetResult();
-            }
+    [ResourcePrimitive]
+    private readonly struct PassCompletion(TerminalMessageRelay relay, long target) : IDisposable
+    {
+        public void Dispose()
+        {
+            Volatile.Write(ref relay.served, target);
+            relay.passCompleted.Notify();
         }
     }
 
     internal const int MaxRelayAttempts = 5;
 
-    private async Task PassAsync(bool recover, CancellationToken cancellationToken)
+    /// <summary>Finish each claim even during shutdown. Cancellation prevents claiming another batch.</summary>
+    private async Task PassAsync(bool recover, CancellationToken stoppingToken)
     {
+        CancellationToken cancellationToken = CancellationToken.None;
         bool failed = false;
         int claimed;
         do
@@ -303,20 +270,22 @@ internal sealed partial class TerminalMessageRelay : IAsyncDisposable
                 failed = true;
             }
         }
-        while (claimed == BatchLimit && !this.stopping.IsCancellationRequested);
+        while (claimed == BatchLimit && !stoppingToken.IsCancellationRequested);
 
         if (failed)
         {
             this.ArmRecovery(this.lease);
         }
 
-        if (recover)
+        if (!recover)
         {
-            Interlocked.Increment(ref this.statementCount);
-            if (await SqlDeliveryAndEmissionStore.NextEmissionRelayDueAsync(this.dataSource, this.serviceSchema, cancellationToken) is { } due)
-            {
-                this.ArmRecovery(due);
-            }
+            return;
+        }
+
+        Interlocked.Increment(ref this.statementCount);
+        if (await SqlDeliveryAndEmissionStore.NextEmissionRelayDueAsync(this.dataSource, this.serviceSchema, cancellationToken) is { } due)
+        {
+            this.ArmRecovery(due);
         }
     }
 
@@ -334,15 +303,7 @@ internal sealed partial class TerminalMessageRelay : IAsyncDisposable
             }
             catch (Exception error) when (error is InvalidOperationException or InvalidDataException or System.Text.Json.JsonException)
             {
-                LogUnsendable(this.logger, claim.EmissionId, claim.Attempt, error);
-                if (claim.Attempt >= MaxRelayAttempts)
-                {
-                    (deadLettered ??= []).Add(claim.EmissionId);
-                }
-                else
-                {
-                    failed = true;
-                }
+                HandleException(ref deadLettered, claim, error, ref failed);
             }
         }
 
@@ -370,17 +331,30 @@ internal sealed partial class TerminalMessageRelay : IAsyncDisposable
             return !failed;
         }
 
-        if (prepared.Count > 1)
+        if (prepared.Count <= 1)
         {
-            foreach (var single in prepared)
-            {
-                failed |= !await this.SendAsync([single], cancellationToken);
-            }
-
-            return !failed;
+            return false;
         }
 
-        return false;
+        foreach (var single in prepared)
+        {
+            failed |= !await this.SendAsync([single], cancellationToken);
+        }
+
+        return !failed;
+
+        void HandleException(ref List<Guid>? deadLettered, ClaimedEmissionRelay claim, Exception error, ref bool failed)
+        {
+            LogUnsendable(this.logger, claim.EmissionId, claim.Attempt, error);
+            if (claim.Attempt >= MaxRelayAttempts)
+            {
+                (deadLettered ??= []).Add(claim.EmissionId);
+            }
+            else
+            {
+                failed = true;
+            }
+        }
     }
 
     private async Task<bool> SendAsync(IReadOnlyList<PreparedRelay> relays, CancellationToken cancellationToken)
@@ -390,7 +364,8 @@ internal sealed partial class TerminalMessageRelay : IAsyncDisposable
         try
         {
             await using var fence = await WorkflowKernel.EnterFenceAsync(KernelRecoveryFence.Of(this.dataSource), cancellationToken);
-            await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+            var connection = connectionScope.Connection;
             await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
             foreach (var relay in relays)
             {
@@ -406,7 +381,7 @@ internal sealed partial class TerminalMessageRelay : IAsyncDisposable
             Interlocked.Increment(ref this.statementCount);
             if (codes.All(code => code == 1))
             {
-                await transaction.CommitAsync(cancellationToken);
+                await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
                 await fence.CommittedAsync();
             }
             else
@@ -429,21 +404,34 @@ internal sealed partial class TerminalMessageRelay : IAsyncDisposable
         {
             foreach (var handle in handles)
             {
-                try
-                {
-                    await handle.FlushAsync(cancellationToken);
-                }
-                catch (Exception error) when (error is not OperationCanceledException)
-                {
-                    LogFlushFailure(this.logger, error);
-                }
+                await FlushAfterCommitAsync(handle, cancellationToken);
             }
 
             return true;
         }
 
-        var kept = relays.Where((_, index) => codes[index] == 1).ToArray();
-        return kept.Length == 0 || await this.SendAsync(kept, cancellationToken);
+        var retained = new List<PreparedRelay>(relays.Count);
+        for (int index = 0; index < relays.Count; index++)
+        {
+            if (codes[index] == 1)
+            {
+                retained.Add(relays[index]);
+            }
+        }
+
+        return retained.Count == 0 || await this.SendAsync(retained, cancellationToken);
+
+        async ValueTask FlushAfterCommitAsync(IOutboxFlushHandle handle, CancellationToken cancellationToken)
+        {
+            try
+            {
+                await handle.FlushAsync(cancellationToken);
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                LogFlushFailure(this.logger, error);
+            }
+        }
     }
 
     private void ArmRecovery(TimeSpan delay)

@@ -27,8 +27,10 @@ public sealed partial class WorkflowEffectJournal
             _ => new WorkflowEffectObservation.Unknown("The destination did not prove the state of the effect after a restore."),
         };
         var recorded = await transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, effect.Address.InvocationId, null,
-            new RecoveryScope(effect.Address.Tenant, effect.Address.Scope), async (context, cancellationToken) =>
+            new RecoveryScope(effect.Address.Tenant, effect.Address.Scope), (effect, held),
+            static async (state, context, cancellationToken) =>
             {
+                var (effect, held) = state;
                 var existing = await ReadAsync(context.Transaction.Connection!, context.Transaction, effect.Address, effect.Id, true,
                     cancellationToken);
                 return existing is null || existing.Case.Revision != effect.Revision

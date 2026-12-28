@@ -30,19 +30,20 @@ internal sealed class DependencyDemand
         var policy = limits.Capacity!;
         var plan = new CapacityPlan(policy, limits.Pool, limits.PerTenant, limits.FairnessKey?.Concurrency);
         bool protect = policy.Mode == CapacityMode.Protected;
-        long active = rows.Sum(item => item.Active);
-        long due = rows.Sum(item => item.Due);
+        long active = SumActive(rows);
+        long due = SumDue(rows);
         var common = new Node();
         _capacityNodes = [common];
         var byTenant = rows.ToLookup(row => row.Tenant);
         var keys = policy.Shares.Where(item => item.Key is not null).ToLookup(item => item.Tenant);
         long reserved = 0;
-        foreach (var tenant in policy.Shares.Select(item => item.Tenant).Concat(byTenant.Select(group => group.Key)).Distinct())
+        var tenants = policy.Shares.Select(item => item.Tenant).Concat(byTenant.Select(group => group.Key)).Distinct();
+        foreach (var tenant in tenants)
         {
             var uses = byTenant[tenant];
             var byKey = uses.ToLookup(item => item.Key);
-            var occupied = uses.Sum(item => item.Active);
-            long nested = protect ? keys[tenant].Sum(item => Math.Max(0, item.Floor - byKey[item.Key!].Sum(row => row.Active))) : 0;
+            var occupied = SumActive(uses);
+            long nested = protect ? ComputeNestedProtectedFloor(keys[tenant], byKey) : 0;
             long needed = protect ? Math.Max(nested, plan.Floor(tenant) - occupied) : 0;
             reserved += needed;
             var owner = new Node();
@@ -50,38 +51,95 @@ internal sealed class DependencyDemand
             var free = Math.Max(0, Math.Min(concurrency, plan.Ceiling(tenant)) - occupied);
             Connect(common, owner, Math.Max(0, free - needed));
             Connect(_source, owner, Math.Max(0, Math.Min(free, needed) - nested));
-            foreach (var group in byKey)
-            {
-                long held = group.Sum(row => row.Active);
-                long owed = protect ? Math.Max(0, plan.Floor(tenant, group.Key) - held) : 0;
-                var lane = new Node();
-                _capacityNodes.Add(lane);
-                Connect(_source, lane, owed);
-                Connect(owner, lane, Math.Max(0, plan.KeyCeiling(tenant, group.Key) - held - owed));
-                foreach (var row in group)
-                {
-                    if (row.Due == 0) continue;
-                    if (row.Provider is not { } provider)
-                    {
-                        Connect(lane, _sink, row.Due);
-                        continue;
-                    }
-
-                    if (!_keys.TryGetValue(provider, out var resource))
-                    {
-                        resource = new Node();
-                        _keys.Add(provider, resource);
-                        Connect(resource, _sink, row.Slots);
-                    }
-
-                    Connect(lane, resource, row.Due);
-                }
-            }
+            this.ConnectTenantKeyGroups(owner, tenant, byKey, plan, protect);
         }
 
         Connect(_source, common, Math.Max(0, limits.Pool - active - reserved));
         long runnable = MaximumStarts(token);
         return new(active, runnable, due - runnable);
+    }
+
+    private static long SumActive(IEnumerable<CapacityLane> rows)
+    {
+        long sum = 0;
+        foreach (var row in rows)
+        {
+            sum += row.Active;
+        }
+
+        return sum;
+    }
+
+    private static long SumDue(IEnumerable<CapacityLane> rows)
+    {
+        long sum = 0;
+        foreach (var row in rows)
+        {
+            sum += row.Due;
+        }
+
+        return sum;
+    }
+
+    private static long ComputeNestedProtectedFloor(
+        IEnumerable<CapacityShare> tenantShares,
+        ILookup<string, CapacityLane> byKey)
+    {
+        long nested = 0;
+        foreach (var item in tenantShares)
+        {
+            nested += Math.Max(0, item.Floor - SumActive(byKey[item.Key!]));
+        }
+
+        return nested;
+    }
+
+    private void ConnectTenantKeyGroups(
+        Node owner,
+        string tenant,
+        ILookup<string, CapacityLane> byKey,
+        CapacityPlan plan,
+        bool protect)
+    {
+        var capacityNodes = _capacityNodes!;
+        foreach (var group in byKey)
+        {
+            long held = SumActive(group);
+            long owed = protect ? Math.Max(0, plan.Floor(tenant, group.Key) - held) : 0;
+            var lane = new Node();
+            capacityNodes.Add(lane);
+            Connect(_source, lane, owed);
+            Connect(owner, lane, Math.Max(0, plan.KeyCeiling(tenant, group.Key) - held - owed));
+            this.ConnectGroupRows(lane, group);
+        }
+    }
+
+    private void ConnectGroupRows(Node lane, IEnumerable<CapacityLane> group)
+    {
+        foreach (var row in group)
+        {
+            if (row.Due == 0) continue;
+            if (row.Provider is not { } provider)
+            {
+                Connect(lane, _sink, row.Due);
+                continue;
+            }
+
+            var resource = this.GetOrConnectResourceNode(provider, row.Slots);
+            Connect(lane, resource, row.Due);
+        }
+    }
+
+    private Node GetOrConnectResourceNode(string provider, long slots)
+    {
+        if (!_keys.TryGetValue(provider, out var resource))
+        {
+            resource = new Node();
+            _keys.Add(provider, resource);
+            Connect(resource, _sink, slots);
+        }
+
+        return resource;
     }
 
     internal void Add(string tenant, string key, long tenantSlots, long keySlots, long due)
@@ -115,48 +173,73 @@ internal sealed class DependencyDemand
         while (BuildLevels(queue, cancellationToken))
         {
             var node = _source;
-            while (true)
+            while (this.TryAdvanceDinicStep(path, ref node, ref total, cancellationToken))
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (node == _sink)
-                {
-                    var starts = path.Min(edge => edge.Remaining);
-                    foreach (var edge in path)
-                    {
-                        edge.Remaining -= starts;
-                        edge.Reverse.Remaining += starts;
-                    }
-
-                    total += starts;
-                    path.Clear();
-                    node = _source;
-                }
-                else if (node.Next < node.Edges.Count)
-                {
-                    var edge = node.Edges[node.Next];
-                    if (edge.Remaining > 0 && edge.To.Level == node.Level + 1)
-                    {
-                        path.Push(edge);
-                        node = edge.To;
-                    }
-                    else
-                    {
-                        node.Next++;
-                    }
-                }
-                else if (path.TryPop(out var used))
-                {
-                    node = used.Reverse.To;
-                    node.Next++;
-                }
-                else
-                {
-                    break;
-                }
             }
         }
 
         return total;
+    }
+
+    private bool TryAdvanceDinicStep(
+        Stack<Edge> path,
+        ref Node node,
+        ref long total,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (node == _sink)
+        {
+            total += AugmentBlockingPath(path);
+            path.Clear();
+            node = _source;
+            return true;
+        }
+
+        if (node.Next < node.Edges.Count)
+        {
+            var edge = node.Edges[node.Next];
+            if (edge.Remaining > 0 && edge.To.Level == node.Level + 1)
+            {
+                path.Push(edge);
+                node = edge.To;
+            }
+            else
+            {
+                node.Next++;
+            }
+
+            return true;
+        }
+
+        if (!path.TryPop(out var used))
+        {
+            return false;
+        }
+
+        node = used.Reverse.To;
+        node.Next++;
+        return true;
+    }
+
+    private static long AugmentBlockingPath(Stack<Edge> path)
+    {
+        long starts = long.MaxValue;
+        foreach (var edge in path)
+        {
+            if (edge.Remaining < starts)
+            {
+                starts = edge.Remaining;
+            }
+        }
+
+        foreach (var edge in path)
+        {
+            edge.Remaining -= starts;
+            edge.Reverse.Remaining += starts;
+        }
+
+        return starts;
     }
 
     private bool BuildLevels(Queue<Node> queue, CancellationToken cancellationToken)
@@ -172,7 +255,10 @@ internal sealed class DependencyDemand
         }
 
         if (_capacityNodes is not null)
+        {
             foreach (var node in _capacityNodes) node.Reset();
+        }
+
         _sink.Reset();
         _source.Reset();
         _source.Level = 0;
@@ -180,17 +266,24 @@ internal sealed class DependencyDemand
         while (queue.TryDequeue(out var node))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            foreach (var edge in node.Edges)
-            {
-                if (edge.Remaining > 0 && edge.To.Level < 0)
-                {
-                    edge.To.Level = node.Level + 1;
-                    queue.Enqueue(edge.To);
-                }
-            }
+            EnqueueUnvisitedNeighbors(queue, node);
         }
 
         return _sink.Level >= 0;
+    }
+
+    private static void EnqueueUnvisitedNeighbors(Queue<Node> queue, Node node)
+    {
+        foreach (var edge in node.Edges)
+        {
+            if (edge.Remaining <= 0 || edge.To.Level >= 0)
+            {
+                continue;
+            }
+
+            edge.To.Level = node.Level + 1;
+            queue.Enqueue(edge.To);
+        }
     }
 
     private static void Connect(Node from, Node to, long capacity)

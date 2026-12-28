@@ -1,6 +1,7 @@
 using Npgsql;
 
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 
 namespace Bifrost.Durable.Allocation;
 
@@ -39,7 +40,8 @@ public sealed partial class PostgresAllocator
         var entries = new List<OutcomeHistoryEntry>(limit);
         do
         {
-            if (await reader.IsDBNullAsync(3, cancellationToken))
+            var row = PgRowReader.Over(reader);
+            if (row.IsNull(3))
             {
                 break;
             }
@@ -49,7 +51,7 @@ public sealed partial class PostgresAllocator
                 return new(receipt, entries, entries[^1].Revision);
             }
 
-            entries.Add(new(reader.GetInt64(3), (AllocationOutcomeKind)reader.GetInt16(4), AsUtc(reader.GetDateTime(5))));
+            entries.Add(new(row.Int64(3), (AllocationOutcomeKind)row.Int16(4), AsUtc(reader.GetDateTime(5))));
         }
         while (await reader.ReadAsync(cancellationToken));
 
