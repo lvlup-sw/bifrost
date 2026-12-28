@@ -43,6 +43,7 @@ internal abstract partial class WorkflowKernel
 
         var sides = new KernelSideArrays();
         sides.Add(0, commit.SideRecords);
+        using var columns = PooledUnnestBatch.Open();
         await using var cmd = new NpgsqlCommand(CommitTransitionCallSql);
         AddScalar(cmd, NpgsqlDbType.Text, this.ServiceSchema);
         AddScalar(cmd, NpgsqlDbType.Text, commit.Run.Tenant);
@@ -73,7 +74,7 @@ internal abstract partial class WorkflowKernel
         AddScalar(cmd, NpgsqlDbType.Uuid, commit.Rollback?.ActiveInvocation?.Value);
         AddScalar(cmd, NpgsqlDbType.Integer, commit.Rollback?.ActiveAttempt);
         AddScalar(cmd, NpgsqlDbType.Boolean, commit.Rollback?.Completed);
-        sides.AddTo(cmd);
+        sides.AddTo(cmd, columns);
         AddRecoveryEpoch(cmd, commit.RecoveryEpoch);
         AddScalar(cmd, NpgsqlDbType.Uuid, commit.Stop?.Work.Value);
         AddScalar(cmd, NpgsqlDbType.Uuid, commit.Stop?.Decision.Value);

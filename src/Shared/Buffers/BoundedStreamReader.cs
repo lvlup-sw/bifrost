@@ -8,7 +8,6 @@
 
 using System;
 using System.IO;
-using System.IO.Pipelines;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
@@ -46,8 +45,7 @@ internal static class BoundedStreamReader
     public static async ValueTask<NdjsonPipeReader> OpenLinesAsync(HttpContent content, int maxLineBytes, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxLineBytes);
-        var stream = await content.ReadAsStreamAsync(cancellationToken);
-        return new NdjsonPipeReader(PipeReader.Create(stream), maxLineBytes);
+        return new NdjsonPipeReader(await content.ReadAsStreamAsync(cancellationToken), maxLineBytes);
     }
 
     /// <summary>Opens a handler response whose lifetime is owned by the enclosing HTTP response.</summary>

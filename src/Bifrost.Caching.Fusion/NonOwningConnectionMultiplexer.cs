@@ -35,7 +35,11 @@ internal class NonOwningConnectionMultiplexer : DispatchProxy
     internal static IConnectionMultiplexer Wrap(IConnectionMultiplexer inner)
     {
         ArgumentNullException.ThrowIfNull(inner);
-        var view = Create<IConnectionMultiplexer, NonOwningConnectionMultiplexer>();
+        return Initialize(Create<IConnectionMultiplexer, NonOwningConnectionMultiplexer>(), inner);
+    }
+
+    private static IConnectionMultiplexer Initialize(IConnectionMultiplexer view, IConnectionMultiplexer inner)
+    {
         ((NonOwningConnectionMultiplexer)(object)view)._inner = inner;
         return view;
     }

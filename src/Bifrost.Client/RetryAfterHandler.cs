@@ -44,21 +44,22 @@ public sealed class RetryAfterHandler : DelegatingHandler
             request.Method == HttpMethod.Options || request.Method == HttpMethod.Trace);
         for (var retries = 0; ; retries++)
         {
-            var response = await base.SendAsync(request, token);
+            using var pending = ResourceAcquisition.Own(await base.SendAsync(request, token));
+            var response = pending.Value;
             if (!canReplay || retries == this.maxRetries ||
                 response.StatusCode is not (HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable))
             {
-                return response;
+                return pending.Transfer();
             }
 
             var header = response.Headers.RetryAfter;
             var delay = header?.Date is { } date ? date - this.clock.GetUtcNow() : header?.Delta;
             if (!delay.HasValue || delay.Value >= this.budget - this.clock.GetElapsedTime(started))
             {
-                return response;
+                return pending.Transfer();
             }
 
-            response.Dispose();
+            pending.Dispose();
             token.ThrowIfCancellationRequested();
             if (delay.Value > TimeSpan.Zero)
             {

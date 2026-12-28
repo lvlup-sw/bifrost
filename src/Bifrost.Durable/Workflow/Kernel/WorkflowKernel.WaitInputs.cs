@@ -88,6 +88,7 @@ internal abstract partial class WorkflowKernel
             sides.Add(0, KernelSideRecord.DecisionFailed(failure));
         }
 
+        using var columns = PooledUnnestBatch.Open();
         await using var cmd = new NpgsqlCommand(RegisterWaitCallSql);
         AddScalar(cmd, NpgsqlDbType.Text, this.ServiceSchema);
         AddScalar(cmd, NpgsqlDbType.Text, registration.Run.Tenant);
@@ -114,7 +115,7 @@ internal abstract partial class WorkflowKernel
         AddScalar(cmd, NpgsqlDbType.Text, wait.Prompt);
         AddScalar(cmd, NpgsqlDbType.Boolean, true);
         AddScalar(cmd, NpgsqlDbType.Boolean, registration.WaitForLock);
-        sides.AddTo(cmd);
+        sides.AddTo(cmd, columns);
         AddRecoveryEpoch(cmd, registration.RecoveryEpoch);
         AddScalar(cmd, NpgsqlDbType.Uuid, registration.LapsedCarrier?.Value);
 
@@ -851,17 +852,6 @@ internal abstract partial class WorkflowKernel
     private static void AddScalar(NpgsqlCommand cmd, NpgsqlDbType type, object? value) =>
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = type, Value = value ?? DBNull.Value });
 
-    private static void AddArray<T>(NpgsqlCommand cmd, NpgsqlDbType element, T[]? values)
-    {
-        if (values is null)
-        {
-            PgParamBuilder.For(cmd.Parameters).NullArray(element);
-            return;
-        }
-
-        PgParamBuilder.For(cmd.Parameters).Array(element, PooledUnnestColumn<T>.WrapBorrowed(values));
-    }
-
     private static Guid RequireId(Guid value, string name) =>
         value == Guid.Empty ? throw new ArgumentException("An identity is not the empty id.", name) : value;
 
@@ -1200,6 +1190,7 @@ internal abstract partial class WorkflowKernel
         using var grantCol = PooledUnnestColumn<string>.CopyFrom(grant);
         using var heldDigestsCol = PooledUnnestColumn<string>.CopyFrom(options.HeldDigests);
 
+        using var columns = PooledUnnestBatch.Open();
         await using var cmd = new NpgsqlCommand(ApplyWaitInputsCallSql);
         var p = PgParamBuilder.For(cmd.Parameters);
         p.Text(this.ServiceSchema)
@@ -1254,7 +1245,7 @@ internal abstract partial class WorkflowKernel
         AddOptionalUnnestColumn(cmd, NpgsqlDbType.Text, heldDigestsCol, heldDigestsCol.Count > 0);
         p.Int(options.ByteLimit);
 
-        sides.AddTo(cmd);
+        sides.AddTo(cmd, columns);
         AddRecoveryEpoch(cmd, options.RecoveryEpoch);
         AddOptionalUnnestColumn(cmd, NpgsqlDbType.Jsonb, nextCarrier, anyCarrier);
         p.Array(NpgsqlDbType.Text, expectedDeployment)

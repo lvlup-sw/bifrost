@@ -56,7 +56,7 @@ public sealed partial class WorkflowEffectJournal
         });
         var accepted = await this.SubmitSharedAsync(principal, group, identity, cancellationToken);
         var owner = await this.ClaimSharedAsync(principal, group.Queue, accepted.CommandId, lease, cancellationToken);
-        if (owner.Owner is null)
+        if (owner.Owner is not { } ownerId)
         {
             if (owner.Status != SharedCommandStatus.Succeeded) return new(owner, null);
             var bytes = await this.ReadSharedResultAsync(principal, group.Queue, owner.CommandId, cancellationToken);
@@ -74,7 +74,7 @@ public sealed partial class WorkflowEffectJournal
                 FROM bifrost_effects.shared_command
                 WHERE tenant=$1 AND queue=$2 AND command_id=$3 AND owner=$4 AND revision=$5 AND status='sending'
                 """);
-            Add(inspect, [tenant, group.Queue, owner.CommandId, owner.Owner.Value, owner.Revision, scope, member.Key]);
+            Add(inspect, [tenant, group.Queue, owner.CommandId, ownerId, owner.Revision, scope, member.Key]);
             TimeSpan remaining;
             await using (var reader = await inspect.ExecuteReaderAsync(cancellationToken))
             {
@@ -93,17 +93,17 @@ public sealed partial class WorkflowEffectJournal
             }
 
             await transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, owner.CommandId, null,
-                new RecoveryScope(tenant, group.Queue), (group, tenant, owner, scope, member),
+                new RecoveryScope(tenant, group.Queue), (group, tenant, owner, ownerId, scope, member),
                 static async (state, context, token) =>
                 {
-                    var (group, tenant, owner, scope, member) = state;
+                    var (group, tenant, owner, ownerId, scope, member) = state;
                     await using var checkpoint = Command(context.Transaction, """
                         INSERT INTO bifrost_effects.attempt_step_memo(tenant,effect_scope,step_key,schema_id,payload)
                         SELECT tenant,$6,$7,'bifrost:group-member.v1',jsonb_build_object('attempt',attempts)
                         FROM bifrost_effects.shared_command
                         WHERE tenant=$1 AND queue=$2 AND command_id=$3 AND owner=$4 AND revision=$5
                           AND status='sending' AND lease_until>clock_timestamp() FOR UPDATE
-                        """, tenant, group.Queue, owner.CommandId, owner.Owner.Value, owner.Revision, scope, member.Key);
+                        """, tenant, group.Queue, owner.CommandId, ownerId, owner.Revision, scope, member.Key);
                     if (await checkpoint.ExecuteNonQueryAsync(token) != 1)
                         throw new InvalidOperationException("Group completion authority expired.");
                     return true;

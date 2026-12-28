@@ -1,4 +1,6 @@
 using System.Transactions;
+using Bifrost.Concurrency;
+using Bifrost.Conventions;
 using Bifrost.Durable.Workflow;
 using Bifrost.Postgres;
 using Microsoft.EntityFrameworkCore;
@@ -76,42 +78,13 @@ public sealed partial class ProducerStore
         ProducerSession session;
         using (var suppressed = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled))
         {
-            var connection = await WorkflowConnectionScope.OpenRetainedAsync(this.source, cancellationToken);
-            try
-            {
-                var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
-                session = new ProducerSession(this.tenant, commandId, this.owner, connection, transaction);
-                if (!ambient.EnlistPromotableSinglePhase(new Participant(connection, transaction)))
-                {
-                    throw new InvalidOperationException("Only one producer transaction may enlist.");
-                }
-            }
-            catch
-            {
-                await connection.DisposeAsync();
-                throw;
-            }
-
-            InsideScopedWrite.Value = true;
-            try
+            session = await this.EnlistParticipantAsync(ambient, commandId, cancellationToken);
+            using (var current = new ScopedWrite())
             {
                 inserted = await session.StageAsync(write, cancellationToken);
             }
-            finally
-            {
-                InsideScopedWrite.Value = false;
-            }
 
-            ambient.TransactionCompleted += (_, args) =>
-            {
-                if (args.Transaction?.TransactionInformation.Status == TransactionStatus.Committed)
-                {
-                    Volatile.Write(ref committed, 1);
-                    using var cleanup = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
-                    session.ConfirmEvents();
-                    cleanup.Complete();
-                }
-            };
+            ambient.TransactionCompleted += ConfirmIfCommitted;
             suppressed.Complete();
         }
 
@@ -133,6 +106,50 @@ public sealed partial class ProducerStore
             : CallerTransactionCommit.None;
         vote.Complete();
         return (inserted, postCommit);
+
+        void ConfirmIfCommitted(object? sender, TransactionEventArgs args)
+        {
+            if (args.Transaction?.TransactionInformation.Status != TransactionStatus.Committed)
+            {
+                return;
+            }
+
+            Volatile.Write(ref committed, 1);
+            using var cleanup = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
+            session.ConfirmEvents();
+            cleanup.Complete();
+        }
+    }
+
+    private async Task<ProducerSession> EnlistParticipantAsync(Transaction ambient, Guid commandId, CancellationToken cancellationToken)
+    {
+        await using var connection = ResourceAcquisition.OwnAsync(
+            await WorkflowConnectionScope.OpenRetainedAsync(this.source, cancellationToken));
+        await using var transaction = ResourceAcquisition.OwnAsync(
+            await connection.Value.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken));
+        var session = new ProducerSession(this.tenant, commandId, this.owner, connection.Value, transaction.Value);
+        var participant = new Participant(connection.Value, transaction.Value);
+        if (!ambient.EnlistPromotableSinglePhase(participant))
+        {
+            throw new InvalidOperationException("Only one producer transaction may enlist.");
+        }
+
+        connection.TransferTo(transaction.TransferTo(participant));
+        return session;
+    }
+
+    [ResourcePrimitive]
+    private readonly struct ScopedWrite : IDisposable
+    {
+        private readonly bool previous;
+
+        public ScopedWrite()
+        {
+            this.previous = InsideScopedWrite.Value;
+            InsideScopedWrite.Value = true;
+        }
+
+        public void Dispose() => InsideScopedWrite.Value = this.previous;
     }
 
     private sealed class Participant(NpgsqlConnection connection, NpgsqlTransaction transaction) : IPromotableSinglePhaseNotification
@@ -143,18 +160,17 @@ public sealed partial class ProducerStore
 
         public void SinglePhaseCommit(SinglePhaseEnlistment singlePhaseEnlistment)
         {
-            try
+            using (connection)
             {
-                FencedCommit.CommitOnce(transaction);
-            }
-            catch (Exception error)
-            {
-                singlePhaseEnlistment.InDoubt(error);
-                return;
-            }
-            finally
-            {
-                connection.Dispose();
+                try
+                {
+                    FencedCommit.CommitOnce(transaction);
+                }
+                catch (Exception error)
+                {
+                    singlePhaseEnlistment.InDoubt(error);
+                    return;
+                }
             }
 
             singlePhaseEnlistment.Committed();

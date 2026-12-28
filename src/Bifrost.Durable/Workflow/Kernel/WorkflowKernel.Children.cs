@@ -62,33 +62,33 @@ internal abstract partial class WorkflowKernel
     }
 
     /// <summary>Builds the call of <c>start_children_v1</c> for one composition.</summary>
-    private NpgsqlCommand CreateChildrenStartCommand(ChildrenStart start)
+    private NpgsqlCommand CreateChildrenStartCommand(ChildrenStart start, PooledUnnestBatch columns)
     {
         string pool = start.Pool ?? this.DefaultPool;
         var sides = new KernelSideArrays();
         sides.Add(0, start.SideRecords);
         IReadOnlyList<ChildRunStart> runs = start.Children;
         int count = runs.Count;
-        var callIds = new Guid?[count];
-        var indexes = new int?[count];
-        var itemKeys = new string?[count];
-        var names = new string[count];
-        var versions = new int[count];
-        var scopes = new string[count];
-        var runIds = new Guid[count];
-        var deployments = new string[count];
-        var digests = new string[count];
-        var formats = new short[count];
-        var nodes = new string?[count];
-        var effectScopes = new string?[count];
-        var states = new string[count];
-        var staged = new string?[count];
-        var origins = new string?[count];
-        var invocations = new Guid[count];
-        var pools = new string[count];
-        var schemas = new string[count];
-        var loops = new string?[count];
-        var carriers = new string?[count];
+        using var callIds = columns.Rent<Guid?>(count);
+        using var indexes = columns.Rent<int?>(count);
+        using var itemKeys = columns.Rent<string?>(count);
+        using var names = columns.Rent<string>(count);
+        using var versions = columns.Rent<int>(count);
+        using var scopes = columns.Rent<string>(count);
+        using var runIds = columns.Rent<Guid>(count);
+        using var deployments = columns.Rent<string>(count);
+        using var digests = columns.Rent<string>(count);
+        using var formats = columns.Rent<short>(count);
+        using var nodes = columns.Rent<string?>(count);
+        using var effectScopes = columns.Rent<string?>(count);
+        using var states = columns.Rent<string>(count);
+        using var staged = columns.Rent<string?>(count);
+        using var origins = columns.Rent<string?>(count);
+        using var invocations = columns.Rent<Guid>(count);
+        using var pools = columns.Rent<string>(count);
+        using var schemas = columns.Rent<string>(count);
+        using var loops = columns.Rent<string?>(count);
+        using var carriers = columns.Rent<string?>(count);
         bool anyCarrier = false;
         for (int index = 0; index < count; index++)
         {
@@ -135,33 +135,41 @@ internal abstract partial class WorkflowKernel
         AddScalar(cmd, NpgsqlDbType.Text, start.StagedJson ?? string.Empty);
         AddScalar(cmd, NpgsqlDbType.Text, pool);
         AddScalar(cmd, NpgsqlDbType.Text, start.Composition.JoinNode);
-        AddArray(cmd, NpgsqlDbType.Uuid, start.Composition.Eligible?.Select(static call => call.Value).ToArray());
-        AddArray(cmd, NpgsqlDbType.Uuid, callIds);
-        AddArray(cmd, NpgsqlDbType.Integer, indexes);
-        AddArray(cmd, NpgsqlDbType.Text, itemKeys);
-        AddArray(cmd, NpgsqlDbType.Text, names);
-        AddArray(cmd, NpgsqlDbType.Integer, versions);
-        AddArray(cmd, NpgsqlDbType.Text, scopes);
-        AddArray(cmd, NpgsqlDbType.Uuid, runIds);
-        AddArray(cmd, NpgsqlDbType.Text, deployments);
-        AddArray(cmd, NpgsqlDbType.Text, digests);
-        AddArray(cmd, NpgsqlDbType.Smallint, formats);
-        AddArray(cmd, NpgsqlDbType.Text, nodes);
-        AddArray(cmd, NpgsqlDbType.Text, effectScopes);
-        AddArray(cmd, NpgsqlDbType.Text, states);
-        AddArray(cmd, NpgsqlDbType.Text, staged);
-        AddArray(cmd, NpgsqlDbType.Text, origins);
-        AddArray(cmd, NpgsqlDbType.Uuid, invocations);
-        AddArray(cmd, NpgsqlDbType.Text, pools);
-        AddArray(cmd, NpgsqlDbType.Text, schemas);
+        var eligible = start.Composition.Eligible ?? [];
+        using var eligibleIds = columns.Rent<Guid>(eligible.Count);
+        for (int index = 0; index < eligibleIds.Count; index++)
+        {
+            eligibleIds[index] = eligible[index].Value;
+        }
+
+        PgParamBuilder.For(cmd.Parameters)
+            .OptionalArray(NpgsqlDbType.Uuid, eligibleIds, start.Composition.Eligible is not null)
+            .Array(NpgsqlDbType.Uuid, callIds)
+            .Array(NpgsqlDbType.Integer, indexes)
+            .Array(NpgsqlDbType.Text, itemKeys)
+            .Array(NpgsqlDbType.Text, names)
+            .Array(NpgsqlDbType.Integer, versions)
+            .Array(NpgsqlDbType.Text, scopes)
+            .Array(NpgsqlDbType.Uuid, runIds)
+            .Array(NpgsqlDbType.Text, deployments)
+            .Array(NpgsqlDbType.Text, digests)
+            .Array(NpgsqlDbType.Smallint, formats)
+            .Array(NpgsqlDbType.Text, nodes)
+            .Array(NpgsqlDbType.Text, effectScopes)
+            .Array(NpgsqlDbType.Text, states)
+            .Array(NpgsqlDbType.Text, staged)
+            .Array(NpgsqlDbType.Text, origins)
+            .Array(NpgsqlDbType.Uuid, invocations)
+            .Array(NpgsqlDbType.Text, pools)
+            .Array(NpgsqlDbType.Text, schemas);
         AddScalar(cmd, NpgsqlDbType.Boolean, true);
         AddScalar(cmd, NpgsqlDbType.Boolean, start.WaitForLock);
-        sides.AddTo(cmd);
+        sides.AddTo(cmd, columns);
         AddRecoveryEpoch(cmd, start.RecoveryEpoch);
-        AddArray(cmd, NpgsqlDbType.Text, loops);
+        PgParamBuilder.For(cmd.Parameters).Array(NpgsqlDbType.Text, loops);
         AddScalar(cmd, NpgsqlDbType.Uuid, start.Consumed?.Value);
         AddScalar(cmd, NpgsqlDbType.Text, start.MembersJson);
-        AddArray(cmd, NpgsqlDbType.Jsonb, anyCarrier ? carriers : null);
+        PgParamBuilder.For(cmd.Parameters).OptionalArray(NpgsqlDbType.Jsonb, carriers, anyCarrier);
         AddScalar(cmd, NpgsqlDbType.Uuid, start.LapsedCarrier?.Value);
         return setup.Transfer();
     }
@@ -169,7 +177,8 @@ internal abstract partial class WorkflowKernel
     /// <summary>Sends one composition as a call and a transaction of its own, or in the transaction of the caller.</summary>
     private async ValueTask<ChildrenStartResult> SendChildrenStartAsync(ChildrenStart start, CancellationToken cancellationToken)
     {
-        await using var cmd = this.CreateChildrenStartCommand(start);
+        using var columns = PooledUnnestBatch.Open();
+        await using var cmd = this.CreateChildrenStartCommand(start, columns);
         HashSet<string>? targetBuckets = null;
         if (this.IsBucketFencingActive)
         {
