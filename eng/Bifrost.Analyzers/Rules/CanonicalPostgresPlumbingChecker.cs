@@ -153,18 +153,33 @@ internal sealed class CanonicalPostgresPlumbingChecker
         this.Report(context, clause, creation.Syntax.GetLocation(), "new " + (creation.Type?.Name ?? "command"));
     }
 
-    /// <summary>Checks an assignment to <c>CommandText</c>, simple or compound, also in an object initializer.</summary>
+    /// <summary>Checks command text assignments and array bindings on a parameter obtained earlier.</summary>
     /// <param name="context">The operation context.</param>
     public void CheckAssignment(OperationAnalysisContext context)
     {
         var assignment = (IAssignmentOperation)context.Operation;
-        if (assignment.Target is not IPropertyReferenceOperation { Property: { Name: CommandTextProperty } property }
-            || !CanonicalPostgresPlumbingSymbols.IsOrDerivesFrom(property.ContainingType, this.symbols.Commands))
+        if (assignment.Target is not IPropertyReferenceOperation target)
         {
             return;
         }
 
-        this.CheckText(context, assignment.Value, appended: assignment is ICompoundAssignmentOperation);
+        var property = target.Property;
+        if (property.Name == CommandTextProperty
+            && CanonicalPostgresPlumbingSymbols.IsOrDerivesFrom(property.ContainingType, this.symbols.Commands))
+        {
+            this.CheckText(context, assignment.Value, appended: assignment is ICompoundAssignmentOperation);
+            return;
+        }
+
+        if (!IsBindingProperty(property.Name)
+            || assignment.Parent is IObjectOrCollectionInitializerOperation { Parent: IObjectCreationOperation }
+            || this.symbols.CreationOf(property.ContainingType) != CanonicalPostgresPlumbingSymbols.Creation.Parameter
+            || !this.IsArrayBinding(assignment.Value))
+        {
+            return;
+        }
+
+        this.Report(context, this.array, NameLocation(target.Syntax), property.ContainingType.Name + "." + property.Name);
     }
 
     /// <summary>Checks a read of <c>NpgsqlDbType.Array</c>.</summary>
@@ -271,8 +286,8 @@ internal sealed class CanonicalPostgresPlumbingChecker
 
         foreach (var item in creation.Initializer?.Initializers ?? ImmutableArray<IOperation>.Empty)
         {
-            if (item is ISimpleAssignmentOperation { Target: IPropertyReferenceOperation { Property.Name: "Value" or "TypedValue" or DbTypeName } } assignment
-                && this.IsArrayBinding(assignment.Value))
+            if (item is ISimpleAssignmentOperation { Target: IPropertyReferenceOperation target } assignment
+                && IsBindingProperty(target.Property.Name) && this.IsArrayBinding(assignment.Value))
             {
                 return true;
             }
@@ -280,6 +295,8 @@ internal sealed class CanonicalPostgresPlumbingChecker
 
         return false;
     }
+
+    private static bool IsBindingProperty(string name) => name is "Value" or "TypedValue" or DbTypeName;
 
     private bool IsArrayBinding(IOperation value)
     {
@@ -337,7 +354,7 @@ internal sealed class CanonicalPostgresPlumbingChecker
             case "OpenConnection":
             case "OpenConnectionAsync":
             case "CreateConnection":
-                return this.If(method, this.symbols.DataSources, this.connection);
+                return this.If(method, this.symbols.ConnectionFactories, this.connection);
             case "Wait":
             case "WaitAsync":
                 return this.If(method, this.symbols.Connections, this.notification);

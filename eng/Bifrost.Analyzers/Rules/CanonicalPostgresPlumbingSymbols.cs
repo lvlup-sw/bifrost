@@ -29,7 +29,9 @@ internal sealed class CanonicalPostgresPlumbingSymbols
         this.Connections = cache.GetTypesByMetadataName("Npgsql.NpgsqlConnection");
         this.ParameterCollections = cache.GetTypesByMetadataName("Npgsql.NpgsqlParameterCollection");
         this.DataSourceFactories = cache.GetTypesByMetadataName("Npgsql.NpgsqlDataSource");
-        this.DataSources = this.DataSourceFactories.AddRange(cache.GetTypesByMetadataName("System.Data.Common.DbDataSource"));
+        this.ConnectionFactories = this.DataSourceFactories
+            .AddRange(cache.GetTypesByMetadataName("System.Data.Common.DbDataSource"))
+            .AddRange(cache.GetTypesByMetadataName("Npgsql.NpgsqlFactory"));
         this.DataSourceBuilders = cache.GetTypesByMetadataName("Npgsql.NpgsqlDataSourceBuilder")
             .AddRange(cache.GetTypesByMetadataName("Npgsql.NpgsqlSlimDataSourceBuilder"));
         this.Transactions = cache.GetTypesByMetadataName("Npgsql.NpgsqlTransaction")
@@ -86,8 +88,8 @@ internal sealed class CanonicalPostgresPlumbingSymbols
     /// <summary>Gets <c>NpgsqlDataSource</c>, the owner of the static <c>Create</c>.</summary>
     public ImmutableArray<INamedTypeSymbol> DataSourceFactories { get; }
 
-    /// <summary>Gets <c>NpgsqlDataSource</c> and <c>DbDataSource</c>, which open and create connections.</summary>
-    public ImmutableArray<INamedTypeSymbol> DataSources { get; }
+    /// <summary>Gets the data sources and <c>NpgsqlFactory</c> that open or create connections.</summary>
+    public ImmutableArray<INamedTypeSymbol> ConnectionFactories { get; }
 
     /// <summary>Gets <c>NpgsqlDataSourceBuilder</c> and <c>NpgsqlSlimDataSourceBuilder</c>.</summary>
     public ImmutableArray<INamedTypeSymbol> DataSourceBuilders { get; }

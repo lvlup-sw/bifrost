@@ -573,6 +573,59 @@ public sealed class CanonicalPostgresPlumbingRuleTests
     }
 
     [Test]
+    public async Task ArrayAssignmentsToExistingParametersRequireTheArrayOwner()
+    {
+        var run = await RunAsync("""
+            using PgParamBuilder = Fixture.Owners.Params;
+            namespace Fixture
+            {
+                public sealed class OtherParameter { public object? Value { get; set; } }
+
+                public static class Caller
+                {
+                    public static void Bind(NpgsqlCommand command, NpgsqlParameter<int[]> typed, int[] ids,
+                        byte[] data, char[] text, byte[][] payloads, OtherParameter other)
+                    {
+                        var created = command.CreateParameter();
+                        created.Value = ids;
+                        command.Parameters[0].Value = (object)ids;
+                        typed.TypedValue = ids;
+                        created.NpgsqlDbType = PgParamBuilder.ArrayType(NpgsqlDbType.Integer);
+                        created.Value = payloads;
+
+                        created.NpgsqlDbType = NpgsqlDbType.Bytea;
+                        created.Value = data;
+                        created.Value = text;
+                        created.Value = DBNull.Value;
+                        ((NpgsqlParameter<ArraySegment<int>>)command.Parameters[1]).TypedValue = new ArraySegment<int>(ids);
+                        other.Value = ids;
+                    }
+                }
+            }
+
+            namespace Fixture.Owners
+            {
+                public static class Params
+                {
+                    public static NpgsqlDbType ArrayType(NpgsqlDbType element) => NpgsqlDbType.Array | element;
+                    public static void Bind(NpgsqlParameter parameter, int[] ids) => parameter.Value = ids;
+                }
+            }
+            """);
+
+        await Assert.That(run.Ids.Distinct()).IsEquivalentTo([BfiCatalog.Bfi020]);
+        await Assert.That(run.Findings.Select(finding => finding.Line)).IsEquivalentTo(
+        [
+            run.LineOf("created.Value = ids;"),
+            run.LineOf("command.Parameters[0].Value"),
+            run.LineOf("typed.TypedValue = ids;"),
+            run.LineOf("created.NpgsqlDbType = PgParamBuilder"),
+            run.LineOf("created.Value = payloads;"),
+        ]);
+        await Assert.That(run.Findings[0].Message).Contains("'NpgsqlParameter.Value'");
+    }
+
+    [Test]
     public async Task ScalarBuffersPreparedTypeLookupsAndUnrelatedParametersAreValid()
     {
         var run = await RunAsync("""
@@ -983,15 +1036,25 @@ public sealed class CanonicalPostgresPlumbingRuleTests
                     await using var fourth = new NpgsqlConnection(text);
                     await using var fifth = await ado.OpenConnectionAsync(ct);
                     Func<CancellationToken, ValueTask<NpgsqlConnection>> open = source.OpenConnectionAsync;
+                    await using var sixth = NpgsqlFactory.Instance.CreateConnection();
+                    Func<DbConnection?> create = NpgsqlFactory.Instance.CreateConnection;
+                    _ = NpgsqlFactory.Instance.CreateConnectionStringBuilder();
+                    _ = OtherFactory.CreateConnection();
                     await held.OpenAsync(ct);
                     await using var command = source.CreateCommand("SELECT 1");
                     await using var batch = held.CreateBatch();
                 }
             }
+
+            public static class OtherFactory
+            {
+                public static DbConnection? CreateConnection() => null;
+            }
             """);
 
         await Assert.That(run.Ids).IsEquivalentTo(
-            [BfiCatalog.Bfi011, BfiCatalog.Bfi011, BfiCatalog.Bfi011, BfiCatalog.Bfi011, BfiCatalog.Bfi011, BfiCatalog.Bfi011]);
+            [BfiCatalog.Bfi011, BfiCatalog.Bfi011, BfiCatalog.Bfi011, BfiCatalog.Bfi011,
+             BfiCatalog.Bfi011, BfiCatalog.Bfi011, BfiCatalog.Bfi011, BfiCatalog.Bfi011]);
         await Assert.That(run.Findings.Select(finding => finding.Line)).IsEquivalentTo(
         [
             run.LineOf("await source.OpenConnectionAsync(ct);"),
@@ -1000,11 +1063,14 @@ public sealed class CanonicalPostgresPlumbingRuleTests
             run.LineOf("new NpgsqlConnection(text);"),
             run.LineOf("await ado.OpenConnectionAsync(ct);"),
             run.LineOf("open = source.OpenConnectionAsync;"),
+            run.LineOf("sixth = NpgsqlFactory.Instance.CreateConnection();"),
+            run.LineOf("create = NpgsqlFactory.Instance.CreateConnection;"),
         ]);
         await Assert.That(run.Findings[0].Message).Contains("'NpgsqlDataSource.OpenConnectionAsync'");
         await Assert.That(run.Findings[0].Message).Contains("in Fixture.Caller.RunAsync; use WorkflowConnectionScope.OpenAsync, OpenDedicatedAsync or OpenFromConnectionStringAsync");
         await Assert.That(run.Findings[3].Message).Contains("'new NpgsqlConnection'");
         await Assert.That(run.Findings[4].Message).Contains("'DbDataSource.OpenConnectionAsync'");
+        await Assert.That(run.Findings[6].Message).Contains("'NpgsqlFactory.CreateConnection'");
     }
 
     [Test]
@@ -1018,6 +1084,8 @@ public sealed class CanonicalPostgresPlumbingRuleTests
                     public static ValueTask<NpgsqlConnection> OpenAsync(NpgsqlDataSource source, CancellationToken ct) => source.OpenConnectionAsync(ct);
 
                     public static NpgsqlConnection Dedicated(string text) => new NpgsqlConnection(text);
+
+                    public static DbConnection? FromFactory() => NpgsqlFactory.Instance.CreateConnection();
                 }
 
                 public sealed class Notifications
@@ -1271,6 +1339,82 @@ public sealed class CanonicalPostgresPlumbingRuleTests
         ]);
         await Assert.That(run.Findings[0].Message).Contains("'NpgsqlTransaction.CommitAsync'");
         await Assert.That(run.Findings[1].Message).Contains("'retry loop over Npgsql.PostgresException'");
+    }
+
+    /// <summary>A transport fault after COMMIT must consult the transaction that was actually committed.</summary>
+    [Test]
+    public async Task AScopedCommitRequiresItsTransactionInTheRetryGate()
+    {
+        var run = await RunAsync(
+            $$"""
+            using Bifrost.Postgres;
+            namespace Fixture;
+
+            internal static class Attempts
+            {
+                {{ScopedCommitAttempt("Omitted", "error")}}
+                {{ScopedCommitAttempt("Missing", "error, null")}}
+                {{ScopedCommitAttempt("WrongTransaction", "error, other")}}
+                {{ScopedCommitAttempt("WrongOverload", "error, autocommit: false")}}
+                {{ScopedCommitAttempt("Forwarded", "transaction: active, exception: error")}}
+            }
+            """,
+            RepositoryScopeForFixture(),
+            SharedPostgresSources());
+
+        await Assert.That(run.Ids.Distinct()).IsEquivalentTo([BfiCatalog.Bfi020]);
+        await Assert.That(run.Findings.Select(finding => finding.Line)).IsEquivalentTo(
+        [
+            run.LineOf("retry.ShouldRetry(error)"),
+            run.LineOf("retry.ShouldRetry(error, null)"),
+            run.LineOf("retry.ShouldRetry(error, other)"),
+            run.LineOf("retry.ShouldRetry(error, autocommit: false)"),
+        ]);
+    }
+
+    private static string ScopedCommitAttempt(string name, string arguments) => $$"""
+        internal static async Task {{name}}(WorkflowConnectionScope scope, ScopedPgTransaction? other, CancellationToken ct)
+        {
+            var retry = PostgresTransientRetry.Start(maxAttempts: 3);
+            while (true)
+            {
+                ScopedPgTransaction? active = null;
+                try
+                {
+                    await using var tx = await scope.BeginRepeatableAttemptAsync(cancellationToken: ct);
+                    active = tx;
+                    await FencedCommit.CommitAsync(cancellationToken: ct, transaction: tx);
+                    return;
+                }
+                catch (NpgsqlException error) when (retry.ShouldRetry({{arguments}}))
+                {
+                    await retry.DelayNextAsync(ct);
+                }
+            }
+        }
+        """;
+
+    /// <summary>The caller compiles alongside the shared identifier source and must not supply its own SQL.</summary>
+    [Test]
+    public async Task AQuotedIdentifierCannotBeConstructedWithUncheckedSql()
+    {
+        const string path = "src/Shared/Postgres/PgIdentifier.cs";
+        var result = await AnalyzerHarness.RunAsync(
+            """
+            using Bifrost.Postgres;
+            internal static class Consumer
+            {
+                internal static QuotedPgIdentifier Valid(string name) => PgIdentifier.Quote(name);
+                internal static QuotedPgIdentifier Invalid(string name) => new QuotedPgIdentifier(name, name);
+            }
+            """,
+            RepositoryScopeForFixture(),
+            markers: true,
+            others: [(path, File.ReadAllText(RepoRoot.File(path)))],
+            productReferences: true);
+
+        await Assert.That(result.CompilerErrors.Select(error => error.Id)).IsEquivalentTo(["CS1729"]);
+        await Assert.That(result.Ids).IsEmpty();
     }
 
     /// <summary>

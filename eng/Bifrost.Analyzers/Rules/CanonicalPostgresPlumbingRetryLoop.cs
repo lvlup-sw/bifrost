@@ -36,9 +36,9 @@ namespace Bifrost.Analyzers.Rules;
 /// stops at a lambda, a local function and a member, so the rule never joins a catch to a loop of another callable.
 /// </para>
 /// <para>
-/// One clause is valid in every type: a clause whose filter calls a declared retry gate, alone or as an operand of
-/// <c>&amp;&amp;</c>. The gate is <c>PostgresTransientRetry.ShouldRetry</c>, which counts the attempts and refuses
-/// to retry after an uncertain commit, so the loop around it is the canonical zero-delegate retry.
+/// A filter must call a declared retry gate, alone or as an operand of <c>&amp;&amp;</c>. If the try block commits
+/// a scoped transaction, the gate must receive that transaction, including through a direct copy into a nullable
+/// local. Omitting the optional argument would let a lost commit acknowledgement retry the whole transaction.
 /// </para>
 /// </remarks>
 internal sealed class CanonicalPostgresPlumbingRetryLoop
@@ -70,7 +70,7 @@ internal sealed class CanonicalPostgresPlumbingRetryLoop
     {
         if (clause.Parent is not TryStatementSyntax attempt
             || !IsInLoop(attempt, out var breakLeavesLoop)
-            || this.IsGated(clause.Filter, model, cancellationToken))
+            || this.IsGated(attempt, clause.Filter, model, cancellationToken))
         {
             return null;
         }
@@ -259,20 +259,92 @@ internal sealed class CanonicalPostgresPlumbingRetryLoop
         _ => null,
     };
 
-    private bool IsGated(CatchFilterClauseSyntax? filter, SemanticModel model, CancellationToken cancellationToken) =>
-        filter is not null && this.gates.Count != 0 && IsGate(model.GetOperation(filter.FilterExpression, cancellationToken), this.gates);
+    private bool IsGated(TryStatementSyntax attempt, CatchFilterClauseSyntax? filter, SemanticModel model, CancellationToken cancellationToken) =>
+        filter is not null && this.gates.Count != 0
+        && this.IsGate(model.GetOperation(filter.FilterExpression, cancellationToken), model.GetOperation(attempt.Block, cancellationToken));
 
-    private static bool IsGate(IOperation? wrapped, HashSet<string> gates)
+    private bool IsGate(IOperation? wrapped, IOperation? body)
     {
         var condition = RoslynUnwrap.ImplicitConversions(wrapped);
         if (condition is IBinaryOperation { OperatorKind: BinaryOperatorKind.ConditionalAnd } both)
         {
-            return IsGate(both.LeftOperand, gates) || IsGate(both.RightOperand, gates);
+            return this.IsGate(both.LeftOperand, body) || this.IsGate(both.RightOperand, body);
         }
 
-        return condition is IInvocationOperation { TargetMethod: { ContainingType: { } owner } method }
-            && gates.Contains(TypeNames.FullName(owner) + "." + method.Name);
+        return condition is IInvocationOperation { TargetMethod: { ContainingType: { } owner } method } gate
+            && this.gates.Contains(TypeNames.FullName(owner) + "." + method.Name)
+            && body is not null && this.GuardsCommits(body, gate);
     }
+
+    /// <summary>
+    /// The dispatcher opens the transaction inside the try and copies it to an outer local before committing.
+    /// Only a direct assignment in the attempted block establishes that copy. Other callables own their commits.
+    /// </summary>
+    private bool GuardsCommits(IOperation body, IInvocationOperation gate)
+    {
+        var guarded = ArgumentSymbol(gate, 1);
+        ISymbol? copiedFrom = null;
+        foreach (var operation in body.Descendants())
+        {
+            if (operation is ISimpleAssignmentOperation assignment && guarded is not null
+                && SymbolEqualityComparer.Default.Equals(guarded, LocalOrParameter(assignment.Target)))
+            {
+                copiedFrom = ReferenceEquals(assignment.Parent?.Parent, body) ? LocalOrParameter(assignment.Value) : null;
+                continue;
+            }
+
+            if (operation is IInvocationOperation call && this.IsScopedCommit(call, body)
+                && !MatchesCommit(ArgumentSymbol(call, 0), guarded, copiedFrom))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private bool IsScopedCommit(IInvocationOperation call, IOperation body)
+    {
+        if (call.TargetMethod is not { Name: "CommitAsync" or "TryCommitAsync", ContainingType: { Name: "FencedCommit" } owner }
+            || !this.owners.Contains(TypeNames.FullName(owner)))
+        {
+            return false;
+        }
+
+        for (var parent = call.Parent; parent is not null && !ReferenceEquals(parent, body); parent = parent.Parent)
+        {
+            if (parent is IAnonymousFunctionOperation or ILocalFunctionOperation)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool MatchesCommit(ISymbol? committed, ISymbol? guarded, ISymbol? copiedFrom) =>
+        committed is not null && (SymbolEqualityComparer.Default.Equals(committed, guarded)
+            || SymbolEqualityComparer.Default.Equals(committed, copiedFrom));
+
+    private static ISymbol? ArgumentSymbol(IInvocationOperation call, int ordinal)
+    {
+        foreach (var argument in call.Arguments)
+        {
+            if (argument.ArgumentKind == ArgumentKind.Explicit && argument.Parameter?.Ordinal == ordinal)
+            {
+                return LocalOrParameter(argument.Value);
+            }
+        }
+
+        return null;
+    }
+
+    private static ISymbol? LocalOrParameter(IOperation value) => RoslynUnwrap.AllConversions(value) switch
+    {
+        ILocalReferenceOperation local => local.Local,
+        IParameterReferenceOperation parameter => parameter.Parameter,
+        _ => null,
+    };
 
     private static bool RunsAgain(BlockSyntax block, SemanticModel model, bool breakLeavesLoop)
     {
