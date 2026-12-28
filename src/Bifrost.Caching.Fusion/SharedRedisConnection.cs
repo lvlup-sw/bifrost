@@ -97,6 +97,10 @@ internal sealed class SharedRedisConnection : IAsyncDisposable, IDisposable
     }
 
     // Cancellation abandons only the caller's wait. The shared open still belongs to this owner.
+    /// <remarks>
+    /// Publish the in-flight operation before calling host code. The factory can trigger disposal synchronously or join the
+    /// same open from a different thread.
+    /// </remarks>
     internal Task<IConnectionMultiplexer> GetAsync(CancellationToken waitCancellation = default)
     {
         waitCancellation.ThrowIfCancellationRequested();
@@ -114,11 +118,12 @@ internal sealed class SharedRedisConnection : IAsyncDisposable, IDisposable
             _connection = completion;
         }
 
-        // Publish the in-flight operation before calling host code. The factory can trigger
-        // disposal synchronously or join the same open from a different thread.
         return OpenAsync(completion, waitCancellation).WaitAsync(waitCancellation);
     }
 
+    /// <remarks>
+    /// A failure on the published result must also be observed when no caller joined.
+    /// </remarks>
     private async Task<IConnectionMultiplexer> OpenAsync(
         TaskCompletionSource<IConnectionMultiplexer> completion,
         CancellationToken waitCancellation)
@@ -146,7 +151,6 @@ internal sealed class SharedRedisConnection : IAsyncDisposable, IDisposable
             opening.Result.Dispose();
         }
 
-        // A failure on the published result must also be observed when no caller joined.
         _ = completion.Task.Exception;
         waitCancellation.ThrowIfCancellationRequested();
         return await opening;

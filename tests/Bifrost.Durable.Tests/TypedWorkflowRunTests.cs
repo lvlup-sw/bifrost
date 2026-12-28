@@ -350,6 +350,9 @@ public sealed partial class WorkflowCoordinatorTests
         }
     }
 
+    /// <remarks>
+    /// Each new scope must see the current identity, and revocation must also affect existing handles.
+    /// </remarks>
     [Test]
     public async Task TypedKernelRunEnforcesTenantAndActorAuthorizationWithoutExistenceLeaks()
     {
@@ -442,7 +445,6 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(cancelEx!.Message).IsEqualTo("Workflow unavailable.");
         }
 
-        // Each new scope must see the current identity, and revocation must also affect existing handles.
         void ConfigureCurrentAccess(WolverineOptions options)
         {
             options.Services.AddScoped(_ => new RemoteJobPrincipal { TenantId = currentTenant, ActorId = currentActor });

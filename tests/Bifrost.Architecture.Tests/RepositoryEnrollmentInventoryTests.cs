@@ -112,6 +112,9 @@ public sealed class RepositoryEnrollmentInventoryTests
     /// U-21 scopes use the assembly name passed to Roslyn. A probe may share an assembly name with a test project.
     /// Count each project once in the partition and each distinct name once in the corresponding rule.
     /// </summary>
+    /// <remarks>
+    /// BFI000 additionally enforces coverage against actual transitive compiler references.
+    /// </remarks>
     [Test]
     public async Task ZeroArrowAndSubstrateRulesCoverAllEnrolledAssemblies()
     {
@@ -134,7 +137,6 @@ public sealed class RepositoryEnrollmentInventoryTests
             await Assert.That(Projects(rules, id)).IsEquivalentTo(products).Because(id + " covers every Ring 1 assembly");
         }
 
-        // BFI000 additionally enforces coverage against actual transitive compiler references.
         var postgres = Projects(rules, "BFI020");
         var consumers = tracked.Except(report.Ring4).Where(ReferencesNpgsql).Select(AssemblyName);
         await Assert.That(consumers.Except(postgres, StringComparer.Ordinal).ToList()).IsEmpty();

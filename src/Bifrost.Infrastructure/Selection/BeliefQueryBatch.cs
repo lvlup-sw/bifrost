@@ -16,6 +16,10 @@ namespace Bifrost.Infrastructure.Selection;
 /// <summary>Completes the outstanding belief queries before either selector samples or releases its buffers.</summary>
 internal static class BeliefQueryBatch
 {
+    /// <remarks>
+    /// Observe every launched operation, even if a later launch failed synchronously. Each selector awaits the completed tasks
+    /// in candidate order so the first failure, cancellation and seeded sampling order are independent of completion order.
+    /// </remarks>
     internal static async ValueTask<int> DrainAsync(
         IBeliefStore store,
         IReadOnlyList<string> available,
@@ -53,9 +57,6 @@ internal static class BeliefQueryBatch
             launchFailure = ExceptionDispatchInfo.Capture(exception);
         }
 
-        // Observe every launched operation, even if a later launch failed synchronously.
-        // Each selector awaits the completed tasks in candidate order so the first failure,
-        // cancellation and seeded sampling order are independent of completion order.
         await Task.WhenAll(new ReadOnlySpan<Task>(tasks, 0, count)).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         launchFailure?.Throw();
         return count;

@@ -99,6 +99,10 @@ public sealed class OpenAiCompatibleEmbeddingProvider : IEmbeddingProvider
         return allResults;
     }
 
+    /// <remarks>
+    /// ResponseHeadersRead ends HttpClient's timer when the headers arrive. Keep that timeout on the buffered body as well,
+    /// including chunked and error responses.
+    /// </remarks>
     private async Task<EmbeddingData[]> SendBatchRequestAsync(
         string[] inputs,
         CancellationToken cancellationToken)
@@ -118,8 +122,6 @@ public sealed class OpenAiCompatibleEmbeddingProvider : IEmbeddingProvider
         request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", _options.ApiKey);
         request.Content = JsonContent.Create(requestBody, EmbeddingsJsonContext.Default.EmbeddingRequest);
 
-        // ResponseHeadersRead ends HttpClient's timer when the headers arrive. Keep that
-        // timeout on the buffered body as well, including chunked and error responses.
         using var deadline = DeadlineScope.Start(cancellationToken, _httpClient.Timeout);
         try
         {

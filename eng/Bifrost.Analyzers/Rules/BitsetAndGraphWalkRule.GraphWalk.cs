@@ -419,6 +419,11 @@ internal static partial class BitsetAndGraphWalkRule
     /// of a declared variable or parameter, or a type name. This is how a walk over string ids is tied to the model
     /// whose edges it follows.
     /// </summary>
+    /// <remarks>
+    /// Reading a property's Type or a method's ContainingType is ordinary semantic analysis. For Roslyn symbols, require a
+    /// symbol carried by the worklist, visited state, recursive argument or a model collection used for key lookup. A scalar
+    /// metadata read alone is not a graph.
+    /// </remarks>
     private static string? TouchedModel(SyntaxNode root, SemanticModel model, BitsetAndGraphWalkScope walks, CancellationToken cancellation)
     {
         foreach (var node in root.DescendantNodesAndSelf(inner => inner == root || inner is not BaseTypeDeclarationSyntax))
@@ -430,9 +435,6 @@ internal static partial class BitsetAndGraphWalkRule
                 continue;
             }
 
-            // Reading a property's Type or a method's ContainingType is ordinary semantic analysis. For
-            // Roslyn symbols, require a symbol carried by the worklist, visited state, recursive argument
-            // or a model collection used for key lookup. A scalar metadata read alone is not a graph.
             if (found == nameof(ITypeSymbol) && type is not (IArrayTypeSymbol or INamedTypeSymbol { IsGenericType: true }))
             {
                 continue;

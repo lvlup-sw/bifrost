@@ -63,6 +63,9 @@ internal static class ResourceTransfer
         };
     }
 
+    /// <remarks>
+    /// A guarded return transfers the resource on the taken edge only. Keep checking the fallthrough.
+    /// </remarks>
     private static bool ReturnsLocal(IBlockOperation block, ILocalSymbol local, IOperation acquisition, bool primitive)
     {
         var next = true;
@@ -78,7 +81,6 @@ internal static class ResourceTransfer
                 return true;
             }
 
-            // A guarded return transfers the resource on the taken edge only. Keep checking the fallthrough.
             if (statement is IConditionalOperation { WhenFalse: null } branch && TransfersBranch(branch.WhenTrue, local, next || primitive))
             {
                 continue;

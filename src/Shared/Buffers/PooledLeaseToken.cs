@@ -75,13 +75,14 @@ internal readonly struct PooledLeaseToken
             return false;
         }
 
-        if (next < long.MaxValue && availableCount < CacheLimit)
+        if (next == long.MaxValue || availableCount >= CacheLimit)
         {
-            current.Next = available;
-            available = current;
-            availableCount++;
+            return true;
         }
 
+        current.Next = available;
+        available = current;
+        availableCount++;
         return true;
     }
 

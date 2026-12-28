@@ -65,10 +65,12 @@ internal sealed class SerializedContractWalker(Compilation compilation)
         }
     }
 
+    /// <remarks>
+    /// The first rejected node is the one the previous FIFO walk would encounter beyond its limits. Finish yielding the already
+    /// queued nodes, but never grow the frontier after that rejection.
+    /// </remarks>
     private void Enqueue(BoundedGraphWalk<ITypeSymbol> pending, ITypeSymbol type, int depth)
     {
-        // The first rejected node is the one the previous FIFO walk would encounter beyond its limits.
-        // Finish yielding the already queued nodes, but never grow the frontier after that rejection.
         if (Unsupported is null && !pending.TryEnqueue(type, depth) && !pending.HasVisited(type))
         {
             Unsupported = type;

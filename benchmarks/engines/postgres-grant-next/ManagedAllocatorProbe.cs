@@ -418,10 +418,12 @@ public class ManagedAllocatorProbe : IDisposable
             this.Connection, this.completions32, Pool, 32, this.keyedRelaxedLimits, TimeSpan.FromMinutes(5));
     }
 
+    /// <remarks>
+    /// Each iteration starts from the same awaiting-outcome visit. The transaction never commits.
+    /// </remarks>
     [Benchmark]
     public async Task<OutcomeResult> OutcomeWriter_DecideInTx_4KiB()
     {
-        // Each iteration starts from the same awaiting-outcome visit. The transaction never commits.
         this.visitDocumentSession.EjectAllPendingChanges();
         this.Server.OutcomeResultIs4KiB = true;
         await using var tx = await this.Connection.BeginTransactionAsync();
@@ -1314,6 +1316,10 @@ public class ManagedAllocatorProbe : IDisposable
             await stream.WriteAsync(arr, ct);
         }
 
+        /// <remarks>
+        /// The allocator inserts under the generation lock and returns zero for a fresh intent. The fused first outcome includes
+        /// the invocation after the five journal columns.
+        /// </remarks>
         private RowSpec ResolveQuery(string sql, byte[]?[] boundParams, ref byte txState, bool executePhase)
         {
             if (executePhase)
@@ -1483,7 +1489,6 @@ public class ManagedAllocatorProbe : IDisposable
             if (sql.Contains("INSERT INTO bifrost_allocation.intent", StringComparison.Ordinal))
             {
                 this.IsRecordIntentLookup = false;
-                // The allocator inserts under the generation lock and returns zero for a fresh intent.
                 return new RowSpec([OidInt8], [[EncodeInt8(0L)]], "SELECT 1");
             }
 
@@ -1500,7 +1505,6 @@ public class ManagedAllocatorProbe : IDisposable
                     "SELECT 1");
             }
 
-            // The fused first outcome includes the invocation after the five journal columns.
             if (sql.Contains("revised.invocation_id FROM revised", StringComparison.Ordinal))
             {
                 int[] oids = [OidInt8, OidInt2, OidText, OidText, OidTimestampTz, OidUuid];

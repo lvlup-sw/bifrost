@@ -161,6 +161,9 @@ public static class Program
             this.baseUtc = baseUtc;
         }
 
+        /// <remarks>
+        /// Stage both sizes in separate sessions so the read path exercises the real per-session cache without I/O.
+        /// </remarks>
         public static async Task<FusionBenchmarkHarness> CreateAsync()
         {
             var baseUtc = new DateTimeOffset(2027, 6, 1, 12, 0, 0, TimeSpan.Zero);
@@ -348,7 +351,6 @@ public static class Program
             var resultDoc103B = new WorkflowResultDocument(resultKey, sampleAddress, activationManifest.Identity, SchemaName, digest103B, rawJson103B);
             var resultDoc4KiB = new WorkflowResultDocument(resultKey, sampleAddress, activationManifest.Identity, SchemaName, digest4KiB, rawJson4KiB);
 
-            // Stage both sizes in separate sessions so the read path exercises the real per-session cache without I/O.
             var resultSession103B = documents.LightweightSession();
             resultSession103B.Insert(resultDoc103B);
             var resultSession4KiB = documents.LightweightSession();
@@ -1316,6 +1318,9 @@ public static class Program
             return txState;
         }
 
+        /// <remarks>
+        /// The allocator inserts under the generation lock and returns zero for a fresh intent.
+        /// </remarks>
         private RowSpec ResolveQuery(
             string sql,
             byte[]?[] boundParams,
@@ -1490,7 +1495,6 @@ public static class Program
                     };
                 }
 
-                // The allocator inserts under the generation lock and returns zero for a fresh intent.
                 return new RowSpec([OidInt8], [[EncodeInt8(0L)]], "SELECT 1");
             }
 

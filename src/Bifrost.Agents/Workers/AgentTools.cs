@@ -153,13 +153,15 @@ public sealed class AgentToolSession
     internal AgentAttempt Attempt => this.attempt;
 
     /// <summary>Invokes one eligible tool or returns a fixed denial before parsing or running the callback.</summary>
+    /// <remarks>
+    /// Register before CloseAsync can begin draining. A provider retaining this session observes Closed without touching the
+    /// disposed gate after the worker exits.
+    /// </remarks>
     public async ValueTask<AgentToolCall> InvokeAsync(string name, JsonElement arguments, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         using var linkedScope = DeadlineScope.Link(this.attemptCancellation, cancellationToken);
         var effectiveToken = linkedScope.Token;
-        // Register before CloseAsync can begin draining. A provider retaining this session
-        // observes Closed without touching the disposed gate after the worker exits.
         ValueTask<AsyncMutex.Lease> pending;
         lock (this.admission)
         {
