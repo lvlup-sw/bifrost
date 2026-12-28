@@ -94,26 +94,6 @@ internal static async Task<WorkflowRunId> SaveAndStartAsync(
     await accepted.AfterCommitAsync();
     return accepted.Id;
 }
-```csharp
-internal static async Task<WorkflowRunId> SaveAndStartAsync(
-    DurableWorkflowClient client, NpgsqlConnection connection, Invoice invoice, CancellationToken ct)
-{
-    await using var transaction = await connection.BeginTransactionAsync(ct);
-    var start = await client.StageStartAsync(Payments.Workflows.CollectV1, invoice, invoice.Id, transaction, ct);
-    if (start is not StagedWorkflowStart<Invoice>.Accepted accepted)
-    {
-        throw new InvalidOperationException("Invoice admission failed.");
-    }
-
-    await using var insert = new NpgsqlCommand(
-        "INSERT INTO invoices (id, run_id) VALUES ($1, $2)", connection, transaction);
-    insert.Parameters.AddWithValue(invoice.Id);
-    insert.Parameters.AddWithValue(accepted.Id.Value);
-    await insert.ExecuteNonQueryAsync(ct);
-    await transaction.CommitAsync(ct);
-    await accepted.AfterCommitAsync();
-    return accepted.Id;
-}
 ```
 
 The application helper `InsertAndCommitAsync` runs `INSERT INTO invoices (id, run_id) VALUES ($1, $2)` in the supplied transaction. It binds both IDs as PostgreSQL `text` and then awaits `transaction.CommitAsync(ct)`.

@@ -14,16 +14,6 @@ if (plan.State != "current")
 {
     await SchemaMigrator.ApplyAsync("allocator", plan.Target, transaction, cancellationToken);
 }
-```csharp
-await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
-await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-var plan = await SchemaMigrator.PlanAsync("allocator", transaction, cancellationToken);
-if (plan.State != "current")
-{
-    await SchemaMigrator.ApplyAsync("allocator", plan.Target, transaction, cancellationToken);
-}
-
-await transaction.CommitAsync(cancellationToken);
 ```
 
 Call `await transaction.CommitAsync(cancellationToken)` to commit the migration. Disposing the transaction before commit rolls it back.
