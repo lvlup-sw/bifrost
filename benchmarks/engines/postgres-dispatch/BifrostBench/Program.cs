@@ -341,9 +341,9 @@ internal static partial class Program
             await Task.Delay(TimeSpan.FromMilliseconds(1200));
             await CheckpointAndResetCountersAsync(monitorConn);
             var before = await ReadCountersAsync(monitorConn, dbName);
-            var cpuBefore = await BenchCpu.SnapshotAsync(monitorConn);
             string? walStart = await BenchWal.PositionAsync(harnessConn);
             long startTick = 0;
+            using var waitCts = new CancellationTokenSource(TimeSpan.FromMinutes(10));
             await SeedPoolAsync(
                 harnessConn,
                 new PostgresAllocator(),
@@ -356,11 +356,11 @@ internal static partial class Program
                     resetFirstHandlerTick();
                     startTick = Stopwatch.GetTimestamp();
                 });
-            using var waitCts = new CancellationTokenSource(TimeSpan.FromMinutes(10));
-            long completed = await dispatcher.WaitForCompletedCountAsync(jobs, waitCts.Token);
+            var cpuBefore = await BenchCpu.SnapshotAsync(monitorConn);
+            await dispatcher.WaitForCompletedCountAsync(jobs, waitCts.Token);
             double drainSeconds = Stopwatch.GetElapsedTime(startTick).TotalSeconds;
             var cpuAfter = await BenchCpu.SnapshotAsync(monitorConn);
-            return new CellTimingResult(completed, startTick, readFirstHandlerTick(), drainSeconds, before, cpuBefore, cpuAfter, walStart);
+            return new CellTimingResult(dispatcher.CompletedCount, startTick, readFirstHandlerTick(), drainSeconds, before, cpuBefore, cpuAfter, walStart);
         }
         finally
         {
@@ -461,7 +461,6 @@ internal static partial class Program
         await Task.Delay(TimeSpan.FromMilliseconds(1200));
         await CheckpointAndResetCountersAsync(monitorConn);
         var before = await ReadCountersAsync(monitorConn, dbName);
-        var cpuBefore = await BenchCpu.SnapshotAsync(monitorConn);
         string? walStart = await BenchWal.PositionAsync(harnessConn);
         long startTick = 0;
         await SeedPoolAsync(
@@ -477,6 +476,7 @@ internal static partial class Program
                 startTick = Stopwatch.GetTimestamp();
             },
             pendingCapacity: capacity);
+        var cpuBefore = await BenchCpu.SnapshotAsync(monitorConn);
         long totalCompleted = await runTask;
         double drainSeconds = Stopwatch.GetElapsedTime(startTick).TotalSeconds;
         var cpuAfter = await BenchCpu.SnapshotAsync(monitorConn);
@@ -494,8 +494,8 @@ internal static partial class Program
         await Task.Delay(TimeSpan.FromMilliseconds(1200));
         await CheckpointAndResetCountersAsync(monitorConn);
         var before = await ReadCountersAsync(monitorConn, dbName);
-        var cpuBefore = await BenchCpu.SnapshotAsync(monitorConn);
         string? walStart = await BenchWal.PositionAsync(harnessConn);
+        var cpuBefore = await BenchCpu.SnapshotAsync(monitorConn);
         resetFirstHandlerTick();
         long startTick = Stopwatch.GetTimestamp();
         long completed = await dispatcher.DrainAsync();

@@ -31,6 +31,26 @@ public sealed class SuiteDriverSourceTests
         await Assert.That(files.SelectMany(file => LiteralPlaceholders(CSharpSyntaxTree.ParseText(File.ReadAllText(file), path: file)))).IsEmpty();
     }
 
+    /// <summary>The log counts the seed transaction. Drain CPU excludes both the seed and the initial log query.</summary>
+    [Test]
+    public async Task DispatchCpuExcludesSeedingAndCoversTheDrain()
+    {
+        var tree = CSharpSyntaxTree.ParseText(File.ReadAllText(Harness.PathOf("BifrostBench/Program.cs")));
+        var windows = tree.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>()
+            .Select(method => method.DescendantNodes().OfType<InvocationExpressionSyntax>()
+                .Select(call => call.Expression.ToString()).ToList())
+            .Where(calls => calls.Contains("BenchCpu.SnapshotAsync")).ToList();
+        await Assert.That(windows.Count).IsEqualTo(3);
+        foreach (var calls in windows)
+        {
+            int start = calls.IndexOf("BenchCpu.SnapshotAsync");
+            int elapsed = calls.IndexOf("Stopwatch.GetElapsedTime");
+            await Assert.That(calls.IndexOf("BenchWal.PositionAsync")).IsGreaterThanOrEqualTo(0).And.IsLessThan(start);
+            await Assert.That(calls.LastIndexOf("SeedPoolAsync")).IsLessThan(start);
+            await Assert.That(elapsed).IsGreaterThan(start).And.IsLessThan(calls.LastIndexOf("BenchCpu.SnapshotAsync"));
+        }
+    }
+
     [Test]
     public async Task EachDriverSetsTheServerGarbageCollector()
     {
