@@ -500,13 +500,12 @@ public sealed record TaskLedger : ITaskLedger
         ref int pos,
         ref PooledIncrementalSha256Scope hashScope)
     {
-        var hasher = hashScope.EnsureHasher();
         if (pos <= 0)
         {
             return;
         }
 
-        hasher.AppendData(scratch[..pos]);
+        hashScope.Append(scratch[..pos]);
         pos = 0;
     }
 
@@ -545,24 +544,15 @@ public sealed record TaskLedger : ITaskLedger
             }
         }
 
-        public IncrementalHash EnsureHasher()
+        public void Append(ReadOnlySpan<byte> bytes)
         {
-            if (this.hasher is not null)
+            if (this.hasher is null)
             {
-                return this.hasher;
-            }
-
-            var cached = t_incrementalSha256;
-            if (cached is not null)
-            {
+                this.hasher = t_incrementalSha256 ?? IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                 t_incrementalSha256 = null;
-                this.hasher = cached;
-                return cached;
             }
 
-            var created = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            this.hasher = created;
-            return created;
+            this.hasher.AppendData(bytes);
         }
 
         public void FinalizeDigest(ReadOnlySpan<byte> tailBytes, Span<byte> digest)

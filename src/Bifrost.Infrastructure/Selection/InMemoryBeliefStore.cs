@@ -50,6 +50,11 @@ public sealed class InMemoryBeliefStore : IBeliefStore
 {
     private const int StripeCount = 64;
 
+    // The opaque token isolates each store without retaining it or its cache in the
+    // shared map. The last lease or canceled waiter removes the gate and its key.
+    private static readonly KeyedAsyncMutex<(object StoreId, string AgentId, string TaskCategory)> SharedUpdates =
+        ProcessLifetime.Own(new KeyedAsyncMutex<(object, string, string)>()).Value;
+
     private static readonly HybridCacheEntryOptions ReadOnlyProbeOptions = new()
     {
         Flags = HybridCacheEntryFlags.DisableUnderlyingData
@@ -60,8 +65,8 @@ public sealed class InMemoryBeliefStore : IBeliefStore
     private readonly ILogger<InMemoryBeliefStore> _logger;
     private readonly IBeliefCache _beliefs;
     private readonly Lock[] _updateLocks = CreateStripeLocks();
-    private readonly AsyncMutex[]? _sharedUpdateLocks;
     private readonly HybridCache? _hybridCache;
+    private readonly object _storeId = new();
 
     /// <summary>
     /// Secondary index mapping agent ID to the set of task categories stored for that agent.
@@ -125,10 +130,6 @@ public sealed class InMemoryBeliefStore : IBeliefStore
         ArgumentNullException.ThrowIfNull(logger, nameof(logger));
         _logger = logger;
         _hybridCache = hybridCache;
-        if (hybridCache is not null)
-        {
-            _sharedUpdateLocks = CreateSharedStripeLocks();
-        }
 
         var storeOptions = options?.Value ?? new InMemoryBeliefStoreOptions();
         _beliefs = storeOptions.UseBoundedCache
@@ -293,9 +294,9 @@ public sealed class InMemoryBeliefStore : IBeliefStore
                 return default;
             }
 
-            var lease = PooledArrayLease<string>.Rent(count);
-            set.CopyTo(lease.RawArray, 0);
-            return lease;
+            using var snapshot = ResourceAcquisition.Own(PooledArrayLease<string>.Rent(count));
+            set.CopyTo(snapshot.Value.RawArray, 0);
+            return snapshot.Transfer();
         }
     }
 
@@ -308,17 +309,6 @@ public sealed class InMemoryBeliefStore : IBeliefStore
         for (var i = 0; i < locks.Length; i++)
         {
             locks[i] = new Lock();
-        }
-
-        return locks;
-    }
-
-    private static AsyncMutex[] CreateSharedStripeLocks()
-    {
-        var locks = new AsyncMutex[StripeCount];
-        for (var i = 0; i < locks.Length; i++)
-        {
-            locks[i] = new AsyncMutex();
         }
 
         return locks;
@@ -386,7 +376,7 @@ public sealed class InMemoryBeliefStore : IBeliefStore
         CancellationToken cancellationToken)
     {
         var cache = _hybridCache ?? throw new InvalidOperationException("HybridCache is not configured.");
-        using var lease = await GetSharedStripeLock(key).AcquireAsync(cancellationToken);
+        using var lease = await SharedUpdates.AcquireAsync((_storeId, key.AgentId, key.TaskCategory), cancellationToken);
         var hybridKey = FormatHybridKey(key.AgentId, key.TaskCategory);
 
         var current = await cache.GetOrCreateAsync<AgentBelief?>(
@@ -413,7 +403,7 @@ public sealed class InMemoryBeliefStore : IBeliefStore
         CancellationToken cancellationToken)
     {
         var cache = _hybridCache ?? throw new InvalidOperationException("HybridCache is not configured.");
-        using var lease = await GetSharedStripeLock(key).AcquireAsync(cancellationToken);
+        using var lease = await SharedUpdates.AcquireAsync((_storeId, key.AgentId, key.TaskCategory), cancellationToken);
         await cache.SetAsync(
             FormatHybridKey(belief.AgentId, belief.TaskCategory),
             belief,
@@ -547,13 +537,6 @@ public sealed class InMemoryBeliefStore : IBeliefStore
         return belief;
     }
 
-    private AsyncMutex GetSharedStripeLock((string AgentId, string TaskCategory) key)
-    {
-        var locks = _sharedUpdateLocks ?? throw new InvalidOperationException("Shared update locks are not configured.");
-        var index = (uint)AgentCategoryKeyComparer.Instance.GetHashCode(key) % StripeCount;
-        return locks[index];
-    }
-
     /// <summary>
     /// Adds index entries for a newly cached belief, then prunes them again if the bounded cache
     /// evicted the key before the entries were added (the eviction callback found nothing to remove),
@@ -657,13 +640,13 @@ public sealed class InMemoryBeliefStore : IBeliefStore
 
         public bool TryUpdate((string AgentId, string TaskCategory) key, AgentBelief belief)
         {
-            if (_cache.ContainsKey(key))
+            if (!_cache.ContainsKey(key))
             {
-                _cache[key] = belief;
-                return true;
+                return false;
             }
 
-            return false;
+            _cache[key] = belief;
+            return true;
         }
 
         public void AddOrUpdate((string AgentId, string TaskCategory) key, AgentBelief belief)
