@@ -34,21 +34,26 @@ internal sealed class TrackedLoopOwner : IAsyncDisposable
     /// The caller serializes the decision to stop with admission.
     /// </summary>
     internal static Task StopOnceAsync<TState>(
+        ref TaskCompletionSource? completion, TState state, Func<TState, Task> stop) =>
+        GetOrStartStop(ref completion, state, stop).Task;
+
+    private static TaskCompletionSource GetOrStartStop<TState>(
         ref TaskCompletionSource? completion, TState state, Func<TState, Task> stop)
     {
         ArgumentNullException.ThrowIfNull(stop);
         if (Volatile.Read(ref completion) is { } stopping)
         {
-            return stopping.Task;
+            return stopping;
         }
 
         var signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         if (Interlocked.CompareExchange(ref completion, signal, null) is { } published)
         {
-            return published.Task;
+            return published;
         }
 
-        return InvokeAndPublish(signal, state, stop);
+        InvokeAndPublish(signal, state, stop);
+        return signal;
     }
 
     /// <summary>
@@ -71,11 +76,11 @@ internal sealed class TrackedLoopOwner : IAsyncDisposable
             this.AddTask(signal.Task);
         }
 
-        _ = InvokeAndPublish(signal, state, start);
+        InvokeAndPublish(signal, state, start);
         return true;
     }
 
-    private static Task InvokeAndPublish<TState>(TaskCompletionSource signal, TState state, Func<TState, Task> start)
+    private static void InvokeAndPublish<TState>(TaskCompletionSource signal, TState state, Func<TState, Task> start)
     {
         try
         {
@@ -83,7 +88,7 @@ internal sealed class TrackedLoopOwner : IAsyncDisposable
             if (pending.IsCompleted)
             {
                 signal.SetFromTask(pending);
-                return signal.Task;
+                return;
             }
 
             _ = pending.ContinueWith(static (task, target) => ((TaskCompletionSource)target!).SetFromTask(task),
@@ -97,8 +102,6 @@ internal sealed class TrackedLoopOwner : IAsyncDisposable
         {
             signal.SetException(failure);
         }
-
-        return signal.Task;
     }
 
     /// <summary>Releases a cancellation source or other late resource when its last task finishes, on the default scheduler.</summary>
@@ -204,13 +207,16 @@ internal sealed class TrackedLoopOwner : IAsyncDisposable
     {
         lock (this.gate)
         {
-            if (this.loops.Count == 0)
+            // An empty generation shares the published stop task. A single active loop needs
+            // no aggregate once the previous generation has drained successfully.
+            return this.loops.Count switch
             {
-                return this.stopping;
-            }
-
-            var current = this.loops.Count == 1 ? this.loops[0] : Task.WhenAll(this.loops);
-            return this.stopping.IsCompletedSuccessfully ? current : Task.WhenAll(this.stopping, current);
+                0 => this.stopping,
+                1 when this.stopping.IsCompletedSuccessfully => this.loops[0],
+                1 => Task.WhenAll(this.stopping, this.loops[0]),
+                _ when this.stopping.IsCompletedSuccessfully => Task.WhenAll(this.loops),
+                _ => Task.WhenAll(this.stopping, Task.WhenAll(this.loops)),
+            };
         }
     }
 

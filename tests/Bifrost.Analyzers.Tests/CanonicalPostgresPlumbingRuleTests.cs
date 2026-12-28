@@ -84,6 +84,7 @@ public sealed class CanonicalPostgresPlumbingRuleTests
     [
         "src/Shared/Buffers/PooledLeaseToken.cs",
         "src/Shared/Concurrency/DeadlineScope.cs",
+        "src/Shared/Concurrency/TrackedLoopOwner.cs",
         "src/Bifrost.Durable/Concurrency/PoolReentrancyDetector.cs",
     ];
 

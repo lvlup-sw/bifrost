@@ -16,6 +16,42 @@ namespace Bifrost.Durable.Tests;
 /// </summary>
 public sealed class LifecycleAndDrainTests
 {
+    private static readonly TimeSpan WaitLimit = TimeSpan.FromSeconds(30);
+
+    [Test]
+    public async Task RepeatedShutdownPreservesTheProducersCancellationToken()
+    {
+        using var source = new CancellationTokenSource();
+        await source.CancelAsync();
+        TaskCompletionSource? shutdown = null;
+        var first = TrackedLoopOwner.StopOnceAsync(ref shutdown, source.Token, static token => Task.FromCanceled(token));
+        var second = TrackedLoopOwner.StopOnceAsync(ref shutdown, 0, static _ => throw new InvalidOperationException());
+
+        await Assert.That(ReferenceEquals(first, second)).IsTrue();
+        var error = await Assert.That(() => second.WaitAsync(WaitLimit)).Throws<OperationCanceledException>();
+        await Assert.That(error!.CancellationToken).IsEqualTo(source.Token);
+        await Assert.That(first.IsCanceled).IsTrue();
+    }
+
+    [Test]
+    public async Task RepeatedShutdownRetainsEveryExceptionFromTheDrain()
+    {
+        var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource? shutdown = null;
+        var first = TrackedLoopOwner.StopOnceAsync(ref shutdown, pending, static signal => signal.Task);
+        var second = TrackedLoopOwner.StopOnceAsync(ref shutdown, 0, static _ => throw new InvalidOperationException());
+        var fault = new ArgumentException("first");
+        var other = new InvalidOperationException("second");
+        pending.SetException([fault, other]);
+
+        await Assert.That(ReferenceEquals(first, second)).IsTrue();
+        var thrown = await Assert.That(() => second.WaitAsync(WaitLimit)).Throws<ArgumentException>();
+        await Assert.That(ReferenceEquals(fault, thrown)).IsTrue();
+        var failures = first.Exception ?? throw new InvalidOperationException("Missing drain failures.");
+        await Assert.That(failures.InnerExceptions.Count).IsEqualTo(2);
+        await Assert.That(ReferenceEquals(failures.InnerExceptions[1], other)).IsTrue();
+    }
+
     [Test]
     public async Task AShutdownPublishesItsWaitBeforeItEntersUserCode()
     {
@@ -32,8 +68,8 @@ public sealed class LifecycleAndDrainTests
         await Assert.That(ReferenceEquals(first, second)).IsTrue();
         await Assert.That(first.IsCompleted).IsFalse();
         pending.SetException(new ArgumentException("shutdown failure"));
-        await Assert.That(() => first).Throws<ArgumentException>();
-        await Assert.That(() => second).Throws<ArgumentException>();
+        await Assert.That(() => first.WaitAsync(WaitLimit)).Throws<ArgumentException>();
+        await Assert.That(() => second.WaitAsync(WaitLimit)).Throws<ArgumentException>();
     }
 
     [Test]
@@ -116,7 +152,7 @@ public sealed class LifecycleAndDrainTests
         var drain = owner.DrainAsync();
         owner.TrackPending(Task.FromException(new InvalidOperationException("retry failed")));
         parent.SetResult();
-        await Assert.That(() => drain).Throws<InvalidOperationException>();
+        await Assert.That(() => drain.WaitAsync(WaitLimit)).Throws<InvalidOperationException>();
         await Assert.That(() => owner.DisposeAsync().AsTask()).Throws<InvalidOperationException>();
     }
 
@@ -127,7 +163,7 @@ public sealed class LifecycleAndDrainTests
         var drain = TrackedLoopOwner.DisposeAllAsync<DisposableProbe>([new(null), new(last)]);
         await Assert.That(drain.IsCompleted).IsFalse();
         last.SetResult();
-        await Assert.That(() => drain).Throws<InvalidOperationException>();
+        await Assert.That(() => drain.WaitAsync(WaitLimit)).Throws<InvalidOperationException>();
     }
 
     private sealed class DisposableProbe(TaskCompletionSource? close) : IAsyncDisposable
@@ -144,14 +180,14 @@ public sealed class LifecycleAndDrainTests
         await source.CancelAsync();
         var cancelled = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         TrackedLoopOwner.Publish(cancelled, Task.FromCanceled<int>(source.Token));
-        var error = await Assert.That(() => cancelled.Task).Throws<OperationCanceledException>();
+        var error = await Assert.That(() => cancelled.Task.WaitAsync(WaitLimit)).Throws<OperationCanceledException>();
         await Assert.That(error!.CancellationToken).IsEqualTo(source.Token);
 
         var pending = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         var observed = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         TrackedLoopOwner.Publish(observed, pending.Task);
         pending.SetException(new InvalidOperationException("child failed"));
-        await Assert.That(() => observed.Task).Throws<InvalidOperationException>();
+        await Assert.That(() => observed.Task.WaitAsync(WaitLimit)).Throws<InvalidOperationException>();
     }
 
     [Test]
@@ -277,7 +313,7 @@ public sealed class LifecycleAndDrainTests
         var worker = owner.StartLoop((Entered: entered, Leave: leave), static async (state, token) =>
         {
             state.Entered.TrySetResult();
-            await state.Leave.Task;
+            await state.Leave.Task.WaitAsync(WaitLimit);
             if (!token.IsCancellationRequested)
             {
                 throw new InvalidOperationException("Stop did not cancel the admitted generation.");
