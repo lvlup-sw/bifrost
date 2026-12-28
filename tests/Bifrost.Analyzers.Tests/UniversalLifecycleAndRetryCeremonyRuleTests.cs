@@ -111,7 +111,6 @@ public sealed class UniversalLifecycleAndRetryCeremonyRuleTests
             public static class LeaseExtensions
             {
                 public static void Touch(this Lease lease) { }
-                public static string Name(this Lease lease) => string.Empty;
                 public static Holder Wrap(this Lease lease) => new(lease);
                 public static void Adopt(this System.Collections.Generic.List<Lease> leases, Lease lease) => leases.Add(lease);
             }
