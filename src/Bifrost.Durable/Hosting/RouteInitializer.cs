@@ -49,8 +49,7 @@ public sealed class RouteInitializer
         catch (Exception error) when (!cancellationToken.IsCancellationRequested && transient(error))
         {
             var count = Interlocked.Increment(ref this.failures);
-            var window = RetryTiming.Window(count, TimeSpan.FromMilliseconds(100), TimeSpan.FromSeconds(5));
-            int cap = (int)window.TotalMilliseconds;
+            int cap = Math.Min(5_000, 100 << Math.Clamp(count - 1, 0, 6));
             await RetryTiming.WaitAsync(cap / 2, cap + 1, cancellationToken, this.RetryClock);
             return (false, default);
         }
