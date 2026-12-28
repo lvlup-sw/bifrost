@@ -56,7 +56,7 @@ public sealed class RetryTimingTests
         await Assert.That(pending.IsCompleted).IsFalse();
 
         await stop.CancelAsync();
-        var error = await Assert.That(() => pending).Throws<OperationCanceledException>();
+        var error = await Assert.That(() => pending.WaitAsync(TimeSpan.FromSeconds(5))).Throws<OperationCanceledException>();
         await Assert.That(error!.CancellationToken).IsEqualTo(stop.Token);
         var value = await route.OpenAsync(static _ => Task.FromResult(123), static _ => false);
         await Assert.That(value).IsEqualTo(123);
