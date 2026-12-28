@@ -9,5 +9,10 @@
              Link="Shared/Postgres/PoolReentrancyDetector.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../../../eng/Bifrost.Analyzers/Markers/ConventionMarkers.cs"
              Condition="'$(IsTestProject)' != 'true'" Link="Shared/ConventionMarkers.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../Buffers/PooledLeaseToken.cs" Link="Shared/Buffers/PooledLeaseToken.cs"
+             Condition="'$(BifrostUseCoreBuffers)' != 'true' and '$(BifrostLeaseTokenLinked)' != 'true'" />
   </ItemGroup>
+  <PropertyGroup>
+    <BifrostLeaseTokenLinked>true</BifrostLeaseTokenLinked>
+  </PropertyGroup>
 </Project>

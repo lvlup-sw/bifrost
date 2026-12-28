@@ -3,5 +3,10 @@
   <ItemGroup>
     <Compile Include="$(MSBuildThisFileDirectory)Utf8Sha256.cs" Link="Shared/Buffers/Utf8Sha256.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)ValueByteBuffer.cs" Link="Shared/Buffers/ValueByteBuffer.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)PooledLeaseToken.cs" Link="Shared/Buffers/PooledLeaseToken.cs"
+             Condition="'$(BifrostUseCoreBuffers)' != 'true' and '$(BifrostLeaseTokenLinked)' != 'true'" />
   </ItemGroup>
+  <PropertyGroup>
+    <BifrostLeaseTokenLinked>true</BifrostLeaseTokenLinked>
+  </PropertyGroup>
 </Project>

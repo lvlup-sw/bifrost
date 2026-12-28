@@ -3,6 +3,7 @@
   <PropertyGroup>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
+    <BifrostUseCoreBuffers>true</BifrostUseCoreBuffers>
   </PropertyGroup>
 
   <ItemGroup>

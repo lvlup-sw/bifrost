@@ -151,6 +151,11 @@ internal static class Program
                 File.Copy(Path.Combine(repository, "tests", source), Path.Combine(folder, Path.GetFileName(source)));
             }
 
+            if (role == "Bifrost.Quartz")
+            {
+                CopyQuartzDependencies(repository, folder);
+            }
+
             bool runTests = role is "Bifrost.Agents" or "Bifrost.Knowledge" or "Bifrost.Mcp" or "Bifrost.Testing" or "Bifrost.Quartz" or "Bifrost.AspNetCore";
             var project = new XElement("Project", new XAttribute("Sdk", "Microsoft.NET.Sdk"),
                 new XElement("PropertyGroup", new XElement("TargetFramework", "net10.0"), new XElement("OutputType", "Exe"),
@@ -188,6 +193,14 @@ internal static class Program
             new XElement("packageSourceMapping", new XElement("packageSource", new XAttribute("key", "candidate"), packages.Keys.Select(Pattern)),
                 new XElement("packageSource", new XAttribute("key", "dependency"), Pattern("*")))).Save(Path.Combine(probe, "NuGet.Config"));
         return 0;
+
+        static void CopyQuartzDependencies(string repository, string folder)
+        {
+            File.Copy(Path.Combine(repository, "src/Shared/Postgres/BifrostNpgsqlDataSourceDefaults.cs"),
+                Path.Combine(folder, "BifrostNpgsqlDataSourceDefaults.cs"));
+            File.Copy(Path.Combine(repository, "eng/Bifrost.Analyzers/Markers/ConventionMarkers.cs"),
+                Path.Combine(folder, "ConventionMarkers.cs"));
+        }
 
         void PreparePilot(string pilot)
         {
