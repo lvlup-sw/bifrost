@@ -147,6 +147,7 @@ internal sealed class ResourceOwnership
             || definition.Name == "SlotReservation"
             || TypeNames.Attribute(definition, MustScopeAttribute) is not null
             || TypeNames.Attribute(definition, "Bifrost.Schema.Conventions.MustScopeResourceAttribute") is not null
+            || TypeNames.Attribute(definition, "Bifrost.Generators.Conventions.MustScopeResourceAttribute") is not null
             || (this.required.Count != 0 && this.required.Contains(TypeNames.FullName(definition)));
     }
 
@@ -208,6 +209,13 @@ internal sealed class ResourceOwnership
             IFieldInitializerOperation initializer => this.OwnedBy(initializer.InitializedFields[0]),
             IPropertyInitializerOperation initializer => this.OwnedBy(initializer.InitializedProperties[0]),
             IAssignmentOperation { Target: IMemberReferenceOperation member } => this.OwnedBy(member.Member),
+            IAssignmentOperation
+            {
+                Target: IArrayElementReferenceOperation
+                {
+                    ArrayReference: IFieldReferenceOperation { Field: { DeclaredAccessibility: Accessibility.Private } field },
+                },
+            } => this.OwnedBy(field),
             IInvocationOperation { TargetMethod.Name: "Dispose" or "DisposeAsync", Instance: var receiver } => receiver == current,
             _ => false,
         };
