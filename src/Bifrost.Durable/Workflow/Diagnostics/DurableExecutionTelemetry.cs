@@ -112,24 +112,30 @@ internal static class DurableExecutionTelemetry
     }
 
     // Preserve the original committed outcome even if a listener fails.
-    internal static async Task<OutcomeResult> ObserveOutcomeAsync(Func<Task<OutcomeResult>> work)
+    internal static async Task<OutcomeResult> ObserveOutcomeAsync(Task<OutcomeResult> work)
     {
-        var result = await work();
-        if (result is { Status: OutcomeStatus.Applied, Receipt.Outcome.Kind: var kind })
+        var result = await work;
+        RecordOutcome(result);
+        return result;
+    }
+
+    internal static void RecordOutcome(OutcomeResult result)
+    {
+        if (result is not { Status: OutcomeStatus.Applied, Receipt.Outcome.Kind: var kind })
         {
-            try
-            {
-                Outcomes.Add(1, new KeyValuePair<string, object?>("outcome", kind.ToString()));
-                if (kind == AllocationOutcomeKind.Failed)
-                {
-                    Failures.Add(1);
-                }
-            }
-            catch (Exception)
-            {
-            }
+            return;
         }
 
-        return result;
+        try
+        {
+            Outcomes.Add(1, new KeyValuePair<string, object?>("outcome", kind.ToString()));
+            if (kind == AllocationOutcomeKind.Failed)
+            {
+                Failures.Add(1);
+            }
+        }
+        catch (Exception)
+        {
+        }
     }
 }

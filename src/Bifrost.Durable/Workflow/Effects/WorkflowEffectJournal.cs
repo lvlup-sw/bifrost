@@ -107,9 +107,11 @@ public sealed partial class WorkflowEffectJournal(
             DurableTracing.EffectObserve,
             claim,
             () => transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, claim.Address.InvocationId, null,
-                new RecoveryScope(claim.Address.Tenant, claim.Address.Scope), async (context, cancellationToken) =>
+                new RecoveryScope(claim.Address.Tenant, claim.Address.Scope), (owner: this, claim, caseId, expectedRevision, observation),
+            static async (state, context, cancellationToken) =>
             {
-                var (owned, visit) = await this.OwnsAsync(context, claim, cancellationToken);
+                var (owner, claim, caseId, expectedRevision, observation) = state;
+                var (owned, visit) = await owner.OwnsAsync(context, claim, cancellationToken);
                 if (!owned)
                 {
                     return new WorkflowEffectResult(WorkflowEffectDisposition.Ineligible);
@@ -133,7 +135,7 @@ public sealed partial class WorkflowEffectJournal(
                     return new(WorkflowEffectDisposition.Conflict, existing.Case);
                 }
 
-                if (!this.Accepts(existing.Case, observation))
+                if (!owner.Accepts(existing.Case, observation))
                 {
                     return new(WorkflowEffectDisposition.Ineligible);
                 }
@@ -141,7 +143,7 @@ public sealed partial class WorkflowEffectJournal(
                 const string savepoint = "effect_observation";
                 await context.Transaction.SaveAsync(savepoint, cancellationToken);
                 var recorded = await RecordAsync(context, existing.Case, observation, claim.LeaseId, existing.Case.Owner, cancellationToken);
-                if (!(await this.OwnsAsync(context, claim, cancellationToken)).Owned)
+                if (!(await owner.OwnsAsync(context, claim, cancellationToken)).Owned)
                 {
                     await context.Transaction.RollbackAsync(savepoint, cancellationToken);
                     return new(WorkflowEffectDisposition.Ineligible);
@@ -172,9 +174,11 @@ public sealed partial class WorkflowEffectJournal(
             DurableTracing.EffectTransactional,
             claim,
             () => transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, claim.Address.InvocationId, null,
-                new RecoveryScope(claim.Address.Tenant, claim.Address.Scope), async (context, cancellationToken) =>
+                new RecoveryScope(claim.Address.Tenant, claim.Address.Scope), (owner: this, claim, intent, write),
+            static async (state, context, cancellationToken) =>
             {
-                var (owned, visit) = await this.OwnsAsync(context, claim, cancellationToken);
+                var (owner, claim, intent, write) = state;
+                var (owned, visit) = await owner.OwnsAsync(context, claim, cancellationToken);
                 if (!owned || visit!.EffectTransfer is not null)
                 {
                     return new WorkflowEffectResult(WorkflowEffectDisposition.Ineligible);
@@ -192,7 +196,7 @@ public sealed partial class WorkflowEffectJournal(
                 var receipt = await write(context.Transaction, effect.Id, cancellationToken);
                 await context.ObserveWriteAsync("effect-destination", cancellationToken);
                 var completed = await RecordAsync(context, effect, receipt, claim.LeaseId, effect.Owner, cancellationToken);
-                if (!(await this.OwnsAsync(context, claim, cancellationToken)).Owned)
+                if (!(await owner.OwnsAsync(context, claim, cancellationToken)).Owned)
                 {
                     await context.Transaction.RollbackAsync(savepoint, cancellationToken);
                     return new(WorkflowEffectDisposition.Ineligible);

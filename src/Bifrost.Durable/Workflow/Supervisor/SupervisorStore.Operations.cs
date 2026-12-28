@@ -33,16 +33,18 @@ internal sealed partial class SupervisorStore
     {
         var (claim, request, dependency, step, schema) = call;
         var address = claim.Address;
-        return transactions.ExecuteScopedAsync<OperationDecision>(ExecutionTransaction.Admit, address.InvocationId, null, Scope(address),
-            async (context, ct) =>
+        return transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, address.InvocationId, null, Scope(address),
+            (limits, owner: this, grant, value, claim, request, dependency, step, schema, address),
+            static async Task<OperationDecision> (state, context, ct) =>
             {
+                var (limits, owner, grant, value, claim, request, dependency, step, schema, address) = state;
                 var launch = await RenewAsync(context, claim, null, ct) is null ? null :
-                    await this.LoadLaunchForUpdateAsync(context, request.LaunchId, ct);
+                    await owner.LoadLaunchForUpdateAsync(context, request.LaunchId, ct);
                 if (launch is not { Metered: true, Phase: SupervisorLaunchPhase.Reserved, EffectFreePlan: true } ||
                     launch.Budget != limits.Budget || launch.Request.Address != address || request.Address != address ||
                     launch.WorkId != claim.WorkId || request.WorkId != claim.WorkId || launch.Request.EffectId != request.EffectId ||
                     launch.Request.ActivationId != request.ActivationId || launch.Request.Executable != request.Executable ||
-                    launch.Request.RecoveryEpoch != this.RecoveryEpoch || request.RecoveryEpoch != this.RecoveryEpoch)
+                    launch.Request.RecoveryEpoch != owner.RecoveryEpoch || request.RecoveryEpoch != owner.RecoveryEpoch)
                     throw new InvalidOperationException("Stale operation authority.");
 
                 var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, ct);

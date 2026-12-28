@@ -35,8 +35,10 @@ public sealed partial class WorkflowEffectJournal
         var result = (await lookup(tenant, commandId, cancellationToken))?.ToArray();
         if (result is null) return current;
         return await transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, commandId, null,
-            new RecoveryScope(tenant, queue), async (context, token) =>
+            new RecoveryScope(tenant, queue), (queue, commandId, revision, tenant, result),
+            static async (state, context, token) =>
             {
+                var (queue, commandId, revision, tenant, result) = state;
                 await using var resolve = Command(context.Transaction, """
                     UPDATE bifrost_effects.shared_command
                     SET status='succeeded',revision=revision+1,expires_at=clock_timestamp()+retention

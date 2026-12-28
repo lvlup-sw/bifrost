@@ -494,8 +494,10 @@ public sealed partial class DurableCoordinator
             string serviceSchema = transactions.DocumentStore.Options.DatabaseSchemaName;
             var (applied, relayWakes) = await transactions.ExecuteScopedAsync(
                 ExecutionTransaction.Request, runDocumentId, null, new RecoveryScope(run.Tenant, run.Scope),
-                async (context, ct) =>
+                (transactions, activations, routes, owner: this, requested, initialState, inputs, run, firstIntent, poolKernel, transition, kernelRun, serviceSchema),
+                static async (state, context, ct) =>
                 {
+                    var (transactions, activations, routes, owner, requested, initialState, inputs, run, firstIntent, poolKernel, transition, kernelRun, serviceSchema) = state;
                     var tx = context.Transaction;
                     var conn = tx.Connection!;
                     var advancedAt = await EmbeddedWorkflowKernelStore.TryAdvanceGenerationAsync(
@@ -503,7 +505,7 @@ public sealed partial class DurableCoordinator
                         run.Workflow.Name, run.Workflow.Version, run.Generation, ct);
                     if (advancedAt is not { } commitNow)
                     {
-                        var (found, previous) = await this.TryResolveExistingKernelCoordinatorStartAsync(
+                        var (found, previous) = await owner.TryResolveExistingKernelCoordinatorStartAsync(
                             conn, tx, requested, initialState, inputs, ct);
                         if (!found)
                         {
@@ -545,7 +547,7 @@ public sealed partial class DurableCoordinator
                 }
 
                 await EmbeddedWorkflowKernelStore.FlushRelayWakesAsync(
-                    relayWakes, error => transactions.ReportOutboxFlushFailure(ExecutionTransaction.Outcome, Guid.Empty, error));
+                    relayWakes, transactions.ReportRelayWakeFailure);
                 EmbeddedWorkflowKernelStore.NotifyKernelAfterTransitionCommit(transactions, applied);
             }
 
@@ -925,15 +927,16 @@ public sealed partial class DurableCoordinator
             }
 
             await transaction.ReleaseAsync(callerKernelSavepoint, CancellationToken.None);
-            var commit = new CallerTransactionCommit(async () =>
+            var commit = CallerTransactionCommit.Create((run, kernelService, relayWakes, transactions, applied), static async state =>
             {
+                var (run, kernelService, relayWakes, transactions, applied) = state;
                 if (run.Generation > 1)
                 {
                     kernelService.NotifyRunCancelled(run);
                 }
 
                 await EmbeddedWorkflowKernelStore.FlushRelayWakesAsync(
-                    relayWakes, error => transactions.ReportOutboxFlushFailure(ExecutionTransaction.Outcome, Guid.Empty, error));
+                    relayWakes, transactions.ReportRelayWakeFailure);
                 EmbeddedWorkflowKernelStore.NotifyKernelAfterTransitionCommit(transactions, applied);
             });
             return (new WorkflowStartResult.Accepted(receipt, false), commit);

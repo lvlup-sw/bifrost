@@ -17,8 +17,8 @@ public static class DurableDependencyAdministration
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
         await using var scope = services.CreateAsyncScope();
         var transactions = scope.ServiceProvider.GetRequiredService<WorkflowTransactions>();
-        return await transactions.ExecuteAsync(ExecutionTransaction.Admit, Guid.NewGuid(), null, async (context, cancellationToken) =>
-            (await SqlSupervisorAndBatchStore.LoadDependencyBucketAsync(context, key, cancellationToken))?.Quota, cancellationToken);
+        return await transactions.ExecuteAsync(ExecutionTransaction.Admit, Guid.NewGuid(), null, key,
+            static async (key, context, cancellationToken) => (await SqlSupervisorAndBatchStore.LoadDependencyBucketAsync(context, key, cancellationToken))?.Quota, cancellationToken);
     }
 
     /// <summary>Changes a declared resource's limits without replenishing consumed permits or revoking running work.</summary>
@@ -57,8 +57,10 @@ public static class DurableDependencyAdministration
 
         await using var scope = services.CreateAsyncScope();
         var transactions = scope.ServiceProvider.GetRequiredService<WorkflowTransactions>();
-        await transactions.ExecuteAsync(ExecutionTransaction.Admit, Guid.NewGuid(), null, async (context, cancellationToken) =>
+        await transactions.ExecuteAsync(ExecutionTransaction.Admit, Guid.NewGuid(), null, (key, expected, replacement),
+        static async (state, context, cancellationToken) =>
         {
+            var (key, expected, replacement) = state;
             await using var mutex = Mutex(context.Transaction, key, wait: true);
             await mutex.ExecuteNonQueryAsync(cancellationToken);
             var now = await EmbeddedWorkflowKernelStore.DatabaseNowAsync(context, cancellationToken);

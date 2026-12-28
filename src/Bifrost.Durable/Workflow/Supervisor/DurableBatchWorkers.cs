@@ -73,15 +73,17 @@ public sealed partial class DurableWorkerHandlerBuilder
 internal sealed partial class SupervisorStore
 {
     internal Task<BatchRequest<JsonElement>> BeginBatchAsync(SupervisedClaim claim, IsolatedWorkerRequest request, CancellationToken token) =>
-        transactions.ExecuteScopedAsync<BatchRequest<JsonElement>>(ExecutionTransaction.Admit, claim.Address.InvocationId,
-            null, Scope(claim.Address), async (context, ct) =>
+        transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId,
+            null, Scope(claim.Address), (owner: this, claim, request),
+            static async Task<BatchRequest<JsonElement>> (state, context, ct) =>
             {
+                var (owner, claim, request) = state;
                 var id = claim.Address.InvocationId;
                 var launch = await RenewAsync(context, claim, null, ct) is null ? null :
-                    await this.LoadLaunchForUpdateAsync(context, request.LaunchId, ct);
+                    await owner.LoadLaunchForUpdateAsync(context, request.LaunchId, ct);
                 if (launch is not { Phase: SupervisorLaunchPhase.Reserved, Request.IsBatch: true } ||
                     launch.WorkId != claim.WorkId || launch.Request.Address != claim.Address ||
-                    launch.Request.RecoveryEpoch != this.RecoveryEpoch || launch.Request.ActivationId != request.ActivationId ||
+                    launch.Request.RecoveryEpoch != owner.RecoveryEpoch || launch.Request.ActivationId != request.ActivationId ||
                     launch.Request.Executable != request.Executable || launch.Request.EffectId != request.EffectId ||
                     !JsonElement.DeepEquals(launch.Request.Input, request.Input) || request.Input.GetString() != id.ToString("N"))
                     throw new InvalidOperationException("Stale or mismatched batch authority.");

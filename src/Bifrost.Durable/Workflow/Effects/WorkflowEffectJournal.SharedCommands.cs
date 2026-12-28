@@ -111,8 +111,10 @@ public sealed partial class WorkflowEffectJournal
         var resources = budgets.Select(b => b.Resource).ToArray();
         var digest = SHA256.HashData(request.Span);
         return transactions.ExecuteScopedAsync(ExecutionTransaction.Request, Guid.NewGuid(), null, new RecoveryScope(tenant, command.Queue),
-            async (context, token) =>
+            (command, newId, tenant, timing, budgets, resources, digest),
+            static async (state, context, token) =>
             {
+                var (command, newId, tenant, timing, budgets, resources, digest) = state;
                 if (command.Provider is { } policy)
                     await BindBudgetsAsync(context.Transaction, policy.Authority, budgets, token);
                 for (var attempt = 0; attempt < 4; attempt++)
@@ -181,8 +183,10 @@ public sealed partial class WorkflowEffectJournal
         CheckKey(queue);
         ArgumentOutOfRangeException.ThrowIfLessThan(lease, TimeSpan.FromMicroseconds(1));
         return transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, commandId, null, new RecoveryScope(tenant, queue),
-            async (context, token) =>
+            (transactions, queue, commandId, lease, tenant),
+            static async (state, context, token) =>
             {
+                var (transactions, queue, commandId, lease, tenant) = state;
                 if (transactions.Drain is { IsAccepting: false })
                     return await FindReceiptAsync(context.Transaction, tenant, queue, commandId, token);
                 var owner = Guid.NewGuid();
@@ -265,8 +269,10 @@ public sealed partial class WorkflowEffectJournal
         var tenant = SharedTenant(principal);
         CheckKey(queue);
         return transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, commandId, null, new RecoveryScope(tenant, queue),
-            async (context, token) =>
+            (queue, commandId, expectedRevision, tenant),
+            static async (state, context, token) =>
             {
+                var (queue, commandId, expectedRevision, tenant) = state;
                 await using var cancel = Command(context.Transaction, """
                     UPDATE bifrost_effects.shared_command SET status='failed',stop_reason='cancelled',
                         expires_at=clock_timestamp()+retention,revision=revision+1
@@ -338,8 +344,10 @@ public sealed partial class WorkflowEffectJournal
         CheckKey(queue);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
         return transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, Guid.NewGuid(), null, new RecoveryScope(tenant, queue),
-            async (context, token) =>
+            (queue, limit, tenant),
+            static async (state, context, token) =>
             {
+                var (queue, limit, tenant) = state;
                 await using var prune = Command(context.Transaction, """
                     WITH due AS (
                         SELECT command_id FROM bifrost_effects.shared_command
@@ -373,8 +381,10 @@ public sealed partial class WorkflowEffectJournal
             _ => "review",
         };
         return transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, receipt.CommandId, null, new RecoveryScope(tenant, queue),
-            async (context, token) =>
+            (ownerArg: this, queue, receipt, result, delay, successor, cooldown, tenant, owner, next),
+            static async (state, context, token) =>
             {
+                var (ownerArg, queue, receipt, result, delay, successor, cooldown, tenant, owner, next) = state;
                 TimeSpan chosen = await ReadRetryDelayAsync(
                     context.Transaction,
                     tenant,
@@ -384,7 +394,7 @@ public sealed partial class WorkflowEffectJournal
                     receipt.Revision,
                     next,
                     delay,
-                    this.RetryRandom,
+                    ownerArg.RetryRandom,
                     token);
                 chosen = TimeSpan.FromTicks(checked(((chosen.Ticks + 9) / 10) * 10));
                 if (cooldown is not null)

@@ -412,7 +412,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         }
 
         await FlushRelayWakesAsync(
-            plan.Wakes, transactions is null ? null : error => transactions.ReportOutboxFlushFailure(ExecutionTransaction.Outcome, Guid.Empty, error));
+            plan.Wakes, transactions is null ? null : transactions.ReportRelayWakeFailure);
         return applied;
     }
 

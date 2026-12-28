@@ -313,7 +313,7 @@ internal sealed partial class DurableRemoteJobAdmission
                 intent.InvocationId,
                 null,
                 new RecoveryScope(row.Tenant, row.Scope),
-                async (context, scopedToken) =>
+                commit, static async (commit, context, scopedToken) =>
                 {
                     var committed = await EmbeddedWorkflowKernelStore.CommitKernelWorkStopAsync(context.Transaction, commit, scopedToken);
                     if (committed.Code == Kernel.WorkflowKernel.WaitInputCode.Applied)
@@ -370,7 +370,7 @@ internal sealed partial class DurableRemoteJobAdmission
         if (commit.Message is { } message)
         {
             await EmbeddedWorkflowKernelStore.FlushRelayWakesAsync(
-                [message.Wake], error => transactions.ReportOutboxFlushFailure(ExecutionTransaction.Outcome, Guid.Empty, error));
+                [message.Wake], transactions.ReportRelayWakeFailure);
         }
 
         if (transactions.EmbeddedKernel is { IsReady: true } kernelService)

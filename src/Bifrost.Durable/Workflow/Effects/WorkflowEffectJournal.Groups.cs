@@ -93,8 +93,10 @@ public sealed partial class WorkflowEffectJournal
             }
 
             await transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, owner.CommandId, null,
-                new RecoveryScope(tenant, group.Queue), async (context, token) =>
+                new RecoveryScope(tenant, group.Queue), (group, tenant, owner, scope, member),
+                static async (state, context, token) =>
                 {
+                    var (group, tenant, owner, scope, member) = state;
                     await using var checkpoint = Command(context.Transaction, """
                         INSERT INTO bifrost_effects.attempt_step_memo(tenant,effect_scope,step_key,schema_id,payload)
                         SELECT tenant,$6,$7,'bifrost:group-member.v1',jsonb_build_object('attempt',attempts)
