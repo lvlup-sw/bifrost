@@ -24,7 +24,7 @@ public sealed class BitsetAndGraphWalkRuleTests
 {
     private const string ModelsPath = "src/Fixture.Product/Models.cs";
     private const string OwnersPath = "src/Fixture.Product/Owners.cs";
-    private const string PlannedOwner = "Bifrost.Collections.WorkflowGraphWalk";
+    private const string WorkflowOwner = "Bifrost.Collections.WorkflowGraphWalk";
     private const string GeneratorModelNamespace = "Bifrost.Generators.ServiceModel.";
     private const string ProductModelNamespace = "Bifrost.Services.";
 
@@ -170,7 +170,9 @@ public sealed class BitsetAndGraphWalkRuleTests
                 Sleep,
             }
 
-            public sealed record EdgeDefinition(string Label, string? Target = null);
+            public enum EdgeKind { Next, Success, Failure }
+
+            public sealed record EdgeDefinition(string Label, string? Target = null, EdgeKind Kind = EdgeKind.Next);
 
             public sealed record NodeDefinition(string Key, NodeKind Kind, ImmutableArray<EdgeDefinition> Edges);
         }
@@ -197,6 +199,7 @@ public sealed class BitsetAndGraphWalkRuleTests
     [
         "src/Shared/Collections/BitMask64.cs",
         "src/Shared/Collections/BoundedGraphWalk.cs",
+        "src/Shared/Collections/WorkflowGraphWalk.cs",
         "src/Shared/Collections/DirectedCycleDetector.cs",
         "src/Shared/Buffers/PooledArrayLease.cs",
         "src/Shared/Buffers/PooledLeaseToken.cs",
@@ -1103,21 +1106,10 @@ public sealed class BitsetAndGraphWalkRuleTests
                             return false;
                         }
 
-                        EnqueueOutgoingTargets(walk, node.Edges);
+                        walk.EnqueueTargets(node.Edges.AsSpan());
                     }
 
                     return true;
-                }
-
-                private static void EnqueueOutgoingTargets(BoundedGraphWalk<string> walk, ImmutableArray<EdgeDefinition> edges)
-                {
-                    for (int i = 0; i < edges.Length; i++)
-                    {
-                        if (edges[i]?.Target is { } target)
-                        {
-                            walk.TryEnqueue(target);
-                        }
-                    }
                 }
             }
             """;
@@ -1577,9 +1569,7 @@ public sealed class BitsetAndGraphWalkRuleTests
     }
 
     /// <summary>
-    /// The owners of the repository scope are the shared collection types that the plan names, each in its own file
-    /// under <c>src/Shared/Collections</c>. <c>WorkflowGraphWalk</c> is named before a layer adds it; no other owner
-    /// may be missing.
+    /// Every owner in the repository scope has its own source file under <c>src/Shared/Collections</c>.
     /// </summary>
     [Test]
     public async Task TheRepositoryOwnersAreTheSharedCollectionTypes()
@@ -1592,8 +1582,8 @@ public sealed class BitsetAndGraphWalkRuleTests
             .ToList();
 
         await Assert.That(bitsetOwners).IsEquivalentTo(["Bifrost.Collections.BitMask64"]);
-        await Assert.That(graphWalkOwners).IsEquivalentTo(["Bifrost.Collections.BoundedGraphWalk`1", PlannedOwner, "Bifrost.Collections.DirectedCycleDetector"]);
-        await Assert.That(missing.Where(owner => owner != PlannedOwner).ToList()).IsEmpty();
+        await Assert.That(graphWalkOwners).IsEquivalentTo(["Bifrost.Collections.BoundedGraphWalk`1", WorkflowOwner, "Bifrost.Collections.DirectedCycleDetector"]);
+        await Assert.That(missing).IsEmpty();
         await Assert.That(BitsetAndGraphWalkRule.ListNames).IsEquivalentTo(lists.Select(list => list.Key).ToList());
     }
 

@@ -2012,15 +2012,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
                 return allPinnedJobs;
             }
 
-            foreach (var edge in node.Edges)
-            {
-                if (edge.Target is not { } target || !table.Nodes.ContainsKey(target))
-                {
-                    continue;
-                }
-
-                pending.TryEnqueue(target);
-            }
+            pending.EnqueueTargets(node.Edges.AsSpan(), table.Nodes);
         }
 
         return jobs;

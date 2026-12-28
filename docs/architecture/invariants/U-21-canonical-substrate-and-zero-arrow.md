@@ -45,7 +45,7 @@ The C# owners are source-shared from `src/Shared/` unless the table gives anothe
 | 8 | A linked `CancellationTokenSource` with `CancelAfter` and a hand-written test for which token fired | `DeadlineScope` (`Start` with `Translate`, or `ExecuteAsync`), `ChannelCoalesceReader` | `BFI023` |
 | 9 | A raw asynchronous semaphore wait, binary gate, wake or keyed map of semaphores | `AsyncPermitGate`, `AsyncMutex`, `KeyedAsyncMutex<TKey>`, `AsyncMonotonicWakeSignal` | `BFI018` (tightened), `BFI008` (tightened), `BFI011` |
 | 10 | An open-coded loop over the set bits of a word | `BitMask64` (`SetBits`, `SetBitsRotated`) | `BFI024` |
-| 11 | An ad-hoc breadth-first or depth-first walk, or a recursive cycle detector, over a model type | `BoundedGraphWalk<TNode>`, `DirectedCycleDetector` | `BFI024` |
+| 11 | An ad-hoc breadth-first or depth-first walk, or a recursive cycle detector, over a model type | `BoundedGraphWalk<TNode>`, `WorkflowGraphWalk`, `DirectedCycleDetector` | `BFI024` |
 | 12 | A SHA-256 over `Encoding.UTF8.GetBytes(...)`, or a second cosine similarity | `Utf8Sha256`, `VectorMath` | `BFI021` |
 | 13 | Roslyn plumbing: `symbol.Locations[0]`, an inline `Nullable<T>` unwrap, a wrapper-stripping loop, an unchecked attribute argument index | `RoslynUnwrap`, `RoslynSymbols` | `BFI025` and the analyzer self-host test |
 | 14 | TypeScript plumbing: a raw `abort` listener, hand-written NDJSON framing, a timestamp cut out of a key by offset, a hand-written transport header check | `bindAbort`, `linkAbortController`, `BoundedUtf8StreamReader.readNdjsonLines`, `NdjsonFrameEncoder`, `ExpiryIndexKey`, `verifyFetchTransport` | `BFT001`–`BFT004`, `BFT006`, `BFT007` |

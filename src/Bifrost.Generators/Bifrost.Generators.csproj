@@ -63,6 +63,7 @@
     <Compile Include="..\Shared\Buffers\PooledLeaseToken.cs" Link="SharedBuffers\PooledLeaseToken.cs" />
     <Compile Include="..\Shared\Buffers\Utf8Sha256.cs" Link="SharedBuffers\Utf8Sha256.cs" />
     <Compile Include="..\Shared\Collections\BoundedGraphWalk.cs" Link="SharedCollections\BoundedGraphWalk.cs" />
+    <Compile Include="..\Shared\Collections\WorkflowGraphWalk.cs" Link="SharedCollections\WorkflowGraphWalk.cs" />
     <Compile Include="..\Shared\Analyzers\RoslynUnwrap.cs"
              Link="SharedAnalyzers\RoslynUnwrap.cs" />
     <Compile Include="..\Shared\Analyzers\RoslynSymbols.cs"

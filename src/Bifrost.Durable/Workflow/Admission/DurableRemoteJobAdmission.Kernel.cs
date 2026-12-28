@@ -656,13 +656,7 @@ internal sealed partial class DurableRemoteJobAdmission
             string targetDispatchNode)
         {
             using var walk = BoundedGraphWalk<string>.Create(StringComparer.Ordinal, initialCapacity: Math.Max(8, table.Nodes.Count));
-            foreach (var edge in dispatchNode.Edges)
-            {
-                if (edge is not null && edge.Kind == kind && edge.Target is { } target)
-                {
-                    walk.TryEnqueue(target);
-                }
-            }
+            walk.EnqueueTargets(dispatchNode.Edges.AsSpan(), kind: kind);
 
             while (walk.TryDequeueBfs(out string? current))
             {
@@ -676,15 +670,7 @@ internal sealed partial class DurableRemoteJobAdmission
                     continue;
                 }
 
-                foreach (var edge in node.Edges)
-                {
-                    if (edge?.Target is not { } nextTarget)
-                    {
-                        continue;
-                    }
-
-                    walk.TryEnqueue(nextTarget);
-                }
+                walk.EnqueueTargets(node.Edges.AsSpan());
             }
 
             return false;

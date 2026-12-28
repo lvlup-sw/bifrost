@@ -1226,17 +1226,6 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         return this.ResolvePrimaryOrFallbackEligibility(in acc, ineligible);
     }
 
-    private static void EnqueueOutgoingTargets(BoundedGraphWalk<string> walk, ImmutableArray<EdgeDefinition> edges)
-    {
-        for (int i = 0; i < edges.Length; i++)
-        {
-            if (edges[i]?.Target is { } target)
-            {
-                walk.TryEnqueue(target);
-            }
-        }
-    }
-
     private bool TryInspectGraphNode(
         WorkflowActivation activation,
         NodeDefinition node,
@@ -1260,8 +1249,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     acc.HasCompensations = true;
                 }
 
-                EnqueueOutgoingTargets(walk, node.Edges);
-                return true;
+                break;
 
             case NodeKind.Sleep:
             case NodeKind.Signal:
@@ -1270,8 +1258,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             case NodeKind.Join:
             case NodeKind.Branch:
             case NodeKind.Loop:
-                EnqueueOutgoingTargets(walk, node.Edges);
-                return true;
+                break;
 
             case NodeKind.Subworkflow:
                 if (!this.TryInspectSubworkflowNode(activation, node, activeWorkflowStack, ref acc))
@@ -1279,8 +1266,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     return false;
                 }
 
-                EnqueueOutgoingTargets(walk, node.Edges);
-                return true;
+                break;
 
             case NodeKind.Dispatch:
                 if (!this.TryInspectDispatchNode(node, ref acc))
@@ -1288,12 +1274,14 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     return false;
                 }
 
-                EnqueueOutgoingTargets(walk, node.Edges);
-                return true;
+                break;
 
             default:
                 return false;
         }
+
+        walk.EnqueueTargets(node.Edges.AsSpan());
+        return true;
     }
 
     private bool TryInspectSubworkflowNode(

@@ -193,21 +193,10 @@ internal sealed record WorkflowProofModel(
             }
 
             ordered.Add(current);
-            EnqueueArmTargets(queue, node, joinKey);
+            queue.EnqueueTargets(node.Edges.AsSpan());
         }
 
         return ordered.ToImmutableArray();
-    }
-
-    private static void EnqueueArmTargets(BoundedGraphWalk<string> queue, NodeDefinition node, string joinKey)
-    {
-        foreach (var edge in node.Edges)
-        {
-            if (edge.Target is { } target && !string.Equals(target, joinKey, StringComparison.Ordinal))
-            {
-                queue.TryEnqueue(target);
-            }
-        }
     }
 
     private static string? FindArmTailActionKey(
