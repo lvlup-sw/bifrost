@@ -464,18 +464,19 @@ public sealed partial class BifrostServerTests
         Add(cmd, NpgsqlDbType.Uuid, new[] { Guid.CreateVersion7() });
         Add(cmd, NpgsqlDbType.Uuid, new[] { Guid.CreateVersion7() });
         Add(cmd, NpgsqlDbType.Uuid, new[] { Guid.CreateVersion7() });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = "default" });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = 131_072 });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = 131_072 });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = 32 });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = 32 });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = TimeSpan.FromMilliseconds(1) });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = 1 });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Boolean, Value = false });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = string.Empty });
-        PgParamBuilder.For(cmd.Parameters).NullArray(NpgsqlDbType.Text);
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = "fifo:1" });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Boolean, Value = true });
+        PgParamBuilder.For(cmd.Parameters)
+            .Text("default")
+            .Int(131_072)
+            .Int(131_072)
+            .Int(32)
+            .Int(32)
+            .Interval(TimeSpan.FromMilliseconds(1))
+            .Int(1)
+            .Bool(false)
+            .Text(string.Empty)
+            .NullArray(NpgsqlDbType.Text)
+            .Text("fifo:1")
+            .Bool(true);
         await using (var reader = await cmd.ExecuteReaderAsync())
         {
             while (await reader.ReadAsync())
@@ -510,8 +511,8 @@ public sealed partial class BifrostServerTests
             .Text(scope)
             .Text(deliveryId)
             .Text(signalName)
-            .Text("{\"amount\":12}");
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = DBNull.Value });
+            .Text("{\"amount\":12}")
+            .BigInt(null);
         await cmd.ExecuteNonQueryAsync();
     }
 

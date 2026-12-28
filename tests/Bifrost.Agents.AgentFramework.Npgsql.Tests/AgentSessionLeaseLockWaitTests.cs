@@ -11,7 +11,6 @@ using Bifrost.Durable.Allocation;
 
 using Bifrost.Postgres;
 using Npgsql;
-using NpgsqlTypes;
 
 namespace Bifrost.Agents.AgentFramework.Npgsql.Tests;
 
@@ -493,11 +492,12 @@ public sealed class AgentSessionLeaseLockWaitTests
             await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.workload, cancellationToken);
             var connection = connectionScope.Connection;
             await using NpgsqlCommand command = new(sql, connection);
-            command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = lease.Session.Tenant });
-            command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = lease.Session.SessionId });
-            command.Parameters.Add(new NpgsqlParameter<long> { NpgsqlDbType = NpgsqlDbType.Bigint, TypedValue = lease.Version });
-            command.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = lease.LeaseToken });
-            command.Parameters.Add(new NpgsqlParameter<TLast> { TypedValue = last });
+            PgParamBuilder.For(command.Parameters)
+                .Text(lease.Session.Tenant)
+                .Text(lease.Session.SessionId)
+                .BigInt(lease.Version)
+                .Uuid(lease.LeaseToken)
+                .Custom(last);
             return await command.ExecuteNonQueryAsync(cancellationToken) == 1 ? WriteOutcome.Applied : WriteOutcome.Stale;
         }
 

@@ -211,7 +211,7 @@ public sealed class ManagedRecoveryFailoverTests
                 """);
             for (int i = 0; i < reader.FieldCount; i++)
             {
-                write.Parameters.Add(new NpgsqlParameter { Value = reader.GetValue(i) });
+                PgParamBuilder.For(write.Parameters).Dynamic(reader.GetValue(i));
             }
 
             await write.ExecuteNonQueryAsync();

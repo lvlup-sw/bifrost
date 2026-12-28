@@ -63,10 +63,11 @@ public sealed partial class PostgresAllocatorTests
         int poolCapacity)
     {
         await using var command = new NpgsqlCommand(PostgresAllocator.LockWakeFifoSql, connection, transaction);
-        command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
-        command.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = poolCapacity });
-        command.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = poolCapacity });
-        command.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = TimeSpan.FromMinutes(1) });
+        PgParamBuilder.For(command.Parameters)
+            .Text(pool)
+            .Int(poolCapacity)
+            .Int(poolCapacity)
+            .Interval(TimeSpan.FromMinutes(1));
         var grants = new List<AllocatedWorkGrant>();
         await using var reader = await command.ExecuteReaderAsync();
         while (await reader.ReadAsync())
@@ -86,8 +87,8 @@ public sealed partial class PostgresAllocatorTests
             .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed([grant.WorkId]))
             .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed([(grant.Lease ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId]))
             .Array(NpgsqlDbType.TimestampTz, PooledUnnestColumn<DateTimeOffset>.WrapBorrowed([grant.AdmittedAt]))
-            .Array(NpgsqlDbType.TimestampTz, PooledUnnestColumn<DateTimeOffset>.WrapBorrowed([grant.Lease.ExpiresAt]));
-        command.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = TimeSpan.Zero });
+            .Array(NpgsqlDbType.TimestampTz, PooledUnnestColumn<DateTimeOffset>.WrapBorrowed([grant.Lease.ExpiresAt]))
+            .Interval(TimeSpan.Zero);
         await Assert.That(await command.ExecuteNonQueryAsync()).IsEqualTo(1);
     }
 }

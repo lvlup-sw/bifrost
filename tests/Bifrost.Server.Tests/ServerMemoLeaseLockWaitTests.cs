@@ -30,7 +30,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Npgsql;
-using NpgsqlTypes;
 
 namespace Bifrost.Server.Tests;
 
@@ -1122,15 +1121,16 @@ public sealed class ServerMemoLeaseLockWaitTests
             await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.workload, cancellationToken);
             var connection = connectionScope.Connection;
             await using NpgsqlCommand command = new(SqlFromBeforeTheFix.FencedWriteMemo, connection);
-            command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = this.Claims.Tenant });
-            command.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = this.Claims.InvocationId });
-            command.Parameters.Add(new NpgsqlParameter<long> { NpgsqlDbType = NpgsqlDbType.Bigint, TypedValue = this.Claims.Generation });
-            command.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = this.Claims.WorkId });
-            command.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = this.Claims.LeaseId });
-            command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = this.Claims.EffectScope });
-            command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = request.StepKey });
-            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = DBNull.Value });
-            command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = ((JsonElement)request.Value!).GetRawText() });
+            PgParamBuilder.For(command.Parameters)
+                .Text(this.Claims.Tenant)
+                .Uuid(this.Claims.InvocationId)
+                .BigInt(this.Claims.Generation)
+                .Uuid(this.Claims.WorkId)
+                .Uuid(this.Claims.LeaseId)
+                .Text(this.Claims.EffectScope)
+                .Text(request.StepKey)
+                .Text(null)
+                .Text(((JsonElement)request.Value!).GetRawText());
             await using NpgsqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
             return await reader.ReadAsync(cancellationToken) && reader.GetBoolean(0) ? LeaseFenceStatus.Applied : LeaseFenceStatus.StaleLease;
         }

@@ -1,7 +1,6 @@
 using Bifrost.Postgres;
 using Npgsql;
 
-using NpgsqlTypes;
 
 using Bifrost.Durable.Allocation;
 
@@ -231,7 +230,7 @@ public sealed partial class PostgresAllocatorTests
             "DELETE FROM bifrost_allocation.workflow_pending WHERE tenant = 'tenant-warm' AND invocation_id = $1",
             connection,
             tx);
-        delete.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = invocationId });
+        PgParamBuilder.For(delete.Parameters).Uuid(invocationId);
         await Assert.That(await delete.ExecuteNonQueryAsync()).IsEqualTo(1);
     }
 

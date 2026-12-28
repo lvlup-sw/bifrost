@@ -44,8 +44,7 @@ public sealed class PlannerPinnedCommandTests
             await using var pinned = new PlannerPinnedCommand(
                 "SELECT current_setting('enable_seqscan'), current_setting('jit'), $1::int",
                 connection);
-            var value = new NpgsqlParameter<int> { TypedValue = 1 };
-            pinned.Parameters.Add(value);
+            var value = PgParamBuilder.For(pinned.Parameters).AddReusable<int>(NpgsqlTypes.NpgsqlDbType.Integer, 1);
             await pinned.PrepareAsync(CancellationToken.None);
 
             for (int i = 1; i <= 3; i++)

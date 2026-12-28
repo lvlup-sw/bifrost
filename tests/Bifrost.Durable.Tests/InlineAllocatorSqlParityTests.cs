@@ -50,7 +50,7 @@ public sealed partial class InlineAllocatorSqlParityTests
             JOIN pg_namespace AS n ON n.oid = p.pronamespace
             WHERE n.nspname = 'bifrost_allocation' AND p.proname = $1
             """);
-        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = function });
+        PgParamBuilder.For(command.Parameters).Text(function);
         await using var reader = await command.ExecuteReaderAsync();
         await Assert.That(await reader.ReadAsync()).IsTrue();
         string body = reader.GetString(0);

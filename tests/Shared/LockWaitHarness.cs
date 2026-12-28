@@ -897,8 +897,9 @@ internal static class LockWaitHarness
             SELECT pid, query FROM waits WHERE blocker = @holder ORDER BY pid
             """,
             connection);
-        PgParamBuilder.For(command.Parameters).Int("holder", holderProcessId);
-        command.Parameters.Add(new NpgsqlParameter("statement", NpgsqlTypes.NpgsqlDbType.Text) { Value = (object?)blockedStatement ?? DBNull.Value });
+        PgParamBuilder.For(command.Parameters)
+            .Int("holder", holderProcessId)
+            .Text("statement", blockedStatement);
         List<int> blocked = [];
         List<string> statements = [];
         await using NpgsqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
