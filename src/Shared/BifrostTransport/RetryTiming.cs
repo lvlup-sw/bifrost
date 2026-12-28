@@ -29,6 +29,14 @@ internal static class RetryTiming
     internal static TimeSpan Milliseconds(int minimumInclusive, int maximumExclusive, Random? random = null) =>
         TimeSpan.FromMilliseconds((random ?? Random.Shared).Next(minimumInclusive, maximumExclusive));
 
+    /// <summary>Samples the upper half of a reconnect window, starting at 50–100 ms and capped at 2.5–5 seconds.</summary>
+    internal static TimeSpan Reconnect(int attempt, Random? random = null)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(attempt, 1);
+        int cap = Math.Min(5_000, 100 << Math.Min(attempt - 1, 6));
+        return Milliseconds(cap / 2, cap + 1, random);
+    }
+
     /// <summary>Samples a fraction of the interval, retaining sub-millisecond precision until the final tick conversion.</summary>
     internal static TimeSpan Fraction(TimeSpan interval, double minimum, double width, Random? random = null) =>
         TimeSpan.FromTicks((long)(interval.Ticks * (minimum + ((random ?? Random.Shared).NextDouble() * width))));

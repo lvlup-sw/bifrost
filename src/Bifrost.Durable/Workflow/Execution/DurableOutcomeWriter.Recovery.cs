@@ -6,6 +6,7 @@ using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 
 using Bifrost.Postgres;
+using Bifrost.Transport;
 using Npgsql;
 
 namespace Bifrost.Durable.Workflow;
@@ -29,7 +30,7 @@ public sealed partial class DurableOutcomeWriter
     {
         ArgumentNullException.ThrowIfNull(address);
         ArgumentNullException.ThrowIfNull(outcome);
-        var retry = PostgresTransientRetry.Start(maxAttempts: 3, initialBackoff: TimeSpan.FromMilliseconds(50));
+        var retry = PostgresTransientRetry.Start(maxAttempts: 3);
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -45,12 +46,12 @@ public sealed partial class DurableOutcomeWriter
             }
             catch (NpgsqlException error) when (retry.ShouldRetry(error))
             {
-                await retry.DelayNextAsync(cancellationToken);
+                await retry.DelayNextAsync(RetryTiming.Milliseconds(25, 51) * (1 << (retry.Attempt - 1)), cancellationToken);
             }
             catch (WorkflowCommitUncertainException error) when (error.Step == ExecutionTransaction.Outcome &&
                 error.InvocationId == address.InvocationId && retry.Attempt < retry.MaxAttempts)
             {
-                await retry.DelayNextAsync(cancellationToken);
+                await retry.DelayNextAsync(RetryTiming.Milliseconds(25, 51) * (1 << (retry.Attempt - 1)), cancellationToken);
             }
         }
     }

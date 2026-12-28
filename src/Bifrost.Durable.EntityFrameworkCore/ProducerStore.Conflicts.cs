@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Transactions;
 
 using Bifrost.Postgres;
+using Bifrost.Transport;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -65,7 +66,7 @@ public sealed partial class ProducerStore
             throw new InvalidOperationException("The outer owner must retry the whole transaction.");
 
         using var operation = ProducerAdmission.Trace.StartActivity("producer.transaction");
-        var retry = PostgresTransientRetry.Start(maxAttempts, initialBackoff: TimeSpan.FromMilliseconds(10), maxBackoff: TimeSpan.FromSeconds(1));
+        var retry = PostgresTransientRetry.Start(maxAttempts);
         while (true)
         {
             using var span = ProducerAdmission.Trace.StartActivity("producer.attempt");
@@ -90,7 +91,8 @@ public sealed partial class ProducerStore
             {
                 RecordFailure(span, error);
                 span?.SetTag("db.outcome", "retry");
-                await retry.DelayNextAsync(cancellationToken);
+                var window = Math.Min(retry.Attempt, 100) * 10;
+                await retry.DelayNextAsync(RetryTiming.Milliseconds(1, window + 1), cancellationToken);
                 continue;
             }
             catch (Exception error) when (error.GetBaseException() is PostgresException pg &&

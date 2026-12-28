@@ -24,6 +24,37 @@ public sealed class RetryTimingTests
     }
 
     [Test]
+    public async Task ReconnectWindowsKeepTheirLowerBoundAndSaturate()
+    {
+        var expected = new Random(703);
+        var actual = new Random(703);
+        foreach (var (attempt, cap) in new[] { (1, 100), (2, 200), (6, 3200), (7, 5000), (int.MaxValue, 5000) })
+        {
+            var delay = RetryTiming.Reconnect(attempt, actual);
+            await Assert.That(delay).IsEqualTo(TimeSpan.FromMilliseconds(expected.Next(cap / 2, cap + 1)));
+        }
+    }
+
+    [Test]
+    public async Task CallerJitterAdvancesTheRetryPolicyAndUsesItsClock()
+    {
+        var clock = new FakeTimeProvider();
+        var retry = PostgresTransientRetry.Start(3, clock);
+        using var stop = new CancellationTokenSource();
+        var pending = retry.DelayNextAsync(TimeSpan.FromMilliseconds(5), stop.Token).AsTask();
+        await Assert.That(retry.Attempt).IsEqualTo(2);
+        clock.Advance(TimeSpan.FromMilliseconds(4));
+        await Assert.That(pending.IsCompleted).IsFalse();
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        await pending.WaitAsync(TimeSpan.FromSeconds(5));
+        var cancelled = retry.DelayNextAsync(TimeSpan.FromMilliseconds(10), stop.Token).AsTask();
+        await stop.CancelAsync();
+        var error = await Assert.ThrowsAsync<OperationCanceledException>(() => cancelled.WaitAsync(TimeSpan.FromSeconds(5)));
+        await Assert.That(error!.CancellationToken).IsEqualTo(stop.Token);
+        await Assert.That(retry.Attempt).IsEqualTo(retry.MaxAttempts);
+    }
+
+    [Test]
     public async Task RetryClockAdvancesOncePerRetryAndStopsAtAttemptLimit()
     {
         var clock = new FakeTimeProvider();

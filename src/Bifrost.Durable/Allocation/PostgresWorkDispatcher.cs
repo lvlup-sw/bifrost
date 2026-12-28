@@ -954,7 +954,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             }
             catch (PostgresException ex) when (retry.ShouldRetry(ex, autocommit: true))
             {
-                await retry.DelayNextAsync(cancellationToken);
+                await retry.DelayNextAsync(RetryTiming.Milliseconds(1, 6) * retry.Attempt, cancellationToken);
             }
         }
     }
@@ -1018,7 +1018,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             }
             catch (PostgresException ex) when (retry.ShouldRetry(ex, activeTx))
             {
-                await retry.DelayNextAsync(cancellationToken);
+                await retry.DelayNextAsync(RetryTiming.Milliseconds(1, 6) * retry.Attempt, cancellationToken);
             }
         }
     }
@@ -5316,7 +5316,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
                 }
                 catch (PostgresException ex) when (retry.ShouldRetry(ex, autocommit: true))
                 {
-                    await retry.DelayNextAsync(cancellationToken);
+                    await retry.DelayNextAsync(RetryTiming.Milliseconds(2, 12) * retry.Attempt, cancellationToken);
                 }
             }
         }

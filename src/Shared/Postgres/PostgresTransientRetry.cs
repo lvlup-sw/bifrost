@@ -403,7 +403,7 @@ internal struct PostgresTransientRetry
     /// </summary>
     /// <param name="exception">The caught exception.</param>
     /// <param name="transaction">The optional scoped transaction used in the attempt.</param>
-    /// <returns><see langword="true"/> when the caller should call <see cref="DelayNextAsync"/> and retry.</returns>
+    /// <returns><see langword="true"/> when the caller should call <see cref="DelayNextAsync(CancellationToken)"/> and retry.</returns>
     public readonly bool ShouldRetry(Exception exception, ScopedPgTransaction? transaction = null)
     {
         ArgumentNullException.ThrowIfNull(exception);
@@ -432,11 +432,13 @@ internal struct PostgresTransientRetry
     /// <summary>Advances the attempt counter and awaits jittered exponential backoff on the configured <see cref="TimeProvider"/>.</summary>
     /// <param name="cancellationToken">The caller cancellation token.</param>
     /// <returns>A task that completes after the retry backoff window.</returns>
-    public ValueTask DelayNextAsync(CancellationToken cancellationToken = default)
+    public ValueTask DelayNextAsync(CancellationToken cancellationToken = default) =>
+        this.DelayNextAsync(RetryTiming.Delay(this.attempt, this.initialBackoff, this.maxBackoff, this.random), cancellationToken);
+
+    /// <summary>Uses a caller's existing jitter distribution with the same attempt counter and clock.</summary>
+    internal ValueTask DelayNextAsync(TimeSpan delay, CancellationToken cancellationToken)
     {
-        int retryNumber = this.attempt;
-        this.attempt = retryNumber + 1;
-        var delay = RetryTiming.Delay(retryNumber, this.initialBackoff, this.maxBackoff, this.random);
+        this.attempt++;
         return new ValueTask(Task.Delay(delay, this.timeProvider, cancellationToken));
     }
 

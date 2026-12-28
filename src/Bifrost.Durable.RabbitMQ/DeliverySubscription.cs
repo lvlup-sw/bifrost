@@ -5,6 +5,7 @@ using Bifrost.Concurrency;
 using Bifrost.Conventions;
 using Bifrost.Durable.Hosting;
 using Bifrost.Postgres;
+using Bifrost.Transport;
 using Npgsql;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
@@ -55,7 +56,7 @@ public sealed class DeliverySubscription
     internal Func<ProducerDelivery, Task>? BeforeAck { get; init; }
 
     private PostgresTransientRetry ReconnectPolicy() =>
-        PostgresTransientRetry.Start(int.MaxValue, this.clock, TimeSpan.FromMilliseconds(100), TimeSpan.FromSeconds(5));
+        PostgresTransientRetry.Start(int.MaxValue, this.clock);
 
     /// <summary>Runs until cancellation or drain. Return false from the admission callback while paused or throttled.</summary>
     public async Task RunAsync(Func<ProducerDelivery, NpgsqlTransaction, CancellationToken, Task> apply,
@@ -106,7 +107,7 @@ public sealed class DeliverySubscription
                 throw new InvalidOperationException("Repeated demand without delivery. Replace this receiver.");
             }
 
-            await reconnect.DelayNextAsync(token);
+            await reconnect.DelayNextAsync(RetryTiming.Reconnect(reconnect.Attempt), token);
         }
     }
 
