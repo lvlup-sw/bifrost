@@ -1,7 +1,6 @@
 using Bifrost.Durable.Hosting;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
-using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Bifrost.WorkerRunner.Docker;

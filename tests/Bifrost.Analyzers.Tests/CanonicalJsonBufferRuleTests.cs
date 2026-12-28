@@ -329,7 +329,7 @@ public sealed class CanonicalJsonBufferRuleTests
     /// <param name="parse">The awaited expression.</param>
     [Test]
     [Arguments("await JsonDocument.ParseAsync(stream)")]
-    [Arguments("await JsonDocument.ParseAsync(stream).ConfigureAwait(false)")]
+    [Arguments("await JsonDocument.ParseAsync(stream).ConfigureAwait(true)")]
     public async Task ACloneOfAnAwaitedParseFails(string parse)
     {
         var source = Usings + $$"""
@@ -760,6 +760,17 @@ public sealed class CanonicalJsonBufferRuleTests
                 }
             }
 
+            namespace Bifrost.Contracts.Buffers
+            {
+                internal struct PooledJsonWriterScope
+                {
+                    [ThreadStatic]
+                    private static Utf8JsonWriter? cachedWriter;
+
+                    public static Utf8JsonWriter Rent(MemoryStream stream) => cachedWriter ??= new Utf8JsonWriter(stream);
+                }
+            }
+
             namespace Bifrost.Generators.Helpers
             {
                 internal struct PooledJsonWriterScope
@@ -821,7 +832,14 @@ public sealed class CanonicalJsonBufferRuleTests
 
         await Assert.That(lists.Select(pair => pair.Key).Order(StringComparer.Ordinal).ToList())
             .IsEquivalentTo(CanonicalJsonBufferRule.ListNames.Order(StringComparer.Ordinal).ToList());
-        await Assert.That(owners.Count).IsEqualTo(4);
+        await Assert.That(Strings(lists["writerOwners"])).IsEquivalentTo(
+        [
+            "Bifrost.Buffers.PooledJsonWriterScope",
+            "Bifrost.Contracts.Buffers.PooledJsonWriterScope",
+            "Bifrost.Generators.Helpers.PooledJsonWriterScope",
+        ]);
+        await Assert.That(Strings(lists["sortOwners"])).IsEquivalentTo(["Bifrost.Buffers.CanonicalJson"]);
+        await Assert.That(Strings(lists["detachOwners"])).IsEquivalentTo(["Bifrost.Buffers.DetachedJson"]);
         await Assert.That(undeclared).IsEmpty();
         await Assert.That(Strings(rule["owners"])).IsEmpty();
         await Assert.That(settings.Select(pair => pair.Key).Order(StringComparer.Ordinal).ToList())

@@ -5,7 +5,6 @@ using System.Text.Json;
 using Bifrost.Contracts;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
-using Bifrost.Postgres;
 using Bifrost.Services;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;

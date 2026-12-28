@@ -37,7 +37,7 @@ public sealed class UniversalLifecycleAndRetryCeremonyRuleTests
     [Arguments("Lease.Open();")]
     [Arguments("var lease = Lease.Open();")]
     [Arguments("var lease = await Lease.OpenAsync();")]
-    [Arguments("var lease = await Lease.OpenAsync().ConfigureAwait(false);")]
+    [Arguments("var lease = await Lease.OpenAsync().ConfigureAwait(true);")]
     [Arguments("object lease = Lease.Open();")]
     [Arguments("var lease = DateTime.UtcNow.Day > 1 ? Lease.Open() : null;")]
     [Arguments("var lease = DateTime.UtcNow.Day switch { 1 => Lease.Open(), _ => null };")]
@@ -79,7 +79,7 @@ public sealed class UniversalLifecycleAndRetryCeremonyRuleTests
                 internal static async Task RunAsync(bool test)
                 {
                     using var lease = Lease.Open();
-                    await using var scoped = await Lease.OpenAsync().ConfigureAwait(false);
+                    await using var scoped = await Lease.OpenAsync().ConfigureAwait(true);
                     using (Lease.Open()) { }
                     await using (var another = await Lease.OpenAsync()) { }
                     using var optional = test ? Lease.Open() : null;
@@ -262,6 +262,7 @@ public sealed class UniversalLifecycleAndRetryCeremonyRuleTests
     [Test]
     [Arguments("Bifrost.Generators.Conventions")]
     [Arguments("Bifrost.Schema.Conventions")]
+    [Arguments("Bifrost.Contracts.Conventions")]
     public async Task LinkedMarkersRequireAScopeWithoutAnInterface(string markerNamespace)
     {
         var result = await AnalyzerHarness.RunAsync(
@@ -284,6 +285,41 @@ public sealed class UniversalLifecycleAndRetryCeremonyRuleTests
 
         await Assert.That(result.CompilerErrors).IsEmpty();
         await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi011]);
+    }
+
+    [Test]
+    [Arguments("Bifrost.Generators.Conventions")]
+    [Arguments("Bifrost.Schema.Conventions")]
+    [Arguments("Bifrost.Contracts.Conventions")]
+    public async Task OnlyTheLinkedResourcePrimitiveMayOwnTeardown(string markerNamespace)
+    {
+        var result = await AnalyzerHarness.RunAsync(
+            $$"""
+            namespace {{markerNamespace}};
+            public sealed class ResourcePrimitiveAttribute : System.Attribute { }
+            [ResourcePrimitive]
+            public readonly struct Scope
+            {
+                public static void Run(System.IDisposable item)
+                {
+                    try { System.GC.KeepAlive(item); }
+                    finally { item.Dispose(); }
+                }
+            }
+
+            public static class Application
+            {
+                public static void Run(System.IDisposable item)
+                {
+                    try { System.GC.KeepAlive(item); }
+                    finally { item.Dispose(); }
+                }
+            }
+            """,
+            AnalyzerHarness.Scope(BfiCatalog.Bfi026, string.Empty));
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi026]);
     }
 
     [Test]

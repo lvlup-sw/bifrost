@@ -6,7 +6,6 @@ using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Durable.Workflow.Supervisor.Runner;
-using Bifrost.Postgres;
 using Bifrost.WorkerRunner.Docker;
 using Bifrost.WorkerRunner.Hosting;
 using Microsoft.AspNetCore.Authentication;
