@@ -153,7 +153,7 @@ export function literalText(facts, expression) {
 }
 
 /** Follows local const aliases without evaluating arbitrary initializers. */
-function aliasTarget(facts, expression) {
+export function aliasTarget(facts, expression) {
   const { ts, checker } = facts;
   const seen = new Set();
   let current = unwrap(ts, expression);

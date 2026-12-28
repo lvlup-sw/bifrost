@@ -10,8 +10,8 @@
  *
  * BFT007, CanonicalTransportAndExpiryKeys: outside `verifyTransport` and `verifyFetchTransport`, no
  * enumeration of `transportHeaders` and no `verifyTransport` call with a header bag that is not the
- * `IncomingHttpHeaders` of HTTP/2; outside `ExpiryIndexKey`, no string slice that starts at a literal offset
- * of 2 or more.
+ * `IncomingHttpHeaders` of HTTP/2 or that is an object literal; outside `ExpiryIndexKey`, no string slice that
+ * starts at a literal offset of 2 or more, or that has a negative literal start and a literal end.
  *
  * BFT008, UniversalLifecycleAndRetryCeremonyRule: outside the scope owners, no `try`/`finally`, no
  * `finally(...)` on a promise, and no `for`, `while` or `do` loop that holds a `try`/`catch` whose `catch`
@@ -20,6 +20,7 @@
 import { inOwner, members, owners, scopeOwners } from "./owners.mjs";
 import { alwaysLeaves, ancestorInCallable, isCountedLoop, isFunctionLiteral, unwrap } from "./syntax.mjs";
 import {
+  aliasTarget,
   isOpaqueValue,
   isString,
   isThenable,
@@ -220,14 +221,18 @@ function isTransportHeaders(context, expression) {
   return valueIsExport(context.facts, expression, members.transportHeaders);
 }
 
-/** A `verifyTransport` call whose headers are not the `IncomingHttpHeaders` of an HTTP/2 request. */
+/**
+ * A `verifyTransport` call whose headers are not the `IncomingHttpHeaders` of an HTTP/2 request. A declared
+ * type proves nothing about an object literal, so the argument is followed through its const aliases.
+ */
 function headerBagVerify(context, node) {
   const { ts, facts } = context;
   const headers = node.arguments[1];
   if (headers === undefined || inTransportOwner(context, node)) return undefined;
   if (!valueIsExport(facts, node.expression, members.verifyTransport)) return undefined;
   const type = facts.checker.getTypeAtLocation(unwrap(ts, headers));
-  return typeIs(facts, type, "incomingHeaders") ? undefined : headerBagMessage;
+  const built = ts.isObjectLiteralExpression(aliasTarget(facts, headers));
+  return typeIs(facts, type, "incomingHeaders") && !built ? undefined : headerBagMessage;
 }
 
 /** BFT007 for `for (... in transportHeaders)`. */
@@ -238,24 +243,33 @@ export function headerBagForIn(context, node) {
   context.report("BFT007", node, headerBagMessage);
 }
 
-/** A string slice that starts at a literal offset of 2 or more: the length of a key prefix, hard-coded. */
+/** A string slice by hard-coded offsets: past a key prefix, or a fixed-width field counted from the end. */
 function magicSlice(context, node) {
   const { call } = context;
-  if (call === undefined || !sliceMethods.has(call.name) || !startsPastPrefix(context.facts, call.args)) {
+  if (call === undefined || !sliceMethods.has(call.name) || !hasMagicOffsets(context.facts, call.args)) {
     return undefined;
   }
   if (inOwner(context, node, owners.expiryKey) || !isSlicedString(context, call)) {
     return undefined;
   }
-  return `Magic-offset '${call.receiver.getText()}.${call.name}(${call.args.map((item) => item.getText()).join(", ")})' hard-codes the length of a key prefix; parse expiry keys with ExpiryIndexKey, or slice by the length of the named prefix.`;
+  return `Magic-offset '${call.receiver.getText()}.${call.name}(${call.args.map((item) => item.getText()).join(", ")})' hard-codes the layout of a key; parse expiry keys with ExpiryIndexKey, or slice by the length of the named prefix.`;
 }
 
-/** True when the first argument is a numeric literal of 2 or more. */
-function startsPastPrefix(facts, args) {
-  if (args[0] === undefined) return false;
-  const start = unwrap(facts.ts, args[0]);
-  const type = facts.checker.getTypeAtLocation(start);
-  return type.isNumberLiteral() && type.value >= 2;
+/**
+ * True when the start is a numeric literal of 2 or more, or a negative one with a literal end. One negative
+ * argument, as in `slice(-4)`, takes a suffix and is legal.
+ */
+function hasMagicOffsets(facts, args) {
+  const start = literalNumber(facts, args[0]);
+  if (start === undefined) return false;
+  return start >= 2 || (start < 0 && literalNumber(facts, args[1]) !== undefined);
+}
+
+/** Gives the value of an argument whose static type is one number literal, or `undefined`. */
+function literalNumber(facts, argument) {
+  if (argument === undefined) return undefined;
+  const type = facts.checker.getTypeAtLocation(unwrap(facts.ts, argument));
+  return type.isNumberLiteral() ? type.value : undefined;
 }
 
 /** True for a string receiver. An untyped receiver counts only with two literal offsets, as in `slice(7, 23)`. */
@@ -263,7 +277,7 @@ function isSlicedString(context, call) {
   if (!isOpaqueValue(context.facts, call.receiver)) {
     return isString(context.facts, call.receiver);
   }
-  return call.args[1] !== undefined && context.facts.checker.getTypeAtLocation(call.args[1]).isNumberLiteral();
+  return literalNumber(context.facts, call.args[1]) !== undefined;
 }
 
 /** BFT008 for a `try` statement: a `finally`, or a `catch` that lets a loop go on. */

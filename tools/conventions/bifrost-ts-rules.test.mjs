@@ -1000,6 +1000,49 @@ describe("BFT007 CanonicalTransportAndExpiryKeys", () => {
     assert.deepEqual(typedIds(source), ["BFT007", "BFT007"]);
   });
 
+  it("rejects a fixed-width field that two literals cut from the end of a string", () => {
+    const broken = `
+      export function bad(key: string, untyped: any) {
+        const start = -20;
+        const stamp = Number(key.slice(-20, -4));
+        return [stamp, key.slice(start, -4), key.substr(-20, 16), untyped.slice(-20, -4)];
+      }
+    `;
+    assert.deepEqual(typedIds(broken), ["BFT007", "BFT007", "BFT007", "BFT007"]);
+    const legal = `
+      export function good(token: string, width: number, rows: string[]) {
+        return [token.slice(-4), token.slice(-width, -1), rows.slice(-20, -4), token.slice(0, -4)];
+      }
+    `;
+    assert.deepEqual(typedIds(legal), []);
+  });
+
+  it("rejects a header bag that declares IncomingHttpHeaders and is an object literal", () => {
+    const broken = `
+      import type { IncomingHttpHeaders } from "node:http2";
+      import { transportHeaders, verifyTransport, type TransportKeys } from "./wire.js";
+      export function bad(keys: TransportKeys, request: Request, body: Uint8Array) {
+        const bag: IncomingHttpHeaders = {};
+        for (const name of [transportHeaders.tenant, transportHeaders.signature]) {
+          bag[name] = request.headers.get(name) ?? "";
+        }
+        const alias = bag;
+        return [verifyTransport(keys, alias, "POST", "/", body), verifyTransport(keys, {} as IncomingHttpHeaders, "POST", "/", body)];
+      }
+    `;
+    assert.deepEqual(typedIds(broken), ["BFT007", "BFT007"]);
+    const legal = `
+      import type { IncomingHttpHeaders } from "node:http2";
+      import { verifyTransport, type TransportKeys } from "./wire.js";
+      export function good(keys: TransportKeys, request: { headers: IncomingHttpHeaders }, body: Uint8Array) {
+        const headers: IncomingHttpHeaders = request.headers;
+        const { headers: taken } = request;
+        return [verifyTransport(keys, headers, "POST", "/", body), verifyTransport(keys, taken, "POST", "/", body)];
+      }
+    `;
+    assert.deepEqual(typedIds(legal), []);
+  });
+
   it("accepts a slice by a named length, a slice from 0 or 1, an array slice, and ExpiryIndexKey of controller.ts", () => {
     const legal = `
       const prefix = "expires/";
