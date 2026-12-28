@@ -17,6 +17,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 
+using Bifrost.Buffers;
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
@@ -42,15 +43,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         new EventId(5402, "WorkerContinuationDiscarded"),
         "Deployment '{DeploymentId}' of tenant '{Tenant}' returned a continuation for job '{JobName}' that the server did not ask for. The server discarded it and kept the result.");
 
-    [ThreadStatic]
-    private static Utf8JsonWriter? reusableJsonWriter;
-
-    [ThreadStatic]
-    private static PooledUtf8BufferWriter? reusableStringBufferWriter;
-
     private static JsonSerializerOptions WireOptions => ServerWireJson.Options;
-
-    private static ReadOnlySpan<byte> Utf8Bom => [0xEF, 0xBB, 0xBF];
 
     private const int MaxPooledSessionsPerEndpoint = 128;
 
@@ -550,7 +543,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         _ = httpRequest.Headers.TryAddWithoutValidation("Accept", "application/x-ndjson");
         BifrostServerTelemetry.InjectTraceContext(httpRequest, activity, out string? traceparent, out string? tracestate);
 
-        using var pooledBody = PooledUtf8BufferWriter.Rent(4096, returnToPoolOnDispose: false);
+        using var pooledBody = new PooledByteBufferWriter(4096);
         if (operationPolicy is not null || !TryWriteFastStepExecuteRequest(
             pooledBody,
             request,
@@ -619,6 +612,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 
         try
         {
+            pooledBody.MarkSendStarted();
             using var response = await this.SelectHttpClient().SendAsync(
                 httpRequest,
                 HttpCompletionOption.ResponseHeadersRead,
@@ -642,266 +636,137 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 
             pooledBody.MarkConfirmedConsumed();
 
-            await using var stream = await response.Content.ReadAsStreamAsync(streamToken);
-            using var cancellationRegistration = streamToken.Register(static s => ((Stream)s!).Close(), stream);
-            byte[] readBuffer = ArrayPool<byte>.Shared.Rent(4096);
-            long received = 0;
-            int bufStart = 0;
-            int bufLen = 0;
-            bool bomChecked = false;
-            bool eof = false;
-
-            try
+            using var frames = await BoundedStreamReader.OpenFramesAsync(
+                response.Content,
+                BoundedStreamReader.DefaultMaxBytes,
+                streamToken,
+                requireTrailingNewline: fetch is not null,
+                maxTotalBytes: fetch is null ? long.MaxValue : FetchHandlerBinding.MaxBytes);
+            using var cancellationRegistration = streamToken.Register(static s => ((BoundedNdjsonFrameReader)s!).Abort(), frames);
+            while (await frames.ReadNextFrameAsync(streamToken) is { } line)
             {
-                while (true)
+                var frame = DeserializeStepStreamFrame(line.Span);
+                if (fetch is not null && frame is StepCompletedFrameV1 or StepYieldFrameV1)
                 {
-                    if (!bomChecked && bufLen > 0)
-                    {
-                        if (bufLen >= 3)
+                    await frames.VerifyNoTrailingDataAsync("More data followed the terminal Fetch frame.", streamToken);
+                    if (callbackScope is not null) await callbackScope.CloseAsync();
+                    if (frame is StepCompletedFrameV1 { Outcome: StepAttemptOutcomeKindV1.Succeeded } result &&
+                        result.ResultSchemaId != request.ResultSchema)
+                        throw new InvalidDataException("The Fetch result does not match the pinned schema.");
+                }
+
+                switch (frame)
+                {
+                    case StepHeartbeatFrameV1 heartbeat:
+                        if (DateTimeOffset.TryParse(heartbeat.ObservedAtUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var hbTime))
                         {
-                            bomChecked = true;
-                            if (readBuffer.AsSpan(bufStart, 3).SequenceEqual(Utf8Bom))
+                            lock (this.heartbeatGate)
                             {
-                                bufStart += 3;
-                                bufLen -= 3;
-                                if (bufLen == 0)
+                                if (!this.latestHeartbeats.TryGetValue(request.WorkId, out var streams))
                                 {
-                                    bufStart = 0;
+                                    streams = new();
+                                    this.latestHeartbeats.Add(request.WorkId, streams);
                                 }
+
+                                streams[streamHandle] = hbTime;
+                                hasHeartbeat = true;
                             }
                         }
-                        else if (eof || !Utf8Bom[..bufLen].SequenceEqual(readBuffer.AsSpan(bufStart, bufLen)))
-                        {
-                            bomChecked = true;
-                        }
-                    }
 
-                    StepStreamFrameV1? frame = null;
-                    bool haveLine = false;
-                    if (bomChecked && bufLen > 0)
-                    {
-                        int nlRel = readBuffer.AsSpan(bufStart, bufLen).IndexOf((byte)'\n');
-                        if (nlRel >= 0)
-                        {
-                            ReadOnlySpan<byte> lineSpan = readBuffer.AsSpan(bufStart, nlRel);
-                            bufStart += nlRel + 1;
-                            bufLen -= nlRel + 1;
-                            if (bufLen == 0)
-                            {
-                                bufStart = 0;
-                            }
+                        break;
 
-                            if (!lineSpan.IsEmpty && lineSpan[^1] == (byte)'\r')
+                    case StepMemoFrameV1 memo:
+                        JsonElement memoElement = ToJsonElement(memo.Value);
+                        var (fenceStatus, _, _) = await this.stepStore.WriteFencedMemoAsync(
+                            new ServerMemoWriteRequest
                             {
-                                lineSpan = lineSpan[..^1];
-                            }
-
-                            if (!IsAsciiWhitespace(lineSpan))
-                            {
-                                frame = DeserializeStepStreamFrame(lineSpan);
-                                haveLine = true;
-                            }
-                            else
-                            {
-                                continue;
-                            }
-                        }
-                        else if (eof)
+                                LeaseToken = leaseToken,
+                                Tenant = request.Address.Tenant,
+                                EffectScope = effectScope,
+                                StepKey = memo.StepKey,
+                                SchemaId = memo.SchemaId,
+                                Value = memoElement,
+                            },
+                            cancellationToken);
+                        if (fenceStatus != LeaseFenceStatus.Applied)
                         {
                             if (fetch is not null)
-                                throw new InvalidDataException("The last Fetch frame is incomplete.");
-                            ReadOnlySpan<byte> tailSpan = readBuffer.AsSpan(bufStart, bufLen);
-                            bufStart = 0;
-                            bufLen = 0;
-                            if (!tailSpan.IsEmpty && tailSpan[^1] == (byte)'\r')
                             {
-                                tailSpan = tailSpan[..^1];
+                                return await this.QuarantineOrFailAsync(request, "LeaseLostDuringMemo", cancellationToken,
+                                    attempt, retryableTransportLoss: false, callbacks: callbackScope);
                             }
 
-                            if (!IsAsciiWhitespace(tailSpan))
+                            return new StepExecutionOutcome
                             {
-                                frame = DeserializeStepStreamFrame(tailSpan);
-                                haveLine = true;
-                            }
-                            else
-                            {
-                                break;
-                            }
+                                Outcome = new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "LeaseLostDuringMemo"),
+                            };
                         }
-                    }
 
-                    if (!haveLine)
-                    {
-                        if (eof)
+                        break;
+
+                    case StepYieldFrameV1 yielded:
+                        if (await this.stepStore.HasUnconfirmedExternalEffectsAsync(
+                            request.Address.Tenant,
+                            request.Address.InvocationId,
+                            request.WorkId,
+                            cancellationToken))
                         {
-                            break;
-                        }
-
-                        if (bufStart > 0)
-                        {
-                            if (bufLen == 0)
+                            return new StepExecutionOutcome
                             {
-                                bufStart = 0;
-                            }
-                            else if (readBuffer.Length - (bufStart + bufLen) < 1024)
-                            {
-                                readBuffer.AsSpan(bufStart, bufLen).CopyTo(readBuffer);
-                                bufStart = 0;
-                            }
+                                Outcome = new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "UnconfirmedExternalEffectPermit"),
+                            };
                         }
 
-                        if (bufLen == readBuffer.Length)
+                        var recheckAt = DateTimeOffset.Parse(yielded.RecheckAtUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+                        return new StepExecutionOutcome
                         {
-                            byte[] grown = ArrayPool<byte>.Shared.Rent(readBuffer.Length * 2);
-                            readBuffer.AsSpan(0, bufLen).CopyTo(grown);
-                            ArrayPool<byte>.Shared.Return(readBuffer);
-                            readBuffer = grown;
-                        }
+                            Outcome = new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: yielded.Reason ?? "HandlerYielded"),
+                            YieldRecheckAt = recheckAt,
+                            YieldReason = yielded.Reason,
+                        };
 
-                        int bytesRead = await stream.ReadAsync(
-                            readBuffer.AsMemory(bufStart + bufLen, readBuffer.Length - (bufStart + bufLen)),
-                            streamToken);
-                        if (bytesRead == 0)
-                        {
-                            eof = true;
-                        }
-                        else
-                        {
-                            if (fetch is not null && (received += bytesRead) > FetchHandlerBinding.MaxBytes)
-                                throw new InvalidDataException("Fetch handler response exceeds the byte limit.");
-                            bufLen += bytesRead;
-                        }
-
-                        continue;
-                    }
-
-                    if (fetch is not null && frame is StepCompletedFrameV1 or StepYieldFrameV1)
-                    {
-                        if (bufLen != 0 || await stream.ReadAsync(readBuffer.AsMemory(0, 1), streamToken) != 0)
-                            throw new InvalidDataException("More data followed the terminal Fetch frame.");
-                        if (callbackScope is not null) await callbackScope.CloseAsync();
-                        if (frame is StepCompletedFrameV1 { Outcome: StepAttemptOutcomeKindV1.Succeeded } result &&
-                            result.ResultSchemaId != request.ResultSchema)
-                            throw new InvalidDataException("The Fetch result does not match the pinned schema.");
-                    }
-
-                    switch (frame)
-                    {
-                        case StepHeartbeatFrameV1 heartbeat:
-                            if (DateTimeOffset.TryParse(heartbeat.ObservedAtUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var hbTime))
-                            {
-                                lock (this.heartbeatGate)
-                                {
-                                    if (!this.latestHeartbeats.TryGetValue(request.WorkId, out var streams))
-                                    {
-                                        streams = new();
-                                        this.latestHeartbeats.Add(request.WorkId, streams);
-                                    }
-
-                                    streams[streamHandle] = hbTime;
-                                    hasHeartbeat = true;
-                                }
-                            }
-
-                            break;
-
-                        case StepMemoFrameV1 memo:
-                            JsonElement memoElement = ToJsonElement(memo.Value);
-                            var (fenceStatus, _, _) = await this.stepStore.WriteFencedMemoAsync(
-                                new ServerMemoWriteRequest
-                                {
-                                    LeaseToken = leaseToken,
-                                    Tenant = request.Address.Tenant,
-                                    EffectScope = effectScope,
-                                    StepKey = memo.StepKey,
-                                    SchemaId = memo.SchemaId,
-                                    Value = memoElement,
-                                },
-                                cancellationToken);
-                            if (fenceStatus != LeaseFenceStatus.Applied)
-                            {
-                                if (fetch is not null)
-                                {
-                                    return await this.QuarantineOrFailAsync(request, "LeaseLostDuringMemo", cancellationToken,
-                                        attempt, retryableTransportLoss: false, callbacks: callbackScope);
-                                }
-
-                                return new StepExecutionOutcome
-                                {
-                                    Outcome = new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "LeaseLostDuringMemo"),
-                                };
-                            }
-
-                            break;
-
-                        case StepYieldFrameV1 yielded:
-                            if (await this.stepStore.HasUnconfirmedExternalEffectsAsync(
+                    case StepCompletedFrameV1 completed:
+                        if ((!checkSuccessInBatch || completed.Outcome != StepAttemptOutcomeKindV1.Succeeded) &&
+                            await this.stepStore.HasUnconfirmedExternalEffectsAsync(
                                 request.Address.Tenant,
                                 request.Address.InvocationId,
                                 request.WorkId,
                                 cancellationToken))
-                            {
-                                return new StepExecutionOutcome
-                                {
-                                    Outcome = new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "UnconfirmedExternalEffectPermit"),
-                                };
-                            }
-
-                            var recheckAt = DateTimeOffset.Parse(yielded.RecheckAtUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+                        {
                             return new StepExecutionOutcome
                             {
-                                Outcome = new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: yielded.Reason ?? "HandlerYielded"),
-                                YieldRecheckAt = recheckAt,
-                                YieldReason = yielded.Reason,
+                                Outcome = new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "UnconfirmedExternalEffectPermit"),
                             };
+                        }
 
-                        case StepCompletedFrameV1 completed:
-                            if ((!checkSuccessInBatch || completed.Outcome != StepAttemptOutcomeKindV1.Succeeded) &&
-                                await this.stepStore.HasUnconfirmedExternalEffectsAsync(
-                                    request.Address.Tenant,
-                                    request.Address.InvocationId,
-                                    request.WorkId,
-                                    cancellationToken))
-                            {
-                                return new StepExecutionOutcome
-                                {
-                                    Outcome = new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "UnconfirmedExternalEffectPermit"),
-                                };
-                            }
+                        var keptContinuation = this.KeepRequestedContinuation(
+                            completed.SpeculativeContinuation, continuationContext is not null, request, deploymentId);
+                        if (attempt is not null)
+                        {
+                            attempt.Continuation = keptContinuation;
+                            attempt.Evidence = completed.InferenceEvidence;
+                            attempt.Retryable = completed.Outcome != StepAttemptOutcomeKindV1.Succeeded && completed.Retryable == true;
+                        }
 
-                            var keptContinuation = this.KeepRequestedContinuation(
-                                completed.SpeculativeContinuation, continuationContext is not null, request, deploymentId);
-                            if (attempt is not null)
-                            {
-                                attempt.Continuation = keptContinuation;
-                                attempt.Evidence = completed.InferenceEvidence;
-                                attempt.Retryable = completed.Outcome != StepAttemptOutcomeKindV1.Succeeded && completed.Retryable == true;
-                            }
-
-                            if (completed.Outcome == StepAttemptOutcomeKindV1.Succeeded)
-                            {
-                                JsonElement resultJson = completed.Result is JsonElement existingResult
-                                    ? existingResult
-                                    : ToJsonElement(completed.Result);
-                                return new StepExecutionOutcome
-                                {
-                                    Outcome = new AllocationOutcome(AllocationOutcomeKind.Succeeded),
-                                    Result = new DurableTypedResult(completed.ResultSchemaId ?? request.ResultSchema, resultJson),
-                                };
-                            }
-
+                        if (completed.Outcome == StepAttemptOutcomeKindV1.Succeeded)
+                        {
+                            JsonElement resultJson = completed.Result is JsonElement existingResult
+                                ? existingResult
+                                : ToJsonElement(completed.Result);
                             return new StepExecutionOutcome
                             {
-                                Outcome = new AllocationOutcome(
-                                    AllocationOutcomeKind.Failed,
-                                    Reason: completed.FailureCode ?? completed.FailureMessage ?? "RemoteHandlerFailed"),
+                                Outcome = new AllocationOutcome(AllocationOutcomeKind.Succeeded),
+                                Result = new DurableTypedResult(completed.ResultSchemaId ?? request.ResultSchema, resultJson),
                             };
-                    }
+                        }
+
+                        return new StepExecutionOutcome
+                        {
+                            Outcome = new AllocationOutcome(
+                                AllocationOutcomeKind.Failed,
+                                Reason: completed.FailureCode ?? completed.FailureMessage ?? "RemoteHandlerFailed"),
+                        };
                 }
-            }
-            finally
-            {
-                ArrayPool<byte>.Shared.Return(readBuffer);
             }
 
             if (streamToken.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
@@ -1132,7 +997,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         this.activeStreams[streamHandle] = 0;
 
         HttpResponseMessage? response = null;
-        Stream? responseStream = null;
+        BoundedNdjsonFrameReader? frames = null;
         StepSession? session = null;
         try
         {
@@ -1167,11 +1032,11 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                         streamToken,
                         attempt,
                         retryableStatus);
-                    await this.CleanupFailedSessionStartAsync(requestPipe, responseStream, response, httpRequest, streamHandle);
+                    await this.CleanupFailedSessionStartAsync(requestPipe, frames, response, httpRequest, streamHandle);
                     return (failedOutcome, null);
                 }
 
-                responseStream = await response.Content.ReadAsStreamAsync(streamToken);
+                frames = await BoundedStreamReader.OpenFramesAsync(response.Content, BoundedStreamReader.DefaultMaxBytes, streamToken);
             }
 
             Interlocked.Increment(ref this.openedSessionCount);
@@ -1182,7 +1047,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                 httpRequest,
                 duplexContent,
                 response,
-                responseStream,
+                frames,
                 requestPipe,
                 streamHandle,
                 request.WorkId,
@@ -1212,7 +1077,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             }
             else
             {
-                await this.CleanupFailedSessionStartAsync(requestPipe, responseStream, response, httpRequest, streamHandle);
+                await this.CleanupFailedSessionStartAsync(requestPipe, frames, response, httpRequest, streamHandle);
             }
 
             throw;
@@ -1225,7 +1090,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             }
             else
             {
-                await this.CleanupFailedSessionStartAsync(requestPipe, responseStream, response, httpRequest, streamHandle);
+                await this.CleanupFailedSessionStartAsync(requestPipe, frames, response, httpRequest, streamHandle);
             }
 
             return (
@@ -1243,7 +1108,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             }
             else
             {
-                await this.CleanupFailedSessionStartAsync(requestPipe, responseStream, response, httpRequest, streamHandle);
+                await this.CleanupFailedSessionStartAsync(requestPipe, frames, response, httpRequest, streamHandle);
             }
 
             if (cancellationToken.IsCancellationRequested)
@@ -1269,7 +1134,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 
     private async ValueTask CleanupFailedSessionStartAsync(
         Pipe requestPipe,
-        Stream? responseStream,
+        BoundedNdjsonFrameReader? frames,
         HttpResponseMessage? response,
         HttpRequestMessage httpRequest,
         ActiveStreamHandle streamHandle)
@@ -1278,9 +1143,9 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         requestPipe.Writer.CancelPendingFlush();
         await requestPipe.Writer.CompleteAsync();
         requestPipe.Reader.CancelPendingRead();
-        if (responseStream is not null)
+        if (frames is not null)
         {
-            await responseStream.DisposeAsync();
+            frames.Dispose();
         }
 
         response?.Dispose();
@@ -1456,100 +1321,83 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             contStatePayload = stateEl;
         }
 
-        Utf8JsonWriter? writer = reusableJsonWriter;
-        reusableJsonWriter = null;
-        if (writer is null)
-        {
-            writer = new Utf8JsonWriter(bufferWriter);
-        }
-        else
-        {
-            writer.Reset(bufferWriter);
-        }
+        using var scope = PooledJsonWriterScope.RentForTarget(bufferWriter);
+        var writer = scope.Writer;
+        Span<byte> invBytes = stackalloc byte[32];
+        _ = Utf8Formatter.TryFormat(request.Address.InvocationId, invBytes, out _, 'N');
+        Span<byte> workBytes = stackalloc byte[36];
+        _ = Utf8Formatter.TryFormat(request.WorkId, workBytes, out _, 'D');
 
-        try
+        writer.WriteStartObject();
+        writer.WriteString("protocolVersion"u8, "1.0"u8);
+        writer.WriteString("kind"u8, "continue"u8);
+        writer.WriteString("invocationId"u8, invBytes);
+        writer.WriteString("workId"u8, workBytes);
+        writer.WriteString("effectScope"u8, effectScope);
+        writer.WriteString("leaseToken"u8, leaseToken);
+        writer.WriteNumber("generation"u8, (int)Math.Clamp(request.Address.Generation, 1, int.MaxValue));
+        writer.WriteNumber("attempt"u8, attemptNumber);
+        writer.WriteString("jobName"u8, request.Executable.Job.Name);
+        writer.WriteNumber("jobVersion"u8, request.Executable.Job.Version);
+        writer.WriteString("operationKey"u8, request.OperationKey);
+        writer.WriteString("deadlineUtc"u8, request.ExecutionDeadline.UtcDateTime);
+        writer.WriteString("currentNode"u8, continuationContext.CurrentNode);
+        writer.WriteNumber("expectedRunRevision"u8, continuationContext.ExpectedRunRevision);
+
+        if (!omitSpeculativeEcho)
         {
-            Span<byte> invBytes = stackalloc byte[32];
-            _ = Utf8Formatter.TryFormat(request.Address.InvocationId, invBytes, out _, 'N');
-            Span<byte> workBytes = stackalloc byte[36];
-            _ = Utf8Formatter.TryFormat(request.WorkId, workBytes, out _, 'D');
-
-            writer.WriteStartObject();
-            writer.WriteString("protocolVersion"u8, "1.0"u8);
-            writer.WriteString("kind"u8, "continue"u8);
-            writer.WriteString("invocationId"u8, invBytes);
-            writer.WriteString("workId"u8, workBytes);
-            writer.WriteString("effectScope"u8, effectScope);
-            writer.WriteString("leaseToken"u8, leaseToken);
-            writer.WriteNumber("generation"u8, (int)Math.Clamp(request.Address.Generation, 1, int.MaxValue));
-            writer.WriteNumber("attempt"u8, attemptNumber);
-            writer.WriteString("jobName"u8, request.Executable.Job.Name);
-            writer.WriteNumber("jobVersion"u8, request.Executable.Job.Version);
-            writer.WriteString("operationKey"u8, request.OperationKey);
-            writer.WriteString("deadlineUtc"u8, request.ExecutionDeadline.UtcDateTime);
-            writer.WriteString("currentNode"u8, continuationContext.CurrentNode);
-            writer.WriteNumber("expectedRunRevision"u8, continuationContext.ExpectedRunRevision);
-
-            if (!omitSpeculativeEcho)
+            writer.WritePropertyName("input"u8);
+            if (preParsedInput is { ValueKind: not JsonValueKind.Undefined } existingInput)
             {
-                writer.WritePropertyName("input"u8);
-                if (preParsedInput is { ValueKind: not JsonValueKind.Undefined } existingInput)
+                existingInput.WriteTo(writer);
+            }
+            else if (!request.InputUtf8.IsEmpty)
+            {
+                writer.WriteRawValue(request.InputUtf8.Span, skipInputValidation: true);
+            }
+            else
+            {
+                writer.WriteNullValue();
+            }
+
+            var st = continuationContext.CurrentState!;
+            writer.WritePropertyName("currentState"u8);
+            writer.WriteStartObject();
+            writer.WriteString("schemaId"u8, st.SchemaId);
+            writer.WriteNumber("schemaVersion"u8, st.SchemaVersion);
+            writer.WriteString("digest"u8, st.Digest);
+            writer.WriteString("encoding"u8, "inline"u8);
+            writer.WriteNumber("maxInlineBytes"u8, st.MaxInlineBytes);
+            writer.WritePropertyName("payload"u8);
+            contStatePayload.WriteTo(writer);
+            writer.WriteEndObject();
+
+            writer.WritePropertyName("loopIterations"u8);
+            writer.WriteStartObject();
+            if (continuationContext.LoopIterations!.Count > 0)
+            {
+                if (continuationContext.LoopIterations is Dictionary<string, int> concreteLoops)
                 {
-                    existingInput.WriteTo(writer);
-                }
-                else if (!request.InputUtf8.IsEmpty)
-                {
-                    writer.WriteRawValue(request.InputUtf8.Span, skipInputValidation: true);
+                    foreach (var kv in concreteLoops)
+                    {
+                        writer.WriteNumber(kv.Key, kv.Value);
+                    }
                 }
                 else
                 {
-                    writer.WriteNullValue();
-                }
-
-                var st = continuationContext.CurrentState!;
-                writer.WritePropertyName("currentState"u8);
-                writer.WriteStartObject();
-                writer.WriteString("schemaId"u8, st.SchemaId);
-                writer.WriteNumber("schemaVersion"u8, st.SchemaVersion);
-                writer.WriteString("digest"u8, st.Digest);
-                writer.WriteString("encoding"u8, "inline"u8);
-                writer.WriteNumber("maxInlineBytes"u8, st.MaxInlineBytes);
-                writer.WritePropertyName("payload"u8);
-                contStatePayload.WriteTo(writer);
-                writer.WriteEndObject();
-
-                writer.WritePropertyName("loopIterations"u8);
-                writer.WriteStartObject();
-                if (continuationContext.LoopIterations!.Count > 0)
-                {
-                    if (continuationContext.LoopIterations is Dictionary<string, int> concreteLoops)
+                    foreach (var kv in continuationContext.LoopIterations)
                     {
-                        foreach (var kv in concreteLoops)
-                        {
-                            writer.WriteNumber(kv.Key, kv.Value);
-                        }
-                    }
-                    else
-                    {
-                        foreach (var kv in continuationContext.LoopIterations)
-                        {
-                            writer.WriteNumber(kv.Key, kv.Value);
-                        }
+                        writer.WriteNumber(kv.Key, kv.Value);
                     }
                 }
-
-                writer.WriteEndObject();
             }
 
             writer.WriteEndObject();
-            writer.Flush();
-            return true;
         }
-        finally
-        {
-            writer.Reset();
-            reusableJsonWriter = writer;
-        }
+
+        writer.WriteEndObject();
+        writer.Flush();
+        return true;
     }
 
     internal sealed class EndpointSessionPool
@@ -1606,17 +1454,12 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         private readonly HttpRequestMessage httpRequest;
         private readonly DuplexPipeHttpContent duplexContent;
         private readonly HttpResponseMessage response;
-        private readonly Stream responseStream;
+        private readonly BoundedNdjsonFrameReader frames;
         private readonly Pipe requestPipe;
         private readonly ActiveStreamHandle streamHandle;
         private readonly CancellationTokenRegistration streamAbortReg;
         private readonly long openedAt;
         private string? deploymentId;
-        private byte[]? readBuffer;
-        private int bufStart;
-        private int bufLen;
-        private bool bomChecked;
-        private bool eof;
         private bool atCleanCommandBoundary;
         private int aborted;
         private Guid currentWorkId;
@@ -1630,7 +1473,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             HttpRequestMessage httpRequest,
             DuplexPipeHttpContent duplexContent,
             HttpResponseMessage response,
-            Stream responseStream,
+            BoundedNdjsonFrameReader frames,
             Pipe requestPipe,
             ActiveStreamHandle streamHandle,
             Guid initialWorkId,
@@ -1642,12 +1485,11 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             this.httpRequest = httpRequest;
             this.duplexContent = duplexContent;
             this.response = response;
-            this.responseStream = responseStream;
+            this.frames = frames;
             this.requestPipe = requestPipe;
             this.streamHandle = streamHandle;
             this.currentWorkId = initialWorkId;
             this.openedAt = openedAt;
-            this.readBuffer = ArrayPool<byte>.Shared.Rent(4096);
             this.streamAbortReg = streamHandle.Cts.Token.Register(
                 static s => ((StepSession)s!).AbortFromStreamCancel(),
                 this);
@@ -1665,9 +1507,9 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         public bool IsHealthyForCheckout =>
             Volatile.Read(ref this.disposed) == 0 &&
             Volatile.Read(ref this.aborted) == 0 &&
-            !this.eof &&
+            !this.frames.EndOfStream &&
             this.atCleanCommandBoundary &&
-            this.bufLen == 0 &&
+            !this.frames.HasBufferedBytes &&
             !this.streamHandle.Cts.IsCancellationRequested &&
             !this.IsPastMaxAge;
 
@@ -1946,126 +1788,9 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 
             try
             {
-                byte[] buffer = this.readBuffer!;
-                while (true)
+                while (await this.frames.ReadNextFrameAsync(streamToken) is { } line)
                 {
-                    if (!this.bomChecked && this.bufLen > 0)
-                    {
-                        if (this.bufLen >= 3)
-                        {
-                            this.bomChecked = true;
-                            if (buffer.AsSpan(this.bufStart, 3).SequenceEqual(Utf8Bom))
-                            {
-                                this.bufStart += 3;
-                                this.bufLen -= 3;
-                                if (this.bufLen == 0)
-                                {
-                                    this.bufStart = 0;
-                                }
-                            }
-                        }
-                        else if (this.eof || !Utf8Bom[..this.bufLen].SequenceEqual(buffer.AsSpan(this.bufStart, this.bufLen)))
-                        {
-                            this.bomChecked = true;
-                        }
-                    }
-
-                    StepStreamFrameV1? frame = null;
-                    bool haveLine = false;
-                    if (this.bomChecked && this.bufLen > 0)
-                    {
-                        int nlRel = buffer.AsSpan(this.bufStart, this.bufLen).IndexOf((byte)'\n');
-                        if (nlRel >= 0)
-                        {
-                            ReadOnlySpan<byte> lineSpan = buffer.AsSpan(this.bufStart, nlRel);
-                            this.bufStart += nlRel + 1;
-                            this.bufLen -= nlRel + 1;
-                            if (this.bufLen == 0)
-                            {
-                                this.bufStart = 0;
-                            }
-
-                            if (!lineSpan.IsEmpty && lineSpan[^1] == (byte)'\r')
-                            {
-                                lineSpan = lineSpan[..^1];
-                            }
-
-                            if (!IsAsciiWhitespace(lineSpan))
-                            {
-                                frame = DeserializeStepStreamFrame(lineSpan);
-                                haveLine = true;
-                            }
-                            else
-                            {
-                                continue;
-                            }
-                        }
-                        else if (this.eof)
-                        {
-                            ReadOnlySpan<byte> tailSpan = buffer.AsSpan(this.bufStart, this.bufLen);
-                            this.bufStart = 0;
-                            this.bufLen = 0;
-                            if (!tailSpan.IsEmpty && tailSpan[^1] == (byte)'\r')
-                            {
-                                tailSpan = tailSpan[..^1];
-                            }
-
-                            if (!IsAsciiWhitespace(tailSpan))
-                            {
-                                frame = DeserializeStepStreamFrame(tailSpan);
-                                haveLine = true;
-                            }
-                            else
-                            {
-                                break;
-                            }
-                        }
-                    }
-
-                    if (!haveLine)
-                    {
-                        if (this.eof)
-                        {
-                            break;
-                        }
-
-                        if (this.bufStart > 0)
-                        {
-                            if (this.bufLen == 0)
-                            {
-                                this.bufStart = 0;
-                            }
-                            else if (buffer.Length - (this.bufStart + this.bufLen) < 1024)
-                            {
-                                buffer.AsSpan(this.bufStart, this.bufLen).CopyTo(buffer);
-                                this.bufStart = 0;
-                            }
-                        }
-
-                        if (this.bufLen == buffer.Length)
-                        {
-                            byte[] grown = ArrayPool<byte>.Shared.Rent(buffer.Length * 2);
-                            buffer.AsSpan(0, this.bufLen).CopyTo(grown);
-                            ArrayPool<byte>.Shared.Return(buffer);
-                            buffer = grown;
-                            this.readBuffer = grown;
-                        }
-
-                        int bytesRead = await this.responseStream.ReadAsync(
-                            buffer.AsMemory(this.bufStart + this.bufLen, buffer.Length - (this.bufStart + this.bufLen)),
-                            streamToken);
-                        if (bytesRead == 0)
-                        {
-                            this.eof = true;
-                        }
-                        else
-                        {
-                            this.bufLen += bytesRead;
-                        }
-
-                        continue;
-                    }
-
+                    var frame = DeserializeStepStreamFrame(line.Span);
                     switch (frame)
                     {
                         case StepHeartbeatFrameV1 heartbeat:
@@ -2170,9 +1895,9 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                                 JsonElement resultJson = completed.Result is JsonElement existingResult
                                     ? existingResult
                                     : ToJsonElement(completed.Result);
-                                this.atCleanCommandBoundary = !this.eof && this.bufLen == 0;
+                                this.atCleanCommandBoundary = !this.frames.EndOfStream && !this.frames.HasBufferedBytes;
                                 bool keepOpen = allowContinuation &&
-                                    !this.eof &&
+                                    !this.frames.EndOfStream &&
                                     completed.SpeculativeContinuation is { NextNode: { Length: > 0 }, NextDispatch: not null };
                                 return (
                                     false,
@@ -2276,14 +2001,12 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             return ValueTask.CompletedTask;
         }
 
-        private static readonly byte[] DrainScratchBuffer = new byte[128];
-
         public void AbortFromStreamCancel()
         {
             Volatile.Write(ref this.aborted, 1);
             this.requestPipe.Writer.CancelPendingFlush();
             this.requestPipe.Reader.CancelPendingRead();
-            this.responseStream.Close();
+            this.frames.Abort();
         }
 
         public async ValueTask DisposeAsync()
@@ -2297,12 +2020,6 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             this.ClearCurrentHeartbeat();
             await this.streamAbortReg.DisposeAsync();
 
-            if (this.readBuffer is { } rented)
-            {
-                this.readBuffer = null;
-                ArrayPool<byte>.Shared.Return(rented);
-            }
-
             bool wasAborted = Volatile.Read(ref this.aborted) != 0 || this.streamHandle.Cts.IsCancellationRequested;
             this.owner.ReturnStreamHandle(this.streamHandle);
 
@@ -2311,7 +2028,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                 Interlocked.Increment(ref this.owner.abortedSessionCount);
                 this.requestPipe.Writer.CancelPendingFlush();
                 await this.requestPipe.Writer.CompleteAsync();
-                await this.responseStream.DisposeAsync();
+                this.frames.Dispose();
                 this.response.Dispose();
                 this.httpRequest.Dispose();
                 return;
@@ -2322,17 +2039,17 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                 this.owner,
                 this.requestPipe,
                 this.duplexContent,
-                this.responseStream,
+                this.frames,
                 this.response,
                 this.httpRequest,
-                this.eof);
+                this.frames.EndOfStream);
         }
 
         private static async Task CompleteGracefulSessionCloseAsync(
             HttpStepExecutor owner,
             Pipe requestPipe,
             DuplexPipeHttpContent duplexContent,
-            Stream responseStream,
+            BoundedNdjsonFrameReader frames,
             HttpResponseMessage response,
             HttpRequestMessage httpRequest,
             bool alreadyAtEof)
@@ -2341,9 +2058,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             {
                 if (!alreadyAtEof)
                 {
-                    while (await responseStream.ReadAsync(DrainScratchBuffer, CancellationToken.None) > 0)
-                    {
-                    }
+                    await frames.DrainAsync(CancellationToken.None);
                 }
             }
             catch (IOException)
@@ -2357,7 +2072,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             }
             finally
             {
-                await responseStream.DisposeAsync();
+                frames.Dispose();
                 response.Dispose();
                 httpRequest.Dispose();
                 if (duplexContent.IsReaderCompleted)
@@ -2594,83 +2309,26 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 
     internal static void SerializeToBuffer<T>(IBufferWriter<byte> bufferWriter, T value)
     {
-        Utf8JsonWriter? writer = reusableJsonWriter;
-        reusableJsonWriter = null;
-        if (writer is null)
-        {
-            writer = new Utf8JsonWriter(bufferWriter);
-        }
-        else
-        {
-            writer.Reset(bufferWriter);
-        }
-
-        try
-        {
-            JsonSerializer.Serialize(writer, value, WireOptions);
-            writer.Flush();
-        }
-        finally
-        {
-            writer.Reset();
-            reusableJsonWriter = writer;
-        }
+        using var scope = PooledJsonWriterScope.RentForTarget(bufferWriter);
+        var writer = scope.Writer;
+        JsonSerializer.Serialize(writer, value, WireOptions);
+        writer.Flush();
     }
 
     internal static void SerializeToBuffer<T>(IBufferWriter<byte> bufferWriter, T value, JsonTypeInfo<T> typeInfo)
     {
-        Utf8JsonWriter? writer = reusableJsonWriter;
-        reusableJsonWriter = null;
-        if (writer is null)
-        {
-            writer = new Utf8JsonWriter(bufferWriter);
-        }
-        else
-        {
-            writer.Reset(bufferWriter);
-        }
-
-        try
-        {
-            JsonSerializer.Serialize(writer, value, typeInfo);
-            writer.Flush();
-        }
-        finally
-        {
-            writer.Reset();
-            reusableJsonWriter = writer;
-        }
+        using var scope = PooledJsonWriterScope.RentForTarget(bufferWriter);
+        var writer = scope.Writer;
+        JsonSerializer.Serialize(writer, value, typeInfo);
+        writer.Flush();
     }
 
     internal static string SerializeToString<T>(T value, JsonTypeInfo<T> typeInfo)
     {
-        PooledUtf8BufferWriter? pooled = reusableStringBufferWriter;
-        reusableStringBufferWriter = null;
-        if (pooled is null)
-        {
-            pooled = new PooledUtf8BufferWriter(512, returnToPoolOnDispose: true);
-        }
-        else
-        {
-            pooled.PrepareForReuse(512, returnToPoolOnDispose: true);
-        }
-
-        try
-        {
-            SerializeToBuffer(pooled, value, typeInfo);
-            return Encoding.UTF8.GetString(pooled.WrittenSpan);
-        }
-        finally
-        {
-            if (pooled.TryParkReusableBuffer(maxRetainedBytes: 16384))
-            {
-                reusableStringBufferWriter = pooled;
-            }
-            else
-            {
-                pooled.Dispose();
-            }
-        }
+        using var scope = PooledJsonWriterScope.Rent();
+        JsonSerializer.Serialize(scope.Writer, value, typeInfo);
+        scope.Writer.Flush();
+        return Encoding.UTF8.GetString(scope.WrittenSpan);
     }
 
     internal static void WriteLeaseTokenClaimsToBuffer(
@@ -2684,38 +2342,21 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         long generation,
         DateTimeOffset expiresAtUtc, Guid? meteredLaunch = null, string? fetchAttempt = null)
     {
-        Utf8JsonWriter? writer = reusableJsonWriter;
-        reusableJsonWriter = null;
-        if (writer is null)
-        {
-            writer = new Utf8JsonWriter(bufferWriter);
-        }
-        else
-        {
-            writer.Reset(bufferWriter);
-        }
-
-        try
-        {
-            writer.WriteStartObject();
-            writer.WriteString("t"u8, tenant);
-            writer.WriteString("s"u8, scope);
-            writer.WriteString("es"u8, effectScope);
-            writer.WriteString("i"u8, invocationId);
-            writer.WriteString("w"u8, workId);
-            writer.WriteString("l"u8, leaseId);
-            writer.WriteNumber("g"u8, generation);
-            writer.WriteString("e"u8, expiresAtUtc);
-            if (meteredLaunch is { } launch) writer.WriteString("op"u8, launch);
-            if (fetchAttempt is not null) writer.WriteString("fetch"u8, fetchAttempt);
-            writer.WriteEndObject();
-            writer.Flush();
-        }
-        finally
-        {
-            writer.Reset();
-            reusableJsonWriter = writer;
-        }
+        using var scope = PooledJsonWriterScope.RentForTarget(bufferWriter);
+        var writer = scope.Writer;
+        writer.WriteStartObject();
+        writer.WriteString("t"u8, tenant);
+        writer.WriteString("s"u8, scope);
+        writer.WriteString("es"u8, effectScope);
+        writer.WriteString("i"u8, invocationId);
+        writer.WriteString("w"u8, workId);
+        writer.WriteString("l"u8, leaseId);
+        writer.WriteNumber("g"u8, generation);
+        writer.WriteString("e"u8, expiresAtUtc);
+        if (meteredLaunch is { } launch) writer.WriteString("op"u8, launch);
+        if (fetchAttempt is not null) writer.WriteString("fetch"u8, fetchAttempt);
+        writer.WriteEndObject();
+        writer.Flush();
     }
 
     internal static void WriteWorkflowSnapshotToBuffer(IBufferWriter<byte> bufferWriter, ServerWorkflowSnapshot snapshot)
@@ -2744,57 +2385,40 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             return;
         }
 
-        Utf8JsonWriter? writer = reusableJsonWriter;
-        reusableJsonWriter = null;
-        if (writer is null)
+        using var scope = PooledJsonWriterScope.RentForTarget(bufferWriter);
+        var writer = scope.Writer;
+        var st = snapshot.State;
+        writer.WriteStartObject();
+        writer.WriteString("runId"u8, snapshot.RunId);
+        writer.WriteString("tenant"u8, snapshot.Tenant);
+        writer.WriteString("workflowName"u8, snapshot.WorkflowName);
+        writer.WriteNumber("workflowVersion"u8, snapshot.WorkflowVersion);
+        writer.WriteString("scope"u8, snapshot.Scope);
+        writer.WriteString("deploymentId"u8, snapshot.DeploymentId);
+        writer.WriteString("graphDigest"u8, snapshot.GraphDigest);
+        writer.WriteNumber("generation"u8, snapshot.Generation);
+        writer.WriteNumber("revision"u8, snapshot.Revision);
+        writer.WriteString("status"u8, statusUtf8);
+        if (snapshot.CurrentNode is not null)
         {
-            writer = new Utf8JsonWriter(bufferWriter);
-        }
-        else
-        {
-            writer.Reset(bufferWriter);
+            writer.WriteString("currentNode"u8, snapshot.CurrentNode);
         }
 
-        try
-        {
-            var st = snapshot.State;
-            writer.WriteStartObject();
-            writer.WriteString("runId"u8, snapshot.RunId);
-            writer.WriteString("tenant"u8, snapshot.Tenant);
-            writer.WriteString("workflowName"u8, snapshot.WorkflowName);
-            writer.WriteNumber("workflowVersion"u8, snapshot.WorkflowVersion);
-            writer.WriteString("scope"u8, snapshot.Scope);
-            writer.WriteString("deploymentId"u8, snapshot.DeploymentId);
-            writer.WriteString("graphDigest"u8, snapshot.GraphDigest);
-            writer.WriteNumber("generation"u8, snapshot.Generation);
-            writer.WriteNumber("revision"u8, snapshot.Revision);
-            writer.WriteString("status"u8, statusUtf8);
-            if (snapshot.CurrentNode is not null)
-            {
-                writer.WriteString("currentNode"u8, snapshot.CurrentNode);
-            }
+        writer.WritePropertyName("state"u8);
+        writer.WriteStartObject();
+        writer.WriteString("schemaId"u8, st.SchemaId);
+        writer.WriteNumber("schemaVersion"u8, st.SchemaVersion);
+        writer.WriteString("digest"u8, st.Digest);
+        writer.WriteString("encoding"u8, "inline"u8);
+        writer.WriteNumber("maxInlineBytes"u8, st.MaxInlineBytes);
+        writer.WritePropertyName("payload"u8);
+        statePayload.WriteTo(writer);
+        writer.WriteEndObject();
 
-            writer.WritePropertyName("state"u8);
-            writer.WriteStartObject();
-            writer.WriteString("schemaId"u8, st.SchemaId);
-            writer.WriteNumber("schemaVersion"u8, st.SchemaVersion);
-            writer.WriteString("digest"u8, st.Digest);
-            writer.WriteString("encoding"u8, "inline"u8);
-            writer.WriteNumber("maxInlineBytes"u8, st.MaxInlineBytes);
-            writer.WritePropertyName("payload"u8);
-            statePayload.WriteTo(writer);
-            writer.WriteEndObject();
-
-            writer.WriteString("startedAtUtc"u8, snapshot.StartedAtUtc);
-            writer.WriteString("updatedAtUtc"u8, snapshot.UpdatedAtUtc);
-            writer.WriteEndObject();
-            writer.Flush();
-        }
-        finally
-        {
-            writer.Reset();
-            reusableJsonWriter = writer;
-        }
+        writer.WriteString("startedAtUtc"u8, snapshot.StartedAtUtc);
+        writer.WriteString("updatedAtUtc"u8, snapshot.UpdatedAtUtc);
+        writer.WriteEndObject();
+        writer.Flush();
     }
 
     internal static bool TryReadFastWorkflowStartRequest(ReadOnlySpan<byte> utf8, out ServerWorkflowStartRequest? parsed)
@@ -2959,94 +2583,77 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             }
         }
 
-        Utf8JsonWriter? writer = reusableJsonWriter;
-        reusableJsonWriter = null;
-        if (writer is null)
+        using var scope = PooledJsonWriterScope.RentForTarget(bufferWriter);
+        var writer = scope.Writer;
+        writer.WriteStartObject();
+        writer.WriteString("protocolVersion"u8, "1.0"u8);
+        writer.WriteString("deploymentId"u8, request.DeploymentId);
+        writer.WriteString("graphDigest"u8, request.GraphDigest);
+        writer.WritePropertyName("items"u8);
+        writer.WriteStartArray();
+        for (int i = 0; i < items.Count; i++)
         {
-            writer = new Utf8JsonWriter(bufferWriter);
-        }
-        else
-        {
-            writer.Reset(bufferWriter);
-        }
-
-        try
-        {
+            var item = items[i];
+            var st = item.CurrentState!;
+            var stEl = (JsonElement)st.Payload!;
             writer.WriteStartObject();
-            writer.WriteString("protocolVersion"u8, "1.0"u8);
-            writer.WriteString("deploymentId"u8, request.DeploymentId);
-            writer.WriteString("graphDigest"u8, request.GraphDigest);
-            writer.WritePropertyName("items"u8);
-            writer.WriteStartArray();
-            for (int i = 0; i < items.Count; i++)
+            writer.WriteString("itemId"u8, item.ItemId);
+            writer.WriteString("evaluateKind"u8, "workflow_start"u8);
+            writer.WriteString("workflowName"u8, item.WorkflowName);
+            writer.WriteNumber("workflowVersion"u8, item.WorkflowVersion!.Value);
+            if (item.ExpectedRunRevision is { } expRev)
             {
-                var item = items[i];
-                var st = item.CurrentState!;
-                var stEl = (JsonElement)st.Payload!;
+                writer.WriteNumber("expectedRunRevision"u8, expRev);
+            }
+
+            writer.WritePropertyName("currentState"u8);
+            writer.WriteStartObject();
+            writer.WriteString("schemaId"u8, st.SchemaId);
+            writer.WriteNumber("schemaVersion"u8, st.SchemaVersion);
+            writer.WriteString("digest"u8, st.Digest);
+            writer.WriteString("encoding"u8, "inline"u8);
+            writer.WriteNumber("maxInlineBytes"u8, st.MaxInlineBytes);
+            writer.WritePropertyName("payload"u8);
+            stEl.WriteTo(writer);
+            writer.WriteEndObject();
+
+            writer.WritePropertyName("arguments"u8);
+            writer.WriteStartArray();
+            writer.WriteEndArray();
+
+            if (item.LoopIterations is { } loops)
+            {
+                writer.WritePropertyName("loopIterations"u8);
                 writer.WriteStartObject();
-                writer.WriteString("itemId"u8, item.ItemId);
-                writer.WriteString("evaluateKind"u8, "workflow_start"u8);
-                writer.WriteString("workflowName"u8, item.WorkflowName);
-                writer.WriteNumber("workflowVersion"u8, item.WorkflowVersion!.Value);
-                if (item.ExpectedRunRevision is { } expRev)
+                if (loops.Count > 0)
                 {
-                    writer.WriteNumber("expectedRunRevision"u8, expRev);
-                }
-
-                writer.WritePropertyName("currentState"u8);
-                writer.WriteStartObject();
-                writer.WriteString("schemaId"u8, st.SchemaId);
-                writer.WriteNumber("schemaVersion"u8, st.SchemaVersion);
-                writer.WriteString("digest"u8, st.Digest);
-                writer.WriteString("encoding"u8, "inline"u8);
-                writer.WriteNumber("maxInlineBytes"u8, st.MaxInlineBytes);
-                writer.WritePropertyName("payload"u8);
-                stEl.WriteTo(writer);
-                writer.WriteEndObject();
-
-                writer.WritePropertyName("arguments"u8);
-                writer.WriteStartArray();
-                writer.WriteEndArray();
-
-                if (item.LoopIterations is { } loops)
-                {
-                    writer.WritePropertyName("loopIterations"u8);
-                    writer.WriteStartObject();
-                    if (loops.Count > 0)
+                    if (loops is Dictionary<string, int> concreteLoops)
                     {
-                        if (loops is Dictionary<string, int> concreteLoops)
+                        foreach (var kv in concreteLoops)
                         {
-                            foreach (var kv in concreteLoops)
-                            {
-                                writer.WriteNumber(kv.Key, kv.Value);
-                            }
-                        }
-                        else
-                        {
-                            foreach (var kv in loops)
-                            {
-                                writer.WriteNumber(kv.Key, kv.Value);
-                            }
+                            writer.WriteNumber(kv.Key, kv.Value);
                         }
                     }
-
-                    writer.WriteEndObject();
+                    else
+                    {
+                        foreach (var kv in loops)
+                        {
+                            writer.WriteNumber(kv.Key, kv.Value);
+                        }
+                    }
                 }
 
-                writer.WriteString("evaluatedAtUtc"u8, item.EvaluatedAtUtc);
                 writer.WriteEndObject();
             }
 
-            writer.WriteEndArray();
+            writer.WriteString("evaluatedAtUtc"u8, item.EvaluatedAtUtc);
             writer.WriteEndObject();
-            writer.Flush();
-            return true;
         }
-        finally
-        {
-            writer.Reset();
-            reusableJsonWriter = writer;
-        }
+
+        writer.WriteEndArray();
+        writer.WriteEndObject();
+        writer.Flush();
+        return true;
     }
 
     internal static bool TryReadFastBindingBatchResponse(ReadOnlySpan<byte> utf8, out BindingEvaluateBatchResponseV1? response)
@@ -3919,131 +3526,100 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             contStatePayload = stateEl;
         }
 
-        Utf8JsonWriter? writer = reusableJsonWriter;
-        reusableJsonWriter = null;
-        if (writer is null)
+        using var scope = PooledJsonWriterScope.RentForTarget(bufferWriter);
+        var writer = scope.Writer;
+        Span<byte> scratch = stackalloc byte[36];
+        writer.WriteStartObject();
+        writer.WriteString("protocolVersion"u8, "1.0"u8);
+        writer.WriteString("tenant"u8, request.Address.Tenant);
+        _ = Utf8Formatter.TryFormat(request.Address.InvocationId, scratch, out _, 'N');
+        writer.WriteString("invocationId"u8, scratch[..32]);
+        _ = Utf8Formatter.TryFormat(request.WorkId, scratch, out _, 'D');
+        writer.WriteString("workId"u8, scratch[..36]);
+        writer.WriteString("effectScope"u8, effectScope);
+        writer.WriteString("leaseToken"u8, leaseToken);
+        writer.WriteNumber("generation"u8, (int)Math.Clamp(request.Address.Generation, 1, int.MaxValue));
+        writer.WriteNumber("attempt"u8, attemptNumber);
+        writer.WriteString("jobName"u8, request.Executable.Job.Name);
+        writer.WriteNumber("jobVersion"u8, request.Executable.Job.Version);
+        writer.WriteString("operationKey"u8, request.OperationKey);
+        _ = Utf8Formatter.TryFormat(request.ExecutionDeadline.UtcDateTime, scratch, out int dtBytes, 'O');
+        writer.WriteString("deadlineUtc"u8, scratch[..dtBytes]);
+
+        if (traceparent is not null)
         {
-            writer = new Utf8JsonWriter(bufferWriter);
+            writer.WriteString("traceparent"u8, traceparent);
+        }
+
+        if (tracestate is not null)
+        {
+            writer.WriteString("tracestate"u8, tracestate);
+        }
+
+        writer.WritePropertyName("input"u8);
+        if (preParsedInput is { ValueKind: not JsonValueKind.Undefined } existingInput)
+        {
+            existingInput.WriteTo(writer);
+        }
+        else if (!request.InputUtf8.IsEmpty)
+        {
+            writer.WriteRawValue(request.InputUtf8.Span, skipInputValidation: true);
         }
         else
         {
-            writer.Reset(bufferWriter);
+            writer.WriteNullValue();
         }
 
-        try
+        if (continuationContext is not null)
         {
-            Span<byte> scratch = stackalloc byte[36];
+            var st = continuationContext.CurrentState;
+            writer.WritePropertyName("continuationContext"u8);
             writer.WriteStartObject();
-            writer.WriteString("protocolVersion"u8, "1.0"u8);
-            writer.WriteString("tenant"u8, request.Address.Tenant);
-            _ = Utf8Formatter.TryFormat(request.Address.InvocationId, scratch, out _, 'N');
-            writer.WriteString("invocationId"u8, scratch[..32]);
-            _ = Utf8Formatter.TryFormat(request.WorkId, scratch, out _, 'D');
-            writer.WriteString("workId"u8, scratch[..36]);
-            writer.WriteString("effectScope"u8, effectScope);
-            writer.WriteString("leaseToken"u8, leaseToken);
-            writer.WriteNumber("generation"u8, (int)Math.Clamp(request.Address.Generation, 1, int.MaxValue));
-            writer.WriteNumber("attempt"u8, attemptNumber);
-            writer.WriteString("jobName"u8, request.Executable.Job.Name);
-            writer.WriteNumber("jobVersion"u8, request.Executable.Job.Version);
-            writer.WriteString("operationKey"u8, request.OperationKey);
-            _ = Utf8Formatter.TryFormat(request.ExecutionDeadline.UtcDateTime, scratch, out int dtBytes, 'O');
-            writer.WriteString("deadlineUtc"u8, scratch[..dtBytes]);
+            writer.WriteString("workflowName"u8, continuationContext.WorkflowName);
+            writer.WriteNumber("workflowVersion"u8, continuationContext.WorkflowVersion);
+            writer.WriteString("scope"u8, continuationContext.Scope);
+            writer.WriteString("deploymentId"u8, continuationContext.DeploymentId);
+            writer.WriteString("graphDigest"u8, continuationContext.GraphDigest);
+            writer.WriteString("currentNode"u8, continuationContext.CurrentNode);
+            writer.WriteNumber("expectedRunRevision"u8, continuationContext.ExpectedRunRevision);
 
-            if (traceparent is not null)
-            {
-                writer.WriteString("traceparent"u8, traceparent);
-            }
+            writer.WritePropertyName("currentState"u8);
+            writer.WriteStartObject();
+            writer.WriteString("schemaId"u8, st.SchemaId);
+            writer.WriteNumber("schemaVersion"u8, st.SchemaVersion);
+            writer.WriteString("digest"u8, st.Digest);
+            writer.WriteString("encoding"u8, "inline"u8);
+            writer.WriteNumber("maxInlineBytes"u8, st.MaxInlineBytes);
+            writer.WritePropertyName("payload"u8);
+            contStatePayload.WriteTo(writer);
+            writer.WriteEndObject();
 
-            if (tracestate is not null)
+            writer.WritePropertyName("loopIterations"u8);
+            writer.WriteStartObject();
+            if (continuationContext.LoopIterations.Count > 0)
             {
-                writer.WriteString("tracestate"u8, tracestate);
-            }
-
-            writer.WritePropertyName("input"u8);
-            if (preParsedInput is { ValueKind: not JsonValueKind.Undefined } existingInput)
-            {
-                existingInput.WriteTo(writer);
-            }
-            else if (!request.InputUtf8.IsEmpty)
-            {
-                writer.WriteRawValue(request.InputUtf8.Span, skipInputValidation: true);
-            }
-            else
-            {
-                writer.WriteNullValue();
-            }
-
-            if (continuationContext is not null)
-            {
-                var st = continuationContext.CurrentState;
-                writer.WritePropertyName("continuationContext"u8);
-                writer.WriteStartObject();
-                writer.WriteString("workflowName"u8, continuationContext.WorkflowName);
-                writer.WriteNumber("workflowVersion"u8, continuationContext.WorkflowVersion);
-                writer.WriteString("scope"u8, continuationContext.Scope);
-                writer.WriteString("deploymentId"u8, continuationContext.DeploymentId);
-                writer.WriteString("graphDigest"u8, continuationContext.GraphDigest);
-                writer.WriteString("currentNode"u8, continuationContext.CurrentNode);
-                writer.WriteNumber("expectedRunRevision"u8, continuationContext.ExpectedRunRevision);
-
-                writer.WritePropertyName("currentState"u8);
-                writer.WriteStartObject();
-                writer.WriteString("schemaId"u8, st.SchemaId);
-                writer.WriteNumber("schemaVersion"u8, st.SchemaVersion);
-                writer.WriteString("digest"u8, st.Digest);
-                writer.WriteString("encoding"u8, "inline"u8);
-                writer.WriteNumber("maxInlineBytes"u8, st.MaxInlineBytes);
-                writer.WritePropertyName("payload"u8);
-                contStatePayload.WriteTo(writer);
-                writer.WriteEndObject();
-
-                writer.WritePropertyName("loopIterations"u8);
-                writer.WriteStartObject();
-                if (continuationContext.LoopIterations.Count > 0)
+                if (continuationContext.LoopIterations is Dictionary<string, int> concreteLoops)
                 {
-                    if (continuationContext.LoopIterations is Dictionary<string, int> concreteLoops)
+                    foreach (var kv in concreteLoops)
                     {
-                        foreach (var kv in concreteLoops)
-                        {
-                            writer.WriteNumber(kv.Key, kv.Value);
-                        }
-                    }
-                    else
-                    {
-                        foreach (var kv in continuationContext.LoopIterations)
-                        {
-                            writer.WriteNumber(kv.Key, kv.Value);
-                        }
+                        writer.WriteNumber(kv.Key, kv.Value);
                     }
                 }
-
-                writer.WriteEndObject();
-                writer.WriteEndObject();
+                else
+                {
+                    foreach (var kv in continuationContext.LoopIterations)
+                    {
+                        writer.WriteNumber(kv.Key, kv.Value);
+                    }
+                }
             }
 
             writer.WriteEndObject();
-            writer.Flush();
-            return true;
-        }
-        finally
-        {
-            writer.Reset();
-            reusableJsonWriter = writer;
-        }
-    }
-
-    private static bool IsAsciiWhitespace(ReadOnlySpan<byte> span)
-    {
-        for (int i = 0; i < span.Length; i++)
-        {
-            byte b = span[i];
-            if (b is not ((byte)' ' or (byte)'\t' or (byte)'\n' or (byte)'\r'))
-            {
-                return false;
-            }
+            writer.WriteEndObject();
         }
 
+        writer.WriteEndObject();
+        writer.Flush();
         return true;
     }
 
@@ -4093,132 +3669,6 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         {
             Outcome = new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: fallbackReason),
         };
-    }
-
-    internal sealed class PooledUtf8BufferWriter : IBufferWriter<byte>, IDisposable
-    {
-        [ThreadStatic]
-        private static PooledUtf8BufferWriter? threadCachedInstance;
-
-        private byte[]? buffer;
-        private int written;
-        private bool returnToPoolOnDispose;
-        private bool cacheOnDispose;
-
-        public PooledUtf8BufferWriter(int initialCapacity, bool returnToPoolOnDispose = true)
-        {
-            this.buffer = ArrayPool<byte>.Shared.Rent(initialCapacity);
-            this.returnToPoolOnDispose = returnToPoolOnDispose;
-        }
-
-        public static PooledUtf8BufferWriter Rent(int initialCapacity, bool returnToPoolOnDispose = true)
-        {
-            PooledUtf8BufferWriter? cached = threadCachedInstance;
-            if (cached is not null)
-            {
-                threadCachedInstance = null;
-                cached.PrepareForReuse(initialCapacity, returnToPoolOnDispose);
-                cached.cacheOnDispose = true;
-                return cached;
-            }
-
-            return new PooledUtf8BufferWriter(initialCapacity, returnToPoolOnDispose)
-            {
-                cacheOnDispose = true,
-            };
-        }
-
-        public ReadOnlyMemory<byte> WrittenMemory => this.buffer.AsMemory(0, this.written);
-
-        public ReadOnlySpan<byte> WrittenSpan => this.buffer.AsSpan(0, this.written);
-
-        public void MarkConfirmedConsumed() => this.returnToPoolOnDispose = true;
-
-        public void PrepareForReuse(int initialCapacity, bool returnToPoolOnDispose)
-        {
-            this.written = 0;
-            this.returnToPoolOnDispose = returnToPoolOnDispose;
-            if (this.buffer is null)
-            {
-                this.buffer = ArrayPool<byte>.Shared.Rent(initialCapacity);
-            }
-            else if (this.buffer.Length < initialCapacity)
-            {
-                ArrayPool<byte>.Shared.Return(this.buffer);
-                this.buffer = ArrayPool<byte>.Shared.Rent(initialCapacity);
-            }
-        }
-
-        public bool TryParkReusableBuffer(int maxRetainedBytes)
-        {
-            if (this.buffer is { } current && current.Length <= maxRetainedBytes)
-            {
-                this.written = 0;
-                return true;
-            }
-
-            return false;
-        }
-
-        public void Advance(int count) => this.written += count;
-
-        public Memory<byte> GetMemory(int sizeHint = 0)
-        {
-            this.EnsureCapacity(sizeHint);
-            return this.buffer.AsMemory(this.written);
-        }
-
-        public Span<byte> GetSpan(int sizeHint = 0)
-        {
-            this.EnsureCapacity(sizeHint);
-            return this.buffer.AsSpan(this.written);
-        }
-
-        public void Dispose()
-        {
-            this.written = 0;
-            if (this.buffer is { } rented)
-            {
-                if (this.returnToPoolOnDispose)
-                {
-                    if (this.cacheOnDispose && rented.Length <= 16384 && threadCachedInstance is null)
-                    {
-                        this.cacheOnDispose = false;
-                        threadCachedInstance = this;
-                        return;
-                    }
-
-                    this.buffer = null;
-                    ArrayPool<byte>.Shared.Return(rented);
-                }
-                else
-                {
-                    this.buffer = null;
-                }
-            }
-
-            if (this.cacheOnDispose && threadCachedInstance is null)
-            {
-                this.cacheOnDispose = false;
-                threadCachedInstance = this;
-            }
-        }
-
-        private void EnsureCapacity(int sizeHint)
-        {
-            int needed = Math.Max(sizeHint, 256);
-            byte[] current = this.buffer!;
-            if (current.Length - this.written >= needed)
-            {
-                return;
-            }
-
-            int nextSize = Math.Max(current.Length * 2, this.written + needed);
-            byte[] grown = ArrayPool<byte>.Shared.Rent(nextSize);
-            current.AsSpan(0, this.written).CopyTo(grown);
-            this.buffer = grown;
-            ArrayPool<byte>.Shared.Return(current);
-        }
     }
 }
 

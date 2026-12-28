@@ -4,14 +4,12 @@
 // </copyright>
 // =============================================================================
 
-using System.Buffers;
-using System.Diagnostics.CodeAnalysis;
-using System.IO.Pipelines;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using Bifrost.Buffers;
 using Bifrost.Contracts;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
@@ -250,16 +248,11 @@ public sealed partial class BifrostClient
         JsonTypeInfo<TItem> itemTypeInfo,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        var buffer = new PooledByteBufferWriter(256);
-        try
+        using var buffer = new PooledByteBufferWriter(256);
+        using (var writer = PooledJsonWriterScope.RentForTarget(buffer))
         {
-            using var writer = new Utf8JsonWriter(buffer);
-            JsonSerializer.Serialize(writer, body, requestTypeInfo);
-        }
-        catch
-        {
-            buffer.Dispose();
-            throw;
+            JsonSerializer.Serialize(writer.Writer, body, requestTypeInfo);
+            writer.Writer.Flush();
         }
 
         await foreach (var item in this.PostNdjsonBufferAsync(requestUri, buffer, itemTypeInfo, cancellationToken))
@@ -274,16 +267,8 @@ public sealed partial class BifrostClient
         JsonTypeInfo<TItem> itemTypeInfo,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        var buffer = new PooledByteBufferWriter(256);
-        try
-        {
-            WireJson.SerializeTo(buffer, body);
-        }
-        catch
-        {
-            buffer.Dispose();
-            throw;
-        }
+        using var buffer = new PooledByteBufferWriter(256);
+        WireJson.SerializeTo(buffer, body);
 
         await foreach (var item in this.PostNdjsonBufferAsync(requestUri, buffer, itemTypeInfo, cancellationToken))
         {
@@ -297,18 +282,7 @@ public sealed partial class BifrostClient
         JsonTypeInfo<TItem> itemTypeInfo,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        if (cancellationToken.IsCancellationRequested)
-        {
-            buffer.Dispose();
-            cancellationToken.ThrowIfCancellationRequested();
-        }
-
-        if (!requestUri.IsAbsoluteUri && this.httpClient.BaseAddress is null)
-        {
-            buffer.Dispose();
-            throw new InvalidOperationException("An invalid request URI was provided. Either the request URI must be an absolute URI or BaseAddress must be set.");
-        }
-
+        cancellationToken.ThrowIfCancellationRequested();
         using var request = new HttpRequestMessage(HttpMethod.Post, requestUri)
         {
             Content = new ReadOnlyMemoryContent(buffer.WrittenMemory),
@@ -316,19 +290,9 @@ public sealed partial class BifrostClient
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         request.Headers.Accept.Add(NdjsonAcceptHeader);
 
-        Task<HttpResponseMessage> sendTask;
-        try
-        {
-            sendTask = this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-        }
-        catch
-        {
-            buffer.Dispose();
-            throw;
-        }
-
-        using var response = await sendTask;
-        buffer.Dispose();
+        buffer.MarkSendStarted();
+        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        buffer.MarkConfirmedConsumed();
         await foreach (var item in ReadNdjsonCoreAsync(response, itemTypeInfo, cancellationToken))
         {
             yield return item;
@@ -351,154 +315,26 @@ public sealed partial class BifrostClient
             throw new HttpRequestException("The server did not return the expected Bifrost NDJSON response.");
         }
 
-        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-        await foreach (var item in ReadNdjsonLinesAsync(stream, itemTypeInfo, cancellationToken))
+        await using var lines = await BoundedStreamReader.OpenLinesAsync(response.Content, MaxNdjsonRecordBytes, cancellationToken);
+        while (await ReadLineAsync(lines, cancellationToken) is { } line)
         {
-            yield return item;
+            yield return JsonSerializer.Deserialize(line.Span, itemTypeInfo)
+                ?? throw new HttpRequestException("The server returned a null NDJSON item.");
         }
     }
 
     private static bool HasNdjsonContent(HttpContent content) =>
         string.Equals(content.Headers.ContentType?.MediaType, NdjsonMediaType, StringComparison.OrdinalIgnoreCase);
 
-    private static async IAsyncEnumerable<TItem> ReadNdjsonLinesAsync<TItem>(
-        Stream stream,
-        JsonTypeInfo<TItem> itemTypeInfo,
-        [EnumeratorCancellation] CancellationToken cancellationToken)
+    private static async ValueTask<ReadOnlyMemory<byte>?> ReadLineAsync(NdjsonPipeReader lines, CancellationToken cancellationToken)
     {
-        var reader = PipeReader.Create(stream, new StreamPipeReaderOptions(leaveOpen: true));
         try
         {
-            while (true)
-            {
-                ReadResult result = await reader.ReadAsync(cancellationToken);
-                ReadOnlySequence<byte> buffer = result.Buffer;
-
-                while (TryReadNdjsonLine(ref buffer, out ReadOnlySequence<byte> line))
-                {
-                    ThrowIfRecordTooLarge(line.Length);
-                    if (TryDeserializeNdjsonLine(line, itemTypeInfo, out TItem? item))
-                    {
-                        yield return item;
-                    }
-                }
-
-                ThrowIfRecordTooLarge(buffer.Length);
-
-                if (result.IsCompleted)
-                {
-                    if (!buffer.IsEmpty && TryDeserializeNdjsonLine(buffer, itemTypeInfo, out TItem? trailing))
-                    {
-                        yield return trailing;
-                    }
-
-                    reader.AdvanceTo(buffer.End);
-                    break;
-                }
-
-                reader.AdvanceTo(buffer.Start, buffer.End);
-            }
+            return await lines.ReadNextLineAsync(cancellationToken);
         }
-        finally
+        catch (InvalidDataException error)
         {
-            await reader.CompleteAsync();
+            throw new HttpRequestException($"The server sent an NDJSON record longer than {MaxNdjsonRecordBytes} bytes.", error);
         }
     }
-
-    private static void ThrowIfRecordTooLarge(long length)
-    {
-        if (length > MaxNdjsonRecordBytes)
-        {
-            throw new HttpRequestException(
-                $"The server sent an NDJSON record longer than {MaxNdjsonRecordBytes} bytes.");
-        }
-    }
-
-    private static bool TryReadNdjsonLine(ref ReadOnlySequence<byte> buffer, out ReadOnlySequence<byte> line)
-    {
-        SequencePosition? position = buffer.PositionOf((byte)'\n');
-        if (position is null)
-        {
-            line = default;
-            return false;
-        }
-
-        line = buffer.Slice(0, position.Value);
-        buffer = buffer.Slice(buffer.GetPosition(1, position.Value));
-        return true;
-    }
-
-    private static bool TryDeserializeNdjsonLine<TItem>(
-        ReadOnlySequence<byte> line,
-        JsonTypeInfo<TItem> itemTypeInfo,
-        [NotNullWhen(true)] out TItem? item)
-    {
-        if (line.IsSingleSegment)
-        {
-            ReadOnlySpan<byte> trimmed = TrimAsciiWhitespace(line.FirstSpan);
-            if (trimmed.IsEmpty)
-            {
-                item = default;
-                return false;
-            }
-
-            item = JsonSerializer.Deserialize(trimmed, itemTypeInfo)
-                ?? throw new HttpRequestException("The server returned a null NDJSON item.");
-            return true;
-        }
-
-        if (IsWhitespaceOnly(line))
-        {
-            item = default;
-            return false;
-        }
-
-        var jsonReader = new Utf8JsonReader(line);
-        TItem? parsed = JsonSerializer.Deserialize(ref jsonReader, itemTypeInfo)
-            ?? throw new HttpRequestException("The server returned a null NDJSON item.");
-        if (jsonReader.Read())
-        {
-            throw new JsonException("Unexpected trailing JSON tokens in NDJSON record.");
-        }
-
-        item = parsed;
-        return true;
-    }
-
-    private static ReadOnlySpan<byte> TrimAsciiWhitespace(ReadOnlySpan<byte> span)
-    {
-        int start = 0;
-        while (start < span.Length && IsAsciiLineWhitespace(span[start]))
-        {
-            start++;
-        }
-
-        int end = span.Length - 1;
-        while (end >= start && IsAsciiLineWhitespace(span[end]))
-        {
-            end--;
-        }
-
-        return start > end ? ReadOnlySpan<byte>.Empty : span.Slice(start, end - start + 1);
-    }
-
-    private static bool IsWhitespaceOnly(ReadOnlySequence<byte> sequence)
-    {
-        foreach (ReadOnlyMemory<byte> segment in sequence)
-        {
-            ReadOnlySpan<byte> span = segment.Span;
-            for (int i = 0; i < span.Length; i++)
-            {
-                if (!IsAsciiLineWhitespace(span[i]))
-                {
-                    return false;
-                }
-            }
-        }
-
-        return true;
-    }
-
-    private static bool IsAsciiLineWhitespace(byte value) =>
-        value is (byte)' ' or (byte)'\t' or (byte)'\r';
 }

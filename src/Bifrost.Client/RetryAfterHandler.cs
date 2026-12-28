@@ -1,4 +1,5 @@
 using System.Net;
+using Bifrost.Concurrency;
 
 namespace Bifrost.Client;
 
@@ -24,14 +25,26 @@ public sealed class RetryAfterHandler : DelegatingHandler
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
+        using var deadline = DeadlineScope.Start(cancellationToken, this.budget, this.clock);
+        try
+        {
+            return await this.SendWithinBudgetAsync(request, deadline.Token);
+        }
+        catch (OperationCanceledException error)
+        {
+            throw deadline.Translate(error);
+        }
+    }
+
+    [Bifrost.Conventions.RetryPolicy]
+    private async Task<HttpResponseMessage> SendWithinBudgetAsync(HttpRequestMessage request, CancellationToken token)
+    {
         var started = this.clock.GetTimestamp();
-        using var timeout = new CancellationTokenSource(this.budget, this.clock);
-        using var operation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         var canReplay = request.Content is null && (request.Method == HttpMethod.Get || request.Method == HttpMethod.Head ||
             request.Method == HttpMethod.Options || request.Method == HttpMethod.Trace);
         for (var retries = 0; ; retries++)
         {
-            var response = await base.SendAsync(request, operation.Token);
+            var response = await base.SendAsync(request, token);
             if (!canReplay || retries == this.maxRetries ||
                 response.StatusCode is not (HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable))
             {
@@ -46,10 +59,10 @@ public sealed class RetryAfterHandler : DelegatingHandler
             }
 
             response.Dispose();
-            operation.Token.ThrowIfCancellationRequested();
+            token.ThrowIfCancellationRequested();
             if (delay.Value > TimeSpan.Zero)
             {
-                await Task.Delay(delay.Value, this.clock, operation.Token);
+                await Task.Delay(delay.Value, this.clock, token);
             }
         }
     }

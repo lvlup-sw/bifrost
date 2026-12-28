@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using Bifrost.Buffers;
 using Bifrost.Contracts;
 using Bifrost.Transport;
 using Bifrost.Durable.Workflow;
@@ -505,11 +506,8 @@ public sealed partial class BifrostClient
     private static bool HasJsonContent(HttpContent content) =>
         string.Equals(content.Headers.ContentType?.MediaType, "application/json", StringComparison.OrdinalIgnoreCase);
 
-    private static async Task<byte[]> ReadResponseAsync(HttpContent content, CancellationToken cancellationToken, int maxBytes = MaxReceiptBytes)
-    {
-        await content.LoadIntoBufferAsync(maxBytes, cancellationToken);
-        return await content.ReadAsByteArrayAsync(cancellationToken);
-    }
+    private static Task<byte[]> ReadResponseAsync(HttpContent content, CancellationToken cancellationToken, int maxBytes = MaxReceiptBytes) =>
+        BoundedStreamReader.ReadContentAsync(content, maxBytes, cancellationToken);
 
     // Older hosts and intermediaries can return plain or malformed 409 bodies.
     // Preserve the HTTP error when the typed payload cannot be verified.

@@ -13,6 +13,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Bifrost.Buffers;
 
 namespace Bifrost.Server;
 
@@ -849,7 +850,7 @@ public sealed class ServerLeaseTokenCodec
         long generation,
         DateTimeOffset expiresAtUtc, Guid? meteredLaunch = null, string? fetchAttempt = null)
     {
-        using var buffer = new HttpStepExecutor.PooledUtf8BufferWriter(512);
+        using var buffer = new PooledByteBufferWriter(512);
         HttpStepExecutor.WriteLeaseTokenClaimsToBuffer(
             buffer,
             tenant,

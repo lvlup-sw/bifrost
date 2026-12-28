@@ -14,6 +14,8 @@ using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Threading.Channels;
 
+using Bifrost.Buffers;
+using Bifrost.Concurrency;
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
 
@@ -353,90 +355,46 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
 
         using var httpRequest = Http2RelayClient.CreateRequest(HttpMethod.Post, targetUri);
         BifrostServerTelemetry.InjectTraceContext(httpRequest, activity, out _, out _);
-        using var pooledBody = new HttpStepExecutor.PooledUtf8BufferWriter(4096, returnToPoolOnDispose: false);
-        bool sendStarted = false;
-        using var timeoutCts = cancellationToken.CanBeCanceled
-            ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
-            : new CancellationTokenSource();
+        using var pooledBody = new PooledByteBufferWriter(4096);
+        if (!HttpStepExecutor.TryWriteFastBindingBatchRequest(pooledBody, request))
+        {
+            HttpStepExecutor.SerializeToBuffer(pooledBody, request, ServerWireJson.BindingEvaluateBatchRequestV1);
+        }
+
+        httpRequest.Content = new ReadOnlyMemoryContent(pooledBody.WrittenMemory);
+        httpRequest.Content.Headers.ContentType = JsonContentTypeHeader;
+        using var deadline = DeadlineScope.Start(cancellationToken, this.unaryTimeout);
         try
         {
-            if (!HttpStepExecutor.TryWriteFastBindingBatchRequest(pooledBody, request))
-            {
-                HttpStepExecutor.SerializeToBuffer(pooledBody, request, ServerWireJson.BindingEvaluateBatchRequestV1);
-            }
-
-            httpRequest.Content = new ReadOnlyMemoryContent(pooledBody.WrittenMemory);
-            httpRequest.Content.Headers.ContentType = JsonContentTypeHeader;
-
-            timeoutCts.CancelAfter(this.unaryTimeout);
-            var effectiveToken = timeoutCts.Token;
-
             Interlocked.Increment(ref this.sentBatchCount);
-            sendStarted = true;
-            using var response = await this.SelectHttpClient().SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, effectiveToken);
+            pooledBody.MarkSendStarted();
+            using var response = await this.SelectHttpClient().SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
             pooledBody.MarkConfirmedConsumed();
             response.EnsureSuccessStatusCode();
-            await using var responseStream = await response.Content.ReadAsStreamAsync(effectiveToken);
-            byte[] rented = ArrayPool<byte>.Shared.Rent(4096);
-            try
-            {
-                int total = 0;
-                while (true)
-                {
-                    if (total == rented.Length)
-                    {
-                        byte[] grown = ArrayPool<byte>.Shared.Rent(rented.Length * 2);
-                        rented.AsSpan(0, total).CopyTo(grown);
-                        ArrayPool<byte>.Shared.Return(rented);
-                        rented = grown;
-                    }
-
-                    int n = await responseStream.ReadAsync(rented.AsMemory(total, rented.Length - total), effectiveToken);
-                    if (n == 0)
-                    {
-                        break;
-                    }
-
-                    total += n;
-                }
-
-                if (total == 0)
-                {
-                    throw new InvalidOperationException("Handler returned an empty bindings:evaluate response.");
-                }
-
-                ReadOnlySpan<byte> payload = rented.AsSpan(0, total);
-                if (payload.Length >= 3 && payload[0] == 0xEF && payload[1] == 0xBB && payload[2] == 0xBF)
-                {
-                    payload = payload[3..];
-                }
-
-                if (HttpStepExecutor.TryReadFastBindingBatchResponse(payload, out var fastResponse))
-                {
-                    return fastResponse!;
-                }
-
-                return JsonSerializer.Deserialize(payload, ServerWireJson.BindingEvaluateBatchResponseV1)
-                    ?? throw new InvalidOperationException("Handler returned an empty bindings:evaluate response.");
-            }
-            finally
-            {
-                ArrayPool<byte>.Shared.Return(rented);
-            }
+            using var body = await BoundedStreamReader.ReadToPooledWriterAsync(response.Content, BoundedStreamReader.DefaultMaxBytes, deadline.Token);
+            return ReadBatchResponse(BoundedStreamReader.StripUtf8Bom(body.WrittenSpan));
         }
-        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested && timeoutCts.IsCancellationRequested)
+        catch (OperationCanceledException ex)
         {
-            throw new TimeoutException(
-                $"Handler unary bindings:evaluate request for deployment '{request.DeploymentId}' exceeded timeout ({this.unaryTimeout}).",
-                ex);
+            throw deadline.Translate(ex, $"Handler unary bindings:evaluate request for deployment '{request.DeploymentId}' exceeded timeout ({this.unaryTimeout}).");
         }
-        finally
+    }
+
+    private static BindingEvaluateBatchResponseV1 ReadBatchResponse(ReadOnlySpan<byte> payload)
+    {
+        const string EmptyResponse = "Handler returned an empty bindings:evaluate response.";
+        if (payload.IsEmpty)
         {
-            if (!sendStarted)
-            {
-                pooledBody.MarkConfirmedConsumed();
-            }
+            throw new InvalidOperationException(EmptyResponse);
         }
+
+        if (HttpStepExecutor.TryReadFastBindingBatchResponse(payload, out var fastResponse))
+        {
+            return fastResponse!;
+        }
+
+        return JsonSerializer.Deserialize(payload, ServerWireJson.BindingEvaluateBatchResponseV1)
+            ?? throw new InvalidOperationException(EmptyResponse);
     }
 
     /// <inheritdoc/>

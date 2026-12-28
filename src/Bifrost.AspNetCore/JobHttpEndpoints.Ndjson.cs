@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using System.Buffers;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using Bifrost.Buffers;
 using Microsoft.AspNetCore.Http;
 
 namespace Bifrost.AspNetCore;
@@ -52,19 +52,17 @@ public static partial class JobHttpEndpoints
         {
             var media = accept[i];
             double quality = media.Quality ?? 1.0;
-            if (media.MediaType.Equals(NdjsonMediaType, StringComparison.OrdinalIgnoreCase))
+            if (media.MediaType.Equals(NdjsonMediaType, StringComparison.OrdinalIgnoreCase) &&
+                quality > 0.0 && (!hasNdjson || quality > ndjsonQuality))
             {
-                if (quality > 0.0 && (!hasNdjson || quality > ndjsonQuality))
-                {
-                    ndjsonQuality = quality;
-                    hasNdjson = true;
-                }
+                ndjsonQuality = quality;
+                hasNdjson = true;
             }
             else if (media.MediaType.Equals(JsonMediaType, StringComparison.OrdinalIgnoreCase) && (!hasJson || quality > jsonQuality))
-                 {
-                     jsonQuality = quality;
-                     hasJson = true;
-                 }
+            {
+                jsonQuality = quality;
+                hasJson = true;
+            }
         }
 
         return hasNdjson && (!hasJson || ndjsonQuality > jsonQuality);
@@ -104,8 +102,9 @@ public static partial class JobHttpEndpoints
         }
 
         int initialCapacity = Math.Clamp(items.Count * 256, 1024, 16_384);
-        using var buffer = new NdjsonArrayPoolBufferWriter(initialCapacity);
-        using var writer = new Utf8JsonWriter(buffer);
+        using var buffer = new PooledByteBufferWriter(initialCapacity);
+        using var scope = PooledJsonWriterScope.RentForTarget(buffer);
+        var writer = scope.Writer;
         for (int i = 0; i < items.Count; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -115,13 +114,13 @@ public static partial class JobHttpEndpoints
             var newline = buffer.GetSpan(1);
             newline[0] = (byte)'\n';
             buffer.Advance(1);
-            if (!(buffer.WrittenCount >= 16_384))
+            if (buffer.WrittenCount < 16_384)
             {
                 continue;
             }
 
             await response.Body.WriteAsync(buffer.WrittenMemory, cancellationToken);
-            buffer.Reset();
+            buffer.ResetWrittenCount();
         }
 
         if (buffer.WrittenCount > 0)
@@ -169,77 +168,6 @@ public static partial class JobHttpEndpoints
         }
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
-    }
-#else
-    private sealed class NdjsonArrayPoolBufferWriter : IBufferWriter<byte>, IDisposable
-    {
-        private byte[] buffer;
-        private int index;
-
-        public NdjsonArrayPoolBufferWriter(int initialCapacity)
-        {
-            this.buffer = ArrayPool<byte>.Shared.Rent(initialCapacity);
-        }
-
-        public int WrittenCount => this.index;
-
-        public ReadOnlyMemory<byte> WrittenMemory => this.buffer.AsMemory(0, this.index);
-
-        public void Reset() => this.index = 0;
-
-        public void Advance(int count)
-        {
-            ObjectDisposedException.ThrowIf(this.buffer.Length == 0, this);
-            ArgumentOutOfRangeException.ThrowIfNegative(count);
-            if (this.index + count > this.buffer.Length)
-            {
-                throw new InvalidOperationException("Cannot advance past the end of the rented buffer.");
-            }
-
-            this.index += count;
-        }
-
-        public Memory<byte> GetMemory(int sizeHint = 0)
-        {
-            this.EnsureCapacity(sizeHint);
-            return this.buffer.AsMemory(this.index);
-        }
-
-        public Span<byte> GetSpan(int sizeHint = 0)
-        {
-            this.EnsureCapacity(sizeHint);
-            return this.buffer.AsSpan(this.index);
-        }
-
-        public void Dispose()
-        {
-            byte[] toReturn = this.buffer;
-            if (toReturn.Length == 0)
-            {
-                return;
-            }
-
-            this.buffer = [];
-            this.index = 0;
-            ArrayPool<byte>.Shared.Return(toReturn);
-        }
-
-        private void EnsureCapacity(int sizeHint)
-        {
-            ObjectDisposedException.ThrowIf(this.buffer.Length == 0, this);
-            int required = Math.Max(sizeHint, 1);
-            int available = this.buffer.Length - this.index;
-            if (available >= required)
-            {
-                return;
-            }
-
-            int nextSize = Math.Max(this.buffer.Length * 2, this.index + required);
-            byte[] next = ArrayPool<byte>.Shared.Rent(nextSize);
-            this.buffer.AsSpan(0, this.index).CopyTo(next);
-            ArrayPool<byte>.Shared.Return(this.buffer);
-            this.buffer = next;
-        }
     }
 #endif
 }

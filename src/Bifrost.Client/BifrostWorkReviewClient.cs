@@ -1,7 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
-using System.Text.Json;
 
+using Bifrost.Buffers;
 using Bifrost.Contracts;
 using Bifrost.Transport;
 using Bifrost.Execution;
@@ -44,12 +44,9 @@ public sealed class BifrostWorkReviewClient
         }
 
         _ = WireJson.Serialize(job);
-        using var body = new PooledByteBufferWriter(256);
-        using (var writer = new Utf8JsonWriter(body))
-        {
-            writer.WriteStringValue(reason);
-        }
-
+        using var body = PooledJsonWriterScope.Rent();
+        body.Writer.WriteStringValue(reason);
+        body.Writer.Flush();
         using var content = new ReadOnlyMemoryContent(body.WrittenMemory);
         content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         var action = outcome == RemoteJobReviewOutcome.Failed ? "fail" : "cancel";
@@ -77,8 +74,7 @@ public sealed class BifrostWorkReviewClient
             throw new HttpRequestException("The server did not return the expected review resolution receipt.");
         }
 
-        await response.Content.LoadIntoBufferAsync(MaxResponseBytes, cancellationToken);
-        var audit = WireJson.Deserialize<JobActionAuditV1>(await response.Content.ReadAsByteArrayAsync(cancellationToken));
+        var audit = WireJson.Deserialize<JobActionAuditV1>(await BoundedStreamReader.ReadContentAsync(response.Content, MaxResponseBytes, cancellationToken));
         var expected = outcome == RemoteJobReviewOutcome.Failed ? OutcomeKindV1.Failed : OutcomeKindV1.Cancelled;
         if (!WorkActionAuditHttpProtocol.Matches(job, workId, decisionId, audit) || audit.DecisionReason != reason ||
             audit.ExpectedRevision != expectedRevision || audit.Outcome != expected)
