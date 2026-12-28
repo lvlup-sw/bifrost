@@ -6,6 +6,7 @@
 
 using System.Globalization;
 using Bifrost.Analyzers.Proof;
+using Bifrost.Collections;
 using Bifrost.Generators.Diagnostics;
 using Bifrost.Generators.Models;
 using Bifrost.Generators.ServiceModel;
@@ -220,7 +221,7 @@ internal static class WorkflowBindingProofAnalyzer
             .ToImmutableHashSet(StringComparer.Ordinal);
 
         var compensationProofResults = new Dictionary<string, bool>(StringComparer.Ordinal);
-        var cycleReasons = FindRecursiveBindings(catalog, workflowGroups, context.CancellationToken);
+        var bindingCycles = FindRecursiveBindings(catalog, workflowGroups, context.CancellationToken);
 
         foreach (var boundAction in catalog.Actions
             .Where(static action => action.HasWorkflowBinding)
@@ -246,14 +247,14 @@ internal static class WorkflowBindingProofAnalyzer
                 continue;
             }
 
-            if (cycleReasons.TryGetValue(boundAction, out var cycleReason))
+            if (bindingCycles.TryGetValue(boundAction, out var cycle))
             {
                 context.ReportDiagnostic(Diagnostic.Create(
                     WorkflowDiagnostics.WorkflowContractUnprovable,
                     boundAction.Location,
                     workflowName,
                     boundAction.Identity.ToString(),
-                    cycleReason));
+                    FormatBindingCycle(cycle)));
                 continue;
             }
 
@@ -555,7 +556,7 @@ internal static class WorkflowBindingProofAnalyzer
         return null;
     }
 
-    private static Dictionary<OntologyActionContract, string> FindRecursiveBindings(
+    private static Dictionary<OntologyActionContract, IReadOnlyList<OntologyActionContract>> FindRecursiveBindings(
         OntologyActionCatalog catalog,
         IReadOnlyDictionary<string, ImmutableArray<WorkflowProofModel>> workflowGroups,
         CancellationToken cancellationToken)
@@ -589,63 +590,13 @@ internal static class WorkflowBindingProofAnalyzer
             dependencies.Add(action, targets);
         }
 
-        var result = new Dictionary<OntologyActionContract, string>();
-        foreach (var start in boundActions)
-        {
-            var path = new List<OntologyActionContract> { start };
-            if (TryFindBindingCycle(start, start, dependencies, path, cancellationToken, out var cycle))
-            {
-                result.Add(start, FormatBindingCycle(cycle));
-            }
-        }
-
-        return result;
+        return DirectedCycleDetector.FindCyclesByNode(
+            boundActions, action => dependencies[action].AsSpan(), cancellationToken);
     }
 
-    private static string FormatBindingCycle(ImmutableArray<OntologyActionContract> cycle) =>
+    private static string FormatBindingCycle(IReadOnlyList<OntologyActionContract> cycle) =>
         "recursive workflow binding cycle: "
         + string.Join(" -> ", cycle.Select(static action => action.Identity.ToString()));
-
-    private static bool TryFindBindingCycle(
-        OntologyActionContract start,
-        OntologyActionContract current,
-        IReadOnlyDictionary<OntologyActionContract, ImmutableArray<OntologyActionContract>> dependencies,
-        List<OntologyActionContract> path,
-        CancellationToken cancellationToken,
-        out ImmutableArray<OntologyActionContract> cycle)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        if (!dependencies.TryGetValue(current, out var nextActions))
-        {
-            cycle = default;
-            return false;
-        }
-
-        foreach (var next in nextActions)
-        {
-            if (ReferenceEquals(next, start))
-            {
-                cycle = path.Append(start).ToImmutableArray();
-                return true;
-            }
-
-            if (path.Contains(next))
-            {
-                continue;
-            }
-
-            path.Add(next);
-            if (TryFindBindingCycle(start, next, dependencies, path, cancellationToken, out cycle))
-            {
-                return true;
-            }
-
-            path.RemoveAt(path.Count - 1);
-        }
-
-        cycle = default;
-        return false;
-    }
 
     private static void AnalyzeBinding(
         SourceProductionContext context,

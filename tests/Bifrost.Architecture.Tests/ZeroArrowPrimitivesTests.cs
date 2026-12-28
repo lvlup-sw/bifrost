@@ -653,6 +653,49 @@ public sealed class ZeroArrowPrimitivesTests
     }
 
     [Test]
+    public async Task CycleWitnessesIncludeOnlyNodesThatCanReturnToThemselves()
+    {
+        // A enters the cycle, D hangs off it, and C has two different ways back to itself.
+        string[] nodes = ["A", "B", "C", "D", "E"];
+        var edges = new Dictionary<string, string[]>
+        {
+            ["A"] = ["B"],
+            ["B"] = ["C", "D"],
+            ["C"] = ["E", "B"],
+            ["D"] = [],
+            ["E"] = ["C"],
+        };
+
+        var cycles = DirectedCycleDetector.FindCyclesByNode(nodes, n => edges[n], CancellationToken.None);
+        await Assert.That(cycles).HasCount().EqualTo(3);
+        StrictSequenceAssert.Equal(["B", "C", "B"], cycles["B"]);
+        StrictSequenceAssert.Equal(["C", "E", "C"], cycles["C"]);
+        StrictSequenceAssert.Equal(["E", "C", "E"], cycles["E"]);
+    }
+
+    [Test]
+    public async Task CycleSearchIndexesEachVertexOfADeepDiamondOnlyOnce()
+    {
+        int[] nodes = Enumerable.Range(0, 100).ToArray();
+        int[] scratch = new int[2];
+        int calls = 0;
+
+        ReadOnlySpan<int> Outgoing(int n)
+        {
+            calls++;
+            scratch[0] = (n & ~1) + 2;
+            scratch[1] = scratch[0] + 1;
+            return scratch;
+        }
+
+        var cycles = DirectedCycleDetector.FindCyclesByNode(nodes, Outgoing, CancellationToken.None);
+        await Assert.That(cycles).IsEmpty();
+        await Assert.That(calls).IsEqualTo(nodes.Length);
+        await Assert.That(() => DirectedCycleDetector.FindCyclesByNode(nodes, Outgoing, new CancellationToken(true)))
+            .Throws<OperationCanceledException>();
+    }
+
+    [Test]
     public async Task DeepCycleSearchDoesNotRecurseAndReturnsOnlyTheBackEdgePath()
     {
         const int length = 50_000;

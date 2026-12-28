@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using Bifrost.Buffers;
 #if NETSTANDARD2_0
 using Bifrost.Generators.Conventions;
@@ -68,12 +69,37 @@ internal static class DirectedCycleDetector
         return Detect(nodes, getOutgoing, comparer, capturePath: true, out cyclePath);
     }
 
+    /// <summary>
+    /// Returns the first ordered cycle through each cyclic node, starting and ending at that node.
+    /// Peels acyclic roots once. Each remaining search examines each outgoing edge at most once.
+    /// </summary>
+    /// <typeparam name="TNode">The node identifier type.</typeparam>
+    /// <param name="nodes">All nodes in declaration order.</param>
+    /// <param name="getOutgoing">Ordered neighbors of a node.</param>
+    /// <param name="cancellationToken">Cancellation for the individual witness searches.</param>
+    /// <param name="comparer">Optional equality comparer.</param>
+    /// <returns>Closed witness paths keyed only by nodes that participate in a cycle.</returns>
+    public static Dictionary<TNode, IReadOnlyList<TNode>> FindCyclesByNode<TNode>(
+        IReadOnlyList<TNode> nodes,
+        Outgoing<TNode> getOutgoing,
+        CancellationToken cancellationToken,
+        IEqualityComparer<TNode>? comparer = null)
+        where TNode : notnull
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var cycles = new Dictionary<TNode, IReadOnlyList<TNode>>(comparer);
+        Detect(nodes, getOutgoing, comparer, capturePath: true, out _, cycles, cancellationToken);
+        return cycles;
+    }
+
     private static bool Detect<TNode>(
         IReadOnlyList<TNode> nodes,
         Outgoing<TNode> getOutgoing,
         IEqualityComparer<TNode>? comparer,
         bool capturePath,
-        out IReadOnlyList<TNode> cyclePath)
+        out IReadOnlyList<TNode> cyclePath,
+        Dictionary<TNode, IReadOnlyList<TNode>>? cycles = null,
+        CancellationToken cancellationToken = default)
         where TNode : notnull
     {
         ValidateArguments(nodes, getOutgoing);
@@ -98,6 +124,12 @@ internal static class DirectedCycleDetector
         if (!capturePath)
         {
             return true;
+        }
+
+        if (cycles is not null)
+        {
+            CollectCyclesByNode(graph.Nodes, edges, degrees.Span, cycles, cancellationToken);
+            return cycles.Count > 0;
         }
 
         cyclePath = ExtractCycleWitness(graph.Nodes, edges, degrees.Span);
@@ -388,6 +420,36 @@ internal static class DirectedCycleDetector
         return Array.Empty<TNode>();
     }
 
+    private static void CollectCyclesByNode<TNode>(
+        List<TNode> nodes,
+        Adjacency adjacency,
+        ReadOnlySpan<int> degrees,
+        Dictionary<TNode, IReadOnlyList<TNode>> cycles,
+        CancellationToken cancellationToken)
+        where TNode : notnull
+    {
+        using var color = PooledArrayLease<byte>.Rent(nodes.Count);
+        using var cursor = PooledArrayLease<int>.Rent(nodes.Count);
+        using var stack = PooledArrayLease<int>.Rent(nodes.Count);
+        for (int start = 0; start < nodes.Count; start++)
+        {
+            if (degrees[start] <= 0)
+            {
+                continue;
+            }
+
+            color.Span.Clear();
+            cursor.Span.Clear();
+            var path = WalkCycleFromSeed(
+                start, nodes, adjacency, degrees, color.Span, cursor.Span, stack.Span,
+                requireSeed: true, cancellationToken);
+            if (path.Count > 0)
+            {
+                cycles.Add(nodes[start], path);
+            }
+        }
+    }
+
     private static IReadOnlyList<TNode> WalkCycleFromSeed<TNode>(
         int seed,
         List<TNode> nodes,
@@ -395,7 +457,9 @@ internal static class DirectedCycleDetector
         ReadOnlySpan<int> residualInDegrees,
         Span<byte> color,
         Span<int> edgeCursor,
-        Span<int> stack)
+        Span<int> stack,
+        bool requireSeed = false,
+        CancellationToken cancellationToken = default)
         where TNode : notnull
     {
         int sp = 0;
@@ -404,6 +468,7 @@ internal static class DirectedCycleDetector
 
         while (sp > 0)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             int current = stack[sp - 1];
             int nextNeighbor = AdvanceNextCycleEdge(current, adjacency[current], residualInDegrees, ref edgeCursor[current]);
             if (nextNeighbor < 0)
@@ -413,7 +478,7 @@ internal static class DirectedCycleDetector
                 continue;
             }
 
-            if (color[nextNeighbor] == 1)
+            if (color[nextNeighbor] == 1 && (!requireSeed || nextNeighbor == seed))
             {
                 return ReconstructCycle(stack.Slice(0, sp), nextNeighbor, nodes);
             }
