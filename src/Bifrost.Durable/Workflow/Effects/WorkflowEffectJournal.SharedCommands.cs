@@ -250,7 +250,9 @@ public sealed partial class WorkflowEffectJournal
         ArgumentNullException.ThrowIfNull(receipt);
         var snapshot = result.ToArray();
         return DurableTracing.TraceResultAsync(receipt.CommandId, snapshot.Length,
-            () => this.FinishSharedAsync(principal, queue, receipt, snapshot, null, TimeSpan.Zero, null, cancellationToken));
+            (owner: this, principal, queue, receipt, snapshot, cancellationToken),
+            static args => args.owner.FinishSharedAsync(args.principal, args.queue, args.receipt, args.snapshot,
+                null, TimeSpan.Zero, null, args.cancellationToken));
     }
 
     /// <summary>Stops on uncertainty or permanent rejection. Only a proven non-write may schedule another attempt.</summary>

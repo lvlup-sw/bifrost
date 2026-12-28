@@ -108,39 +108,45 @@ public sealed partial class DurableCoordinator(
             run.Workflow.Version,
             run.Generation,
             id,
-            async () =>
-            {
-                var (handled, firstIntent) = await this.TryStartCoordinatorOnKernelAsync(
-                    kernelService,
-                    id,
-                    run,
-                    initialState,
-                    inputs,
-                    ingressActor,
-                    workClass,
-                    cancellationToken);
-                if (handled)
-                {
-                    return firstIntent;
-                }
+            (owner: this, kernelService, id, run, initialState, inputs, ingressActor, workClass, cancellationToken),
+            static args => args.owner.StartOnKernelAsync(args.kernelService, args.id, args.run, args.initialState,
+                args.inputs, args.ingressActor, args.workClass, args.cancellationToken));
+    }
 
-                await using var connScope = await WorkflowConnectionScope.OpenAsync(transactions.DataSource, cancellationToken);
-                var conn = connScope.Connection;
-                await using var tx = await conn.BeginTransactionAsync(cancellationToken);
-                var (existingFound, existingIntent) = await this.TryResolveExistingKernelCoordinatorStartAsync(
-                    conn,
-                    tx,
-                    run,
-                    initialState,
-                    inputs,
-                    cancellationToken);
-                if (existingFound)
-                {
-                    return existingIntent;
-                }
+    private async Task<DispatchIntent?> StartOnKernelAsync(
+        EmbeddedWorkflowKernelService kernelService, Guid id, WorkflowRunIdentity run, JsonElement initialState,
+        WorkflowActivationInputs inputs, string? ingressActor, WorkflowWorkClass? workClass, CancellationToken cancellationToken)
+    {
+        var (handled, firstIntent) = await this.TryStartCoordinatorOnKernelAsync(
+            kernelService,
+            id,
+            run,
+            initialState,
+            inputs,
+            ingressActor,
+            workClass,
+            cancellationToken);
+        if (handled)
+        {
+            return firstIntent;
+        }
 
-                throw new WorkflowStartConflictException();
-            });
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(transactions.DataSource, cancellationToken);
+        var conn = connScope.Connection;
+        await using var tx = await conn.BeginTransactionAsync(cancellationToken);
+        var (existingFound, existingIntent) = await this.TryResolveExistingKernelCoordinatorStartAsync(
+            conn,
+            tx,
+            run,
+            initialState,
+            inputs,
+            cancellationToken);
+        if (existingFound)
+        {
+            return existingIntent;
+        }
+
+        throw new WorkflowStartConflictException();
     }
 
     private CoordinatorExecution GetExecution(
