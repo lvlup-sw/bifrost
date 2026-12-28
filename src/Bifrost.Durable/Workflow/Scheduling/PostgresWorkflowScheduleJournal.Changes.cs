@@ -38,13 +38,14 @@ public sealed partial class PostgresWorkflowScheduleJournal
             .Uuid(historyId);
         await using var reader = await query.ExecuteReaderAsync(cancellationToken);
         await reader.ReadAsync(cancellationToken);
-        var pg = PgRowReader.Over(reader);
-        long through = pg.Int64(0);
-        bool partial = pg.BooleanOrNull(1) == true;
-        var epoch = pg.GuidOrNull(12);
+        var page = PgRowReader.Over(reader);
+        long through = page.Int64(0);
+        bool partial = page.BooleanOrNull(1) == true;
+        var epoch = page.GuidOrNull(12);
         var items = new List<ScheduleChangeV1>();
         do
         {
+            var pg = PgRowReader.Over(reader);
             if (pg.IsNull(2))
             {
                 break;
