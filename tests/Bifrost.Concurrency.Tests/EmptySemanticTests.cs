@@ -177,43 +177,50 @@ public class EmptySemanticTests
         long violations = 0;
         long firstViolationCount = -1;
         object violationGate = new();
+
+        void RecordViolation(int observedCount)
+        {
+            lock (violationGate)
+            {
+                if (firstViolationCount < 0)
+                {
+                    firstViolationCount = observedCount;
+                }
+            }
+
+            Interlocked.Increment(ref violations);
+        }
+
+        void Drain()
+        {
+            long localPopped = 0;
+
+            while (Volatile.Read(ref remaining) > 0)
+            {
+                if (queue.TryDequeue(out _, out _))
+                {
+                    Interlocked.Decrement(ref remaining);
+                    localPopped++;
+                    continue;
+                }
+
+                int observedCount = PersistentNonEmptyCount(queue, inFlightTolerance: ConsumerCount);
+                if (observedCount <= 0)
+                {
+                    continue;
+                }
+
+                RecordViolation(observedCount);
+                break;
+            }
+
+            Interlocked.Add(ref totalPopped, localPopped);
+        }
+
         var consumers = new Thread[ConsumerCount];
         for (int c = 0; c < ConsumerCount; c++)
         {
-            consumers[c] = new Thread(() =>
-            {
-                long localPopped = 0;
-
-                while (Volatile.Read(ref remaining) > 0)
-                {
-                    if (queue.TryDequeue(out _, out _))
-                    {
-                        Interlocked.Decrement(ref remaining);
-                        localPopped++;
-                        continue;
-                    }
-
-                    int observedCount = PersistentNonEmptyCount(queue, inFlightTolerance: ConsumerCount);
-                    if (!(observedCount > 0))
-                    {
-                        continue;
-                    }
-
-                    lock (violationGate)
-                    {
-                        if (firstViolationCount < 0)
-                        {
-                            firstViolationCount = observedCount;
-                        }
-                    }
-
-                    Interlocked.Increment(ref violations);
-                    break;
-                }
-
-                Interlocked.Add(ref totalPopped, localPopped);
-            })
-            { IsBackground = true, Name = $"empty-drain-consumer-{c}" };
+            consumers[c] = new Thread(Drain) { IsBackground = true, Name = $"empty-drain-consumer-{c}" };
         }
 
         foreach (var consumer in consumers)
@@ -255,20 +262,22 @@ public class EmptySemanticTests
         }
 
         long remaining = ElementCount;
+
+        void Drain()
+        {
+            while (Volatile.Read(ref remaining) > 0)
+            {
+                if (queue.TryDequeue(out _, out _))
+                {
+                    Interlocked.Decrement(ref remaining);
+                }
+            }
+        }
+
         var consumers = new Thread[ConsumerCount];
         for (int c = 0; c < ConsumerCount; c++)
         {
-            consumers[c] = new Thread(() =>
-            {
-                while (Volatile.Read(ref remaining) > 0)
-                {
-                    if (queue.TryDequeue(out _, out _))
-                    {
-                        Interlocked.Decrement(ref remaining);
-                    }
-                }
-            })
-            { IsBackground = true, Name = $"empty-consistency-consumer-{c}" };
+            consumers[c] = new Thread(Drain) { IsBackground = true, Name = $"empty-consistency-consumer-{c}" };
         }
 
         foreach (var consumer in consumers)

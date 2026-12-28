@@ -162,36 +162,37 @@ public class ConservationStressTests
             int endExclusive = start + perProducer;
             producers[k] = new Thread(() =>
             {
-                ProcessEndExclusive(queue, start, endExclusive);
+                EnqueueRange(queue, start, endExclusive);
             })
             { IsBackground = true, Name = $"conservation-producer-{k}" };
+        }
+
+        void Consume(List<int> localConsumed)
+        {
+            while (Volatile.Read(ref dequeuedCount) < producedTotal)
+            {
+                if (watchdog.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                if (queue.TryDequeue(out int element, out _))
+                {
+                    localConsumed.Add(element);
+                    Interlocked.Increment(ref dequeuedCount);
+                }
+                else
+                {
+                    Thread.Yield();
+                }
+            }
         }
 
         for (int k = 0; k < p; k++)
         {
             var localConsumed = new List<int>(producedTotal / p);
             consumed[k] = localConsumed;
-            consumers[k] = new Thread(() =>
-            {
-                while (Volatile.Read(ref dequeuedCount) < producedTotal)
-                {
-                    if (watchdog.IsCancellationRequested)
-                    {
-                        return;
-                    }
-
-                    if (queue.TryDequeue(out int element, out _))
-                    {
-                        localConsumed.Add(element);
-                        Interlocked.Increment(ref dequeuedCount);
-                    }
-                    else
-                    {
-                        Thread.Yield();
-                    }
-                }
-            })
-            { IsBackground = true, Name = $"conservation-consumer-{k}" };
+            consumers[k] = new Thread(() => Consume(localConsumed)) { IsBackground = true, Name = $"conservation-consumer-{k}" };
         }
 
         var sw = Stopwatch.StartNew();
@@ -243,7 +244,7 @@ public class ConservationStressTests
         await Assert.That(queue.Count).IsEqualTo(0);
         await Assert.That(queue.IsEmpty).IsTrue();
 
-        static void ProcessEndExclusive(ConcurrentPriorityQueue<int, int> queue, int start, int endExclusive)
+        static void EnqueueRange(ConcurrentPriorityQueue<int, int> queue, int start, int endExclusive)
         {
             for (int value = start; value < endExclusive; value++)
             {
@@ -305,7 +306,7 @@ public class ConservationStressTests
 
             threads[t] = new Thread(() =>
             {
-                if (ProcessRng(queue, watchdog, threadId, enqueued, dequeued))
+                if (RunMixedOperationsUntilCanceled(queue, watchdog, threadId, enqueued, dequeued))
                 {
                     return;
                 }
@@ -366,7 +367,7 @@ public class ConservationStressTests
             "the removed multiset must equal the enqueued multiset exactly — no element lost or duplicated");
         await Assert.That(queue.IsEmpty).IsTrue();
 
-        static bool ProcessRng(
+        static bool RunMixedOperationsUntilCanceled(
             ConcurrentPriorityQueue<long, long> queue,
             CancellationTokenSource watchdog,
             int threadId,
@@ -516,68 +517,66 @@ public class ConservationStressTests
         var producers = new Thread[p];
         var consumers = new Thread[p];
 
+        void Produce(int start, int endExclusive)
+        {
+            var backoff = default(SpinWait);
+            for (int value = start; value < endExclusive; value++)
+            {
+                while (!watchdog.IsCancellationRequested &&
+                    Volatile.Read(ref enqueuedTotal) - Volatile.Read(ref dequeuedCount) > nearEmptyBacklogCap)
+                {
+                    backoff.SpinOnce();
+                }
+
+                if (watchdog.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                queue.Enqueue(value, value);
+                Interlocked.Increment(ref enqueuedTotal);
+            }
+
+            Interlocked.Increment(ref producersDone);
+        }
+
+        void Consume(List<int> localConsumed)
+        {
+            while (Volatile.Read(ref dequeuedCount) < producedTotal)
+            {
+                if (watchdog.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                if (queue.TryDequeue(out int element, out _))
+                {
+                    localConsumed.Add(element);
+                    Interlocked.Increment(ref dequeuedCount);
+                    continue;
+                }
+
+                if (Volatile.Read(ref producersDone) == p && PersistentlyNonEmpty(queue, inFlightTolerance: p))
+                {
+                    Interlocked.Increment(ref falseWhileResident);
+                }
+
+                Thread.Yield();
+            }
+        }
+
         for (int k = 0; k < p; k++)
         {
             int start = k * perProducer;
             int endExclusive = start + perProducer;
-            producers[k] = new Thread(() =>
-            {
-                var backoff = default(SpinWait);
-                for (int value = start; value < endExclusive; value++)
-                {
-                    while (Volatile.Read(ref enqueuedTotal) - Volatile.Read(ref dequeuedCount) > nearEmptyBacklogCap)
-                    {
-                        if (watchdog.IsCancellationRequested)
-                        {
-                            return;
-                        }
-
-                        backoff.SpinOnce();
-                    }
-
-                    if (watchdog.IsCancellationRequested)
-                    {
-                        return;
-                    }
-
-                    queue.Enqueue(value, value);
-                    Interlocked.Increment(ref enqueuedTotal);
-                }
-
-                Interlocked.Increment(ref producersDone);
-            })
-            { IsBackground = true, Name = $"churn-producer-{k}" };
+            producers[k] = new Thread(() => Produce(start, endExclusive)) { IsBackground = true, Name = $"churn-producer-{k}" };
         }
 
         for (int k = 0; k < p; k++)
         {
             var localConsumed = new List<int>(perProducer);
             consumed[k] = localConsumed;
-            consumers[k] = new Thread(() =>
-            {
-                while (Volatile.Read(ref dequeuedCount) < producedTotal)
-                {
-                    if (watchdog.IsCancellationRequested)
-                    {
-                        return;
-                    }
-
-                    if (queue.TryDequeue(out int element, out _))
-                    {
-                        localConsumed.Add(element);
-                        Interlocked.Increment(ref dequeuedCount);
-                        continue;
-                    }
-
-                    if (Volatile.Read(ref producersDone) == p && PersistentlyNonEmpty(queue, inFlightTolerance: p))
-                    {
-                        Interlocked.Increment(ref falseWhileResident);
-                    }
-
-                    Thread.Yield();
-                }
-            })
-            { IsBackground = true, Name = $"churn-consumer-{k}" };
+            consumers[k] = new Thread(() => Consume(localConsumed)) { IsBackground = true, Name = $"churn-consumer-{k}" };
         }
 
         var sw = Stopwatch.StartNew();

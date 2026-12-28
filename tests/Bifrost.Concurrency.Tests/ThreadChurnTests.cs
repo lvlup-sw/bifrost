@@ -196,30 +196,30 @@ public class ThreadChurnTests
             {
                 thread.Join();
             }
+        }
 
-            static void ChurnQueue(
-                ConcurrentPriorityQueue<long, long> queue,
-                ConcurrentBag<long> produced,
-                ConcurrentBag<long> consumed,
-                ConcurrentDictionary<int, byte> observedHandles,
-                int threadIndex)
+        static void ChurnQueue(
+            ConcurrentPriorityQueue<long, long> queue,
+            ConcurrentBag<long> produced,
+            ConcurrentBag<long> consumed,
+            ConcurrentDictionary<int, byte> observedHandles,
+            int threadIndex)
+        {
+            ObserveCurrentHandle(observedHandles);
+
+            long baseValue = (long)threadIndex * ItemsPerThread;
+            for (int k = 0; k < ItemsPerThread; k++)
             {
-                ObserveCurrentHandle(observedHandles);
+                long value = baseValue + k;
+                queue.Enqueue(value, value);
+                produced.Add(value);
+            }
 
-                long baseValue = (long)threadIndex * ItemsPerThread;
-                for (int k = 0; k < ItemsPerThread; k++)
+            for (int k = 0; k < DequeuesPerThread; k++)
+            {
+                if (queue.TryDequeue(out long element, out _))
                 {
-                    long value = baseValue + k;
-                    queue.Enqueue(value, value);
-                    produced.Add(value);
-                }
-
-                for (int k = 0; k < DequeuesPerThread; k++)
-                {
-                    if (queue.TryDequeue(out long element, out _))
-                    {
-                        consumed.Add(element);
-                    }
+                    consumed.Add(element);
                 }
             }
         }
@@ -300,7 +300,7 @@ public class ThreadChurnTests
 
                 ObserveCurrentHandle(observedHandles);
                 int ticket = Interlocked.Increment(ref pairArrivals);
-                HandleWait(pairArrived, ticket);
+                RendezvousFirstPair(pairArrived, ticket);
 
                 queue.Enqueue(first, first);
                 produced.Add(first);
@@ -314,7 +314,7 @@ public class ThreadChurnTests
                 await Task.Yield();
 
                 ObserveCurrentHandle(observedHandles);
-                CheckTryDequeue(queue, consumed);
+                CollectRemoval(queue, consumed);
 
                 await Task.Yield();
 
@@ -354,7 +354,7 @@ public class ThreadChurnTests
             "the consumed multiset must equal the produced multiset exactly");
         await Assert.That(queue.IsEmpty).IsTrue();
 
-        static void HandleWait(ManualResetEventSlim pairArrived, int ticket)
+        static void RendezvousFirstPair(ManualResetEventSlim pairArrived, int ticket)
         {
             if (ticket == 1)
             {
@@ -366,7 +366,7 @@ public class ThreadChurnTests
             }
         }
 
-        static void CheckTryDequeue(ConcurrentPriorityQueue<long, long> queue, ConcurrentBag<long> consumed)
+        static void CollectRemoval(ConcurrentPriorityQueue<long, long> queue, ConcurrentBag<long> consumed)
         {
             if (queue.TryDequeue(out long e1, out _))
             {
@@ -483,12 +483,37 @@ public class ThreadChurnTests
         {
             consumers[c] = new Thread(() =>
             {
-                HandleObserveCurrentHandle(queue, observedHandles, done);
+                DrainUntilCanceled(queue, observedHandles, done);
             })
             { IsBackground = true, Name = $"bounded-consumer-{c}" };
         }
 
         observer.Start();
+
+        void Produce(int producerIndex)
+        {
+            ObserveCurrentHandle(observedHandles);
+            long localSuccess = 0;
+            long localFail = 0;
+            for (int k = 0; k < 200; k++)
+            {
+                long value = ((long)producerIndex << 16) + k;
+                if (queue.TryEnqueue(value, value))
+                {
+                    localSuccess++;
+                }
+                else
+                {
+                    localFail++;
+                }
+            }
+
+            Interlocked.Add(ref successfulEnqueues, localSuccess);
+            Interlocked.Add(ref failedEnqueues, localFail);
+        }
+
+        Thread CreateProducer(int producerIndex) =>
+            new(() => Produce(producerIndex)) { IsBackground = true, Name = $"bounded-producer-{producerIndex}" };
 
         for (int batch = 0; batch < 8; batch++)
         {
@@ -496,28 +521,7 @@ public class ThreadChurnTests
             for (int p = 0; p < BatchSize; p++)
             {
                 int producerIndex = (batch * BatchSize) + p;
-                producers[p] = new Thread(() =>
-                {
-                    ObserveCurrentHandle(observedHandles);
-                    long localSuccess = 0;
-                    long localFail = 0;
-                    for (int k = 0; k < 200; k++)
-                    {
-                        long value = ((long)producerIndex << 16) + k;
-                        if (queue.TryEnqueue(value, value))
-                        {
-                            localSuccess++;
-                        }
-                        else
-                        {
-                            localFail++;
-                        }
-                    }
-
-                    Interlocked.Add(ref successfulEnqueues, localSuccess);
-                    Interlocked.Add(ref failedEnqueues, localFail);
-                })
-                { IsBackground = true, Name = $"bounded-producer-{producerIndex}" };
+                producers[p] = CreateProducer(producerIndex);
             }
 
             foreach (var producer in producers)
@@ -570,7 +574,7 @@ public class ThreadChurnTests
         await Assert.That(observedHandles.Count).IsGreaterThan(1).Because(
             $"the churn must span more than one ThreadHandle lifetime; observed {observedHandles.Count}");
 
-        static void HandleObserveCurrentHandle(
+        static void DrainUntilCanceled(
             ConcurrentPriorityQueue<long, long> queue,
             ConcurrentDictionary<int, byte> observedHandles,
             CancellationTokenSource done)
