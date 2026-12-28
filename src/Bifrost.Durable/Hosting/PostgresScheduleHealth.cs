@@ -1,6 +1,7 @@
 using System.Data;
 
 using Bifrost.Durable.Workflow;
+using Bifrost.Execution;
 using Bifrost.Postgres;
 using Bifrost.Services.Scheduling;
 
@@ -36,7 +37,8 @@ public static class PostgresScheduleHealthChecks
         var limit = timeout ?? TimeSpan.FromSeconds(5);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(limit, TimeSpan.Zero, nameof(timeout));
         return checks.Add(new HealthCheckRegistration(name,
-            provider => new PostgresScheduleHealthCheck(DurableWorkflowRegistration.DataSource(provider), lag, service),
+            ServiceFactory.Bind((lag, service), static (provider, settings) =>
+                new PostgresScheduleHealthCheck(DurableWorkflowRegistration.DataSource(provider), settings.lag, settings.service)),
             HealthStatus.Unhealthy, tags, limit));
     }
 }

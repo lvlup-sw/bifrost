@@ -345,6 +345,70 @@ public sealed class ZeroArrowPrimitivesTests
     }
 
     [Test]
+    public async Task CutoffKeepsOneSignalAcrossGraceArmingAndParentCancellation()
+    {
+        using var parent = new CancellationTokenSource();
+        using var cutoff = new DeadlineScope.Cutoff(parent.Token);
+        var observed = cutoff.Token;
+        cutoff.Arm(TimeSpan.FromHours(1));
+        await Assert.That(observed.IsCancellationRequested).IsFalse();
+        await parent.CancelAsync();
+        await Assert.That(observed.IsCancellationRequested).IsTrue();
+        await Assert.That(observed).IsEqualTo(cutoff.Token);
+    }
+
+    [Test]
+    public async Task BoundedWaitTimesOutButKeepsTheOperationTokenAliveUntilLateFailure()
+    {
+        var clock = new ManualClock();
+        var operation = new UncooperativeOperation();
+        var running = DeadlineScope.RunBoundedAsync(
+            operation, TimeSpan.FromMinutes(1), CancellationToken.None, static (state, token) => state.Start(token), clock);
+        clock.FireAll();
+        await Assert.That(() => running.AsTask()).Throws<TimeoutException>();
+        await Assert.That(operation.Token.IsCancellationRequested).IsTrue();
+        var handle = operation.Token.WaitHandle.SafeWaitHandle;
+        await Assert.That(handle.IsClosed).IsFalse();
+        operation.Completion.SetException(new InvalidOperationException("late failure"));
+        long start = Environment.TickCount64;
+        while (!handle.IsClosed && Environment.TickCount64 - start < 10_000)
+        {
+            await Task.Delay(1);
+        }
+
+        await Assert.That(handle.IsClosed).IsTrue();
+    }
+
+    [Test]
+    public async Task BoundedWaitPreservesCallerCancellationAndSupportsSynchronousCompletion()
+    {
+        using var caller = new CancellationTokenSource();
+        var operation = new UncooperativeOperation();
+        var running = DeadlineScope.RunBoundedAsync(
+            operation, TimeSpan.FromDays(1), caller.Token, static (state, token) => state.Start(token));
+        await caller.CancelAsync();
+        var canceled = await Assert.ThrowsAsync<OperationCanceledException>(() => running.AsTask());
+        await Assert.That(canceled?.CancellationToken).IsEqualTo(caller.Token);
+        operation.Completion.SetResult(7);
+
+        int completed = await DeadlineScope.RunBoundedAsync(
+            9, TimeSpan.FromDays(1), CancellationToken.None, static (state, _) => ValueTask.FromResult(state));
+        await Assert.That(completed).IsEqualTo(9);
+    }
+
+    private sealed class UncooperativeOperation
+    {
+        internal CancellationToken Token { get; private set; }
+        internal TaskCompletionSource<int> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal ValueTask<int> Start(CancellationToken token)
+        {
+            this.Token = token;
+            return new ValueTask<int>(this.Completion.Task);
+        }
+    }
+
+    [Test]
     public async Task DeadlineScope_DiscriminatesClockExpiryFromCallerCancellationAndClampsLongTimeouts()
     {
         var clock = new ManualClock();

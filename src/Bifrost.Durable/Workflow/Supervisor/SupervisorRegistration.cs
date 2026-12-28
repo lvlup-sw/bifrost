@@ -2,6 +2,7 @@ using System.Reflection;
 
 using Bifrost.Collections;
 using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Execution;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
@@ -51,8 +52,16 @@ public static class SupervisorRegistration
         }
 
         services.AddSingleton(new IsolatedWorkerLauncherRoute(job, factory));
-        services.TryAddSingleton(provider => new IsolatedWorkerLaunchers(provider.GetServices<IsolatedWorkerLauncherRoute>()
-            .ToDictionary(route => route.Job, route => route.Factory(provider), StringComparer.Ordinal)));
+        services.TryAddSingleton(static provider =>
+        {
+            var launchers = new Dictionary<string, IIsolatedWorkerLauncher>(StringComparer.Ordinal);
+            foreach (var route in provider.GetServices<IsolatedWorkerLauncherRoute>())
+            {
+                launchers.Add(route.Job, route.Factory(provider));
+            }
+
+            return new IsolatedWorkerLaunchers(launchers);
+        });
         return services;
     }
 
@@ -99,8 +108,9 @@ public static class SupervisorRegistration
             throw new InvalidOperationException("Register one scaling controller per physical pool.");
         }
 
-        services.AddKeyedSingleton<IWorkerTarget>(pool, (provider, _) => new DurableWorkerScaling(pool,
-            provider.GetRequiredService<IWorkerDemandSource>(), tenantConcurrency, policy, provider.GetRequiredService<TimeProvider>()));
+        services.AddKeyedSingleton<IWorkerTarget>(pool, ServiceFactory.BindKeyed((pool, tenantConcurrency, policy),
+            static (provider, _, settings) => new DurableWorkerScaling(settings.pool, provider.GetRequiredService<IWorkerDemandSource>(),
+                settings.tenantConcurrency, settings.policy, provider.GetRequiredService<TimeProvider>())));
         return services;
     }
 

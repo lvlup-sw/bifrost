@@ -40,8 +40,13 @@ public sealed class WorkflowDeployment
     public WorkflowDeployment AddSignal<TPayload>(WorkflowSignal<TPayload> signal)
     {
         ArgumentNullException.ThrowIfNull(signal);
-        this.signals.Add((catalog, serializers) => catalog.Add(signal, serializers));
+        this.signals.Add(new SignalRegistration<TPayload>(signal).AddTo);
         return this;
+    }
+
+    private sealed class SignalRegistration<TPayload>(WorkflowSignal<TPayload> signal)
+    {
+        internal void AddTo(WorkflowSignalCatalog catalog, JsonSerializerOptions serializers) => catalog.Add(signal, serializers);
     }
 
     internal (WorkflowActivation Activation, WorkflowSignalCatalog Signals) Compile(CompiledService service, JsonSerializerOptions serializers, bool retained = false)
@@ -160,16 +165,16 @@ public sealed class PostgresWorkflowBuilder
         ArgumentNullException.ThrowIfNull(limits);
         ArgumentNullException.ThrowIfNull(polling);
 
-        void ConfigureWorkflow(DurableWorkflowOptions options)
-        {
-            configure?.Invoke(options);
-        }
-
+        configure ??= static _ => { };
         var services = this.builder.Services;
         var compiled = this.builder.Service;
         var serializers = this.builder.Serializers;
         var current = deployment.Compile(compiled, serializers);
-        var older = this.retained.Select(item => (item.Service, item.Deployment, Bound: item.Deployment.Compile(item.Service, serializers, retained: true))).ToArray();
+        var older = new List<BoundDeployment>(this.retained.Count);
+        foreach (var item in this.retained)
+        {
+            older.Add(new BoundDeployment(item.Service, item.Deployment, item.Deployment.Compile(item.Service, serializers, retained: true)));
+        }
         var activations = new WorkflowActivationCatalog(current.Activation, older.Select(item => item.Bound.Activation));
         var catalogs = new Dictionary<string, WorkflowSignalCatalog>(StringComparer.Ordinal)
         {
@@ -188,17 +193,7 @@ public sealed class PostgresWorkflowBuilder
         services.AddSingleton(limits);
         services.AddDurableWorkflowStarts(serializers);
         services.AddScoped<IWorkflowRunAccess, TAccess>();
-        services.AddScoped<IWorkflowRunClient>(provider =>
-        {
-            var principal = provider.GetRequiredService<RemoteJobPrincipal>();
-            var policy = provider.GetRequiredService<IWorkflowRunAccess>();
-            var coordinator = provider.GetRequiredService<DurableCoordinator>();
-            var access = new WorkflowRunAccess(provider.GetRequiredService<VisitAndResultStore>(),
-                provider.GetRequiredService<WorkflowTransactions>(), activations, principal,
-                (caller, run, operation, token) => policy.AuthorizeAsync(caller, run, Map(operation), token));
-            return new DurableWorkflowRuns(provider.GetRequiredService<DurableWorkflowClient>(), access, coordinator,
-                serializers, provider.GetService<IRunObservation>(), new DurableWorkflowSignalAdapter(coordinator, principal, catalogs));
-        });
+        services.AddScoped<IWorkflowRunClient>(new RunClientFactory(activations, serializers, catalogs).Create);
         var workers = services.AddBifrostDurableWorker(compiled.Worker, current.Activation.Manifest, deployment.Workers, serializers)
             .WithCapabilities(deployment.Capabilities.ToHashSet(StringComparer.Ordinal));
         foreach (var item in older)
@@ -217,7 +212,7 @@ public sealed class PostgresWorkflowBuilder
                 this.connectionString,
                 this.configureDataSource,
                 this.schemas,
-                ConfigureWorkflow,
+                configure,
                 roleChecks,
                 polling);
             return workers;
@@ -225,28 +220,62 @@ public sealed class PostgresWorkflowBuilder
 
         if (this.dataSource is { } callerDataSource)
         {
-            services.AddBifrostDurableWorkflow(_ => callerDataSource, this.schemas, ConfigureWorkflow, roleChecks);
+            services.AddBifrostDurableWorkflow(
+                ServiceFactory.Bind(callerDataSource, static (_, source) => source), this.schemas, configure, roleChecks);
             DurableWorkflowRegistration.UseCallerDataSource(services, callerDataSource);
         }
         else if (this.dataSourceFactory is { } containerFactory)
         {
-            services.AddBifrostDurableWorkflow(containerFactory, this.schemas, ConfigureWorkflow, roleChecks);
+            services.AddBifrostDurableWorkflow(containerFactory, this.schemas, configure, roleChecks);
         }
         else
         {
             string connection = DurableWorkflowRegistration.SizeConnectionPool(this.connectionString!, Math.Min(128, polling.MaxOwned));
             if (this.configureDataSource is { } dataSourceCallback)
             {
-                services.AddBifrostDurableWorkflow(connection, dataSourceCallback, this.schemas, ConfigureWorkflow, roleChecks);
+                services.AddBifrostDurableWorkflow(connection, dataSourceCallback, this.schemas, configure, roleChecks);
             }
             else
             {
-                services.AddBifrostDurableWorkflow(connection, this.schemas, ConfigureWorkflow, roleChecks);
+                services.AddBifrostDurableWorkflow(connection, this.schemas, configure, roleChecks);
             }
         }
 
         services.AddBifrostWorkflowSupervisor(polling);
         return workers;
+    }
+
+    private readonly record struct BoundDeployment(
+        CompiledService Service,
+        WorkflowDeployment Deployment,
+        (WorkflowActivation Activation, WorkflowSignalCatalog Signals) Bound);
+
+    private sealed class RunClientFactory(
+        WorkflowActivationCatalog activations,
+        JsonSerializerOptions serializers,
+        Dictionary<string, WorkflowSignalCatalog> catalogs)
+    {
+        internal IWorkflowRunClient Create(IServiceProvider provider)
+        {
+            var principal = provider.GetRequiredService<RemoteJobPrincipal>();
+            var policy = provider.GetRequiredService<IWorkflowRunAccess>();
+            var coordinator = provider.GetRequiredService<DurableCoordinator>();
+            var access = new WorkflowRunAccess(provider.GetRequiredService<VisitAndResultStore>(),
+                provider.GetRequiredService<WorkflowTransactions>(), activations, principal,
+                new RunAuthorization(policy).AuthorizeAsync);
+            return new DurableWorkflowRuns(provider.GetRequiredService<DurableWorkflowClient>(), access, coordinator,
+                serializers, provider.GetService<IRunObservation>(), new DurableWorkflowSignalAdapter(coordinator, principal, catalogs));
+        }
+    }
+
+    private sealed class RunAuthorization(IWorkflowRunAccess policy)
+    {
+        internal ValueTask<bool> AuthorizeAsync(
+            RemoteJobPrincipal caller,
+            WorkflowRunIdentity run,
+            RunOperation operation,
+            CancellationToken token) =>
+            policy.AuthorizeAsync(caller, run, Map(operation), token);
     }
 
     private static void AddChecks(CompiledService service, WorkflowDeployment deployment, List<HostActivationCheck> checks,
