@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Bifrost.Contracts;
 using Bifrost.Transport;
 using Microsoft.AspNetCore.Builder;
@@ -63,29 +62,10 @@ public static partial class JobHttpEndpoints
             return;
         }
 
-        EffectReviewCommandV1 command;
-        var pooledBody = await ReadPooledRequestAsync(context.Request, 1_048_576, ct);
-        try
+        var command = await ReadRequestAsync<EffectReviewCommandV1>(context, 1_048_576);
+        if (command is null)
         {
-            if (pooledBody.IsTooLarge)
-            {
-                response.StatusCode = StatusCodes.Status413PayloadTooLarge;
-                return;
-            }
-
-            try
-            {
-                command = WireJson.Deserialize<EffectReviewCommandV1>(pooledBody.Memory);
-            }
-            catch (JsonException)
-            {
-                response.StatusCode = StatusCodes.Status400BadRequest;
-                return;
-            }
-        }
-        finally
-        {
-            pooledBody.Dispose();
+            return;
         }
 
         if (!EffectReviewCommand.IsValid(command))

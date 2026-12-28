@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Security.Cryptography;
-using System.Text.Json;
 using Bifrost.Contracts;
 using Bifrost.Transport;
 using Microsoft.AspNetCore.DataProtection;
@@ -30,29 +29,10 @@ public static partial class JobHttpEndpoints
         }
 
         var ct = context.RequestAborted;
-        ArchivedWorkSearchV1 search;
-        var pooledBody = await ReadPooledRequestAsync(context.Request, 4096, ct);
-        try
+        var search = await ReadRequestAsync<ArchivedWorkSearchV1>(context, 4096);
+        if (search is null)
         {
-            if (pooledBody.IsTooLarge)
-            {
-                response.StatusCode = StatusCodes.Status413PayloadTooLarge;
-                return;
-            }
-
-            try
-            {
-                search = WireJson.Deserialize<ArchivedWorkSearchV1>(pooledBody.Memory);
-            }
-            catch (JsonException)
-            {
-                response.StatusCode = StatusCodes.Status400BadRequest;
-                return;
-            }
-        }
-        finally
-        {
-            pooledBody.Dispose();
+            return;
         }
 
         if (!ArchivedWorkDiscovery.IsValid(search))
@@ -71,27 +51,11 @@ public static partial class JobHttpEndpoints
         var filter = search with { Cursor = null };
         var protector = context.RequestServices.GetRequiredService<IDataProtectionProvider>().CreateProtector("Bifrost.ArchiveSearch.v1",
             caller.TenantId, caller.ActorId, Convert.ToHexStringLower(SHA256.HashData(WireJson.Serialize(filter))));
-        ArchivedWorkPosition? position = null;
-        if (search.Cursor is { } cursor)
+        var position = ReadArchiveCursor(search.Cursor, protector, caller, filter);
+        if (search.Cursor is not null && position is null)
         {
-            try
-            {
-                var encoded = protector.Unprotect(cursor);
-                var parts = encoded.Split(':', 2);
-                if (parts.Length != 2 || !long.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var ticks) ||
-                    ticks < filter.AcceptedFrom.UtcTicks || ticks >= filter.AcceptedBefore.UtcTicks || !Guid.TryParseExact(parts[1], "N", out var workId))
-                {
-                    response.StatusCode = StatusCodes.Status400BadRequest;
-                    return;
-                }
-
-                position = new(caller, filter, new DateTimeOffset(ticks, TimeSpan.Zero), workId);
-            }
-            catch (CryptographicException)
-            {
-                response.StatusCode = StatusCodes.Status400BadRequest;
-                return;
-            }
+            response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
         }
 
         var reader = context.RequestServices.GetRequiredService<IRetainedBifrostDiscovery>();
@@ -125,5 +89,31 @@ public static partial class JobHttpEndpoints
         }
 
         await WriteJsonAsync(response, StatusCodes.Status200OK, WireJson.Serialize(result), ct);
+    }
+
+    private static ArchivedWorkPosition? ReadArchiveCursor(
+        string? cursor, IDataProtector protector, RemoteJobPrincipal caller, ArchivedWorkSearchV1 filter)
+    {
+        if (cursor is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var encoded = protector.Unprotect(cursor);
+            var parts = encoded.Split(':', 2);
+            if (parts.Length != 2 || !long.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var ticks) ||
+                ticks < filter.AcceptedFrom.UtcTicks || ticks >= filter.AcceptedBefore.UtcTicks || !Guid.TryParseExact(parts[1], "N", out var workId))
+            {
+                return null;
+            }
+
+            return new(caller, filter, new DateTimeOffset(ticks, TimeSpan.Zero), workId);
+        }
+        catch (CryptographicException)
+        {
+            return null;
+        }
     }
 }
