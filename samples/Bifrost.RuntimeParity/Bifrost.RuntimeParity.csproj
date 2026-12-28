@@ -10,4 +10,5 @@
     <PackageReference Include="Microsoft.Extensions.Hosting" />
     <ProjectReference Include="../../src/Bifrost.Durable/Bifrost.Durable.csproj" />
   </ItemGroup>
+  <Import Project="../../src/Shared/Postgres/Consumer.props" />
 </Project>

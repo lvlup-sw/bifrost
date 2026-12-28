@@ -30,8 +30,9 @@ public sealed partial class GrantDepthExperiment
     private static async Task RunAsync(NpgsqlConnectionStringBuilder settings, int jobs, bool indexed,
         int grants, int completions, string path, CancellationToken ct)
     {
-        await using var source = NpgsqlDataSource.Create(settings.ConnectionString);
-        await using var coordinator = await source.OpenConnectionAsync(ct);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings.ConnectionString);
+        await using var coordinatorScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+        var coordinator = coordinatorScope.Connection;
         var allocator = new PostgresAllocator();
         var limits = new AllocationLimits(4, 4) { FairnessKey = new(jobs, 1), RelaxedPriority = new(4, 4) };
         await SeedPendingWorkloadAsync(coordinator, allocator, limits, jobs, indexed, ct);
@@ -92,7 +93,7 @@ public sealed partial class GrantDepthExperiment
             SELECT tenant,invocation_id,pool,0 FROM bifrost_allocation.intent WHERE operation_key!='0' ORDER BY operation_key::int;
             ANALYZE bifrost_allocation.intent; ANALYZE bifrost_allocation.workflow_pending;
             """, coordinator, tx).ExecuteNonQueryAsync(ct);
-        await tx.CommitAsync(ct);
+        await FencedCommit.CommitOnceAsync(tx, ct);
     }
 
     private static async Task VerifyIndexedStripesAsync(NpgsqlConnection coordinator, AllocationLimits limits, CancellationToken ct)
@@ -183,7 +184,7 @@ public sealed partial class GrantDepthExperiment
                 group.Add(next.Result.Receipt);
             }
 
-            await tx.CommitAsync(ct);
+            await FencedCommit.CommitOnceAsync(tx, ct);
             grantTx++;
         }
 
@@ -218,7 +219,7 @@ public sealed partial class GrantDepthExperiment
     {
         await using var tx = await worker.BeginTransactionAsync(ct);
         var lease = await allocator.ClaimAsync(tx, "tenant", workId, TimeSpan.FromMinutes(5), ct);
-        await tx.CommitAsync(ct);
+        await FencedCommit.CommitOnceAsync(tx, ct);
         return lease ?? throw new InvalidOperationException("Lease missing");
     }
 
@@ -252,7 +253,7 @@ public sealed partial class GrantDepthExperiment
             if (result.Status != OutcomeStatus.Applied) throw new InvalidOperationException("Completion missing");
         }
 
-        await tx.CommitAsync(ct);
+        await FencedCommit.CommitOnceAsync(tx, ct);
         return Stopwatch.GetTimestamp();
     }
 

@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -209,7 +210,7 @@ internal static partial class Program
 
             bool cold = mode == "cold";
             bool hosted = HostedModes.Contains(mode);
-            await using var warmDataSource = NpgsqlDataSource.Create(benchConn);
+            await using var warmDataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(benchConn);
             await SeedAndWarmAsync(warmDataSource, harnessConn, mode, policy, jobs, seedBench: !hosted && !cold);
             if (!cold)
             {
@@ -291,7 +292,7 @@ internal static partial class Program
         int jobs)
     {
         await ConfigureEmptyPoolRowAsync(harnessConn, "bench-pool", limits, jobs + 16);
-        await using var coldDataSource = NpgsqlDataSource.Create(benchConn);
+        await using var coldDataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(benchConn);
         long firstHandlerTick = 0;
         var success = new AllocationOutcome(AllocationOutcomeKind.Succeeded, "done");
         using var coldHost = Host.CreateDefaultBuilder()
@@ -609,12 +610,12 @@ internal static partial class Program
     private static async Task SeedAndWarmAsync(NpgsqlDataSource warmDs, string harnessConn, string mode, string policy, int jobs, bool seedBench)
     {
         var allocator = new PostgresAllocator();
-        await using (var conn = new NpgsqlConnection(harnessConn))
+        await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(harnessConn))
         {
-            await conn.OpenAsync();
+            var conn = connScope.Connection;
             await using var tx = await conn.BeginTransactionAsync();
             await allocator.InitializeAsync(tx);
-            await tx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx);
         }
 
         await SeedPoolAsync(harnessConn, allocator, "warm-pool", BuildLimits(mode, policy, 200), policy, 200);
@@ -638,9 +639,9 @@ internal static partial class Program
             await SeedPoolAsync(harnessConn, allocator, "bench-pool", BuildLimits(mode, policy, jobs), policy, jobs);
         }
 
-        await using (var vacuumConn = new NpgsqlConnection(harnessConn))
+        await using (var vacuumConnScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(harnessConn))
         {
-            await vacuumConn.OpenAsync();
+            var vacuumConn = vacuumConnScope.Connection;
             await using var analyze = new NpgsqlCommand(CommentPrefix + "VACUUM ANALYZE;", vacuumConn);
             await analyze.ExecuteNonQueryAsync();
         }
@@ -683,8 +684,8 @@ internal static partial class Program
             return;
         }
 
-        await using var conn = new NpgsqlConnection(monitorConn);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(monitorConn);
+        var conn = connScope.Connection;
         string sql = $"""
             SELECT s.calls, round(s.total_exec_time::numeric, 2), round(s.total_plan_time::numeric, 2), s.wal_bytes, left(regexp_replace(s.query, '\s+', ' ', 'g'), 110)
             FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid
@@ -729,8 +730,8 @@ internal static partial class Program
         byte[] fp = SHA256.HashData(Encoding.UTF8.GetBytes("{}"));
         var deadline = DateTimeOffset.UtcNow.AddHours(2);
 
-        await using var conn = new NpgsqlConnection(harnessConn);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(harnessConn);
+        var conn = connScope.Connection;
         await using var tx = await conn.BeginTransactionAsync();
         await allocator.SetGenerationAsync(tx, "tenant", $"scope-{pool}", 1);
 
@@ -797,7 +798,7 @@ internal static partial class Program
             onCommit();
         }
 
-        await tx.CommitAsync();
+        await FencedCommit.CommitOnceAsync(tx);
     }
 
     [SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "CommentPrefix is a compile-time constant.")]
@@ -808,8 +809,8 @@ internal static partial class Program
         int pendingCapacity)
     {
         var topology = limits.RelaxedPriority?.Bind();
-        await using var conn = new NpgsqlConnection(harnessConn);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(harnessConn);
+        var conn = connScope.Connection;
         await using var cmd = new NpgsqlCommand(
             CommentPrefix + """
             INSERT INTO bifrost_allocation.pool
@@ -836,8 +837,8 @@ internal static partial class Program
     /// <remarks>The untimed census scans more than 21 million rows in the 90-minute diagnostic.</remarks>
     private static async Task VerifyDispatchAsync(string harnessConn, int expected)
     {
-        await using var conn = new NpgsqlConnection(harnessConn);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(harnessConn);
+        var conn = connScope.Connection;
         await using var check = new NpgsqlCommand(CommentPrefix + """
             SELECT count(*) AS intents,
                    count(*) FILTER (WHERE outcome_kind IS DISTINCT FROM 1 OR work_id IS NULL OR lease_id IS NOT NULL) AS unfinished,
@@ -873,8 +874,8 @@ internal static partial class Program
     [SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "CommentPrefix is a compile-time constant.")]
     private static async Task<(double Span, long Peak)> ReadOutcomeSpanAsync(string harnessConn, string pool, int expected)
     {
-        await using var conn = new NpgsqlConnection(harnessConn);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(harnessConn);
+        var conn = connScope.Connection;
         string sql = CommentPrefix + """
             WITH outcomes AS MATERIALIZED (
                 SELECT i.invocation_id, i.admitted_at, o.recorded_at, o.outcome_kind
@@ -911,8 +912,8 @@ internal static partial class Program
     private static async Task RecreateDatabaseAsync(string monitorConn, string dbName)
     {
         await DropDatabaseAsync(monitorConn, dbName);
-        await using var conn = new NpgsqlConnection(monitorConn);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(monitorConn);
+        var conn = connScope.Connection;
         await using var cmd = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\"", conn);
         await cmd.ExecuteNonQueryAsync();
     }
@@ -920,8 +921,8 @@ internal static partial class Program
     [SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "dbName is generated internally by RunCellAsync.")]
     private static async Task DropDatabaseAsync(string monitorConn, string dbName)
     {
-        await using var conn = new NpgsqlConnection(monitorConn);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(monitorConn);
+        var conn = connScope.Connection;
         await using (var term = new NpgsqlCommand(
             "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = @db AND pid <> pg_backend_pid()",
             conn))
@@ -937,8 +938,8 @@ internal static partial class Program
     /// <summary>Forces a checkpoint so no cell inherits another cell's checkpoint phase, then resets statement counters.</summary>
     private static async Task CheckpointAndResetCountersAsync(string monitorConn)
     {
-        await using var conn = new NpgsqlConnection(monitorConn);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(monitorConn);
+        var conn = connScope.Connection;
         await using (var checkpoint = new NpgsqlCommand("CHECKPOINT", conn))
         {
             await checkpoint.ExecuteNonQueryAsync();
@@ -951,8 +952,8 @@ internal static partial class Program
     [SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "HarnessTag is a compile-time constant.")]
     private static async Task<Counters> ReadCountersAsync(string monitorConn, string dbName)
     {
-        await using var conn = new NpgsqlConnection(monitorConn);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(monitorConn);
+        var conn = connScope.Connection;
         await using (var flush = new NpgsqlCommand("SELECT pg_stat_force_next_flush()", conn))
         {
             await flush.ExecuteNonQueryAsync();

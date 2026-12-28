@@ -12,6 +12,7 @@ using System.Text.Json;
 
 using Bifrost.Contracts;
 
+using Bifrost.Postgres;
 using JasperFx.CodeGeneration;
 
 using Marten;
@@ -346,9 +347,9 @@ public static class Program
                 NoResetOnClose = true,
             };
             string connectionString = csb.ConnectionString + ";Server Compatibility Mode=NoTypeLoading";
-            var dataSource = NpgsqlDataSource.Create(connectionString);
+            var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString);
             var sharedConnection = await dataSource.OpenConnectionAsync();
-            await using (var warm = await dataSource.OpenConnectionAsync())
+            await using (var warmScope = await WorkflowConnectionScope.OpenAsync(dataSource))
             {
             }
 

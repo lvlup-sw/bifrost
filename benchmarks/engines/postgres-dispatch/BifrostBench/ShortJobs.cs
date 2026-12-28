@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO.Compression;
 using System.Text.Json;
 using Bifrost.Durable.Allocation;
+using Bifrost.Postgres;
 using Npgsql;
 using PostgresDispatchBench;
 
@@ -27,7 +28,7 @@ internal static partial class Program
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
             var token = timeout.Token;
-            await using var source = NpgsqlDataSource.Create(settings.ConnectionString);
+            await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings.ConnectionString);
             await SeedAndWarmAsync(source, harness, "default", "Fifo", jobs, seedBench: true);
             var options = new PostgresWorkDispatcherOptions { WorkerCount = 128, PrefetchPerWorker = 0, RequireCommittedLease = true };
             var starts = new long[jobs];
@@ -44,8 +45,8 @@ internal static partial class Program
                     return success;
                 }, options);
             await dispatcher.WarmAsync(token);
-            await using var inspector = new NpgsqlConnection(harness);
-            await inspector.OpenAsync(token);
+            await using var inspectorScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(harness, token);
+            var inspector = inspectorScope.Connection;
             await using var explain = new NpgsqlCommand("""
                 EXPLAIN (FORMAT JSON) SELECT invocation_id FROM bifrost_allocation.workflow_pending
                 WHERE pool='bench-pool' ORDER BY position LIMIT 128

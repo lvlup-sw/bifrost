@@ -155,7 +155,7 @@ public sealed partial class GrantDepthExperiment
         var lease = mode == "fused"
             ? await allocator.ClaimAsync(tx, "tenant", grant.WorkId, TimeSpan.FromMinutes(5), ct) ?? throw new InvalidOperationException("Missing combined lease")
             : null;
-        await tx.CommitAsync(ct);
+        await FencedCommit.CommitOnceAsync(tx, ct);
         return new Slot(grant.InvocationId, grant.WorkId, lease?.LeaseId ?? Guid.Empty, lease?.Payload, lease?.ExpiresAt.UtcDateTime);
     }
 
@@ -277,7 +277,8 @@ public sealed partial class GrantDepthExperiment
         int[] counters,
         CancellationToken ct)
     {
-        await using var worker = await source.OpenConnectionAsync(ct);
+        await using var workerScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+        var worker = workerScope.Connection;
         if (mode == "sql")
         {
             var accepted = await CompleteBatchAsync(worker, null, batch, ct);
@@ -305,7 +306,7 @@ public sealed partial class GrantDepthExperiment
         {
             await using var claim = await worker.BeginTransactionAsync(ct);
             var lease = await allocator.ClaimAsync(claim, "tenant", item.Work, TimeSpan.FromMinutes(5), ct);
-            await claim.CommitAsync(ct);
+            await FencedCommit.CommitOnceAsync(claim, ct);
             id = lease?.LeaseId ?? throw new InvalidOperationException("Missing lease");
             Interlocked.Increment(ref counters[0]);
         }
@@ -313,7 +314,7 @@ public sealed partial class GrantDepthExperiment
         await using var finish = await worker.BeginTransactionAsync(ct);
         var outcome = await allocator.CompleteAsync(finish, "tenant", item.Work, id, new(AllocationOutcomeKind.Succeeded, "done"), ct);
         if (outcome.Status != OutcomeStatus.Applied) throw new InvalidOperationException("Missing outcome");
-        await finish.CommitAsync(ct);
+        await FencedCommit.CommitOnceAsync(finish, ct);
     }
 
     internal static async Task InstallBatchAsync(NpgsqlConnection connection, CancellationToken ct)

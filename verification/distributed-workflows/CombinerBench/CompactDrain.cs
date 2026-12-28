@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -10,8 +11,8 @@ internal sealed class CompactDrain(NpgsqlConnection db) : IAsyncDisposable
 
     internal async Task PrepareAsync()
     {
-        command.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer });
-        command.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer });
+        command.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = PgParamBuilder.ArrayType(NpgsqlDbType.Integer) });
+        command.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = PgParamBuilder.ArrayType(NpgsqlDbType.Integer) });
         command.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer });
         command.Parameters.Add(new NpgsqlParameter<long> { NpgsqlDbType = NpgsqlDbType.Bigint });
         command.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer });

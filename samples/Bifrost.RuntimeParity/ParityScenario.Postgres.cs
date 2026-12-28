@@ -1,5 +1,6 @@
 using System.Text.Json;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -19,7 +20,7 @@ internal sealed partial class ParityScenario
 {
     internal async Task RunPostgresAsync(string connection, CancellationToken ct)
     {
-        await using var source = NpgsqlDataSource.Create(connection);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
         var allocator = new PostgresAllocator();
         var journal = new PostgresWorkflowScheduleJournal(source, allocator);
         await journal.InitializeAsync(ct);
@@ -133,10 +134,11 @@ internal sealed partial class ParityScenario
 
         async Task<T> InTransactionAsync<T>(Func<NpgsqlTransaction, Task<T>> action)
         {
-            await using var db = await source.OpenConnectionAsync(ct);
+            await using var dbScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+            var db = dbScope.Connection;
             await using var tx = await db.BeginTransactionAsync(ct);
             var result = await action(tx);
-            await tx.CommitAsync(ct);
+            await FencedCommit.CommitOnceAsync(tx, ct);
             return result;
         }
     }

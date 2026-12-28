@@ -15,6 +15,7 @@ using BenchmarkDotNet.Toolchains.InProcess.Emit;
 
 using Bifrost.Contracts;
 
+using Bifrost.Postgres;
 using Marten;
 
 using Microsoft.Extensions.Logging.Abstractions;
@@ -211,7 +212,7 @@ public class ManagedAllocatorProbe : IDisposable
             ServerCompatibilityMode = ServerCompatibilityMode.NoTypeLoading,
             NoResetOnClose = true,
         };
-        this.dataSource = NpgsqlDataSource.Create(csb.ConnectionString);
+        this.dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(csb.ConnectionString);
         var pooledCsb = new NpgsqlConnectionStringBuilder(csb.ConnectionString)
         {
             Pooling = true,
@@ -219,9 +220,9 @@ public class ManagedAllocatorProbe : IDisposable
             MinPoolSize = 0,
             MaxAutoPrepare = 0,
         };
-        this.pooledDataSource = NpgsqlDataSource.Create(pooledCsb.ConnectionString);
-        await using (var warm0 = await this.pooledDataSource.OpenConnectionAsync())
-        await using (var warm1 = await this.pooledDataSource.OpenConnectionAsync())
+        this.pooledDataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(pooledCsb.ConnectionString);
+        await using (var warm0Scope = await WorkflowConnectionScope.OpenAsync(this.pooledDataSource))
+        await using (var warm1Scope = await WorkflowConnectionScope.OpenAsync(this.pooledDataSource))
         {
         }
 

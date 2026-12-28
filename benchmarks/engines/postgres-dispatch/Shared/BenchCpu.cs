@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace PostgresDispatchBench;
@@ -43,8 +44,8 @@ internal static class BenchCpu
     public static async Task<CpuSnapshot> SnapshotAsync(string monitorConn)
     {
         long worker = ProcessCpuNs();
-        await using var conn = new NpgsqlConnection(monitorConn);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(monitorConn);
+        var conn = connScope.Connection;
         if (Environment.GetEnvironmentVariable("BIFROST_BENCH_PG_PROCESSES") == "1")
         {
             await using var sample = new NpgsqlCommand(ProcessCpuSql, conn);

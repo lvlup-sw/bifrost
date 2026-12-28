@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO.Compression;
 using System.Text.Json;
 using Bifrost.Durable.Allocation;
+using Bifrost.Postgres;
 using Npgsql;
 using PostgresDispatchBench;
 
@@ -67,11 +68,11 @@ internal static partial class Program
         settings.MaxPoolSize = 16;
         settings.MaxAutoPrepare = 64;
         settings.AutoPrepareMinUsages = 2;
-        await using var source = NpgsqlDataSource.Create(settings.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings.ConnectionString);
         await SeedAndWarmAsync(source, harness, "default", "Fifo", jobs, seedBench: false);
         await PrewarmConnectionsAsync(source, 4);
-        await using var producer = new NpgsqlConnection(harness);
-        await producer.OpenAsync();
+        await using var producerScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(harness);
+        var producer = producerScope.Connection;
         var limits = BuildLimits("default", "Fifo", jobs + HostedWarmupJobs);
         await using var submit = await CreatePreparedProducerCommandAsync(producer, "Fifo", limits);
         var rng = new Random(140127);
@@ -172,7 +173,8 @@ internal static partial class Program
             await PaceAsync(epoch, (minute + 1) * minuteMs, token);
             long backlog = (idle ? 0 : (minute + 1) * minuteMs / interval * batch) - (dispatcher.CompletedCount - HostedWarmupJobs);
             long acquired = Stopwatch.GetTimestamp();
-            await using var probe = await source.OpenConnectionAsync(token);
+            await using var probeScope = await WorkflowConnectionScope.OpenAsync(source, token);
+            var probe = probeScope.Connection;
             double poolMs = Stopwatch.GetElapsedTime(acquired).TotalMilliseconds;
             await using var locks = new NpgsqlCommand(CommentPrefix + """
                 SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'

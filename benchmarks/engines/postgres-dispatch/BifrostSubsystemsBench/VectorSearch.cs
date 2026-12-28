@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Numerics.Tensors;
 using System.Text.RegularExpressions;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 using PostgresDispatchBench;
@@ -79,8 +80,8 @@ internal sealed partial class VectorSearch(bool filtered, Func<VectorStore, Sear
     private static async Task<double> CensusAsync(
         VectorStore store, VectorData data, int documents, (float[] Vector, string? Category)[] inputs, SearchResult[] results, long scansBefore, string[] warmUpSettings)
     {
-        await using var connection = new NpgsqlConnection(store.Database.Harness);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(store.Database.Harness);
+        var connection = connectionScope.Connection;
         await using (var scans = new NpgsqlCommand(IndexScans, connection))
         {
             SuiteCensus.Equal($"scans of {VectorStore.Index}", inputs.Length, (long)(await scans.ExecuteScalarAsync())! - scansBefore);
@@ -120,8 +121,8 @@ internal sealed partial class VectorSearch(bool filtered, Func<VectorStore, Sear
     /// replace the one constant of the search by a number.</summary>
     private static async Task<List<(string Sql, long Calls)>> StatementsAsync(SuiteDatabase database)
     {
-        await using var connection = new NpgsqlConnection(database.Monitor);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(database.Monitor);
+        var connection = connectionScope.Connection;
         await using var command = new NpgsqlCommand(
             "SELECT s.query, s.calls FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid WHERE d.datname = $1", connection);
         Bifrost.Postgres.PgParamBuilder.For(command.Parameters).Text(database.Name);

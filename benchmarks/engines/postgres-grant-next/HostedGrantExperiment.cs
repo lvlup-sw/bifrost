@@ -46,8 +46,8 @@ public sealed partial class WorkflowCoordinatorTests
             return;
         }
 
-        await using var connection = new NpgsqlConnection(Environment.GetEnvironmentVariable(ConnectionVariable));
-        await connection.OpenAsync(ct);
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(Environment.GetEnvironmentVariable(ConnectionVariable), ct);
+        var connection = connectionScope.Connection;
         if (phase == "drain")
         {
             await LoadUnclaimedBacklogAsync(connection, pool, count, visits, ct);

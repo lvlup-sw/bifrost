@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace PostgresDispatchBench;
@@ -96,8 +97,8 @@ internal sealed class SuiteDatabase : IAsyncDisposable
 
     private async Task MaintainAsync(string sql)
     {
-        await using var connection = new NpgsqlConnection(Monitor);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(Monitor);
+        var connection = connectionScope.Connection;
         await using var command = new NpgsqlCommand(sql, connection);
         await command.ExecuteNonQueryAsync();
     }
@@ -192,8 +193,8 @@ internal sealed class SuiteCounters(
 
     private static async Task CheckStatementsAsync(SuiteDatabase database, string what, string pattern)
     {
-        await using var connection = new NpgsqlConnection(database.Monitor);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(database.Monitor);
+        var connection = connectionScope.Connection;
         await using var statements = new NpgsqlCommand("""
             SELECT count(*), count(*) FILTER (WHERE s.query ~* $2)
             FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid WHERE d.datname = $1

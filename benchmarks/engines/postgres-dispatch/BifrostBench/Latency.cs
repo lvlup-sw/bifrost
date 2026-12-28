@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 
 using Npgsql;
@@ -54,12 +55,13 @@ internal static partial class Program
     {
         string benchConn = $"{host};Database={dbName};Application Name=bifrost-worker;No Reset On Close=true;Max Auto Prepare=64;Auto Prepare Min Usages=2";
         string harnessConn = $"{host};Database={dbName};Application Name={HarnessTag};Options=-c pg_stat_statements.track=none;No Reset On Close=true;Max Auto Prepare=64;Auto Prepare Min Usages=2";
-        await using var warmDataSource = NpgsqlDataSource.Create(benchConn);
-        await using var producerSource = NpgsqlDataSource.Create(harnessConn);
+        await using var warmDataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(benchConn);
+        await using var producerSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(harnessConn);
         await SeedAndWarmAsync(warmDataSource, harnessConn, mode, policy, total, seedBench: false);
         await PrewarmConnectionsAsync(warmDataSource, connections: 3);
         var limits = BuildLimits(mode, policy, total);
-        await using var producerConn = await producerSource.OpenConnectionAsync();
+        await using var producerConnScope = await WorkflowConnectionScope.OpenAsync(producerSource);
+        var producerConn = producerConnScope.Connection;
         await using var producerCmd = await CreatePreparedProducerCommandAsync(producerConn, policy, limits);
 
         var ids = new Guid[total];
@@ -220,8 +222,8 @@ internal static partial class Program
             WHERE EXISTS (SELECT 1 FROM ins_pending)
             """;
         var cmd = new NpgsqlCommand(sql, conn);
-        cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<Guid>> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid, TypedValue = ArraySegment<Guid>.Empty });
-        cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<int>> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Integer, TypedValue = ArraySegment<int>.Empty });
+        PgParamBuilder.For(cmd.Parameters).AddReusableColumn<Guid>(NpgsqlTypes.NpgsqlDbType.Uuid);
+        PgParamBuilder.For(cmd.Parameters).AddReusableColumn<int>(NpgsqlTypes.NpgsqlDbType.Integer);
         cmd.Parameters.Add(new NpgsqlParameter<byte[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bytea, TypedValue = SHA256.HashData(Encoding.UTF8.GetBytes("{}")) });
         cmd.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.TimestampTz, TypedValue = DateTimeOffset.UtcNow.AddHours(3).ToUniversalTime() });
         await cmd.PrepareAsync();
@@ -240,8 +242,8 @@ internal static partial class Program
     private static async Task<long[]> ReadCompletionTimesAsync(string harnessConn, Dictionary<Guid, int> index, int total)
     {
         long[] completeNs = new long[total];
-        await using var conn = new NpgsqlConnection(harnessConn);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(harnessConn);
+        var conn = connScope.Connection;
         await using var cmd = new NpgsqlCommand(CommentPrefix + """
             SELECT i.invocation_id, (extract(epoch FROM o.recorded_at) * 1000000)::bigint, o.outcome_kind
             FROM bifrost_allocation.intent AS i
