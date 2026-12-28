@@ -154,11 +154,13 @@ public class DesignUnitLifecycleTests
         {
             var name = $"{transition.From?.ToString() ?? "(none)"} -> {transition.To} on {transition.Trigger.EventType}";
             await Assert.That(listed).Contains(transition.To).Because(name);
-            if (transition.From is { } from)
+            if (transition.From is not { } from)
             {
-                await Assert.That(listed).Contains(from).Because(name);
-                await Assert.That(from).IsNotEqualTo(transition.To).Because($"{name} is a self-transition");
+                continue;
             }
+
+            await Assert.That(listed).Contains(from).Because(name);
+            await Assert.That(from).IsNotEqualTo(transition.To).Because($"{name} is a self-transition");
         }
 
         var keys = table.Transitions.Select(transition => (transition.From, transition.To, transition.Trigger.EventType)).ToArray();

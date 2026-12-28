@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.Globalization;
+using Bifrost.Analyzers.Shared;
 using Bifrost.Generators.Helpers;
 using Bifrost.Generators.ServiceModel;
 using Bifrost.Generators.ServiceModel.Compilation;
@@ -97,29 +98,9 @@ internal static partial class ServiceDeclarationPipeline
             var count = method?.ParameterTypes.Length ?? (required.TryGetValue(id, out var reference) ? reference.InputSchemas.Length : 0);
             cases.Append("                case ").Append(Quoted(id)).Append(":\n")
                 .Append("                    Expect(binding, arguments, ").Append(count.ToString(CultureInfo.InvariantCulture)).Append(");\n");
-            if (target.Callee is { } callee)
+            if (target.Callee is { } callee && method is not null)
             {
-                var arguments = method!.ParameterTypes.Select((parameterType, position) =>
-                {
-                    if (position != 1 || !outcomeCases.TryGetValue(id, out var outcome))
-                    {
-                        return ReadArgument(parameterType, position, id, RegisterTypeSlot);
-                    }
-
-                    var payload = outcome.InstanceConstructors.Single(c => c.DeclaredAccessibility == Accessibility.Public).Parameters[0].Type;
-                    return "new " + outcome.ToDisplayString(BindingTypeFormat) + "(" + ReadArgument(payload, position, id, RegisterTypeSlot) + ")";
-                });
-                if (target.Accessor)
-                {
-                    arguments = new[] { "null" }.Concat(arguments);
-                }
-
-                var invocation = callee + "(" + string.Join(", ", arguments) + ")";
-                var result = routeGuards.TryGetValue(id, out var route)
-                    ? "Flag(MatchesRoute(" + invocation + ", " + route.ContainingType.ToDisplayString(BindingTypeFormat) + ".@" + route.Name + "))"
-                    : WriteResult(method.ReturnType, invocation, RegisterTypeSlot);
-                cases.Append("                    return ").Append(result)
-                    .Append(";\n");
+                EmitCallableBindingReturn(cases, id, callee, target.Accessor, method, routeGuards, outcomeCases, RegisterTypeSlot);
                 continue;
             }
 
@@ -127,7 +108,7 @@ internal static partial class ServiceDeclarationPipeline
             var hook = HookName(id, hookNames);
             cases.Append("                    return this.").Append(hook).Append("(binding, arguments);\n");
             hooks.Append("\n        /// <summary>Invokes binding <c>").Append(EscapeXml(id)).Append("</c>. The generator cannot call it because ")
-                .Append(EscapeXml(target.Refusal!)).Append(".</summary>\n")
+                .Append(EscapeXml(target.Refusal ?? string.Empty)).Append(".</summary>\n")
                 .Append("        /// <param name=\"binding\">The compiled binding reference.</param>\n")
                 .Append("        /// <param name=\"arguments\">JSON values in compiled input order.</param>\n")
                 .Append("        /// <returns>A JSON value matching the compiled output schema.</returns>\n")
@@ -138,7 +119,7 @@ internal static partial class ServiceDeclarationPipeline
         if (refusals.Count > 0 && !completes)
         {
             var scope = catalog.ContainingNamespace.IsGlobalNamespace ? "the global namespace" : "namespace " + catalog.ContainingNamespace.ToDisplayString();
-            Report(diagnostics, catalog.Locations.FirstOrDefault() ?? Location.None, new("BF111", bindingsClass,
+            Report(diagnostics, RoslynSymbols.SourceLocationOrNone(catalog), new("BF111", bindingsClass,
                 $"{bindingsClass} was not generated because the generator cannot call binding {string.Join(", ", refusals)}. " +
                 $"Declare 'partial class {bindingsClass}' in {scope} and implement the partial method generated for each of these bindings."),
                 DiagnosticSeverity.Warning);
@@ -228,8 +209,48 @@ internal static partial class ServiceDeclarationPipeline
         AppendActivation(source, bindingsClass, signalInterface);
         AppendConversions(source);
         source.Append(hooks).Append(accessors).Append("}\n");
-        var hint = PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(service.Graph.ServiceKey));
+        var hint = Bifrost.Buffers.Utf8Sha256.HexLower(service.Graph.ServiceKey);
         sources.Add(($"BifrostBindings_{hint}.g.cs", source.ToString().Replace("\n    ", "\n")));
+    }
+
+    private static void EmitCallableBindingReturn(
+        StringBuilder cases,
+        string id,
+        string callee,
+        bool usesAccessor,
+        BindingImplementation method,
+        IReadOnlyDictionary<string, IFieldSymbol> routeGuards,
+        IReadOnlyDictionary<string, INamedTypeSymbol> outcomeCases,
+        Func<ITypeSymbol, string> registerTypeSlot)
+    {
+        var arguments = method.ParameterTypes.Select((parameterType, position) =>
+            FormatCallableBindingArgument(parameterType, position, id, outcomeCases, registerTypeSlot));
+        if (usesAccessor)
+        {
+            arguments = new[] { "null" }.Concat(arguments);
+        }
+
+        var invocation = callee + "(" + string.Join(", ", arguments) + ")";
+        var result = routeGuards.TryGetValue(id, out var route)
+            ? "Flag(MatchesRoute(" + invocation + ", " + route.ContainingType.ToDisplayString(BindingTypeFormat) + ".@" + route.Name + "))"
+            : WriteResult(method.ReturnType, invocation, registerTypeSlot);
+        cases.Append("                    return ").Append(result).Append(";\n");
+    }
+
+    private static string FormatCallableBindingArgument(
+        ITypeSymbol parameterType,
+        int position,
+        string id,
+        IReadOnlyDictionary<string, INamedTypeSymbol> outcomeCases,
+        Func<ITypeSymbol, string> registerTypeSlot)
+    {
+        if (position != 1 || !outcomeCases.TryGetValue(id, out var outcome))
+        {
+            return ReadArgument(parameterType, position, id, registerTypeSlot);
+        }
+
+        var payload = outcome.InstanceConstructors.Single(static c => c.DeclaredAccessibility == Accessibility.Public).Parameters[0].Type;
+        return "new " + outcome.ToDisplayString(BindingTypeFormat) + "(" + ReadArgument(payload, position, id, registerTypeSlot) + ")";
     }
 
     private static bool IsCompletablePartial(INamedTypeSymbol declared) =>
@@ -276,7 +297,9 @@ internal static partial class ServiceDeclarationPipeline
         foreach (var attribute in catalog.GetAttributes())
         {
             if (AuthoringSymbols.Is(attribute.AttributeClass, bindingsFromAttribute) &&
-                attribute.ConstructorArguments.Length == 1 && attribute.ConstructorArguments[0].Value is INamedTypeSymbol source &&
+                attribute.ConstructorArguments.Length == 1 &&
+                RoslynSymbols.TryGetConstructorArg(attribute, 0, out var sourceArg) &&
+                sourceArg.Value is INamedTypeSymbol source &&
                 !sources.Contains(source, SymbolEqualityComparer.Default))
             {
                 sources.Add(source);
@@ -297,20 +320,33 @@ internal static partial class ServiceDeclarationPipeline
         var merged = declared.ToDictionary(pair => pair.Key, pair => pair.Value);
         foreach (var source in sources)
         {
-            foreach (var method in source.GetMembers().OfType<IMethodSymbol>())
-            {
-                if (method is { IsStatic: true, MethodKind: MethodKind.Ordinary } &&
-                    method.GetAttributes().FirstOrDefault(data => AuthoringSymbols.Is(data.AttributeClass, attribute)) is
-                        { ConstructorArguments.Length: 1 } binding &&
-                    binding.ConstructorArguments[0].Value is string id &&
-                    !merged.ContainsKey((ServiceRole.Coordinator, id)))
-                {
-                    merged.Add((ServiceRole.Coordinator, id), new BindingImplementation.Named(method));
-                }
-            }
+            MergeSourceBindingMethods(source, attribute, merged);
         }
 
         return merged;
+    }
+
+    private static void MergeSourceBindingMethods(
+        INamedTypeSymbol source,
+        INamedTypeSymbol attribute,
+        Dictionary<(ServiceRole Role, string Id), BindingImplementation> merged)
+    {
+        foreach (var method in source.GetMembers().OfType<IMethodSymbol>())
+        {
+            if (method is not { IsStatic: true, MethodKind: MethodKind.Ordinary })
+            {
+                continue;
+            }
+
+            var binding = method.GetAttributes().FirstOrDefault(data => AuthoringSymbols.Is(data.AttributeClass, attribute));
+            if (binding is { ConstructorArguments.Length: 1 } &&
+                RoslynSymbols.TryGetConstructorArg(binding, 0, out var idArg) &&
+                idArg.Value is string id &&
+                !merged.ContainsKey((ServiceRole.Coordinator, id)))
+            {
+                merged.Add((ServiceRole.Coordinator, id), new BindingImplementation.Named(method));
+            }
+        }
     }
 
     private static string? Refusal(Compilation compilation, IMethodSymbol method)

@@ -4,6 +4,8 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Analyzers.Shared;
+using Bifrost.Generators.Conventions;
 using Bifrost.Generators.Models;
 using Bifrost.Generators.ServiceModel;
 using Microsoft.CodeAnalysis.Operations;
@@ -59,7 +61,7 @@ internal sealed partial class DeclarationInterpreter
         {
             if (this.IsServiceFlowItemType(helper.Type) && !ctx.LoweredProperties.ContainsKey(helper))
             {
-                this.LowerServicePropertyReference(helper, continuation: null, ctx, helper.Locations[0]);
+                this.LowerServicePropertyReference(helper, continuation: null, ctx, RoslynSymbols.SourceLocationOrNone(helper));
             }
         }
 
@@ -104,7 +106,7 @@ internal sealed partial class DeclarationInterpreter
     private IOperation ServicePropertyOperation(IPropertySymbol property, bool allowStatic)
     {
         if ((!allowStatic && property.IsStatic) || property.SetMethod is not null ||
-            property.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax(this.cancellationToken) is not PropertyDeclarationSyntax syntax)
+            RoslynSymbols.SingleDeclaration(property, this.cancellationToken) is not PropertyDeclarationSyntax syntax)
         {
             throw Invalid(property, "Declare Flow and shared targets as get-only properties with a direct expression or initializer.");
         }
@@ -132,7 +134,7 @@ internal sealed partial class DeclarationInterpreter
             throw Invalid(property, "Declare Flow and shared targets as get-only properties with a direct expression or initializer.");
         }
 
-        this.lastInvocation = property.Locations[0];
+        this.lastInvocation = RoslynSymbols.SourceLocationOrNone(property);
         return operation;
     }
 
@@ -154,25 +156,30 @@ internal sealed partial class DeclarationInterpreter
         };
     }
 
+    [ResourcePrimitive]
+    private readonly struct PropertyScope(ServiceFlowContext context, IPropertySymbol property) : IDisposable
+    {
+        public void Dispose() => context.ExpandingProperties.Remove(property);
+    }
+
+    private static PropertyScope EnterProperty(ServiceFlowContext context, IPropertySymbol property)
+    {
+        if (!context.ExpandingProperties.Add(property))
+        {
+            throw Invalid(property, "A workflow descriptor property cannot reference itself recursively.");
+        }
+
+        return new PropertyScope(context, property);
+    }
+
     private string ResolveServiceItemEntryKey(IOperation operation, ServiceFlowContext ctx)
     {
         var current = UnwrapServiceConversion(operation);
         if (TryGetWorkflowProperty(current, ctx.WorkflowType, out var property))
         {
-            if (!ctx.ExpandingProperties.Add(property))
-            {
-                throw Invalid(property, "A workflow descriptor property cannot reference itself recursively.");
-            }
-
-            try
-            {
-                var body = this.ServicePropertyOperation(property, allowStatic: true);
-                return this.ResolveServiceItemEntryKey(body, ctx);
-            }
-            finally
-            {
-                ctx.ExpandingProperties.Remove(property);
-            }
+            using var expansion = EnterProperty(ctx, property);
+            var body = this.ServicePropertyOperation(property, allowStatic: true);
+            return this.ResolveServiceItemEntryKey(body, ctx);
         }
 
         var call = this.RequireServiceFactoryCall(current, ctx.WorkflowType);
@@ -204,23 +211,12 @@ internal sealed partial class DeclarationInterpreter
             return existing.Key;
         }
 
-        if (!ctx.ExpandingProperties.Add(property))
-        {
-            throw Invalid(property, "A workflow descriptor property cannot reference itself recursively.");
-        }
-
-        try
-        {
-            var body = this.ServicePropertyOperation(property, allowStatic: true);
-            var key = this.ResolveServiceItemEntryKey(body, ctx);
-            ctx.LoweredProperties.Add(property, (key, continuation));
-            var call = this.RequireServiceFactoryCall(UnwrapServiceConversion(body), ctx.WorkflowType);
-            return this.LowerServiceFactoryCall(call, continuation, ctx, property.Locations[0]);
-        }
-        finally
-        {
-            ctx.ExpandingProperties.Remove(property);
-        }
+        using var expansion = EnterProperty(ctx, property);
+        var body = this.ServicePropertyOperation(property, allowStatic: true);
+        var key = this.ResolveServiceItemEntryKey(body, ctx);
+        ctx.LoweredProperties.Add(property, (key, continuation));
+        var call = this.RequireServiceFactoryCall(UnwrapServiceConversion(body), ctx.WorkflowType);
+        return this.LowerServiceFactoryCall(call, continuation, ctx, RoslynSymbols.SourceLocationOrNone(property));
     }
 
     private IInvocationOperation RequireServiceFactoryCall(IOperation operation, INamedTypeSymbol workflowType)
@@ -505,7 +501,7 @@ internal sealed partial class DeclarationInterpreter
         var method = this.Value<IMethodSymbol>(value);
         if (method.Parameters.Length != 2 || method.Parameters[1].Type is not INamedTypeSymbol outcome ||
             !this.HasServiceType(outcome, "DispatchOutcome`1") ||
-            method.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax() is not MethodDeclarationSyntax
+            RoslynSymbols.SingleDeclaration(method) is not MethodDeclarationSyntax
                 { ExpressionBody.Expression: SwitchExpressionSyntax expression } ||
             this.Operation(expression) is not ISwitchExpressionOperation { Value: IParameterReferenceOperation parameter } choice ||
             !AuthoringSymbols.Is(parameter.Parameter, method.Parameters[1]))
@@ -527,10 +523,11 @@ internal sealed partial class DeclarationInterpreter
 
     private BindingReference OutcomeBinding(IMethodSymbol method, IOperation value, string name, string role, string state, string schema)
     {
-        var prefix = this.Attribute(method, Routes + "BindingAttribute", 1).ConstructorArguments[0].Value as string
+        var bindingAttr = this.Attribute(method, Routes + "BindingAttribute", 1);
+        var prefix = (RoslynSymbols.TryGetConstructorArg(bindingAttr, 0, out var prefixArg) ? prefixArg.Value as string : null)
             ?? throw Invalid(method, "BindingAttribute requires a non-null identifier.");
         var identity = prefix + ":" + role;
-        var id = identity.Length <= 128 ? identity : "wf:" + PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(identity));
+        var id = identity.Length <= 128 ? identity : "wf:" + Bifrost.Buffers.Utf8Sha256.HexLower(identity);
         var outcome = (INamedTypeSymbol)method.Parameters[1].Type;
         this.OutcomeCases[id] = outcome.GetTypeMembers(name).Single();
         return ServiceBuilder.DeclareBinding(this.RegisterBinding(id, new BindingImplementation.Named(method), ServiceRole.Coordinator, value), state, state, schema);
@@ -659,16 +656,7 @@ internal sealed partial class DeclarationInterpreter
             var armEntry = this.LowerServiceSequence(armPlan, continuation: joinKey, ctx);
             var armLabel = explicitLabel ?? armEntry;
             forkEdges.Add(new(EdgeKind.Next, armLabel, armEntry));
-
-            for (var index = beforeCount; index < ctx.Nodes.Count; index++)
-            {
-                var emitted = ctx.Nodes[index];
-                if (emitted.Edges.Any(edge => string.Equals(edge.Target, joinKey, StringComparison.Ordinal)) &&
-                    joinSourceSet.Add(emitted.Key))
-                {
-                    joinSources.Add(emitted.Key);
-                }
-            }
+            CollectParallelJoinSources(ctx.Nodes, beforeCount, joinKey, joinSourceSet, joinSources);
         }
 
         var forkNode = new NodeDefinition(forkKey, NodeKind.Fork, [.. forkEdges]);
@@ -685,6 +673,24 @@ internal sealed partial class DeclarationInterpreter
             Function: merge,
             JoinSources: [.. joinSources]);
         ctx.Nodes.Add(this.ApplyVisitPolicy(joinNode, ServiceArgByName(call, "joinPolicy"), ctx.Flow.Key, ctx.WorkflowType, state));
+    }
+
+    private static void CollectParallelJoinSources(
+        List<NodeDefinition> nodes,
+        int beforeCount,
+        string joinKey,
+        HashSet<string> joinSourceSet,
+        List<string> joinSources)
+    {
+        for (var index = beforeCount; index < nodes.Count; index++)
+        {
+            var emitted = nodes[index];
+            if (emitted.Edges.Any(edge => string.Equals(edge.Target, joinKey, StringComparison.Ordinal))
+                && joinSourceSet.Add(emitted.Key))
+            {
+                joinSources.Add(emitted.Key);
+            }
+        }
     }
 
     private (string? Label, ImmutableArray<IOperation> Elements, Location Location) ResolveServiceArm(
@@ -876,78 +882,14 @@ internal sealed partial class DeclarationInterpreter
             throw Unsupported(policyOp, "Supply a VisitPolicy<TState> literal or a get-only VisitPolicy<TState> property.");
         }
 
-        IOperation? retryOp = null;
-        IOperation? timeoutOp = null;
-        IOperation? compensationOp = null;
-        IOperation? contextOp = null;
-        IOperation? diagnosticOp = null;
-        IOperation? actionOp = null;
-
-        foreach (var arg in creation.Arguments)
-        {
-            if (arg.ArgumentKind == ArgumentKind.DefaultValue || IsServiceArgAbsent(arg.Value))
-            {
-                continue;
-            }
-
-            var val = Unwrap(arg.Value);
-            switch (arg.Parameter?.Name)
-            {
-                case "Retry":
-                    retryOp = val;
-                    break;
-                case "Timeout":
-                    timeoutOp = val;
-                    break;
-                case "Compensation":
-                    compensationOp = val;
-                    break;
-                case "Context":
-                    contextOp = val;
-                    break;
-                case "Diagnostic":
-                    diagnosticOp = val;
-                    break;
-                case "Action":
-                    actionOp = val;
-                    break;
-            }
-        }
-
-        if (creation.Initializer is { } initializer)
-        {
-            foreach (var init in initializer.Initializers)
-            {
-                if (init is not ISimpleAssignmentOperation { Target: IPropertyReferenceOperation propRef } assignment ||
-                    IsServiceArgAbsent(assignment.Value))
-                {
-                    continue;
-                }
-
-                var val = Unwrap(assignment.Value);
-                switch (propRef.Property.Name)
-                {
-                    case "Retry":
-                        retryOp = val;
-                        break;
-                    case "Timeout":
-                        timeoutOp = val;
-                        break;
-                    case "Compensation":
-                        compensationOp = val;
-                        break;
-                    case "Context":
-                        contextOp = val;
-                        break;
-                    case "Diagnostic":
-                        diagnosticOp = val;
-                        break;
-                    case "Action":
-                        actionOp = val;
-                        break;
-                }
-            }
-        }
+        ReadVisitPolicySlots(
+            creation,
+            out var retryOp,
+            out var timeoutOp,
+            out var compensationOp,
+            out var contextOp,
+            out var diagnosticOp,
+            out var actionOp);
 
         var action = this.RouteActionReference(actionOp, workflowType, out var actionModel, out var actionResolution);
         CompensationDefinition? compensation = node.Compensation;
@@ -979,15 +921,110 @@ internal sealed partial class DeclarationInterpreter
                     inverseIdentity));
         }
 
+        var dispatchJob = node.Dispatch is { } dispatch
+            ? this.routeJobs.Values.First(job => job.Key == dispatch.Job)
+            : null;
         return node with
         {
-            Retry = retryOp is not null ? this.RouteRetry(retryOp, node.Dispatch is { } dispatch ? this.routeJobs.Values.First(job => job.Key == dispatch.Job) : null) : node.Retry,
+            Retry = retryOp is not null ? this.RouteRetry(retryOp, dispatchJob) : node.Retry,
             Timeout = timeoutOp is not null ? this.Value<TimeSpan>(timeoutOp) : node.Timeout,
             Compensation = compensation,
             Context = contextOp is not null ? this.Value<string>(contextOp) : node.Context,
             Diagnostic = diagnosticOp is not null ? this.Value<string>(diagnosticOp) : node.Diagnostic,
             Action = action ?? node.Action,
         };
+    }
+
+    private static void ReadVisitPolicySlots(
+        IObjectCreationOperation creation,
+        out IOperation? retryOp,
+        out IOperation? timeoutOp,
+        out IOperation? compensationOp,
+        out IOperation? contextOp,
+        out IOperation? diagnosticOp,
+        out IOperation? actionOp)
+    {
+        retryOp = null;
+        timeoutOp = null;
+        compensationOp = null;
+        contextOp = null;
+        diagnosticOp = null;
+        actionOp = null;
+
+        foreach (var arg in creation.Arguments)
+        {
+            if (arg.ArgumentKind == ArgumentKind.DefaultValue || IsServiceArgAbsent(arg.Value))
+            {
+                continue;
+            }
+
+            AssignVisitPolicySlot(
+                arg.Parameter?.Name,
+                Unwrap(arg.Value),
+                ref retryOp,
+                ref timeoutOp,
+                ref compensationOp,
+                ref contextOp,
+                ref diagnosticOp,
+                ref actionOp);
+        }
+
+        if (creation.Initializer is not { } initializer)
+        {
+            return;
+        }
+
+        foreach (var init in initializer.Initializers)
+        {
+            if (init is not ISimpleAssignmentOperation { Target: IPropertyReferenceOperation propRef } assignment ||
+                IsServiceArgAbsent(assignment.Value))
+            {
+                continue;
+            }
+
+            AssignVisitPolicySlot(
+                propRef.Property.Name,
+                Unwrap(assignment.Value),
+                ref retryOp,
+                ref timeoutOp,
+                ref compensationOp,
+                ref contextOp,
+                ref diagnosticOp,
+                ref actionOp);
+        }
+    }
+
+    private static void AssignVisitPolicySlot(
+        string? slotName,
+        IOperation val,
+        ref IOperation? retryOp,
+        ref IOperation? timeoutOp,
+        ref IOperation? compensationOp,
+        ref IOperation? contextOp,
+        ref IOperation? diagnosticOp,
+        ref IOperation? actionOp)
+    {
+        switch (slotName)
+        {
+            case "Retry":
+                retryOp = val;
+                break;
+            case "Timeout":
+                timeoutOp = val;
+                break;
+            case "Compensation":
+                compensationOp = val;
+                break;
+            case "Context":
+                contextOp = val;
+                break;
+            case "Diagnostic":
+                diagnosticOp = val;
+                break;
+            case "Action":
+                actionOp = val;
+                break;
+        }
     }
 
     private string? OptionalServiceString(IInvocationOperation call, string parameterName) =>
@@ -1018,16 +1055,8 @@ internal sealed partial class DeclarationInterpreter
         return Unwrap(value) is IDefaultValueOperation { Type: INamedTypeSymbol { MetadataName: "ImmutableArray`1" } };
     }
 
-    private static IOperation UnwrapServiceConversion(IOperation value)
-    {
-        while (value is IConversionOperation { IsImplicit: true } conversion &&
-            (conversion.OperatorMethod is null || conversion.OperatorMethod.Name == "op_Implicit"))
-        {
-            value = conversion.Operand;
-        }
-
-        return value;
-    }
+    private static IOperation UnwrapServiceConversion(IOperation value) =>
+        RoslynUnwrap.ImplicitConversions(value) ?? value;
 
     private static bool TryGetWorkflowProperty(IOperation operation, INamedTypeSymbol workflowType, out IPropertySymbol property)
     {

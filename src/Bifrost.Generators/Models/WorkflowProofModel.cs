@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Collections;
 using Bifrost.Generators.ServiceModel;
 using Bifrost.Generators.ServiceModel.Compilation;
 
@@ -120,27 +121,9 @@ internal sealed record WorkflowProofModel(
             var forkLoc = nodeLocations is not null && nodeLocations.TryGetValue(node.Key, out var loc)
                 ? loc
                 : workflowLocation;
-            if (StructuredWorkflowFork.Resolve(nodesByKey, node) is { } structured)
+            if (TryBuildProofFork(nodesByKey, proofNodes, node, forkLoc) is { } proofFork)
             {
-                var arms = ImmutableArray.CreateBuilder<WorkflowProofForkArm>(structured.Arms.Length);
-                for (var i = 0; i < structured.Arms.Length; i++)
-                {
-                    var arm = structured.Arms[i];
-                    var armNodeKeys = CollectArmNodes(nodesByKey, arm.Entry, structured.Join);
-                    var tailKey = FindArmTailActionKey(proofNodes, nodesByKey, arm.Entry, structured.Join);
-                    arms.Add(new WorkflowProofForkArm(
-                        i,
-                        arm.Label,
-                        arm.Entry,
-                        new EquatableArray<string>(armNodeKeys),
-                        tailKey));
-                }
-
-                proofForks.Add(new WorkflowProofFork(
-                    node.Key,
-                    structured.Join,
-                    forkLoc,
-                    new EquatableArray<WorkflowProofForkArm>(arms.ToImmutable())));
+                proofForks.Add(proofFork);
             }
         }
 
@@ -156,6 +139,38 @@ internal sealed record WorkflowProofModel(
             isImportedPortableJson);
     }
 
+    private static WorkflowProofFork? TryBuildProofFork(
+        IReadOnlyDictionary<string, NodeDefinition> nodesByKey,
+        IReadOnlyList<WorkflowProofNode> proofNodes,
+        NodeDefinition node,
+        EquatableLocation forkLoc)
+    {
+        if (StructuredWorkflowFork.Resolve(nodesByKey, node) is not { } structured)
+        {
+            return null;
+        }
+
+        var arms = ImmutableArray.CreateBuilder<WorkflowProofForkArm>(structured.Arms.Length);
+        for (var i = 0; i < structured.Arms.Length; i++)
+        {
+            var arm = structured.Arms[i];
+            var armNodeKeys = CollectArmNodes(nodesByKey, arm.Entry, structured.Join);
+            var tailKey = FindArmTailActionKey(proofNodes, nodesByKey, arm.Entry, structured.Join);
+            arms.Add(new WorkflowProofForkArm(
+                i,
+                arm.Label,
+                arm.Entry,
+                new EquatableArray<string>(armNodeKeys),
+                tailKey));
+        }
+
+        return new WorkflowProofFork(
+            node.Key,
+            structured.Join,
+            forkLoc,
+            new EquatableArray<WorkflowProofForkArm>(arms.ToImmutable()));
+    }
+
     private static WorkflowActionReferenceModel? ToActionModel(WorkflowActionReference? reference) =>
         reference is null
             ? null
@@ -166,31 +181,19 @@ internal sealed record WorkflowProofModel(
         string entryKey,
         string joinKey)
     {
-        var visited = new HashSet<string>(StringComparer.Ordinal);
         var ordered = new List<string>();
-        var queue = new Queue<string>();
-        queue.Enqueue(entryKey);
-        while (queue.Count > 0)
+        using var queue = BoundedGraphWalk<string>.Create(StringComparer.Ordinal);
+        queue.MarkVisited(joinKey);
+        queue.TryEnqueue(entryKey);
+        while (queue.TryDequeueBfs(out var current))
         {
-            var current = queue.Dequeue();
-            if (string.Equals(current, joinKey, StringComparison.Ordinal) || !visited.Add(current))
-            {
-                continue;
-            }
-
             if (!nodes.TryGetValue(current, out var node))
             {
                 continue;
             }
 
             ordered.Add(current);
-            foreach (var edge in node.Edges)
-            {
-                if (edge.Target is { } target && !string.Equals(target, joinKey, StringComparison.Ordinal))
-                {
-                    queue.Enqueue(target);
-                }
-            }
+            queue.EnqueueTargets(node.Edges.AsSpan());
         }
 
         return ordered.ToImmutableArray();
@@ -207,17 +210,11 @@ internal sealed record WorkflowProofModel(
             StringComparer.Ordinal);
 
         string? lastSeen = null;
-        var visited = new HashSet<string>(StringComparer.Ordinal);
-        var queue = new Queue<string>();
-        queue.Enqueue(entryKey);
-        while (queue.Count > 0)
+        using var queue = BoundedGraphWalk<string>.Create(StringComparer.Ordinal);
+        queue.MarkVisited(joinKey);
+        queue.TryEnqueue(entryKey);
+        while (queue.TryDequeueBfs(out var current))
         {
-            var current = queue.Dequeue();
-            if (string.Equals(current, joinKey, StringComparison.Ordinal) || !visited.Add(current))
-            {
-                continue;
-            }
-
             if (occurrenceSet.Contains(current))
             {
                 lastSeen = current;
@@ -228,24 +225,41 @@ internal sealed record WorkflowProofModel(
                 continue;
             }
 
-            foreach (var edge in node.Edges)
+            if (TryFindImmediateArmJoinTail(queue, occurrenceSet, node, current, joinKey))
             {
-                if (edge.Target is { } target)
-                {
-                    if (string.Equals(target, joinKey, StringComparison.Ordinal) && occurrenceSet.Contains(current))
-                    {
-                        return current;
-                    }
-
-                    if (!string.Equals(target, joinKey, StringComparison.Ordinal))
-                    {
-                        queue.Enqueue(target);
-                    }
-                }
+                return current;
             }
         }
 
         return lastSeen;
+    }
+
+    private static bool TryFindImmediateArmJoinTail(
+        BoundedGraphWalk<string> queue,
+        HashSet<string> occurrenceSet,
+        NodeDefinition node,
+        string current,
+        string joinKey)
+    {
+        foreach (var edge in node.Edges)
+        {
+            if (edge.Target is not { } target)
+            {
+                continue;
+            }
+
+            if (string.Equals(target, joinKey, StringComparison.Ordinal) && occurrenceSet.Contains(current))
+            {
+                return true;
+            }
+
+            if (!string.Equals(target, joinKey, StringComparison.Ordinal))
+            {
+                queue.TryEnqueue(target);
+            }
+        }
+
+        return false;
     }
 }
 

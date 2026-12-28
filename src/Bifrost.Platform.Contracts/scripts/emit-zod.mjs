@@ -120,8 +120,8 @@ async function loadDocuments() {
         ? `${name}.json: family ${name} must refer to its root type with "$ref": "#/$defs/${name}"`
         : `${name}.json: family ${name} has no root type, so it must not have a $ref`);
     }
-    for (const [member, body] of Object.entries(document.$defs).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
-      add(member, plainRefs(body, name), name);
+    for (const member of Object.keys(document.$defs).sort()) {
+      add(member, plainRefs(document.$defs[member], name), name);
     }
   }
   return { documents, modules, files: onDisk };
@@ -217,16 +217,15 @@ function stronglyConnected(graph) {
       }
     }
 
-    if (low.get(node) === index.get(node)) {
-      const component = [];
-      let member;
-      do {
-        member = stack.pop();
-        onStack.delete(member);
-        component.push(member);
-      } while (member !== node);
-      components.push(component);
-    }
+    if (low.get(node) !== index.get(node)) return;
+    const component = [];
+    let member;
+    do {
+      member = stack.pop();
+      onStack.delete(member);
+      component.push(member);
+    } while (member !== node);
+    components.push(component);
   };
 
   for (const node of [...graph.keys()].sort()) {
@@ -244,12 +243,11 @@ function cycleGroups(graph) {
   for (const component of stronglyConnected(graph)) {
     const selfReferential =
       component.length === 1 && (graph.get(component[0]) ?? new Set()).has(component[0]);
-    if (component.length > 1 || selfReferential) {
-      for (const member of component) {
-        groups.set(member, id);
-      }
-      id += 1;
+    if (component.length === 1 && !selfReferential) continue;
+    for (const member of component) {
+      groups.set(member, id);
     }
+    id += 1;
   }
   return groups;
 }
@@ -294,10 +292,7 @@ function collectReferenceRules(documents, graph) {
         continue;
       }
 
-      const { collection, idField } = declaration;
-      if (typeof collection !== "string" || typeof idField !== "string") {
-        fail(`${owner}.${property}: malformed ${REFERENCE_KEY} (expected { collection, idField })`);
-      }
+      const { collection, idField } = referenceFields(declaration, owner, property);
 
       const pointer = collection.slice(1).split("/");
       const root = resolveReferenceRoot(documents, graph, owner, pointer, collection, property);
@@ -315,6 +310,14 @@ function collectReferenceRules(documents, graph) {
   }
 
   return rules;
+}
+
+function referenceFields(declaration, owner, property) {
+  const { collection, idField } = declaration;
+  if (typeof collection !== "string" || typeof idField !== "string") {
+    fail(`${owner}.${property}: malformed ${REFERENCE_KEY} (expected { collection, idField })`);
+  }
+  return { collection, idField };
 }
 
 function resolveReferenceRoot(documents, graph, owner, pointer, collection, property) {
@@ -362,24 +365,26 @@ function resolveReferenceRoot(documents, graph, owner, pointer, collection, prop
 function reachableFrom(graph) {
   const closure = new Map();
   for (const node of graph.keys()) {
-    const reached = new Set();
-    const queue = [...(graph.get(node) ?? [])];
-    while (queue.length > 0) {
-      const next = queue.pop();
-      if (reached.has(next)) {
-        continue;
-      }
-      reached.add(next);
-      for (const deeper of graph.get(next) ?? []) {
-        if (!reached.has(deeper)) {
-          queue.push(deeper);
-        }
-      }
-    }
-
-    closure.set(node, reached);
+    closure.set(node, reachableTargets(node, graph));
   }
   return closure;
+}
+
+function reachableTargets(node, graph) {
+  const reached = new Set();
+  const queue = [...(graph.get(node) ?? [])];
+  while (queue.length > 0) {
+    const next = queue.pop();
+    if (reached.has(next)) {
+      continue;
+    }
+    reached.add(next);
+    for (const deeper of graph.get(next) ?? []) {
+      if (reached.has(deeper)) continue;
+      queue.push(deeper);
+    }
+  }
+  return reached;
 }
 
 /** The `const`-pinned properties of a document — a discriminator, in practice. */
@@ -397,6 +402,14 @@ function constProperties(document) {
 // JSON Schema -> Zod expression
 // -----------------------------------------------------------------------------
 
+function excludes(left, right) {
+  return (left.required ?? []).some((key) =>
+    !(key in (right.properties ?? {})) ||
+    ((right.required ?? []).includes(key) &&
+      "const" in left.properties[key] && "const" in right.properties[key] &&
+      left.properties[key].const !== right.properties[key].const));
+}
+
 /** Prove disjointness before lowering exclusive oneOf to z.union. */
 function assertDisjoint(arms, context) {
   const resolved = arms.map((arm) => arm.$ref ? context.documents.get(refName(arm.$ref)) : arm);
@@ -408,14 +421,8 @@ function assertDisjoint(arms, context) {
   for (let i = 0; i < resolved.length; i++) {
     for (let j = i + 1; j < resolved.length; j++) {
       const a = resolved[i], b = resolved[j];
-      const excludes = (left, right) => (left.required ?? []).some((key) =>
-        !(key in (right.properties ?? {})) ||
-        ((right.required ?? []).includes(key) &&
-          "const" in left.properties[key] && "const" in right.properties[key] &&
-          left.properties[key].const !== right.properties[key].const));
-      if (!excludes(a, b) && !excludes(b, a)) {
-        fail(`${context.where}: overlapping oneOf arms ${i} and ${j} are unsupported`);
-      }
+      if (excludes(a, b) || excludes(b, a)) continue;
+      fail(`${context.where}: overlapping oneOf arms ${i} and ${j} are unsupported`);
     }
   }
 }
@@ -492,12 +499,22 @@ function assertLinearUnion(arms, context) {
     return;
   }
 
+  const recurses = (schema) => [...directRefs(schema)].some((target) => context.cycles.get(target) === group);
   const owners = new Map();
+  function recordOwner(name, i) {
+    if (owners.has(name)) {
+      fail(
+        `${context.where}: union arms ${owners.get(name)} and ${i} both recurse through '${name}' ` +
+          `and share no const discriminator, so validation would be exponential in nesting depth`);
+    }
+    owners.set(name, i);
+  }
+
   for (const [i, arm] of arms.entries()) {
     const resolved = arm.$ref ? context.documents.get(refName(arm.$ref)) : arm;
     const recursive = arm.$ref
       ? context.cycles.get(refName(arm.$ref)) === group
-      : [...directRefs(arm)].some((target) => context.cycles.get(target) === group);
+      : recurses(arm);
     if (!recursive) {
       continue;
     }
@@ -505,15 +522,8 @@ function assertLinearUnion(arms, context) {
       fail(`${context.where}: recursive union arm ${i} is not an object and the union has no discriminator`);
     }
     for (const [name, schema] of Object.entries(resolved.properties ?? {})) {
-      if (![...directRefs(schema)].some((target) => context.cycles.get(target) === group)) {
-        continue;
-      }
-      if (owners.has(name)) {
-        fail(
-          `${context.where}: union arms ${owners.get(name)} and ${i} both recurse through '${name}' ` +
-            `and share no const discriminator, so validation would be exponential in nesting depth`);
-      }
-      owners.set(name, i);
+      if (!recurses(schema)) continue;
+      recordOwner(name, i);
     }
   }
 }
@@ -1327,9 +1337,8 @@ async function main() {
   }
   for (const [name, targets] of graph) {
     for (const target of targets) {
-      if (!documents.has(target)) {
-        fail(`${name}: $ref to '${target}.json', which is not an emitted schema`);
-      }
+      if (documents.has(target)) continue;
+      fail(`${name}: $ref to '${target}.json', which is not an emitted schema`);
     }
   }
 

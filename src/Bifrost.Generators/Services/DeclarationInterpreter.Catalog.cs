@@ -4,8 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Microsoft.CodeAnalysis.Operations;
+using Bifrost.Analyzers.Shared;
 using Bifrost.Generators.ServiceModel;
+using Microsoft.CodeAnalysis.Operations;
 
 namespace Bifrost.Generators.Services;
 
@@ -114,50 +115,55 @@ internal sealed partial class DeclarationInterpreter
     {
         foreach (var setting in Members(creation))
         {
-            var value = setting.Value;
-            switch (setting.Key)
-            {
-                case "NormalizationVersion":
-                    this.locations["normalizationVersion"] = value.Syntax.GetLocation();
-                    if (!IsAbsent(value))
-                    {
-                        service.NormalizeWith(this.Value<int>(value));
-                    }
-                    break;
-                case "RequiredCapabilities":
-                    this.locations["capabilities"] = value.Syntax.GetLocation();
-                    foreach (var id in Elements(value))
-                    {
-                        service.RequireCapability(this.Value<string>(id));
-                    }
+            this.ApplyServiceOption(service, setting.Key, setting.Value);
+        }
+    }
 
-                    break;
-                case "RoleContracts":
-                    foreach (var item in Elements(value))
-                    {
-                        var contract = Constructed(item);
-                        var role = (ServiceRole)this.ConstructorArg<int>(contract, 0);
-                        this.locations[$"roles/{role}"] = item.Syntax.GetLocation();
-                        service.RequireRole(role, this.ConstructorArg<int>(contract, 1),
-                            Elements(Argument(contract, 2)).Select(this.Value<string>).ToArray());
-                    }
+    private void ApplyServiceOption(ServiceBuilder service, string optionName, IOperation value)
+    {
+        switch (optionName)
+        {
+            case "NormalizationVersion":
+                this.locations["normalizationVersion"] = value.Syntax.GetLocation();
+                if (!IsAbsent(value))
+                {
+                    service.NormalizeWith(this.Value<int>(value));
+                }
 
-                    break;
-                case "Imports":
-                    foreach (var item in Elements(value))
-                    {
-                        var module = Constructed(item);
-                        var key = Constructed(Argument(module, 0));
-                        var name = this.ConstructorArg<string>(key, 0);
-                        var version = this.ConstructorArg<int>(key, 1);
-                        this.locations[$"imports/{name}:{version}"] = item.Syntax.GetLocation();
-                        service.Import(name, version, this.ConstructorArg<string>(module, 1));
-                    }
+                break;
+            case "RequiredCapabilities":
+                this.locations["capabilities"] = value.Syntax.GetLocation();
+                foreach (var id in Elements(value))
+                {
+                    service.RequireCapability(this.Value<string>(id));
+                }
 
-                    break;
-                default:
-                    throw Unsupported(value, "Unsupported service option.");
-            }
+                break;
+            case "RoleContracts":
+                foreach (var item in Elements(value))
+                {
+                    var contract = Constructed(item);
+                    var role = (ServiceRole)this.ConstructorArg<int>(contract, 0);
+                    this.locations[$"roles/{role}"] = item.Syntax.GetLocation();
+                    service.RequireRole(role, this.ConstructorArg<int>(contract, 1),
+                        Elements(Argument(contract, 2)).Select(this.Value<string>).ToArray());
+                }
+
+                break;
+            case "Imports":
+                foreach (var item in Elements(value))
+                {
+                    var module = Constructed(item);
+                    var key = Constructed(Argument(module, 0));
+                    var name = this.ConstructorArg<string>(key, 0);
+                    var version = this.ConstructorArg<int>(key, 1);
+                    this.locations[$"imports/{name}:{version}"] = item.Syntax.GetLocation();
+                    service.Import(name, version, this.ConstructorArg<string>(module, 1));
+                }
+
+                break;
+            default:
+                throw Unsupported(value, "Unsupported service option.");
         }
     }
 
@@ -165,7 +171,7 @@ internal sealed partial class DeclarationInterpreter
     {
         var creation = this.Initializer(property, isStatic: true);
         var pool = service.Pool(this.ConstructorArg<string>(creation, 0));
-        this.locations[$"pools/{pool.Key}"] = property.Locations[0];
+        this.locations[$"pools/{pool.Key}"] = RoslynSymbols.SourceLocationOrNone(property);
         foreach (var setting in Members(creation))
         {
             var value = setting.Value;
@@ -190,23 +196,7 @@ internal sealed partial class DeclarationInterpreter
                     break;
                 case "Tenant":
                 case "FairnessKey":
-                    var selector = Constructed(value);
-                    if (selector.Type is null || !this.HasType(selector.Type, "PoolKeySelector`1"))
-                    {
-                        throw Unsupported(value, "Declare a typed pool key selector with its portable schema.");
-                    }
-
-                    var input = new Schema<object>(this.ConstructorArg<string>(selector, 0));
-                    var binding = this.RouteBinding(Argument(selector, 1), ServiceRole.Dispatcher);
-                    if (setting.Key == "Tenant")
-                    {
-                        pool.TenantSelector = ServiceBuilder.DeclareBinding(binding, PlatformSchemas.Tenant, input.Id);
-                    }
-                    else
-                    {
-                        pool.FairnessSelector = ServiceBuilder.DeclareBinding(binding, PlatformSchemas.FairnessKey, input.Id);
-                    }
-
+                    this.ApplyPoolKeySelector(pool, setting.Key, value);
                     break;
                 default:
                     throw Unsupported(value, "Unsupported pool option.");
@@ -214,6 +204,25 @@ internal sealed partial class DeclarationInterpreter
         }
 
         return pool;
+    }
+
+    private void ApplyPoolKeySelector(PoolBuilder pool, string settingKey, IOperation value)
+    {
+        var selector = Constructed(value);
+        if (selector.Type is null || !this.HasType(selector.Type, "PoolKeySelector`1"))
+        {
+            throw Unsupported(value, "Declare a typed pool key selector with its portable schema.");
+        }
+
+        var input = new Schema<object>(this.ConstructorArg<string>(selector, 0));
+        var binding = this.RouteBinding(Argument(selector, 1), ServiceRole.Dispatcher);
+        if (settingKey == "Tenant")
+        {
+            pool.TenantSelector = ServiceBuilder.DeclareBinding(binding, PlatformSchemas.Tenant, input.Id);
+            return;
+        }
+
+        pool.FairnessSelector = ServiceBuilder.DeclareBinding(binding, PlatformSchemas.FairnessKey, input.Id);
     }
 
     private JobBuilder<object, object> DeclareJob(ServiceBuilder service, IPropertySymbol property, Dictionary<ISymbol, PoolBuilder> pools)
@@ -226,7 +235,7 @@ internal sealed partial class DeclarationInterpreter
             ? this.Value<string>(authored)
             : string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0}.{1}.v{2}", key, role, version);
         var job = service.Job(key, version, new Schema<object>(Schema("InputSchema", "input")), new Schema<object>(Schema("ResultSchema", "result")));
-        this.locations[$"jobs/{job.Key.Name}:{job.Key.Version}"] = property.Locations[0];
+        this.locations[$"jobs/{job.Key.Name}:{job.Key.Version}"] = RoslynSymbols.SourceLocationOrNone(property);
         foreach (var setting in settings)
         {
             var value = setting.Value;
@@ -263,7 +272,7 @@ internal sealed partial class DeclarationInterpreter
                     };
                     break;
                 case "OperationDependencies":
-                    job.MeterOperations(Elements(value).Select(item => this.Value<string>(item)).ToArray());
+                    job.MeterOperations(Elements(value).Select(this.Value<string>).ToArray());
                     break;
                 case "Dependency":
                     job.RequiresDependency(this.Value<string>(value));
@@ -302,7 +311,7 @@ internal sealed partial class DeclarationInterpreter
 
         var key = this.ConstructorArg<string>(creation, 0);
         var generation = this.ConstructorArg<long>(creation, 1);
-        this.locations[$"schedules/{key}:{generation}"] = property.Locations[0];
+        this.locations[$"schedules/{key}:{generation}"] = RoslynSymbols.SourceLocationOrNone(property);
         CadenceDefinition cadence;
         if (relative)
         {
@@ -327,11 +336,9 @@ internal sealed partial class DeclarationInterpreter
         if (Unwrap(target) is IObjectCreationOperation { Type: INamedTypeSymbol { TypeArguments.Length: 2 } created } &&
             this.HasType(created, "WorkflowTarget`2") && created.TypeArguments[0] is INamedTypeSymbol workflow)
         {
-            var identity = this.WorkflowIdentityArguments(workflow);
-            output = identity[2].Value as string ?? throw Invalid(property, "Workflow identity schema argument must be a string.");
-            var workflowName = identity[0].Value as string ?? throw Invalid(property, "Workflow identity name argument must be a string.");
-            var workflowVersion = identity[1].Value is int version ? version : throw Invalid(property, "Workflow identity version argument must be an integer.");
-            schedule = service.ScheduleWorkflow(key, generation, new VersionedKey(workflowName, workflowVersion),
+            var identity = this.WorkflowIdentity(workflow);
+            output = identity.Schema;
+            schedule = service.ScheduleWorkflow(key, generation, new VersionedKey(identity.Name, identity.Version),
                 new Schema<object>(output), cadence);
             emission = new(key, property.Name, request, null, workflow);
         }

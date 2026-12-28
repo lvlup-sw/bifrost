@@ -237,23 +237,26 @@ internal sealed class EquatableOntologyProofInputs : IEquatable<EquatableOntolog
         for (var i = 0; i < trees.Length; i++)
         {
             var candidate = trees[i];
-            var seen = false;
-            for (var j = 0; j < builder.Count; j++)
-            {
-                if (ReferenceEquals(builder[j], candidate))
-                {
-                    seen = true;
-                    break;
-                }
-            }
-
-            if (!seen)
+            if (!ContainsTree(builder, candidate))
             {
                 builder.Add(candidate);
             }
         }
 
         return builder.ToImmutable();
+    }
+
+    private static bool ContainsTree(ImmutableArray<SyntaxTree>.Builder builder, SyntaxTree candidate)
+    {
+        for (var j = 0; j < builder.Count; j++)
+        {
+            if (ReferenceEquals(builder[j], candidate))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool AllActionSourceTreesLive(Compilation compilation, OntologyActionCatalog catalog)

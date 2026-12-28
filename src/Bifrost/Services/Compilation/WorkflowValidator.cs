@@ -883,21 +883,7 @@ internal static partial class GraphValidator
                 continue;
             }
 
-            PushReachableTargets(Items(node.Edges), nodes, pending);
-        }
-    }
-
-    private static void PushReachableTargets(
-        ImmutableArray<EdgeDefinition> edges,
-        Dictionary<string, NodeDefinition> nodes,
-        BoundedGraphWalk<string> pending)
-    {
-        for (var i = 0; i < edges.Length; i++)
-        {
-            if (edges[i]?.Target is { } target && nodes.ContainsKey(target))
-            {
-                pending.TryEnqueue(target);
-            }
+            pending.EnqueueTargets(Items(node.Edges).AsSpan(), nodes);
         }
     }
 

@@ -209,34 +209,10 @@ internal sealed class ProofCatalogDocument
                 continue;
             }
 
-            var coordinates = ImmutableArray<KeyValuePair<string, string>>.Empty;
-            if (contract.RequiredAuthority is { } authority)
+            if (!TryResolveAuthorityCoordinates(byDomain, contract, out var coordinates, out var authorityFailure))
             {
-                if (!byDomain.TryGetValue(contract.Identity.DomainName, out var lattice))
-                {
-                    failures.Add((
-                        contract.Identity,
-                        $"it requires authority '{authority}', but domain "
-                        + $"'{contract.Identity.DomainName}' declares no authority lattice"));
-                    continue;
-                }
-
-                var resolved = lattice.Authorities
-                    .Where(pair => string.Equals(pair.Key, authority, StringComparison.Ordinal))
-                    .Select(pair => pair.Value)
-                    .FirstOrDefault();
-                if (resolved is null)
-                {
-                    failures.Add((
-                        contract.Identity,
-                        $"it requires authority '{authority}', which the "
-                        + $"'{contract.Identity.DomainName}' authority lattice does not define"));
-                    continue;
-                }
-
-                coordinates = resolved
-                    .OrderBy(pair => pair.Key, StringComparer.Ordinal)
-                    .ToImmutableArray();
+                failures.Add((contract.Identity, authorityFailure ?? string.Empty));
+                continue;
             }
 
             actions.Add(ProofCatalogAction.FromLocal(contract, coordinates));
@@ -244,6 +220,43 @@ internal sealed class ProofCatalogDocument
 
         exportFailures = failures.ToImmutable();
         return new ProofCatalogDocument(catalogId, actions.ToImmutable(), lattices);
+    }
+
+    private static bool TryResolveAuthorityCoordinates(
+        IReadOnlyDictionary<string, OntologyAuthorityLattice> byDomain,
+        OntologyActionContract contract,
+        out ImmutableArray<KeyValuePair<string, string>> coordinates,
+        out string? failure)
+    {
+        coordinates = ImmutableArray<KeyValuePair<string, string>>.Empty;
+        failure = null;
+        if (contract.RequiredAuthority is not { } authority)
+        {
+            return true;
+        }
+
+        if (!byDomain.TryGetValue(contract.Identity.DomainName, out var lattice))
+        {
+            failure = $"it requires authority '{authority}', but domain "
+                + $"'{contract.Identity.DomainName}' declares no authority lattice";
+            return false;
+        }
+
+        var resolved = lattice.Authorities
+            .Where(pair => string.Equals(pair.Key, authority, StringComparison.Ordinal))
+            .Select(pair => pair.Value)
+            .FirstOrDefault();
+        if (resolved is null)
+        {
+            failure = $"it requires authority '{authority}', which the "
+                + $"'{contract.Identity.DomainName}' authority lattice does not define";
+            return false;
+        }
+
+        coordinates = resolved
+            .OrderBy(pair => pair.Key, StringComparer.Ordinal)
+            .ToImmutableArray();
+        return true;
     }
 
     /// <summary>Returns this catalog with its content hash stamped.</summary>

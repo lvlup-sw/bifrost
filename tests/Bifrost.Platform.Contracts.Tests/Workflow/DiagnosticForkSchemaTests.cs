@@ -454,21 +454,7 @@ public sealed class DiagnosticForkSchemaTests
         switch (node.ValueKind)
         {
             case JsonValueKind.Object:
-                foreach (var prop in node.EnumerateObject())
-                {
-                    if (prop.Name == "$ref" && prop.Value.ValueKind == JsonValueKind.String)
-                    {
-                        var target = Path.GetFileNameWithoutExtension(prop.Value.GetString());
-                        if (target is not null)
-                        {
-                            acc.Add(target);
-                        }
-                    }
-                    else
-                    {
-                        CollectRefTargets(prop.Value, acc);
-                    }
-                }
+                ProcessEnumerateObject(node, acc);
 
                 break;
             case JsonValueKind.Array:
@@ -478,6 +464,30 @@ public sealed class DiagnosticForkSchemaTests
                 }
 
                 break;
+        }
+
+        static void ProcessEnumerateObject(JsonElement node, ISet<string> acc)
+        {
+            foreach (var prop in node.EnumerateObject())
+            {
+                if (prop.Name == "$ref" && prop.Value.ValueKind == JsonValueKind.String)
+                {
+                    ProcessProp(acc, prop);
+                }
+                else
+                {
+                    CollectRefTargets(prop.Value, acc);
+                }
+            }
+
+            static void ProcessProp(ISet<string> acc, JsonProperty prop)
+            {
+                var target = Path.GetFileNameWithoutExtension(prop.Value.GetString());
+                if (target is not null)
+                {
+                    acc.Add(target);
+                }
+            }
         }
     }
 

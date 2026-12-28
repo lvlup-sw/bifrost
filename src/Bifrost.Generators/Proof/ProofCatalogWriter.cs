@@ -9,7 +9,7 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Linq;
-using System.Security.Cryptography;
+using Bifrost.Buffers;
 using System.Text;
 
 using Bifrost.Analyzers.Proof;
@@ -36,12 +36,6 @@ internal static class ProofCatalogWriter
 {
     /// <summary>The manifest schema version this writer emits and the reader accepts.</summary>
     internal const string SchemaVersion = "1.0";
-
-    private const string HexDigits = "0123456789abcdef";
-    private const int MaxReusableBufferLength = 65536;
-
-    [ThreadStatic]
-    private static byte[]? utf8ScratchBuffer;
 
     /// <summary>
     /// Writes the catalog and stamps it with the SHA-256 of its own unstamped bytes.
@@ -119,61 +113,35 @@ internal static class ProofCatalogWriter
 
         if (!document.AuthorityLattices.IsEmpty)
         {
-            builder.Append(",\"authorities\":[");
-            for (var i = 0; i < document.AuthorityLattices.Length; i++)
-            {
-                if (i > 0)
-                {
-                    builder.Append(',');
-                }
-
-                WriteDomainLattice(builder, document.AuthorityLattices[i]);
-            }
-
-            builder.Append(']');
+            WriteAuthorityLattices(builder, document.AuthorityLattices);
         }
 
         builder.Append('}');
         return builder.ToString();
     }
 
+    private static void WriteAuthorityLattices(
+        StringBuilder builder,
+        ImmutableArray<OntologyAuthorityLattice> lattices)
+    {
+        builder.Append(",\"authorities\":[");
+        for (var i = 0; i < lattices.Length; i++)
+        {
+            if (i > 0)
+            {
+                builder.Append(',');
+            }
+
+            WriteDomainLattice(builder, lattices[i]);
+        }
+
+        builder.Append(']');
+    }
+
     /// <summary>Computes the lowercase-hex SHA-256 of a UTF-8 string.</summary>
     /// <param name="value">The text to hash.</param>
     /// <returns>64 lowercase hex characters.</returns>
-    internal static string Sha256Hex(string value)
-    {
-        using var sha = SHA256.Create();
-        var maxBytes = Encoding.UTF8.GetMaxByteCount(value.Length);
-        byte[] buffer;
-        if (maxBytes <= MaxReusableBufferLength)
-        {
-            var cached = utf8ScratchBuffer;
-            if (cached is null || cached.Length < maxBytes)
-            {
-                cached = new byte[Math.Min(MaxReusableBufferLength, Math.Max(1024, maxBytes * 2))];
-                utf8ScratchBuffer = cached;
-            }
-
-            buffer = cached;
-        }
-        else
-        {
-            buffer = new byte[maxBytes];
-        }
-
-        var actualBytes = Encoding.UTF8.GetBytes(value, 0, value.Length, buffer, 0);
-        var hashBytes = sha.ComputeHash(buffer, 0, actualBytes);
-
-        var hexChars = new char[hashBytes.Length * 2];
-        for (var i = 0; i < hashBytes.Length; i++)
-        {
-            var b = hashBytes[i];
-            hexChars[i * 2] = HexDigits[b >> 4];
-            hexChars[(i * 2) + 1] = HexDigits[b & 0xF];
-        }
-
-        return new string(hexChars);
-    }
+    internal static string Sha256Hex(string value) => Utf8Sha256.HexLower(value);
 
     // requires / ensures are lists on the wire because an action may carry hard
     // and soft requirements. The compilation-local model holds ONE formula for
@@ -217,23 +185,7 @@ internal static class ProofCatalogWriter
 
         if (action.RequiredAuthority is { } authority)
         {
-            builder.Append(",\"authority\":{\"coordinates\":[");
-            for (var i = 0; i < action.AuthorityCoordinates.Length; i++)
-            {
-                if (i > 0)
-                {
-                    builder.Append(',');
-                }
-
-                builder.Append('{');
-                WriteMember(builder, "axis", action.AuthorityCoordinates[i].Key, first: true);
-                WriteMember(builder, "level", action.AuthorityCoordinates[i].Value, first: false);
-                builder.Append('}');
-            }
-
-            builder.Append("],\"sourceAuthorities\":[");
-            WriteString(builder, authority);
-            builder.Append("]}");
+            WriteActionAuthority(builder, authority, action.AuthorityCoordinates);
         }
 
         if (action.CompensatingActionName is { } inverse)
@@ -253,6 +205,36 @@ internal static class ProofCatalogWriter
         }
 
         builder.Append('}');
+    }
+
+    private static void WriteActionAuthority(
+        StringBuilder builder,
+        string authority,
+        ImmutableArray<KeyValuePair<string, string>> coordinates)
+    {
+        builder.Append(",\"authority\":{\"coordinates\":[");
+        WriteCoordinateList(builder, coordinates);
+        builder.Append("],\"sourceAuthorities\":[");
+        WriteString(builder, authority);
+        builder.Append("]}");
+    }
+
+    private static void WriteCoordinateList(
+        StringBuilder builder,
+        ImmutableArray<KeyValuePair<string, string>> coordinates)
+    {
+        for (var i = 0; i < coordinates.Length; i++)
+        {
+            if (i > 0)
+            {
+                builder.Append(',');
+            }
+
+            builder.Append('{');
+            WriteMember(builder, "axis", coordinates[i].Key, first: true);
+            WriteMember(builder, "level", coordinates[i].Value, first: false);
+            builder.Append('}');
+        }
     }
 
     private static void WriteRequirement(StringBuilder builder, OntologyPredicateContract predicate)
@@ -306,20 +288,7 @@ internal static class ProofCatalogWriter
 
             case LogicFormulaKind.All:
             case LogicFormulaKind.Any:
-                builder.Append(formula.Kind == LogicFormulaKind.All
-                    ? "{\"kind\":\"all\",\"predicates\":["
-                    : "{\"kind\":\"any\",\"predicates\":[");
-                for (var i = 0; i < formula.Operands.Length; i++)
-                {
-                    if (i > 0)
-                    {
-                        builder.Append(',');
-                    }
-
-                    WritePredicate(builder, formula.Operands[i]);
-                }
-
-                builder.Append("]}");
+                WriteCompositePredicate(builder, formula);
                 return;
 
             case LogicFormulaKind.BooleanAtom:
@@ -329,6 +298,24 @@ internal static class ProofCatalogWriter
                     $"Predicate kind '{formula.Kind}' is not exportable and must have been "
                     + "refused before the proof catalog writer ran.");
         }
+    }
+
+    private static void WriteCompositePredicate(StringBuilder builder, LogicFormula formula)
+    {
+        builder.Append(formula.Kind == LogicFormulaKind.All
+            ? "{\"kind\":\"all\",\"predicates\":["
+            : "{\"kind\":\"any\",\"predicates\":[");
+        for (var i = 0; i < formula.Operands.Length; i++)
+        {
+            if (i > 0)
+            {
+                builder.Append(',');
+            }
+
+            WritePredicate(builder, formula.Operands[i]);
+        }
+
+        builder.Append("]}");
     }
 
     private static void WriteComparison(
@@ -411,20 +398,7 @@ internal static class ProofCatalogWriter
                 builder.Append(',');
             }
 
-            builder.Append('{');
-            WriteMember(builder, "name", axes[i].Key, first: true);
-            builder.Append(",\"levels\":[");
-            for (var level = 0; level < axes[i].Value.Length; level++)
-            {
-                if (level > 0)
-                {
-                    builder.Append(',');
-                }
-
-                WriteString(builder, axes[i].Value[level]);
-            }
-
-            builder.Append("]}");
+            WriteLatticeAxis(builder, axes[i].Key, axes[i].Value);
         }
 
         builder.Append("],\"authorities\":[");
@@ -438,29 +412,43 @@ internal static class ProofCatalogWriter
                 builder.Append(',');
             }
 
-            builder.Append('{');
-            WriteMember(builder, "name", authorities[i].Key, first: true);
-            builder.Append(",\"coordinates\":[");
-            var coordinates = authorities[i].Value
-                .OrderBy(pair => pair.Key, StringComparer.Ordinal)
-                .ToImmutableArray();
-            for (var c = 0; c < coordinates.Length; c++)
-            {
-                if (c > 0)
-                {
-                    builder.Append(',');
-                }
-
-                builder.Append('{');
-                WriteMember(builder, "axis", coordinates[c].Key, first: true);
-                WriteMember(builder, "level", coordinates[c].Value, first: false);
-                builder.Append('}');
-            }
-
-            builder.Append("],\"explicitImplications\":[]}");
+            WriteLatticeAuthority(builder, authorities[i].Key, authorities[i].Value);
         }
 
         builder.Append("]}}");
+    }
+
+    private static void WriteLatticeAxis(StringBuilder builder, string axisName, ImmutableArray<string> levels)
+    {
+        builder.Append('{');
+        WriteMember(builder, "name", axisName, first: true);
+        builder.Append(",\"levels\":[");
+        for (var level = 0; level < levels.Length; level++)
+        {
+            if (level > 0)
+            {
+                builder.Append(',');
+            }
+
+            WriteString(builder, levels[level]);
+        }
+
+        builder.Append("]}");
+    }
+
+    private static void WriteLatticeAuthority(
+        StringBuilder builder,
+        string authorityName,
+        IReadOnlyDictionary<string, string> coordinateMap)
+    {
+        builder.Append('{');
+        WriteMember(builder, "name", authorityName, first: true);
+        builder.Append(",\"coordinates\":[");
+        var coordinates = coordinateMap
+            .OrderBy(pair => pair.Key, StringComparer.Ordinal)
+            .ToImmutableArray();
+        WriteCoordinateList(builder, coordinates);
+        builder.Append("],\"explicitImplications\":[]}");
     }
 
     private static void WriteMember(StringBuilder builder, string name, string value, bool first)
@@ -480,30 +468,32 @@ internal static class ProofCatalogWriter
         builder.Append('"');
         foreach (var c in value)
         {
-            switch (c)
-            {
-                case '"': builder.Append("\\\""); break;
-                case '\\': builder.Append("\\\\"); break;
-                case '\b': builder.Append("\\b"); break;
-                case '\f': builder.Append("\\f"); break;
-                case '\n': builder.Append("\\n"); break;
-                case '\r': builder.Append("\\r"); break;
-                case '\t': builder.Append("\\t"); break;
-                default:
-                    if (c < ' ')
-                    {
-                        builder.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
-                    }
-                    else
-                    {
-                        builder.Append(c);
-                    }
-
-                    break;
-            }
+            AppendEscapedChar(builder, c);
         }
 
         builder.Append('"');
+    }
+
+    private static void AppendEscapedChar(StringBuilder builder, char c)
+    {
+        switch (c)
+        {
+            case '"': builder.Append("\\\""); return;
+            case '\\': builder.Append("\\\\"); return;
+            case '\b': builder.Append("\\b"); return;
+            case '\f': builder.Append("\\f"); return;
+            case '\n': builder.Append("\\n"); return;
+            case '\r': builder.Append("\\r"); return;
+            case '\t': builder.Append("\\t"); return;
+        }
+
+        if (c < ' ')
+        {
+            builder.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
+            return;
+        }
+
+        builder.Append(c);
     }
 
     internal static string ScalarKindToken(LogicScalarKind kind) => kind switch

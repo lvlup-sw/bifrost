@@ -16,6 +16,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
 
+using Bifrost.Analyzers.Shared;
 using Bifrost.Ontology.ActionLogic;
 using Bifrost.Ontology.Generators.Analyzers;
 
@@ -151,243 +152,25 @@ internal sealed class OntologyActionCatalog
         foreach (var tree in orderedTrees)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var root = tree.GetRoot(cancellationToken);
-            var semanticModel = compilation.GetSemanticModel(tree);
-
-            foreach (var declaration in root.DescendantNodes().OfType<ClassDeclarationSyntax>())
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                var type = semanticModel.GetDeclaredSymbol(declaration, cancellationToken)
-                    as INamedTypeSymbol;
-                if (!DerivesFrom(type, DomainOntologyTypeName))
-                {
-                    continue;
-                }
-
-                var define = declaration.Members.OfType<MethodDeclarationSyntax>()
-                    .FirstOrDefault(method =>
-                        semanticModel.GetDeclaredSymbol(method, cancellationToken)
-                            is IMethodSymbol methodSymbol
-                        && IsDomainOntologyDefineOverride(methodSymbol));
-                if (define is null)
-                {
-                    continue;
-                }
-
-                var defineParameterSyntax = define.ParameterList.Parameters.SingleOrDefault();
-                var defineBuilderParameter = defineParameterSyntax is null
-                    ? null
-                    : semanticModel.GetDeclaredSymbol(
-                        defineParameterSyntax,
-                        cancellationToken) as IParameterSymbol;
-                var domainClosureFailure = GetDefineClosureFailure(
-                    define,
-                    semanticModel,
-                    cancellationToken);
-
-                var hasDomainName = TryGetDomainName(
-                    type!,
-                    compilation,
-                    cancellationToken,
-                    out var domainName);
-                domainName = hasDomainName ? domainName : "<dynamic-domain>";
-                var defineInvocations = define.DescendantNodes()
-                    .OfType<InvocationExpressionSyntax>()
-                    .ToImmutableArray();
-                if (hasDomainName)
-                {
-                    var lattice = ParseAuthorityLattice(
-                        domainName,
-                        defineInvocations,
-                        semanticModel,
-                        defineBuilderParameter,
-                        domainClosureFailure,
-                        cancellationToken);
-                    if (!lattices.TryGetValue(domainName, out var domainLattices))
-                    {
-                        domainLattices = new List<OntologyAuthorityLattice>();
-                        lattices.Add(domainName, domainLattices);
-                    }
-
-                    domainLattices.Add(lattice);
-                }
-
-                foreach (var objectInvocation in defineInvocations)
-                {
-                    if (!TryGetObjectDeclaration(
-                        objectInvocation,
-                        semanticModel,
-                        defineBuilderParameter,
-                        cancellationToken,
-                        out var objectTypeName,
-                        out var configureLambda,
-                        out var objectParameter,
-                        out var objectIdentityFailure))
-                    {
-                        continue;
-                    }
-
-                    var objectModel = configureLambda.SyntaxTree == semanticModel.SyntaxTree
-                        ? semanticModel : compilation.GetSemanticModel(configureLambda.SyntaxTree);
-                    var objectClosureFailure = GetLambdaBuilderClosureFailure(
-                        configureLambda,
-                        objectParameter,
-                        objectModel,
-                        "object configuration",
-                        cancellationToken);
-
-                    foreach (var actionInvocation in configureLambda.DescendantNodes()
-                        .OfType<InvocationExpressionSyntax>())
-                    {
-                        if (!IsActionRoot(
-                            actionInvocation,
-                            objectParameter,
-                            objectModel,
-                            cancellationToken)
-                            || !ActionCompositionAnalyzer.TryParseWorkflowFluentAction(
-                                actionInvocation,
-                                domainName,
-                                objectTypeName,
-                                objectModel,
-                                cancellationToken,
-                                out var parsed))
-                        {
-                            continue;
-                        }
-
-                        actions.Add(OntologyActionContract.FromParsed(
-                            parsed,
-                            domainClosureFailure
-                            ?? objectIdentityFailure
-                            ?? objectClosureFailure
-                            ?? (!hasDomainName && parsed.HasWorkflowBinding
-                                ? "the ontology domain name is not statically closed"
-                                : null)));
-                        InventoryFluentBindings(
-                            actionInvocation,
-                            objectModel,
-                            cancellationToken,
-                            inventoriedBindings);
-                    }
-                }
-
-                foreach (var invocation in defineInvocations)
-                {
-                    if (inventoriedBindings.Contains(invocation)
-                        || !ActionCompositionAnalyzer.TryParseStandaloneWorkflowBinding(
-                            invocation,
-                            semanticModel,
-                            cancellationToken,
-                            out var workflowName,
-                            out var bindingFailure))
-                    {
-                        continue;
-                    }
-
-                    actions.Add(OntologyActionContract.InvalidWorkflowBinding(
-                        domainName,
-                        workflowName,
-                        bindingFailure
-                            ?? (hasDomainName
-                                ? "the workflow binding is not part of one direct Action(...) fluent chain"
-                                : "the ontology domain name is not statically closed"),
-                        invocation.GetLocation()));
-                    inventoriedBindings.Add(invocation);
-                }
-
-                InventoryDirectDescriptorActions(
-                    define,
-                    semanticModel,
-                    domainClosureFailure,
-                    cancellationToken,
-                    actions,
-                    parsedDirectActions);
-            }
-
-            foreach (var creation in root.DescendantNodes().OfType<BaseObjectCreationExpressionSyntax>())
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (parsedDirectActions.Contains(creation)
-                    || semanticModel.GetTypeInfo(creation, cancellationToken).Type?.ToDisplayString()
-                        != ActionDescriptorTypeName
-                    || !ActionCompositionAnalyzer.TryParseWorkflowActionDescriptor(
-                        creation,
-                        semanticModel,
-                        cancellationToken,
-                        out var parsed,
-                        out _))
-                {
-                    continue;
-                }
-
-                parsedDirectActions.Add(creation);
-                if (parsed.HasWorkflowBinding)
-                {
-                    actions.Add(OntologyActionContract.FromParsed(
-                        parsed,
-                        "a direct ActionDescriptor workflow binding is not rooted in "
-                        + "DomainOntology.Define through ObjectTypeFromDescriptor"));
-                }
-            }
-
-            foreach (var withExpression in root.DescendantNodes().OfType<WithExpressionSyntax>())
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (semanticModel.GetTypeInfo(withExpression, cancellationToken).Type?.ToDisplayString()
-                        != ActionDescriptorTypeName
-                    || !TryParseDescriptorWithWorkflowBinding(
-                        withExpression,
-                        semanticModel,
-                        cancellationToken,
-                        out var workflowName,
-                        out var bindingFailure))
-                {
-                    continue;
-                }
-
-                actions.Add(OntologyActionContract.InvalidWorkflowBinding(
-                    "<dynamic-domain>",
-                    workflowName,
-                    bindingFailure
-                        ?? "an ActionDescriptor with-expression cannot be associated with one statically closed action contract",
-                    withExpression.GetLocation()));
-            }
+            ProcessSyntaxTreeDeclarations(
+                tree,
+                compilation,
+                actions,
+                lattices,
+                parsedDirectActions,
+                inventoriedBindings,
+                cancellationToken);
         }
 
         foreach (var tree in orderedTrees)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var root = tree.GetRoot(cancellationToken);
-            var semanticModel = compilation.GetSemanticModel(tree);
-            foreach (var invocation in root.DescendantNodes().OfType<InvocationExpressionSyntax>())
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (inventoriedBindings.Contains(invocation)
-                    || !ActionCompositionAnalyzer.TryParseStandaloneWorkflowBinding(
-                        invocation,
-                        semanticModel,
-                        cancellationToken,
-                        out var workflowName,
-                        out var bindingFailure))
-                {
-                    continue;
-                }
-
-                actions.Add(OntologyActionContract.InvalidWorkflowBinding(
-                    TryGetContainingDomainName(
-                        invocation,
-                        semanticModel,
-                        compilation,
-                        cancellationToken,
-                        out var domainName)
-                            ? domainName
-                            : "<dynamic-domain>",
-                    workflowName,
-                    bindingFailure
-                        ?? "the workflow binding is not part of one direct Action(...) fluent chain",
-                    invocation.GetLocation()));
-                inventoriedBindings.Add(invocation);
-            }
+            CollectFallbackStandaloneBindings(
+                tree,
+                compilation,
+                actions,
+                inventoriedBindings,
+                cancellationToken);
         }
 
         return new OntologyActionCatalog(
@@ -400,6 +183,376 @@ internal sealed class OntologyActionCatalog
                 pair => pair.Key,
                 pair => pair.Value.ToImmutableArray(),
                 StringComparer.Ordinal));
+    }
+
+    private static void ProcessSyntaxTreeDeclarations(
+        SyntaxTree tree,
+        Compilation compilation,
+        List<OntologyActionContract> actions,
+        Dictionary<string, List<OntologyAuthorityLattice>> lattices,
+        HashSet<SyntaxNode> parsedDirectActions,
+        HashSet<InvocationExpressionSyntax> inventoriedBindings,
+        CancellationToken cancellationToken)
+    {
+        var root = tree.GetRoot(cancellationToken);
+        var semanticModel = compilation.GetSemanticModel(tree);
+
+        foreach (var declaration in root.DescendantNodes().OfType<ClassDeclarationSyntax>())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ProcessDomainOntologyDeclaration(
+                declaration,
+                semanticModel,
+                compilation,
+                actions,
+                lattices,
+                parsedDirectActions,
+                inventoriedBindings,
+                cancellationToken);
+        }
+
+        CollectUnrootedActionDescriptors(root, semanticModel, actions, parsedDirectActions, cancellationToken);
+        CollectDescriptorWithBindings(root, semanticModel, actions, cancellationToken);
+    }
+
+    private static void ProcessDomainOntologyDeclaration(
+        ClassDeclarationSyntax declaration,
+        SemanticModel semanticModel,
+        Compilation compilation,
+        List<OntologyActionContract> actions,
+        Dictionary<string, List<OntologyAuthorityLattice>> lattices,
+        HashSet<SyntaxNode> parsedDirectActions,
+        HashSet<InvocationExpressionSyntax> inventoriedBindings,
+        CancellationToken cancellationToken)
+    {
+        var type = semanticModel.GetDeclaredSymbol(declaration, cancellationToken) as INamedTypeSymbol;
+        if (type is null || !DerivesFrom(type, DomainOntologyTypeName))
+        {
+            return;
+        }
+
+        var define = FindDefineMethod(declaration, semanticModel, cancellationToken);
+        if (define is null)
+        {
+            return;
+        }
+
+        var defineParameterSyntax = define.ParameterList.Parameters.SingleOrDefault();
+        var defineBuilderParameter = defineParameterSyntax is null
+            ? null
+            : semanticModel.GetDeclaredSymbol(defineParameterSyntax, cancellationToken) as IParameterSymbol;
+        var domainClosureFailure = GetDefineClosureFailure(define, semanticModel, cancellationToken);
+
+        var hasDomainName = TryGetDomainName(type, compilation, cancellationToken, out var domainName);
+        domainName = hasDomainName ? domainName : "<dynamic-domain>";
+        var defineInvocations = define.DescendantNodes()
+            .OfType<InvocationExpressionSyntax>()
+            .ToImmutableArray();
+        if (hasDomainName)
+        {
+            RecordDomainAuthorityLattice(
+                domainName,
+                defineInvocations,
+                semanticModel,
+                defineBuilderParameter,
+                domainClosureFailure,
+                lattices,
+                cancellationToken);
+        }
+
+        CollectObjectDeclarationActions(
+            defineInvocations,
+            domainName,
+            hasDomainName,
+            domainClosureFailure,
+            defineBuilderParameter,
+            semanticModel,
+            compilation,
+            actions,
+            inventoriedBindings,
+            cancellationToken);
+        CollectUnchainedDefineBindings(
+            defineInvocations,
+            domainName,
+            hasDomainName,
+            semanticModel,
+            actions,
+            inventoriedBindings,
+            cancellationToken);
+        InventoryDirectDescriptorActions(
+            define,
+            semanticModel,
+            domainClosureFailure,
+            cancellationToken,
+            actions,
+            parsedDirectActions);
+    }
+
+    private static MethodDeclarationSyntax? FindDefineMethod(
+        ClassDeclarationSyntax declaration,
+        SemanticModel semanticModel,
+        CancellationToken cancellationToken)
+    {
+        foreach (var method in declaration.Members.OfType<MethodDeclarationSyntax>())
+        {
+            if (semanticModel.GetDeclaredSymbol(method, cancellationToken) is IMethodSymbol methodSymbol
+                && IsDomainOntologyDefineOverride(methodSymbol))
+            {
+                return method;
+            }
+        }
+
+        return null;
+    }
+
+    private static void RecordDomainAuthorityLattice(
+        string domainName,
+        ImmutableArray<InvocationExpressionSyntax> defineInvocations,
+        SemanticModel semanticModel,
+        IParameterSymbol? defineBuilderParameter,
+        string? domainClosureFailure,
+        Dictionary<string, List<OntologyAuthorityLattice>> lattices,
+        CancellationToken cancellationToken)
+    {
+        var lattice = ParseAuthorityLattice(
+            domainName,
+            defineInvocations,
+            semanticModel,
+            defineBuilderParameter,
+            domainClosureFailure,
+            cancellationToken);
+        if (!lattices.TryGetValue(domainName, out var domainLattices))
+        {
+            domainLattices = new List<OntologyAuthorityLattice>();
+            lattices.Add(domainName, domainLattices);
+        }
+
+        domainLattices.Add(lattice);
+    }
+
+    private static void CollectObjectDeclarationActions(
+        ImmutableArray<InvocationExpressionSyntax> defineInvocations,
+        string domainName,
+        bool hasDomainName,
+        string? domainClosureFailure,
+        IParameterSymbol? defineBuilderParameter,
+        SemanticModel semanticModel,
+        Compilation compilation,
+        List<OntologyActionContract> actions,
+        HashSet<InvocationExpressionSyntax> inventoriedBindings,
+        CancellationToken cancellationToken)
+    {
+        foreach (var objectInvocation in defineInvocations)
+        {
+            if (!TryGetObjectDeclaration(
+                objectInvocation,
+                semanticModel,
+                defineBuilderParameter,
+                cancellationToken,
+                out var objectTypeName,
+                out var configureLambda,
+                out var objectParameter,
+                out var objectIdentityFailure))
+            {
+                continue;
+            }
+
+            var objectModel = configureLambda.SyntaxTree == semanticModel.SyntaxTree
+                ? semanticModel
+                : compilation.GetSemanticModel(configureLambda.SyntaxTree);
+            var objectClosureFailure = GetLambdaBuilderClosureFailure(
+                configureLambda,
+                objectParameter,
+                objectModel,
+                "object configuration",
+                cancellationToken);
+            var baseFailure = domainClosureFailure ?? objectIdentityFailure ?? objectClosureFailure;
+            CollectConfiguredLambdaActions(
+                configureLambda,
+                objectParameter,
+                domainName,
+                objectTypeName,
+                hasDomainName,
+                baseFailure,
+                objectModel,
+                actions,
+                inventoriedBindings,
+                cancellationToken);
+        }
+    }
+
+    private static void CollectConfiguredLambdaActions(
+        LambdaExpressionSyntax configureLambda,
+        IParameterSymbol objectParameter,
+        string domainName,
+        string objectTypeName,
+        bool hasDomainName,
+        string? baseFailure,
+        SemanticModel objectModel,
+        List<OntologyActionContract> actions,
+        HashSet<InvocationExpressionSyntax> inventoriedBindings,
+        CancellationToken cancellationToken)
+    {
+        foreach (var actionInvocation in configureLambda.DescendantNodes()
+            .OfType<InvocationExpressionSyntax>())
+        {
+            if (!IsActionRoot(actionInvocation, objectParameter, objectModel, cancellationToken)
+                || !ActionCompositionAnalyzer.TryParseWorkflowFluentAction(
+                    actionInvocation,
+                    domainName,
+                    objectTypeName,
+                    objectModel,
+                    cancellationToken,
+                    out var parsed))
+            {
+                continue;
+            }
+
+            var dynamicDomainFailure = !hasDomainName && parsed.HasWorkflowBinding
+                ? "the ontology domain name is not statically closed"
+                : null;
+            actions.Add(OntologyActionContract.FromParsed(parsed, baseFailure ?? dynamicDomainFailure));
+            InventoryFluentBindings(actionInvocation, objectModel, cancellationToken, inventoriedBindings);
+        }
+    }
+
+    private static void CollectUnchainedDefineBindings(
+        ImmutableArray<InvocationExpressionSyntax> defineInvocations,
+        string domainName,
+        bool hasDomainName,
+        SemanticModel semanticModel,
+        List<OntologyActionContract> actions,
+        HashSet<InvocationExpressionSyntax> inventoriedBindings,
+        CancellationToken cancellationToken)
+    {
+        foreach (var invocation in defineInvocations)
+        {
+            if (inventoriedBindings.Contains(invocation)
+                || !ActionCompositionAnalyzer.TryParseStandaloneWorkflowBinding(
+                    invocation,
+                    semanticModel,
+                    cancellationToken,
+                    out var workflowName,
+                    out var bindingFailure))
+            {
+                continue;
+            }
+
+            var fallbackReason = hasDomainName
+                ? "the workflow binding is not part of one direct Action(...) fluent chain"
+                : "the ontology domain name is not statically closed";
+            actions.Add(OntologyActionContract.InvalidWorkflowBinding(
+                domainName,
+                workflowName,
+                bindingFailure ?? fallbackReason,
+                invocation.GetLocation()));
+            inventoriedBindings.Add(invocation);
+        }
+    }
+
+    private static void CollectUnrootedActionDescriptors(
+        SyntaxNode root,
+        SemanticModel semanticModel,
+        List<OntologyActionContract> actions,
+        HashSet<SyntaxNode> parsedDirectActions,
+        CancellationToken cancellationToken)
+    {
+        foreach (var creation in root.DescendantNodes().OfType<BaseObjectCreationExpressionSyntax>())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (parsedDirectActions.Contains(creation)
+                || semanticModel.GetTypeInfo(creation, cancellationToken).Type?.ToDisplayString()
+                    != ActionDescriptorTypeName
+                || !ActionCompositionAnalyzer.TryParseWorkflowActionDescriptor(
+                    creation,
+                    semanticModel,
+                    cancellationToken,
+                    out var parsed,
+                    out _))
+            {
+                continue;
+            }
+
+            parsedDirectActions.Add(creation);
+            if (parsed.HasWorkflowBinding)
+            {
+                actions.Add(OntologyActionContract.FromParsed(
+                    parsed,
+                    "a direct ActionDescriptor workflow binding is not rooted in "
+                    + "DomainOntology.Define through ObjectTypeFromDescriptor"));
+            }
+        }
+    }
+
+    private static void CollectDescriptorWithBindings(
+        SyntaxNode root,
+        SemanticModel semanticModel,
+        List<OntologyActionContract> actions,
+        CancellationToken cancellationToken)
+    {
+        foreach (var withExpression in root.DescendantNodes().OfType<WithExpressionSyntax>())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (semanticModel.GetTypeInfo(withExpression, cancellationToken).Type?.ToDisplayString()
+                    != ActionDescriptorTypeName
+                || !TryParseDescriptorWithWorkflowBinding(
+                    withExpression,
+                    semanticModel,
+                    cancellationToken,
+                    out var workflowName,
+                    out var bindingFailure))
+            {
+                continue;
+            }
+
+            actions.Add(OntologyActionContract.InvalidWorkflowBinding(
+                "<dynamic-domain>",
+                workflowName,
+                bindingFailure
+                    ?? "an ActionDescriptor with-expression cannot be associated with one statically closed action contract",
+                withExpression.GetLocation()));
+        }
+    }
+
+    private static void CollectFallbackStandaloneBindings(
+        SyntaxTree tree,
+        Compilation compilation,
+        List<OntologyActionContract> actions,
+        HashSet<InvocationExpressionSyntax> inventoriedBindings,
+        CancellationToken cancellationToken)
+    {
+        var root = tree.GetRoot(cancellationToken);
+        var semanticModel = compilation.GetSemanticModel(tree);
+        foreach (var invocation in root.DescendantNodes().OfType<InvocationExpressionSyntax>())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (inventoriedBindings.Contains(invocation)
+                || !ActionCompositionAnalyzer.TryParseStandaloneWorkflowBinding(
+                    invocation,
+                    semanticModel,
+                    cancellationToken,
+                    out var workflowName,
+                    out var bindingFailure))
+            {
+                continue;
+            }
+
+            var resolvedDomain = TryGetContainingDomainName(
+                invocation,
+                semanticModel,
+                compilation,
+                cancellationToken,
+                out var domainName)
+                    ? domainName
+                    : "<dynamic-domain>";
+            actions.Add(OntologyActionContract.InvalidWorkflowBinding(
+                resolvedDomain,
+                workflowName,
+                bindingFailure
+                    ?? "the workflow binding is not part of one direct Action(...) fluent chain",
+                invocation.GetLocation()));
+            inventoriedBindings.Add(invocation);
+        }
     }
 
     internal ImmutableArray<OntologyActionContract> Resolve(ActionIdentity identity) =>
@@ -453,62 +606,74 @@ internal sealed class OntologyActionCatalog
                 continue;
             }
 
-            var descriptorIdentityFailure = TryGetObjectTypeDescriptorIdentity(
+            CollectDescriptorCreationActions(
                 descriptorCreation,
                 semanticModel,
+                domainClosureFailure,
                 cancellationToken,
-                out var descriptorDomainName,
-                out var descriptorObjectTypeName)
-                    ? null
-                    : "the containing ObjectTypeDescriptor identity is dynamic or empty";
-            var actionsInitializerFailure = HasClosedActionsInitializer(
-                descriptorCreation,
-                semanticModel,
-                cancellationToken)
-                    ? null
-                    : "the ObjectTypeDescriptor Actions collection is dynamic or conditionally populated";
-            foreach (var actionCreation in descriptorCreation.DescendantNodes()
-                .OfType<BaseObjectCreationExpressionSyntax>())
+                actions,
+                parsedDirectActions);
+        }
+    }
+
+    private static void CollectDescriptorCreationActions(
+        BaseObjectCreationExpressionSyntax descriptorCreation,
+        SemanticModel semanticModel,
+        string? domainClosureFailure,
+        CancellationToken cancellationToken,
+        List<OntologyActionContract> actions,
+        HashSet<SyntaxNode> parsedDirectActions)
+    {
+        var descriptorIdentityFailure = TryGetObjectTypeDescriptorIdentity(
+            descriptorCreation,
+            semanticModel,
+            cancellationToken,
+            out var descriptorDomainName,
+            out var descriptorObjectTypeName)
+                ? null
+                : "the containing ObjectTypeDescriptor identity is dynamic or empty";
+        var actionsInitializerFailure = HasClosedActionsInitializer(
+            descriptorCreation,
+            semanticModel,
+            cancellationToken)
+                ? null
+                : "the ObjectTypeDescriptor Actions collection is dynamic or conditionally populated";
+
+        foreach (var actionCreation in descriptorCreation.DescendantNodes()
+            .OfType<BaseObjectCreationExpressionSyntax>())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (semanticModel.GetTypeInfo(actionCreation, cancellationToken).Type?.ToDisplayString()
+                    != ActionDescriptorTypeName
+                || !IsInActionsInitializer(
+                    actionCreation,
+                    descriptorCreation,
+                    semanticModel,
+                    cancellationToken)
+                || !parsedDirectActions.Add(actionCreation)
+                || !ActionCompositionAnalyzer.TryParseWorkflowActionDescriptor(
+                    actionCreation,
+                    semanticModel,
+                    cancellationToken,
+                    out var parsed,
+                    out _))
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (semanticModel.GetTypeInfo(actionCreation, cancellationToken).Type?.ToDisplayString()
-                        != ActionDescriptorTypeName
-                    || !IsInActionsInitializer(
-                        actionCreation,
-                        descriptorCreation,
-                        semanticModel,
-                        cancellationToken)
-                    || !parsedDirectActions.Add(actionCreation)
-                    || !ActionCompositionAnalyzer.TryParseWorkflowActionDescriptor(
-                        actionCreation,
-                        semanticModel,
-                        cancellationToken,
-                        out var parsed,
-                        out _))
-                {
-                    continue;
-                }
-
-                var subjectFailure = descriptorIdentityFailure;
-                if (subjectFailure is null
-                    && (!string.Equals(
-                            parsed.DomainName,
-                            descriptorDomainName,
-                            StringComparison.Ordinal)
-                        || !string.Equals(
-                            parsed.ObjectTypeName,
-                            descriptorObjectTypeName,
-                            StringComparison.Ordinal)))
-                {
-                    subjectFailure = $"action subject '{parsed.DomainName}/{parsed.ObjectTypeName}' "
-                        + $"does not match containing ObjectTypeDescriptor subject "
-                        + $"'{descriptorDomainName}/{descriptorObjectTypeName}'";
-                }
-
-                actions.Add(OntologyActionContract.FromParsed(
-                    parsed,
-                    domainClosureFailure ?? actionsInitializerFailure ?? subjectFailure));
+                continue;
             }
+
+            var subjectFailure = descriptorIdentityFailure;
+            if (subjectFailure is null
+                && (!string.Equals(parsed.DomainName, descriptorDomainName, StringComparison.Ordinal)
+                    || !string.Equals(parsed.ObjectTypeName, descriptorObjectTypeName, StringComparison.Ordinal)))
+            {
+                subjectFailure = $"action subject '{parsed.DomainName}/{parsed.ObjectTypeName}' "
+                    + $"does not match containing ObjectTypeDescriptor subject "
+                    + $"'{descriptorDomainName}/{descriptorObjectTypeName}'";
+            }
+
+            actions.Add(OntologyActionContract.FromParsed(
+                parsed,
+                domainClosureFailure ?? actionsInitializerFailure ?? subjectFailure));
         }
     }
 
@@ -581,50 +746,57 @@ internal sealed class OntologyActionCatalog
 
         if (creation.Initializer is not null)
         {
-            foreach (var assignment in creation.Initializer.Expressions
-                .OfType<AssignmentExpressionSyntax>())
-            {
-                if (semanticModel.GetSymbolInfo(assignment.Left, cancellationToken).Symbol
-                        is not IPropertySymbol property
-                    || property.ContainingType.ToDisplayString() != ObjectTypeDescriptorTypeName)
-                {
-                    continue;
-                }
-
-                var constant = semanticModel.GetConstantValue(assignment.Right, cancellationToken);
-                if (property.Name == "DomainName")
-                {
-                    domainName = constant is { HasValue: true, Value: string domainValue }
-                        && !string.IsNullOrWhiteSpace(domainValue)
-                            ? domainValue
-                            : null!;
-                }
-                else if (property.Name == "Name")
-                {
-                    objectTypeName = constant is { HasValue: true, Value: string objectValue }
-                        && !string.IsNullOrWhiteSpace(objectValue)
-                            ? objectValue
-                            : null!;
-                }
-            }
+            ApplyObjectTypeDescriptorInitializer(
+                creation.Initializer,
+                semanticModel,
+                cancellationToken,
+                ref domainName,
+                ref objectTypeName);
         }
 
         return !string.IsNullOrWhiteSpace(domainName)
             && !string.IsNullOrWhiteSpace(objectTypeName);
     }
 
+    private static void ApplyObjectTypeDescriptorInitializer(
+        InitializerExpressionSyntax initializer,
+        SemanticModel semanticModel,
+        CancellationToken cancellationToken,
+        ref string domainName,
+        ref string objectTypeName)
+    {
+        foreach (var assignment in initializer.Expressions.OfType<AssignmentExpressionSyntax>())
+        {
+            if (semanticModel.GetSymbolInfo(assignment.Left, cancellationToken).Symbol
+                    is not IPropertySymbol property
+                || property.ContainingType.ToDisplayString() != ObjectTypeDescriptorTypeName)
+            {
+                continue;
+            }
+
+            var constant = semanticModel.GetConstantValue(assignment.Right, cancellationToken);
+            if (property.Name == "DomainName")
+            {
+                domainName = constant is { HasValue: true, Value: string domainValue }
+                    && !string.IsNullOrWhiteSpace(domainValue)
+                        ? domainValue
+                        : null!;
+            }
+            else if (property.Name == "Name")
+            {
+                objectTypeName = constant is { HasValue: true, Value: string objectValue }
+                    && !string.IsNullOrWhiteSpace(objectValue)
+                        ? objectValue
+                        : null!;
+            }
+        }
+    }
+
     private static bool ReferencesParameter(
         IOperation? operation,
-        IParameterSymbol parameter)
-    {
-        while (operation is IConversionOperation conversion)
-        {
-            operation = conversion.Operand;
-        }
-
-        return operation is IParameterReferenceOperation reference
-            && SymbolEqualityComparer.Default.Equals(reference.Parameter, parameter);
-    }
+        IParameterSymbol parameter) =>
+        RoslynUnwrap.AllConversions(operation) is IParameterReferenceOperation reference
+        && SymbolEqualityComparer.Default.Equals(reference.Parameter, parameter);
 
     private static bool IsInActionsInitializer(
         BaseObjectCreationExpressionSyntax actionCreation,
@@ -741,11 +913,7 @@ internal sealed class OntologyActionCatalog
         ExpressionSyntax current = identifier;
         while (true)
         {
-            while (current.Parent is ParenthesizedExpressionSyntax parenthesized
-                && parenthesized.Expression == current)
-            {
-                current = parenthesized;
-            }
+            current = (ExpressionSyntax)RoslynUnwrap.OutwardTransparentRoot(current);
 
             if (current.Parent is MemberAccessExpressionSyntax member
                 && member.Expression == current
@@ -859,15 +1027,12 @@ internal sealed class OntologyActionCatalog
             return true;
         }
 
-        var operation = semanticModel.GetOperation(unwrapped, cancellationToken);
-        while (operation is IConversionOperation conversion)
-        {
-            operation = conversion.Operand;
-        }
+        var operation = unwrapped is null
+            ? null
+            : RoslynUnwrap.AllConversions(semanticModel.GetOperation(unwrapped, cancellationToken));
 
         if (operation is not ILocalReferenceOperation reference
-            || reference.Local.DeclaringSyntaxReferences.Length != 1
-            || reference.Local.DeclaringSyntaxReferences[0].GetSyntax(cancellationToken)
+            || RoslynSymbols.SingleDeclaration(reference.Local, cancellationToken)
                 is not VariableDeclaratorSyntax declarator
             || declarator.Parent?.Parent is not LocalDeclarationStatementSyntax declaration
             || !ReferenceEquals(declaration.Parent, define.Body)
@@ -889,16 +1054,9 @@ internal sealed class OntologyActionCatalog
         return true;
     }
 
-    private static bool ReferencesLocal(IOperation? operation, ILocalSymbol local)
-    {
-        while (operation is IConversionOperation conversion)
-        {
-            operation = conversion.Operand;
-        }
-
-        return operation is ILocalReferenceOperation reference
-            && SymbolEqualityComparer.Default.Equals(reference.Local, local);
-    }
+    private static bool ReferencesLocal(IOperation? operation, ILocalSymbol local) =>
+        RoslynUnwrap.AllConversions(operation) is ILocalReferenceOperation reference
+        && SymbolEqualityComparer.Default.Equals(reference.Local, local);
 
     private static bool IsDomainOntologyDefineOverride(IMethodSymbol method)
     {
@@ -934,53 +1092,57 @@ internal sealed class OntologyActionCatalog
     {
         foreach (var propertySymbol in type.GetMembers("DomainName")
             .OfType<IPropertySymbol>()
-            .OrderBy(item => item.Locations.FirstOrDefault()?.SourceTree?.FilePath, StringComparer.Ordinal)
-            .ThenBy(item => item.Locations.FirstOrDefault()?.SourceSpan.Start ?? int.MaxValue))
+            .OrderBy(static item => RoslynSymbols.SourceLocationOrNone(item).SourceTree?.FilePath, StringComparer.Ordinal)
+            .ThenBy(static item => RoslynSymbols.SourceLocationOrNone(item) is { IsInSource: true } location
+                ? location.SourceSpan.Start : int.MaxValue))
         {
-            var property = propertySymbol.DeclaringSyntaxReferences
-                .Select(reference => reference.GetSyntax(cancellationToken))
-                .OfType<PropertyDeclarationSyntax>()
-                .FirstOrDefault();
-            if (property is null)
+            if (!RoslynSymbols.TryGetFirstSyntax(propertySymbol, cancellationToken, out PropertyDeclarationSyntax property))
+            {
+                continue;
+            }
+
+            var expression = TryResolveSinglePropertyExpression(property);
+            if (expression is null)
             {
                 continue;
             }
 
             var semanticModel = compilation.GetSemanticModel(property.SyntaxTree);
-            ExpressionSyntax? expression = property.ExpressionBody?.Expression;
-            if (expression is null)
-            {
-                var returnExpressions = property.AccessorList?.Accessors
-                    .Where(accessor => accessor.IsKind(SyntaxKind.GetAccessorDeclaration))
-                    .SelectMany(accessor => accessor.DescendantNodes().OfType<ReturnStatementSyntax>())
-                    .Select(statement => statement.Expression)
-                    .Where(item => item is not null)
-                    .Cast<ExpressionSyntax>()
-                    .ToImmutableArray() ?? ImmutableArray<ExpressionSyntax>.Empty;
-                if (returnExpressions.Length != 1)
-                {
-                    continue;
-                }
-
-                expression = returnExpressions[0];
-            }
-
-            if (expression is null)
+            var value = semanticModel.GetConstantValue(expression, cancellationToken);
+            if (value is not { HasValue: true, Value: string text }
+                || string.IsNullOrWhiteSpace(text))
             {
                 continue;
             }
 
-            var value = semanticModel.GetConstantValue(expression, cancellationToken);
-            if (value is { HasValue: true, Value: string text }
-                && !string.IsNullOrWhiteSpace(text))
-            {
-                domainName = text;
-                return true;
-            }
+            domainName = text;
+            return true;
         }
 
         domainName = null!;
         return false;
+    }
+
+    private static ExpressionSyntax? TryResolveSinglePropertyExpression(PropertyDeclarationSyntax property)
+    {
+        if (property.ExpressionBody?.Expression is { } arrowExpression)
+        {
+            return arrowExpression;
+        }
+
+        if (property.AccessorList is null)
+        {
+            return null;
+        }
+
+        var returnExpressions = property.AccessorList.Accessors
+            .Where(accessor => accessor.IsKind(SyntaxKind.GetAccessorDeclaration))
+            .SelectMany(accessor => accessor.DescendantNodes().OfType<ReturnStatementSyntax>())
+            .Select(statement => statement.Expression)
+            .Where(item => item is not null)
+            .Cast<ExpressionSyntax>()
+            .ToImmutableArray();
+        return returnExpressions.Length == 1 ? returnExpressions[0] : null;
     }
 
     private static bool TryGetContainingDomainName(
@@ -1030,26 +1192,12 @@ internal sealed class OntologyActionCatalog
 
             if (property.Name == "BindingType")
             {
-                var operation = semanticModel.GetOperation(assignment.Right, cancellationToken);
-                while (operation is IConversionOperation conversion)
-                {
-                    operation = conversion.Operand;
-                }
-
-                if (operation is IFieldReferenceOperation field
-                    && field.Field.ContainingType.ToDisplayString() == ActionBindingTypeName)
-                {
-                    bindingTypeMayBeWorkflow = string.Equals(
-                        field.Field.Name,
-                        "Workflow",
-                        StringComparison.Ordinal);
-                }
-                else
-                {
-                    bindingTypeMayBeWorkflow = true;
-                    failureReason ??= "the ActionDescriptor with-expression binding type is dynamic";
-                }
-
+                ApplyDescriptorBindingType(
+                    assignment.Right,
+                    semanticModel,
+                    cancellationToken,
+                    ref bindingTypeMayBeWorkflow,
+                    ref failureReason);
                 continue;
             }
 
@@ -1059,12 +1207,8 @@ internal sealed class OntologyActionCatalog
             }
 
             hasBoundWorkflowAssignment = true;
-            var workflowOperation = semanticModel.GetOperation(assignment.Right, cancellationToken);
-            while (workflowOperation is IConversionOperation conversion)
-            {
-                workflowOperation = conversion.Operand;
-            }
-
+            var workflowOperation = RoslynUnwrap.AllConversions(
+                semanticModel.GetOperation(assignment.Right, cancellationToken));
             if (workflowOperation is not IObjectCreationOperation creation
                 || creation.Type?.ToDisplayString() != WorkflowBindingReferenceTypeName)
             {
@@ -1091,6 +1235,28 @@ internal sealed class OntologyActionCatalog
         }
 
         return hasWorkflowBinding;
+    }
+
+    private static void ApplyDescriptorBindingType(
+        ExpressionSyntax right,
+        SemanticModel semanticModel,
+        CancellationToken cancellationToken,
+        ref bool bindingTypeMayBeWorkflow,
+        ref string? failureReason)
+    {
+        var operation = RoslynUnwrap.AllConversions(semanticModel.GetOperation(right, cancellationToken));
+        if (operation is IFieldReferenceOperation field
+            && field.Field.ContainingType.ToDisplayString() == ActionBindingTypeName)
+        {
+            bindingTypeMayBeWorkflow = string.Equals(
+                field.Field.Name,
+                "Workflow",
+                StringComparison.Ordinal);
+            return;
+        }
+
+        bindingTypeMayBeWorkflow = true;
+        failureReason ??= "the ActionDescriptor with-expression binding type is dynamic";
     }
 
     private static void InventoryFluentBindings(
@@ -1202,8 +1368,7 @@ internal sealed class OntologyActionCatalog
             || model.GetSymbolInfo(member.Expression, cancellationToken).Symbol is not IPropertySymbol
                 { IsStatic: true, SetMethod: null } declaration
             || declaration.ContainingType.StaticConstructors.Any(ctor => !ctor.IsImplicitlyDeclared)
-            || declaration.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(cancellationToken)
-                is not PropertyDeclarationSyntax property)
+            || !RoslynSymbols.TryGetFirstSyntax(declaration, cancellationToken, out PropertyDeclarationSyntax property))
         {
             return null;
         }
@@ -1263,131 +1428,196 @@ internal sealed class OntologyActionCatalog
         foreach (var invocation in invocations)
         {
             var method = semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol as IMethodSymbol;
-            if (method?.ContainingType.ToDisplayString() == OntologyBuilderTypeName
-                && method.Name == "AuthorityAxis")
-            {
-                var operation = semanticModel.GetOperation(invocation, cancellationToken)
-                    as IInvocationOperation;
-                if (defineBuilderParameter is null
-                    || operation is null
-                    || !ReferencesParameter(operation.Instance, defineBuilderParameter))
-                {
-                    continue;
-                }
-
-                if (!TryGetConstantStringArgument(operation, "name", out var axisName)
-                    || !TryGetConstantStringArguments(operation, "levels", out var levels)
-                    || levels.IsEmpty)
-                {
-                    invalidReason ??= "an authority axis is dynamic or empty";
-                    continue;
-                }
-
-                if (levels.Distinct(StringComparer.Ordinal).Count() != levels.Length)
-                {
-                    invalidReason ??= $"authority axis '{axisName}' contains duplicate levels";
-                }
-
-                if (axes.ContainsKey(axisName))
-                {
-                    invalidReason ??= $"authority axis '{axisName}' is duplicated";
-                }
-                else
-                {
-                    axes.Add(axisName, levels);
-                }
-
-                continue;
-            }
-
-            var authorityOperation = semanticModel.GetOperation(invocation, cancellationToken)
-                as IInvocationOperation;
-            if (method?.ContainingType.ToDisplayString() != OntologyBuilderTypeName
-                || method.Name != "Authority"
-                || defineBuilderParameter is null
-                || authorityOperation is null
-                || !ReferencesParameter(authorityOperation.Instance, defineBuilderParameter))
+            if (method?.ContainingType.ToDisplayString() != OntologyBuilderTypeName)
             {
                 continue;
             }
 
-            if (!TryGetConstantStringArgument(
-                authorityOperation,
-                "name",
-                out var authorityName))
+            if (method.Name == "AuthorityAxis")
             {
-                invalidReason ??= "an authority name is dynamic or empty";
+                ProcessAuthorityAxisInvocation(
+                    invocation,
+                    semanticModel,
+                    defineBuilderParameter,
+                    axes,
+                    ref invalidReason,
+                    cancellationToken);
                 continue;
             }
 
-            var coordinates = new Dictionary<string, string>(StringComparer.Ordinal);
-            ExpressionSyntax current = invocation;
-            while (current.Parent is MemberAccessExpressionSyntax member
-                && member.Expression == current
-                && member.Parent is InvocationExpressionSyntax chained)
+            if (method.Name == "Authority")
             {
-                var chainedMethod = semanticModel.GetSymbolInfo(chained, cancellationToken).Symbol as IMethodSymbol;
-                var chainedOperation = semanticModel.GetOperation(chained, cancellationToken)
-                    as IInvocationOperation;
-                if (chainedMethod?.Name == "At")
-                {
-                    if (chainedOperation is null
-                        || !TryGetConstantStringArgument(
-                            chainedOperation,
-                            "axisName",
-                            out var coordinateAxis)
-                        || !TryGetConstantStringArgument(
-                            chainedOperation,
-                            "levelName",
-                            out var coordinateLevel))
-                    {
-                        invalidReason ??= $"authority '{authorityName}' has a dynamic axis or level";
-                        current = chained;
-                        continue;
-                    }
-
-                    if (coordinates.ContainsKey(coordinateAxis))
-                    {
-                        invalidReason ??= $"authority '{authorityName}' repeats axis '{coordinateAxis}'";
-                    }
-                    else
-                    {
-                        coordinates.Add(coordinateAxis, coordinateLevel);
-                    }
-                }
-
-                current = chained;
-            }
-
-            if (authorities.ContainsKey(authorityName))
-            {
-                invalidReason ??= $"authority '{authorityName}' is duplicated";
-            }
-            else
-            {
-                authorities.Add(authorityName, coordinates);
+                ProcessAuthorityInvocation(
+                    invocation,
+                    semanticModel,
+                    defineBuilderParameter,
+                    authorities,
+                    ref invalidReason,
+                    cancellationToken);
             }
         }
 
         foreach (var authority in authorities)
         {
-            if (!new HashSet<string>(authority.Value.Keys, StringComparer.Ordinal).SetEquals(axes.Keys))
-            {
-                invalidReason ??= $"authority '{authority.Key}' does not name every axis";
-                continue;
-            }
-
-            foreach (var coordinate in authority.Value)
-            {
-                if (!axes.TryGetValue(coordinate.Key, out var levels)
-                    || !levels.Contains(coordinate.Value, StringComparer.Ordinal))
-                {
-                    invalidReason ??= $"authority '{authority.Key}' names unknown level '{coordinate.Value}'";
-                }
-            }
+            ValidateAuthorityCoordinates(authority.Key, authority.Value, axes, ref invalidReason);
         }
 
         return new OntologyAuthorityLattice(domainName, axes, authorities, invalidReason);
+    }
+
+    private static void ProcessAuthorityAxisInvocation(
+        InvocationExpressionSyntax invocation,
+        SemanticModel semanticModel,
+        IParameterSymbol? defineBuilderParameter,
+        Dictionary<string, ImmutableArray<string>> axes,
+        ref string? invalidReason,
+        CancellationToken cancellationToken)
+    {
+        var operation = semanticModel.GetOperation(invocation, cancellationToken) as IInvocationOperation;
+        if (defineBuilderParameter is null
+            || operation is null
+            || !ReferencesParameter(operation.Instance, defineBuilderParameter))
+        {
+            return;
+        }
+
+        if (!TryGetConstantStringArgument(operation, "name", out var axisName)
+            || !TryGetConstantStringArguments(operation, "levels", out var levels)
+            || levels.IsEmpty)
+        {
+            invalidReason ??= "an authority axis is dynamic or empty";
+            return;
+        }
+
+        if (levels.Distinct(StringComparer.Ordinal).Count() != levels.Length)
+        {
+            invalidReason ??= $"authority axis '{axisName}' contains duplicate levels";
+        }
+
+        if (axes.ContainsKey(axisName))
+        {
+            invalidReason ??= $"authority axis '{axisName}' is duplicated";
+            return;
+        }
+
+        axes.Add(axisName, levels);
+    }
+
+    private static void ProcessAuthorityInvocation(
+        InvocationExpressionSyntax invocation,
+        SemanticModel semanticModel,
+        IParameterSymbol? defineBuilderParameter,
+        Dictionary<string, Dictionary<string, string>> authorities,
+        ref string? invalidReason,
+        CancellationToken cancellationToken)
+    {
+        var authorityOperation = semanticModel.GetOperation(invocation, cancellationToken) as IInvocationOperation;
+        if (defineBuilderParameter is null
+            || authorityOperation is null
+            || !ReferencesParameter(authorityOperation.Instance, defineBuilderParameter))
+        {
+            return;
+        }
+
+        if (!TryGetConstantStringArgument(authorityOperation, "name", out var authorityName))
+        {
+            invalidReason ??= "an authority name is dynamic or empty";
+            return;
+        }
+
+        var coordinates = CollectAuthorityCoordinates(
+            invocation,
+            authorityName,
+            semanticModel,
+            ref invalidReason,
+            cancellationToken);
+
+        if (authorities.ContainsKey(authorityName))
+        {
+            invalidReason ??= $"authority '{authorityName}' is duplicated";
+            return;
+        }
+
+        authorities.Add(authorityName, coordinates);
+    }
+
+    private static Dictionary<string, string> CollectAuthorityCoordinates(
+        InvocationExpressionSyntax invocation,
+        string authorityName,
+        SemanticModel semanticModel,
+        ref string? invalidReason,
+        CancellationToken cancellationToken)
+    {
+        var coordinates = new Dictionary<string, string>(StringComparer.Ordinal);
+        ExpressionSyntax current = invocation;
+        while (current.Parent is MemberAccessExpressionSyntax member
+            && member.Expression == current
+            && member.Parent is InvocationExpressionSyntax chained)
+        {
+            var chainedMethod = semanticModel.GetSymbolInfo(chained, cancellationToken).Symbol as IMethodSymbol;
+            if (chainedMethod?.Name == "At")
+            {
+                RecordAuthorityCoordinate(
+                    chained,
+                    authorityName,
+                    semanticModel,
+                    coordinates,
+                    ref invalidReason,
+                    cancellationToken);
+            }
+
+            current = chained;
+        }
+
+        return coordinates;
+    }
+
+    private static void RecordAuthorityCoordinate(
+        InvocationExpressionSyntax chained,
+        string authorityName,
+        SemanticModel semanticModel,
+        Dictionary<string, string> coordinates,
+        ref string? invalidReason,
+        CancellationToken cancellationToken)
+    {
+        var chainedOperation = semanticModel.GetOperation(chained, cancellationToken) as IInvocationOperation;
+        if (chainedOperation is null
+            || !TryGetConstantStringArgument(chainedOperation, "axisName", out var coordinateAxis)
+            || !TryGetConstantStringArgument(chainedOperation, "levelName", out var coordinateLevel))
+        {
+            invalidReason ??= $"authority '{authorityName}' has a dynamic axis or level";
+            return;
+        }
+
+        if (coordinates.ContainsKey(coordinateAxis))
+        {
+            invalidReason ??= $"authority '{authorityName}' repeats axis '{coordinateAxis}'";
+            return;
+        }
+
+        coordinates.Add(coordinateAxis, coordinateLevel);
+    }
+
+    private static void ValidateAuthorityCoordinates(
+        string authorityName,
+        Dictionary<string, string> coordinates,
+        Dictionary<string, ImmutableArray<string>> axes,
+        ref string? invalidReason)
+    {
+        if (!new HashSet<string>(coordinates.Keys, StringComparer.Ordinal).SetEquals(axes.Keys))
+        {
+            invalidReason ??= $"authority '{authorityName}' does not name every axis";
+            return;
+        }
+
+        foreach (var coordinate in coordinates)
+        {
+            if (!axes.TryGetValue(coordinate.Key, out var levels)
+                || !levels.Contains(coordinate.Value, StringComparer.Ordinal))
+            {
+                invalidReason ??= $"authority '{authorityName}' names unknown level '{coordinate.Value}'";
+            }
+        }
     }
 
     private static bool TryGetConstantStringArgument(
@@ -1396,14 +1626,13 @@ internal sealed class OntologyActionCatalog
         out string value)
     {
         var argument = operation.Arguments.FirstOrDefault(item => item.Parameter?.Name == parameterName);
-        if (argument is null
-            || !TryGetConstantString(argument.Value, out value))
+        if (argument is not null && TryGetConstantString(argument.Value, out value))
         {
-            value = null!;
-            return false;
+            return true;
         }
 
-        return true;
+        value = null!;
+        return false;
     }
 
     private static bool TryGetConstantStringArguments(
@@ -1414,11 +1643,13 @@ internal sealed class OntologyActionCatalog
         var builder = ImmutableArray.CreateBuilder<string>();
         foreach (var argument in operation.Arguments.Where(item => item.Parameter?.Name == parameterName))
         {
-            if (!TryAppendConstantStrings(argument.Value, builder))
+            if (TryAppendConstantStrings(argument.Value, builder))
             {
-                values = default;
-                return false;
+                continue;
             }
+
+            values = default;
+            return false;
         }
 
         values = builder.ToImmutable();
@@ -1429,12 +1660,13 @@ internal sealed class OntologyActionCatalog
         IOperation operation,
         ImmutableArray<string>.Builder builder)
     {
-        while (operation is IConversionOperation conversion)
+        var unwrapped = RoslynUnwrap.AllConversions(operation);
+        if (unwrapped is null)
         {
-            operation = conversion.Operand;
+            return false;
         }
 
-        if (operation is IArrayCreationOperation { Initializer: { } initializer })
+        if (unwrapped is IArrayCreationOperation { Initializer: { } initializer })
         {
             foreach (var element in initializer.ElementValues)
             {
@@ -1447,7 +1679,7 @@ internal sealed class OntologyActionCatalog
             return true;
         }
 
-        if (!TryGetConstantString(operation, out var value))
+        if (!TryGetConstantString(unwrapped, out var value))
         {
             return false;
         }
@@ -1458,12 +1690,9 @@ internal sealed class OntologyActionCatalog
 
     private static bool TryGetConstantString(IOperation operation, out string value)
     {
-        while (operation is IConversionOperation conversion)
-        {
-            operation = conversion.Operand;
-        }
-
-        if (operation.ConstantValue is { HasValue: true, Value: string text }
+        var unwrapped = RoslynUnwrap.AllConversions(operation);
+        if (unwrapped is not null
+            && unwrapped.ConstantValue is { HasValue: true, Value: string text }
             && !string.IsNullOrWhiteSpace(text))
         {
             value = text;
@@ -1474,15 +1703,8 @@ internal sealed class OntologyActionCatalog
         return false;
     }
 
-    private static ExpressionSyntax? Unwrap(ExpressionSyntax? expression)
-    {
-        while (expression is ParenthesizedExpressionSyntax parenthesized)
-        {
-            expression = parenthesized.Expression;
-        }
-
-        return expression;
-    }
+    private static ExpressionSyntax? Unwrap(ExpressionSyntax? expression) =>
+        RoslynUnwrap.Parens(expression);
 }
 
 internal sealed class OntologyActionContract
@@ -1827,12 +2049,14 @@ internal sealed class OntologyAuthorityLattice
         {
             var candidateRank = candidatesResolved.Max(item => axis.Value.IndexOf(item[axis.Key]));
             var boundRank = axis.Value.IndexOf(bound[axis.Key]);
-            if (candidateRank > boundRank)
+            if (candidateRank <= boundRank)
             {
-                isAtMost = false;
-                failureReason = null;
-                return true;
+                continue;
             }
+
+            isAtMost = false;
+            failureReason = null;
+            return true;
         }
 
         isAtMost = true;

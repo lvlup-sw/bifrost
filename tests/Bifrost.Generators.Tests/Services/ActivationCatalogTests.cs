@@ -94,6 +94,11 @@ public sealed class ActivationCatalogTests
 
         foreach (var role in Enum.GetValues<ServiceRole>())
         {
+            await ProcessRoleAsync(typed, wire, role);
+        }
+
+        static async ValueTask ProcessRoleAsync(CompiledService typed, CompiledService wire, ServiceRole role)
+        {
             var artifact = typed.JobsFor(role);
             var wireJson = RoleArtifacts.Write(wire.JobsFor(role));
             await Assert.That(wireJson).IsEqualTo(RoleArtifacts.Write(artifact));

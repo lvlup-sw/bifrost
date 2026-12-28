@@ -17,13 +17,7 @@ public static class ScheduleOperatorRules
             (action != ScheduleOperatorActionV1.Replace || command.TargetGeneration > command.ExpectedGeneration) &&
             (action == ScheduleOperatorActionV1.Trigger ? Named(command.RequestId) : command.RequestId is null) &&
             (action == ScheduleOperatorActionV1.Occurrence ? Named(command.OccurrenceId) : command.OccurrenceId is null) &&
-            (action == ScheduleOperatorActionV1.History ? command.After is not < 0 && command.Limit is not (< 1 or > 100) &&
-                (command.After is not > 0 || command.HistoryId is not null) && (command.HistoryId is null || Guid.TryParseExact(command.HistoryId, "D", out _)) :
-                command.After is null && command.HistoryId is null &&
-                (action == ScheduleOperatorActionV1.Occurrences ? command.Limit is not (< 1 or > 100) : command.Limit is null)) &&
-            (action == ScheduleOperatorActionV1.Occurrences
-                ? (command.Status is null || Enum.IsDefined(command.Status.Value)) && command.Cursor is null or { Length: > 0 and <= 1024 }
-                : command.Status is null && command.Cursor is null);
+            HasValidPagination(command, action);
     }
 
     /// <summary>Validates an exact lookup or a bounded directory seek.</summary>
@@ -34,6 +28,30 @@ public static class ScheduleOperatorRules
             (query.Name is not null ? Identifier(query.Name) && query.Cursor is null && query.Limit is null && query.AllTenants != true :
                 query.Limit is not (< 1 or > 100) && (query.Cursor is null or { Length: > 0 and <= 2048 }));
     }
+
+    private static bool HasValidPagination(ScheduleOperatorRequestV1 command, ScheduleOperatorActionV1 action) =>
+        action switch
+        {
+            ScheduleOperatorActionV1.History =>
+                command.After is not < 0
+                && command.Limit is not (< 1 or > 100)
+                && (command.After is not > 0 || command.HistoryId is not null)
+                && (command.HistoryId is null || Guid.TryParseExact(command.HistoryId, "D", out _))
+                && command.Status is null
+                && command.Cursor is null,
+            ScheduleOperatorActionV1.Occurrences =>
+                command.After is null
+                && command.HistoryId is null
+                && command.Limit is not (< 1 or > 100)
+                && (command.Status is null || Enum.IsDefined(command.Status.Value))
+                && command.Cursor is null or { Length: > 0 and <= 1024 },
+            _ =>
+                command.After is null
+                && command.HistoryId is null
+                && command.Limit is null
+                && command.Status is null
+                && command.Cursor is null,
+        };
 
     private static bool Identifier(string? value) => value is { Length: > 0 and <= 128 } &&
         char.IsAsciiLetterOrDigit(value[0]) && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or ':' or '-');

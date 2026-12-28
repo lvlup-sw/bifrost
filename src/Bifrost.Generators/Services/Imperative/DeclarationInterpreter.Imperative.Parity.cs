@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Analyzers.Shared;
 using Bifrost.Generators.ServiceModel;
 using Bifrost.Generators.ServiceModel.Compilation;
 using Microsoft.CodeAnalysis;
@@ -133,14 +134,16 @@ internal sealed partial class DeclarationInterpreter
                 throw ImperativeFlowError(section.Labels[0], $"Duplicate DispatchOutcome case '{edgeKind}'.");
             }
 
-            var armStatements = section.Statements.ToList();
-            if (armStatements.Count > 0 && armStatements[armStatements.Count - 1] is BreakStatementSyntax)
+            var armStatements = section.Statements;
+            var start = 0;
+            var end = armStatements.Count;
+            if (end > 0 && armStatements[end - 1] is BreakStatementSyntax)
             {
-                armStatements.RemoveAt(armStatements.Count - 1);
+                end--;
             }
 
             BindingReference? edgeReducer = null;
-            if (armStatements.Count > 0 &&
+            if (end > 0 &&
                 armStatements[0] is ExpressionStatementSyntax firstExpr &&
                 Unwrap(this.Operation(firstExpr.Expression)) is ISimpleAssignmentOperation assign &&
                 assign.Target is IParameterReferenceOperation targetParam &&
@@ -149,35 +152,21 @@ internal sealed partial class DeclarationInterpreter
             {
                 edgeReducer = this.LowerImperativeDispatchOutcomeReducer(
                     ictx, key, roleName, assign.Value, state, payloadSchema, payloadType, patternLocal, edgeKind == EdgeKind.Success);
-                armStatements.RemoveAt(0);
+                start++;
             }
 
-            string? target;
-            if (armStatements.Count == 0)
-            {
-                target = continuation;
-            }
-            else if (armStatements.Count == 1 &&
-                armStatements[0] is ReturnStatementSyntax { Expression: { } retExpr } &&
-                Unwrap(this.Operation(retExpr)) is IInvocationOperation retCall &&
-                this.IsWorkflowContextCall(retCall, ictx) &&
-                retCall.TargetMethod.Name is "Finish" or "Emit")
-            {
-                target = this.LowerImperativeTerminalCall(retCall, ictx, out var retStateArg);
-                if (edgeReducer is not null && retStateArg is not null)
-                {
-                    target = this.LowerTerminalState(ictx, target, retStateArg);
-                }
-                else if (retStateArg is not null && !this.IsUnmodifiedStateParameter(retStateArg, ictx))
-                {
-                    edgeReducer = this.LowerImperativeDispatchOutcomeReducer(
-                        ictx, key, roleName, retStateArg, state, payloadSchema, payloadType, patternLocal, edgeKind == EdgeKind.Success);
-                }
-            }
-            else
-            {
-                target = this.LowerImperativeStatements(armStatements, continuation, ictx);
-            }
+            var target = this.LowerDispatchOutcomeArmTarget(
+                ictx,
+                key,
+                roleName,
+                state,
+                payloadSchema,
+                payloadType,
+                patternLocal,
+                edgeKind,
+                armStatements.Skip(start).Take(end - start).ToList(),
+                continuation,
+                ref edgeReducer);
 
             if (edgeKind == EdgeKind.Success && edgeReducer is null)
             {
@@ -204,32 +193,53 @@ internal sealed partial class DeclarationInterpreter
         return true;
     }
 
+    private string? LowerDispatchOutcomeArmTarget(
+        ImperativeContext ictx,
+        string key,
+        string roleName,
+        string state,
+        string payloadSchema,
+        ITypeSymbol payloadType,
+        ILocalSymbol? patternLocal,
+        EdgeKind edgeKind,
+        List<StatementSyntax> armStatements,
+        string? continuation,
+        ref BindingReference? edgeReducer)
+    {
+        if (armStatements.Count == 0)
+        {
+            return continuation;
+        }
+
+        if (armStatements.Count == 1 &&
+            armStatements[0] is ReturnStatementSyntax { Expression: { } retExpr } &&
+            Unwrap(this.Operation(retExpr)) is IInvocationOperation retCall &&
+            this.IsWorkflowContextCall(retCall, ictx) &&
+            retCall.TargetMethod.Name is "Finish" or "Emit")
+        {
+            var target = this.LowerImperativeTerminalCall(retCall, ictx, out var retStateArg);
+            if (edgeReducer is not null && retStateArg is not null)
+            {
+                return this.LowerTerminalState(ictx, target, retStateArg);
+            }
+
+            if (retStateArg is not null && !this.IsUnmodifiedStateParameter(retStateArg, ictx))
+            {
+                edgeReducer = this.LowerImperativeDispatchOutcomeReducer(
+                    ictx, key, roleName, retStateArg, state, payloadSchema, payloadType, patternLocal, edgeKind == EdgeKind.Success);
+            }
+
+            return target;
+        }
+
+        return this.LowerImperativeStatements(armStatements, continuation, ictx);
+    }
+
     private (EdgeKind Kind, string Label, string Role, string PayloadSchema, ITypeSymbol PayloadType, ILocalSymbol? PatternLocal)
         ResolveDispatchOutcomePattern(SwitchLabelSyntax label, ITypeSymbol resultType, string resultSchema)
     {
         var model = this.compilation.GetSemanticModel(label.SyntaxTree);
-        ITypeSymbol? matchedType = null;
-        ILocalSymbol? patternLocal = null;
-
-        if (label is CasePatternSwitchLabelSyntax patternLabel)
-        {
-            if (patternLabel.Pattern is DeclarationPatternSyntax declPattern)
-            {
-                matchedType = model.GetTypeInfo(declPattern.Type, this.cancellationToken).Type;
-                if (declPattern.Designation is SingleVariableDesignationSyntax single)
-                {
-                    patternLocal = model.GetDeclaredSymbol(single, this.cancellationToken) as ILocalSymbol;
-                }
-            }
-            else if (patternLabel.Pattern is TypePatternSyntax typePattern)
-            {
-                matchedType = model.GetTypeInfo(typePattern.Type, this.cancellationToken).Type;
-            }
-        }
-        else if (label is CaseSwitchLabelSyntax caseLabel)
-        {
-            matchedType = model.GetTypeInfo(caseLabel.Value, this.cancellationToken).Type;
-        }
+        var matchedType = this.ResolveSwitchLabelPatternType(label, model, out var patternLocal);
 
         if (matchedType is not INamedTypeSymbol named ||
             named.ContainingType is null ||
@@ -257,6 +267,35 @@ internal sealed partial class DeclarationInterpreter
         };
     }
 
+    private ITypeSymbol? ResolveSwitchLabelPatternType(
+        SwitchLabelSyntax label,
+        SemanticModel model,
+        out ILocalSymbol? patternLocal)
+    {
+        patternLocal = null;
+        if (label is CasePatternSwitchLabelSyntax { Pattern: DeclarationPatternSyntax declPattern })
+        {
+            if (declPattern.Designation is SingleVariableDesignationSyntax single)
+            {
+                patternLocal = model.GetDeclaredSymbol(single, this.cancellationToken) as ILocalSymbol;
+            }
+
+            return model.GetTypeInfo(declPattern.Type, this.cancellationToken).Type;
+        }
+
+        if (label is CasePatternSwitchLabelSyntax { Pattern: TypePatternSyntax typePattern })
+        {
+            return model.GetTypeInfo(typePattern.Type, this.cancellationToken).Type;
+        }
+
+        if (label is CaseSwitchLabelSyntax caseLabel)
+        {
+            return model.GetTypeInfo(caseLabel.Value, this.cancellationToken).Type;
+        }
+
+        return null;
+    }
+
     private BindingReference LowerImperativeDispatchOutcomeReducer(
         ImperativeContext ictx,
         string nodeKey,
@@ -277,20 +316,18 @@ internal sealed partial class DeclarationInterpreter
             unwrapped.Type ?? throw ImperativeUnsupported(unwrapped.Syntax),
             op =>
             {
-                if (patternLocal is not null)
+                if (patternLocal is not null
+                    && op is IPropertyReferenceOperation { Instance: ILocalReferenceOperation localRef } prop
+                    && AuthoringSymbols.Is(localRef.Local, patternLocal)
+                    && ((isSucceeded && prop.Property.Name is "Result" or "Value") ||
+                        (!isSucceeded && prop.Property.Name is "Failure" or "Cancellation" or "Supersession" or "Review")))
                 {
-                    if (op is IPropertyReferenceOperation { Instance: ILocalReferenceOperation localRef } prop &&
-                        AuthoringSymbols.Is(localRef.Local, patternLocal) &&
-                        ((isSucceeded && prop.Property.Name is "Result" or "Value") ||
-                         (!isSucceeded && prop.Property.Name is "Failure" or "Cancellation" or "Supersession" or "Review")))
-                    {
-                        return new CheckedInlineExpression.Node(
-                            OperationKind.ParameterReference,
-                            payloadType,
-                            [],
-                            Symbol: patternLocal,
-                            Constant: ictx.ReducerParameter("outcome"));
-                    }
+                    return new CheckedInlineExpression.Node(
+                        OperationKind.ParameterReference,
+                        payloadType,
+                        [],
+                        Symbol: patternLocal,
+                        Constant: ictx.ReducerParameter("outcome"));
                 }
 
                 return this.SubstituteImperativeOperation(op, ictx, signalLocal: null);
@@ -403,38 +440,42 @@ internal sealed partial class DeclarationInterpreter
             return null;
         }
 
-        if (ServiceArgByName(dispatchCall, "onSuccess") is { } onSuccessArg && !IsNullConstant(onSuccessArg))
+        if (ServiceArgByName(dispatchCall, "onSuccess") is not { } onSuccessArg || IsNullConstant(onSuccessArg))
         {
-            var target = Unwrap(onSuccessArg) is IDelegateCreationOperation dc ? dc.Target : Unwrap(onSuccessArg);
-            IOperation? reducerBody = target switch
-            {
-                IAnonymousFunctionOperation lambda => lambda.Body,
-                IMethodReferenceOperation methodRef when
-                    methodRef.Method.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax(this.cancellationToken) is MethodDeclarationSyntax mSyntax =>
-                    this.compilation.GetSemanticModel(mSyntax.SyntaxTree).GetOperation(mSyntax, this.cancellationToken),
-                _ => null,
-            };
+            return null;
+        }
 
-            var result = target switch
-            {
-                IAnonymousFunctionOperation lambda => lambda.Symbol.Parameters.LastOrDefault(),
-                IMethodReferenceOperation method => method.Method.Parameters.LastOrDefault(),
-                _ => null,
-            };
+        var target = Unwrap(onSuccessArg) is IDelegateCreationOperation dc ? dc.Target : Unwrap(onSuccessArg);
+        IOperation? reducerBody = target switch
+        {
+            IAnonymousFunctionOperation lambda => lambda.Body,
+            IMethodReferenceOperation methodRef when
+                RoslynSymbols.SingleDeclaration(methodRef.Method, this.cancellationToken) is MethodDeclarationSyntax mSyntax =>
+                this.compilation.GetSemanticModel(mSyntax.SyntaxTree).GetOperation(mSyntax, this.cancellationToken),
+            _ => null,
+        };
 
-            if (result is not null && reducerBody is not null)
+        var result = target switch
+        {
+            IAnonymousFunctionOperation lambda => lambda.Symbol.Parameters.LastOrDefault(),
+            IMethodReferenceOperation method => method.Method.Parameters.LastOrDefault(),
+            _ => null,
+        };
+
+        if (result is null || reducerBody is null)
+        {
+            return null;
+        }
+
+        foreach (var assign in reducerBody.DescendantsAndSelf().OfType<ISimpleAssignmentOperation>())
+        {
+            if (assign.Target is IPropertyReferenceOperation { Property: { } prop } &&
+                AuthoringSymbols.Is(prop.ContainingType, stateType) &&
+                IsSlotTypeCompatible(prop.Type, local.Type) &&
+                Unwrap(assign.Value) is IParameterReferenceOperation source &&
+                AuthoringSymbols.Is(source.Parameter, result))
             {
-                foreach (var assign in reducerBody.DescendantsAndSelf().OfType<ISimpleAssignmentOperation>())
-                {
-                    if (assign.Target is IPropertyReferenceOperation { Property: { } prop } &&
-                        AuthoringSymbols.Is(prop.ContainingType, stateType) &&
-                        IsSlotTypeCompatible(prop.Type, local.Type) &&
-                        Unwrap(assign.Value) is IParameterReferenceOperation source &&
-                        AuthoringSymbols.Is(source.Parameter, result))
-                    {
-                        return prop;
-                    }
-                }
+                return prop;
             }
         }
 
@@ -448,13 +489,7 @@ internal sealed partial class DeclarationInterpreter
             return true;
         }
 
-        if (propertyType is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable &&
-            AuthoringSymbols.Is(nullable.TypeArguments[0], localType))
-        {
-            return true;
-        }
-
-        return false;
+        return RoslynSymbols.NullableValueType(propertyType) is { } underlying && AuthoringSymbols.Is(underlying, localType);
     }
 
     private bool TryEvaluateConstantTimeSpan(IOperation operation, out TimeSpan value)
@@ -539,7 +574,7 @@ internal sealed partial class DeclarationInterpreter
         }
         else if (target is IMethodReferenceOperation methodRef &&
             methodRef.Method is { IsStatic: true, Parameters.Length: 2 } method &&
-            method.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax(this.cancellationToken) is MethodDeclarationSyntax { Body: { } methodBlock })
+            RoslynSymbols.SingleDeclaration(method, this.cancellationToken) is MethodDeclarationSyntax { Body: { } methodBlock })
         {
             bodySymbol = method;
             bodyBlock = methodBlock;

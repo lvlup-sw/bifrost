@@ -136,12 +136,17 @@ public static class AgwfCatalogEmitter
             Path.Combine(outputDir, "agwf-catalog.json"), EmitCatalogJson(entries));
 
         var docPath = TryResolveDocPath(outputDir);
-        if (docPath is not null)
+        if (docPath is null)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(docPath)!);
-            await File.WriteAllTextAsync(docPath, EmitMarkdown(entries));
+            return 0;
         }
 
+        if (Path.GetDirectoryName(docPath) is { } docDir)
+        {
+            Directory.CreateDirectory(docDir);
+        }
+
+        await File.WriteAllTextAsync(docPath, EmitMarkdown(entries));
         return 0;
     }
 

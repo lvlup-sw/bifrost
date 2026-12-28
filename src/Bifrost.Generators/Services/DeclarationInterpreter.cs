@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Analyzers.Shared;
 using Bifrost.Generators.ServiceModel;
 using Bifrost.Generators.ServiceModel.Compilation;
 using Microsoft.CodeAnalysis.Operations;
@@ -42,6 +43,7 @@ internal sealed partial class DeclarationInterpreter
     private object? Evaluate(IOperation operation)
     {
         this.cancellationToken.ThrowIfCancellationRequested();
+        operation = RoslynUnwrap.BuiltInConversions(operation);
         if (operation.ConstantValue.HasValue)
         {
             return operation.ConstantValue.Value;
@@ -49,7 +51,6 @@ internal sealed partial class DeclarationInterpreter
 
         return operation switch
         {
-            IConversionOperation conversion when conversion.OperatorMethod is null => this.Evaluate(conversion.Operand),
             IDelegateCreationOperation creation => this.Evaluate(creation.Target),
             IMethodReferenceOperation reference => this.ReadMethod(reference),
             IInvocationOperation invocation => this.Invoke(invocation),
