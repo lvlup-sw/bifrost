@@ -4,9 +4,16 @@ Install the matching version of `LevelUp.Bifrost.Schema.Tool`. Set `BIFROST_SCHE
 
 Run `bifrost-schema plan STORE` to inspect the database. Review the returned migrations and pass the exact reported target to `bifrost-schema apply STORE MIGRATION`. Both `plan` and `status` run read-only transactions. Apply takes the store migration lock. Recognized objects and legacy ledgers must agree before adoption. An unknown schema or history fails the command. Each apply commits only its own store. After interruption, run the same plan and target again. When the store already has data in an older shape, `apply` refuses while another session is connected to the database, because an older host that still runs writes with the old functions. Stop every Bifrost host first. In code, `SchemaMigrator.UpgradeAsync` applies the same check. A Bifrost server start installs an empty store but does not upgrade an older one.
 
-A deployment job can run the same plan and apply in code with `SchemaMigrator`, in a read-committed transaction it owns. Nothing is applied unless the transaction commits.
+A deployment job can use `SchemaMigrator` with an open `NpgsqlConnection` named `connection`. Start a read-committed transaction and apply the exact target returned by the plan.
 
 <!-- snippet: schema-migrate -->
+```csharp
+await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+var plan = await SchemaMigrator.PlanAsync("allocator", transaction, cancellationToken);
+if (plan.State != "current")
+{
+    await SchemaMigrator.ApplyAsync("allocator", plan.Target, transaction, cancellationToken);
+}
 ```csharp
 await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
 await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -18,6 +25,8 @@ if (plan.State != "current")
 
 await transaction.CommitAsync(cancellationToken);
 ```
+
+Call `await transaction.CommitAsync(cancellationToken)` to commit the migration. Disposing the transaction before commit rolls it back.
 
 A database created by 4.0.0 holds its stores under `strategos_*` schemas. `plan` reports state `rename` with the old schema in `RenameFrom`, and `apply` renames the store, its objects and routine bodies, verifies the result against the 4.0.0 digests and then runs the pending migrations in one transaction. Stop every 4.0.0 host first, and apply the allocator before effects. A database that holds both the old and the new schema for one store is refused.
 

@@ -79,15 +79,21 @@ internal static class WorkflowConsumption
             throw new InvalidOperationException("Invoice admission failed.");
         }
 
-        await using var insert = new NpgsqlCommand(
-            "INSERT INTO invoices (id, run_id) VALUES ($1, $2)", connection, transaction);
-        PgParamBuilder.For(insert.Parameters)
-            .Text(invoice.Id)
-            .Text(accepted.Id.Value);
-        await insert.ExecuteNonQueryAsync(ct);
-        await FencedCommit.CommitOnceAsync(transaction, ct);
+        await InsertAndCommitAsync(connection, transaction, invoice.Id, accepted.Id.Value, ct);
         await accepted.AfterCommitAsync();
         return accepted.Id;
     }
     #endregion
+
+    private static async Task InsertAndCommitAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, string invoiceId, string runId, CancellationToken ct)
+    {
+        await using var insert = new NpgsqlCommand(
+            "INSERT INTO invoices (id, run_id) VALUES ($1, $2)", connection, transaction);
+        PgParamBuilder.For(insert.Parameters)
+            .Text(invoiceId)
+            .Text(runId);
+        await insert.ExecuteNonQueryAsync(ct);
+        await FencedCommit.CommitOnceAsync(transaction, ct);
+    }
 }
