@@ -318,9 +318,7 @@ public sealed partial class LocalExecutionTests
             try
             {
                 var producerTask = Parallel.ForEachAsync(Enumerable.Range(0, 8), ct, (p, _) =>
-                {
-                    return ProcessGuid(job, deadline, dispatcher, sharedCaller, perTicketSources, admitted, p);
-                });
+                    DispatchChunkAsync(job, deadline, dispatcher, sharedCaller, perTicketSources, admitted, p));
 
                 var cancelSharedTask = Task.Run(async () =>
                 {
@@ -330,16 +328,13 @@ public sealed partial class LocalExecutionTests
 
                 var cancelIndividualTask = Task.Run(() =>
                 {
-                    ProcessParallel(perTicketSources);
+                    CancelIndividualTickets(perTicketSources);
                 }, ct);
 
                 await Task.WhenAll(producerTask, cancelSharedTask, cancelIndividualTask).WaitAsync(ct);
                 await dispatcher.AbortAsync(ct);
 
-                foreach (var (id, completion) in admitted)
-                {
-                    await ProcessAdmittedAsync(entered, id, completion);
-                }
+                await AssertAdmittedTicketsAsync(admitted, entered);
 
                 var health = dispatcher.FindPoolHealth("work") ?? throw new InvalidOperationException("Expected non-null value.");
                 await Assert.That(health.Pending).IsEqualTo(0);
@@ -354,7 +349,7 @@ public sealed partial class LocalExecutionTests
                 }
             }
 
-            static ValueTask ProcessGuid(
+            static ValueTask DispatchChunkAsync(
                 TypedJob<int, int> job,
                 DateTimeOffset deadline,
                 LocalDispatcher dispatcher,
@@ -385,23 +380,26 @@ public sealed partial class LocalExecutionTests
                 return ValueTask.CompletedTask;
             }
 
-            static void ProcessParallel(CancellationTokenSource[] perTicketSources)
+            static void CancelIndividualTickets(CancellationTokenSource[] perTicketSources)
             {
                 Parallel.ForEach(perTicketSources, s => s.Cancel());
             }
 
-            static async ValueTask ProcessAdmittedAsync(int[] entered, int id, Task<int> completion)
+            static async ValueTask AssertAdmittedTicketsAsync(
+                ConcurrentBag<(int Id, Task<int> Completion)> admitted, int[] entered)
             {
-                await Assert.That(entered[id]).IsLessThanOrEqualTo(1);
-                await Assert.That(completion.IsCompleted).IsTrue();
-                if (completion.IsCompletedSuccessfully)
+                foreach (var (id, completion) in admitted)
                 {
+                    await Assert.That(entered[id]).IsLessThanOrEqualTo(1);
+                    await Assert.That(completion.IsCompleted).IsTrue();
+                    if (!completion.IsCompletedSuccessfully)
+                    {
+                        await Assert.That(completion.IsCanceled).IsTrue();
+                        continue;
+                    }
+
                     await Assert.That(await completion).IsEqualTo(id);
                     await Assert.That(entered[id]).IsEqualTo(1);
-                }
-                else
-                {
-                    await Assert.That(completion.IsCanceled).IsTrue();
                 }
             }
         }
