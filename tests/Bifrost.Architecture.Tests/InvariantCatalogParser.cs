@@ -79,23 +79,7 @@ internal static class InvariantCatalogParser
             {
                 currentList = null;
                 nested = null;
-                if (TrySplit(text, out var key, out var value) && key == "schema-version")
-                {
-                    if (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var version))
-                    {
-                        Fail(name, lineNo, "schema-version must be an integer", raw);
-                    }
-
-                    schemaVersion = version;
-                }
-                else if (text == "invariants:")
-                {
-                    inInvariants = true;
-                }
-                else
-                {
-                    Fail(name, lineNo, "unexpected top-level line (only 'schema-version:' and 'invariants:' are known)", raw);
-                }
+                HandleTrySplit(name, raw, lineNo, text, ref schemaVersion, ref inInvariants);
 
                 continue;
             }
@@ -206,6 +190,27 @@ internal static class InvariantCatalogParser
         }
 
         return new InvariantCatalog(schemaVersion.Value, entries);
+
+        static void HandleTrySplit(string name, string raw, int lineNo, string text, ref int? schemaVersion, ref bool inInvariants)
+        {
+            if (TrySplit(text, out var key, out var value) && key == "schema-version")
+            {
+                if (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var version))
+                {
+                    Fail(name, lineNo, "schema-version must be an integer", raw);
+                }
+
+                schemaVersion = version;
+            }
+            else if (text == "invariants:")
+            {
+                inInvariants = true;
+            }
+            else
+            {
+                Fail(name, lineNo, "unexpected top-level line (only 'schema-version:' and 'invariants:' are known)", raw);
+            }
+        }
     }
 
     private static bool TrySplit(string text, out string key, out string value)

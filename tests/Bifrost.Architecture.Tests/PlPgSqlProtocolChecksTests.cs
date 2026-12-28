@@ -234,20 +234,25 @@ public sealed partial class PlPgSqlProtocolChecksTests
             var text = File.ReadAllText(cs);
             foreach (Match match in CreateFunctionRegex().Matches(text))
             {
-                var name = match.Groups[1].Value;
-                var argText = match.Groups[2].Value.Trim();
-                var count = CountTopLevelParameters(argText);
-                if (!arities.TryGetValue(name, out var set))
-                {
-                    set = new HashSet<int>();
-                    arities[name] = set;
-                }
-
-                set.Add(count);
+                ProcessMatch(arities, match);
             }
         }
 
         return arities;
+
+        static void ProcessMatch(Dictionary<string, HashSet<int>> arities, Match match)
+        {
+            var name = match.Groups[1].Value;
+            var argText = match.Groups[2].Value.Trim();
+            var count = CountTopLevelParameters(argText);
+            if (!arities.TryGetValue(name, out var set))
+            {
+                set = new HashSet<int>();
+                arities[name] = set;
+            }
+
+            set.Add(count);
+        }
     }
 
     private static List<string> CheckCallArities(string file, string source, Dictionary<string, HashSet<int>> defined)
@@ -307,6 +312,13 @@ public sealed partial class PlPgSqlProtocolChecksTests
         var inSingleQuote = false;
         foreach (var ch in argText)
         {
+            ProcessCh(ref count, ref depth, ref inSingleQuote, ch);
+        }
+
+        return count;
+
+        static void ProcessCh(ref int count, ref int depth, ref bool inSingleQuote, char ch)
+        {
             if (ch == '\'')
             {
                 inSingleQuote = !inSingleQuote;
@@ -327,8 +339,6 @@ public sealed partial class PlPgSqlProtocolChecksTests
                 }
             }
         }
-
-        return count;
     }
 
     [Test]
@@ -395,26 +405,31 @@ public sealed partial class PlPgSqlProtocolChecksTests
             var dir = RepoTree.RequireDirectory(root);
             foreach (var cs in Directory.EnumerateFiles(dir, "*.cs", SearchOption.AllDirectories))
             {
-                var rel = Path.GetRelativePath(dir, cs);
-                if (rel.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-                    || rel.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                var text = File.ReadAllText(cs);
-                foreach (Match match in CreateTableRegex().Matches(text))
-                {
-                    var table = match.Groups[1].Value.ToLowerInvariant();
-                    if (IsReplayTable(table))
-                    {
-                        results.Add(table);
-                    }
-                }
+                ProcessCs(results, dir, cs);
             }
         }
 
         return results;
+
+        static void ProcessCs(HashSet<string> results, string dir, string cs)
+        {
+            var rel = Path.GetRelativePath(dir, cs);
+            if (rel.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
+                || rel.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            var text = File.ReadAllText(cs);
+            foreach (Match match in CreateTableRegex().Matches(text))
+            {
+                var table = match.Groups[1].Value.ToLowerInvariant();
+                if (IsReplayTable(table))
+                {
+                    results.Add(table);
+                }
+            }
+        }
     }
 
     private static bool IsReplayTable(string table) =>

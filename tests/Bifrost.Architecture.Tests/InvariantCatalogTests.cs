@@ -128,10 +128,12 @@ public class InvariantCatalogTests
             foreach (var glob in entry.AppliesTo)
             {
                 var regex = Glob.ToRegex(glob);
-                if (!tracked.Any(regex.IsMatch))
+                if (tracked.Any(regex.IsMatch))
                 {
-                    dead.Add($"{entry.Id}: {glob}");
+                    continue;
                 }
+
+                dead.Add($"{entry.Id}: {glob}");
             }
         }
 

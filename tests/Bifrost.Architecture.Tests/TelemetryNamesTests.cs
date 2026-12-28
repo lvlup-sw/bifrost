@@ -83,12 +83,30 @@ public sealed class TelemetryNamesTests
 
         foreach (var file in files)
         {
+            ProcessFile(kind, constants, names, file);
+        }
+
+        return names.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+
+        static void ProcessFile(string kind, Dictionary<string, string> constants, List<string> names, string file)
+        {
             var text = File.ReadAllText(file);
             foreach (Match match in Declaration.Matches(text))
             {
+                ProcessMatch(kind, constants, names, file, text, match);
+            }
+
+            static void ProcessMatch(
+                string kind,
+                Dictionary<string, string> constants,
+                List<string> names,
+                string file,
+                string text,
+                Match match)
+            {
                 if (match.Groups["kind"].Value != kind)
                 {
-                    continue;
+                    return;
                 }
 
                 var raw = match.Groups["name"].Value;
@@ -100,7 +118,5 @@ public sealed class TelemetryNamesTests
                     : throw new InvalidOperationException($"{RepoTree.Relative(file)} declares a {kind} named by unresolved '{raw}'."));
             }
         }
-
-        return names.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
     }
 }

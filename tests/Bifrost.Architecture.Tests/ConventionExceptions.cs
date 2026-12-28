@@ -324,6 +324,18 @@ internal static class ConventionExceptions
         var problems = new List<string>();
         foreach (var now in current)
         {
+            ProcessNow(baseline, allowNew, baselineName, problems, now);
+        }
+
+        return problems;
+
+        static void ProcessNow(
+            IReadOnlyList<ConventionException> baseline,
+            bool allowNew,
+            string baselineName,
+            List<string> problems,
+            ConventionException now)
+        {
             var before = baseline.FirstOrDefault(e => string.Equals(e.Id, now.Id, StringComparison.Ordinal));
             if (before is null)
             {
@@ -332,7 +344,7 @@ internal static class ConventionExceptions
                     problems.Add($"{now.Id} is not in {baselineName}; the exception list may not grow after the release that recorded it");
                 }
 
-                continue;
+                return;
             }
 
             if (!Covers(before.Boundary, now.Boundary))
@@ -359,8 +371,6 @@ internal static class ConventionExceptions
                 problems.Add($"{now.Id} moved its expiry from {expiredBefore} to {expires} against {baselineName}");
             }
         }
-
-        return problems;
     }
 
     /// <summary>Parses an exception list from its JSON text.</summary>
