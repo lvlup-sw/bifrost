@@ -85,13 +85,15 @@ const closedSets = [
   },
 ];
 
-for (const closed of closedSets) {
+function checkClosedSet(closed) {
   test(`${closed.name} fails the build of the SDK`, () => {
     const errors = check([closed.patch]);
     assert.ok(errors.length > 0, `${closed.name} built without an error`);
     assert.ok(errors.every(error => error.file === closed.breaks), JSON.stringify(errors));
   });
 }
+
+for (const closed of closedSets) checkClosedSet(closed);
 
 const ingress = JSON.parse(await readFile(new URL("./fixtures/server-ingress/cases.json", import.meta.url), "utf8"));
 
@@ -123,7 +125,7 @@ test("the shared ingress fixtures have a valid control for each body", () => {
   assert.ok(ingress.cases.length >= 20);
 });
 
-for (const entry of ingress.cases) {
+function checkIngressCase(entry) {
   test(`ingress refuses ${entry.body}: ${entry.name}`, async () => {
     assert.equal(bodies[entry.body].safeParse(entry.document).success, false);
     const client = new BifrostClient({ url: "http://127.0.0.1:9" });
@@ -134,3 +136,5 @@ for (const entry of ingress.cases) {
     }
   });
 }
+
+for (const entry of ingress.cases) checkIngressCase(entry);
