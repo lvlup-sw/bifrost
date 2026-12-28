@@ -11,6 +11,7 @@ using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Npgsql;
 
@@ -518,14 +519,55 @@ public sealed partial class WorkflowCoordinatorTests
         private async Task<string?> StatusAsync(WorkflowRunIdentity run) => (string?)await this.Host.ExecuteEffectFixtureSqlAsync(
             "SELECT status FROM bifrost_server.workflow_run WHERE tenant = $1 AND workflow_name = $2 AND scope = $3", this.Tenant, run.Workflow.Name, run.Scope);
 
-        public Task MoveParentWakesAsync(string pool) => this.Host.ExecuteEffectFixtureSqlAsync(
-            """
-            WITH barriers AS (UPDATE bifrost_server.workflow_join_barrier SET pool = $2 WHERE tenant = $1),
-            waits AS (UPDATE bifrost_server.workflow_child_wait SET pool = $2 WHERE parent_tenant = $1),
-            links AS (UPDATE bifrost_server.workflow_child_link SET parent_pool = $2 WHERE parent_tenant = $1)
-            UPDATE bifrost_server.workflow_queue SET pool = $2 WHERE tenant = $1 AND queue_kind = 6
-            """,
-            this.Tenant,
-            pool);
+        /// <summary>
+        /// Moves each row that can wake a parent of the tenant to <paramref name="pool"/>, in one commit. The write holds the run
+        /// rows first and writes the queue rows last, as the kernel does.
+        /// </summary>
+        public async Task MoveParentWakesAsync(string pool)
+        {
+            Action<PgParamBuilder> toPool = bind => bind.Text("pool", pool);
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.Host.Database);
+            _ = await RunGatedFixtureWrite.RunAsync(
+                connectionScope.Connection,
+                this.Tenant,
+                scope: null,
+                [
+                    new(
+                        RunGatedTable.ChildLink,
+                        $"""
+                        UPDATE bifrost_server.workflow_child_link AS l SET parent_pool = @pool
+                        FROM {RunGatedFixtureWrite.Held}
+                        WHERE (l.parent_tenant, l.parent_workflow_name, l.parent_workflow_version, l.parent_scope)
+                            = (@tenant, held.workflow_name, held.workflow_version, held.scope)
+                        """,
+                        toPool),
+                    new(
+                        RunGatedTable.ChildWait,
+                        $"""
+                        UPDATE bifrost_server.workflow_child_wait AS w SET pool = @pool
+                        FROM {RunGatedFixtureWrite.Held}
+                        WHERE (w.parent_tenant, w.parent_workflow_name, w.parent_workflow_version, w.parent_scope)
+                            = (@tenant, held.workflow_name, held.workflow_version, held.scope)
+                        """,
+                        toPool),
+                    new(
+                        RunGatedTable.JoinBarrier,
+                        $"""
+                        UPDATE bifrost_server.workflow_join_barrier AS b SET pool = @pool
+                        FROM {RunGatedFixtureWrite.Held}
+                        WHERE (b.tenant, b.workflow_name, b.workflow_version, b.scope) = (@tenant, held.workflow_name, held.workflow_version, held.scope)
+                        """,
+                        toPool),
+                    new(
+                        RunGatedTable.Queue,
+                        $"""
+                        UPDATE bifrost_server.workflow_queue AS q SET pool = @pool
+                        FROM {RunGatedFixtureWrite.Held}
+                        WHERE (q.tenant, q.workflow_name, q.workflow_version, q.scope) = (@tenant, held.workflow_name, held.workflow_version, held.scope)
+                          AND q.queue_kind = 6
+                        """,
+                        toPool),
+                ]);
+        }
     }
 }

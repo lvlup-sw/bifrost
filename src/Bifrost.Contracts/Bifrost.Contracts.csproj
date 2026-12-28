@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <IsPackable>true</IsPackable>
+    <DefineConstants>$(DefineConstants);BIFROST_WIRE_CONTRACTS</DefineConstants>
     <PackageId>LevelUp.Bifrost.Contracts</PackageId>
     <Version>0.32.0</Version>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
@@ -13,6 +14,9 @@
     <Description>Portable Bifrost wire contracts and JSON Schema.</Description>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../Shared/Buffers/PooledByteBufferWriter.cs" Link="Buffers/PooledByteBufferWriter.cs" />
+    <Compile Include="../Shared/Buffers/PooledJsonWriterScope.cs" Link="Buffers/PooledJsonWriterScope.cs" />
+    <Compile Include="../Shared/Buffers/PooledLeaseToken.cs" Link="Buffers/PooledLeaseToken.cs" />
     <InternalsVisibleTo Include="Bifrost" />
     <InternalsVisibleTo Include="Bifrost.Durable" />
     <InternalsVisibleTo Include="Bifrost.AspNetCore" />

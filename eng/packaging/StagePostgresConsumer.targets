@@ -1,0 +1,8 @@
+<Project DefaultTargets="StagePostgresConsumer">
+  <!-- Installed-package probes compile the same private PostgreSQL helpers as standalone samples. -->
+  <Import Project="../../src/Shared/Postgres/Consumer.props" />
+  <Target Name="StagePostgresConsumer">
+    <Error Condition="!Exists('$(ConsumerDirectory)')" Text="Pass the existing consumer project directory." />
+    <Copy SourceFiles="@(Compile)" DestinationFolder="$(ConsumerDirectory)" />
+  </Target>
+</Project>

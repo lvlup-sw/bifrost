@@ -20,12 +20,24 @@ public sealed class TelemetryNamesTests
     private const string AspireFile = "src/Bifrost.Aspire/BifrostAspireExtensions.cs";
 
     private static readonly Regex Declaration = new(
-        @"\b(?<kind>Meter|ActivitySource)\s+\w+\s*=\s*new\s*\(\s*(?<name>""[^""]+""|[A-Za-z_][\w.]*)",
+        @"\b(?:(?<kind>Meter|ActivitySource)\s+\w+\s*=\s*new|new\s+(?<kind>Meter|ActivitySource))\s*\(\s*(?<name>""[^""]+""|[A-Za-z_][\w.]*)",
         RegexOptions.CultureInvariant);
 
     private static readonly Regex Constant = new(
         @"const\s+string\s+(?<id>\w+)\s*=\s*""(?<value>[^""]+)""",
         RegexOptions.CultureInvariant);
+
+    /// <summary>Direct and process-owned declarations both contribute to the published inventory.</summary>
+    [Test]
+    [Arguments("Meter M = new(\"Bifrost.Direct\");", "Meter", "\"Bifrost.Direct\"")]
+    [Arguments("var trace = ProcessLifetime.Own(new ActivitySource(Names.Trace));", "ActivitySource", "Names.Trace")]
+    [Arguments("Meter M = ProcessLifetime.Own(new Meter(Name, version)).Value;", "Meter", "Name")]
+    public async Task DeclarationsIncludeExplicitAndTargetTypedConstruction(string source, string kind, string name)
+    {
+        var match = Declaration.Matches(source).Single();
+        await Assert.That(match.Groups["kind"].Value).IsEqualTo(kind);
+        await Assert.That(match.Groups["name"].Value).IsEqualTo(name);
+    }
 
     /// <summary>Verifies the published meters match the meters created under src.</summary>
     /// <returns>A task representing the asynchronous test.</returns>
@@ -83,12 +95,30 @@ public sealed class TelemetryNamesTests
 
         foreach (var file in files)
         {
+            ProcessFile(kind, constants, names, file);
+        }
+
+        return names.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+
+        static void ProcessFile(string kind, Dictionary<string, string> constants, List<string> names, string file)
+        {
             var text = File.ReadAllText(file);
             foreach (Match match in Declaration.Matches(text))
             {
+                ProcessMatch(kind, constants, names, file, text, match);
+            }
+
+            static void ProcessMatch(
+                string kind,
+                Dictionary<string, string> constants,
+                List<string> names,
+                string file,
+                string text,
+                Match match)
+            {
                 if (match.Groups["kind"].Value != kind)
                 {
-                    continue;
+                    return;
                 }
 
                 var raw = match.Groups["name"].Value;
@@ -100,7 +130,5 @@ public sealed class TelemetryNamesTests
                     : throw new InvalidOperationException($"{RepoTree.Relative(file)} declares a {kind} named by unresolved '{raw}'."));
             }
         }
-
-        return names.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
     }
 }

@@ -293,13 +293,21 @@ public sealed class InMemoryArtifactStoreCompressionTests
         await Assert.ThrowsAsync<InvalidDataException>(
             () => Task.FromResult(VersionedBlobCodec.Decode(zstdBlob)));
 
-        byte[] decoded = VersionedBlobCodec.Decode(
-            zstdBlob,
-            new BlobCompressionOptions
-            {
-                ZstandardDictionaryResolver = id => id == rotatedId ? dictionary : null,
-            });
-        await Assert.That(decoded.AsSpan().SequenceEqual(payload)).IsTrue();
+        var rotated = new BlobCompressionOptions
+        {
+            ZstandardDictionaryResolver = id => id == rotatedId ? dictionary : null,
+        };
+        var configured = new BlobCompressionOptions
+        {
+            ZstandardDictionary = dictionary,
+            ZstandardDictionaryId = rotatedId,
+            ZstandardDictionaryResolver = static _ => null,
+        };
+        foreach (var options in new[] { rotated, configured, rotated })
+        {
+            byte[] decoded = VersionedBlobCodec.Decode(zstdBlob, options);
+            await Assert.That(decoded.AsSpan().SequenceEqual(payload)).IsTrue();
+        }
 
         byte[] mixedClusterBlob = VersionedBlobCodec.Encode(
             payload,

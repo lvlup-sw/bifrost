@@ -390,63 +390,56 @@ internal static class VersionedBlobCodec
             throw new InvalidDataException("Truncated Brotli-compressed blob payload.");
         }
 
-        BrotliDecoder decoder = default;
-        try
+        using BrotliDecoder decoder = default;
+        ReadOnlySpan<byte> remaining = compressed;
+        var status = OperationStatus.DestinationTooSmall;
+        int nextRequestSize = Math.Max(256, compressed.Length * 2);
+
+        while (status != OperationStatus.Done)
         {
-            ReadOnlySpan<byte> remaining = compressed;
-            var status = OperationStatus.DestinationTooSmall;
-            int nextRequestSize = Math.Max(256, compressed.Length * 2);
+            Span<byte> output = destination.GetSpan(nextRequestSize);
+            status = decoder.Decompress(remaining, output, out int bytesConsumed, out int bytesWritten);
 
-            while (status != OperationStatus.Done)
+            if (bytesWritten > 0)
             {
-                Span<byte> output = destination.GetSpan(nextRequestSize);
-                status = decoder.Decompress(remaining, output, out int bytesConsumed, out int bytesWritten);
-
-                if (bytesWritten > 0)
+                if (destination.WrittenCount + bytesWritten > maxDecompressedBytes)
                 {
-                    if (destination.WrittenCount + bytesWritten > maxDecompressedBytes)
+                    throw new InvalidDataException(
+                        $"Decompressed blob exceeds maximum allowed size of {maxDecompressedBytes} bytes.");
+                }
+
+                destination.Advance(bytesWritten);
+            }
+
+            remaining = remaining[bytesConsumed..];
+
+            switch (status)
+            {
+                case OperationStatus.Done:
+                    if (!remaining.IsEmpty)
                     {
-                        throw new InvalidDataException(
-                            $"Decompressed blob exceeds maximum allowed size of {maxDecompressedBytes} bytes.");
+                        throw new InvalidDataException("Trailing bytes found after Brotli-compressed stream.");
                     }
 
-                    destination.Advance(bytesWritten);
-                }
+                    break;
 
-                remaining = remaining[bytesConsumed..];
+                case OperationStatus.DestinationTooSmall:
+                    nextRequestSize = Math.Max(4096, Math.Min(maxDecompressedBytes - destination.WrittenCount + 1, output.Length * 2));
+                    break;
 
-                switch (status)
-                {
-                    case OperationStatus.Done:
-                        if (!remaining.IsEmpty)
-                        {
-                            throw new InvalidDataException("Trailing bytes found after Brotli-compressed stream.");
-                        }
+                case OperationStatus.NeedMoreData:
+                    if (remaining.IsEmpty)
+                    {
+                        throw new InvalidDataException("Truncated Brotli-compressed blob payload.");
+                    }
 
-                        break;
+                    nextRequestSize = 4096;
+                    break;
 
-                    case OperationStatus.DestinationTooSmall:
-                        nextRequestSize = Math.Max(4096, Math.Min(maxDecompressedBytes - destination.WrittenCount + 1, output.Length * 2));
-                        break;
-
-                    case OperationStatus.NeedMoreData:
-                        if (remaining.IsEmpty)
-                        {
-                            throw new InvalidDataException("Truncated Brotli-compressed blob payload.");
-                        }
-
-                        nextRequestSize = 4096;
-                        break;
-
-                    case OperationStatus.InvalidData:
-                    default:
-                        throw new InvalidDataException("Corrupt Brotli-compressed blob payload.");
-                }
+                case OperationStatus.InvalidData:
+                default:
+                    throw new InvalidDataException("Corrupt Brotli-compressed blob payload.");
             }
-        }
-        finally
-        {
-            decoder.Dispose();
         }
     }
 
@@ -463,7 +456,7 @@ internal static class VersionedBlobCodec
             throw new InvalidDataException("Truncated Zstandard-compressed blob payload.");
         }
 
-        ZstandardDictionary? dictionary = ResolveDecompressionDictionary(dictionaryId, options);
+        BorrowDecompressionDictionary(dictionaryId, options, out var dictionary);
 
         if (ZstandardDecoder.TryGetMaxDecompressedLength(compressed, out long expectedLength) &&
             expectedLength >= 0)
@@ -554,18 +547,22 @@ internal static class VersionedBlobCodec
         }
     }
 
-    private static ZstandardDictionary? ResolveDecompressionDictionary(
+    /// <summary>Both configured and rotated dictionaries belong to the caller and may be shared across decodes.</summary>
+    private static void BorrowDecompressionDictionary(
         uint dictionaryId,
-        BlobCompressionOptions? options)
+        BlobCompressionOptions? options,
+        out ZstandardDictionary? dictionary)
     {
         if (dictionaryId == 0)
         {
-            return null;
+            dictionary = null;
+            return;
         }
 
-        if (options?.ZstandardDictionaryResolver?.Invoke(dictionaryId) is { } resolved)
+        dictionary = options?.ZstandardDictionaryResolver?.Invoke(dictionaryId);
+        if (dictionary is not null)
         {
-            return resolved;
+            return;
         }
 
         if (options?.ZstandardDictionary is { } configured)
@@ -573,7 +570,8 @@ internal static class VersionedBlobCodec
             uint configuredId = ResolveDictionaryId(configured, options.ZstandardDictionaryId);
             if (configuredId == dictionaryId)
             {
-                return configured;
+                dictionary = configured;
+                return;
             }
 
             throw new InvalidDataException(

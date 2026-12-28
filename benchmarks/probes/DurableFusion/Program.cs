@@ -3,23 +3,18 @@ using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Globalization;
-using System.Linq.Expressions;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
+using Bifrost.Buffers;
+using Bifrost.Concurrency;
 using Bifrost.Contracts;
+using Bifrost.Postgres;
 
-using JasperFx.CodeGeneration;
-
-using Marten;
-
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
-using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 using Npgsql;
 
@@ -32,8 +27,6 @@ using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
-
-using Wolverine;
 
 namespace Bifrost.Durable.Benchmarks;
 
@@ -58,17 +51,12 @@ public static class Program
         private readonly FusionPgWireServer server;
         private readonly NpgsqlDataSource dataSource;
         private readonly NpgsqlConnection sharedConnection;
-        private readonly IHost eagerHost;
-        private readonly InMemoryDocumentStore documentStore;
         private readonly PostgresAllocator allocator;
         private readonly DurableDispatchRoutes dispatchRoutes;
         private readonly WorkflowActivationCatalog catalog;
-        private readonly DurableCoordinator standaloneCoordinator;
         private readonly DurableOutcomeWriter standaloneWriter;
         private readonly DurableTenantCounts tenantCounts;
-        private readonly Func<DurableCoordinator, WorkflowRunDocument, DateTimeOffset, int> restoreExecutionInvoker;
         private readonly Func<DurableOutcomeWriter, DispatchIntent, AllocationOutcome, DurableTypedResult?, string?> validateResultInvoker;
-        private readonly Func<WorkflowTransactionContext, DispatchIntent, OutcomeNotification, AllocationOutcomeReceipt, CancellationToken, Task<CommittedDispatchOutcome?>> readOutcomeInvoker;
         private readonly WorkflowRunDocument sampleRunDoc;
         private readonly WorkflowVisitDocument sampleVisit103B;
         private readonly WorkflowVisitDocument sampleVisit4KiB;
@@ -82,15 +70,13 @@ public static class Program
         private readonly DurableTypedResult typedResult4KiB;
         private readonly AllocationRequest deferredRequest103B;
         private readonly AllocationLimits poolLimits;
-        private readonly IDocumentSession resultSession103B;
-        private readonly IDocumentSession resultSession4KiB;
+        private readonly VisitAndResultSession resultSession103B;
+        private readonly VisitAndResultSession resultSession4KiB;
         private readonly OutcomeNotification sampleNotice;
         private readonly AllocationOutcomeReceipt sampleReceipt103B;
         private readonly AllocationOutcomeReceipt sampleReceipt4KiB;
         private readonly string manifestJsonWithInference;
         private readonly VersionedKey jobKey;
-        private readonly VersionedKey workflowKey;
-        private readonly string graphDigest;
         private readonly RemoteJobPrincipal samplePrincipal;
         private readonly JobKeyV1 wireJobKey;
         private readonly JsonDocument doc103B;
@@ -103,17 +89,12 @@ public static class Program
             FusionPgWireServer server,
             NpgsqlDataSource dataSource,
             NpgsqlConnection sharedConnection,
-            IHost eagerHost,
-            InMemoryDocumentStore documentStore,
             PostgresAllocator allocator,
             DurableDispatchRoutes dispatchRoutes,
             WorkflowActivationCatalog catalog,
-            DurableCoordinator standaloneCoordinator,
             DurableOutcomeWriter standaloneWriter,
             DurableTenantCounts tenantCounts,
-            Func<DurableCoordinator, WorkflowRunDocument, DateTimeOffset, int> restoreExecutionInvoker,
             Func<DurableOutcomeWriter, DispatchIntent, AllocationOutcome, DurableTypedResult?, string?> validateResultInvoker,
-            Func<WorkflowTransactionContext, DispatchIntent, OutcomeNotification, AllocationOutcomeReceipt, CancellationToken, Task<CommittedDispatchOutcome?>> readOutcomeInvoker,
             WorkflowRunDocument sampleRunDoc,
             WorkflowVisitDocument sampleVisit103B,
             WorkflowVisitDocument sampleVisit4KiB,
@@ -127,15 +108,13 @@ public static class Program
             DurableTypedResult typedResult4KiB,
             AllocationRequest deferredRequest103B,
             AllocationLimits poolLimits,
-            IDocumentSession resultSession103B,
-            IDocumentSession resultSession4KiB,
+            VisitAndResultSession resultSession103B,
+            VisitAndResultSession resultSession4KiB,
             OutcomeNotification sampleNotice,
             AllocationOutcomeReceipt sampleReceipt103B,
             AllocationOutcomeReceipt sampleReceipt4KiB,
             string manifestJsonWithInference,
             VersionedKey jobKey,
-            VersionedKey workflowKey,
-            string graphDigest,
             RemoteJobPrincipal samplePrincipal,
             JobKeyV1 wireJobKey,
             JsonDocument doc103B,
@@ -147,17 +126,12 @@ public static class Program
             this.server = server;
             this.dataSource = dataSource;
             this.sharedConnection = sharedConnection;
-            this.eagerHost = eagerHost;
-            this.documentStore = documentStore;
             this.allocator = allocator;
             this.dispatchRoutes = dispatchRoutes;
             this.catalog = catalog;
-            this.standaloneCoordinator = standaloneCoordinator;
             this.standaloneWriter = standaloneWriter;
             this.tenantCounts = tenantCounts;
-            this.restoreExecutionInvoker = restoreExecutionInvoker;
             this.validateResultInvoker = validateResultInvoker;
-            this.readOutcomeInvoker = readOutcomeInvoker;
             this.sampleRunDoc = sampleRunDoc;
             this.sampleVisit103B = sampleVisit103B;
             this.sampleVisit4KiB = sampleVisit4KiB;
@@ -178,8 +152,6 @@ public static class Program
             this.sampleReceipt4KiB = sampleReceipt4KiB;
             this.manifestJsonWithInference = manifestJsonWithInference;
             this.jobKey = jobKey;
-            this.workflowKey = workflowKey;
-            this.graphDigest = graphDigest;
             this.samplePrincipal = samplePrincipal;
             this.wireJobKey = wireJobKey;
             this.doc103B = doc103B;
@@ -189,6 +161,9 @@ public static class Program
             this.baseUtc = baseUtc;
         }
 
+        /// <remarks>
+        /// Stage both sizes in separate sessions so the read path exercises the real per-session cache without I/O.
+        /// </remarks>
         public static async Task<FusionBenchmarkHarness> CreateAsync()
         {
             var baseUtc = new DateTimeOffset(2027, 6, 1, 12, 0, 0, TimeSpan.Zero);
@@ -298,7 +273,7 @@ public static class Program
                 1,
                 Pool,
                 "op-103b",
-                SHA256.HashData(Encoding.UTF8.GetBytes(rawJson103B)),
+                Utf8Sha256.Digest(rawJson103B),
                 deadline,
                 null,
                 null,
@@ -310,7 +285,7 @@ public static class Program
                 1,
                 Pool,
                 "op-4kib",
-                SHA256.HashData(Encoding.UTF8.GetBytes(rawJson4KiB)),
+                Utf8Sha256.Digest(rawJson4KiB),
                 deadline,
                 null,
                 null,
@@ -346,87 +321,26 @@ public static class Program
                 NoResetOnClose = true,
             };
             string connectionString = csb.ConnectionString + ";Server Compatibility Mode=NoTypeLoading";
-            var dataSource = NpgsqlDataSource.Create(connectionString);
-            var sharedConnection = await dataSource.OpenConnectionAsync();
-            await using (var warm = await dataSource.OpenConnectionAsync())
+            var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString);
+            var sharedConnection = await WorkflowConnectionScope.OpenRetainedAsync(dataSource);
+            await using (var warmScope = await WorkflowConnectionScope.OpenAsync(dataSource))
             {
             }
 
-            var inMemoryDocs = new InMemoryDocumentStore();
-            var coordRole = CheckRole(RoleArtifacts.Requirements(compiled.Coordinator), compiled.Digest);
-            var dispRole = CheckRole(RoleArtifacts.Requirements(compiled.Dispatcher), compiled.Digest);
-            var workRole = CheckRole(RoleArtifacts.Requirements(compiled.Worker), compiled.Digest);
-
-            var eagerHost = Host.CreateDefaultBuilder()
-                .ConfigureLogging(logging => logging.ClearProviders())
-                .UseWolverine(opts =>
-                {
-                    opts.CodeGeneration.TypeLoadMode = TypeLoadMode.Dynamic;
-                    opts.Services.AddSingleton(catalog);
-                    opts.Services.AddSingleton(routes);
-                    opts.Services.AddSingleton<IDurableResultReader>(bindings);
-                    opts.Services.AddSingleton(new DurableCompletionBatchOptions { MaxBatchSize = 1 });
-                    opts.UseBifrostDurableWorkflow(
-                        connectionString,
-                        new DurableWorkflowSchemas { Documents = "fusion_docs", Messages = "fusion_messages", Queues = "fusion_queues" },
-                        coordRole,
-                        dispRole,
-                        workRole);
-                    opts.Durability.Mode = DurabilityMode.Solo;
-                    opts.Durability.DurabilityMetricsEnabled = false;
-                    opts.Durability.ScheduledJobPollingTime = TimeSpan.FromHours(1);
-                    opts.Durability.NodeReassignmentPollingTime = TimeSpan.FromHours(1);
-                    opts.DisableAllExternalListeners = true;
-                    for (int idx = opts.Services.Count - 1; idx >= 0; idx--)
-                    {
-                        var sd = opts.Services[idx];
-                        if (sd.ServiceType == typeof(IHostedService) &&
-                            (sd.ImplementationType == typeof(DurableSchemaPreflight) || sd.ImplementationType == typeof(TerminalMessagePreflight)))
-                        {
-                            opts.Services.RemoveAt(idx);
-                        }
-                    }
-
-                    opts.Services.RemoveAll<IDocumentStore>();
-                    opts.Services.AddSingleton<IDocumentStore>(inMemoryDocs.Store);
-                })
-                .Build();
-            await eagerHost.StartAsync();
-
-            using var initScope = eagerHost.Services.CreateScope();
-            var standaloneCoordinator = initScope.ServiceProvider.GetRequiredService<DurableCoordinator>();
-            var standaloneWriter = initScope.ServiceProvider.GetRequiredService<DurableOutcomeWriter>();
+            var documents = new VisitAndResultStore(dataSource, "fusion_docs");
+            var transactions = new WorkflowTransactions(
+                dataSource, documents, Substitute.For<IServiceProvider>(), NullLogger<WorkflowTransactions>.Instance);
             var allocator = new PostgresAllocator();
+            var standaloneWriter = new DurableOutcomeWriter(transactions, allocator, bindings, catalog);
             var tenantCounts = new DurableTenantCounts(
                 dataSource,
                 allocator,
                 catalog,
                 new AllowAllTenantCountAccess());
 
-            var restoreMethod = typeof(DurableCoordinator).GetMethod("RestoreExecution", BindingFlags.Instance | BindingFlags.NonPublic)!;
-            var coordParam = Expression.Parameter(typeof(DurableCoordinator), "c");
-            var runParam = Expression.Parameter(typeof(WorkflowRunDocument), "r");
-            var timeParam = Expression.Parameter(typeof(DateTimeOffset), "t");
-            var restoreExecutionInvoker = Expression.Lambda<Func<DurableCoordinator, WorkflowRunDocument, DateTimeOffset, int>>(
-                Expression.Block(Expression.Call(coordParam, restoreMethod, runParam, timeParam), Expression.Constant(1)),
-                coordParam,
-                runParam,
-                timeParam).Compile();
-
-            var validateMethod = typeof(DurableOutcomeWriter).GetMethod("ValidateResult", BindingFlags.Instance | BindingFlags.NonPublic)!;
-            var writerParam = Expression.Parameter(typeof(DurableOutcomeWriter), "w");
-            var intentParam = Expression.Parameter(typeof(DispatchIntent), "i");
-            var outcomeParam = Expression.Parameter(typeof(AllocationOutcome), "o");
-            var resultParam = Expression.Parameter(typeof(DurableTypedResult), "r");
-            var validateResultInvoker = Expression.Lambda<Func<DurableOutcomeWriter, DispatchIntent, AllocationOutcome, DurableTypedResult?, string?>>(
-                Expression.Call(writerParam, validateMethod, intentParam, outcomeParam, resultParam),
-                writerParam,
-                intentParam,
-                outcomeParam,
-                resultParam).Compile();
-
-            var readOutcomeMethod = typeof(DurableCoordinator).GetMethod("ReadOutcomeAsync", BindingFlags.Static | BindingFlags.NonPublic)!;
-            var readOutcomeInvoker = readOutcomeMethod.CreateDelegate<Func<WorkflowTransactionContext, DispatchIntent, OutcomeNotification, AllocationOutcomeReceipt, CancellationToken, Task<CommittedDispatchOutcome?>>>();
+            var validateMethod = typeof(DurableOutcomeWriter).GetMethod("ValidateResult", BindingFlags.Instance | BindingFlags.NonPublic)
+                ?? throw new MissingMethodException(nameof(DurableOutcomeWriter), "ValidateResult");
+            var validateResultInvoker = validateMethod.CreateDelegate<Func<DurableOutcomeWriter, DispatchIntent, AllocationOutcome, DurableTypedResult?, string?>>();
 
             var sampleAddress = sampleIntent103B.Address;
             var sampleNotice = new OutcomeNotification(sampleAddress, sampleWorkId, 1);
@@ -437,13 +351,10 @@ public static class Program
             var resultDoc103B = new WorkflowResultDocument(resultKey, sampleAddress, activationManifest.Identity, SchemaName, digest103B, rawJson103B);
             var resultDoc4KiB = new WorkflowResultDocument(resultKey, sampleAddress, activationManifest.Identity, SchemaName, digest4KiB, rawJson4KiB);
 
-            var resultSession103B = Substitute.For<IDocumentSession>();
-            resultSession103B.LoadAsync<WorkflowResultDocument>(resultKey, Arg.Any<CancellationToken>())
-                .Returns(Task.FromResult<WorkflowResultDocument?>(resultDoc103B));
-
-            var resultSession4KiB = Substitute.For<IDocumentSession>();
-            resultSession4KiB.LoadAsync<WorkflowResultDocument>(resultKey, Arg.Any<CancellationToken>())
-                .Returns(Task.FromResult<WorkflowResultDocument?>(resultDoc4KiB));
+            var resultSession103B = documents.LightweightSession();
+            resultSession103B.Insert(resultDoc103B);
+            var resultSession4KiB = documents.LightweightSession();
+            resultSession4KiB.Insert(resultDoc4KiB);
 
             var samplePrincipal = new RemoteJobPrincipal { TenantId = Tenant, ActorId = "actor-fusion" };
             var wireJobKey = new JobKeyV1(activationManifest.Service, worker.Key.Name, worker.Key.Version);
@@ -452,17 +363,12 @@ public static class Program
                 server,
                 dataSource,
                 sharedConnection,
-                eagerHost,
-                inMemoryDocs,
                 allocator,
                 routes,
                 catalog,
-                standaloneCoordinator,
                 standaloneWriter,
                 tenantCounts,
-                restoreExecutionInvoker,
                 validateResultInvoker,
-                readOutcomeInvoker,
                 sampleRunDoc,
                 sampleVisit103B,
                 sampleVisit4KiB,
@@ -483,8 +389,6 @@ public static class Program
                 sampleReceipt4KiB,
                 inferenceManifest.CanonicalJson,
                 worker.Key,
-                workflowKey,
-                compiled.Digest,
                 samplePrincipal,
                 wireJobKey,
                 doc103B,
@@ -501,8 +405,8 @@ public static class Program
             await output.WriteLineAsync("| Benchmark | Mean (ns) | P95 (ns) | Ops/sec | Allocated (B/op) |");
             await output.WriteLineAsync("|---|---:|---:|---:|---:|");
 
-            await MeasureSyncAsync(output, "DurableCoordinator.RestoreExecution (warm, with FactsJson)", 10_000, () =>
-                this.restoreExecutionInvoker(this.standaloneCoordinator, this.sampleRunDoc, this.baseUtc));
+            await MeasureSyncAsync(output, "DurableActivationExecutionCache.Restore (warm, with FactsJson)", 10_000, () =>
+                DurableActivationExecutionCache.Restore(this.catalog, this.sampleRunDoc, this.baseUtc));
 
             await MeasureSyncAsync(output, "InferenceCompletion.RequiresEvidence (manifest JSON)", 10_000, () =>
                 InferenceCompletion.RequiresEvidence(this.manifestJsonWithInference, this.jobKey));
@@ -525,29 +429,11 @@ public static class Program
             await MeasureSyncAsync(output, "DurableOutcomeWriter.ValidateAndDigestResult (4 KiB)", 5_000, () =>
                 this.validateResultInvoker(this.standaloneWriter, this.sampleIntent4KiB, this.expectedOutcome4KiB, this.typedResult4KiB));
 
-            await MeasureSyncAsync(output, "DurableCoordinator.ReadOutcomeAsync (103 B)", 8_000, () =>
-            {
-                var ctx = new WorkflowTransactionContext(null!, this.resultSession103B, null!, ExecutionTransaction.Resume, this.sampleNotice.Address.InvocationId, null, null);
-                var task = this.readOutcomeInvoker(ctx, this.sampleIntent103B, this.sampleNotice, this.sampleReceipt103B, CancellationToken.None);
-                if (!task.IsCompleted)
-                {
-                    throw new InvalidOperationException("In-memory benchmark stub must complete synchronously.");
-                }
+            await MeasureImmediateAsync(output, "VisitAndResultSession.LoadAsync + ReadValue (103 B)", 8_000, () =>
+                ReadResultAsync(this.resultSession103B, this.sampleNotice, this.sampleReceipt103B));
 
-                return task.GetAwaiter().GetResult();
-            });
-
-            await MeasureSyncAsync(output, "DurableCoordinator.ReadOutcomeAsync (4 KiB)", 5_000, () =>
-            {
-                var ctx = new WorkflowTransactionContext(null!, this.resultSession4KiB, null!, ExecutionTransaction.Resume, this.sampleNotice.Address.InvocationId, null, null);
-                var task = this.readOutcomeInvoker(ctx, this.sampleIntent4KiB, this.sampleNotice, this.sampleReceipt4KiB, CancellationToken.None);
-                if (!task.IsCompleted)
-                {
-                    throw new InvalidOperationException("In-memory benchmark stub must complete synchronously.");
-                }
-
-                return task.GetAwaiter().GetResult();
-            });
+            await MeasureImmediateAsync(output, "VisitAndResultSession.LoadAsync + ReadValue (4 KiB)", 5_000, () =>
+                ReadResultAsync(this.resultSession4KiB, this.sampleNotice, this.sampleReceipt4KiB));
 
             await output.WriteLineAsync();
             await output.WriteLineAsync("### 2. NpgsqlBatch Pipelining, Eager Step Fusion & LISTEN/NOTIFY Wakeup (0-ms Unix-Socket Wire Server)");
@@ -585,7 +471,7 @@ public static class Program
             });
 
             int stepCounter = 0;
-            await this.MeasureDbAsync(output, "Co-Located 2-Step Advance (Start->Step1->Resume->Step2)", 400, txOverheadRts: 0, async () =>
+            await this.MeasureDbAsync(output, "Kernel planning + allocator (Start->Step1->Resume->Step2)", 400, txOverheadRts: 0, async () =>
             {
                 int seq = Interlocked.Increment(ref stepCounter);
                 await this.ExecuteTwoStepTransitionAsync(seq);
@@ -598,7 +484,8 @@ public static class Program
         public void Dispose()
         {
             this.sharedConnection.Dispose();
-            this.eagerHost.Dispose();
+            this.resultSession103B.Dispose();
+            this.resultSession4KiB.Dispose();
             this.dataSource.Dispose();
             this.server.Dispose();
             this.doc103B.Dispose();
@@ -631,24 +518,24 @@ public static class Program
 
         private static JsonElement ReduceResult(JsonElement state, JsonElement result) => result;
 
-        private static HostActivationCheck CheckRole(RoleRequirements requirements, string digest) =>
-            new(
-                requirements,
-                new HostRegistration(
-                    HostExecutionMode.Durable,
-                    requirements.Bindings,
-                    requirements.SchemaIds,
-                    requirements.Header.RequiredCapabilities,
-                    requirements.Resources),
-                requirements.Header.Role,
-                digest,
-                HostConfigurationSource.CSharp("DurableFusion", 1),
-                requirements.Header.RoleSchemaVersion);
+        private static async ValueTask<JsonElement> ReadResultAsync(
+            VisitAndResultSession session, OutcomeNotification notice, AllocationOutcomeReceipt receipt)
+        {
+            string key = WorkflowResultDocument.Key(notice.WorkId, receipt.Revision);
+            var read = session.LoadAsync<WorkflowResultDocument>(key);
+            if (!read.IsCompletedSuccessfully || await read is not { } result ||
+                result.Address != notice.Address || result.Digest != receipt.Outcome.ResultReference)
+            {
+                throw new InvalidOperationException("The staged result did not match the committed outcome.");
+            }
+
+            return result.ReadValue();
+        }
 
         private static string Sha256Hex(string input) =>
-            Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(input)));
+            Utf8Sha256.HexLower(input);
 
-        private static async Task MeasureSyncAsync<T>(TextWriter output, string name, int iterations, Func<T> action)
+        private static Task MeasureSyncAsync<T>(TextWriter output, string name, int iterations, Func<T> action)
         {
             int warmup = Math.Min(500, Math.Max(40, iterations / 4));
             for (int i = 0; i < warmup; i++)
@@ -656,11 +543,7 @@ public static class Program
                 _ = action();
             }
 
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
-            GC.Collect();
-
-            var samples = new double[iterations];
+            var samples = PrepareSamples(iterations);
             long allocBefore = GC.GetAllocatedBytesForCurrentThread();
             for (int i = 0; i < iterations; i++)
             {
@@ -669,6 +552,40 @@ public static class Program
                 samples[i] = Stopwatch.GetElapsedTime(t0).TotalNanoseconds;
             }
 
+            return WriteSamplesAsync(output, name, samples, allocBefore);
+        }
+
+        private static async Task MeasureImmediateAsync<T>(TextWriter output, string name, int iterations, Func<ValueTask<T>> action)
+        {
+            int warmup = Math.Min(500, Math.Max(40, iterations / 4));
+            for (int i = 0; i < warmup; i++)
+            {
+                _ = await action();
+            }
+
+            var samples = PrepareSamples(iterations);
+            long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < iterations; i++)
+            {
+                long t0 = Stopwatch.GetTimestamp();
+                _ = await action();
+                samples[i] = Stopwatch.GetElapsedTime(t0).TotalNanoseconds;
+            }
+
+            await WriteSamplesAsync(output, name, samples, allocBefore);
+        }
+
+        private static double[] PrepareSamples(int iterations)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            return new double[iterations];
+        }
+
+        private static async Task WriteSamplesAsync(TextWriter output, string name, double[] samples, long allocBefore)
+        {
+            int iterations = samples.Length;
             long allocPerOp = (GC.GetAllocatedBytesForCurrentThread() - allocBefore) / iterations;
             Array.Sort(samples);
             double meanNs = samples.Average();
@@ -678,70 +595,63 @@ public static class Program
                 FormattableString.Invariant($"| {name} | {meanNs:F1} | {p95Ns:F1} | {opsPerSec:F0} | {allocPerOp} |"));
         }
 
+        // The embedded kernel owns planning. The wire server owns allocator state and supplies a lease,
+        // so the probe measures two real admissions and one completion without starting a background worker.
         private async Task ExecuteTwoStepTransitionAsync(int sequence)
         {
-            this.documentStore.Clear();
             this.server.ResetWorkflowState();
-            var run = new WorkflowRunIdentity(Tenant, $"scope-step-{sequence}", 1, this.workflowKey, this.graphDigest);
-            Guid runDocId = WorkflowRunDocument.Key(run);
-
-            await using var scope = this.eagerHost.Services.CreateAsyncScope();
-            var coordinator = scope.ServiceProvider.GetRequiredService<DurableCoordinator>();
-            var dispatcher = scope.ServiceProvider.GetRequiredService<DurableDispatcher>();
-            var writer = scope.ServiceProvider.GetRequiredService<DurableOutcomeWriter>();
-
-            var intent1 = (await coordinator.StartAsync(run, this.initialStateDoc.RootElement, this.sampleInputs))!;
-            var visit1 = this.documentStore.Get<WorkflowVisitDocument>(intent1.InvocationId);
-            if (visit1.Visit.WorkId is null)
+            var run = this.sampleRunDoc.Run with { Scope = $"scope-step-{sequence}" };
+            string origin = JsonSerializer.Serialize(
+                new EmbeddedKernelRunOrigin(this.sampleInputs.CapturedAt, this.sampleInputs.FactsJson),
+                DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
+            var execution = DurableCoordinator.CreateKernelExecutionStatic(this.catalog, run, origin, this.baseUtc)
+                ?? throw new InvalidOperationException("Missing probe workflow activation.");
+            var cursor = DurableCoordinator.ResolveKernelCursorStatic(
+                execution, execution.Table.Entry, this.initialStateDoc.RootElement, ImmutableDictionary<string, int>.Empty);
+            var first = DurableCoordinator.PlanResolvedKernelCursorStatic(
+                execution, this.dispatchRoutes, 0, run, cursor.Node, cursor.State, cursor.Iterations, this.baseUtc)
+                ?? throw new InvalidOperationException("Failed to plan step 1.");
+            var intent = first.NextIntent ?? throw new InvalidOperationException("Expected a step-1 dispatch.");
+            Guid workId;
+            await using (var start = await this.sharedConnection.BeginTransactionAsync())
             {
-                await dispatcher.AdmitAsync(new DurableAdmissionMessage(intent1.Address));
-                visit1 = this.documentStore.Get<WorkflowVisitDocument>(intent1.InvocationId);
+                await this.allocator.AdvanceGenerationAsync(start, run.Tenant, run.Scope, run.Generation);
+                workId = await this.RecordAndAdmitAsync(start, intent);
+                await FencedCommit.CommitOnceAsync(start, CancellationToken.None);
             }
 
-            Guid work1 = visit1.Visit.WorkId!.Value;
-            Guid lease1 = this.server.AssignLease(work1);
-            var outcome1 = await writer.CompleteAsync(
-                intent1.Address,
-                work1,
-                lease1,
-                new AllocationOutcome(AllocationOutcomeKind.Succeeded),
-                this.typedResult103B);
-            if (outcome1.Status != OutcomeStatus.Applied)
-            {
-                throw new InvalidOperationException($"Expected Applied outcome, got {outcome1.Status}.");
-            }
+            var lease = this.server.AssignLease(workId);
+            await using var resume = await this.sharedConnection.BeginTransactionAsync();
+            var completed = await this.allocator.CompleteAsync(resume, Tenant, workId, lease, this.expectedOutcome103B);
+            if (completed.Status != OutcomeStatus.Applied)
+                throw new InvalidOperationException($"Expected Applied, got {completed.Status}.");
 
-            var updatedRun = this.documentStore.Get<WorkflowRunDocument>(runDocId);
-            if (updatedRun.CurrentInvocation == intent1.InvocationId)
-            {
-                var decision = await coordinator.ResumeAsync(
-                    new OutcomeNotification(intent1.Address, work1, outcome1.Receipt!.Revision));
-                if (decision.Disposition != ContinuationDisposition.Selected)
-                {
-                    throw new InvalidOperationException($"Expected Selected continuation, got {decision.Disposition}: {decision.Reason}");
-                }
+            var step = new EmbeddedKernelStepPayload(
+                run, execution.Inputs, null, null, 1, first.StateElement, first.LoopIterations,
+                intent, Guid.NewGuid(), run.Scope, 1);
+            var second = DurableCoordinator.PlanEmbeddedKernelContinuation(
+                this.catalog, this.dispatchRoutes, step, workId, this.expectedOutcome103B, this.typedResult103B, this.baseUtc);
+            if (second?.NextIntent is not { Node: "step-2" } next)
+                throw new InvalidOperationException("Expected a step-2 dispatch.");
 
-                updatedRun = this.documentStore.Get<WorkflowRunDocument>(runDocId);
-            }
+            await this.RecordAndAdmitAsync(resume, next);
+            await FencedCommit.CommitOnceAsync(resume, CancellationToken.None);
+        }
 
-            Guid step2Invocation = updatedRun.CurrentInvocation
-                ?? throw new InvalidOperationException("Expected step-2 invocation.");
-            var visit2 = this.documentStore.Get<WorkflowVisitDocument>(step2Invocation);
-            if (visit2.Visit.WorkId is null)
-            {
-                var admit2 = await dispatcher.AdmitAsync(new DurableAdmissionMessage(visit2.Visit.Intent.Address));
-                if (admit2.Status != AdmissionStatus.Accepted)
-                {
-                    throw new InvalidOperationException($"Expected step-2 Accepted, got {admit2.Status}.");
-                }
+        private async Task<Guid> RecordAndAdmitAsync(NpgsqlTransaction transaction, DispatchIntent intent)
+        {
+            var visit = this.dispatchRoutes.CreateVisit(intent);
+            var request = DurableDispatchRoutes.Request(visit);
+            var recorded = await this.allocator.RecordWorkflowIntentAsync(
+                transaction, request, visit.Route.Pending, visit.Route.Priority, visit.Route.Limits);
+            if (recorded != IntentStatus.Recorded)
+                throw new InvalidOperationException($"Expected Recorded, got {recorded}.");
 
-                visit2 = this.documentStore.Get<WorkflowVisitDocument>(step2Invocation);
-            }
+            var admitted = await this.allocator.AdmitWorkflowAsync(transaction, request, visit.Route.Limits, CancellationToken.None);
+            if (admitted.Status != AdmissionStatus.Accepted || admitted.Receipt is null)
+                throw new InvalidOperationException($"Expected Accepted, got {admitted.Status}.");
 
-            if (visit2.Visit.WorkId is null || updatedRun.NextNode != "step-2")
-            {
-                throw new InvalidOperationException("Step-2 failed to reach admitted state.");
-            }
+            return admitted.Receipt.WorkId;
         }
 
         private async Task MeasureDbAsync(TextWriter output, string name, int iterations, int txOverheadRts, Func<Task> action)
@@ -786,7 +696,6 @@ public static class Program
 
             for (int i = -4; i < iterations; i++)
             {
-                this.server.SetEmptyGrantWaiter();
                 await using var dispatcher = new PostgresWorkDispatcher(
                     this.dataSource,
                     Pool,
@@ -802,9 +711,26 @@ public static class Program
                         PollDelay = pollDelay,
                     });
 
-                var runTask = dispatcher.RunUntilCompletedAsync(1);
-                await this.server.WaitUntilIdleGrantObservedAsync();
-                await Task.Delay(2);
+                var notifier = dispatcher.ActiveWakeNotifier as PostgresWakeNotifier
+                    ?? throw new InvalidOperationException("The wake probe requires the PostgreSQL notifier.");
+                using var timeout = DeadlineScope.Start(CancellationToken.None, TimeSpan.FromSeconds(30));
+                Task<long> runTask;
+                await using (var startup = notifier.AcquireScope())
+                {
+                    await notifier.WaitUntilListeningOrDisabledAsync(TimeSpan.FromSeconds(5), timeout.Token);
+                    if (!notifier.IsListening)
+                    {
+                        throw new InvalidOperationException("The wake probe did not establish LISTEN.");
+                    }
+
+                    var idle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    this.server.ExpectEmptyGrantResponse(idle);
+                    runTask = dispatcher.RunUntilCompletedAsync(1, timeout.Token);
+                    if (await Task.WhenAny(runTask, idle.Task) == runTask)
+                    {
+                        throw new InvalidOperationException($"Dispatcher completed {await runTask} grants before the wake.");
+                    }
+                }
 
                 long allocBefore = GC.GetTotalAllocatedBytes(precise: true);
                 long wakeStart = Stopwatch.GetTimestamp();
@@ -817,11 +743,13 @@ public static class Program
                     throw new InvalidOperationException($"Expected 1 completion, got {completed}.");
                 }
 
-                if (i >= 0)
+                if (i < 0)
                 {
-                    samples[i] = wakeUs;
-                    allocTotal += allocDelta;
+                    continue;
                 }
+
+                samples[i] = wakeUs;
+                allocTotal += allocDelta;
             }
 
             Array.Sort(samples);
@@ -927,17 +855,17 @@ public static class Program
 
     private sealed class BenchBindings(CoordinatorManifest coordinator) : IActivatedContinuationBindings, IDurableResultReader
     {
-        private readonly string expectedSchemaDigest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(SchemaName)));
+        private readonly string expectedSchemaDigest = Utf8Sha256.HexLower(SchemaName);
 
         public string ArtifactDigest { get; } = Convert.ToHexStringLower(SHA256.HashData("bench-coordinator"u8));
 
         public ImmutableArray<ActivationComponent> Bindings { get; } =
             [.. RoleArtifacts.Requirements(coordinator).Bindings.Select(b =>
-                new ActivationComponent(b.Id, Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(b.Id)))))];
+                new ActivationComponent(b.Id, Utf8Sha256.HexLower(b.Id)))];
 
         public ImmutableArray<ActivationComponent> Readers { get; } =
             [.. RoleArtifacts.Requirements(coordinator).SchemaIds.Select(s =>
-                new ActivationComponent(s, Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(s)))))];
+                new ActivationComponent(s, Utf8Sha256.HexLower(s)))];
 
         public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments, WorkflowActivationContext context) =>
             binding.Id switch
@@ -950,134 +878,6 @@ public static class Program
 
         public bool Accepts(string schema, string readerDigest, JsonElement result) =>
             schema == SchemaName && readerDigest == this.expectedSchemaDigest && result.ValueKind == JsonValueKind.Object;
-    }
-
-    private sealed class InMemoryDocumentStore
-    {
-        private readonly ConcurrentDictionary<(Type DocType, object Id), object> storage = new();
-
-        public InMemoryDocumentStore()
-        {
-            this.Store = Substitute.For<IDocumentStore>();
-            this.Store.LightweightSession(Arg.Any<Marten.Services.SessionOptions>()).Returns(_ => this.CreateSession());
-            this.Store.LightweightSession().Returns(_ => this.CreateSession());
-            this.Store.QuerySession().Returns(_ => this.CreateSession());
-        }
-
-        public IDocumentStore Store { get; }
-
-        public void Clear() => this.storage.Clear();
-
-        public T Get<T>(object id)
-            where T : class =>
-            this.storage.TryGetValue((typeof(T), id), out object? found)
-                ? (T)found
-                : throw new KeyNotFoundException($"Document {typeof(T).Name}({id}) not found.");
-
-        private IDocumentSession CreateSession()
-        {
-            var staged = new List<(Type DocType, object Id, object Entity)>(4);
-            var session = Substitute.For<IDocumentSession>();
-            session.LoadAsync<WorkflowRunDocument>(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
-                .Returns(call => Task.FromResult(this.TryResolve<WorkflowRunDocument>(staged, call.ArgAt<Guid>(0))));
-            session.LoadAsync<WorkflowVisitDocument>(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
-                .Returns(call => Task.FromResult(this.TryResolve<WorkflowVisitDocument>(staged, call.ArgAt<Guid>(0))));
-            session.LoadAsync<WorkflowResultDocument>(Arg.Any<string>(), Arg.Any<CancellationToken>())
-                .Returns(call => Task.FromResult(this.TryResolve<WorkflowResultDocument>(staged, call.ArgAt<string>(0))));
-            session.LoadAsync<WorkflowReconciliationDocument>(Arg.Any<string>(), Arg.Any<CancellationToken>())
-                .Returns(call => Task.FromResult(this.TryResolve<WorkflowReconciliationDocument>(staged, call.ArgAt<string>(0))));
-
-            session.When(s => s.Insert(Arg.Any<WorkflowRunDocument[]>())).Do(call =>
-            {
-                foreach (var entity in call.ArgAt<WorkflowRunDocument[]>(0))
-                {
-                    StageEntity(staged, entity);
-                }
-            });
-            session.When(s => s.Insert(Arg.Any<WorkflowVisitDocument[]>())).Do(call =>
-            {
-                foreach (var entity in call.ArgAt<WorkflowVisitDocument[]>(0))
-                {
-                    StageEntity(staged, entity);
-                }
-            });
-            session.When(s => s.Insert(Arg.Any<WorkflowResultDocument[]>())).Do(call =>
-            {
-                foreach (var entity in call.ArgAt<WorkflowResultDocument[]>(0))
-                {
-                    StageEntity(staged, entity);
-                }
-            });
-            session.When(s => s.Insert(Arg.Any<WorkflowReconciliationDocument[]>())).Do(call =>
-            {
-                foreach (var entity in call.ArgAt<WorkflowReconciliationDocument[]>(0))
-                {
-                    StageEntity(staged, entity);
-                }
-            });
-            session.When(s => s.Store(Arg.Any<WorkflowRunDocument[]>())).Do(call =>
-            {
-                foreach (var entity in call.ArgAt<WorkflowRunDocument[]>(0))
-                {
-                    StageEntity(staged, entity);
-                }
-            });
-            session.When(s => s.Store(Arg.Any<WorkflowVisitDocument[]>())).Do(call =>
-            {
-                foreach (var entity in call.ArgAt<WorkflowVisitDocument[]>(0))
-                {
-                    StageEntity(staged, entity);
-                }
-            });
-            session.SaveChangesAsync(Arg.Any<CancellationToken>()).Returns(_ =>
-            {
-                foreach (var item in staged)
-                {
-                    this.storage[(item.DocType, item.Id)] = item.Entity;
-                }
-
-                staged.Clear();
-                return Task.CompletedTask;
-            });
-            return session;
-        }
-
-        private static void StageEntity<T>(List<(Type DocType, object Id, object Entity)> staged, T entity)
-            where T : class
-        {
-            object id = entity switch
-            {
-                WorkflowRunDocument run => run.Id,
-                WorkflowVisitDocument visit => visit.Id,
-                WorkflowResultDocument res => res.Id,
-                WorkflowReconciliationDocument rec => rec.Id,
-                _ => throw new NotSupportedException($"Unsupported entity {entity.GetType().Name}"),
-            };
-            for (int i = 0; i < staged.Count; i++)
-            {
-                if (staged[i].DocType == typeof(T) && Equals(staged[i].Id, id))
-                {
-                    staged[i] = (typeof(T), id, entity);
-                    return;
-                }
-            }
-
-            staged.Add((typeof(T), id, entity));
-        }
-
-        private T? TryResolve<T>(List<(Type DocType, object Id, object Entity)> staged, object id)
-            where T : class
-        {
-            for (int i = staged.Count - 1; i >= 0; i--)
-            {
-                if (staged[i].DocType == typeof(T) && Equals(staged[i].Id, id))
-                {
-                    return (T)staged[i].Entity;
-                }
-            }
-
-            return this.storage.TryGetValue((typeof(T), id), out object? found) ? (T)found : null;
-        }
     }
 
     private sealed class FusionPgWireServer : IDisposable
@@ -1105,7 +905,7 @@ public static class Program
         private readonly ConcurrentDictionary<NetworkStream, SemaphoreSlim> listeningClients = new();
         private long queryRoundTrips;
         private int remainingBatchGrants;
-        private TaskCompletionSource<bool>? emptyGrantObserved;
+        private EmptyGrantResponse? emptyGrant;
 
         public FusionPgWireServer(string directory, Guid sampleInvocationId, Guid sampleWorkId, DateTimeOffset sampleDeadline)
         {
@@ -1149,14 +949,34 @@ public static class Program
             return leaseId;
         }
 
-        public void SetEmptyGrantWaiter()
+        // An Execute message builds the empty result. Only Sync sends that result back to the dispatcher.
+        // Match the issuing connection so another session's Sync cannot start the timer.
+        private sealed class EmptyGrantResponse(TaskCompletionSource written)
         {
-            Volatile.Write(ref this.remainingBatchGrants, 0);
-            Volatile.Write(ref this.emptyGrantObserved, new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously));
+            public TaskCompletionSource Written { get; } = written;
+            public NetworkStream? Connection { get; set; }
         }
 
-        public Task WaitUntilIdleGrantObservedAsync() =>
-            Volatile.Read(ref this.emptyGrantObserved)?.Task ?? Task.CompletedTask;
+        public void ExpectEmptyGrantResponse(TaskCompletionSource written)
+        {
+            var response = new EmptyGrantResponse(written);
+            Volatile.Write(ref this.remainingBatchGrants, 0);
+            Volatile.Write(ref this.emptyGrant, response);
+        }
+
+        private void SignalEmptyGrantWritten(NetworkStream stream)
+        {
+            var response = Volatile.Read(ref this.emptyGrant);
+            if (response is null || response.Connection != stream)
+            {
+                return;
+            }
+
+            if (Interlocked.CompareExchange(ref this.emptyGrant, null, response) == response)
+            {
+                response.Written.TrySetResult();
+            }
+        }
 
         public void EnqueueBatchGrantsAndNotify(int count, string pool)
         {
@@ -1197,23 +1017,25 @@ public static class Program
 
             foreach (var (stream, writeGate) in this.listeningClients)
             {
-                _ = Task.Run(async () =>
-                {
-                    await writeGate.WaitAsync();
-                    try
-                    {
-                        await stream.WriteAsync(frame);
-                        await stream.FlushAsync();
-                    }
-                    catch
-                    {
-                        this.listeningClients.TryRemove(stream, out _);
-                    }
-                    finally
-                    {
-                        writeGate.Release();
-                    }
-                });
+                _ = Task.Run(() => this.PushNotificationFrameAsync(stream, writeGate, frame));
+            }
+        }
+
+        private async Task PushNotificationFrameAsync(NetworkStream stream, SemaphoreSlim writeGate, byte[] frame)
+        {
+            await writeGate.WaitAsync();
+            try
+            {
+                await stream.WriteAsync(frame);
+                await stream.FlushAsync();
+            }
+            catch
+            {
+                this.listeningClients.TryRemove(stream, out _);
+            }
+            finally
+            {
+                writeGate.Release();
             }
         }
 
@@ -1245,175 +1067,8 @@ public static class Program
             using var writeGate = new SemaphoreSlim(1, 1);
             try
             {
-                byte[] header = new byte[8];
-                await stream.ReadExactlyAsync(header.AsMemory(0, 8), ct);
-                int startupLen = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(0, 4));
-                int code = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(4, 4));
-                if (code == 80877103)
-                {
-                    await stream.WriteAsync(new byte[] { (byte)'N' }, ct);
-                    await stream.ReadExactlyAsync(header.AsMemory(0, 8), ct);
-                    startupLen = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(0, 4));
-                }
-
-                if (startupLen > 8)
-                {
-                    byte[] rest = new byte[startupLen - 8];
-                    await stream.ReadExactlyAsync(rest, ct);
-                }
-
-                var init = new List<byte>(256);
-                init.Add((byte)'R');
-                AddInt32(init, 8);
-                AddInt32(init, 0);
-                WriteParamStatus(init, "server_version", "16.16");
-                WriteParamStatus(init, "client_encoding", "UTF8");
-                WriteParamStatus(init, "DateStyle", "ISO, MDY");
-                WriteParamStatus(init, "integer_datetimes", "on");
-                WriteParamStatus(init, "TimeZone", "UTC");
-                init.Add((byte)'K');
-                AddInt32(init, 12);
-                AddInt32(init, 1);
-                AddInt32(init, 2);
-                WriteReady(init, (byte)'I');
-                await stream.WriteAsync(init.ToArray(), ct);
-
-                var statements = new Dictionary<string, (string Sql, int[] ParamOids)>(StringComparer.Ordinal);
-                var portals = new Dictionary<string, (string Sql, byte[]?[] Params)>(StringComparer.Ordinal);
-                byte txState = (byte)'I';
-                var outBuf = new List<byte>(4096);
-                byte[] msgHeader = new byte[5];
-
-                while (!ct.IsCancellationRequested)
-                {
-                    int read = await ReadHeaderOrEofAsync(stream, msgHeader, ct);
-                    if (read == 0)
-                    {
-                        break;
-                    }
-
-                    byte msgType = msgHeader[0];
-                    int len = BinaryPrimitives.ReadInt32BigEndian(msgHeader.AsSpan(1, 4)) - 4;
-                    byte[] payload = len > 0 ? new byte[len] : [];
-                    if (len > 0)
-                    {
-                        await stream.ReadExactlyAsync(payload, ct);
-                    }
-
-                    if (msgType == (byte)'X')
-                    {
-                        break;
-                    }
-
-                    if (msgType == (byte)'Q')
-                    {
-                        string q = ReadNullTerminated(payload, 0, out _);
-                        UpdateTxState(q, ref txState);
-                        if (q.Contains("LISTEN", StringComparison.OrdinalIgnoreCase))
-                        {
-                            this.listeningClients[stream] = writeGate;
-                        }
-
-                        outBuf.Clear();
-                        WriteCommandComplete(outBuf, q.Contains("LISTEN", StringComparison.OrdinalIgnoreCase) ? "LISTEN" : "OK");
-                        WriteReady(outBuf, txState);
-                        Interlocked.Increment(ref this.queryRoundTrips);
-                        await SendSynchronizedAsync(stream, writeGate, outBuf, ct);
-                        outBuf.Clear();
-                        continue;
-                    }
-
-                    if (msgType == (byte)'P')
-                    {
-                        string stmtName = ReadNullTerminated(payload, 0, out int idx);
-                        string sql = ReadNullTerminated(payload, idx, out int oidIdx);
-                        int paramCount = oidIdx + 2 <= payload.Length
-                            ? BinaryPrimitives.ReadInt16BigEndian(payload.AsSpan(oidIdx, 2))
-                            : 0;
-                        int[] paramOids = paramCount > 0 ? new int[paramCount] : [];
-                        for (int k = 0; k < paramCount; k++)
-                        {
-                            int rawOid = BinaryPrimitives.ReadInt32BigEndian(payload.AsSpan(oidIdx + 2 + (k * 4), 4));
-                            paramOids[k] = rawOid == 0 ? OidText : rawOid;
-                        }
-
-                        statements[stmtName] = (sql, paramOids);
-                        WriteSimpleFrame(outBuf, (byte)'1');
-                    }
-                    else if (msgType == (byte)'B')
-                    {
-                        string portalName = ReadNullTerminated(payload, 0, out int idx);
-                        string stmtName = ReadNullTerminated(payload, idx, out int fmtIdx);
-                        int numFmt = BinaryPrimitives.ReadInt16BigEndian(payload.AsSpan(fmtIdx, 2));
-                        int valIdx = fmtIdx + 2 + (numFmt * 2);
-                        int numParams = BinaryPrimitives.ReadInt16BigEndian(payload.AsSpan(valIdx, 2));
-                        var boundParams = numParams > 0 ? new byte[]?[numParams] : [];
-                        int cursor = valIdx + 2;
-                        for (int p = 0; p < numParams; p++)
-                        {
-                            int pLen = BinaryPrimitives.ReadInt32BigEndian(payload.AsSpan(cursor, 4));
-                            cursor += 4;
-                            if (pLen >= 0)
-                            {
-                                boundParams[p] = payload.AsSpan(cursor, pLen).ToArray();
-                                cursor += pLen;
-                            }
-                        }
-
-                        string sql = statements.TryGetValue(stmtName, out var stmt) ? stmt.Sql : string.Empty;
-                        portals[portalName] = (sql, boundParams);
-                        WriteSimpleFrame(outBuf, (byte)'2');
-                    }
-                    else if (msgType == (byte)'D')
-                    {
-                        byte target = payload[0];
-                        string name = ReadNullTerminated(payload, 1, out _);
-                        string sql;
-                        if (target == (byte)'S')
-                        {
-                            var stmt = statements.TryGetValue(name, out var s) ? s : (string.Empty, Array.Empty<int>());
-                            WriteParamDescription(outBuf, stmt.Item2);
-                            sql = stmt.Item1;
-                        }
-                        else
-                        {
-                            sql = portals.TryGetValue(name, out var p) ? p.Sql : string.Empty;
-                        }
-
-                        var spec = this.ResolveQuery(sql, [], ref txState, executePhase: false, stream, writeGate);
-                        if (spec.Oids.Length == 0)
-                        {
-                            WriteSimpleFrame(outBuf, (byte)'n');
-                        }
-                        else
-                        {
-                            WriteRowDescription(outBuf, spec.Oids);
-                        }
-                    }
-                    else if (msgType == (byte)'E')
-                    {
-                        string portalName = ReadNullTerminated(payload, 0, out _);
-                        var portal = portals.TryGetValue(portalName, out var p) ? p : (string.Empty, Array.Empty<byte[]?>());
-                        var spec = this.ResolveQuery(portal.Item1, portal.Item2, ref txState, executePhase: true, stream, writeGate);
-                        foreach (var row in spec.Rows)
-                        {
-                            WriteDataRow(outBuf, row);
-                        }
-
-                        WriteCommandComplete(outBuf, spec.Tag);
-                    }
-                    else if (msgType == (byte)'C')
-                    {
-                        WriteSimpleFrame(outBuf, (byte)'3');
-                    }
-                    else if (msgType == (byte)'S')
-                    {
-                        WriteReady(outBuf, txState);
-                        Interlocked.Increment(ref this.queryRoundTrips);
-                        await SendSynchronizedAsync(stream, writeGate, outBuf, ct);
-                        outBuf.Clear();
-                    }
-                }
+                await SendStartupHandshakeAsync(stream, ct);
+                await this.ProcessClientMessagesAsync(stream, writeGate, ct);
             }
             finally
             {
@@ -1421,6 +1076,251 @@ public static class Program
             }
         }
 
+        private static async Task SendStartupHandshakeAsync(NetworkStream stream, CancellationToken ct)
+        {
+            byte[] header = new byte[8];
+            await stream.ReadExactlyAsync(header.AsMemory(0, 8), ct);
+            int startupLen = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(0, 4));
+            int code = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(4, 4));
+            if (code == 80877103)
+            {
+                await stream.WriteAsync(new byte[] { (byte)'N' }, ct);
+                await stream.ReadExactlyAsync(header.AsMemory(0, 8), ct);
+                startupLen = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(0, 4));
+            }
+
+            if (startupLen > 8)
+            {
+                byte[] rest = new byte[startupLen - 8];
+                await stream.ReadExactlyAsync(rest, ct);
+            }
+
+            var init = new List<byte>(256);
+            init.Add((byte)'R');
+            AddInt32(init, 8);
+            AddInt32(init, 0);
+            WriteParamStatus(init, "server_version", "16.16");
+            WriteParamStatus(init, "client_encoding", "UTF8");
+            WriteParamStatus(init, "DateStyle", "ISO, MDY");
+            WriteParamStatus(init, "integer_datetimes", "on");
+            WriteParamStatus(init, "TimeZone", "UTC");
+            init.Add((byte)'K');
+            AddInt32(init, 12);
+            AddInt32(init, 1);
+            AddInt32(init, 2);
+            WriteReady(init, (byte)'I');
+            await stream.WriteAsync(init.ToArray(), ct);
+        }
+
+        private async Task ProcessClientMessagesAsync(NetworkStream stream, SemaphoreSlim writeGate, CancellationToken ct)
+        {
+            var statements = new Dictionary<string, (string Sql, int[] ParamOids)>(StringComparer.Ordinal);
+            var portals = new Dictionary<string, (string Sql, byte[]?[] Params)>(StringComparer.Ordinal);
+            byte txState = (byte)'I';
+            var outBuf = new List<byte>(4096);
+            byte[] msgHeader = new byte[5];
+
+            while (!ct.IsCancellationRequested)
+            {
+                int read = await ReadHeaderOrEofAsync(stream, msgHeader, ct);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                byte msgType = msgHeader[0];
+                int len = BinaryPrimitives.ReadInt32BigEndian(msgHeader.AsSpan(1, 4)) - 4;
+                byte[] payload = len > 0 ? new byte[len] : [];
+                if (len > 0)
+                {
+                    await stream.ReadExactlyAsync(payload, ct);
+                }
+
+                if (msgType == (byte)'X')
+                {
+                    break;
+                }
+
+                txState = await this.DispatchWireMessageAsync(msgType, payload, statements, portals, txState, outBuf, stream, writeGate, ct);
+            }
+        }
+
+        private async Task<byte> DispatchWireMessageAsync(
+            byte msgType,
+            byte[] payload,
+            Dictionary<string, (string Sql, int[] ParamOids)> statements,
+            Dictionary<string, (string Sql, byte[]?[] Params)> portals,
+            byte txState,
+            List<byte> outBuf,
+            NetworkStream stream,
+            SemaphoreSlim writeGate,
+            CancellationToken ct)
+        {
+            switch (msgType)
+            {
+                case (byte)'Q':
+                    return await this.HandleSimpleQueryAsync(payload, txState, outBuf, stream, writeGate, ct);
+                case (byte)'P':
+                    HandleParseMessage(payload, statements, outBuf);
+                    return txState;
+                case (byte)'B':
+                    HandleBindMessage(payload, statements, portals, outBuf);
+                    return txState;
+                case (byte)'D':
+                    return this.HandleDescribeMessage(payload, statements, portals, txState, outBuf, stream, writeGate);
+                case (byte)'E':
+                    return this.HandleExecuteMessage(payload, portals, txState, outBuf, stream, writeGate);
+                case (byte)'C':
+                    WriteSimpleFrame(outBuf, (byte)'3');
+                    return txState;
+                case (byte)'S':
+                    WriteReady(outBuf, txState);
+                    Interlocked.Increment(ref this.queryRoundTrips);
+                    await SendSynchronizedAsync(stream, writeGate, outBuf, ct);
+                    this.SignalEmptyGrantWritten(stream);
+                    outBuf.Clear();
+                    return txState;
+                default:
+                    return txState;
+            }
+        }
+
+        private async Task<byte> HandleSimpleQueryAsync(
+            byte[] payload,
+            byte txState,
+            List<byte> outBuf,
+            NetworkStream stream,
+            SemaphoreSlim writeGate,
+            CancellationToken ct)
+        {
+            string q = ReadNullTerminated(payload, 0, out _);
+            UpdateTxState(q, ref txState);
+            bool isListen = q.Contains("LISTEN", StringComparison.OrdinalIgnoreCase);
+            if (isListen)
+            {
+                this.listeningClients[stream] = writeGate;
+            }
+
+            outBuf.Clear();
+            WriteCommandComplete(outBuf, isListen ? "LISTEN" : "OK");
+            WriteReady(outBuf, txState);
+            Interlocked.Increment(ref this.queryRoundTrips);
+            await SendSynchronizedAsync(stream, writeGate, outBuf, ct);
+            outBuf.Clear();
+            return txState;
+        }
+
+        private static void HandleParseMessage(
+            byte[] payload,
+            Dictionary<string, (string Sql, int[] ParamOids)> statements,
+            List<byte> outBuf)
+        {
+            string stmtName = ReadNullTerminated(payload, 0, out int idx);
+            string sql = ReadNullTerminated(payload, idx, out int oidIdx);
+            int paramCount = oidIdx + 2 <= payload.Length
+                ? BinaryPrimitives.ReadInt16BigEndian(payload.AsSpan(oidIdx, 2))
+                : 0;
+            int[] paramOids = paramCount > 0 ? new int[paramCount] : [];
+            for (int k = 0; k < paramCount; k++)
+            {
+                int rawOid = BinaryPrimitives.ReadInt32BigEndian(payload.AsSpan(oidIdx + 2 + (k * 4), 4));
+                paramOids[k] = rawOid == 0 ? OidText : rawOid;
+            }
+
+            statements[stmtName] = (sql, paramOids);
+            WriteSimpleFrame(outBuf, (byte)'1');
+        }
+
+        private static void HandleBindMessage(
+            byte[] payload,
+            Dictionary<string, (string Sql, int[] ParamOids)> statements,
+            Dictionary<string, (string Sql, byte[]?[] Params)> portals,
+            List<byte> outBuf)
+        {
+            string portalName = ReadNullTerminated(payload, 0, out int idx);
+            string stmtName = ReadNullTerminated(payload, idx, out int fmtIdx);
+            int numFmt = BinaryPrimitives.ReadInt16BigEndian(payload.AsSpan(fmtIdx, 2));
+            int valIdx = fmtIdx + 2 + (numFmt * 2);
+            int numParams = BinaryPrimitives.ReadInt16BigEndian(payload.AsSpan(valIdx, 2));
+            var boundParams = numParams > 0 ? new byte[]?[numParams] : [];
+            int cursor = valIdx + 2;
+            for (int p = 0; p < numParams; p++)
+            {
+                int pLen = BinaryPrimitives.ReadInt32BigEndian(payload.AsSpan(cursor, 4));
+                cursor += 4;
+                if (pLen < 0)
+                {
+                    continue;
+                }
+
+                boundParams[p] = payload.AsSpan(cursor, pLen).ToArray();
+                cursor += pLen;
+            }
+
+            string sql = statements.TryGetValue(stmtName, out var stmt) ? stmt.Sql : string.Empty;
+            portals[portalName] = (sql, boundParams);
+            WriteSimpleFrame(outBuf, (byte)'2');
+        }
+
+        private byte HandleDescribeMessage(
+            byte[] payload,
+            Dictionary<string, (string Sql, int[] ParamOids)> statements,
+            Dictionary<string, (string Sql, byte[]?[] Params)> portals,
+            byte txState,
+            List<byte> outBuf,
+            NetworkStream stream,
+            SemaphoreSlim writeGate)
+        {
+            byte target = payload[0];
+            string name = ReadNullTerminated(payload, 1, out _);
+            string sql;
+            if (target == (byte)'S')
+            {
+                var stmt = statements.TryGetValue(name, out var s) ? s : (string.Empty, Array.Empty<int>());
+                WriteParamDescription(outBuf, stmt.Item2);
+                sql = stmt.Item1;
+            }
+            else
+            {
+                sql = portals.TryGetValue(name, out var p) ? p.Sql : string.Empty;
+            }
+
+            var spec = this.ResolveQuery(sql, [], ref txState, executePhase: false, stream, writeGate);
+            if (spec.Oids.Length == 0)
+            {
+                WriteSimpleFrame(outBuf, (byte)'n');
+            }
+            else
+            {
+                WriteRowDescription(outBuf, spec.Oids);
+            }
+
+            return txState;
+        }
+
+        private byte HandleExecuteMessage(
+            byte[] payload,
+            Dictionary<string, (string Sql, byte[]?[] Params)> portals,
+            byte txState,
+            List<byte> outBuf,
+            NetworkStream stream,
+            SemaphoreSlim writeGate)
+        {
+            string portalName = ReadNullTerminated(payload, 0, out _);
+            var portal = portals.TryGetValue(portalName, out var p) ? p : (string.Empty, Array.Empty<byte[]?>());
+            var spec = this.ResolveQuery(portal.Item1, portal.Item2, ref txState, executePhase: true, stream, writeGate);
+            foreach (var row in spec.Rows)
+            {
+                WriteDataRow(outBuf, row);
+            }
+
+            WriteCommandComplete(outBuf, spec.Tag);
+            return txState;
+        }
+
+        /// <remarks>
+        /// The allocator inserts under the generation lock and returns zero for a fresh intent.
+        /// </remarks>
         private RowSpec ResolveQuery(
             string sql,
             byte[]?[] boundParams,
@@ -1482,7 +1382,7 @@ public static class Program
                 int granted = this.TakeBatchGrants(wanted);
                 if (granted == 0)
                 {
-                    Volatile.Read(ref this.emptyGrantObserved)?.TrySetResult(true);
+                    Volatile.Read(ref this.emptyGrant)?.Connection = stream;
                     return new RowSpec(oids, [], "SELECT 0");
                 }
 
@@ -1569,14 +1469,9 @@ public static class Program
                 return new RowSpec([], [], "INSERT 0 1");
             }
 
-            if (sql.Contains("SELECT generation FROM bifrost_allocation.generation", StringComparison.Ordinal))
-            {
-                return new RowSpec([OidInt8], [[EncodeInt8(1L)]], "SELECT 1");
-            }
-
             if (sql.Contains("INSERT INTO bifrost_allocation.intent", StringComparison.Ordinal))
             {
-                if (executePhase && boundParams.Length >= 8 && boundParams[1] is { Length: 16 } invBytes)
+                if (executePhase && boundParams.Length >= 9 && boundParams[1] is { Length: 16 } invBytes)
                 {
                     string tenant = Encoding.UTF8.GetString(boundParams[0]!);
                     Guid invId = new Guid(invBytes, bigEndian: true);
@@ -1600,7 +1495,12 @@ public static class Program
                     };
                 }
 
-                return new RowSpec([], [], "INSERT 0 1");
+                return new RowSpec([OidInt8], [[EncodeInt8(0L)]], "SELECT 1");
+            }
+
+            if (sql.Contains("SELECT generation FROM bifrost_allocation.generation", StringComparison.Ordinal))
+            {
+                return new RowSpec([OidInt8], [[EncodeInt8(1L)]], "SELECT 1");
             }
 
             if (sql.Contains("SELECT workflow_capacity = $2 AND workflow_tenant_capacity = $3", StringComparison.Ordinal))
@@ -1610,13 +1510,12 @@ public static class Program
 
             if (sql.Contains("INSERT INTO bifrost_allocation.workflow_pending", StringComparison.Ordinal))
             {
-                if (executePhase && boundParams.Length >= 2 && boundParams[1] is { Length: 16 } invBytes)
+                if (executePhase &&
+                    boundParams.Length >= 2 &&
+                    boundParams[1] is { Length: 16 } invBytes &&
+                    this.intents.TryGetValue(new Guid(invBytes, bigEndian: true), out var row))
                 {
-                    Guid invId = new Guid(invBytes, bigEndian: true);
-                    if (this.intents.TryGetValue(invId, out var row))
-                    {
-                        row.Pending = true;
-                    }
+                    row.Pending = true;
                 }
 
                 return new RowSpec([], [], "INSERT 0 1");
@@ -1701,7 +1600,7 @@ public static class Program
                 return new RowSpec(oids, [[null, EncodeInt8(1L)]], "SELECT 1");
             }
 
-            if (sql.Contains("SELECT count(*) < $3 AND count(*) FILTER", StringComparison.Ordinal))
+            if (sql.Contains("SELECT COALESCE(sum(weight) FILTER (WHERE counts_pool), 0) < $3", StringComparison.Ordinal))
             {
                 int[] oids = [OidBool, OidBool, OidBool, OidBool];
                 if (!executePhase)
@@ -1715,8 +1614,8 @@ public static class Program
                     "SELECT 1");
             }
 
-            if (sql.Contains("SELECT (SELECT count(*) FROM (", StringComparison.Ordinal)
-                && sql.Contains("LIMIT $9) AS open_rows) >= $9", StringComparison.Ordinal))
+            if (sql.Contains("SELECT (p.active_count", StringComparison.Ordinal)
+                && sql.Contains("LIMIT $9) AS open_rows)) >= $9", StringComparison.Ordinal))
             {
                 int[] oids = [OidBool];
                 if (!executePhase)
@@ -1878,39 +1777,42 @@ public static class Program
                     "SELECT 1");
             }
 
-            if (sql.Contains("SET external_recheck_at = NULL, outcome_kind = $3, revision = revision + 1", StringComparison.Ordinal))
+            if (sql.Contains("revised.invocation_id FROM revised", StringComparison.Ordinal))
             {
-                int[] oids = [OidInt8, OidInt2, OidText, OidText, OidTimestampTz];
+                int[] oids = [OidInt8, OidInt2, OidText, OidText, OidTimestampTz, OidUuid];
                 if (!executePhase)
                 {
                     return new RowSpec(oids, [], "SELECT 0");
                 }
 
                 Guid workId = new Guid(boundParams[1]!, bigEndian: true);
+                Guid leaseId = new Guid(boundParams[5]!, bigEndian: true);
+                if (!this.workToInvocation.TryGetValue(workId, out Guid invId) ||
+                    !this.intents.TryGetValue(invId, out var row) || row.LeaseId != leaseId || row.Revision != 0)
+                {
+                    return new RowSpec(oids, [], "SELECT 0");
+                }
+
                 short kind = BinaryPrimitives.ReadInt16BigEndian(boundParams[2]!);
                 string resRef = Encoding.UTF8.GetString(boundParams[3]!);
                 string reason = Encoding.UTF8.GetString(boundParams[4]!);
                 DateTime nowUtc = this.sampleDeadlineUtc.AddMinutes(-4);
-                long rev = 1L;
-                if (this.workToInvocation.TryGetValue(workId, out Guid invId) &&
-                    this.intents.TryGetValue(invId, out var row))
-                {
-                    row.Revision++;
-                    rev = row.Revision;
-                    row.OutcomeKind = kind;
-                    row.ResultRef = string.IsNullOrEmpty(resRef) ? null : resRef;
-                    row.Reason = string.IsNullOrEmpty(reason) ? null : reason;
-                    row.RecordedAtUtc = nowUtc;
-                }
+                row.Revision = 1;
+                row.LeaseId = null;
+                row.OutcomeKind = kind;
+                row.ResultRef = string.IsNullOrEmpty(resRef) ? null : resRef;
+                row.Reason = string.IsNullOrEmpty(reason) ? null : reason;
+                row.RecordedAtUtc = nowUtc;
 
                 return new RowSpec(
                     oids,
                     [[
-                        EncodeInt8(rev),
+                        EncodeInt8(row.Revision),
                         EncodeInt2(kind),
-                        string.IsNullOrEmpty(resRef) ? null : EncodeText(resRef),
-                        string.IsNullOrEmpty(reason) ? null : EncodeText(reason),
+                        row.ResultRef is null ? null : EncodeText(row.ResultRef),
+                        row.Reason is null ? null : EncodeText(row.Reason),
                         EncodeTimestamp(nowUtc),
+                        EncodeUuid(invId),
                     ]],
                     "SELECT 1");
             }

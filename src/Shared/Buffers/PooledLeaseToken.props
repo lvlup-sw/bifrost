@@ -1,0 +1,10 @@
+<Project>
+  <!-- A consumer can import both the PostgreSQL and UTF-8 helpers. Guard the import itself,
+       since all properties are evaluated before MSBuild evaluates the Compile items. -->
+  <PropertyGroup>
+    <_BifrostLeaseTokenImported>true</_BifrostLeaseTokenImported>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(BifrostUseCoreBuffers)' != 'true'">
+    <Compile Include="$(MSBuildThisFileDirectory)PooledLeaseToken.cs" Link="Shared/Buffers/PooledLeaseToken.cs" />
+  </ItemGroup>
+</Project>
