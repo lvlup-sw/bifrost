@@ -132,32 +132,18 @@ public sealed partial class DurableOutcomeWriter
                 var outcomeResult = new OutcomeResult(OutcomeStatus.Applied, receipt);
                 results[idx] = outcomeResult;
 
-                if (entry.OutcomeKind == AllocationOutcomeKind.Succeeded && hasResults[idx] && item.Result is not null)
-                {
-                    var activationId = intent.Run.ActivationId
-                        ?? throw new InvalidOperationException("Fused batch completion missing ActivationId.");
-                    var resultReference = entry.ResultReference
-                        ?? throw new InvalidOperationException("Succeeded fused batch completion missing ResultReference.");
-                    context.Documents.Insert(WorkflowResultDocument.ForResult(
-                        WorkflowResultDocument.Key(item.WorkId, revision),
-                        item.Address,
-                        activationId,
-                        intent.ResultSchema,
-                        resultReference,
-                        item.Result.Value));
-                }
+                ProcessBatchEntries(context, hasResults, idx, revision, item, entry, intent);
 
                 long activeGeneration = row.ActiveGeneration ?? item.Address.Generation;
-                if (activeGeneration == item.Address.Generation && transactions.CapacityWakes is { } wakes)
-                {
-                    await wakes.NotifyAsync(context, visit, item.WorkId, this.dispatcher, allocator, transactions.RefillSlot, cancellationToken);
-                }
+                await ProcessBatchEntriesAsync(context, cancellationToken, item, visit, activeGeneration, transactions, allocator);
 
-                if (visit.Origin is not null)
+                if (visit.Origin is null)
                 {
-                    await CompleteStandaloneAsync(context, visit, receipt, item.Result, cancellationToken);
                     continue;
                 }
+
+                await CompleteStandaloneAsync(context, visit, receipt, item.Result, cancellationToken);
+                continue;
             }
 
             foreach (string pool in freedPools)
@@ -173,5 +159,47 @@ public sealed partial class DurableOutcomeWriter
         }
 
         return [.. results];
+
+        static void ProcessBatchEntries(
+            WorkflowTransactionContext context,
+            bool[] hasResults,
+            int idx,
+            long revision,
+            FastBatchLeaseCompletion item,
+            CompleteLeaseBatchEntry entry,
+            DispatchIntent intent)
+        {
+            if (!(entry.OutcomeKind == AllocationOutcomeKind.Succeeded && hasResults[idx] && item.Result is not null))
+            {
+                return;
+            }
+
+            var activationId = intent.Run.ActivationId
+                ?? throw new InvalidOperationException("Fused batch completion missing ActivationId.");
+            var resultReference = entry.ResultReference
+                ?? throw new InvalidOperationException("Succeeded fused batch completion missing ResultReference.");
+            context.Documents.Insert(WorkflowResultDocument.ForResult(
+                WorkflowResultDocument.Key(item.WorkId, revision),
+                item.Address,
+                activationId,
+                intent.ResultSchema,
+                resultReference,
+                item.Result.Value));
+        }
+
+        async ValueTask ProcessBatchEntriesAsync(
+            WorkflowTransactionContext context,
+            CancellationToken cancellationToken,
+            FastBatchLeaseCompletion item,
+            WorkflowVisitDocument visit,
+            long activeGeneration,
+            WorkflowTransactions transactions,
+            PostgresAllocator allocator)
+        {
+            if (activeGeneration == item.Address.Generation && transactions.CapacityWakes is { } wakes)
+            {
+                await wakes.NotifyAsync(context, visit, item.WorkId, this.dispatcher, allocator, transactions.RefillSlot, cancellationToken);
+            }
+        }
     }
 }

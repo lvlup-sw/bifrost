@@ -31,8 +31,12 @@ internal sealed class LocalDependency(int capacity, Lock gate, TimeProvider cloc
 
     private void RefreshIfLimited()
     {
-        if (this.active == capacity || (quota is not null && this.credit - this.reserved < 1))
-            foreach (var pool in this.pools) pool.RefreshDependencyEligibility();
+        if (!(this.active == capacity || (quota is not null && this.credit - this.reserved < 1)))
+        {
+            return;
+        }
+
+        foreach (var pool in this.pools) pool.RefreshDependencyEligibility();
     }
 
     // Withhold a place and a credit on wake. Debit only when re-entry reaches the
@@ -135,8 +139,12 @@ internal sealed class LocalDependency(int capacity, Lock gate, TimeProvider cloc
         if (this.preferOperation)
             foreach (var pool in this.pools) pool.ResumeOperations(this);
         this.SelectAvailableWork(releasingPool);
-        if (quota is not null && this.IsAvailable)
-            foreach (var pool in this.pools) pool.ResumeOperations(this);
+        if (!(quota is not null && this.IsAvailable))
+        {
+            return;
+        }
+
+        foreach (var pool in this.pools) pool.ResumeOperations(this);
     }
 
     private void SelectAvailableWork(LocalPool? releasingPool)

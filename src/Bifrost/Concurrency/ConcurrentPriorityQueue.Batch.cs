@@ -378,13 +378,13 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         int pushed = 0;
         try
         {
-            if (TryPushBatchAt(index, chunk, out pushed))
+            if (!TryPushBatchAt(index, chunk, out pushed))
             {
-                committed += pushed;
-                return true;
+                return false;
             }
 
-            return false;
+            committed += pushed;
+            return true;
         }
         catch
         {
@@ -510,13 +510,13 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             TryTightenDequeueHorizon();
         }
 
-        if (TryDequeueVerificationScan(out TElement? scanElem, out TPriority? scanPrio))
+        if (!TryDequeueVerificationScan(out TElement? scanElem, out TPriority? scanPrio))
         {
-            destination[0] = (scanElem!, scanPrio!);
-            return 1;
+            return 0;
         }
 
-        return 0;
+        destination[0] = (scanElem!, scanPrio!);
+        return 1;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

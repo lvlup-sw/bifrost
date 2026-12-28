@@ -491,11 +491,7 @@ internal sealed partial class DurableRemoteJobAdmission
                 }
 
                 long version = intent.Job.Version;
-                if (!granted.TryGetValue(version, out bool allowed))
-                {
-                    allowed = await allows(selection.Job with { Version = version });
-                    granted[version] = allowed;
-                }
+                var allowed = await ProcessKWorkAsync(selection, allows, granted, version);
 
                 if (!allowed)
                 {
@@ -509,9 +505,8 @@ internal sealed partial class DurableRemoteJobAdmission
                     continue;
                 }
 
-                if (kernelVisible.Count == selection.Limit)
+                if (ProcessKWork(selection, kernelVisible, ref hasMoreKernel))
                 {
-                    hasMoreKernel = true;
                     break;
                 }
 
@@ -587,6 +582,35 @@ internal sealed partial class DurableRemoteJobAdmission
 
         Guid? nextAfter = hasMore && take > 0 ? combined[take - 1].WorkId : null;
         return new(pageItems, nextAfter);
+
+        static bool ProcessKWork(
+            RetainedWorkSelection selection,
+            List<(DateTimeOffset AdmittedAt, Guid WorkId, JobStatusV1 Status)> kernelVisible,
+            ref bool hasMoreKernel)
+        {
+            if (!(kernelVisible.Count == selection.Limit))
+            {
+                return false;
+            }
+
+            hasMoreKernel = true;
+            return true;
+        }
+
+        static async ValueTask<bool> ProcessKWorkAsync(
+            RetainedWorkSelection selection,
+            Func<JobKeyV1, ValueTask<bool>> allows,
+            Dictionary<long, bool> granted,
+            long version)
+        {
+            if (!granted.TryGetValue(version, out bool allowed))
+            {
+                allowed = await allows(selection.Job with { Version = version });
+                granted[version] = allowed;
+            }
+
+            return allowed;
+        }
     }
 
     private bool SelectionContainsKernelWork(RetainedWorkSelection selection, ResolvedKernelWork work, DispatchIntent intent)
@@ -601,15 +625,17 @@ internal sealed partial class DurableRemoteJobAdmission
             return false;
         }
 
-        if (selection.WorkClass is { } requiredClass)
+        if (selection.WorkClass is not { } requiredClass)
         {
-            WorkflowWorkClass? effectiveClass = work.RunRow.Origin?.WorkClass is { } wc
-                ? (WorkflowWorkClass)wc
-                : dispatchRoutes?.Find(work.RunRow.GraphDigest, intent.Job)?.WorkClass;
-            if (effectiveClass != requiredClass)
-            {
-                return false;
-            }
+            return true;
+        }
+
+        WorkflowWorkClass? effectiveClass = work.RunRow.Origin?.WorkClass is { } wc
+            ? (WorkflowWorkClass)wc
+            : dispatchRoutes?.Find(work.RunRow.GraphDigest, intent.Job)?.WorkClass;
+        if (effectiveClass != requiredClass)
+        {
+            return false;
         }
 
         return true;
@@ -691,10 +717,12 @@ internal sealed partial class DurableRemoteJobAdmission
 
                 foreach (var edge in node.Edges)
                 {
-                    if (edge?.Target is { } nextTarget && visited.Add(nextTarget))
+                    if (!(edge?.Target is { } nextTarget && visited.Add(nextTarget)))
                     {
-                        queue.Enqueue(nextTarget);
+                        continue;
                     }
+
+                    queue.Enqueue(nextTarget);
                 }
             }
 

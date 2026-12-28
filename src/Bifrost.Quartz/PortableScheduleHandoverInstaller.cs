@@ -314,10 +314,7 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
                     .Uuid(priorGeneration)
                     .BigInt(priorVersion);
                 await using var rows = await query.ExecuteReaderAsync(cancellationToken);
-                while (await rows.ReadAsync(cancellationToken))
-                {
-                    revisions.Add(source with { Generation = rows.GetGuid(0), Version = rows.GetInt64(1) });
-                }
+                await HandleReadAsync(source, cancellationToken, revisions, rows);
             }
 
             foreach (var revision in revisions)
@@ -345,6 +342,18 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
 
             priorGeneration = revisions[^1].Generation;
             priorVersion = revisions[^1].Version;
+        }
+
+        static async ValueTask HandleReadAsync(
+            PortableScheduleSource source,
+            CancellationToken cancellationToken,
+            List<PortableScheduleSource> revisions,
+            NpgsqlDataReader rows)
+        {
+            while (await rows.ReadAsync(cancellationToken))
+            {
+                revisions.Add(source with { Generation = rows.GetGuid(0), Version = rows.GetInt64(1) });
+            }
         }
     }
 

@@ -212,14 +212,14 @@ internal sealed class DependencyDemand
             return true;
         }
 
-        if (path.TryPop(out var used))
+        if (!path.TryPop(out var used))
         {
-            node = used.Reverse.To;
-            node.Next++;
-            return true;
+            return false;
         }
 
-        return false;
+        node = used.Reverse.To;
+        node.Next++;
+        return true;
     }
 
     private static long AugmentBlockingPath(Stack<Edge> path)

@@ -330,6 +330,27 @@ public sealed partial class DurableOutcomeWriter(
 
         while (reader.Read())
         {
+            if (HandleFallbackParseCheck(utf8, rentedMemory, scopeStarts, props, ref depth, ref propCount, reader, out anyToken))
+            {
+                return;
+            }
+        }
+
+        if (!anyToken)
+        {
+            FallbackParseCheck(utf8, rentedMemory);
+        }
+
+        static bool HandleFallbackParseCheck(
+            ReadOnlySpan<byte> utf8,
+            ReadOnlyMemory<byte> rentedMemory,
+            Span<int> scopeStarts,
+            Span<(int Offset, int Length)> props,
+            ref int depth,
+            ref int propCount,
+            Utf8JsonReader reader,
+            out bool anyToken)
+        {
             anyToken = true;
             switch (reader.TokenType)
             {
@@ -337,7 +358,7 @@ public sealed partial class DurableOutcomeWriter(
                     if (depth >= scopeStarts.Length)
                     {
                         FallbackParseCheck(utf8, rentedMemory);
-                        return;
+                        return true;
                     }
 
                     scopeStarts[depth++] = propCount;
@@ -351,7 +372,7 @@ public sealed partial class DurableOutcomeWriter(
                     if (reader.ValueIsEscaped || propCount >= props.Length)
                     {
                         FallbackParseCheck(utf8, rentedMemory);
-                        return;
+                        return true;
                     }
 
                     int offset = (int)reader.TokenStartIndex + 1;
@@ -370,11 +391,8 @@ public sealed partial class DurableOutcomeWriter(
                     props[propCount++] = (offset, len);
                     break;
             }
-        }
 
-        if (!anyToken)
-        {
-            FallbackParseCheck(utf8, rentedMemory);
+            return false;
         }
     }
 
@@ -691,10 +709,12 @@ public sealed partial class DurableOutcomeWriter(
                 EnsureNoTrailingComma(JsonMarshal.GetRawUtf8Value(element));
                 foreach (var item in element.EnumerateArray())
                 {
-                    if (item.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
+                    if (!(item.ValueKind is JsonValueKind.Object or JsonValueKind.Array))
                     {
-                        EnsureUniqueElementProperties(item, depth + 1);
+                        continue;
                     }
+
+                    EnsureUniqueElementProperties(item, depth + 1);
                 }
 
                 break;

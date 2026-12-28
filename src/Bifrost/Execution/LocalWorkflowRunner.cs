@@ -1572,13 +1572,13 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
         QuiescenceFlag quiescence,
         TransitionMeter? meter)
     {
-        if (meter?.Commit(planner, nodeKey, state) is { } refused)
+        if (meter?.Commit(planner, nodeKey, state) is not { } refused)
         {
-            quiescence.Trip();
-            return (label, "review", state, UnhandledFailure: false, ReviewFault: new PortableReviewException(refused, armInput));
+            return null;
         }
 
-        return null;
+        quiescence.Trip();
+        return (label, "review", state, UnhandledFailure: false, ReviewFault: new PortableReviewException(refused, armInput));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1998,11 +1998,13 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
                 this.clock,
                 definition.Timeout is null ? this.UntimedSignalWaiting : null,
                 cancellationToken);
-            if (!waited.Evicted)
+            if (waited.Evicted)
             {
-                entry = waited.Entry;
-                break;
+                continue;
             }
+
+            entry = waited.Entry;
+            break;
         }
 
         if (entry is not { } delivered)

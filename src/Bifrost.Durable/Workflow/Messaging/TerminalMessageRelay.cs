@@ -152,13 +152,18 @@ internal sealed partial class TerminalMessageRelay : IAsyncDisposable
             }
 
             this.recoverRequested = true;
+            UpdateLockedState();
+        }
+
+        this.Wake();
+
+        void UpdateLockedState()
+        {
             if (this.sweepInterval is { } interval && this.sweepTimer is null)
             {
                 this.sweepTimer = this.clock.CreateTimer(static state => ((TerminalMessageRelay)state!).StartRecovery(), this, interval, interval);
             }
         }
-
-        this.Wake();
     }
 
     /// <summary>Waits until every pass asked for before this call has finished.</summary>
@@ -212,15 +217,17 @@ internal sealed partial class TerminalMessageRelay : IAsyncDisposable
             await this.stopping.CancelAsync();
         }
 
-        if (running is not null)
+        if (running is null)
         {
-            try
-            {
-                await running;
-            }
-            catch (OperationCanceledException)
-            {
-            }
+            return;
+        }
+
+        try
+        {
+            await running;
+        }
+        catch (OperationCanceledException)
+        {
         }
     }
 
@@ -274,16 +281,21 @@ internal sealed partial class TerminalMessageRelay : IAsyncDisposable
             }
             finally
             {
-                TaskCompletionSource done;
-                lock (this.gate)
-                {
-                    this.served = target;
-                    done = this.passCompleted;
-                    this.passCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                }
-
-                done.TrySetResult();
+                ReleaseResources(target);
             }
+        }
+
+        void ReleaseResources(long target)
+        {
+            TaskCompletionSource done;
+            lock (this.gate)
+            {
+                this.served = target;
+                done = this.passCompleted;
+                this.passCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+
+            done.TrySetResult();
         }
     }
 
@@ -311,13 +323,15 @@ internal sealed partial class TerminalMessageRelay : IAsyncDisposable
             this.ArmRecovery(this.lease);
         }
 
-        if (recover)
+        if (!recover)
         {
-            Interlocked.Increment(ref this.statementCount);
-            if (await SqlDeliveryAndEmissionStore.NextEmissionRelayDueAsync(this.dataSource, this.serviceSchema, cancellationToken) is { } due)
-            {
-                this.ArmRecovery(due);
-            }
+            return;
+        }
+
+        Interlocked.Increment(ref this.statementCount);
+        if (await SqlDeliveryAndEmissionStore.NextEmissionRelayDueAsync(this.dataSource, this.serviceSchema, cancellationToken) is { } due)
+        {
+            this.ArmRecovery(due);
         }
     }
 
@@ -335,15 +349,7 @@ internal sealed partial class TerminalMessageRelay : IAsyncDisposable
             }
             catch (Exception error) when (error is InvalidOperationException or InvalidDataException or System.Text.Json.JsonException)
             {
-                LogUnsendable(this.logger, claim.EmissionId, claim.Attempt, error);
-                if (claim.Attempt >= MaxRelayAttempts)
-                {
-                    (deadLettered ??= []).Add(claim.EmissionId);
-                }
-                else
-                {
-                    failed = true;
-                }
+                HandleException(ref deadLettered, claim, error, ref failed);
             }
         }
 
@@ -371,17 +377,30 @@ internal sealed partial class TerminalMessageRelay : IAsyncDisposable
             return !failed;
         }
 
-        if (prepared.Count > 1)
+        if (!(prepared.Count > 1))
         {
-            foreach (var single in prepared)
-            {
-                failed |= !await this.SendAsync([single], cancellationToken);
-            }
-
-            return !failed;
+            return false;
         }
 
-        return false;
+        foreach (var single in prepared)
+        {
+            failed |= !await this.SendAsync([single], cancellationToken);
+        }
+
+        return !failed;
+
+        void HandleException(ref List<Guid>? deadLettered, ClaimedEmissionRelay claim, Exception error, ref bool failed)
+        {
+            LogUnsendable(this.logger, claim.EmissionId, claim.Attempt, error);
+            if (claim.Attempt >= MaxRelayAttempts)
+            {
+                (deadLettered ??= []).Add(claim.EmissionId);
+            }
+            else
+            {
+                failed = true;
+            }
+        }
     }
 
     private async Task<bool> SendAsync(IReadOnlyList<PreparedRelay> relays, CancellationToken cancellationToken)
@@ -431,14 +450,7 @@ internal sealed partial class TerminalMessageRelay : IAsyncDisposable
         {
             foreach (var handle in handles)
             {
-                try
-                {
-                    await handle.FlushAsync(cancellationToken);
-                }
-                catch (Exception error) when (error is not OperationCanceledException)
-                {
-                    LogFlushFailure(this.logger, error);
-                }
+                await ProcessHandleAsync(cancellationToken, handle);
             }
 
             return true;
@@ -446,6 +458,18 @@ internal sealed partial class TerminalMessageRelay : IAsyncDisposable
 
         var kept = relays.Where((_, index) => codes[index] == 1).ToArray();
         return kept.Length == 0 || await this.SendAsync(kept, cancellationToken);
+
+        async ValueTask ProcessHandleAsync(CancellationToken cancellationToken, IOutboxFlushHandle handle)
+        {
+            try
+            {
+                await handle.FlushAsync(cancellationToken);
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                LogFlushFailure(this.logger, error);
+            }
+        }
     }
 
     private void ArmRecovery(TimeSpan delay)

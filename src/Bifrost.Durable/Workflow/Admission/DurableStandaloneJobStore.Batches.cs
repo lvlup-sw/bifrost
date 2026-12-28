@@ -199,9 +199,8 @@ public sealed partial class DurableStandaloneJobStore
             foreach (var candidate in due)
             {
                 var intent = candidate.Template.Visit.Intent;
-                if (intent.Run.ActivationId is not { } activationId || activations.Find(activationId) is null || routes.Find(intent.Run.GraphDigest, intent.Job)?.Batch is null)
+                if (ProcessCandidate(ref skipped, intent, activations, routes))
                 {
-                    ++skipped;
                     continue;
                 }
 
@@ -260,6 +259,21 @@ public sealed partial class DurableStandaloneJobStore
                     await context.ObserveWriteAsync("batch-dispatched", ct);
                     return true;
                 }, token);
+        }
+
+        static bool ProcessCandidate(
+            ref int skipped,
+            DispatchIntent intent,
+            WorkflowActivationCatalog activations,
+            DurableDispatchRoutes routes)
+        {
+            if (!(intent.Run.ActivationId is not { } activationId || activations.Find(activationId) is null || routes.Find(intent.Run.GraphDigest, intent.Job)?.Batch is null))
+            {
+                return false;
+            }
+
+            ++skipped;
+            return true;
         }
     }
 }

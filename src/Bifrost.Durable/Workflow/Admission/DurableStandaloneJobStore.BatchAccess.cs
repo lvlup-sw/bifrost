@@ -80,26 +80,34 @@ public sealed partial class DurableStandaloneJobStore : IBatchItemStore
                 new RecoveryScope(run.Tenant, run.Scope), (now, candidate),
                 static async (state, context, ct) =>
                 {
-                    var (now, candidate) = state;
-                    if (!await WorkflowBatchGroup.LockAsync(context, candidate.Partition, false, ct)) return false;
-                    var group = await Supervisor.SqlSupervisorAndBatchStore.LoadBatchGroupAsync(context, candidate.Id, ct);
-                    if (group is not { Settled: true, CleanupAt: { } end } || end > now) return false;
-                    var members = await Supervisor.SqlSupervisorAndBatchStore.ListBatchItemsByGroupAsync(context, candidate.Id, 128, ct);
-                    if (members.Any(item => item.Pending || item.State == JobStateV1.ReviewRequired))
-                        throw new InvalidOperationException("Outstanding batch work prevents cleanup.");
-                    await Supervisor.SqlSupervisorAndBatchStore.DeleteBatchItemsAsync(
-                        context, members.Select(item => item.Id).ToArray(), ct);
-                    if (members.Count < 128)
-                    {
-                        await Supervisor.SqlSupervisorAndBatchStore.DeleteBatchGroupAsync(context, group.Id, ct);
-                        if (group.Parent is { } previous &&
-                            await Supervisor.SqlSupervisorAndBatchStore.LoadBatchGroupAsync(context, previous, ct) is { Settled: true, HasReview: false } parent)
-                            await Supervisor.SqlSupervisorAndBatchStore.StoreBatchGroupAsync(context, parent with { CleanupAt = end }, ct);
-                    }
-
-                    await context.ObserveWriteAsync("batch-retention", ct);
-                    return true;
+                    return await ProcessCandidateAsync(state, context, ct);
                 }, token);
+        }
+
+        static async ValueTask<bool> ProcessCandidateAsync(
+            (DateTimeOffset now, WorkflowBatchGroup candidate) state,
+            WorkflowTransactionContext context,
+            CancellationToken ct)
+        {
+            var (now, candidate) = state;
+            if (!await WorkflowBatchGroup.LockAsync(context, candidate.Partition, false, ct)) return false;
+            var group = await Supervisor.SqlSupervisorAndBatchStore.LoadBatchGroupAsync(context, candidate.Id, ct);
+            if (group is not { Settled: true, CleanupAt: { } end } || end > now) return false;
+            var members = await Supervisor.SqlSupervisorAndBatchStore.ListBatchItemsByGroupAsync(context, candidate.Id, 128, ct);
+            if (members.Any(item => item.Pending || item.State == JobStateV1.ReviewRequired))
+                throw new InvalidOperationException("Outstanding batch work prevents cleanup.");
+            await Supervisor.SqlSupervisorAndBatchStore.DeleteBatchItemsAsync(
+                context, members.Select(item => item.Id).ToArray(), ct);
+            if (members.Count < 128)
+            {
+                await Supervisor.SqlSupervisorAndBatchStore.DeleteBatchGroupAsync(context, group.Id, ct);
+                if (group.Parent is { } previous &&
+                    await Supervisor.SqlSupervisorAndBatchStore.LoadBatchGroupAsync(context, previous, ct) is { Settled: true, HasReview: false } parent)
+                    await Supervisor.SqlSupervisorAndBatchStore.StoreBatchGroupAsync(context, parent with { CleanupAt = end }, ct);
+            }
+
+            await context.ObserveWriteAsync("batch-retention", ct);
+            return true;
         }
     }
 }

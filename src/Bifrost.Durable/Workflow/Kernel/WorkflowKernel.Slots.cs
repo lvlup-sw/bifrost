@@ -1042,11 +1042,13 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
         for (int i = terminalBatch.Count - 1; i >= 0; i--)
         {
-            if (terminalBatch[i].CurrentGrant.RecoveredAttempt == 0)
+            if (terminalBatch[i].CurrentGrant.RecoveredAttempt != 0)
             {
-                this.OrdinaryTenantCursor = terminalBatch[i].CurrentGrant.Tenant;
-                return;
+                continue;
             }
+
+            this.OrdinaryTenantCursor = terminalBatch[i].CurrentGrant.Tenant;
+            return;
         }
     }
 
@@ -1842,11 +1844,13 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             await this.ExecuteAdvanceLeasesPhaseAsync(connection, terminalBatch, startBatch, state);
             connectionReturned = await this.RetryUnappliedKernelTerminalsPhaseAsync(connection, rented, connectionReturned, terminalBatch, state);
             connectionReturned = await this.ClaimFollowUpQueuedLeasesPhaseAsync(connection, rented, connectionReturned, terminalBatch, state);
-            if (!connectionReturned)
+            if (connectionReturned)
             {
-                connectionReturned = true;
-                await this.ReturnWorkflowBatchConnectionAsync(connection, rented, faulted: false);
+                return;
             }
+
+            connectionReturned = true;
+            await this.ReturnWorkflowBatchConnectionAsync(connection, rented, faulted: false);
         }
         catch (Exception)
         {
@@ -2408,13 +2412,15 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         while (transferCursor < state.TermCount)
         {
             int idx = transferCursor++;
-            if (state.TermApplied[idx] &&
-                terminalBatch[idx].RootGrant.DirectSingleSlotRunToken is { } candToken)
+            if (!(state.TermApplied[idx] &&
+                terminalBatch[idx].RootGrant.DirectSingleSlotRunToken is { } candToken))
             {
-                terminalSlotTransferred[idx] = true;
-                this.WorkerPool.RecordDirectCompletionTransferringSlot(candToken);
-                return candToken;
+                continue;
             }
+
+            terminalSlotTransferred[idx] = true;
+            this.WorkerPool.RecordDirectCompletionTransferringSlot(candToken);
+            return candToken;
         }
 
         if (state.ExtraQueuedUsed < state.ExtraQueuedReserved && state.ExtraQueuedRunToken is not null)

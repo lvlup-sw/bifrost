@@ -161,22 +161,14 @@ public sealed partial class DurableCoordinator
                 startWaitNode = cursor.Node;
                 startSignalName = sigDef.SignalName;
                 startSignalSchema = sigDef.PayloadSchema;
-                if (startNode.Timeout is { } sigTimeout)
-                {
-                    startWaitWakeAt = sigTimeout < DateTimeOffset.MaxValue - now ? now + sigTimeout : DateTimeOffset.MaxValue;
-                    startWakeToken = Guid.CreateVersion7();
-                }
+                (startWaitWakeAt, startWakeToken) = StartWaitDeadline(now, startNode);
             }
             else if (startNode.Kind == NodeKind.Approval)
             {
                 startWaitKind = KernelWaitKind.Approval;
                 startWaitNode = cursor.Node;
                 startApprovalGrant = startNode.ApprovalGrant ?? string.Empty;
-                if (startNode.Timeout is { } appTimeout)
-                {
-                    startWaitWakeAt = appTimeout < DateTimeOffset.MaxValue - now ? now + appTimeout : DateTimeOffset.MaxValue;
-                    startWakeToken = Guid.CreateVersion7();
-                }
+                (startWaitWakeAt, startWakeToken) = StartWaitDeadline(now, startNode);
             }
             else if (startNode.Kind == NodeKind.Subworkflow)
             {
@@ -330,6 +322,17 @@ public sealed partial class DurableCoordinator
         }
     }
 
+    private static (DateTimeOffset? WakeAt, Guid? Token) StartWaitDeadline(DateTimeOffset now, NodeDefinition node)
+    {
+        if (node.Timeout is not { } timeout)
+        {
+            return default;
+        }
+
+        var wakeAt = timeout < DateTimeOffset.MaxValue - now ? now + timeout : DateTimeOffset.MaxValue;
+        return (wakeAt, Guid.CreateVersion7());
+    }
+
     /// <remarks>
     /// Commit a protected ingress receipt with its run. A rejected generation advance must roll back
     /// retirement of the old run. A replay at the queue limit still returns the original intent.
@@ -395,22 +398,14 @@ public sealed partial class DurableCoordinator
                 startWaitNode = cursor.Node;
                 startSignalName = sigDef.SignalName;
                 startSignalSchema = sigDef.PayloadSchema;
-                if (startNode.Timeout is { } sigTimeout)
-                {
-                    startWaitWakeAt = sigTimeout < DateTimeOffset.MaxValue - now ? now + sigTimeout : DateTimeOffset.MaxValue;
-                    startWakeToken = Guid.CreateVersion7();
-                }
+                (startWaitWakeAt, startWakeToken) = StartWaitDeadline(now, startNode);
             }
             else if (startNode.Kind == NodeKind.Approval)
             {
                 startWaitKind = KernelWaitKind.Approval;
                 startWaitNode = cursor.Node;
                 startApprovalGrant = startNode.ApprovalGrant ?? string.Empty;
-                if (startNode.Timeout is { } appTimeout)
-                {
-                    startWaitWakeAt = appTimeout < DateTimeOffset.MaxValue - now ? now + appTimeout : DateTimeOffset.MaxValue;
-                    startWakeToken = Guid.CreateVersion7();
-                }
+                (startWaitWakeAt, startWakeToken) = StartWaitDeadline(now, startNode);
             }
             else if (startNode.Kind == NodeKind.Subworkflow)
             {
@@ -495,56 +490,10 @@ public sealed partial class DurableCoordinator
             var (applied, relayWakes) = await transactions.ExecuteScopedAsync(
                 ExecutionTransaction.Request, runDocumentId, null, new RecoveryScope(run.Tenant, run.Scope),
                 (transactions, activations, routes, owner: this, requested, initialState, inputs, run, firstIntent, poolKernel, transition, kernelRun, serviceSchema),
-                static async (state, context, ct) =>
-                {
-                    var (transactions, activations, routes, owner, requested, initialState, inputs, run, firstIntent, poolKernel, transition, kernelRun, serviceSchema) = state;
-                    var tx = context.Transaction;
-                    var conn = tx.Connection!;
-                    var advancedAt = await EmbeddedWorkflowKernelStore.TryAdvanceGenerationAsync(
-                        transactions.DataSource, conn, tx, serviceSchema, run.Tenant, run.Scope,
-                        run.Workflow.Name, run.Workflow.Version, run.Generation, ct);
-                    if (advancedAt is not { } commitNow)
-                    {
-                        var (found, previous) = await owner.TryResolveExistingKernelCoordinatorStartAsync(
-                            conn, tx, requested, initialState, inputs, ct);
-                        if (!found)
-                        {
-                            throw new WorkflowStartConflictException();
-                        }
-
-                        return (new EmbeddedWorkflowKernelStore.KernelAppliedTransitionOutcome(false, previous, null, null, false),
-                            (IReadOnlyList<IOutboxFlushHandle>)Array.Empty<IOutboxFlushHandle>());
-                    }
-
-                    if (firstIntent is not null && !poolKernel.NeedsCarrier && !poolKernel.Supervised &&
-                        !await EmbeddedWorkflowKernelStore.TryReserveKernelPoolCapacityAsync(
-                            conn, tx, poolKernel.PoolName, run.Tenant, poolKernel.ConfiguredPendingLimits.Pool,
-                            poolKernel.ConfiguredPendingLimits.PerTenant, ct))
-                    {
-                        throw new WorkflowKernel.QueueFullException(poolKernel.PoolName, run.Tenant);
-                    }
-
-                    var staged = await EmbeddedWorkflowKernelStore.TryStageKernelStartOnExistingTransactionAsync(
-                        transactions, activations, routes, conn, tx, serviceSchema, poolKernel.PoolName, run.Tenant, kernelRun,
-                        operationKey: null, transition, initialState.GetRawText(), Guid.Empty, commitNow, ct);
-                    if (!staged.Outcome.Applied)
-                    {
-                        if (staged.Outcome.PendingOverloaded)
-                        {
-                            throw new WorkflowKernel.QueueFullException(poolKernel.PoolName, run.Tenant);
-                        }
-
-                        throw new WorkflowStartConflictException();
-                    }
-
-                    return staged;
-                }, cancellationToken);
+                StageInitialGenerationAsync, cancellationToken);
             if (applied.Applied)
             {
-                if (run.Generation > 1)
-                {
-                    kernelService.NotifyRunCancelled(run);
-                }
+                NotifyReplacedGeneration(kernelService, run);
 
                 await EmbeddedWorkflowKernelStore.FlushRelayWakesAsync(
                     relayWakes, transactions.ReportRelayWakeFailure);
@@ -598,6 +547,65 @@ public sealed partial class DurableCoordinator
             }
 
             return (true, previous);
+        }
+
+        static void NotifyReplacedGeneration(EmbeddedWorkflowKernelService kernelService, WorkflowRunIdentity run)
+        {
+            if (run.Generation > 1)
+            {
+                kernelService.NotifyRunCancelled(run);
+            }
+        }
+
+        static async ValueTask<(EmbeddedWorkflowKernelStore.KernelAppliedTransitionOutcome, IReadOnlyList<IOutboxFlushHandle>)> StageInitialGenerationAsync(
+            (WorkflowTransactions transactions, WorkflowActivationCatalog activations, DurableDispatchRoutes routes,
+                DurableCoordinator owner, WorkflowRunIdentity requested, JsonElement initialState, WorkflowActivationInputs inputs,
+                WorkflowRunIdentity run, DispatchIntent? firstIntent, EmbeddedWorkflowKernelService.EmbeddedPoolKernel poolKernel,
+                EmbeddedKernelTransition transition, WorkflowKernel.Run kernelRun, string serviceSchema) state,
+            WorkflowTransactionContext context,
+            CancellationToken ct)
+        {
+            var (transactions, activations, routes, owner, requested, initialState, inputs, run, firstIntent, poolKernel, transition, kernelRun, serviceSchema) = state;
+            var tx = context.Transaction;
+            var conn = tx.Connection!;
+            var advancedAt = await EmbeddedWorkflowKernelStore.TryAdvanceGenerationAsync(
+                transactions.DataSource, conn, tx, serviceSchema, run.Tenant, run.Scope,
+                run.Workflow.Name, run.Workflow.Version, run.Generation, ct);
+            if (advancedAt is not { } commitNow)
+            {
+                var (found, previous) = await owner.TryResolveExistingKernelCoordinatorStartAsync(
+                    conn, tx, requested, initialState, inputs, ct);
+                if (!found)
+                {
+                    throw new WorkflowStartConflictException();
+                }
+
+                return (new EmbeddedWorkflowKernelStore.KernelAppliedTransitionOutcome(false, previous, null, null, false),
+                    (IReadOnlyList<IOutboxFlushHandle>)Array.Empty<IOutboxFlushHandle>());
+            }
+
+            if (firstIntent is not null && !poolKernel.NeedsCarrier && !poolKernel.Supervised &&
+                !await EmbeddedWorkflowKernelStore.TryReserveKernelPoolCapacityAsync(
+                    conn, tx, poolKernel.PoolName, run.Tenant, poolKernel.ConfiguredPendingLimits.Pool,
+                    poolKernel.ConfiguredPendingLimits.PerTenant, ct))
+            {
+                throw new WorkflowKernel.QueueFullException(poolKernel.PoolName, run.Tenant);
+            }
+
+            var staged = await EmbeddedWorkflowKernelStore.TryStageKernelStartOnExistingTransactionAsync(
+                transactions, activations, routes, conn, tx, serviceSchema, poolKernel.PoolName, run.Tenant, kernelRun,
+                operationKey: null, transition, initialState.GetRawText(), Guid.Empty, commitNow, ct);
+            if (!staged.Outcome.Applied)
+            {
+                if (staged.Outcome.PendingOverloaded)
+                {
+                    throw new WorkflowKernel.QueueFullException(poolKernel.PoolName, run.Tenant);
+                }
+
+                throw new WorkflowStartConflictException();
+            }
+
+            return staged;
         }
     }
 
@@ -927,18 +935,7 @@ public sealed partial class DurableCoordinator
             }
 
             await transaction.ReleaseAsync(callerKernelSavepoint, CancellationToken.None);
-            var commit = CallerTransactionCommit.Create((run, kernelService, relayWakes, transactions, applied), static async state =>
-            {
-                var (run, kernelService, relayWakes, transactions, applied) = state;
-                if (run.Generation > 1)
-                {
-                    kernelService.NotifyRunCancelled(run);
-                }
-
-                await EmbeddedWorkflowKernelStore.FlushRelayWakesAsync(
-                    relayWakes, transactions.ReportRelayWakeFailure);
-                EmbeddedWorkflowKernelStore.NotifyKernelAfterTransitionCommit(transactions, applied);
-            });
+            var commit = CallerTransactionCommit.Create((run, kernelService, relayWakes, transactions, applied), NotifyCommittedStartAsync);
             return (new WorkflowStartResult.Accepted(receipt, false), commit);
         }
         catch (Exception originalError) when (transaction.Connection is not null)
@@ -957,6 +954,21 @@ public sealed partial class DurableCoordinator
             }
 
             throw;
+        }
+
+        static async Task NotifyCommittedStartAsync(
+            (WorkflowRunIdentity run, EmbeddedWorkflowKernelService kernelService, IReadOnlyList<IOutboxFlushHandle> relayWakes,
+                WorkflowTransactions transactions, EmbeddedWorkflowKernelStore.KernelAppliedTransitionOutcome applied) state)
+        {
+            var (run, kernelService, relayWakes, transactions, applied) = state;
+            if (run.Generation > 1)
+            {
+                kernelService.NotifyRunCancelled(run);
+            }
+
+            await EmbeddedWorkflowKernelStore.FlushRelayWakesAsync(
+                relayWakes, transactions.ReportRelayWakeFailure);
+            EmbeddedWorkflowKernelStore.NotifyKernelAfterTransitionCommit(transactions, applied);
         }
     }
 
@@ -2416,14 +2428,7 @@ public sealed partial class DurableCoordinator
         {
             for (int hop = 0; hop < 64 && nextIntent.AdmissionDeadline <= now; hop++, simulatedRevision++)
             {
-                if (portableCost is not null
-                    && PortableBudget.Current is { } activeBudget
-                    && execution.Table.FindEdge(nextIntent.Node, EdgeKind.Failure) is not null
-                    && !activeBudget.Fits(portableCost.Hop(nextIntent.Node, EdgeKind.Failure)))
-                {
-                    rolloverBudget.Dispose();
-                    rolloverBudget = PortableBudget.Begin();
-                }
+                ProcessTable(execution, nextIntent, portableCost, ref rolloverBudget);
 
                 var expiredNotice = new OutcomeNotification(nextIntent.Address, workId, 1);
                 var expiredVisit = new DispatchVisit(nextIntent, DispatchPhase.AwaitingOutcome) { WorkId = workId };
@@ -2539,6 +2544,24 @@ public sealed partial class DurableCoordinator
             originJson: null,
             targetPool: nextTargetPool,
             previousStepOutcome: currentPrevOutcome);
+
+        static void ProcessTable(
+            CoordinatorExecution execution,
+            DispatchIntent nextIntent,
+            PortableWorkflowCost? portableCost,
+            ref PortableBudget.Scope rolloverBudget)
+        {
+            if (!(portableCost is not null
+                && PortableBudget.Current is { } activeBudget
+                && execution.Table.FindEdge(nextIntent.Node, EdgeKind.Failure) is not null
+                && !activeBudget.Fits(portableCost.Hop(nextIntent.Node, EdgeKind.Failure))))
+            {
+                return;
+            }
+
+            rolloverBudget.Dispose();
+            rolloverBudget = PortableBudget.Begin();
+        }
     }
 
     internal sealed class EmbeddedKernelTransition : WorkflowKernel<EmbeddedKernelStepPayload, EmbeddedKernelStartOutcome>.Transition

@@ -278,12 +278,8 @@ internal sealed partial class DirectStepExecutionService(
             {
                 int currentInFlight = slotTracker.InFlight;
                 int room = slotTracker.AvailableSlots;
-                if (room <= 0)
+                if (await WaitForCapacityAsync(pollInterval, stoppingToken, slotTracker, slotReleased, room))
                 {
-                    await Task.WhenAny(
-                        slotReleased.WaitAsync(pollInterval, stoppingToken),
-                        slotTracker.WaitForReleaseAsync(pollInterval, stoppingToken));
-                    DrainSignal(slotReleased);
                     continue;
                 }
 
@@ -427,10 +423,7 @@ internal sealed partial class DirectStepExecutionService(
                 }
 
                 idleSweepCounter = 0;
-                if (kernelService is not null && claimAttempts % ReclaimShareUnderLoad == 0)
-                {
-                    await kernelService.SweepPoolAsync(pool, reclaimExpired: true, stoppingToken);
-                }
+                await SweepExpiredClaimsAsync(pool, stoppingToken, kernelService, claimAttempts);
 
                 foreach (var item in claimed)
                 {
@@ -443,19 +436,61 @@ internal sealed partial class DirectStepExecutionService(
         }
         finally
         {
+            await ReleaseResourcesAsync(pool, directHub, runningTasks, directReaderTask);
+        }
+
+        static async ValueTask ReleaseResourcesAsync(
+            string pool,
+            DirectStepExecutionHub? directHub,
+            ConcurrentDictionary<Guid, Task> runningTasks,
+            Task directReaderTask)
+        {
             directHub?.UnregisterPool(pool);
             await directReaderTask;
             var remaining = runningTasks.Values.ToArray();
-            if (remaining.Length > 0)
+            if (!(remaining.Length > 0))
             {
-                try
-                {
-                    await Task.WhenAll(remaining);
-                }
-                catch (OperationCanceledException)
-                {
-                }
+                return;
             }
+
+            try
+            {
+                await Task.WhenAll(remaining);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        }
+
+        static async ValueTask SweepExpiredClaimsAsync(
+            string pool,
+            CancellationToken stoppingToken,
+            EmbeddedWorkflowKernelService? kernelService,
+            long claimAttempts)
+        {
+            if (kernelService is not null && claimAttempts % ReclaimShareUnderLoad == 0)
+            {
+                await kernelService.SweepPoolAsync(pool, reclaimExpired: true, stoppingToken);
+            }
+        }
+
+        static async ValueTask<bool> WaitForCapacityAsync(
+            TimeSpan pollInterval,
+            CancellationToken stoppingToken,
+            DirectPoolSlotTracker slotTracker,
+            SemaphoreSlim slotReleased,
+            int room)
+        {
+            if (!(room <= 0))
+            {
+                return false;
+            }
+
+            await Task.WhenAny(
+                slotReleased.WaitAsync(pollInterval, stoppingToken),
+                slotTracker.WaitForReleaseAsync(pollInterval, stoppingToken));
+            DrainSignal(slotReleased);
+            return true;
         }
     }
 
@@ -515,41 +550,7 @@ internal sealed partial class DirectStepExecutionService(
                 }
 
                 bool progressed = false;
-                while (waitingQueue.TryPeek(out var head))
-                {
-                    if (head.WaitCts.IsCancellationRequested)
-                    {
-                        _ = waitingQueue.Dequeue();
-                        this.activeLeases.TryRemove(new KeyValuePair<Guid, ActiveLease>(head.Item.Claim.WorkId, head.Lease));
-                        head.WaitCts.Dispose();
-                        stoppingToken.ThrowIfCancellationRequested();
-                        progressed = true;
-                        continue;
-                    }
-
-                    if (reserveSlots(1) != 1)
-                    {
-                        break;
-                    }
-
-                    _ = waitingQueue.Dequeue();
-                    this.activeLeases.TryRemove(new KeyValuePair<Guid, ActiveLease>(head.Item.Claim.WorkId, head.Lease));
-                    long latestTicks = head.Lease.ConfirmedExpiresUtcTicks;
-                    bool lostDuringWait = head.WaitCts.IsCancellationRequested && !stoppingToken.IsCancellationRequested;
-                    head.WaitCts.Dispose();
-                    progressed = true;
-                    if (lostDuringWait)
-                    {
-                        releaseUnusedSlots(1);
-                        continue;
-                    }
-
-                    var refreshedExpiry = new DateTimeOffset(latestTicks, TimeSpan.Zero);
-                    var itemToSpawn = head.Item.LeaseExpiresAt == refreshedExpiry
-                        ? head.Item
-                        : head.Item with { LeaseExpiresAt = refreshedExpiry };
-                    spawnClaimedVisit(itemToSpawn);
-                }
+                StartWaitingVisits(reserveSlots, releaseUnusedSlots, spawnClaimedVisit, stoppingToken, waitingQueue, ref progressed);
 
                 if (progressed)
                 {
@@ -609,6 +610,17 @@ internal sealed partial class DirectStepExecutionService(
         }
         finally
         {
+            await ReleaseResourcesAsync(dataSource, stoppingToken, pendingChannelWait, pendingSlotWait, waitingQueue, logger);
+        }
+
+        async ValueTask ReleaseResourcesAsync(
+            NpgsqlDataSource dataSource,
+            CancellationToken stoppingToken,
+            Task<bool>? pendingChannelWait,
+            Task? pendingSlotWait,
+            Queue<(ClaimedStepVisit Item, ActiveLease Lease, CancellationTokenSource WaitCts)> waitingQueue,
+            ILogger<DirectStepExecutionService> logger)
+        {
             if (pendingChannelWait is not null)
             {
                 try
@@ -636,17 +648,70 @@ internal sealed partial class DirectStepExecutionService(
                 this.activeLeases.TryRemove(new KeyValuePair<Guid, ActiveLease>(leftover.Item.Claim.WorkId, leftover.Lease));
                 if (stoppingToken.IsCancellationRequested)
                 {
-                    try
-                    {
-                        await PostgresAllocator.ExpireOwnedLeasesAsync(dataSource, [leftover.Item.AllocatorClaim], CancellationToken.None);
-                    }
-                    catch (Exception error)
-                    {
-                        LogShutdownLeaseExpiryFailure(logger, leftover.Item.Claim.WorkId, error);
-                    }
+                    await ProcessPostgresAllocatorAsync(dataSource, leftover, logger);
                 }
 
                 leftover.WaitCts.Dispose();
+            }
+
+            static async ValueTask ProcessPostgresAllocatorAsync(
+                NpgsqlDataSource dataSource,
+                (ClaimedStepVisit Item, ActiveLease Lease, CancellationTokenSource WaitCts) leftover,
+                ILogger<DirectStepExecutionService> logger)
+            {
+                try
+                {
+                    await PostgresAllocator.ExpireOwnedLeasesAsync(dataSource, [leftover.Item.AllocatorClaim], CancellationToken.None);
+                }
+                catch (Exception error)
+                {
+                    LogShutdownLeaseExpiryFailure(logger, leftover.Item.Claim.WorkId, error);
+                }
+            }
+        }
+
+        void StartWaitingVisits(
+            Func<int, int> reserveSlots,
+            Action<int> releaseUnusedSlots,
+            Action<ClaimedStepVisit> spawnClaimedVisit,
+            CancellationToken stoppingToken,
+            Queue<(ClaimedStepVisit Item, ActiveLease Lease, CancellationTokenSource WaitCts)> waitingQueue,
+            ref bool progressed)
+        {
+            while (waitingQueue.TryPeek(out var head))
+            {
+                if (head.WaitCts.IsCancellationRequested)
+                {
+                    _ = waitingQueue.Dequeue();
+                    this.activeLeases.TryRemove(new KeyValuePair<Guid, ActiveLease>(head.Item.Claim.WorkId, head.Lease));
+                    head.WaitCts.Dispose();
+                    stoppingToken.ThrowIfCancellationRequested();
+                    progressed = true;
+                    continue;
+                }
+
+                if (reserveSlots(1) != 1)
+                {
+                    break;
+                }
+
+                _ = waitingQueue.Dequeue();
+                this.activeLeases.TryRemove(new KeyValuePair<Guid, ActiveLease>(head.Item.Claim.WorkId, head.Lease));
+                long latestTicks = head.Lease.ConfirmedExpiresUtcTicks;
+                bool lostDuringWait = head.WaitCts.IsCancellationRequested && !stoppingToken.IsCancellationRequested;
+                head.WaitCts.Dispose();
+                progressed = true;
+                if (lostDuringWait)
+                {
+                    releaseUnusedSlots(1);
+                    continue;
+                }
+
+                var refreshedExpiry = new DateTimeOffset(latestTicks, TimeSpan.Zero);
+                var itemToSpawn = head.Item.LeaseExpiresAt == refreshedExpiry
+                    ? head.Item
+                    : head.Item with { LeaseExpiresAt = refreshedExpiry };
+                spawnClaimedVisit(itemToSpawn);
             }
         }
     }
@@ -906,9 +971,8 @@ internal sealed partial class DirectStepExecutionService(
             {
                 DateTimeOffset renewAttemptStart = clock.GetUtcNow();
                 var renewedBeforeExecute = await PostgresAllocator.RenewLeaseBatchAsync(dataSource, [allocatorClaim], leaseDuration, stoppingToken);
-                if (!renewedBeforeExecute.Contains(allocatorClaim.WorkId))
+                if (CancelIfLeaseLost(allocatorClaim, active, renewedBeforeExecute))
                 {
-                    active.Cancel();
                     return;
                 }
 
@@ -949,17 +1013,11 @@ internal sealed partial class DirectStepExecutionService(
             {
                 now = clock.GetUtcNow();
                 executionDeadline = now.Add(intent.ExecutionTimeout ?? defaultExecutionTimeout);
-                if (visit.ExternalDeadline is { } deadlineCap && executionDeadline > deadlineCap)
-                {
-                    executionDeadline = deadlineCap;
-                }
+                UpdateExecutionDeadline(visit, ref executionDeadline);
 
                 if (visit.ExternalDeadline is { } elapsedCap && now >= elapsedCap)
                 {
-                    stepOutcome = new StepExecutionOutcome
-                    {
-                        Outcome = new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "DeadlineElapsed"),
-                    };
+                    stepOutcome = ElapsedDeadline();
                     break;
                 }
 
@@ -982,9 +1040,8 @@ internal sealed partial class DirectStepExecutionService(
                     SubmittedWork = submitted,
                 };
 
-                if (this.drain is { IsAccepting: false })
+                if (await ProcessPostgresAllocatorAsync(dataSource, allocatorClaim))
                 {
-                    await PostgresAllocator.ExpireOwnedLeasesAsync(dataSource, [allocatorClaim], CancellationToken.None);
                     return;
                 }
 
@@ -999,29 +1056,8 @@ internal sealed partial class DirectStepExecutionService(
                     break;
                 }
 
-                if (stepOutcome.Outcome.Kind == AllocationOutcomeKind.Failed &&
-                    enforceEffectPlan &&
-                    !IsDirectEffectFree(
-                        effectPlan!,
-                        request.Address,
-                        request.WorkId,
-                        request.EffectId,
-                        request.ActivationId,
-                        request.Executable,
-                        request.OperationKey,
-                        request.InputSchema,
-                        inputBytes,
-                        request.ResultSchema,
-                        request.ExecutionDeadline,
-                        submitted,
-                        request.AttemptId))
+                if (RequireReviewAfterEffectFailure(submitted, effectPlan, enforceEffectPlan, inputBytes, ref stepOutcome, request))
                 {
-                    stepOutcome = new StepExecutionOutcome
-                    {
-                        Outcome = new AllocationOutcome(
-                            AllocationOutcomeKind.ReviewRequired,
-                            Reason: "Isolated worker effect requires reconciliation."),
-                    };
                     break;
                 }
 
@@ -1033,19 +1069,8 @@ internal sealed partial class DirectStepExecutionService(
                     break;
                 }
 
-                if (intent.AuthoredRetry?.Delay is { Ticks: > 0 } retryDelay)
+                if (await TryParkForRetryAsync(pool, dataSource, wakeNotifier, stoppingToken, allocatorClaim, active, intent))
                 {
-                    bool parked = await TryParkDirectLeaseForTimedRetryAsync(
-                        dataSource,
-                        allocatorClaim,
-                        retryDelay,
-                        stoppingToken);
-                    if (parked)
-                    {
-                        this.ScheduleDirectRetryWake(pool, retryDelay, wakeNotifier, stoppingToken);
-                    }
-
-                    active.Cancel();
                     return;
                 }
 
@@ -1105,16 +1130,18 @@ internal sealed partial class DirectStepExecutionService(
         }
         catch (OperationCanceledException) when (leaseCts.IsCancellationRequested)
         {
-            if (stoppingToken.IsCancellationRequested && this.drain is null)
+            if (!(stoppingToken.IsCancellationRequested && this.drain is null))
             {
-                try
-                {
-                    await PostgresAllocator.ExpireOwnedLeasesAsync(dataSource, [allocatorClaim], CancellationToken.None);
-                }
-                catch (Exception error)
-                {
-                    LogShutdownLeaseExpiryFailure(logger, claim.WorkId, error);
-                }
+                return;
+            }
+
+            try
+            {
+                await PostgresAllocator.ExpireOwnedLeasesAsync(dataSource, [allocatorClaim], CancellationToken.None);
+            }
+            catch (Exception error)
+            {
+                LogShutdownLeaseExpiryFailure(logger, claim.WorkId, error);
             }
         }
         catch (Exception error) when (!stoppingToken.IsCancellationRequested)
@@ -1125,6 +1152,109 @@ internal sealed partial class DirectStepExecutionService(
         {
             this.activeLeases.TryRemove(new KeyValuePair<Guid, ActiveLease>(claim.WorkId, active));
             onFinished();
+        }
+
+        static void UpdateExecutionDeadline(WorkflowVisitDocument visit, ref DateTimeOffset executionDeadline)
+        {
+            if (visit.ExternalDeadline is { } deadlineCap && executionDeadline > deadlineCap)
+            {
+                executionDeadline = deadlineCap;
+            }
+        }
+
+        static bool CancelIfLeaseLost(
+            SupervisedClaim allocatorClaim,
+            ActiveLease active,
+            HashSet<Guid> renewedBeforeExecute)
+        {
+            if (renewedBeforeExecute.Contains(allocatorClaim.WorkId))
+            {
+                return false;
+            }
+
+            active.Cancel();
+            return true;
+        }
+
+        static StepExecutionOutcome ElapsedDeadline() => new()
+        {
+            Outcome = new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "DeadlineElapsed"),
+        };
+
+        static bool RequireReviewAfterEffectFailure(
+            DurableSubmittedWork? submitted,
+            IWorkerEffectPlan effectPlan,
+            bool enforceEffectPlan,
+            ReadOnlyMemory<byte> inputBytes,
+            ref StepExecutionOutcome stepOutcome,
+            StepExecutionRequest request)
+        {
+            if (!(stepOutcome.Outcome.Kind == AllocationOutcomeKind.Failed &&
+                enforceEffectPlan &&
+                !IsDirectEffectFree(
+                    effectPlan!,
+                    request.Address,
+                    request.WorkId,
+                    request.EffectId,
+                    request.ActivationId,
+                    request.Executable,
+                    request.OperationKey,
+                    request.InputSchema,
+                    inputBytes,
+                    request.ResultSchema,
+                    request.ExecutionDeadline,
+                    submitted,
+                    request.AttemptId)))
+            {
+                return false;
+            }
+
+            stepOutcome = new StepExecutionOutcome
+            {
+                Outcome = new AllocationOutcome(
+                    AllocationOutcomeKind.ReviewRequired,
+                    Reason: "Isolated worker effect requires reconciliation."),
+            };
+            return true;
+        }
+
+        async ValueTask<bool> ProcessPostgresAllocatorAsync(NpgsqlDataSource dataSource, SupervisedClaim allocatorClaim)
+        {
+            if (this.drain is not { IsAccepting: false })
+            {
+                return false;
+            }
+
+            await PostgresAllocator.ExpireOwnedLeasesAsync(dataSource, [allocatorClaim], CancellationToken.None);
+            return true;
+        }
+
+        async ValueTask<bool> TryParkForRetryAsync(
+            string pool,
+            NpgsqlDataSource dataSource,
+            IPoolWakeNotifier wakeNotifier,
+            CancellationToken stoppingToken,
+            SupervisedClaim allocatorClaim,
+            ActiveLease active,
+            DispatchIntent intent)
+        {
+            if (intent.AuthoredRetry?.Delay is not { Ticks: > 0 } retryDelay)
+            {
+                return false;
+            }
+
+            bool parked = await TryParkDirectLeaseForTimedRetryAsync(
+                dataSource,
+                allocatorClaim,
+                retryDelay,
+                stoppingToken);
+            if (parked)
+            {
+                this.ScheduleDirectRetryWake(pool, retryDelay, wakeNotifier, stoppingToken);
+            }
+
+            active.Cancel();
+            return true;
         }
     }
 
@@ -1414,6 +1544,23 @@ internal sealed partial class DirectStepExecutionService(
         using var timer = new PeriodicTimer(interval, clock);
         try
         {
+            if (await RenewActiveLeasesAsync(dataSource, leaseDuration, stoppingToken, timer, clock, logger))
+            {
+                return;
+            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+        }
+
+        async ValueTask<bool> RenewActiveLeasesAsync(
+            NpgsqlDataSource dataSource,
+            TimeSpan leaseDuration,
+            CancellationToken stoppingToken,
+            PeriodicTimer timer,
+            TimeProvider clock,
+            ILogger<DirectStepExecutionService> logger)
+        {
             while (await timer.WaitForNextTickAsync(stoppingToken))
             {
                 var snapshot = this.activeLeases.Values.ToArray();
@@ -1425,34 +1572,11 @@ internal sealed partial class DirectStepExecutionService(
                 DateTimeOffset attemptStart = clock.GetUtcNow();
                 try
                 {
-                    var liveSnapshot = new List<ActiveLease>(snapshot.Length);
-                    var claims = new List<SupervisedClaim>(snapshot.Length);
-                    var epochs = new List<int>(snapshot.Length);
-                    for (int i = 0; i < snapshot.Length; i++)
-                    {
-                        var candidate = snapshot[i];
-                        if (candidate.TrySnapshot(out var current, out int epoch))
-                        {
-                            liveSnapshot.Add(candidate);
-                            claims.Add(current);
-                            epochs.Add(epoch);
-                        }
-                    }
-
-                    if (claims.Count > 0)
-                    {
-                        var renewed = await PostgresAllocator.RenewLeaseBatchAsync(dataSource, claims, leaseDuration, stoppingToken);
-                        long nextConfirmedTicks = (attemptStart + leaseDuration).UtcTicks;
-                        for (int i = 0; i < liveSnapshot.Count; i++)
-                        {
-                            var active = liveSnapshot[i];
-                            active.ApplyRenewal(epochs[i], renewed.Contains(claims[i].WorkId) ? nextConfirmedTicks : null);
-                        }
-                    }
+                    await TrySnapshotAsync(dataSource, leaseDuration, stoppingToken, snapshot, attemptStart);
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                 {
-                    return;
+                    return true;
                 }
                 catch (Exception error)
                 {
@@ -1466,9 +1590,45 @@ internal sealed partial class DirectStepExecutionService(
                     active.CancelIfExpired(nowTicks);
                 }
             }
-        }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-        {
+
+            return false;
+
+            static async ValueTask TrySnapshotAsync(
+                NpgsqlDataSource dataSource,
+                TimeSpan leaseDuration,
+                CancellationToken stoppingToken,
+                ActiveLease[] snapshot,
+                DateTimeOffset attemptStart)
+            {
+                var liveSnapshot = new List<ActiveLease>(snapshot.Length);
+                var claims = new List<SupervisedClaim>(snapshot.Length);
+                var epochs = new List<int>(snapshot.Length);
+                for (int i = 0; i < snapshot.Length; i++)
+                {
+                    var candidate = snapshot[i];
+                    if (!candidate.TrySnapshot(out var current, out int epoch))
+                    {
+                        continue;
+                    }
+
+                    liveSnapshot.Add(candidate);
+                    claims.Add(current);
+                    epochs.Add(epoch);
+                }
+
+                if (!(claims.Count > 0))
+                {
+                    return;
+                }
+
+                var renewed = await PostgresAllocator.RenewLeaseBatchAsync(dataSource, claims, leaseDuration, stoppingToken);
+                long nextConfirmedTicks = (attemptStart + leaseDuration).UtcTicks;
+                for (int i = 0; i < liveSnapshot.Count; i++)
+                {
+                    var active = liveSnapshot[i];
+                    active.ApplyRenewal(epochs[i], renewed.Contains(claims[i].WorkId) ? nextConfirmedTicks : null);
+                }
+            }
         }
     }
 
@@ -1534,16 +1694,18 @@ internal sealed partial class DirectStepExecutionService(
         {
             lock (this.gate)
             {
-                if (!this.rotating && this.rotationEpoch == epoch)
+                if (!(!this.rotating && this.rotationEpoch == epoch))
                 {
-                    if (expiresUtcTicks is { } ticks)
-                    {
-                        this.AdvanceConfirmedExpiry(ticks);
-                    }
-                    else
-                    {
-                        this.Cancel();
-                    }
+                    return;
+                }
+
+                if (expiresUtcTicks is { } ticks)
+                {
+                    this.AdvanceConfirmedExpiry(ticks);
+                }
+                else
+                {
+                    this.Cancel();
                 }
             }
         }

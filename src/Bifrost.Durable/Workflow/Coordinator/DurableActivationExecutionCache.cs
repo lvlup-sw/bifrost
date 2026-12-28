@@ -200,15 +200,17 @@ internal static class DurableActivationExecutionCache
                 activations[id] = new ActivationEntry(activation, activation.Manifest.CanonicalJson);
                 foreach (var wf in activation.Coordinator.Workflows)
                 {
-                    if (activation.FindWorkflow(wf.Key) is { } table)
+                    if (activation.FindWorkflow(wf.Key) is not { } table)
                     {
-                        workflows[(id, wf.Key)] = new WorkflowEntry(
-                            activation,
-                            table,
-                            new ScopedContinuationPlanner(table, activation, functions),
-                            activation.Manifest.CanonicalJson,
-                            functions);
+                        continue;
                     }
+
+                    workflows[(id, wf.Key)] = new WorkflowEntry(
+                        activation,
+                        table,
+                        new ScopedContinuationPlanner(table, activation, functions),
+                        activation.Manifest.CanonicalJson,
+                        functions);
                 }
             }
 

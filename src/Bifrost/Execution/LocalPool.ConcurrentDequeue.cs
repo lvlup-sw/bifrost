@@ -1167,11 +1167,13 @@ internal sealed partial class LocalPool
             ulong mask = Volatile.Read(ref this.nonEmptyMask);
             foreach (int donor in BitMask64.SetBitsRotated(mask, stripe))
             {
-                if (this.TryPopFrom(donor) is { } stolen)
+                if (this.TryPopFrom(donor) is not { } stolen)
                 {
-                    stolen.HomeStripe = (byte)stripe;
-                    return stolen;
+                    continue;
                 }
+
+                stolen.HomeStripe = (byte)stripe;
+                return stolen;
             }
 
             return new PooledValueAttempt<TRequest, TResult>(pool, this, (byte)stripe);
@@ -2300,12 +2302,14 @@ internal sealed partial class LocalPool
 
             while (worker.TryDequeueFrom(queue, out int slot, out var rank))
             {
-                if (slots.Take(slot, rank) is { } attempt)
+                if (slots.Take(slot, rank) is not { } attempt)
                 {
-                    attempt.LaneSlot = -1;
-                    attempt.FastStripe = -1;
-                    return attempt;
+                    continue;
                 }
+
+                attempt.LaneSlot = -1;
+                attempt.FastStripe = -1;
+                return attempt;
             }
 
             return null;
@@ -3639,16 +3643,16 @@ internal sealed partial class LocalPool
                 return false;
             }
 
-            if (this.ReservedPending != 0 || this.pool.stopped || this.pool.aborting)
+            if (!(this.ReservedPending != 0 || this.pool.stopped || this.pool.aborting))
             {
-                int rem = Interlocked.Decrement(ref this.activeCounter.Value);
-                this.ReleaseTenantActive(tenant);
-                rolledBack = true;
-                droppedPoolActiveToZero = rem == 0;
-                return false;
+                return true;
             }
 
-            return true;
+            int rem = Interlocked.Decrement(ref this.activeCounter.Value);
+            this.ReleaseTenantActive(tenant);
+            rolledBack = true;
+            droppedPoolActiveToZero = rem == 0;
+            return false;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -3972,11 +3976,13 @@ internal sealed partial class LocalPool
                     return false;
                 }
 
-                if (Interlocked.CompareExchange(ref this.activeCounter.Value, active + 1, active) == active)
+                if (!(Interlocked.CompareExchange(ref this.activeCounter.Value, active + 1, active) == active))
                 {
-                    ExecutionTelemetry.ChangeActive(1);
-                    return true;
+                    continue;
                 }
+
+                ExecutionTelemetry.ChangeActive(1);
+                return true;
             }
 
             return false;
@@ -4484,12 +4490,14 @@ internal sealed partial class LocalPool
                     return true;
                 }
 
-                if (ReferenceEquals(Volatile.Read(ref this.tenantList), tenants))
+                if (!ReferenceEquals(Volatile.Read(ref this.tenantList), tenants))
                 {
-                    tenant = null;
-                    attempt = null;
-                    return false;
+                    continue;
                 }
+
+                tenant = null;
+                attempt = null;
+                return false;
             }
         }
 
@@ -4828,11 +4836,13 @@ internal sealed partial class LocalPool
                     return false;
                 }
 
-                if (Interlocked.CompareExchange(ref this.activeCounter.Value, active - 1, active) == active)
+                if (!(Interlocked.CompareExchange(ref this.activeCounter.Value, active - 1, active) == active))
                 {
-                    ExecutionTelemetry.ChangeActive(-1);
-                    return true;
+                    continue;
                 }
+
+                ExecutionTelemetry.ChangeActive(-1);
+                return true;
             }
         }
 

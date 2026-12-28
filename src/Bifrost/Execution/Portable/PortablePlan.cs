@@ -316,15 +316,15 @@ internal sealed class PortableFunctions : IContinuationBindings
             return PortableShape.Read(recordedShape.RootElement);
         }
 
-        if (this.sourcePrograms?.Invoke(migration.SourceGraphDigest) is { } sourceProgramJson
+        if (!(this.sourcePrograms?.Invoke(migration.SourceGraphDigest) is { } sourceProgramJson
             && PortableServiceReader.TryExtractWorkflowStateShape(sourceProgramJson, migration.SourceWorkflow, out var extractedShapeJson)
-            && extractedShapeJson is not null)
+            && extractedShapeJson is not null))
         {
-            using var extractedShape = JsonDocument.Parse(extractedShapeJson);
-            return PortableShape.Read(extractedShape.RootElement);
+            return null;
         }
 
-        return null;
+        using var extractedShape = JsonDocument.Parse(extractedShapeJson);
+        return PortableShape.Read(extractedShape.RootElement);
     }
 
     /// <summary>Compiles the expression of one position. A position without an expression belongs to the host.</summary>

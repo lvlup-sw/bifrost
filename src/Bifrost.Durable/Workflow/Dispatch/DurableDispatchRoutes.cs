@@ -697,16 +697,18 @@ public sealed class DurableDispatchRoutes
             return true;
         }
 
-        if (activations is not null)
+        if (activations is null)
         {
-            foreach (var activation in activations.Activations)
+            return false;
+        }
+
+        foreach (var activation in activations.Activations)
+        {
+            if (string.Equals(activation.Manifest.GraphDigest, key.Graph, StringComparison.Ordinal)
+                && (InferenceCompletion.RequiresEvidence(activation.Manifest, key.Job)
+                    || HasAuthoredRetry(activation, key.Job, customEffectReconciler, kernelTimedRetries)))
             {
-                if (string.Equals(activation.Manifest.GraphDigest, key.Graph, StringComparison.Ordinal)
-                    && (InferenceCompletion.RequiresEvidence(activation.Manifest, key.Job)
-                        || HasAuthoredRetry(activation, key.Job, customEffectReconciler, kernelTimedRetries)))
-                {
-                    return true;
-                }
+                return true;
             }
         }
 
@@ -775,26 +777,7 @@ public sealed class DurableDispatchRoutes
 
         if (route.OperationBindings.Count != 0)
         {
-            var selected = ImmutableDictionary.CreateBuilder<string, OperationResource>(StringComparer.Ordinal);
-            foreach (var (name, binding) in route.OperationBindings)
-            {
-                if (binding.ResultSchema != intent.ResultSchema)
-                    throw new InvalidOperationException("The operation selector references a different result schema.");
-                if (replay is null)
-                {
-                    selected.Add(name, binding.SelectOperation(intent.InputBytes.AsSpan()));
-                }
-                else if (route.Operations?.TryGetValue(name, out var pinned) == true && binding.Resources.ContainsKey(pinned.Key))
-                {
-                    selected.Add(name, pinned);
-                }
-                else
-                {
-                    throw new UnregisteredDependencyException();
-                }
-            }
-
-            route = route with { Operations = selected.ToImmutable(), OperationBindings = ImmutableDictionary<string, DurableDependencyBinding>.Empty };
+            HandleCreateBuilder(intent, replay, ref route);
         }
 
         var key = this.ProjectFairnessKey(intent.Run.GraphDigest, intent.Job, intent.InputBytes.AsSpan());
@@ -816,6 +799,30 @@ public sealed class DurableDispatchRoutes
             ExternalWork = choice,
             Submission = replay?.Submission,
         };
+
+        static void HandleCreateBuilder(DispatchIntent intent, WorkflowVisitDocument? replay, ref DurableJobRoute? route)
+        {
+            var selected = ImmutableDictionary.CreateBuilder<string, OperationResource>(StringComparer.Ordinal);
+            foreach (var (name, binding) in route.OperationBindings)
+            {
+                if (binding.ResultSchema != intent.ResultSchema)
+                    throw new InvalidOperationException("The operation selector references a different result schema.");
+                if (replay is null)
+                {
+                    selected.Add(name, binding.SelectOperation(intent.InputBytes.AsSpan()));
+                }
+                else if (route.Operations?.TryGetValue(name, out var pinned) == true && binding.Resources.ContainsKey(pinned.Key))
+                {
+                    selected.Add(name, pinned);
+                }
+                else
+                {
+                    throw new UnregisteredDependencyException();
+                }
+            }
+
+            route = route with { Operations = selected.ToImmutable(), OperationBindings = ImmutableDictionary<string, DurableDependencyBinding>.Empty };
+        }
     }
 
     internal StandaloneSubmissionPolicy? SelectSubmission(string graph, VersionedKey job, string resultSchema, ReadOnlySpan<byte> input)
@@ -930,29 +937,7 @@ public sealed class DurableDispatchRoutes
 
         if (route.OperationBindings.Count != 0)
         {
-            var selected = ImmutableDictionary.CreateBuilder<string, OperationResource>(StringComparer.Ordinal);
-            foreach (var (name, binding) in route.OperationBindings)
-            {
-                if (binding.ResultSchema != intent.ResultSchema)
-                    throw new InvalidOperationException("The operation selector references a different result schema.");
-                string? key = null;
-                foreach (var pinned in selection.Operations)
-                {
-                    if (string.Equals(pinned.Key, name, StringComparison.Ordinal))
-                    {
-                        key = pinned.Value;
-                    }
-                }
-
-                if (key is null || !binding.Resources.TryGetValue(key, out var quota))
-                {
-                    throw new UnregisteredDependencyException();
-                }
-
-                selected.Add(name, new OperationResource(key, quota));
-            }
-
-            route = route with { Operations = selected.ToImmutable(), OperationBindings = ImmutableDictionary<string, DurableDependencyBinding>.Empty };
+            HandleCreateBuilder(intent, selection, ref route);
         }
 
         var selector = this.externalWork.GetValueOrDefault((route.GraphDigest, route.Job));
@@ -975,6 +960,35 @@ public sealed class DurableDispatchRoutes
             PendingReserved = true,
         };
         return view.LinkReceipt(receipt);
+
+        static void HandleCreateBuilder(DispatchIntent intent, Kernel.PinnedSelection selection, ref DurableJobRoute? route)
+        {
+            var selected = ImmutableDictionary.CreateBuilder<string, OperationResource>(StringComparer.Ordinal);
+            foreach (var (name, binding) in route.OperationBindings)
+            {
+                if (binding.ResultSchema != intent.ResultSchema)
+                    throw new InvalidOperationException("The operation selector references a different result schema.");
+                string? key = null;
+                foreach (var pinned in selection.Operations)
+                {
+                    if (!string.Equals(pinned.Key, name, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    key = pinned.Value;
+                }
+
+                if (key is null || !binding.Resources.TryGetValue(key, out var quota))
+                {
+                    throw new UnregisteredDependencyException();
+                }
+
+                selected.Add(name, new OperationResource(key, quota));
+            }
+
+            route = route with { Operations = selected.ToImmutable(), OperationBindings = ImmutableDictionary<string, DurableDependencyBinding>.Empty };
+        }
     }
 
     /// <summary>

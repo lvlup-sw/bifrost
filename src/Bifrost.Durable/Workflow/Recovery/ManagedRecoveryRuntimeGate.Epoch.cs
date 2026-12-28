@@ -400,11 +400,13 @@ public sealed partial class ManagedRecoveryRuntimeGate
         PgParamBuilder.For(command.Parameters)
             .Text(epoch.Installation)
             .Text(generation);
-        if (await command.ExecuteScalarAsync(cancellationToken) is not true)
+        if (await command.ExecuteScalarAsync(cancellationToken) is true)
         {
-            Refusals.Add(1);
-            throw new RecoveryGateException("The managed recovery endpoint generation moved before the mutation committed.");
+            return;
         }
+
+        Refusals.Add(1);
+        throw new RecoveryGateException("The managed recovery endpoint generation moved before the mutation committed.");
     }
 
     private static ServerState ReadIdentity(PgRowReader pg, int first, string? generation, bool inRecovery) =>

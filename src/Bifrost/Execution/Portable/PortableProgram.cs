@@ -1087,21 +1087,21 @@ internal sealed class PortableProgram
             bool rightDecimal = right.Type == PortableShapeType.Number || right.Format == PortableStringFormat.Decimal;
             bool leftInteger = left.Type == PortableShapeType.Integer || left.Format == PortableStringFormat.Integer;
             bool rightInteger = right.Type == PortableShapeType.Integer || right.Format == PortableStringFormat.Integer;
-            if ((leftInteger || leftDecimal) && (rightInteger || rightDecimal))
+            if (!((leftInteger || leftDecimal) && (rightInteger || rightDecimal)))
             {
-                if (leftDecimal || rightDecimal)
-                {
-                    return left.Format == PortableStringFormat.Decimal || right.Format == PortableStringFormat.Decimal
-                        ? new PortableShape { Type = PortableShapeType.String, Format = PortableStringFormat.Decimal }
-                        : new PortableShape { Type = PortableShapeType.Number };
-                }
-
-                return left.Format == PortableStringFormat.Integer || right.Format == PortableStringFormat.Integer
-                    ? new PortableShape { Type = PortableShapeType.String, Format = PortableStringFormat.Integer }
-                    : new PortableShape { Type = PortableShapeType.Integer };
+                return null;
             }
 
-            return null;
+            if (leftDecimal || rightDecimal)
+            {
+                return left.Format == PortableStringFormat.Decimal || right.Format == PortableStringFormat.Decimal
+                    ? new PortableShape { Type = PortableShapeType.String, Format = PortableStringFormat.Decimal }
+                    : new PortableShape { Type = PortableShapeType.Number };
+            }
+
+            return left.Format == PortableStringFormat.Integer || right.Format == PortableStringFormat.Integer
+                ? new PortableShape { Type = PortableShapeType.String, Format = PortableStringFormat.Integer }
+                : new PortableShape { Type = PortableShapeType.Integer };
         }
 
         private static PortableShape? Walk(PortableShape? shape, JsonElement path)

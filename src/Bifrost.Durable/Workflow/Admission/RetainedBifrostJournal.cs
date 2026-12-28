@@ -107,15 +107,17 @@ public sealed partial class RetainedBifrostJournal : IRetainedBifrostJournal, IR
         var expired = reader.GetBoolean(1);
         do
         {
-            if (!PgRowReader.Over(reader).IsNull(2))
+            if (PgRowReader.Over(reader).IsNull(2))
             {
-                var externalEvidence = portable ? new ArchivedWorkWaitV1(reader.GetInt32(10), reader.GetInt64(11),
-                    reader.GetBoolean(15), Text(reader, 12), Optional<DateTimeOffset>(reader, 13), Optional<DateTimeOffset>(reader, 14),
-                    includeAudit ? Text(reader, 16) : null, includeAudit ? Text(reader, 17) : null) : null;
-                events.Add(new(reader.GetInt64(2), reader.GetInt32(3), await reader.GetFieldValueAsync<DateTimeOffset>(4, cancellationToken),
-                    reader.GetInt32(5), reader.GetInt32(7), Optional<int>(reader, 6), Optional<Guid>(reader, 8)?.ToString("D"),
-                    Text(reader, 9), externalEvidence));
+                continue;
             }
+
+            var externalEvidence = portable ? new ArchivedWorkWaitV1(reader.GetInt32(10), reader.GetInt64(11),
+                reader.GetBoolean(15), Text(reader, 12), Optional<DateTimeOffset>(reader, 13), Optional<DateTimeOffset>(reader, 14),
+                includeAudit ? Text(reader, 16) : null, includeAudit ? Text(reader, 17) : null) : null;
+            events.Add(new(reader.GetInt64(2), reader.GetInt32(3), await reader.GetFieldValueAsync<DateTimeOffset>(4, cancellationToken),
+                reader.GetInt32(5), reader.GetInt32(7), Optional<int>(reader, 6), Optional<Guid>(reader, 8)?.ToString("D"),
+                Text(reader, 9), externalEvidence));
         }
         while (await reader.ReadAsync(cancellationToken));
 

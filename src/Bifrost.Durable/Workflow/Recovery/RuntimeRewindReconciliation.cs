@@ -87,17 +87,19 @@ internal static class RuntimeRewindReconciliation
 
         foreach (string authority in required)
         {
-            if (!enumerationsByAuthority.TryGetValue(authority, out var matched)
+            if (!(!enumerationsByAuthority.TryGetValue(authority, out var matched)
                 || matched.Count != 1
                 || !matched.First.Complete
                 || matched.First.After.Offset != TimeSpan.Zero
                 || matched.First.Through.Offset != TimeSpan.Zero
                 || matched.First.After > evidence.RestorePoint
-                || matched.First.Through < evidence.ObservedThrough)
+                || matched.First.Through < evidence.ObservedThrough))
             {
-                AddUniqueReason(ref reasons, "An independent authority could not enumerate the complete rewind interval.");
-                break;
+                continue;
             }
+
+            AddUniqueReason(ref reasons, "An independent authority could not enumerate the complete rewind interval.");
+            break;
         }
 
         int mutationCount = evidence.Mutations.Count;

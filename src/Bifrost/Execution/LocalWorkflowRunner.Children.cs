@@ -140,12 +140,14 @@ public sealed partial class LocalWorkflowRunner
         {
             try
             {
-                if (this.active.Count != 0)
+                if (this.active.Count == 0)
                 {
-                    await this.stop.CancelAsync();
-                    Task drain = Task.WhenAll(this.active.Values);
-                    await drain.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                    return;
                 }
+
+                await this.stop.CancelAsync();
+                Task drain = Task.WhenAll(this.active.Values);
+                await drain.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             }
             finally
             {

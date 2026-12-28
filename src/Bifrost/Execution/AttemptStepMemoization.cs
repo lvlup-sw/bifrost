@@ -255,11 +255,13 @@ public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
         for (int i = 0; i < 32; i++)
         {
             char ch = effectScope[i];
-            if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')))
+            if ((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'))
             {
-                effectId = default;
-                return false;
+                continue;
             }
+
+            effectId = default;
+            return false;
         }
 
         return Guid.TryParseExact(effectScope.AsSpan(), "N", out effectId);

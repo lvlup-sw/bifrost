@@ -183,16 +183,18 @@ internal static class ExecutionTelemetry
                 break;
         }
 
-        if (duration is { } elapsed && HandlerDuration.Enabled)
+        if (!(duration is { } elapsed && HandlerDuration.Enabled))
         {
-            try
-            {
-                HandlerDuration.Record(Math.Max(0, elapsed.TotalMilliseconds),
-                    new KeyValuePair<string, object?>("outcome", outcome.ToString()));
-            }
-            catch (Exception)
-            {
-            }
+            return;
+        }
+
+        try
+        {
+            HandlerDuration.Record(Math.Max(0, elapsed.TotalMilliseconds),
+                new KeyValuePair<string, object?>("outcome", outcome.ToString()));
+        }
+        catch (Exception)
+        {
         }
     }
 

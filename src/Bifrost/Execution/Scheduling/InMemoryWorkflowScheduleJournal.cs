@@ -1212,14 +1212,14 @@ public static class ScheduleDeliveryRules
             throw new ArgumentException("Only a deferred delivery requires a retry time.", nameof(settlement));
         }
 
-        if (retryAt is { } value)
+        if (retryAt is not { } value)
         {
-            var normalized = ScheduleOccurrenceCalculator.CanonicalUtc(value);
-            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(normalized, now, nameof(retryAt));
-            return normalized;
+            return null;
         }
 
-        return null;
+        var normalized = ScheduleOccurrenceCalculator.CanonicalUtc(value);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(normalized, now, nameof(retryAt));
+        return normalized;
     }
 
     private static bool IsCanonicalHex64(string? value)

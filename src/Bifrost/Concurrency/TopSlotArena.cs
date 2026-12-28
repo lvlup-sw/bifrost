@@ -306,12 +306,14 @@ internal static class TopSlot<TPriority>
         {
             spinner.SpinOnce();
             ulong obs = Volatile.Read(ref slot);
-            if ((obs & TopSlotArena.TopWriterBit) == 0UL)
+            if ((obs & TopSlotArena.TopWriterBit) != 0UL)
             {
-                version = obs;
-                empty = (obs & TopSlotArena.TopEmptyBit) != 0UL;
-                return true;
+                continue;
             }
+
+            version = obs;
+            empty = (obs & TopSlotArena.TopEmptyBit) != 0UL;
+            return true;
         }
 
         version = 0;

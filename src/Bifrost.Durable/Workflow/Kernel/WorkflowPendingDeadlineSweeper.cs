@@ -617,17 +617,17 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
             return false;
         }
 
-        if (transition.NextIntent is { } next &&
+        if (!(transition.NextIntent is { } next &&
             routes?.Find(graphDigest, next.Job) is { } nextRoute &&
             EmbeddedWorkflowKernelService.NeedsCarrier(nextRoute.Limits) &&
             (transactions?.EmbeddedKernel is not { } embedded ||
-                !embedded.TryGetPoolKernel(transition.TargetPool ?? carrierPool, out _)))
+                !embedded.TryGetPoolKernel(transition.TargetPool ?? carrierPool, out _))))
         {
-            transition = null;
-            return false;
+            return true;
         }
 
-        return true;
+        transition = null;
+        return false;
     }
 
     /// <summary>

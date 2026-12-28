@@ -247,32 +247,7 @@ internal sealed class PostgresWorkflowInspectionSource(
             await using var kReader = await kernelSliceCommand.ExecuteReaderAsync(cancellationToken);
             while (await kReader.ReadAsync(cancellationToken))
             {
-                string poolKey = kReader.GetString(0);
-                string tenantKey = kReader.GetString(1);
-                string fairnessKey = kReader.GetString(2);
-                int kActive = kReader.GetInt32(3);
-                int kPending = kReader.GetInt32(4);
-                if (sliceIndex.TryGetValue((poolKey, tenantKey, fairnessKey), out int idx))
-                {
-                    var existing = slices[idx];
-                    slices[idx] = existing with
-                    {
-                        Active = existing.Active + kActive,
-                        Pending = existing.Pending + kPending,
-                    };
-                }
-                else
-                {
-                    sliceIndex[(poolKey, tenantKey, fairnessKey)] = slices.Count;
-                    slices.Add(new WorkflowInspectedPoolSlice(
-                        PoolKey: poolKey,
-                        Tenant: tenantKey,
-                        FairnessKey: fairnessKey,
-                        Active: kActive,
-                        Pending: kPending,
-                        Completed: 0,
-                        Failed: 0));
-                }
+                HandleGetString(slices, sliceIndex, kReader);
             }
 
             slices.Sort(static (a, b) =>
@@ -289,6 +264,39 @@ internal sealed class PostgresWorkflowInspectionSource(
         }
 
         return new WorkflowInspectedPoolStore(configs, slices);
+
+        static void HandleGetString(
+            List<WorkflowInspectedPoolSlice> slices,
+            Dictionary<(string Pool, string Tenant, string Key), int> sliceIndex,
+            NpgsqlDataReader kReader)
+        {
+            string poolKey = kReader.GetString(0);
+            string tenantKey = kReader.GetString(1);
+            string fairnessKey = kReader.GetString(2);
+            int kActive = kReader.GetInt32(3);
+            int kPending = kReader.GetInt32(4);
+            if (sliceIndex.TryGetValue((poolKey, tenantKey, fairnessKey), out int idx))
+            {
+                var existing = slices[idx];
+                slices[idx] = existing with
+                {
+                    Active = existing.Active + kActive,
+                    Pending = existing.Pending + kPending,
+                };
+            }
+            else
+            {
+                sliceIndex[(poolKey, tenantKey, fairnessKey)] = slices.Count;
+                slices.Add(new WorkflowInspectedPoolSlice(
+                    PoolKey: poolKey,
+                    Tenant: tenantKey,
+                    FairnessKey: fairnessKey,
+                    Active: kActive,
+                    Pending: kPending,
+                    Completed: 0,
+                    Failed: 0));
+            }
+        }
     }
 
     /// <inheritdoc/>

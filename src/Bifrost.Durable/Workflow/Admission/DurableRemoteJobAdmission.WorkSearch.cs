@@ -69,10 +69,7 @@ internal sealed partial class DurableRemoteJobAdmission
             else
             {
                 long cursorVersion = visit.Visit.Intent.Job.Version;
-                if (!granted.ContainsKey(cursorVersion))
-                {
-                    granted[cursorVersion] = await allows(selection.Job with { Version = cursorVersion });
-                }
+                await ProcessGrantedAsync(selection, allows, granted, cursorVersion);
 
                 var status = granted[cursorVersion] ? await this.ReadSearchStatusAsync(visit, selection, workId, cancellationToken) : null;
                 if (status is null)
@@ -101,11 +98,7 @@ internal sealed partial class DurableRemoteJobAdmission
                 }
 
                 var job = selection.Job with { Version = visit.Visit.Intent.Job.Version };
-                if (!granted.TryGetValue(job.Version, out bool allowed))
-                {
-                    allowed = await allows(job);
-                    granted[job.Version] = allowed;
-                }
+                var allowed = await ProcessReceiptAsync(allows, granted, job);
 
                 var status = allowed ? await this.ReadSearchStatusAsync(visit, selection, receipt.WorkId, cancellationToken) : null;
                 if (status is null)
@@ -119,9 +112,8 @@ internal sealed partial class DurableRemoteJobAdmission
                     continue;
                 }
 
-                if (visible.Count == selection.Limit)
+                if (ProcessReceipt(selection, visible, ref hasMoreDocuments))
                 {
-                    hasMoreDocuments = true;
                     break;
                 }
 
@@ -160,6 +152,43 @@ internal sealed partial class DurableRemoteJobAdmission
             allows,
             granted,
             cancellationToken);
+
+        static bool ProcessReceipt(RetainedWorkSelection selection, List<JobStatusV1> visible, ref bool hasMoreDocuments)
+        {
+            if (!(visible.Count == selection.Limit))
+            {
+                return false;
+            }
+
+            hasMoreDocuments = true;
+            return true;
+        }
+
+        static async ValueTask<bool> ProcessReceiptAsync(
+            Func<JobKeyV1, ValueTask<bool>> allows,
+            Dictionary<long, bool> granted,
+            JobKeyV1 job)
+        {
+            if (!granted.TryGetValue(job.Version, out bool allowed))
+            {
+                allowed = await allows(job);
+                granted[job.Version] = allowed;
+            }
+
+            return allowed;
+        }
+
+        static async ValueTask ProcessGrantedAsync(
+            RetainedWorkSelection selection,
+            Func<JobKeyV1, ValueTask<bool>> allows,
+            Dictionary<long, bool> granted,
+            long cursorVersion)
+        {
+            if (!granted.ContainsKey(cursorVersion))
+            {
+                granted[cursorVersion] = await allows(selection.Job with { Version = cursorVersion });
+            }
+        }
     }
 
     private async Task<IReadOnlyList<AllocationReceipt>> ReadSearchBatchAsync(

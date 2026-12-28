@@ -269,11 +269,13 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
             }
         }
 
-        if (row is not string)
+        if (row is string)
         {
-            Refusals.Add(1);
-            throw new RecoveryGateException("The managed recovery epoch moved before the mutation committed.");
+            return;
         }
+
+        Refusals.Add(1);
+        throw new RecoveryGateException("The managed recovery epoch moved before the mutation committed.");
     }
 
     [MustScopeResource]

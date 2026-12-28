@@ -242,16 +242,18 @@ internal sealed record InferenceCompletion(
         foreach (var entry in configured.EnumerateObject())
         {
             int atIdx = entry.Name.LastIndexOf('@');
-            if (atIdx > 0 &&
+            if (!(atIdx > 0 &&
                 atIdx < entry.Name.Length - 1 &&
                 entry.Name[atIdx + 1] != '0' &&
                 IsValidPortableIdentifier(entry.Name.AsSpan(0, atIdx)) &&
                 int.TryParse(entry.Name.AsSpan(atIdx + 1), NumberStyles.None, CultureInfo.InvariantCulture, out int version) &&
-                version > 0)
+                version > 0))
             {
-                set ??= [];
-                set.Add(new VersionedKey(entry.Name[..atIdx], version));
+                continue;
             }
+
+            set ??= [];
+            set.Add(new VersionedKey(entry.Name[..atIdx], version));
         }
 
         return set is null ? FrozenSet<VersionedKey>.Empty : set.ToFrozenSet();

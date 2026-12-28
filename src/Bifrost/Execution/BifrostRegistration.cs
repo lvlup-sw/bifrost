@@ -387,12 +387,14 @@ public static partial class LocalExecutionRegistration
         for (int index = 0; index < services.Count; index++)
         {
             var descriptor = services[index];
-            if (!descriptor.IsKeyedService && descriptor.ServiceType == typeof(IHostedService) &&
-                descriptor.ImplementationFactory is Func<IServiceProvider, LocalStartup> create)
+            if (!(!descriptor.IsKeyedService && descriptor.ServiceType == typeof(IHostedService) &&
+                descriptor.ImplementationFactory is Func<IServiceProvider, LocalStartup> create))
             {
-                services[index] = CreateWorkflowStartupDescriptor(create);
-                return;
+                continue;
             }
+
+            services[index] = CreateWorkflowStartupDescriptor(create);
+            return;
         }
 
         throw new InvalidOperationException("Local workflow shutdown requires the local dispatcher lifecycle.");

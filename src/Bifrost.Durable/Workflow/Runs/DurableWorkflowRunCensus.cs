@@ -83,19 +83,7 @@ internal sealed class DurableWorkflowRunCensus(
                 cancellationToken);
             foreach (var kRun in kernelRuns)
             {
-                var key = ((string?)kRun.ActivationId, kRun.GraphDigest, kRun.Workflow.Name, (long)kRun.Workflow.Version);
-                if (!groups.TryGetValue(key, out var group))
-                {
-                    if (groups.Count == MaxEntries)
-                    {
-                        throw new InvalidOperationException(
-                            $"The run census has more than {MaxEntries} activation and workflow entries. Filter by tenant or activation.");
-                    }
-
-                    groups[key] = group = new OpenGroup(kRun.Workflow);
-                }
-
-                group.Add(kRun.NextNode);
+                ProcessKRun(groups, kRun);
             }
         }
 
@@ -106,6 +94,25 @@ internal sealed class DurableWorkflowRunCensus(
             .ThenBy(entry => entry.WorkflowVersion)
             .ToArray();
         return new(1, service, entries, tenant, activationId);
+
+        static void ProcessKRun(
+            Dictionary<(string? Activation, string Graph, string Workflow, long Version), OpenGroup> groups,
+            (string ActivationId, string GraphDigest, VersionedKey Workflow, string NextNode) kRun)
+        {
+            var key = ((string?)kRun.ActivationId, kRun.GraphDigest, kRun.Workflow.Name, (long)kRun.Workflow.Version);
+            if (!groups.TryGetValue(key, out var group))
+            {
+                if (groups.Count == MaxEntries)
+                {
+                    throw new InvalidOperationException(
+                        $"The run census has more than {MaxEntries} activation and workflow entries. Filter by tenant or activation.");
+                }
+
+                groups[key] = group = new OpenGroup(kRun.Workflow);
+            }
+
+            group.Add(kRun.NextNode);
+        }
     }
 
     private WorkflowRunCensusEntryV1 Entry(string? activationId, string graphDigest, OpenGroup group)

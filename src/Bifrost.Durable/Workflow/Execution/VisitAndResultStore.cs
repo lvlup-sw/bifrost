@@ -502,42 +502,33 @@ public sealed class VisitAndResultSession : IAsyncDisposable, IDisposable
 
         foreach (Guid id in ids)
         {
-            if (!seen.Add(id))
-            {
-                continue;
-            }
-
-            string key = FormatGuidKey(id);
-            if (this.indexByKey.TryGetValue((kind, key), out var staged))
-            {
-                if (!staged.Deleted && staged.Entity is T typed)
-                {
-                    results.Add(typed);
-                }
-
-                continue;
-            }
-
-            if (typeof(T) == typeof(WorkflowVisitDocument))
-            {
-                (dbGuids ??= []).Add(id);
-            }
-            else
-            {
-                (dbKeys ??= []).Add(key);
-            }
+            ProcessId(kind, results, ref dbGuids, ref dbKeys, seen, id);
         }
 
         if (dbGuids is { Count: > 0 })
+        {
+            await TryLoadAsync(cancellationToken, results, dbGuids);
+        }
+
+        if (dbKeys is { Count: > 0 })
+        {
+            await TryParseAsync(cancellationToken, results, dbKeys);
+        }
+
+        return results;
+
+        async ValueTask TryLoadAsync(CancellationToken cancellationToken, List<T> results, List<Guid> dbGuids)
         {
             if (this.DocumentStore.TestOverride is { } testGuids)
             {
                 foreach (Guid g in dbGuids)
                 {
-                    if (testGuids.TryLoad<T>(FormatGuidKey(g), g) is { } found)
+                    if (testGuids.TryLoad<T>(FormatGuidKey(g), g) is not { } found)
                     {
-                        results.Add(found);
+                        continue;
                     }
+
+                    results.Add(found);
                 }
             }
             else
@@ -553,17 +544,19 @@ public sealed class VisitAndResultSession : IAsyncDisposable, IDisposable
             }
         }
 
-        if (dbKeys is { Count: > 0 })
+        async ValueTask TryParseAsync(CancellationToken cancellationToken, List<T> results, List<string> dbKeys)
         {
             if (this.DocumentStore.TestOverride is { } testKeys)
             {
                 foreach (string k in dbKeys)
                 {
                     Guid g = Guid.TryParse(k, out Guid parsed) ? parsed : Guid.Empty;
-                    if (testKeys.TryLoad<T>(k, g) is { } found)
+                    if (testKeys.TryLoad<T>(k, g) is not { } found)
                     {
-                        results.Add(found);
+                        continue;
                     }
+
+                    results.Add(found);
                 }
             }
             else
@@ -579,7 +572,39 @@ public sealed class VisitAndResultSession : IAsyncDisposable, IDisposable
             }
         }
 
-        return results;
+        void ProcessId(
+            string kind,
+            List<T> results,
+            ref List<Guid>? dbGuids,
+            ref List<string>? dbKeys,
+            HashSet<Guid> seen,
+            Guid id)
+        {
+            if (!seen.Add(id))
+            {
+                return;
+            }
+
+            string key = FormatGuidKey(id);
+            if (this.indexByKey.TryGetValue((kind, key), out var staged))
+            {
+                if (!staged.Deleted && staged.Entity is T typed)
+                {
+                    results.Add(typed);
+                }
+
+                return;
+            }
+
+            if (typeof(T) == typeof(WorkflowVisitDocument))
+            {
+                (dbGuids ??= []).Add(id);
+            }
+            else
+            {
+                (dbKeys ??= []).Add(key);
+            }
+        }
     }
 
     internal Task<IReadOnlyList<T>> LoadManyAsync<T>(CancellationToken cancellationToken, IEnumerable<string> ids) where T : class =>
@@ -594,10 +619,12 @@ public sealed class VisitAndResultSession : IAsyncDisposable, IDisposable
             var parsedVisitIds = new List<Guid>();
             foreach (string rawVisitId in ids)
             {
-                if (Guid.TryParse(rawVisitId, out Guid visitGuid))
+                if (!Guid.TryParse(rawVisitId, out Guid visitGuid))
                 {
-                    parsedVisitIds.Add(visitGuid);
+                    continue;
                 }
+
+                parsedVisitIds.Add(visitGuid);
             }
 
             return parsedVisitIds.Count == 0
@@ -619,10 +646,7 @@ public sealed class VisitAndResultSession : IAsyncDisposable, IDisposable
 
             if (this.indexByKey.TryGetValue((kind, key), out var staged))
             {
-                if (!staged.Deleted && staged.Entity is T typed)
-                {
-                    results.Add(typed);
-                }
+                ProcessKey(results, staged);
 
                 continue;
             }
@@ -632,15 +656,24 @@ public sealed class VisitAndResultSession : IAsyncDisposable, IDisposable
 
         if (dbKeys is { Count: > 0 })
         {
+            await TryParseAsync(cancellationToken, results, dbKeys);
+        }
+
+        return results;
+
+        async ValueTask TryParseAsync(CancellationToken cancellationToken, List<T> results, List<string> dbKeys)
+        {
             if (this.DocumentStore.TestOverride is { } testKeys)
             {
                 foreach (string k in dbKeys)
                 {
                     Guid g = Guid.TryParse(k, out Guid parsed) ? parsed : Guid.Empty;
-                    if (testKeys.TryLoad<T>(k, g) is { } found)
+                    if (testKeys.TryLoad<T>(k, g) is not { } found)
                     {
-                        results.Add(found);
+                        continue;
                     }
+
+                    results.Add(found);
                 }
             }
             else
@@ -656,7 +689,13 @@ public sealed class VisitAndResultSession : IAsyncDisposable, IDisposable
             }
         }
 
-        return results;
+        static void ProcessKey(List<T> results, (bool Deleted, bool InsertOnly, int Index, object? Entity) staged)
+        {
+            if (!staged.Deleted && staged.Entity is T typed)
+            {
+                results.Add(typed);
+            }
+        }
     }
 
     /// <summary>Stages one or more records for upsert on <see cref="SaveChangesAsync"/>.</summary>
@@ -900,11 +939,13 @@ public sealed class VisitAndResultSession : IAsyncDisposable, IDisposable
         bool anyForKind = false;
         for (int i = 0; i < this.mutations.Count; i++)
         {
-            if (string.Equals(this.mutations[i].Meta.Kind, kind, StringComparison.Ordinal))
+            if (!string.Equals(this.mutations[i].Meta.Kind, kind, StringComparison.Ordinal))
             {
-                anyForKind = true;
-                break;
+                continue;
             }
+
+            anyForKind = true;
+            break;
         }
 
         if (!anyForKind)
@@ -929,10 +970,26 @@ public sealed class VisitAndResultSession : IAsyncDisposable, IDisposable
 
         for (int i = 0; i < this.mutations.Count; i++)
         {
+            ProcessMutations(kind, byKey, orderedKeys, i);
+        }
+
+        var merged = new List<T>(byKey.Count);
+        for (int i = 0; i < orderedKeys.Count; i++)
+        {
+            if (byKey.TryGetValue(orderedKeys[i], out var entity))
+            {
+                merged.Add(entity);
+            }
+        }
+
+        return merged;
+
+        void ProcessMutations(string kind, Dictionary<string, T> byKey, List<string> orderedKeys, int i)
+        {
             var m = this.mutations[i];
             if (!string.Equals(m.Meta.Kind, kind, StringComparison.Ordinal))
             {
-                continue;
+                return;
             }
 
             if (m.Deleted)
@@ -951,17 +1008,6 @@ public sealed class VisitAndResultSession : IAsyncDisposable, IDisposable
                 }
             }
         }
-
-        var merged = new List<T>(byKey.Count);
-        for (int i = 0; i < orderedKeys.Count; i++)
-        {
-            if (byKey.TryGetValue(orderedKeys[i], out var entity))
-            {
-                merged.Add(entity);
-            }
-        }
-
-        return merged;
     }
 
     private void StageWrite<T>(T entity, bool insertOnly) where T : class

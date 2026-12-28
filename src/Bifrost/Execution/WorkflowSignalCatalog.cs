@@ -29,12 +29,14 @@ internal sealed class WorkflowSignalCatalog
             .Where(static node => node.Kind == NodeKind.Signal && node.Signal is not null)
             .Select(node => (table.Key, node.Signal!.SignalName, node.Signal.PayloadSchema))).ToFrozenSet();
 
-        if (bindings is IEnumerable<(string Name, string Schema, int Version, JsonTypeInfo Reader)> generated)
+        if (bindings is not IEnumerable<(string Name, string Schema, int Version, JsonTypeInfo Reader)> generated)
         {
-            foreach (var (name, schema, version, reader) in generated)
-            {
-                this.Add(name, schema, version, reader);
-            }
+            return;
+        }
+
+        foreach (var (name, schema, version, reader) in generated)
+        {
+            this.Add(name, schema, version, reader);
         }
     }
 

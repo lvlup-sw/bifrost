@@ -1726,13 +1726,13 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             return true;
         }
 
-        if (this.tenants.TryGetValue(tenantName, out tenant))
+        if (!this.tenants.TryGetValue(tenantName, out tenant))
         {
-            this.lastTenant = tenant;
-            return true;
+            return false;
         }
 
-        return false;
+        this.lastTenant = tenant;
+        return true;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2089,13 +2089,13 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
                 return true;
             }
 
-            if (this.Keys.TryGetValue(keyName, out key))
+            if (!this.Keys.TryGetValue(keyName, out key))
             {
-                this.LastKey = key;
-                return true;
+                return false;
             }
 
-            return false;
+            this.LastKey = key;
+            return true;
         }
 
         internal int Active { get; set; }

@@ -97,24 +97,26 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
     internal async ValueTask<IRecoveryMutationPermit?> EnlistChildScopeAsync(RecoveryScope scope, Guid callId, CancellationToken cancellationToken,
         RecoveryMutation mutation = RecoveryMutation.WorkflowWrite)
     {
-        if (this.recovery is not null)
+        if (this.recovery is null)
         {
-            var permit = await this.recovery.EnterWorkloadAsync(scope, mutation, callId, cancellationToken);
-            this.childScopes.Add(permit);
-            return permit;
+            return null;
         }
 
-        return null;
+        var permit = await this.recovery.EnterWorkloadAsync(scope, mutation, callId, cancellationToken);
+        this.childScopes.Add(permit);
+        return permit;
     }
 
     internal async ValueTask ReleaseRolledBackChildScopeAsync(IRecoveryMutationPermit? permit)
     {
-        if (permit is not null)
+        if (permit is null)
         {
-            await permit.RecordNoMutationAsync(CancellationToken.None);
-            this.childScopes.Remove(permit);
-            await permit.DisposeAsync();
+            return;
         }
+
+        await permit.RecordNoMutationAsync(CancellationToken.None);
+        this.childScopes.Remove(permit);
+        await permit.DisposeAsync();
     }
 
     internal void StageRefill(Supervisor.SupervisorRefillSlot slot, Supervisor.SupervisedClaim claim) =>

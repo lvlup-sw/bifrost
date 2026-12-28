@@ -163,18 +163,20 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
         }
 
         PostgresWakeNotifier.Shared(this.dataSource).Notifier.PulseLocal(this.wakeKey);
-        if (this.wakeSignal.CurrentCount == 0)
+        if (this.wakeSignal.CurrentCount != 0)
         {
-            try
-            {
-                this.wakeSignal.Release();
-            }
-            catch (ObjectDisposedException)
-            {
-            }
-            catch (SemaphoreFullException)
-            {
-            }
+            return;
+        }
+
+        try
+        {
+            this.wakeSignal.Release();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch (SemaphoreFullException)
+        {
         }
     }
 
@@ -347,15 +349,17 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
             await cts.CancelAsync();
         }
 
-        if (this.workerLoop is { } loop)
+        if (this.workerLoop is not { } loop)
         {
-            try
-            {
-                await loop.WaitAsync(cancellationToken);
-            }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-            {
-            }
+            return;
+        }
+
+        try
+        {
+            await loop.WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
         }
     }
 
@@ -380,33 +384,7 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
         {
             try
             {
-                long observedEpoch = wakeNotifier.ReadEpoch(this.wakeKey);
-                int drained;
-                do
-                {
-                    drained = await this.DrainOnceAsync(32, cancellationToken);
-                }
-                while (drained >= 32 && !cancellationToken.IsCancellationRequested);
-
-                long dueTicks = Volatile.Read(ref this.observedNextDueUtcTicks);
-                TimeSpan idleDelay;
-                if (dueTicks > 0)
-                {
-                    TimeSpan remaining = TimeSpan.FromTicks(Math.Max(0, dueTicks - DateTimeOffset.UtcNow.UtcTicks));
-                    idleDelay = remaining < TimeSpan.FromMilliseconds(5)
-                        ? TimeSpan.FromMilliseconds(5)
-                        : (remaining < DurableWorkflowRegistration.DefaultQueuePollingInterval
-                            ? remaining
-                            : DurableWorkflowRegistration.DefaultQueuePollingInterval);
-                }
-                else
-                {
-                    idleDelay = wakeNotifier.IsListening
-                        ? ListeningEmptyQueueIdleDelay
-                        : DurableWorkflowRegistration.DefaultQueuePollingInterval;
-                }
-
-                _ = await wakeNotifier.WaitForWakeAsync(this.wakeKey, observedEpoch, idleDelay, cancellationToken);
+                await ReadEpochAsync(cancellationToken, wakeNotifier);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -417,6 +395,37 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
                 LogWorkerPollFailure(this.logger, ex);
                 await Task.Delay(TimeSpan.FromMilliseconds(250), cancellationToken);
             }
+        }
+
+        async ValueTask ReadEpochAsync(CancellationToken cancellationToken, PostgresWakeNotifier wakeNotifier)
+        {
+            long observedEpoch = wakeNotifier.ReadEpoch(this.wakeKey);
+            int drained;
+            do
+            {
+                drained = await this.DrainOnceAsync(32, cancellationToken);
+            }
+            while (drained >= 32 && !cancellationToken.IsCancellationRequested);
+
+            long dueTicks = Volatile.Read(ref this.observedNextDueUtcTicks);
+            TimeSpan idleDelay;
+            if (dueTicks > 0)
+            {
+                TimeSpan remaining = TimeSpan.FromTicks(Math.Max(0, dueTicks - DateTimeOffset.UtcNow.UtcTicks));
+                idleDelay = remaining < TimeSpan.FromMilliseconds(5)
+                    ? TimeSpan.FromMilliseconds(5)
+                    : (remaining < DurableWorkflowRegistration.DefaultQueuePollingInterval
+                        ? remaining
+                        : DurableWorkflowRegistration.DefaultQueuePollingInterval);
+            }
+            else
+            {
+                idleDelay = wakeNotifier.IsListening
+                    ? ListeningEmptyQueueIdleDelay
+                    : DurableWorkflowRegistration.DefaultQueuePollingInterval;
+            }
+
+            _ = await wakeNotifier.WaitForWakeAsync(this.wakeKey, observedEpoch, idleDelay, cancellationToken);
         }
     }
 

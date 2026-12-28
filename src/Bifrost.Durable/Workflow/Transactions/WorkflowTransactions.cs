@@ -425,17 +425,7 @@ public sealed partial class WorkflowTransactions
 
         if (stagedFlushHandles is not null)
         {
-            for (int i = 0; i < stagedFlushHandles.Count; i++)
-            {
-                try
-                {
-                    await stagedFlushHandles[i].FlushAsync();
-                }
-                catch (Exception exception)
-                {
-                    LogFlushFailure(this.logger, step, invocationId, exception);
-                }
-            }
+            await ProcessStagedFlushHandlesAsync(stagedFlushHandles, step, invocationId);
         }
 
         if (stagedAdmissions is not null)
@@ -455,18 +445,38 @@ public sealed partial class WorkflowTransactions
             }
         }
 
-        if (stagedPoolWakes is not null && this.WakeNotifier is { } notifier)
+        if (!(stagedPoolWakes is not null && this.WakeNotifier is { } notifier))
         {
-            bool remoteNotify = this.EagerBridge?.Options.EnableRemotePoolNotify == true;
-            foreach (string pool in stagedPoolWakes)
+            return;
+        }
+
+        bool remoteNotify = this.EagerBridge?.Options.EnableRemotePoolNotify == true;
+        foreach (string pool in stagedPoolWakes)
+        {
+            if (remoteNotify)
             {
-                if (remoteNotify)
+                notifier.ScheduleNotify(pool);
+            }
+            else
+            {
+                notifier.PulseLocal(pool);
+            }
+        }
+
+        async ValueTask ProcessStagedFlushHandlesAsync(
+            List<IOutboxFlushHandle> stagedFlushHandles,
+            ExecutionTransaction step,
+            Guid invocationId)
+        {
+            for (int i = 0; i < stagedFlushHandles.Count; i++)
+            {
+                try
                 {
-                    notifier.ScheduleNotify(pool);
+                    await stagedFlushHandles[i].FlushAsync();
                 }
-                else
+                catch (Exception exception)
                 {
-                    notifier.PulseLocal(pool);
+                    LogFlushFailure(this.logger, step, invocationId, exception);
                 }
             }
         }

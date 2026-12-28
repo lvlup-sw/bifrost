@@ -239,29 +239,7 @@ public sealed partial class DurableStandaloneJobStore(
 
                     var selected = routes.SelectSubmission(activation.Manifest.GraphDigest, compiled.Key, compiled.ResultSchema, inputBytes);
                     var retry = routes.Find(activation.Manifest.GraphDigest, compiled.Key)?.StandaloneRetry;
-                    if (selected is not null)
-                    {
-                        if (!selected.IsValid(retry))
-                        {
-                            throw new AdmissionRejected(JobStartFailure.InvalidRequest);
-                        }
-
-                        deadline = DateTimeOffset.MaxValue.AddTicks(-9);
-                        if (selected.Deadline is { } cutoff)
-                        {
-                            if (cutoff <= now)
-                            {
-                                throw new AdmissionRejected(JobStartFailure.Expired);
-                            }
-
-                            deadline = DurableDispatchRoutes.CeilingMicrosecond(cutoff);
-                        }
-
-                        if (selected.MaximumFailures is { } failures)
-                        {
-                            retry = new(failures, retry?.Delay ?? TimeSpan.Zero);
-                        }
-                    }
+                    ProcessSelected(now, selected, ref retry, ref deadline);
 
                     var run = new WorkflowRunIdentity(principal.TenantId, scope, 1, new VersionedKey("standalone", 1),
                         activation.Manifest.GraphDigest) { ActivationId = activation.Manifest.Identity };
@@ -272,10 +250,7 @@ public sealed partial class DurableStandaloneJobStore(
                         AuthoredRetry = retry,
                     };
                     var visit = routes.CreateVisit(intent) with { Origin = new(key, principal.ActorId, activation.Manifest.CanonicalJson) };
-                    if (selected is not null)
-                    {
-                        visit = visit with { Submission = selected, Route = visit.Route with { WorkClass = selected.WorkClass } };
-                    }
+                    UpdateVisit(selected, ref visit);
 
                     if (visit.Route.Batch is { } batch)
                     {
@@ -324,6 +299,47 @@ public sealed partial class DurableStandaloneJobStore(
         catch (AdmissionRejected reject)
         {
             return reject.Result;
+        }
+
+        static void UpdateVisit(StandaloneSubmissionPolicy? selected, ref WorkflowVisitDocument? visit)
+        {
+            if (selected is not null)
+            {
+                visit = visit with { Submission = selected, Route = visit.Route with { WorkClass = selected.WorkClass } };
+            }
+        }
+
+        static void ProcessSelected(
+            DateTimeOffset now,
+            StandaloneSubmissionPolicy? selected,
+            ref RetryPolicy? retry,
+            ref DateTimeOffset deadline)
+        {
+            if (selected is null)
+            {
+                return;
+            }
+
+            if (!selected.IsValid(retry))
+            {
+                throw new AdmissionRejected(JobStartFailure.InvalidRequest);
+            }
+
+            deadline = DateTimeOffset.MaxValue.AddTicks(-9);
+            if (selected.Deadline is { } cutoff)
+            {
+                if (cutoff <= now)
+                {
+                    throw new AdmissionRejected(JobStartFailure.Expired);
+                }
+
+                deadline = DurableDispatchRoutes.CeilingMicrosecond(cutoff);
+            }
+
+            if (selected.MaximumFailures is { } failures)
+            {
+                retry = new(failures, retry?.Delay ?? TimeSpan.Zero);
+            }
         }
     }
 
@@ -591,12 +607,7 @@ public sealed partial class DurableStandaloneJobStore(
             {
                 if (this.rented is null || this.rented.Length < needed)
                 {
-                    if (this.rented is not null)
-                    {
-                        ArrayPool<byte>.Shared.Return(this.rented);
-                    }
-
-                    this.rented = ArrayPool<byte>.Shared.Rent(needed);
+                    ProcessShared(needed);
                 }
 
                 return this.rented.AsSpan();
@@ -612,6 +623,16 @@ public sealed partial class DurableStandaloneJobStore(
             }
 
             return this.rented.AsSpan(this.written);
+
+            void ProcessShared(int needed)
+            {
+                if (this.rented is not null)
+                {
+                    ArrayPool<byte>.Shared.Return(this.rented);
+                }
+
+                this.rented = ArrayPool<byte>.Shared.Rent(needed);
+            }
         }
 
         public Memory<byte> GetMemory(int sizeHint = 0)
@@ -638,11 +659,13 @@ public sealed partial class DurableStandaloneJobStore(
 
         public void Release()
         {
-            if (this.rented is { } array)
+            if (this.rented is not { } array)
             {
-                this.rented = null;
-                ArrayPool<byte>.Shared.Return(array);
+                return;
             }
+
+            this.rented = null;
+            ArrayPool<byte>.Shared.Return(array);
         }
     }
 

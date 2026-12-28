@@ -377,11 +377,13 @@ public sealed class ContinuationPlanner : IWorkflowIdentitySource
 
             foreach (var workflow in manifest.Workflows)
             {
-                if (transitions.Matches(workflow))
+                if (!transitions.Matches(workflow))
                 {
-                    this.verifiedTables.TryAdd(transitions, VerifiedSentinel);
-                    return true;
+                    continue;
                 }
+
+                this.verifiedTables.TryAdd(transitions, VerifiedSentinel);
+                return true;
             }
 
             return false;

@@ -85,16 +85,21 @@ internal sealed class DurableCompletionBatch
             }
             else
             {
-                group.Add(entry);
-                if (group.Count >= this.maxBatchSize)
-                {
-                    this.collecting = null;
-                }
+                CollectGroup(entry, group);
             }
         }
 #endif
 
         return reply.Task;
+
+        void CollectGroup(Entry entry, List<Entry> group)
+        {
+            group.Add(entry);
+            if (group.Count >= this.maxBatchSize)
+            {
+                this.collecting = null;
+            }
+        }
     }
 
     private static bool ContainsInvocation(List<Entry> group, Guid invocationId)
@@ -270,58 +275,27 @@ internal sealed class DurableCompletionBatch
             List<Entry>? splitRetryEntries = null;
             try
             {
-                var results = await first.Transactions.ExecuteScopedAsync(
-                    ExecutionTransaction.Outcome,
-                    first.Address.InvocationId,
-                    null,
-                    new(first.Address.Tenant, first.Address.Scope),
-                    (owner: this, entries, sealBeforeOpen, first),
-                    static (state, context, ct) => state.owner.ExecuteEntriesInScopeAsync(state.first, state.entries, state.sealBeforeOpen, context, ct),
-                    batchCancellation);
-                for (int i = 0; i < entries.Count; i++)
-                {
-                    entries[i].Reply.SetResult(results[i]);
-                }
+                await ProcessTransactionsAsync(entries, sealBeforeOpen, first, batchCancellation);
             }
             catch (Exception error)
             {
-                this.Seal(entries);
-                if (entries.Count > 1 && error is not WorkflowCommitUncertainException && error is not OperationCanceledException)
-                {
-                    splitRetryEntries = entries;
-                }
-                else
-                {
-                    foreach (var entry in entries)
-                    {
-                        if (error is OperationCanceledException canceled)
-                        {
-                            entry.Reply.SetCanceled(canceled.CancellationToken);
-                        }
-                        else if (error is WorkflowCommitUncertainException && entry != first)
-                        {
-                            entry.Reply.SetException(new WorkflowCommitUncertainException(ExecutionTransaction.Outcome, entry.Address.InvocationId, error));
-                        }
-                        else
-                        {
-                            entry.Reply.SetException(error);
-                        }
-                    }
-                }
+                HandleException(entries, first, error, ref splitRetryEntries);
             }
 
-            if (splitRetryEntries is not null)
+            if (splitRetryEntries is null)
             {
-                if (releaseFastGate)
-                {
-                    releaseFastGate = false;
-                    this.fastFlushGate.Release();
-                }
+                return;
+            }
 
-                foreach (var entry in splitRetryEntries)
-                {
-                    await this.FlushAsync([entry]);
-                }
+            if (releaseFastGate)
+            {
+                releaseFastGate = false;
+                this.fastFlushGate.Release();
+            }
+
+            foreach (var entry in splitRetryEntries)
+            {
+                await this.FlushAsync([entry]);
             }
 #endif
         }
@@ -330,6 +304,58 @@ internal sealed class DurableCompletionBatch
             if (releaseFastGate)
             {
                 this.fastFlushGate.Release();
+            }
+        }
+
+        async ValueTask ProcessTransactionsAsync(
+            List<Entry> entries,
+            bool sealBeforeOpen,
+            Entry first,
+            CancellationToken batchCancellation)
+        {
+            var results = await first.Transactions.ExecuteScopedAsync(
+                ExecutionTransaction.Outcome,
+                first.Address.InvocationId,
+                null,
+                new(first.Address.Tenant, first.Address.Scope),
+                (owner: this, entries, sealBeforeOpen, first),
+                static (state, context, ct) => state.owner.ExecuteEntriesInScopeAsync(state.first, state.entries, state.sealBeforeOpen, context, ct),
+                batchCancellation);
+            for (int i = 0; i < entries.Count; i++)
+            {
+                entries[i].Reply.SetResult(results[i]);
+            }
+        }
+
+        void HandleException(List<Entry> entries, Entry first, Exception error, ref List<Entry>? splitRetryEntries)
+        {
+            this.Seal(entries);
+            if (entries.Count > 1 && error is not WorkflowCommitUncertainException && error is not OperationCanceledException)
+            {
+                splitRetryEntries = entries;
+            }
+            else
+            {
+                foreach (var entry in entries)
+                {
+                    ProcessEntry(first, error, entry);
+                }
+            }
+
+            static void ProcessEntry(Entry first, Exception error, Entry entry)
+            {
+                if (error is OperationCanceledException canceled)
+                {
+                    entry.Reply.SetCanceled(canceled.CancellationToken);
+                }
+                else if (error is WorkflowCommitUncertainException && entry != first)
+                {
+                    entry.Reply.SetException(new WorkflowCommitUncertainException(ExecutionTransaction.Outcome, entry.Address.InvocationId, error));
+                }
+                else
+                {
+                    entry.Reply.SetException(error);
+                }
             }
         }
     }
@@ -356,11 +382,13 @@ internal sealed class DurableCompletionBatch
         {
             for (int i = entries.Count - 1; i >= 0; i--)
             {
-                if (entries[i].Cancellation.IsCancellationRequested)
+                if (!entries[i].Cancellation.IsCancellationRequested)
                 {
-                    entries[i].Reply.TrySetCanceled(entries[i].Cancellation);
-                    entries.RemoveAt(i);
+                    continue;
                 }
+
+                entries[i].Reply.TrySetCanceled(entries[i].Cancellation);
+                entries.RemoveAt(i);
             }
         }
 

@@ -547,11 +547,13 @@ public sealed partial class PostgresWorkflowScheduleJournal(
             .Int(this.limits.PendingPerTenant)
             .Int(this.limits.PendingPerService)
             .Int(this.limits.ManualSlotsPerService);
-        if (await policy.ExecuteScalarAsync(cancellationToken) is not true)
+        if (await policy.ExecuteScalarAsync(cancellationToken) is true)
         {
-            await RecordNoMutationAsync(permit);
-            throw new InvalidOperationException("The configured limits do not match the stored service schedule capacity.");
+            return;
         }
+
+        await RecordNoMutationAsync(permit);
+        throw new InvalidOperationException("The configured limits do not match the stored service schedule capacity.");
     }
 
     private async Task<bool> HasCalendarRoomAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, ScheduleScope scope,
