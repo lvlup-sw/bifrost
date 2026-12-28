@@ -13,6 +13,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Bifrost.Concurrency;
+using Bifrost.Buffers;
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
@@ -2287,12 +2289,10 @@ public sealed class ServerDeploymentRegistry : IDisposable
         using var req = Http2RelayClient.CreateRequest(HttpMethod.Get, discoveryUri);
         BifrostServerTelemetry.InjectTraceContext(req, activity, out _, out _);
 
-        using var deadline = new CancellationTokenSource(this.unaryTimeout, this.DiscoveryClock);
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
-        var effectiveToken = timeoutCts.Token;
-
+        using var deadline = DeadlineScope.Start(cancellationToken, this.unaryTimeout, this.DiscoveryClock);
         try
         {
+            var effectiveToken = deadline.Token;
             if (this.FetchHandler is { } binding && binding.Matches(baseUri))
                 return await binding.DiscoverAsync(this.discoveryClient, WireOptions, effectiveToken);
             using var resp = await this.discoveryClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, effectiveToken);
@@ -2302,15 +2302,13 @@ public sealed class ServerDeploymentRegistry : IDisposable
                     $"Worker discovery endpoint '{discoveryUri}' returned HTTP {(int)resp.StatusCode}.");
             }
 
-            await using var stream = await resp.Content.ReadAsStreamAsync(effectiveToken);
+            await using var stream = await BoundedStreamReader.OpenContentAsync(resp.Content, effectiveToken);
             return await JsonSerializer.DeserializeAsync<HandlerDiscoveryManifestV1>(stream, WireOptions, effectiveToken)
                 ?? throw new DeploymentPreflightException("Worker discovery endpoint returned a null manifest.");
         }
-        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested && timeoutCts.IsCancellationRequested)
+        catch (OperationCanceledException ex)
         {
-            throw new TimeoutException(
-                $"Worker discovery endpoint '{discoveryUri}' exceeded unary timeout ({this.unaryTimeout}).",
-                ex);
+            throw deadline.Translate(ex, $"Worker discovery endpoint '{discoveryUri}' exceeded unary timeout ({this.unaryTimeout}).");
         }
         catch (HandlerAddressRefusedException refused)
         {

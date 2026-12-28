@@ -12,6 +12,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using System.Threading;
 using System.Threading.Tasks;
+using Bifrost.Buffers;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -186,9 +187,7 @@ internal abstract class IngressReadResult<T>
 internal static class BoundedIngress
 {
     /// <summary>Default maximum inbound request payload size (16 MiB).</summary>
-    public const long DefaultMaxBytes = 16L * 1024 * 1024;
-
-    private static ReadOnlySpan<byte> Utf8Bom => [0xEF, 0xBB, 0xBF];
+    public const int DefaultMaxBytes = BoundedStreamReader.DefaultMaxBytes;
 
     /// <summary>Reads and deserializes a JSON request body strictly bounded by <paramref name="maxBytes"/>.</summary>
     /// <typeparam name="T">The target payload type.</typeparam>
@@ -197,37 +196,13 @@ internal static class BoundedIngress
     /// <param name="maxBytes">Maximum accepted body length in bytes.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>A closed <see cref="IngressReadResult{T}"/>.</returns>
-    public static async ValueTask<IngressReadResult<T>> ReadAsync<T>(
+    public static ValueTask<IngressReadResult<T>> ReadAsync<T>(
         HttpContext http,
         JsonTypeInfo<T> typeInfo,
         long maxBytes = DefaultMaxBytes,
         CancellationToken cancellationToken = default)
     {
-        var (bytes, failure) = await ReadBoundedBytesAsync(http.Request, maxBytes, cancellationToken);
-        if (failure is not null)
-        {
-            return failure is PayloadTooLargeFailure tooLarge
-                ? new IngressReadResult<T>.PayloadTooLarge(tooLarge.LimitBytes)
-                : new IngressReadResult<T>.BadRequest(failure.Reason);
-        }
-
-        ReadOnlySpan<byte> payload = bytes.Span;
-        if (payload.StartsWith(Utf8Bom))
-        {
-            payload = payload[3..];
-        }
-
-        try
-        {
-            var decoded = JsonSerializer.Deserialize(payload, typeInfo);
-            return decoded is null
-                ? new IngressReadResult<T>.BadRequest("Request body deserialized to null.")
-                : new IngressReadResult<T>.Accepted(decoded);
-        }
-        catch (JsonException ex)
-        {
-            return new IngressReadResult<T>.BadRequest(ex.Message);
-        }
+        return ReadJsonAsync(http.Request, typeInfo, options: null, maxBytes, cancellationToken);
     }
 
     /// <summary>Reads and deserializes a JSON request body strictly bounded by <paramref name="maxBytes"/> using reflection options.</summary>
@@ -237,99 +212,153 @@ internal static class BoundedIngress
     /// <param name="maxBytes">Maximum accepted body length in bytes.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>A closed <see cref="IngressReadResult{T}"/>.</returns>
-    public static async ValueTask<IngressReadResult<T>> ReadAsync<T>(
+    public static ValueTask<IngressReadResult<T>> ReadAsync<T>(
         HttpRequest request,
         JsonSerializerOptions? options = null,
         long maxBytes = DefaultMaxBytes,
         CancellationToken cancellationToken = default)
     {
-        var (bytes, failure) = await ReadBoundedBytesAsync(request, maxBytes, cancellationToken);
-        if (failure is not null)
-        {
-            return failure is PayloadTooLargeFailure tooLarge
-                ? new IngressReadResult<T>.PayloadTooLarge(tooLarge.LimitBytes)
-                : new IngressReadResult<T>.BadRequest(failure.Reason);
-        }
+        return ReadJsonAsync<T>(request, typeInfo: null, options ?? JsonSerializerOptions.Web, maxBytes, cancellationToken);
+    }
 
-        ReadOnlySpan<byte> payload = bytes.Span;
-        if (payload.StartsWith(Utf8Bom))
-        {
-            payload = payload[3..];
-        }
+    /// <summary>Reads the original bytes for signing or schema validation without normalizing the payload.</summary>
+    public static async ValueTask<PooledByteBufferWriter> ReadBytesAsync(
+        HttpRequest request,
+        CancellationToken cancellationToken,
+        int maxBytes = DefaultMaxBytes)
+    {
+        CheckLength(request, maxBytes);
+        return await ReadBytesAsync(request.Body, maxBytes, cancellationToken);
+    }
 
+    /// <summary>Reads a required or optional JSON command. An empty body can use a caller-provided default.</summary>
+    public static async ValueTask<T?> ReadCommandAsync<T>(
+        HttpRequest request,
+        JsonTypeInfo<T>? typeInfo,
+        JsonSerializerOptions? options,
+        CancellationToken cancellationToken,
+        Func<T>? onEmpty = null)
+    {
         try
         {
-            var decoded = JsonSerializer.Deserialize<T>(payload, options ?? JsonSerializerOptions.Web);
+            return await DecodeAsync(request, typeInfo, options, DefaultMaxBytes, cancellationToken, onEmpty);
+        }
+        catch (JsonException)
+        {
+            return default;
+        }
+    }
+
+    private static async ValueTask<IngressReadResult<T>> ReadJsonAsync<T>(
+        HttpRequest request,
+        JsonTypeInfo<T>? typeInfo,
+        JsonSerializerOptions? options,
+        long maxBytes,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var decoded = await DecodeAsync(request, typeInfo, options, maxBytes, cancellationToken, onEmpty: null);
             return decoded is null
                 ? new IngressReadResult<T>.BadRequest("Request body deserialized to null.")
                 : new IngressReadResult<T>.Accepted(decoded);
         }
-        catch (JsonException ex)
+        catch (BadHttpRequestException ex) when (ex.StatusCode == StatusCodes.Status413PayloadTooLarge)
+        {
+            return new IngressReadResult<T>.PayloadTooLarge(maxBytes);
+        }
+        catch (Exception ex) when (ex is BadHttpRequestException or JsonException)
         {
             return new IngressReadResult<T>.BadRequest(ex.Message);
         }
     }
 
-    private static async ValueTask<(ReadOnlyMemory<byte> Bytes, ReadFailure? Failure)> ReadBoundedBytesAsync(
+    private static async ValueTask<T?> DecodeAsync<T>(
         HttpRequest request,
+        JsonTypeInfo<T>? typeInfo,
+        JsonSerializerOptions? options,
         long maxBytes,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<T>? onEmpty)
     {
-        if (request.ContentLength is { } contentLength && contentLength > maxBytes)
+        CheckLength(request, maxBytes);
+        var reader = request.BodyReader;
+        var read = await reader.ReadAsync(cancellationToken);
+        var buffer = read.Buffer;
+        if (read.IsCanceled)
         {
-            return (ReadOnlyMemory<byte>.Empty, new PayloadTooLargeFailure(maxBytes));
+            reader.AdvanceTo(buffer.Start);
+            throw new OperationCanceledException(cancellationToken);
         }
 
-        var writer = new System.Buffers.ArrayBufferWriter<byte>(
-            request.ContentLength is > 0 and <= 65536 ? (int)request.ContentLength.Value : 4096);
-        long total = 0;
-        while (true)
+        if (buffer.Length > maxBytes)
         {
-            int read;
+            reader.AdvanceTo(buffer.End);
+            throw TooLarge(maxBytes);
+        }
+
+        if (read.IsCompleted && buffer.IsSingleSegment)
+        {
             try
             {
-                read = await request.Body.ReadAsync(writer.GetMemory(8192), cancellationToken);
+                return Decode(buffer.FirstSpan, typeInfo, options, onEmpty);
             }
-            catch (BadHttpRequestException ex) when (ex.StatusCode == StatusCodes.Status413PayloadTooLarge)
+            finally
             {
-                return (ReadOnlyMemory<byte>.Empty, new PayloadTooLargeFailure(maxBytes));
+                reader.AdvanceTo(buffer.End);
             }
-            catch (BadHttpRequestException ex)
-            {
-                return (ReadOnlyMemory<byte>.Empty, new ReadFailure(ex.Message));
-            }
-
-            if (read == 0)
-            {
-                break;
-            }
-
-            total += read;
-            if (total > maxBytes)
-            {
-                return (ReadOnlyMemory<byte>.Empty, new PayloadTooLargeFailure(maxBytes));
-            }
-
-            writer.Advance(read);
         }
 
-        if (total == 0)
+        reader.AdvanceTo(buffer.Start);
+        await using var stream = reader.AsStream(leaveOpen: true);
+        using var bytes = await ReadBytesAsync(stream, (int)Math.Min(maxBytes, Array.MaxLength), cancellationToken);
+        return Decode(bytes.WrittenSpan, typeInfo, options, onEmpty);
+    }
+
+    private static T? Decode<T>(
+        ReadOnlySpan<byte> bytes,
+        JsonTypeInfo<T>? typeInfo,
+        JsonSerializerOptions? options,
+        Func<T>? onEmpty)
+    {
+        if (bytes.IsEmpty)
         {
-            return (ReadOnlyMemory<byte>.Empty, new ReadFailure("Request body is empty."));
+            return onEmpty is null ? throw new JsonException("Request body is empty.") : onEmpty();
         }
 
-        return (writer.WrittenMemory, null);
+        var payload = BoundedStreamReader.StripUtf8Bom(bytes);
+        if (typeof(T) == typeof(ServerWorkflowStartRequest) && typeInfo is not null &&
+            HttpStepExecutor.TryReadFastWorkflowStartRequest(payload, out var fast))
+        {
+            return (T?)(object?)fast;
+        }
+
+        return typeInfo is null ? JsonSerializer.Deserialize<T>(payload, options) : JsonSerializer.Deserialize(payload, typeInfo);
     }
 
-    private class ReadFailure(string reason)
+    private static async ValueTask<PooledByteBufferWriter> ReadBytesAsync(Stream stream, int maxBytes, CancellationToken cancellationToken)
     {
-        public string Reason { get; } = reason;
+        try
+        {
+            return await BoundedStreamReader.ReadToPooledWriterAsync(stream, maxBytes, cancellationToken, clearOnReturn: true);
+        }
+        catch (InvalidDataException)
+        {
+            throw TooLarge(maxBytes);
+        }
     }
 
-    private sealed class PayloadTooLargeFailure(long limitBytes) : ReadFailure("Payload exceeds configured byte limit.")
+    private static void CheckLength(HttpRequest request, long maxBytes)
     {
-        public long LimitBytes { get; } = limitBytes;
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBytes);
+        if (request.ContentLength > maxBytes)
+        {
+            throw TooLarge(maxBytes);
+        }
     }
+
+    private static BadHttpRequestException TooLarge(long limit) =>
+        new($"Payload exceeds the {limit}-byte limit.", StatusCodes.Status413PayloadTooLarge);
 }
 
 /// <summary>Single outbound HTTP/2 client factory chokepoint for <c>Bifrost.Server</c> (DR-29, BFI012).</summary>

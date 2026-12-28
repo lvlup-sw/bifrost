@@ -14,6 +14,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
+using Bifrost.Buffers;
 using Bifrost.Client;
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
@@ -53,7 +54,6 @@ public static partial class BifrostServerRegistration
 
     private static JsonSerializerOptions WireOptions => ServerWireJson.Options;
 
-    private static ReadOnlySpan<byte> Utf8Bom => [0xEF, 0xBB, 0xBF];
 
     /// <summary>
     /// Registers <c>Bifrost.Server</c> services backed by a PostgreSQL data source created from <paramref name="connectionString"/>
@@ -1209,9 +1209,8 @@ public static partial class BifrostServerRegistration
                 return failure;
             }
 
-            using var body = new MemoryStream();
-            await http.Request.Body.CopyToAsync(body, cancellationToken);
-            if (SchemaAdapterDocument.Canonicalize(body.GetBuffer().AsSpan(0, (int)body.Length)) is not { } canonical
+            using var body = await BoundedIngress.ReadBytesAsync(http.Request, cancellationToken);
+            if (SchemaAdapterDocument.Canonicalize(body.WrittenSpan) is not { } canonical
                 || AdapterEnds(canonical) is not { } ends)
             {
                 return Results.BadRequest();
@@ -2057,26 +2056,10 @@ public static partial class BifrostServerRegistration
         if (!options.HandlerTransportSigningKey.IsEmpty)
         {
             http.Request.EnableBuffering();
-            byte[] bodyBytes;
-            using (var ms = new MemoryStream())
+            using var body = await ReadSignedBodyAsync(http, options);
+            if (body is null)
             {
-                if (options.FetchHandler is not null)
-                {
-                    var buffer = new byte[16_384];
-                    int count;
-                    while ((count = await http.Request.Body.ReadAsync(buffer.AsMemory(), http.RequestAborted)) > 0)
-                    {
-                        if (ms.Length + count > FetchHandlerBinding.MaxBytes)
-                            return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
-                        await ms.WriteAsync(buffer.AsMemory(0, count), http.RequestAborted);
-                    }
-                }
-                else
-                {
-                    await http.Request.Body.CopyToAsync(ms, http.RequestAborted);
-                }
-
-                bodyBytes = ms.ToArray();
+                return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
             }
 
             http.Request.Body.Position = 0;
@@ -2101,7 +2084,7 @@ public static partial class BifrostServerRegistration
                     sigHeader,
                     http.Request.Method,
                     pathAndQuery,
-                    bodyBytes,
+                    body.WrittenSpan,
                     nowUtc,
                     options.HandlerSignatureReplayWindow);
             if (!valid)
@@ -2111,6 +2094,19 @@ public static partial class BifrostServerRegistration
         }
 
         return null;
+    }
+
+    private static async ValueTask<PooledByteBufferWriter?> ReadSignedBodyAsync(HttpContext http, BifrostServerOptions options)
+    {
+        int limit = options.FetchHandler is null ? BoundedIngress.DefaultMaxBytes : FetchHandlerBinding.MaxBytes;
+        try
+        {
+            return await BoundedIngress.ReadBytesAsync(http.Request, http.RequestAborted, limit);
+        }
+        catch (BadHttpRequestException ex) when (ex.StatusCode == StatusCodes.Status413PayloadTooLarge)
+        {
+            return null;
+        }
     }
 
     private static HttpClient[] CreateStripedHandlerClients(
@@ -2217,278 +2213,41 @@ public static partial class BifrostServerRegistration
     /// or a missing required member, gives <see langword="null"/>, which the routes answer with 400: the server refuses
     /// at ingress the same documents that the contracts schema refuses (DR-18), and never answers them with 500.
     /// </summary>
-    private static async ValueTask<ServerWorkflowStartRequest?> ReadWorkflowStartRequestAsync(
+    private static ValueTask<ServerWorkflowStartRequest?> ReadWorkflowStartRequestAsync(
         HttpContext http,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            return await ReadWorkflowStartRequestCoreAsync(http, cancellationToken);
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
-    }
+        CancellationToken cancellationToken) =>
+        ReadSpanOrStreamJsonBodyAsync(http, ServerWireJson.ServerWorkflowStartRequest, cancellationToken);
 
-    private static async ValueTask<ServerWorkflowStartRequest?> ReadWorkflowStartRequestCoreAsync(
-        HttpContext http,
-        CancellationToken cancellationToken)
-    {
-        PipeReader reader = http.Request.BodyReader;
-        while (true)
-        {
-            ReadResult read = await reader.ReadAsync(cancellationToken);
-            ReadOnlySequence<byte> buffer = read.Buffer;
-            if (read.IsCompleted)
-            {
-                if (buffer.IsEmpty)
-                {
-                    reader.AdvanceTo(buffer.End);
-                    return null;
-                }
-
-                if (buffer.IsSingleSegment)
-                {
-                    ReadOnlySpan<byte> span = buffer.FirstSpan;
-                    if (!span.StartsWith(Utf8Bom))
-                    {
-                        try
-                        {
-                            return HttpStepExecutor.TryReadFastWorkflowStartRequest(span, out var fast)
-                                ? fast
-                                : JsonSerializer.Deserialize(span, ServerWireJson.ServerWorkflowStartRequest);
-                        }
-                        finally
-                        {
-                            reader.AdvanceTo(buffer.End);
-                        }
-                    }
-                }
-
-                reader.AdvanceTo(buffer.Start);
-                return await DeserializeStreamWithBomSupportAsync(reader, ServerWireJson.ServerWorkflowStartRequest, cancellationToken);
-            }
-
-            if (!buffer.IsSingleSegment || (buffer.Length >= 3 && buffer.FirstSpan.StartsWith(Utf8Bom)))
-            {
-                reader.AdvanceTo(buffer.Start);
-                return await DeserializeStreamWithBomSupportAsync(reader, ServerWireJson.ServerWorkflowStartRequest, cancellationToken);
-            }
-
-            reader.AdvanceTo(buffer.Start, buffer.End);
-        }
-    }
-
-    private static async ValueTask<T?> ReadSpanOrStreamJsonBodyAsync<T>(
+    private static ValueTask<T?> ReadSpanOrStreamJsonBodyAsync<T>(
         HttpContext http,
         JsonTypeInfo<T> typeInfo,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            PipeReader reader = http.Request.BodyReader;
-            while (true)
-            {
-                ReadResult read = await reader.ReadAsync(cancellationToken);
-                ReadOnlySequence<byte> buffer = read.Buffer;
-                if (read.IsCompleted)
-                {
-                    if (buffer.IsEmpty)
-                    {
-                        reader.AdvanceTo(buffer.End);
-                        return default;
-                    }
+        CancellationToken cancellationToken) =>
+        BoundedIngress.ReadCommandAsync(http.Request, typeInfo, options: null, cancellationToken);
 
-                    if (buffer.IsSingleSegment)
-                    {
-                        ReadOnlySpan<byte> span = buffer.FirstSpan;
-                        if (!span.StartsWith(Utf8Bom))
-                        {
-                            try
-                            {
-                                return JsonSerializer.Deserialize(span, typeInfo);
-                            }
-                            finally
-                            {
-                                reader.AdvanceTo(buffer.End);
-                            }
-                        }
-                    }
-
-                    reader.AdvanceTo(buffer.Start);
-                    return await DeserializeStreamWithBomSupportAsync(reader, typeInfo, cancellationToken);
-                }
-
-                if (!buffer.IsSingleSegment || (buffer.Length >= 3 && buffer.FirstSpan.StartsWith(Utf8Bom)))
-                {
-                    reader.AdvanceTo(buffer.Start);
-                    return await DeserializeStreamWithBomSupportAsync(reader, typeInfo, cancellationToken);
-                }
-
-                reader.AdvanceTo(buffer.Start, buffer.End);
-            }
-        }
-        catch (JsonException)
-        {
-            return default;
-        }
-    }
-
-    private static async ValueTask<T?> DeserializeStreamWithBomSupportAsync<T>(
-        PipeReader reader,
-        JsonTypeInfo<T> typeInfo,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            Stream rawStream = reader.AsStream();
-            byte[] prefix = new byte[3];
-            int totalRead = 0;
-            while (totalRead < 3)
-            {
-                int n = await rawStream.ReadAsync(prefix.AsMemory(totalRead, 3 - totalRead), cancellationToken);
-                if (n == 0)
-                {
-                    break;
-                }
-
-                totalRead += n;
-            }
-
-            if (totalRead == 0)
-            {
-                return default;
-            }
-
-            if (totalRead == 3 && prefix.AsSpan().SequenceEqual(Utf8Bom))
-            {
-                return await JsonSerializer.DeserializeAsync(rawStream, typeInfo, cancellationToken);
-            }
-
-            await using var combined = new PrefixedReadStream(prefix, totalRead, rawStream);
-            return await JsonSerializer.DeserializeAsync(combined, typeInfo, cancellationToken);
-        }
-        catch (JsonException)
-        {
-            return default;
-        }
-    }
-
-    private sealed class PrefixedReadStream(byte[] prefix, int prefixLength, Stream inner) : Stream
-    {
-        private int prefixOffset;
-
-        public override bool CanRead => true;
-
-        public override bool CanSeek => false;
-
-        public override bool CanWrite => false;
-
-        public override long Length => throw new NotSupportedException();
-
-        public override long Position
-        {
-            get => throw new NotSupportedException();
-            set => throw new NotSupportedException();
-        }
-
-        public override void Flush()
-        {
-        }
-
-        public override int Read(byte[] buffer, int offset, int count) =>
-            this.Read(buffer.AsSpan(offset, count));
-
-        public override int Read(Span<byte> buffer)
-        {
-            if (this.prefixOffset < prefixLength)
-            {
-                int copy = Math.Min(buffer.Length, prefixLength - this.prefixOffset);
-                prefix.AsSpan(this.prefixOffset, copy).CopyTo(buffer);
-                this.prefixOffset += copy;
-                return copy;
-            }
-
-            return inner.Read(buffer);
-        }
-
-        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
-        {
-            if (this.prefixOffset < prefixLength)
-            {
-                int copy = Math.Min(buffer.Length, prefixLength - this.prefixOffset);
-                prefix.AsMemory(this.prefixOffset, copy).CopyTo(buffer);
-                this.prefixOffset += copy;
-                return ValueTask.FromResult(copy);
-            }
-
-            return inner.ReadAsync(buffer, cancellationToken);
-        }
-
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-
-        public override void SetLength(long value) => throw new NotSupportedException();
-
-        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-    }
-
-    private static async ValueTask<T?> ReadRequiredJsonBodyAsync<T>(
+    private static ValueTask<T?> ReadRequiredJsonBodyAsync<T>(
         HttpContext http,
         CancellationToken cancellationToken)
         where T : class
     {
-        var bodyDetection = http.Features.Get<IHttpRequestBodyDetectionFeature>();
-        if (bodyDetection is { CanHaveBody: false })
+        if (http.Features.Get<IHttpRequestBodyDetectionFeature>() is { CanHaveBody: false })
         {
-            return null;
+            return ValueTask.FromResult<T?>(null);
         }
 
-        using var ms = new MemoryStream();
-        await http.Request.Body.CopyToAsync(ms, cancellationToken);
-        if (ms.Length == 0)
-        {
-            return null;
-        }
-
-        ms.Position = 0;
-        try
-        {
-            return await JsonSerializer.DeserializeAsync<T>(ms, WireOptions, cancellationToken);
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
+        return BoundedIngress.ReadCommandAsync<T>(http.Request, typeInfo: null, WireOptions, cancellationToken);
     }
 
-    private static async ValueTask<T?> ReadJsonBodyOrDefaultAsync<T>(
+    private static ValueTask<T?> ReadJsonBodyOrDefaultAsync<T>(
         HttpContext http,
         CancellationToken cancellationToken)
         where T : class, new()
     {
-        var bodyDetection = http.Features.Get<IHttpRequestBodyDetectionFeature>();
-        if (bodyDetection is { CanHaveBody: false })
+        if (http.Features.Get<IHttpRequestBodyDetectionFeature>() is { CanHaveBody: false })
         {
-            return new T();
+            return ValueTask.FromResult<T?>(new T());
         }
 
-        using var ms = new MemoryStream();
-        await http.Request.Body.CopyToAsync(ms, cancellationToken);
-        if (ms.Length == 0)
-        {
-            return new T();
-        }
-
-        ms.Position = 0;
-        try
-        {
-            return await JsonSerializer.DeserializeAsync<T>(ms, WireOptions, cancellationToken);
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
+        return BoundedIngress.ReadCommandAsync(http.Request, typeInfo: null, WireOptions, cancellationToken, static () => new T());
     }
 
     private static ReadOnlyMemory<byte> ResolveValidatedSigningKey(

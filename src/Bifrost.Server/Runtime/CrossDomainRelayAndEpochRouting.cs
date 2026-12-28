@@ -9,6 +9,8 @@ using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Bifrost.Concurrency;
+using Bifrost.Buffers;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
@@ -1549,61 +1551,71 @@ internal sealed class CrossDomainHttpRelayClient : IDisposable
         return default;
     }
 
+    [Bifrost.Conventions.RetryPolicy]
     private async Task<(HttpStatusCode StatusCode, TResponse Body)> SendWithRetryAsync<TRequest, TResponse>(
         Uri uri,
         TRequest payload,
         int maxAttempts,
         CancellationToken ct)
     {
-        Exception? lastError = null;
         int limit = Math.Max(1, maxAttempts);
-        for (int attempt = 1; attempt <= limit; attempt++)
+        for (int attempt = 1; ; attempt++)
         {
             try
             {
-                using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                attemptCts.CancelAfter(PerAttemptTimeout);
-                using var request = Http2RelayClient.CreateRequest(HttpMethod.Post, uri, JsonContent.Create(payload));
-
-                using HttpResponseMessage response = await this.httpClient.SendAsync(request, attemptCts.Token);
-                if ((int)response.StatusCode >= 500 && attempt < limit)
-                {
-                    await Task.Delay(25 * attempt, ct);
-                    continue;
-                }
-
-                if (response.StatusCode is not (HttpStatusCode.OK or HttpStatusCode.Conflict or HttpStatusCode.Gone))
-                {
-                    throw new HttpRequestException(
-                        $"Cross-domain relay received HTTP {(int)response.StatusCode} ({response.StatusCode}).",
-                        inner: null,
-                        statusCode: response.StatusCode);
-                }
-
-                byte[] bodyBytes = await response.Content.ReadAsByteArrayAsync(attemptCts.Token);
-                if (bodyBytes.Length == 0)
-                {
-                    if (TryCreateEmptyStatusFallback<TResponse>(response.StatusCode) is { } fallback)
-                    {
-                        return (response.StatusCode, fallback);
-                    }
-
-                    throw new JsonException("Empty cross-domain relay response body.");
-                }
-
-                TResponse? body = JsonSerializer.Deserialize<TResponse>(bodyBytes, RelayJsonOptions);
-                return (response.StatusCode, body ?? throw new JsonException("Empty cross-domain relay response body."));
+                return await this.SendAttemptAsync<TRequest, TResponse>(uri, payload, ct);
             }
-            catch (Exception ex) when (attempt < limit &&
-                ((ex is HttpRequestException httpEx && (httpEx.StatusCode is null || (int)httpEx.StatusCode >= 500)) ||
-                 (ex is OperationCanceledException && !ct.IsCancellationRequested)))
+            catch (Exception ex) when (attempt < limit && !ct.IsCancellationRequested && IsRetryable(ex))
             {
-                lastError = ex;
-                await Task.Delay(25 * attempt, ct);
+                await Task.Delay(TimeSpan.FromMilliseconds(25L * attempt), ct);
             }
         }
+    }
 
-        throw lastError ?? new InvalidOperationException("Cross-domain relay failed.");
+    private static bool IsRetryable(Exception error) => error switch
+    {
+        HttpRequestException http => http.StatusCode is null || (int)http.StatusCode >= 500,
+        TimeoutException or OperationCanceledException => true,
+        _ => false,
+    };
+
+    private async Task<(HttpStatusCode StatusCode, TResponse Body)> SendAttemptAsync<TRequest, TResponse>(
+        Uri uri,
+        TRequest payload,
+        CancellationToken ct)
+    {
+        using var deadline = DeadlineScope.Start(ct, PerAttemptTimeout);
+        using var request = Http2RelayClient.CreateRequest(HttpMethod.Post, uri, JsonContent.Create(payload));
+        try
+        {
+            using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+            if (response.StatusCode is not (HttpStatusCode.OK or HttpStatusCode.Conflict or HttpStatusCode.Gone))
+            {
+                throw new HttpRequestException(
+                    $"Cross-domain relay received HTTP {(int)response.StatusCode} ({response.StatusCode}).",
+                    inner: null,
+                    statusCode: response.StatusCode);
+            }
+
+            using var bytes = await BoundedStreamReader.ReadToPooledWriterAsync(response.Content, BoundedStreamReader.DefaultMaxBytes, deadline.Token);
+            return (response.StatusCode, ReadReply<TResponse>(response.StatusCode, bytes.WrittenSpan));
+        }
+        catch (OperationCanceledException ex)
+        {
+            throw deadline.Translate(ex, "Cross-domain relay attempt timed out.");
+        }
+    }
+
+    private static TResponse ReadReply<TResponse>(HttpStatusCode status, ReadOnlySpan<byte> bytes)
+    {
+        if (!bytes.IsEmpty)
+        {
+            return JsonSerializer.Deserialize<TResponse>(bytes, RelayJsonOptions)
+                ?? throw new JsonException("Empty cross-domain relay response body.");
+        }
+
+        return TryCreateEmptyStatusFallback<TResponse>(status)
+            ?? throw new JsonException("Empty cross-domain relay response body.");
     }
 }
 
@@ -1618,24 +1630,9 @@ internal sealed class CrossDomainRelayHostedService(
     ServerWorkflowRuntime? runtime = null,
     ILogger? logger = null) : BackgroundService
 {
-    private readonly SemaphoreSlim wakeSignal = new(0, 1);
+    private readonly AsyncMonotonicWakeSignal wakeSignal = new();
 
-    internal void Pulse()
-    {
-        if (this.wakeSignal.CurrentCount == 0)
-        {
-            try
-            {
-                this.wakeSignal.Release();
-            }
-            catch (SemaphoreFullException)
-            {
-            }
-            catch (ObjectDisposedException)
-            {
-            }
-        }
-    }
+    internal void Pulse() => this.wakeSignal.Notify();
 
     public override void Dispose()
     {
@@ -1645,35 +1642,38 @@ internal sealed class CrossDomainRelayHostedService(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        while (!stoppingToken.IsCancellationRequested)
+        while (!stoppingToken.IsCancellationRequested && !this.wakeSignal.IsCompleted)
         {
-            if (options.PeerDomainEndpoints.Count > 0)
-            {
-                try
-                {
-                    await this.PumpOnceAsync(stoppingToken);
-                }
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-                {
-                    break;
-                }
-                catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.UndefinedTable or PostgresErrorCodes.InvalidSchemaName)
-                {
-                }
-                catch (Exception ex)
-                {
-                    logger?.LogWarning(ex, "Cross-domain relay pump failed on domain {DomainId}.", options.DomainId);
-                }
-            }
-
+            long observed = this.wakeSignal.Observe();
             try
             {
-                _ = await this.wakeSignal.WaitAsync(options.R14RelayPollInterval, stoppingToken);
+                await this.PumpIfConfiguredAsync(stoppingToken);
+                await this.wakeSignal.WaitForNextBoundedAsync(observed, options.R14RelayPollInterval, stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
                 break;
             }
+        }
+    }
+
+    private async Task PumpIfConfiguredAsync(CancellationToken token)
+    {
+        if (options.PeerDomainEndpoints.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            await this.PumpOnceAsync(token);
+        }
+        catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.UndefinedTable or PostgresErrorCodes.InvalidSchemaName)
+        {
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !token.IsCancellationRequested)
+        {
+            logger?.LogWarning(ex, "Cross-domain relay pump failed on domain {DomainId}.", options.DomainId);
         }
     }
 
