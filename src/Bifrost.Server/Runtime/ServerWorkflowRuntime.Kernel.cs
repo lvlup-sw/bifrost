@@ -10,6 +10,7 @@ using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Kernel;
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Server;
@@ -257,7 +258,7 @@ public sealed partial class ServerWorkflowRuntime
                 return (await session.RentWorkflowBatchConnectionAsync(), true);
             }
 
-            var conn = await runtime.dataSource.OpenConnectionAsync(CancellationToken.None);
+            var conn = await WorkflowConnectionScope.OpenRetainedAsync(runtime.dataSource, CancellationToken.None);
             return (conn, false);
         }
 

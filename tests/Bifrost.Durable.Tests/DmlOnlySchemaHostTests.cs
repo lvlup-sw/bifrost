@@ -44,14 +44,14 @@ public sealed class DmlOnlySchemaHostTests
             foreach (var schema in new[] { "schema_test_docs", "schema_test_messages", "schema_test_queues", "bifrost_allocation" })
             {
                 await using var grant = new NpgsqlCommand($"""
-                    GRANT USAGE ON SCHEMA {schema} TO {role};
-                    GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {schema} TO {role};
-                    GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA {schema} TO {role};
+                    GRANT USAGE ON SCHEMA {PgIdentifier.Quote(schema)} TO {PgIdentifier.Quote(role)};
+                    GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {PgIdentifier.Quote(schema)} TO {PgIdentifier.Quote(role)};
+                    GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA {PgIdentifier.Quote(schema)} TO {PgIdentifier.Quote(role)};
                     """, setup);
                 await grant.ExecuteNonQueryAsync(ct.Token);
             }
 
-            await using var historyProtection = new NpgsqlCommand($"REVOKE INSERT, UPDATE, DELETE ON bifrost_allocation.migration FROM {role}", setup);
+            await using var historyProtection = new NpgsqlCommand($"REVOKE INSERT, UPDATE, DELETE ON bifrost_allocation.migration FROM {PgIdentifier.Quote(role)}", setup);
             await historyProtection.ExecuteNonQueryAsync(ct.Token);
         }
 

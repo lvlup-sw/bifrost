@@ -111,7 +111,7 @@ internal static class Program
     {
         string dbName = string.Create(CultureInfo.InvariantCulture, $"bwf_probe_{Environment.TickCount64}");
         string monitorConn = $"{hostConn};Database=postgres;Application Name={HarnessTag};Options=-c pg_stat_statements.track=none";
-        await ExecAsync(monitorConn, $"CREATE DATABASE {dbName}");
+        await ExecAsync(monitorConn, $"CREATE DATABASE {PgIdentifier.Quote(dbName)}");
         try
         {
             string connection = $"{hostConn};Database={dbName};Application Name=bifrost-worker";
@@ -175,7 +175,7 @@ internal static class Program
         finally
         {
             NpgsqlConnection.ClearAllPools();
-            await ExecAsync(monitorConn, $"DROP DATABASE IF EXISTS {dbName} WITH (FORCE)");
+            await ExecAsync(monitorConn, $"DROP DATABASE IF EXISTS {PgIdentifier.Quote(dbName)} WITH (FORCE)");
         }
     }
 
@@ -246,7 +246,7 @@ internal static class Program
     {
         string dbName = string.Create(CultureInfo.InvariantCulture, $"bwf_{runs}_{Environment.TickCount64}");
         string monitorConn = $"{hostConn};Database=postgres;Application Name={HarnessTag};Options=-c pg_stat_statements.track=none";
-        await ExecAsync(monitorConn, $"CREATE DATABASE {dbName}");
+        await ExecAsync(monitorConn, $"CREATE DATABASE {PgIdentifier.Quote(dbName)}");
         try
         {
             string connection = $"{hostConn};Database={dbName};Application Name=bifrost-worker";
@@ -315,7 +315,7 @@ internal static class Program
 
             if (Environment.GetEnvironmentVariable("BIFROST_BENCH_KEEP_DB") != "1")
             {
-                await ExecAsync(monitorConn, $"DROP DATABASE IF EXISTS {dbName} WITH (FORCE)");
+                await ExecAsync(monitorConn, $"DROP DATABASE IF EXISTS {PgIdentifier.Quote(dbName)} WITH (FORCE)");
             }
             else
             {

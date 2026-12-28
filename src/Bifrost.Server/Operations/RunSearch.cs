@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Bifrost.Contracts.Generated;
@@ -29,7 +30,7 @@ public sealed partial class OperationsStore
     internal async Task<RunSearchPageV1> SearchAsync(string tenant, string actor, RunSearchV1 request, CancellationToken token, bool jobs = false)
     {
         Validate(request);
-        var context = JsonSerializer.SerializeToUtf8Bytes(new SearchBinding(jobs ? this.schema + "/jobs" : this.schema, tenant, actor, request with { Cursor = null }),
+        var context = JsonSerializer.SerializeToUtf8Bytes(new SearchBinding(jobs ? this.schema.Sql + "/jobs" : this.schema.Sql, tenant, actor, request with { Cursor = null }),
             OperationsHttpJson.Default.SearchBinding);
         var cursor = request.Cursor is null ? null : this.OpenCursor(request.Cursor, context);
         bool descending = request.Descending == true;
@@ -51,32 +52,32 @@ public sealed partial class OperationsStore
             filters.Add("(retired IS NULL OR NOT pg_visible_in_snapshot(retired,$2::pg_snapshot))");
         }
 
-        string Bind(object value)
+        static string Bind(NpgsqlCommand command, object value)
         {
             PgParamBuilder.For(command.Parameters).Dynamic(value);
             return "$" + command.Parameters.Count.ToString(CultureInfo.InvariantCulture);
         }
 
-        if (request.Definition is { } name) filters.Add("definition=" + Bind(name));
-        if (request.Status is { } status) filters.Add("status=" + Bind(status));
-        if (request.Origin is { } origin) filters.Add("origin=" + Bind(origin));
-        if (request.Source is { } sourceName) filters.Add("source=" + Bind(sourceName));
-        if (request.Tags is { Count: > 0 } tags) filters.Add("tags @> " + Bind(tags.ToArray()));
-        if (request.Exclude is { Count: > 0 } excluded) filters.Add("definition <> ALL(" + Bind(excluded.ToArray()) + ")");
+        if (request.Definition is { } name) filters.Add("definition=" + Bind(command, name));
+        if (request.Status is { } status) filters.Add("status=" + Bind(command, status));
+        if (request.Origin is { } origin) filters.Add("origin=" + Bind(command, origin));
+        if (request.Source is { } sourceName) filters.Add("source=" + Bind(command, sourceName));
+        if (request.Tags is { Count: > 0 } tags) filters.Add("tags @> " + Bind(command, tags.ToArray()));
+        if (request.Exclude is { Count: > 0 } excluded) filters.Add("definition <> ALL(" + Bind(command, excluded.ToArray()) + ")");
         var table = jobs
             ? $"""
                 (SELECT tenant,run_id,definition,started_at,tags,born,NULL::xid8 retired,NULL::timestamptz completed_at,
                     'Admitted'::text status,'Unknown'::text origin,NULL::text source FROM {this.schema}.operations_job_v1) jobs
                 """
-            : $"(SELECT * FROM bifrost_allocation.operations_run WHERE service_schema={Bind(this.service)}) runs";
+            : $"(SELECT * FROM bifrost_allocation.operations_run WHERE service_schema={Bind(command, this.service)}) runs";
         var count = request.IncludeTotal == true && cursor is null ? "count(*) OVER()::integer" : "NULL::integer";
         int? total = cursor?.Total;
         if (cursor?.Id is { } id)
         {
-            string last = Bind(id);
+            string last = Bind(command, id);
             if (cursor.Stamp is { } stamp)
             {
-                string beyond = $"({column},run_id) {op} ({Bind(stamp)},{last})";
+                string beyond = $"({column},run_id) {op} ({Bind(command, stamp)},{last})";
                 filters.Add(request.Sort == "Completed" ? $"({beyond} OR {column} IS NULL)" : beyond);
             }
             else
@@ -85,16 +86,19 @@ public sealed partial class OperationsStore
             }
         }
 
-        command.CommandText = $"""
+        string limit = Bind(command, request.Limit + 1);
+        var order = string.Concat(column, " ", direction, nullOrder, ",run_id ", direction);
+        command.CommandText = new StringBuilder("""
             SELECT page.*,stamp.observed,stamp.snapshot
             FROM (SELECT statement_timestamp() observed,pg_current_snapshot()::text snapshot) stamp
             LEFT JOIN (
-                SELECT run_id,definition,status,started_at,completed_at,origin,source,tags,{count} AS filtered
-                FROM {table} WHERE {string.Join(" AND ", filters)}
-                ORDER BY {column} {direction}{nullOrder},run_id {direction} LIMIT {Bind(request.Limit + 1)}
-            ) page ON true
-            ORDER BY {column} {direction}{nullOrder},run_id {direction}
-            """;
+                SELECT run_id,definition,status,started_at,completed_at,origin,source,tags,
+            """)
+            .Append(count).Append(" AS filtered FROM ").Append(table)
+            .Append(" WHERE ").AppendJoin(" AND ", filters)
+            .Append(" ORDER BY ").Append(order).Append(" LIMIT ").Append(limit)
+            .Append(") page ON true ORDER BY ").Append(order)
+            .ToString();
         var runs = new List<RunObservationV1>(request.Limit);
         string? next = null;
         await using (var rows = await command.ExecuteReaderAsync(token))

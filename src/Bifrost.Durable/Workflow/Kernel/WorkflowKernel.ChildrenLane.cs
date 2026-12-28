@@ -298,11 +298,11 @@ internal abstract partial class WorkflowKernel
             carriedEpoch = fence.BindEpochArguments(call) ?? carriedEpoch;
             if (locksFirst)
             {
-                string token = $",{index.ToString(System.Globalization.CultureInfo.InvariantCulture)},";
-                call.CommandText =
-                    $"{call.CommandText} WHERE strpos(current_setting('bifrost.children_locked', true), '{token}') > 0 " +
-                    $"UNION ALL SELECT 7::smallint, NULL::integer, NULL::timestamptz, 0 " +
-                    $"WHERE strpos(current_setting('bifrost.children_locked', true), '{token}') = 0";
+                PgParamBuilder.For(call.Parameters).Text($",{index.ToString(System.Globalization.CultureInfo.InvariantCulture)},");
+                call.CommandText = StartChildrenCallSql +
+                    " WHERE strpos(current_setting('bifrost.children_locked', true), $58) > 0 " +
+                    "UNION ALL SELECT 7::smallint, NULL::integer, NULL::timestamptz, 0 " +
+                    "WHERE strpos(current_setting('bifrost.children_locked', true), $58) = 0";
             }
 
             batch.BatchCommands.Add(FencedCall.MoveToBatch(call));

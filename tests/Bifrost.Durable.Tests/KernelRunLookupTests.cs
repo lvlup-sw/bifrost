@@ -217,7 +217,7 @@ public sealed class KernelRunLookupTests
             await this.Source.DisposeAsync();
             await using var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.adminConnectionString);
             var admin = adminScope.Connection;
-            await ExecuteAsync(admin, $"DROP DATABASE IF EXISTS \"{this.name}\" WITH (FORCE)");
+            await ExecuteAsync(admin, $"DROP DATABASE IF EXISTS {PgIdentifier.Quote(this.name)} WITH (FORCE)");
         }
     }
 }

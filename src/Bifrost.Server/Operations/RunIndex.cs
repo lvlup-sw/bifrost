@@ -7,7 +7,7 @@ namespace Bifrost.Server;
 public sealed partial class OperationsStore
 {
     private readonly NpgsqlDataSource source;
-    private readonly string schema;
+    private readonly QuotedPgIdentifier schema;
     private readonly string service;
     private readonly byte[] key;
 
@@ -26,7 +26,7 @@ public sealed partial class OperationsStore
             throw new ArgumentException("Provide a 32-byte cursor key.", nameof(cursorKey));
         }
 
-        this.schema = new NpgsqlCommandBuilder().QuoteIdentifier(documentSchema);
+        this.schema = PgIdentifier.Quote(documentSchema);
         this.service = documentSchema;
         this.source = source;
         this.key = cursorKey.ToArray();

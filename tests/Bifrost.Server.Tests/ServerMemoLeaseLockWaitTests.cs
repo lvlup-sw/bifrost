@@ -438,8 +438,8 @@ public sealed class ServerMemoLeaseLockWaitTests
             OperationKey = "wake", InputSchema = "in", InputUtf8 = "{}"u8.ToArray(), ResultSchema = "out",
             ExecutionDeadline = DateTimeOffset.UtcNow.AddMinutes(1),
         };
-        await using var holder = bench.OpenLeaseHolder();
-        await holder.OpenAsync(ct);
+        await using var holderScope = await bench.OpenLeaseHolderAsync(ct);
+        var holder = holderScope.Connection;
         await using var tx = await holder.BeginTransactionAsync(ct);
         await bench.LockLeaseAsync(tx, ct);
         var running = executor.ExecuteAsync(request, ct).AsTask();
@@ -1008,7 +1008,8 @@ public sealed class ServerMemoLeaseLockWaitTests
 
         public ScopedLeaseTokenClaims Claims { get; }
 
-        public NpgsqlConnection OpenLeaseHolder() => new(this.ownerConnectionString);
+        public ValueTask<WorkflowConnectionScope> OpenLeaseHolderAsync(CancellationToken cancellationToken) =>
+            WorkflowConnectionScope.OpenFromConnectionStringAsync(this.ownerConnectionString, cancellationToken);
 
         public async Task LockLeaseAsync(NpgsqlTransaction tx, CancellationToken cancellationToken)
         {
@@ -1071,7 +1072,7 @@ public sealed class ServerMemoLeaseLockWaitTests
                     await worker.DisposeAsync();
                 }
 
-                await ExecuteAsync(admin, $"DROP DATABASE IF EXISTS \"{databaseName}\" WITH (FORCE)");
+                await ExecuteAsync(admin, $"DROP DATABASE IF EXISTS {PgIdentifier.Quote(databaseName)} WITH (FORCE)");
                 throw;
             }
         }
@@ -1246,12 +1247,9 @@ public sealed class ServerMemoLeaseLockWaitTests
             await this.server.DisposeAsync();
             await this.worker.DisposeAsync();
             await this.role.DisposeAsync();
-            using (NpgsqlConnection pooled = new(this.ownerConnectionString))
-            {
-                NpgsqlConnection.ClearPool(pooled);
-            }
+            WorkflowConnectionScope.ClearPool(this.ownerConnectionString);
 
-            await ExecuteAsync(this.adminConnectionString, $"DROP DATABASE IF EXISTS \"{this.databaseName}\" WITH (FORCE)");
+            await ExecuteAsync(this.adminConnectionString, $"DROP DATABASE IF EXISTS {PgIdentifier.Quote(this.databaseName)} WITH (FORCE)");
         }
 
         private static async Task<RunningApp> StartWorkerAsync(
@@ -1377,8 +1375,8 @@ public sealed class ServerMemoLeaseLockWaitTests
 
         private static async Task ExecuteAsync(string connectionString, string sql)
         {
-            await using NpgsqlConnection connection = new(connectionString);
-            await connection.OpenAsync();
+            await using var connectionLeaseScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+            var connection = connectionLeaseScope.Connection;
             await using NpgsqlCommand command = new(sql, connection);
             await command.ExecuteNonQueryAsync();
         }

@@ -495,7 +495,7 @@ public static class DurableWorkflowRegistration
             await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
             var scopedDocuments = provider.GetRequiredService<VisitAndResultStore>();
             await using (var ensureDocSchema = new NpgsqlCommand(
-                $"CREATE SCHEMA IF NOT EXISTS \"{scopedDocuments.SchemaName.Replace("\"", "\"\"", StringComparison.Ordinal)}\"",
+                $"CREATE SCHEMA IF NOT EXISTS {PgIdentifier.Quote(scopedDocuments.SchemaName)}",
                 connection,
                 transaction))
             {

@@ -226,7 +226,7 @@ public class ManagedAllocatorProbe : IDisposable
         {
         }
 
-        this.connection = await this.dataSource.OpenConnectionAsync();
+        this.connection = await WorkflowConnectionScope.OpenRetainedAsync(this.dataSource);
 
         var serviceProvider = Substitute.For<IServiceProvider>();
         var wolverineRuntime = Substitute.For<IWolverineRuntime>();

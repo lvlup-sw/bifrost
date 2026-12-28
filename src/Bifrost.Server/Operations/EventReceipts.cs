@@ -192,9 +192,10 @@ public sealed partial class OperationsStore
     private async Task<OperationsObservationV1?> FindEventAsync(NpgsqlTransaction tx, string tenant, string id,
         byte[]? fingerprint, CancellationToken token)
     {
-        await using var find = new NpgsqlCommand($"""
-            SELECT {(fingerprint is null ? "coalesce(current_receipt,receipt)" : "receipt")},fingerprint FROM {this.schema}.operations_event_v1 WHERE tenant=$1 AND event_id=$2
-            """, tx.Connection, tx);
+        var sql = fingerprint is null
+            ? $"SELECT coalesce(current_receipt,receipt),fingerprint FROM {this.schema}.operations_event_v1 WHERE tenant=$1 AND event_id=$2"
+            : $"SELECT receipt,fingerprint FROM {this.schema}.operations_event_v1 WHERE tenant=$1 AND event_id=$2";
+        await using var find = new NpgsqlCommand(sql, tx.Connection, tx);
         PgParamBuilder.For(find.Parameters)
             .Text(tenant)
             .Text(id);

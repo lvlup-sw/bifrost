@@ -30,7 +30,7 @@ public sealed partial class RetainedBifrostJournal
 
         await using var query = this.source.CreateCommand($"""
             SELECT work_id, accepted_at, work_class, state, revision, job_type
-            FROM "{this.schema}".work
+            FROM {PgIdentifier.Quote(this.schema)}.work
             WHERE pool COLLATE pg_catalog."C" = $1 AND tenant COLLATE pg_catalog."C" = $2 AND accepted_at >= $3 AND ($11 OR accepted_at > $3)
                 AND (accepted_at < $4 OR ($12 AND accepted_at = $4))
                 AND ($5 IS NULL OR state = $5) AND ($6 IS NULL OR work_class = $6)

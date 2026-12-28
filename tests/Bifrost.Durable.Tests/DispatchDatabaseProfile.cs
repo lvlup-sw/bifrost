@@ -1,5 +1,6 @@
 using System.Globalization;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.Tests;
@@ -31,7 +32,7 @@ internal sealed class DispatchDatabaseProfile : IAsyncDisposable
     public static async Task<DispatchDatabaseProfile?> StartAsync(NpgsqlDataSource source, int round, int clients, int keys, string policy, CancellationToken ct)
     {
         if (Environment.GetEnvironmentVariable("BIFROST_PG_PROFILE_CSV") is not { Length: > 0 } file) return null;
-        var observer = await source.OpenConnectionAsync(ct);
+        var observer = await WorkflowConnectionScope.OpenRetainedAsync(source, ct);
         try
         {
             var before = await StatementsAsync(observer, ct);

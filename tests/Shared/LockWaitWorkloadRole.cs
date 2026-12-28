@@ -40,8 +40,8 @@ internal sealed class LockWaitWorkloadRole : IAsyncDisposable
         string name = "lockwait_" + Guid.NewGuid().ToString("N");
         string password = Guid.NewGuid().ToString("N");
         NpgsqlConnectionStringBuilder owner = new(ownerConnectionString) { Pooling = false };
-        await using NpgsqlConnection connection = new(owner.ConnectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(owner.ConnectionString);
+        var connection = connectionScope.Connection;
         await using (NpgsqlTransaction transaction = await connection.BeginTransactionAsync())
         {
             await ExecuteAsync(connection, Bifrost.Tests.Shared.AsyncResourceStack.CreateRoleSql(name, $"LOGIN PASSWORD '{password}'"), transaction);
@@ -82,14 +82,11 @@ internal sealed class LockWaitWorkloadRole : IAsyncDisposable
     /// <returns>A task that ends when the role is gone.</returns>
     public async ValueTask DisposeAsync()
     {
-        using (NpgsqlConnection pooled = new(this.ConnectionString))
-        {
-            NpgsqlConnection.ClearPool(pooled);
-        }
+        WorkflowConnectionScope.ClearPool(this.ConnectionString);
 
         NpgsqlConnectionStringBuilder owner = new(this.ownerConnectionString) { Pooling = false };
-        await using NpgsqlConnection connection = new(owner.ConnectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(owner.ConnectionString);
+        var connection = connectionScope.Connection;
         await ExecuteAsync(connection, $"DROP OWNED BY {this.Name}; DROP ROLE {this.Name}");
     }
 

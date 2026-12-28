@@ -20,12 +20,12 @@ namespace Bifrost.Durable.Workflow.Kernel;
 internal abstract partial class WorkflowKernel
 {
     /// <summary>The call of <c>migrate_run_v1</c> with its 21 arguments in order.</summary>
-    internal static readonly string MigrateRunCallSql =
-        "SELECT o_code, o_generation, o_revision, o_now FROM bifrost_server.migrate_run_v1(" + Placeholders(21) + ")";
+    internal const string MigrateRunCallSql =
+        "SELECT o_code, o_generation, o_revision, o_now FROM bifrost_server.migrate_run_v1(" + Arguments21 + ")";
 
     /// <summary>The call of <c>abandon_run_v1</c> with its 14 arguments in order.</summary>
-    internal static readonly string AbandonRunCallSql =
-        "SELECT o_code, o_generation, o_revision, o_now, o_parent_released FROM bifrost_server.abandon_run_v1(" + Placeholders(14) + ")";
+    internal const string AbandonRunCallSql =
+        "SELECT o_code, o_generation, o_revision, o_now, o_parent_released FROM bifrost_server.abandon_run_v1(" + Arguments14 + ")";
 
     /// <summary>
     /// Moves a run in review to another program at <see cref="RunMigration.Node"/>, with a new generation. The host made

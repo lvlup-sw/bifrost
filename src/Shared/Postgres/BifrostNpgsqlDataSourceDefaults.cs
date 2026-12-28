@@ -105,6 +105,10 @@ internal static class BifrostNpgsqlDataSourceDefaults
         return builder;
     }
 
+    /// <summary>Builds a pooled data source without changing the caller's settings object.</summary>
+    internal static NpgsqlDataSource CreatePooled(NpgsqlConnectionStringBuilder settings) =>
+        CreatePooled(settings.ConnectionString);
+
     /// <summary>Builds a canonical pooled-workload <see cref="NpgsqlDataSource"/>.</summary>
     /// <param name="connectionString">The PostgreSQL connection string.</param>
     /// <param name="configure">Optional extension hook (e.g. <c>UseVector()</c> or logging).</param>

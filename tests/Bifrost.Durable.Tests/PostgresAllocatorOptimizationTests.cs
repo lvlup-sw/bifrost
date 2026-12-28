@@ -1569,7 +1569,7 @@ public sealed class PostgresAllocatorOptimizationTests
 
             await using var adminConnScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.adminConnectionString);
             var adminConn = adminConnScope.Connection;
-            await using var dropCmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{this.DatabaseName}\" WITH (FORCE)", adminConn);
+            await using var dropCmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(this.DatabaseName)} WITH (FORCE)", adminConn);
             await dropCmd.ExecuteNonQueryAsync();
         }
     }

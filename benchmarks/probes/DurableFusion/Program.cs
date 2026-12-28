@@ -348,7 +348,7 @@ public static class Program
             };
             string connectionString = csb.ConnectionString + ";Server Compatibility Mode=NoTypeLoading";
             var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString);
-            var sharedConnection = await dataSource.OpenConnectionAsync();
+            var sharedConnection = await WorkflowConnectionScope.OpenRetainedAsync(dataSource);
             await using (var warmScope = await WorkflowConnectionScope.OpenAsync(dataSource))
             {
             }

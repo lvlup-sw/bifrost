@@ -167,7 +167,7 @@ public sealed class RecoveryBlobCompressionTests
         using var dictionary = TrainRecoveryDictionary();
         const uint dictId = 0x52454301u;
 
-        await using var dataSource = NpgsqlDataSource.Create("Host=localhost;Database=unused");
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled("Host=localhost;Database=unused");
         var catalog = new PostgresRecoveryCatalog(
             dataSource,
             new RecoveryInventoryVerifier(new StubArtifactReader()),

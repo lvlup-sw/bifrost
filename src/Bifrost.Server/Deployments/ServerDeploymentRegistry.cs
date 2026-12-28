@@ -2648,7 +2648,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
                     this.retainedSyncConn = null;
                 }
 
-                var conn = await this.dataSource.OpenConnectionAsync(CancellationToken.None);
+                var conn = await WorkflowConnectionScope.OpenRetainedAsync(this.dataSource, CancellationToken.None);
                 var cmd = new NpgsqlCommand(TenantFingerprintSql, conn);
                 try
                 {

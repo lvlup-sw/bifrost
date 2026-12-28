@@ -5,6 +5,7 @@
 // =============================================================================
 
 using Bifrost.Durable.Allocation;
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.Workflow;
@@ -24,52 +25,24 @@ internal static class DurableStartupWarmer
         }
 
         int warmConnections = Math.Clamp(Math.Min(4, csb.MaxPoolSize / 2), 1, 4);
-        bool warmAllocator = stores.Contains("allocator");
-        var connections = new NpgsqlConnection?[warmConnections];
-        try
+        await using var connections = await WorkflowConnectionScope.OpenBatchAsync(dataSource, warmConnections, cancellationToken);
+        if (!stores.Contains("allocator"))
         {
-            var openTasks = new Task[warmConnections];
-            for (int i = 0; i < warmConnections; i++)
-            {
-                int slot = i;
-                openTasks[i] = Task.Run(
-                    async () =>
-                    {
-                        connections[slot] = await dataSource.OpenConnectionAsync(cancellationToken);
-                    },
-                    cancellationToken);
-            }
-
-            await Task.WhenAll(openTasks);
-
-            if (warmAllocator)
-            {
-                var prepareTasks = new Task[warmConnections];
-                for (int i = 0; i < warmConnections; i++)
-                {
-                    var connection = connections[i]
-                        ?? throw new InvalidOperationException("Warm-up connection slot was not initialized.");
-                    prepareTasks[i] = Task.Run(
-                        async () =>
-                        {
-                            await PostgresAllocator.PrepareHotStatementsAsync(connection, cancellationToken);
-                            await VisitAndResultStore.PrepareHotStatementsAsync(connection, cancellationToken);
-                        },
-                        cancellationToken);
-                }
-
-                await Task.WhenAll(prepareTasks);
-            }
+            return;
         }
-        finally
+
+        var preparation = new Task[connections.Count];
+        for (int index = 0; index < preparation.Length; index++)
         {
-            for (int i = 0; i < connections.Length; i++)
-            {
-                if (connections[i] is { } connection)
-                {
-                    await connection.DisposeAsync();
-                }
-            }
+            preparation[index] = PrepareAsync(connections[index], cancellationToken);
         }
+
+        await Task.WhenAll(preparation);
+    }
+
+    private static async Task PrepareAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        await PostgresAllocator.PrepareHotStatementsAsync(connection, cancellationToken);
+        await VisitAndResultStore.PrepareHotStatementsAsync(connection, cancellationToken);
     }
 }

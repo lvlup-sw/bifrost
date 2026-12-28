@@ -123,7 +123,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             NpgsqlConnection.ClearAllPools();
             await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(admin);
-            await using var drop = control.CreateCommand($"DROP DATABASE IF EXISTS {database} WITH (FORCE)");
+            await using var drop = control.CreateCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(database)} WITH (FORCE)");
             await drop.ExecuteNonQueryAsync();
         }
     }

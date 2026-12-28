@@ -98,14 +98,13 @@ internal sealed class Sustained(string socket, string policy, int cap, string fa
 
     private async Task OpenAsync(int port)
     {
-        db = new NpgsqlConnection(new NpgsqlConnectionStringBuilder
+        db = await WorkflowConnectionScope.OpenRetainedAsync(new NpgsqlConnectionStringBuilder
         {
             Host = socket, Port = port, Username = "probe", Database = "postgres", Pooling = false,
             ApplicationName = "sustained", CommandTimeout = 45,
         }.ConnectionString);
         warning = false;
         db.Notice += (_, e) => warning |= e.Notice.InvariantSeverity == "WARNING";
-        await db.OpenAsync();
         if (policy is not ("compact" or "sweep"))
         {
             return;

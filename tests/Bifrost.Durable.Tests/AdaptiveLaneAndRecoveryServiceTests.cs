@@ -64,7 +64,7 @@ public sealed class AdaptiveLaneAndRecoveryServiceTests
             admin);
         PgParamBuilder.For(terminate.Parameters).Text(dbName);
         await terminate.ExecuteNonQueryAsync();
-        await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{dbName}\"", admin);
+        await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(dbName)}", admin);
         await drop.ExecuteNonQueryAsync();
     }
 

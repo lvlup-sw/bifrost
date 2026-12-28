@@ -383,7 +383,7 @@ public sealed class RecoveryRuntimeTests
         }
         finally
         {
-            await using var delete = workload.CreateCommand($"DROP DATABASE {databaseName} WITH (FORCE)");
+            await using var delete = workload.CreateCommand($"DROP DATABASE {PgIdentifier.Quote(databaseName)} WITH (FORCE)");
             await delete.ExecuteNonQueryAsync();
         }
     }

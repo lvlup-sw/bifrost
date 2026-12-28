@@ -54,7 +54,7 @@ public sealed class ServerStartupTests
         await using var identity = new NpgsqlCommand("SELECT system_identifier::text FROM pg_control_system()", admin);
         var expected = (string)((await identity.ExecuteScalarAsync(token)) ?? throw new InvalidOperationException("Expected non-null value."));
         var settings = new NpgsqlConnectionStringBuilder(db.ConnectionString) { Pooling = true, MaxPoolSize = 12 };
-        var name = new NpgsqlCommandBuilder().QuoteIdentifier(settings.Database ?? throw new InvalidOperationException("Expected non-null value."));
+        var name = PgIdentifier.Quote(settings.Database ?? throw new InvalidOperationException("Expected non-null value."));
         await using var offline = new NpgsqlCommand($"ALTER DATABASE {name} ALLOW_CONNECTIONS false", admin);
         await using var online = new NpgsqlCommand($"ALTER DATABASE {name} ALLOW_CONNECTIONS true", admin);
         await offline.ExecuteNonQueryAsync(token);

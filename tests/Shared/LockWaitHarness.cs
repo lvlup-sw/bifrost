@@ -244,7 +244,8 @@ internal static class LockWaitHarness
     /// <returns>The database time.</returns>
     public static async Task<DateTimeOffset> DatabaseTimeAsync(string connectionString, CancellationToken cancellationToken = default)
     {
-        await using NpgsqlConnection connection = await OpenAsync(connectionString, cancellationToken);
+        await using var connectionScope = await OpenAsync(connectionString, cancellationToken);
+        var connection = connectionScope.Connection;
         return await DatabaseTimeAsync(connection, cancellationToken);
     }
 
@@ -268,8 +269,10 @@ internal static class LockWaitHarness
 
         TimeSpan deadline = TestTiming.Deadline(lockWaitCase.PhaseDeadline);
         using CancellationTokenSource writeCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        await using NpgsqlConnection observer = await OpenAsync(lockWaitCase.ConnectionString, cancellationToken);
-        await using NpgsqlConnection holder = await OpenAsync(lockWaitCase.ConnectionString, cancellationToken);
+        await using var observerScope = await OpenAsync(lockWaitCase.ConnectionString, cancellationToken);
+        var observer = observerScope.Connection;
+        await using var holderScope = await OpenAsync(lockWaitCase.ConnectionString, cancellationToken);
+        var holder = holderScope.Connection;
         await using NpgsqlTransaction holderTransaction = await holder.BeginTransactionAsync(cancellationToken);
         Task<TOutcome>? write = null;
         bool holderEnded = false;
@@ -363,8 +366,10 @@ internal static class LockWaitHarness
         ArgumentNullException.ThrowIfNull(interleaving);
         TimeSpan deadline = TestTiming.Deadline(interleaving.PhaseDeadline);
         using CancellationTokenSource writeCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        await using NpgsqlConnection observer = await OpenAsync(interleaving.ConnectionString, cancellationToken);
-        await using NpgsqlConnection holder = await OpenAsync(interleaving.ConnectionString, cancellationToken);
+        await using var observerScope = await OpenAsync(interleaving.ConnectionString, cancellationToken);
+        var observer = observerScope.Connection;
+        await using var holderScope = await OpenAsync(interleaving.ConnectionString, cancellationToken);
+        var holder = holderScope.Connection;
         await using NpgsqlTransaction holderTransaction = await holder.BeginTransactionAsync(cancellationToken);
         Task<string>? first = null;
         Task<string>? second = null;
@@ -856,21 +861,8 @@ internal static class LockWaitHarness
         }
     }
 
-    private static async Task<NpgsqlConnection> OpenAsync(string connectionString, CancellationToken cancellationToken)
-    {
-        NpgsqlConnectionStringBuilder builder = new(connectionString) { Pooling = false };
-        NpgsqlConnection connection = new(builder.ConnectionString);
-        try
-        {
-            await connection.OpenAsync(cancellationToken);
-            return connection;
-        }
-        catch
-        {
-            await connection.DisposeAsync();
-            throw;
-        }
-    }
+    private static ValueTask<WorkflowConnectionScope> OpenAsync(string connectionString, CancellationToken cancellationToken) =>
+        WorkflowConnectionScope.OpenDedicatedAsync(connectionString, cancellationToken);
 
     private static async Task<DateTimeOffset> DatabaseTimeAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
     {

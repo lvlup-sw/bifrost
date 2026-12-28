@@ -828,7 +828,7 @@ public sealed partial class WorkflowCoordinatorTests
             if (this.OwnedSchema is { } owned)
             {
                 await using var drop = inspector.CreateCommand(
-                    $"DROP SCHEMA IF EXISTS \"{owned}doc\", \"{owned}msg\", \"{owned}queue\" CASCADE");
+                    $"DROP SCHEMA IF EXISTS {PgIdentifier.Quote(owned + "doc")}, {PgIdentifier.Quote(owned + "msg")}, {PgIdentifier.Quote(owned + "queue")} CASCADE");
                 await drop.ExecuteNonQueryAsync();
             }
 

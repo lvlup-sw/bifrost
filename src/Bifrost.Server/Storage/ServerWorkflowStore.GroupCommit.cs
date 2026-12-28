@@ -224,7 +224,7 @@ internal sealed partial class ServerWorkflowStore
         {
             if (this.claimLanes.Length == 0)
             {
-                return await this.dataSource.OpenConnectionAsync(CancellationToken.None);
+                return await WorkflowConnectionScope.OpenRetainedAsync(this.dataSource, CancellationToken.None);
             }
 
             while (this.workflowBatchConnections.TryTake(out var cached))
@@ -238,7 +238,7 @@ internal sealed partial class ServerWorkflowStore
                 await cached.DisposeAsync();
             }
 
-            return await this.dataSource.OpenConnectionAsync(CancellationToken.None);
+            return await WorkflowConnectionScope.OpenRetainedAsync(this.dataSource, CancellationToken.None);
         }
 
         /// <summary>Reuse only idle connections up to the retained lane ceiling, and drain any late return that races disposal.</summary>
@@ -511,7 +511,7 @@ internal sealed partial class ServerWorkflowStore
             private async Task ResetAsync(CancellationToken cancellationToken)
             {
                 await this.CloseQuietlyAsync();
-                var conn = await laneDataSource.OpenConnectionAsync(cancellationToken);
+                var conn = await WorkflowConnectionScope.OpenRetainedAsync(laneDataSource, cancellationToken);
                 var cmd = new NpgsqlCommand(TryClaimSingleFifoSql, conn);
                 this.poolParam = new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = string.Empty };
                 this.tenantParam = new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = string.Empty };
@@ -665,7 +665,7 @@ internal sealed partial class ServerWorkflowStore
             private async Task ResetAsync(CancellationToken cancellationToken)
             {
                 await this.CloseQuietlyAsync();
-                var conn = await laneDataSource.OpenConnectionAsync(cancellationToken);
+                var conn = await WorkflowConnectionScope.OpenRetainedAsync(laneDataSource, cancellationToken);
                 var cmd = new NpgsqlCommand(CompleteSingleFifoSucceededSql, conn);
                 this.tenantParam = new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = string.Empty };
                 this.workIdParam = new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = Guid.Empty };

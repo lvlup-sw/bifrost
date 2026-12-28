@@ -60,7 +60,7 @@ public sealed class SchemaLineEndingTests
             NpgsqlConnection.ClearAllPools();
             await using var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(server.ConnectionString, CancellationToken.None);
             var admin = adminScope.Connection;
-            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {name} WITH (FORCE)", admin);
+            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(name)} WITH (FORCE)", admin);
             await drop.ExecuteNonQueryAsync(CancellationToken.None);
         }
     }

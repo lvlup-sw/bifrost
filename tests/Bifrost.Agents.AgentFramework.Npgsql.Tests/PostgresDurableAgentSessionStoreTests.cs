@@ -325,7 +325,7 @@ public sealed class PostgresDurableAgentSessionStoreTests
         {
             await using var adminConnScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(adminConnectionString);
             var adminConn = adminConnScope.Connection;
-            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{databaseName}\" WITH (FORCE)", adminConn);
+            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(databaseName)} WITH (FORCE)", adminConn);
             await drop.ExecuteNonQueryAsync();
         }
     }

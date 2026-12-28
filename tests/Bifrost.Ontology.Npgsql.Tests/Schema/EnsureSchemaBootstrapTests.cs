@@ -320,7 +320,7 @@ public class EnsureSchemaBootstrapTests
         public async Task<bool> TableExistsAsync(string table)
         {
             await using var cmd = _dataSource.CreateCommand("SELECT to_regclass(@qualified) IS NOT NULL;");
-            PgParamBuilder.For(cmd.Parameters).Text("qualified", PgIdentifier.Qualify(_schema, table).Sql);
+            PgParamBuilder.For(cmd.Parameters).Text("qualified", Bifrost.Postgres.PgIdentifier.Qualify(_schema, table).Sql);
             var scalar = await cmd.ExecuteScalarAsync();
             return scalar is true;
         }

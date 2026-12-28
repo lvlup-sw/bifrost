@@ -73,13 +73,16 @@ public sealed partial class RetainedBifrostJournal : IRetainedBifrostJournal, IR
 
         var portable = this.schema != "bifrost_durable";
         bool includeAudit = portable && await this.AllowsAsync(principal, work, true, cancellationToken);
-        var external = portable ? ", e.failure_count, e.wait_count, e.wait_reason, e.next_eligible_at, e.external_deadline, e.dependency_permit_held, e.external_stop_actor, e.external_stop_evidence" : string.Empty;
-        await using var query = this.source.CreateCommand($"""
+        const string External = ", e.failure_count, e.wait_count, e.wait_reason, e.next_eligible_at, e.external_deadline, e.dependency_permit_held, e.external_stop_actor, e.external_stop_evidence";
+        const string Projection = """
             SELECT w.revision, w.history_expired, e.revision, e.kind, e.recorded_at, e.attempts, e.previous_state,
-                e.state, e.action_id, e.failure_code{external}
-            FROM "{this.schema}".work AS w
+                e.state, e.action_id, e.failure_code
+            """;
+        var schema = PgIdentifier.Quote(this.schema);
+        await using var query = this.source.CreateCommand((portable ? Projection + External : Projection) + " " + $"""
+            FROM {schema}.work AS w
             LEFT JOIN LATERAL (
-                SELECT * FROM "{this.schema}".work_event
+                SELECT * FROM {schema}.work_event
                 WHERE work_id = w.work_id AND revision > $4 ORDER BY revision LIMIT $5
             ) AS e ON true
             WHERE w.pool COLLATE pg_catalog."C" = $1 AND w.tenant COLLATE pg_catalog."C" = $2 AND w.work_id = $3
@@ -132,7 +135,7 @@ public sealed partial class RetainedBifrostJournal : IRetainedBifrostJournal, IR
 
         await using var query = this.source.CreateCommand($"""
             SELECT action_id, kind, actor, reason, evidence, expected_revision, disposition, resulting_revision, state, child_work_id
-            FROM "{this.schema}".work_action
+            FROM {PgIdentifier.Quote(this.schema)}.work_action
             WHERE pool COLLATE pg_catalog."C" = $1 AND tenant COLLATE pg_catalog."C" = $2 AND work_id = $3 AND action_id = $4
             """);
         Bind(query, principal, work);

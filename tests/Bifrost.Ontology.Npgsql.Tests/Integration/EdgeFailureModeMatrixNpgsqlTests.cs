@@ -393,7 +393,7 @@ internal sealed class EdgeFailureModeNpgsqlHarness : IAsyncDisposable
     {
         var junction = SqlGenerator.JunctionTableName(TableName(), LinkName);
         await using var cmd = _dataSource.CreateCommand(
-            $"SELECT count(*) FROM \"{_schema}\".\"{junction}\";");
+            $"SELECT count(*) FROM {Bifrost.Postgres.PgIdentifier.Qualify(_schema, junction)};");
         var scalar = await cmd.ExecuteScalarAsync();
         return Convert.ToInt64(scalar);
     }

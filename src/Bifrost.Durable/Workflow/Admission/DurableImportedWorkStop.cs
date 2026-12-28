@@ -110,7 +110,7 @@ public sealed partial class RetainedBifrostJournal
         await using var query = this.source.CreateCommand($"""
             SELECT revision, job_type, schema_version, request_id, parent_work_id, root_work_id,
                 encode(sha256(convert_to(COALESCE(payload_text, payload::text), 'UTF8')), 'hex')
-            FROM "{this.schema}".work WHERE pool COLLATE pg_catalog."C" = $1 AND tenant COLLATE pg_catalog."C" = $2 AND work_id = $3
+            FROM {PgIdentifier.Quote(this.schema)}.work WHERE pool COLLATE pg_catalog."C" = $1 AND tenant COLLATE pg_catalog."C" = $2 AND work_id = $3
             """);
         Bind(query, principal, work);
         await using var row = await query.ExecuteReaderAsync(cancellationToken);

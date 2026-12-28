@@ -287,7 +287,7 @@ internal sealed class SuiteCounters(
         {
             while (held.Count < size)
             {
-                NpgsqlConnection connection = await pool.OpenConnectionAsync(full.Token);
+                NpgsqlConnection connection = await WorkflowConnectionScope.OpenRetainedAsync(pool, full.Token);
                 held.Add(connection);
                 await ScalarAsync(connection, Flush);
             }
@@ -347,9 +347,7 @@ internal sealed class SuiteCounters(
 
     private static async Task<NpgsqlConnection> OpenAsync(string connectionString)
     {
-        var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
-        return connection;
+        return await WorkflowConnectionScope.OpenRetainedAsync(connectionString);
     }
 
     private static async Task<object?> ScalarAsync(NpgsqlConnection connection, string sql)
@@ -369,7 +367,7 @@ internal sealed class SuiteCounters(
         List<NpgsqlConnection> held = [];
         try
         {
-            held.Add(await pool.OpenConnectionAsync(full.Token));
+            held.Add(await WorkflowConnectionScope.OpenRetainedAsync(pool, full.Token));
             HashSet<int> left = [.. (await SuitePool.BackendsAsync(held[0])).Where(stale.ContainsKey)];
             while (true)
             {
@@ -381,7 +379,7 @@ internal sealed class SuiteCounters(
                     break;
                 }
 
-                held.Add(await pool.OpenConnectionAsync(full.Token));
+                held.Add(await WorkflowConnectionScope.OpenRetainedAsync(pool, full.Token));
             }
         }
         catch (OperationCanceledException) when (full.IsCancellationRequested)

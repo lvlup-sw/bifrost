@@ -322,7 +322,10 @@ public sealed partial class PostgresAllocatorTests
         var db = new NpgsqlConnectionStringBuilder(connectionString).Database ?? throw new InvalidOperationException("Expected non-null value.");
         await using var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN"), token);
         var admin = adminScope.Connection;
-        await using var alter = new NpgsqlCommand($"ALTER DATABASE {new NpgsqlCommandBuilder().QuoteIdentifier(db)} ALLOW_CONNECTIONS {(allow ? "true" : "false")}", admin);
+        var name = PgIdentifier.Quote(db);
+        await using var alter = new NpgsqlCommand(
+            allow ? $"ALTER DATABASE {name} ALLOW_CONNECTIONS true" : $"ALTER DATABASE {name} ALLOW_CONNECTIONS false",
+            admin);
         await alter.ExecuteNonQueryAsync(token);
         if (allow)
         {

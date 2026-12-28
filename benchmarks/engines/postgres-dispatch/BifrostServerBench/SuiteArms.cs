@@ -238,12 +238,16 @@ internal sealed class SuiteRun(SuiteContext context, SuiteProbe? probe) : ISuite
     private async Task<NpgsqlDataSource> OpenClientsAsync(string connectionString)
     {
         var clients = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString);
-        foreach (NpgsqlConnection connection in await Task.WhenAll(Enumerable.Range(0, _load.Producers).Select(_ => clients.OpenConnectionAsync().AsTask())))
+        try
         {
-            await connection.DisposeAsync();
+            await using var warm = await WorkflowConnectionScope.OpenBatchAsync(clients, _load.Producers);
+            return clients;
         }
-
-        return clients;
+        catch
+        {
+            await clients.DisposeAsync();
+            throw;
+        }
     }
 
     private static async Task<NpgsqlDataSource> OpenWorkerOutboxAsync(string connectionString)

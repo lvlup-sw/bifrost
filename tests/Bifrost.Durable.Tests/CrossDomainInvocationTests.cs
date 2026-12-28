@@ -303,7 +303,7 @@ public sealed class CrossDomainInvocationTests
             admin);
         PgParamBuilder.For(term.Parameters).Text(dbName);
         await term.ExecuteNonQueryAsync();
-        await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{dbName}\"", admin);
+        await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(dbName)}", admin);
         await drop.ExecuteNonQueryAsync();
     }
 }

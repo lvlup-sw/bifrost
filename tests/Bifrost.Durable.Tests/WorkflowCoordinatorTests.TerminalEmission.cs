@@ -143,7 +143,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await using var inspect = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
             await using var command = inspect.CreateCommand(
-                $"""SELECT count(*) FROM "{schema}doc".terminal_probe_record WHERE kind = $1""");
+                $"""SELECT count(*) FROM {PgIdentifier.Quote(schema + "doc")}.terminal_probe_record WHERE kind = $1""");
             PgParamBuilder.For(command.Parameters).Text(kind);
             return (long)(await command.ExecuteScalarAsync())!;
         }

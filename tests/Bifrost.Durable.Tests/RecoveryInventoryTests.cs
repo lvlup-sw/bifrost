@@ -77,7 +77,7 @@ public sealed class RecoveryInventoryTests
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = deadline.Token;
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(token);
-        await using var source = Npgsql.NpgsqlDataSource.Create(database.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(source, token))
         {
             var connection = connectionScope.Connection;

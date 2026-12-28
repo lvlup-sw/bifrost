@@ -74,7 +74,7 @@ public sealed partial class OperationsStore
             VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT(pool) DO UPDATE SET pool=excluded.pool
             WHERE (q.tenant,q.deployment,q.environment,q.development) =
                 (excluded.tenant,excluded.deployment,excluded.environment,excluded.development)
-            """, queue.Pool, queue.Tenant, this.schema, queue.Environment, queue.Label, queue.Development);
+            """, queue.Pool, queue.Tenant, this.schema.Sql, queue.Environment, queue.Label, queue.Development);
         if (await register.ExecuteNonQueryAsync(cancellationToken) != 1)
             throw new InvalidOperationException("Queue ownership mismatch.");
         await FencedCommit.CommitOnceAsync(tx, cancellationToken);
@@ -107,10 +107,8 @@ public sealed partial class OperationsStore
         await using var dbScope = await WorkflowConnectionScope.OpenAsync(this.source, token);
         var db = dbScope.Connection;
         await using var tx = await db.BeginTransactionAsync(token);
-        await using var gate = QueueSql(tx, $"""
-            SELECT revision FROM bifrost_allocation.operator_queue WHERE environment=$1 AND tenant=$2 AND deployment=$3 AND pool=$4
-            FOR {(control ? "UPDATE" : "SHARE")}
-            """, env, tenant, this.schema, queue.Pool);
+        const string Revision = "SELECT revision FROM bifrost_allocation.operator_queue WHERE environment=$1 AND tenant=$2 AND deployment=$3 AND pool=$4";
+        await using var gate = QueueSql(tx, control ? Revision + " FOR UPDATE" : Revision + " FOR SHARE", env, tenant, this.schema.Sql, queue.Pool);
         if (await gate.ExecuteScalarAsync(token) is not int revision) return null;
         if (read) return await this.QueueResultAsync(tx, queue, query, null, token);
         if (!ValidText(actor, 256) || !ValidText(query.Reason, 512) ||
