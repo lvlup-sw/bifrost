@@ -2,6 +2,7 @@ using Bifrost.Durable.EntityFrameworkCore;
 using Bifrost.Postgres;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using NpgsqlTypes;
 
 namespace Bifrost.Durable.Tests;
 
@@ -57,9 +58,12 @@ public sealed partial class ProducerTests
                     FROM unnest($2::text[]) AS names(name) ORDER BY k
                 ) ordered
                 """, connection, tx);
+            using var keyNames = PooledUnnestColumn<string>.Rent(2);
+            keyNames[0] = $"acct-{first}";
+            keyNames[1] = $"acct-{3 - first}";
             PgParamBuilder.For(locks.Parameters)
                 .Text("red")
-                .TextArray(new[] { $"acct-{first}", $"acct-{3 - first}" });
+                .Array(NpgsqlDbType.Text, keyNames);
             await locks.ExecuteNonQueryAsync(ct);
             foreach (int row in new[] { first, 3 - first })
             {

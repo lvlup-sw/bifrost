@@ -223,12 +223,13 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         }
 
         var (selection, parameters) = LowerScopedSelection(source);
+        using var keywords = PooledUnnestColumn<string>.WrapBorrowed(terms);
         await using var cmd = _dataSource.CreateCommand(SqlGenerator.BuildLexicalQuery(selection));
         AddTranslatedParameters(cmd, parameters);
         var paramBuilder = PgParamBuilder.For(cmd.Parameters);
         paramBuilder.Text("lexicalField", property.Member.Name);
         BindScopedRankingKey(cmd, source);
-        paramBuilder.TextArray("keywords", terms);
+        paramBuilder.Array("keywords", NpgsqlDbType.Text, keywords);
         paramBuilder.Int("topK", topK);
 
         var items = new List<T>();

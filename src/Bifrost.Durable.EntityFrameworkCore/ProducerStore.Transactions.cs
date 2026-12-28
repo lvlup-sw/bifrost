@@ -6,6 +6,7 @@ using Bifrost.Postgres;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using Npgsql;
+using NpgsqlTypes;
 
 namespace Bifrost.Durable.EntityFrameworkCore;
 
@@ -45,9 +46,10 @@ public sealed partial class ProducerStore
                     FROM unnest($2::text[]) AS names(name) ORDER BY k
                 ) ordered
                 """;
+            using var keyNames = PooledUnnestColumn<string>.WrapBorrowed(names);
             PgParamBuilder.For(command.Parameters)
                 .Text(this.tenant)
-                .TextArray(names);
+                .Array(NpgsqlDbType.Text, keyNames);
             await command.ExecuteNonQueryAsync(cancellationToken);
             await write(session);
         }, cancellationToken);

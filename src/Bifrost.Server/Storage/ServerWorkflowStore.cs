@@ -12,6 +12,7 @@ using Bifrost.Execution;
 using Bifrost.Postgres;
 using Bifrost.Services;
 using Npgsql;
+using NpgsqlTypes;
 
 namespace Bifrost.Server;
 
@@ -629,9 +630,10 @@ internal sealed partial class ServerWorkflowStore
             ON CONFLICT (tenant, scope) DO NOTHING
             """,
             conn);
+        using var scopeColumn = PooledUnnestColumn<string>.WrapBorrowed(scopes);
         PgParamBuilder.For(cmd.Parameters)
             .Text(tenant)
-            .TextArray(scopes);
+            .Array(NpgsqlDbType.Text, scopeColumn);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 

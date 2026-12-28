@@ -4,6 +4,7 @@ using System.Text.Json;
 
 using Bifrost.Postgres;
 using Npgsql;
+using NpgsqlTypes;
 
 using Bifrost.Durable.Workflow.Scheduling;
 using Bifrost.Services.Scheduling;
@@ -75,9 +76,12 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
                 {PgIdentifier.Quote(schema)}.work IN SHARE ROW EXCLUSIVE MODE
             """, tx.Connection, tx);
         await gate.ExecuteNonQueryAsync(cancellationToken);
-        if (!await WritersAreRestrictedAsync(transfer, tx, cancellationToken))
+        using (var roles = PooledUnnestColumn<string>.CopyFrom(transfer.PreviousWriterRoles.AsSpan()))
         {
-            return null;
+            if (!await WritersAreRestrictedAsync(schema, roles, tx, cancellationToken))
+            {
+                return null;
+            }
         }
 
         var snapshot = await this.snapshots.CaptureAsync(source, transfer.Settings, transfer.Target, 200, tx, cancellationToken);
@@ -172,13 +176,18 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
             FROM unnest($5::text[]) WITH ORDINALITY AS tables(name, position)
             ORDER BY tables.position
             """, tx.Connection, tx);
+        using var tables = PooledUnnestColumn<string>.Rent(4);
+        tables[0] = "schedule";
+        tables[1] = "schedule_revision";
+        tables[2] = "occurrence";
+        tables[3] = "schedule_manual_receipt";
         PgParamBuilder.For(format.Parameters)
             .Text(source.RuntimeNamespace)
             .Text("transferred_" + sourceKey[..48])
             .Text(source.Tenant)
             .Text(source.ScheduleId)
-            .TextArray(["schedule", "schedule_revision", "occurrence", "schedule_manual_receipt"]);
-        var statements = new List<string>(4);
+            .Array(NpgsqlDbType.Text, tables);
+        var statements = new List<string>(tables.Count);
         await using (var reader = await format.ExecuteReaderAsync(cancellationToken))
         {
             while (await reader.ReadAsync(cancellationToken))
@@ -205,7 +214,8 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
         string schema = transfer.Source.RuntimeNamespace;
         await using var gate = new NpgsqlCommand($"""LOCK TABLE {PgIdentifier.Quote(schema)}.occurrence IN ACCESS EXCLUSIVE MODE""", tx.Connection, tx);
         await gate.ExecuteNonQueryAsync(cancellationToken);
-        if (!await WritersAreRestrictedAsync(transfer, tx, cancellationToken))
+        using var roles = PooledUnnestColumn<string>.CopyFrom(transfer.PreviousWriterRoles.AsSpan());
+        if (!await WritersAreRestrictedAsync(schema, roles, tx, cancellationToken))
         {
             return false;
         }
@@ -225,7 +235,7 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
             .Text(schema)
             .Text(transfer.Source.Tenant)
             .Text(transfer.Source.ScheduleId)
-            .TextArray(transfer.PreviousWriterRoles.ToArray())
+            .Array(NpgsqlDbType.Text, roles)
             .Text("cleanup_" + sourceKey[..48]);
         bool enabled;
         string policySql;
@@ -259,7 +269,8 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
         return true;
     }
 
-    private static async Task<bool> WritersAreRestrictedAsync(PortableScheduleTransfer transfer, NpgsqlTransaction tx, CancellationToken cancellationToken)
+    private static async Task<bool> WritersAreRestrictedAsync(
+        string schema, PooledUnnestColumn<string> roles, NpgsqlTransaction tx, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand("""
             WITH declared AS (SELECT unnest($1::text[]) AS name),
@@ -288,8 +299,8 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
                                       OR has_any_column_privilege(r.oid, c.oid, 'INSERT,UPDATE'))))))
             """, tx.Connection, tx);
         PgParamBuilder.For(command.Parameters)
-            .TextArray(transfer.PreviousWriterRoles.ToArray())
-            .Text(transfer.Source.RuntimeNamespace);
+            .Array(NpgsqlDbType.Text, roles)
+            .Text(schema);
         return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 
