@@ -227,6 +227,7 @@ internal static class JustifiedNullForgivingRule
         var operand = UnwrapParens(postfix.Operand);
         if (operand is not (IdentifierNameSyntax or MemberAccessExpressionSyntax)
             || postfix.FirstAncestorOrSelf<StatementSyntax>() is not { Parent: BlockSyntax block } use
+            || use is LocalFunctionStatementSyntax
             || postfix.Ancestors().TakeWhile(node => node != use).Any(node => node is AnonymousFunctionExpressionSyntax)
             || use.DescendantNodes().TakeWhile(node => node.SpanStart < postfix.SpanStart)
                 .Any(node => node.Span.End <= postfix.SpanStart && CanWrite(node)))

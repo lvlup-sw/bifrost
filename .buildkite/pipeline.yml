@@ -366,7 +366,9 @@ steps:
     command: bash scripts/ci/ts-conventions-queue.sh
     agents: { queue: pr-small }
     timeout_in_minutes: 15
-    soft_fail: true
+    # Exit 1 means findings, which are advice here. A scan that did not run or did not finish exits 2 and fails.
+    soft_fail:
+      - exit_status: 1
     cancel_on_build_failing: true
     artifact_paths:
       - ".lvlup/ts-conventions/summary.json"

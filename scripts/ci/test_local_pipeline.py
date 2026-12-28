@@ -206,6 +206,7 @@ class RepositoryPipelineTests(unittest.TestCase):
         self.assertEqual(pr['if_changed'], queue['if_changed'])
         self.assertEqual(pr['command'], 'bash tools/conventions/typescript/ci.sh')
         self.assertEqual(queue['command'], 'bash scripts/ci/ts-conventions-queue.sh')
+        self.assertEqual(queue['soft_fail'], [{'exit_status': 1}])
         self.assertEqual(queue['artifact_paths'], ['.lvlup/ts-conventions/summary.json'])
         for options in ({}, {'run_all': True}, {'keys': [pr['key'], queue['key']]}):
             selected = [s['key'] for s in lp.plan(doc, **options) if s['key'].startswith('ts-conventions') and not s['skip']]
