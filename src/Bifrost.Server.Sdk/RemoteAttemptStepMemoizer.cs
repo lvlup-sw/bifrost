@@ -9,6 +9,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Bifrost.Buffers;
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
 
@@ -124,13 +125,15 @@ public sealed class RemoteAttemptStepMemoizer : IRemoteAttemptStepMemoizer
         this.serverApiPrefix = serverApiPrefix;
         this.streamMemoSink = streamMemoSink;
 
-        if (memoSnapshot is not null)
+        if (memoSnapshot is null)
         {
-            foreach (var entry in memoSnapshot)
-            {
-                JsonElement element = WorkflowStateUpcasterChain.ToJsonElement(entry.Value);
-                this.entries[entry.StepKey] = new CachedEntry(element, entry.SchemaId, FromSnapshot: true, Metered: entry.Metered == true);
-            }
+            return;
+        }
+
+        foreach (var entry in memoSnapshot)
+        {
+            JsonElement element = WorkflowStateUpcasterChain.ToJsonElement(entry.Value);
+            this.entries[entry.StepKey] = new CachedEntry(element, entry.SchemaId, FromSnapshot: true, Metered: entry.Metered == true);
         }
     }
 
@@ -217,7 +220,7 @@ public sealed class RemoteAttemptStepMemoizer : IRemoteAttemptStepMemoizer
             httpRequest.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
 
             Interlocked.Increment(ref this.remoteWriteCount);
-            using var response = await this.serverClient.SendAsync(httpRequest, cancellationToken);
+            using var response = await BoundedStreamReader.SendBufferedAsync(this.serverClient, httpRequest, cancellationToken);
             if (response.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
             {
                 throw new BifrostLeaseLostException(
@@ -226,7 +229,7 @@ public sealed class RemoteAttemptStepMemoizer : IRemoteAttemptStepMemoizer
             }
 
             response.EnsureSuccessStatusCode();
-            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+            await using var stream = await BoundedStreamReader.OpenContentAsync(response.Content, cancellationToken);
             var parsed = await JsonSerializer.DeserializeAsync<FencedMemoWriteReply>(stream, WireOptions, cancellationToken);
             if (parsed?.Value is { ValueKind: not JsonValueKind.Undefined } serverStored)
             {

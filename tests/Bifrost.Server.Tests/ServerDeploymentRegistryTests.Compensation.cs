@@ -8,6 +8,7 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
 using Bifrost.Durable.Allocation;
+using Bifrost.Postgres;
 using Bifrost.Server.Sdk;
 using Bifrost.Tests.Shared;
 using Microsoft.Extensions.DependencyInjection;
@@ -90,7 +91,7 @@ public sealed partial class ServerDeploymentRegistryTests
         await runtime.StartWorkflowAsync(PortableTenant, PortableStart("mixed-flow", "evidence", count: 5));
         _ = await AttachAsync(runtime, "mixed-flow", "evidence");
 
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         await Assert.That(await RollbackEvidence.ReadAsync(source, PortableTenant, "evidence")).IsEqualTo(RollbackEvidence.OfThreeAppliedSteps);
     }
 
@@ -555,14 +556,14 @@ public sealed partial class ServerDeploymentRegistryTests
         await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
         await using var worker = await StartUndoWorkerAsync([]);
         var counter = new ExchangeCounter();
-        await using var server = await StartPortableHostAsync(db.ConnectionString, counter);
+        await using var server = await StartPortableHostAsync(
+            db.ConnectionString, counter, configure: static opts => opts.EnableBackgroundRecovery = false);
         worker.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = server.BaseUri;
         await server.App.Services.GetRequiredService<ServerDeploymentRegistry>()
             .RegisterDeploymentAsync(PortableTenant, new ServerRegisterDeploymentRequest { DeploymentId = "dep-undo", BaseUri = worker.BaseUri });
         await PublishAndActivateAsync(server.BaseUri, PortableProgram(
             SagaFlow(2, fails: false) + "," + Flow(
                 "plain-flow", "s0", Dispatch("s0", "s1", "finish", Result()), Dispatch("s1", "last", "finish", Result()), Dispatch("last", "finish", "finish", Result()))));
-        var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
         await RunAsync("plain-flow", "warm");
         await RunAsync("saga-flow", "warm");
 
@@ -577,8 +578,7 @@ public sealed partial class ServerDeploymentRegistryTests
         async Task<long> RunAsync(string workflow, string scope)
         {
             long before = PortableLaneCalls(counter);
-            await runtime.StartWorkflowAsync(PortableTenant, PortableStart(workflow, scope, count: 1));
-            await Assert.That((await AttachAsync(runtime, workflow, scope)).Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+            await RunCountedThreeStepsAsync(server, workflow, scope, initialCount: 1);
             return PortableLaneCalls(counter) - before;
         }
     }
@@ -635,26 +635,29 @@ public sealed partial class ServerDeploymentRegistryTests
         await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
         var calls = new ConcurrentQueue<(string Operation, int Attempt)>();
         await using var worker = await StartUndoWorkerAsync(calls);
+        await using var server = await StartRetryHostAsync(db.ConnectionString, worker, workflows: null);
         DateTimeOffset deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(8);
         string authored = deadline.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
-        await using var server = await StartRetryHostAsync(db.ConnectionString, worker, Flow(
+        await PublishAndActivateAsync(server.BaseUri, PortableProgram(Flow(
             "late-flow",
             "s0",
             Dispatch("s0", "late", "finish", Result(), Undo("s0")),
-            Dispatch("late", "finish", "finish", Result()).Replace(FarDeadline, authored, StringComparison.Ordinal)));
+            Dispatch("late", "finish", "finish", Result()).Replace(FarDeadline, authored, StringComparison.Ordinal))));
         var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
-        await using var holder = new NpgsqlConnection(db.ConnectionString);
-        await holder.OpenAsync();
+        await using var holderScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString);
+        var holder = holderScope.Connection;
         await using var hold = await holder.BeginTransactionAsync();
         var held = new DeterministicLatch();
         runtime.BeforeStepCommitProbe = async ct =>
         {
-            if (!held.IsReleased)
+            if (held.IsReleased)
             {
-                await using var lockRuns = new NpgsqlCommand("LOCK TABLE bifrost_server.workflow_run IN ACCESS EXCLUSIVE MODE", holder, hold);
-                await lockRuns.ExecuteNonQueryAsync(ct);
-                held.Release();
+                return;
             }
+
+            await using var lockRuns = new NpgsqlCommand("LOCK TABLE bifrost_server.workflow_run IN ACCESS EXCLUSIVE MODE", holder, hold);
+            await lockRuns.ExecuteNonQueryAsync(ct);
+            held.Release();
         };
 
         await runtime.StartWorkflowAsync(PortableTenant, PortableStart("late-flow", "passed", count: 5));
@@ -749,17 +752,18 @@ public sealed partial class ServerDeploymentRegistryTests
     public async Task ARestartedStepWhoseNextStepExpiredIsUndoneOneTime(bool byFunction)
     {
         await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
-        DateTimeOffset deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(8);
         var calls = new ConcurrentQueue<(string Operation, int Attempt)>();
         await using var worker = await StartUndoWorkerAsync(
             calls,
             hold: static (context, ct) => context.OperationKey.StartsWith("late-", StringComparison.Ordinal) ? Task.Delay(Timeout.Infinite, ct) : Task.CompletedTask);
+        await using var server = await StartRetryHostAsync(db.ConnectionString, worker, workflows: null);
+        DateTimeOffset deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(8);
         string authored = deadline.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
-        await using var server = await StartRetryHostAsync(db.ConnectionString, worker, Flow(
+        await PublishAndActivateAsync(server.BaseUri, PortableProgram(Flow(
             "late-flow",
             "s0",
             Dispatch("s0", "late", "finish", Result(), byFunction ? UndoWithTen() : Undo("s0")),
-            Dispatch("late", "finish", "finish", Result()).Replace(FarDeadline, authored, StringComparison.Ordinal)));
+            Dispatch("late", "finish", "finish", Result()).Replace(FarDeadline, authored, StringComparison.Ordinal))));
         var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
         await runtime.StartWorkflowAsync(PortableTenant, PortableStart("late-flow", "again", count: 5));
         await WaitForRunAsync(runtime, "late-flow", "again", static run => run.CurrentNode == "late");
@@ -884,7 +888,7 @@ public sealed partial class ServerDeploymentRegistryTests
     /// <summary>Moves the instants that a parked rollback step stores one hour back, as if one hour passed.</summary>
     private static async Task LetOneHourPassAsync(string connectionString)
     {
-        await using var source = NpgsqlDataSource.Create(connectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(connectionString);
         await using var command = source.CreateCommand(
             """
             WITH moved AS (
@@ -900,7 +904,7 @@ public sealed partial class ServerDeploymentRegistryTests
             FROM moved
             WHERE q.tenant = $1 AND q.not_before IS NOT NULL
             """);
-        command.Parameters.AddWithValue(PortableTenant);
+        PgParamBuilder.For(command.Parameters).Text(PortableTenant);
         await Assert.That(await command.ExecuteNonQueryAsync()).IsEqualTo(1);
     }
 

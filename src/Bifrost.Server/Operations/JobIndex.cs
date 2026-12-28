@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Server;
@@ -39,10 +40,11 @@ public sealed partial class OperationsStore
             ON CONFLICT (tenant,run_id) DO UPDATE SET tags=excluded.tags
             WHERE operations_job_v1.tags=excluded.tags AND operations_job_v1.definition=excluded.definition
             """, transaction.Connection, transaction);
-        command.Parameters.AddWithValue(tenant);
-        command.Parameters.AddWithValue(invocationId);
-        command.Parameters.AddWithValue(definition);
-        command.Parameters.AddWithValue(tags.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray());
+        PgParamBuilder.For(command.Parameters)
+            .Text(tenant)
+            .Uuid(invocationId)
+            .Text(definition)
+            .TextArray(tags.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray());
         if (await command.ExecuteNonQueryAsync(cancellationToken) != 1)
         {
             throw new InvalidOperationException("Missing admission or conflicting job metadata.");

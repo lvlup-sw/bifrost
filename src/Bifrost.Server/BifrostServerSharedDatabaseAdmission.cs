@@ -4,8 +4,6 @@
 // </copyright>
 // =============================================================================
 
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using Bifrost.Contracts;
 using Bifrost.Durable.Allocation;
@@ -79,7 +77,7 @@ public sealed class BifrostServerSharedDatabaseAdmission
 
         string targetPool = string.IsNullOrWhiteSpace(pool) ? this.defaultPool : pool;
         string jobScope = $"job:{request.OperationKey}";
-        Guid invocationId = DeriveDeterministicGuid($"{tenant}\0{targetPool}\0job\0{request.JobName}@{request.JobVersion}\0{request.OperationKey}");
+        Guid invocationId = ServerIdentity.DeriveGuid($"{tenant}\0{targetPool}\0job\0{request.JobName}@{request.JobVersion}\0{request.OperationKey}");
         JsonElement inputJson = SerializeToElement(request.Input);
 
         string payloadJson = JsonSerializer.Serialize(
@@ -149,7 +147,7 @@ public sealed class BifrostServerSharedDatabaseAdmission
             ? request.OperationKey
             : $"workflow-start:{request.WorkflowName}:{request.WorkflowVersion}:{request.Scope}";
         string startScope = $"workflow-start:{request.WorkflowName}:{request.WorkflowVersion}:{request.Scope}";
-        Guid invocationId = DeriveDeterministicGuid($"{tenant}\0{targetPool}\0wf-start\0{startScope}\0{opKey}");
+        Guid invocationId = ServerIdentity.DeriveGuid($"{tenant}\0{targetPool}\0wf-start\0{startScope}\0{opKey}");
 
         string payloadJson = JsonSerializer.Serialize(
             new
@@ -187,17 +185,6 @@ public sealed class BifrostServerSharedDatabaseAdmission
             cancellationToken);
     }
 
-    private static Guid DeriveDeterministicGuid(string identity)
-    {
-        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
-        SHA256.HashData(Encoding.UTF8.GetBytes(identity), hash);
-        Span<byte> uuid = stackalloc byte[16];
-        hash[..16].CopyTo(uuid);
-        uuid[6] = (byte)((uuid[6] & 0x0F) | 0x50);
-        uuid[8] = (byte)((uuid[8] & 0x3F) | 0x80);
-        return new Guid(uuid, bigEndian: true);
-    }
-
     private static JsonElement SerializeToElement(object? value)
     {
         if (value is JsonElement element)
@@ -205,8 +192,6 @@ public sealed class BifrostServerSharedDatabaseAdmission
             return element.Clone();
         }
 
-        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(value, WireOptions);
-        using var doc = JsonDocument.Parse(bytes);
-        return doc.RootElement.Clone();
+        return JsonSerializer.SerializeToElement(value, WireOptions);
     }
 }

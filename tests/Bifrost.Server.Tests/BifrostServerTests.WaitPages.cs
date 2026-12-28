@@ -7,6 +7,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using Bifrost.Contracts.Generated;
+using Bifrost.Postgres;
 using Bifrost.Tests.Shared;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -102,14 +103,14 @@ public sealed partial class BifrostServerTests
         page.PoisonScope = "poison";
         await Assert.That(await page.MakeDueAsync()).IsEqualTo(6);
 
-        await using (var holder = new NpgsqlConnection(page.ConnectionString))
+        await using (var holderScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(page.ConnectionString, page.Limit))
         {
-            await holder.OpenAsync(page.Limit);
+            var holder = holderScope.Connection;
             await using var hold = await holder.BeginTransactionAsync(page.Limit);
             await using (var lockRun = new NpgsqlCommand(
                 "SELECT 1 FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = 'held' FOR UPDATE", holder, hold))
             {
-                lockRun.Parameters.AddWithValue(ServerWaitPage.Tenant);
+                PgParamBuilder.For(lockRun.Parameters).Text(ServerWaitPage.Tenant);
                 await Assert.That(await lockRun.ExecuteScalarAsync(page.Limit)).IsEqualTo(1);
             }
 
@@ -146,13 +147,13 @@ public sealed partial class BifrostServerTests
         await Assert.That(await page.MakeDueAsync()).IsEqualTo(4);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(page.Limit);
 
-        await using (var holder = new NpgsqlConnection(page.ConnectionString))
+        await using (var holderScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(page.ConnectionString, page.Limit))
         {
-            await holder.OpenAsync(page.Limit);
+            var holder = holderScope.Connection;
             await using var hold = await holder.BeginTransactionAsync(page.Limit);
             await using var lockTimer = new NpgsqlCommand(
                 "SELECT pg_backend_pid() FROM bifrost_server.workflow_timer WHERE tenant = $1 AND scope = 'run-4' FOR UPDATE", holder, hold);
-            lockTimer.Parameters.AddWithValue(ServerWaitPage.Tenant);
+            PgParamBuilder.For(lockTimer.Parameters).Text(ServerWaitPage.Tenant);
             int pid = (int)(await lockTimer.ExecuteScalarAsync(page.Limit))!;
             var sweep = page.Runtime.DrainDueTimedWaitsAsync(stop.Token);
             await DeterministicLatch.PollUntilAsync(
@@ -309,8 +310,8 @@ public sealed partial class BifrostServerTests
         /// <summary>Makes each open sleep due with its queue row, in one statement.</summary>
         public async Task<int> MakeDueAsync()
         {
-            await using var connection = new NpgsqlConnection(this.ConnectionString);
-            await connection.OpenAsync(this.Limit);
+            await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.ConnectionString, this.Limit);
+            var connection = connectionScope.Connection;
             await using var command = new NpgsqlCommand(
                 """
                 WITH due AS (
@@ -323,7 +324,7 @@ public sealed partial class BifrostServerTests
                 WHERE q.invocation_id = due.timer_id AND q.queue_kind = 2
                 """,
                 connection);
-            command.Parameters.AddWithValue(Tenant);
+            PgParamBuilder.For(command.Parameters).Text(Tenant);
             return await command.ExecuteNonQueryAsync(this.Limit);
         }
 

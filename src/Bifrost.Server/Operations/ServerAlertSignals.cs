@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.Diagnostics.Metrics;
+using Bifrost.Concurrency;
 
 namespace Bifrost.Server;
 
@@ -18,7 +19,7 @@ internal static class ServerAlertSignals
     /// <summary>The name of the counter of stale results.</summary>
     internal const string StaleResultsName = "bifrost.workflow.stale_results";
 
-    private static readonly Meter AlertMeter = new("Bifrost.Dispatch.PostgreSql");
+    private static readonly Meter AlertMeter = ProcessLifetime.Own(new Meter("Bifrost.Dispatch.PostgreSql")).Value;
 
     private static readonly Counter<long> StaleResults = AlertMeter.CreateCounter<long>(StaleResultsName, "{result}");
 

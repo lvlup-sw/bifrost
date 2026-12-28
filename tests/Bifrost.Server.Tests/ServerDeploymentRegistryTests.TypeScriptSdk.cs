@@ -14,6 +14,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
+using Bifrost.Postgres;
 using Bifrost.Server.Sdk;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -283,6 +284,11 @@ public sealed partial class ServerDeploymentRegistryTests
     {
         foreach (bool shortLease in new[] { true, false })
         {
+            await ProcessShortLeaseAsync(shortLease);
+        }
+
+        static async ValueTask ProcessShortLeaseAsync(bool shortLease)
+        {
             await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
             var lease = shortLease ? TimeSpan.FromSeconds(2) : TimeSpan.FromSeconds(30);
             await using var coordinator = await StartCoordinatorAsync($"ts-deadline-{shortLease}", RoutedFlowEvaluator(ChargeJob));
@@ -496,6 +502,22 @@ public sealed partial class ServerDeploymentRegistryTests
         return merged.ToJsonString();
     }
 
+    private static string? CheckFrameMembers(JsonObject frame, JsonElement expected, int index)
+    {
+        foreach (var member in expected.EnumerateObject())
+        {
+            bool equal = member.Name.EndsWith("AtUtc", StringComparison.Ordinal)
+                ? DateTimeOffset.Parse(frame[member.Name]!.GetValue<string>(), CultureInfo.InvariantCulture) == DateTimeOffset.Parse(member.Value.GetString()!, CultureInfo.InvariantCulture)
+                : JsonNode.DeepEquals(frame[member.Name], JsonNode.Parse(member.Value.GetRawText()));
+            if (!equal)
+            {
+                return $"frame {index} member {member.Name} is {frame[member.Name]?.ToJsonString() ?? "absent"}, expected {member.Value.GetRawText()}";
+            }
+        }
+
+        return null;
+    }
+
     private static string? CheckCase(JsonElement entry, CaseAnswer answer)
     {
         var expect = entry.GetProperty("expect");
@@ -520,39 +542,36 @@ public sealed partial class ServerDeploymentRegistryTests
             int index = 0;
             foreach (var expected in expectedFrames.EnumerateArray())
             {
-                var frame = frames[index++];
-                foreach (var member in expected.EnumerateObject())
+                if (CheckFrameMembers(frames[index], expected, index) is { } mismatch)
                 {
-                    bool equal = member.Name.EndsWith("AtUtc", StringComparison.Ordinal)
-                        ? DateTimeOffset.Parse(frame[member.Name]!.GetValue<string>(), CultureInfo.InvariantCulture) == DateTimeOffset.Parse(member.Value.GetString()!, CultureInfo.InvariantCulture)
-                        : JsonNode.DeepEquals(frame[member.Name], JsonNode.Parse(member.Value.GetRawText()));
-                    if (!equal)
-                    {
-                        return $"frame {index - 1} member {member.Name} is {frame[member.Name]?.ToJsonString() ?? "absent"}, expected {member.Value.GetRawText()}";
-                    }
+                    return mismatch;
                 }
+
+                index++;
             }
         }
 
-        if (expect.TryGetProperty("jobs", out var jobs))
+        if (!expect.TryGetProperty("jobs", out var jobs))
         {
-            var manifest = JsonNode.Parse(answer.Text)!.AsObject();
-            if (!JsonNode.DeepEquals(manifest["jobs"], JsonNode.Parse(jobs.GetRawText())))
-            {
-                return $"jobs {manifest["jobs"]?.ToJsonString()}, expected {jobs.GetRawText()}";
-            }
+            return null;
+        }
 
-            var capabilities = manifest["capabilities"]!.AsArray().Select(static c => c!.GetValue<string>()).ToHashSet(StringComparer.Ordinal);
-            var missing = expect.GetProperty("capabilities").EnumerateArray().Select(static c => c.GetString()!).Where(c => !capabilities.Contains(c)).ToList();
-            if (missing.Count > 0)
-            {
-                return "missing capabilities " + string.Join(", ", missing);
-            }
+        var manifest = JsonNode.Parse(answer.Text)!.AsObject();
+        if (!JsonNode.DeepEquals(manifest["jobs"], JsonNode.Parse(jobs.GetRawText())))
+        {
+            return $"jobs {manifest["jobs"]?.ToJsonString()}, expected {jobs.GetRawText()}";
+        }
 
-            if (manifest["jobContracts"]!.AsArray().Count != expect.GetProperty("jobContracts").GetInt32())
-            {
-                return "job contracts differ";
-            }
+        var capabilities = manifest["capabilities"]!.AsArray().Select(static c => c!.GetValue<string>()).ToHashSet(StringComparer.Ordinal);
+        var missing = expect.GetProperty("capabilities").EnumerateArray().Select(static c => c.GetString()!).Where(c => !capabilities.Contains(c)).ToList();
+        if (missing.Count > 0)
+        {
+            return "missing capabilities " + string.Join(", ", missing);
+        }
+
+        if (manifest["jobContracts"]!.AsArray().Count != expect.GetProperty("jobContracts").GetInt32())
+        {
+            return "job contracts differ";
         }
 
         return null;
@@ -720,21 +739,22 @@ public sealed partial class ServerDeploymentRegistryTests
 
     private static async Task<Guid> PendingApprovalAsync(string connectionString, string tenant, string scope)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await using var read = new NpgsqlCommand(
             "SELECT approval_id FROM bifrost_server.workflow_approval WHERE tenant = $1 AND scope = $2 AND status = 'Pending'", connection);
-        read.Parameters.AddWithValue(tenant);
-        read.Parameters.AddWithValue(scope);
+        PgParamBuilder.For(read.Parameters)
+            .Text(tenant)
+            .Text(scope);
         return (Guid)(await read.ExecuteScalarAsync() ?? throw new InvalidOperationException("The run has no pending approval."));
     }
 
     private static async Task<long> CountAsync(string connectionString, string sql, string tenant)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await using var count = new NpgsqlCommand(sql, connection);
-        count.Parameters.AddWithValue(tenant);
+        PgParamBuilder.For(count.Parameters).Text(tenant);
         return (long)(await count.ExecuteScalarAsync())!;
     }
 
@@ -774,10 +794,7 @@ public sealed partial class ServerDeploymentRegistryTests
                 node.process.OutputDataReceived += (_, line) => node.Receive(line.Data);
                 node.process.ErrorDataReceived += (_, line) =>
                 {
-                    lock (node.errors)
-                    {
-                        node.errors.AppendLine(line.Data);
-                    }
+                    ProcessErrors(node, line);
                 };
                 node.process.BeginOutputReadLine();
                 node.process.BeginErrorReadLine();
@@ -791,6 +808,14 @@ public sealed partial class ServerDeploymentRegistryTests
             {
                 await node.TerminateAndDisposeAsync();
                 throw;
+            }
+
+            static void ProcessErrors(NodeProcess node, DataReceivedEventArgs line)
+            {
+                lock (node.errors)
+                {
+                    node.errors.AppendLine(line.Data);
+                }
             }
         }
 
@@ -868,8 +893,13 @@ public sealed partial class ServerDeploymentRegistryTests
                 }
                 catch (OperationCanceledException)
                 {
-                    throw new TimeoutException($"Timed out waiting for {expectedCount} matching events from the Node worker. Events: {string.Join(" ", this.Events.Select(static e => e.GetRawText()))} Errors: {this.Errors()}");
+                    HandleOperationCanceledException(expectedCount);
                 }
+            }
+
+            void HandleOperationCanceledException(int expectedCount)
+            {
+                throw new TimeoutException($"Timed out waiting for {expectedCount} matching events from the Node worker. Events: {string.Join(" ", this.Events.Select(static e => e.GetRawText()))} Errors: {this.Errors()}");
             }
         }
 
@@ -895,8 +925,13 @@ public sealed partial class ServerDeploymentRegistryTests
                 }
                 catch (OperationCanceledException)
                 {
-                    throw new TimeoutException($"No matching event from the Node worker. Events: {string.Join(" ", this.Events.Select(static e => e.GetRawText()))} Errors: {this.Errors()}");
+                    HandleOperationCanceledException();
                 }
+            }
+
+            void HandleOperationCanceledException()
+            {
+                throw new TimeoutException($"No matching event from the Node worker. Events: {string.Join(" ", this.Events.Select(static e => e.GetRawText()))} Errors: {this.Errors()}");
             }
         }
 

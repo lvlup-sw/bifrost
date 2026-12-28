@@ -275,13 +275,26 @@ public sealed class ZeroArrowPrimitivesTests
     }
 
     [Test]
-    public async Task BoundedNdjsonFrameReader_EnforcesCumulativeLimitAndTerminalNewline()
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task BoundedNdjsonFrameReader_ExposesCompleteFramesBeforeTheCumulativeLimit(bool fragmented)
     {
-        using var stream = new ByteAtATimeStream("a\nb\nc\n"u8.ToArray());
+        var payload = "a\nb\nc\n"u8.ToArray();
+        using var stream = fragmented ? new ByteAtATimeStream(payload) : new MemoryStream(payload);
         using var reader = new BoundedNdjsonFrameReader(stream, maxFrameBytes: 1, maxTotalBytes: 4);
-        await Assert.That(await reader.ReadNextFrameAsync()).IsNotNull();
-        await Assert.That(await reader.ReadNextFrameAsync()).IsNotNull();
+        var first = await reader.ReadNextFrameAsync();
+        await Assert.That(Encoding.UTF8.GetString(first!.Value.Span)).IsEqualTo("a");
+        var second = await reader.ReadNextFrameAsync();
+        await Assert.That(Encoding.UTF8.GetString(second!.Value.Span)).IsEqualTo("b");
+        await Assert.That(stream.Position).IsEqualTo(4L);
+        await Assert.That(reader.TotalBytesRead).IsEqualTo(4L);
         await Assert.That(async () => await reader.ReadNextFrameAsync()).Throws<InvalidDataException>();
+        await Assert.That(stream.Position).IsEqualTo(5L);
+    }
+
+    [Test]
+    public async Task BoundedNdjsonFrameReader_RejectsMissingTerminalNewline()
+    {
         using var tail = new MemoryStream("a"u8.ToArray());
         using var strict = new BoundedNdjsonFrameReader(tail, maxFrameBytes: 1, requireTrailingNewline: true);
         await Assert.That(async () => await strict.ReadNextFrameAsync()).Throws<InvalidDataException>();
@@ -640,6 +653,62 @@ public sealed class ZeroArrowPrimitivesTests
     }
 
     [Test]
+    public async Task TheFirstCycleFollowsDeclarationOrderThroughAnAcyclicRoot()
+    {
+        string[] nodes = ["root", "b", "c"];
+        string[] b = ["b"];
+        string[] c = ["c"];
+
+        bool found = DirectedCycleDetector.TryFindCycle(nodes, node => node == "b" ? b : c, out var path);
+
+        await Assert.That(found).IsTrue();
+        StrictSequenceAssert.Equal(["c", "c"], path);
+    }
+
+    // A enters the cycle, D hangs off it, and C has two different ways back to itself.
+    [Test]
+    public async Task CycleWitnessesIncludeOnlyNodesThatCanReturnToThemselves()
+    {
+        string[] nodes = ["A", "B", "C", "D", "E"];
+        var edges = new Dictionary<string, string[]>
+        {
+            ["A"] = ["B"],
+            ["B"] = ["C", "D"],
+            ["C"] = ["E", "B"],
+            ["D"] = [],
+            ["E"] = ["C"],
+        };
+
+        var cycles = DirectedCycleDetector.FindCyclesByNode(nodes, n => edges[n], CancellationToken.None);
+        await Assert.That(cycles).HasCount().EqualTo(3);
+        StrictSequenceAssert.Equal(["B", "C", "B"], cycles["B"]);
+        StrictSequenceAssert.Equal(["C", "E", "C"], cycles["C"]);
+        StrictSequenceAssert.Equal(["E", "C", "E"], cycles["E"]);
+    }
+
+    [Test]
+    public async Task CycleSearchIndexesEachVertexOfADeepDiamondOnlyOnce()
+    {
+        int[] nodes = Enumerable.Range(0, 100).ToArray();
+        int[] scratch = new int[2];
+        int calls = 0;
+
+        ReadOnlySpan<int> Outgoing(int n)
+        {
+            calls++;
+            scratch[0] = (n & ~1) + 2;
+            scratch[1] = scratch[0] + 1;
+            return scratch;
+        }
+
+        var cycles = DirectedCycleDetector.FindCyclesByNode(nodes, Outgoing, CancellationToken.None);
+        await Assert.That(cycles).IsEmpty();
+        await Assert.That(calls).IsEqualTo(nodes.Length);
+        await Assert.That(() => DirectedCycleDetector.FindCyclesByNode(nodes, Outgoing, new CancellationToken(true)))
+            .Throws<OperationCanceledException>();
+    }
+
+    [Test]
     public async Task DeepCycleSearchDoesNotRecurseAndReturnsOnlyTheBackEdgePath()
     {
         const int length = 50_000;
@@ -760,13 +829,13 @@ public sealed class ZeroArrowPrimitivesTests
     {
         var clock = new ManualClock();
         DeadlineScope stale;
-        using (var original = DeadlineScope.Start(default, TimeSpan.FromMinutes(1), clock))
+        using (var original = DeadlineScope.Start(default, TimeSpan.FromMinutes(1), clock, reuseSource: true))
         {
             stale = original;
         }
 
         using var caller = new CancellationTokenSource();
-        using var next = DeadlineScope.Start(caller.Token, TimeSpan.FromMinutes(2));
+        using var next = DeadlineScope.Start(caller.Token, TimeSpan.FromMinutes(2), TimeProvider.System, reuseSource: true);
         var token = next.Token;
         stale.Dispose();
         clock.FireAll();
@@ -1070,6 +1139,31 @@ public sealed class ZeroArrowPrimitivesTests
         await Assert.That(Math.Abs(identical - 1.0) < 1e-6).IsTrue();
         await Assert.That(VectorMath.CosineSimilarity([0.0f, 0.0f], [1.0f, 1.0f])).IsEqualTo(0.0);
         await Assert.That(() => VectorMath.CosineSimilarity([1.0f], [1.0f, 2.0f])).Throws<ArgumentException>();
+    }
+
+    [Test]
+    [Arguments(DateTimeKind.Unspecified, NpgsqlDbType.Timestamp)]
+    [Arguments(DateTimeKind.Local, NpgsqlDbType.Timestamp)]
+    [Arguments(DateTimeKind.Utc, NpgsqlDbType.TimestampTz)]
+    public async Task DynamicDateTimePreservesInferredTypeAndExplicitTimestampRemainsUtc(DateTimeKind kind, NpgsqlDbType type)
+    {
+        var input = new DateTime(2025, 1, 1, 12, 0, 0, kind);
+        await using var command = new NpgsqlCommand();
+        PgParamBuilder.For(command.Parameters)
+            .Dynamic(input)
+            .Dynamic("@at", input)
+            .TimestampTz(input);
+
+        await Assert.That(command.Parameters[0].NpgsqlDbType).IsEqualTo(type);
+        await Assert.That(command.Parameters[0].Value).IsEqualTo(input);
+        await Assert.That(command.Parameters[1].NpgsqlDbType).IsEqualTo(type);
+        await Assert.That(command.Parameters[1].ParameterName).IsEqualTo("at");
+        await Assert.That(command.Parameters[1].Value).IsEqualTo(input);
+        await Assert.That(command.Parameters[2].NpgsqlDbType).IsEqualTo(NpgsqlDbType.TimestampTz);
+        var utc = (DateTime)(command.Parameters[2].Value ?? throw new InvalidOperationException("Missing instant."));
+        await Assert.That(utc.Kind).IsEqualTo(DateTimeKind.Utc);
+        var expected = kind == DateTimeKind.Local ? input.ToUniversalTime() : DateTime.SpecifyKind(input, DateTimeKind.Utc);
+        await Assert.That(utc).IsEqualTo(expected);
     }
 
     [Test]

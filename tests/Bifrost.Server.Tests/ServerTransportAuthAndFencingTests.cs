@@ -16,6 +16,7 @@ using System.Text.Json;
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
 using Bifrost.Inspector;
+using Bifrost.Postgres;
 using Bifrost.Server.Sdk;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -485,9 +486,9 @@ public sealed partial class ServerTransportAuthAndFencingTests
             await Assert.That(startResp.StatusCode).IsEqualTo(HttpStatusCode.Created);
             await step2Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-            await using (var formConn = new NpgsqlConnection(db.ConnectionString))
+            await using (var formConnScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString))
             {
-                await formConn.OpenAsync();
+                var formConn = formConnScope.Connection;
                 await using var formCmd = new NpgsqlCommand(
                     """
                     SELECT (SELECT count(*)::int FROM bifrost_server.workflow_slot WHERE tenant = 'tenant-fence' AND scope = 'fence-run-1'),
@@ -870,9 +871,9 @@ public sealed partial class ServerTransportAuthAndFencingTests
         public static async Task<PrivateDatabase> CreateAsync(string baseConnectionString)
         {
             string dbName = $"bifrost_sec_{Guid.NewGuid():N}";
-            await using (var conn = new NpgsqlConnection(baseConnectionString))
+            await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConnectionString))
             {
-                await conn.OpenAsync();
+                var conn = connScope.Connection;
                 await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), conn);
                 await cmd.ExecuteNonQueryAsync();
             }
@@ -883,14 +884,11 @@ public sealed partial class ServerTransportAuthAndFencingTests
 
         public async ValueTask DisposeAsync()
         {
-            using (var pooled = new NpgsqlConnection(this.ConnectionString))
-            {
-                NpgsqlConnection.ClearPool(pooled);
-            }
+            WorkflowConnectionScope.ClearPool(this.ConnectionString);
 
-            await using var conn = new NpgsqlConnection(this.adminConnectionString);
-            await conn.OpenAsync();
-            await using var cmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{this.dbName}\" WITH (FORCE)", conn);
+            await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.adminConnectionString);
+            var conn = connScope.Connection;
+            await using var cmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(this.dbName)} WITH (FORCE)", conn);
             await cmd.ExecuteNonQueryAsync();
         }
     }

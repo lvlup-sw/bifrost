@@ -63,7 +63,32 @@ public interface IBifrostInspectorStateProvider
 /// <param name="ActiveCount">Number of active runs currently executing at this node.</param>
 /// <param name="ParkedCount">Number of runs currently suspended for approval at this node.</param>
 /// <param name="VisitCount">Cumulative visits observed at this node.</param>
-public sealed record InspectorNodeLiveCounts(int ActiveCount, int ParkedCount, long VisitCount);
+public sealed record InspectorNodeLiveCounts(int ActiveCount, int ParkedCount, long VisitCount)
+{
+    internal static InspectorNodeLiveCounts ForNode(string key, InspectorWorkflowRunSnapshot[] runs, long visits)
+    {
+        int active = 0;
+        int parked = 0;
+        foreach (var run in runs)
+        {
+            if (!StringComparer.Ordinal.Equals(run.CurrentNode, key))
+            {
+                continue;
+            }
+
+            if (run.Status == "WaitingApproval")
+            {
+                parked++;
+            }
+            else if (run.Status == "Running")
+            {
+                active++;
+            }
+        }
+
+        return new InspectorNodeLiveCounts(active, parked, visits);
+    }
+}
 
 /// <summary>
 /// Snapshot of an individual workflow run tracked by the inspector state provider.

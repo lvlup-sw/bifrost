@@ -7,8 +7,8 @@
 using System.Data;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Kernel;
+using Bifrost.Postgres;
 using Npgsql;
-using NpgsqlTypes;
 
 namespace Bifrost.Server;
 
@@ -491,30 +491,30 @@ internal sealed partial class ServerWorkflowStore
         HashSet<(string Tenant, string Name, int Version, string Scope)>? seenRunKeys = null;
         bool sawFreshUnadmitted = false;
 
-        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        var conn = connScope.Connection;
         string? afterCarrierTenant = null;
         Guid afterCarrierWorkId = Guid.Empty;
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
             await using var carrierCmd = new PlannerPinnedCommand(ScanRecoverableCarriersSql, conn);
-            carrierCmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = pools });
-            carrierCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)afterCarrierTenant ?? DBNull.Value });
-            carrierCmd.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = afterCarrierWorkId });
-            carrierCmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = effectivePageSize });
+            PgParamBuilder.For(carrierCmd.Parameters)
+                .TextArray(pools)
+                .Text(afterCarrierTenant)
+                .Uuid(afterCarrierWorkId)
+                .Int(effectivePageSize);
 
             int pageRows = 0;
-            await using (var reader = await carrierCmd.ExecuteReaderAsync(cancellationToken))
+            await using var reader = await carrierCmd.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
             {
-                while (await reader.ReadAsync(cancellationToken))
-                {
-                    pageRows++;
-                    var (candidate, _, _) = await ReadRecoverableCandidateRowAsync(reader, cancellationToken);
-                    afterCarrierTenant = candidate.Tenant;
-                    afterCarrierWorkId = candidate.WorkId ?? Guid.Empty;
-                    (seenRunKeys ??= []).Add((candidate.Tenant, candidate.WorkflowName, candidate.WorkflowVersion, candidate.Scope));
-                    candidates.Add(candidate);
-                }
+                pageRows++;
+                var (candidate, _, _) = await ReadRecoverableCandidateRowAsync(reader, cancellationToken);
+                afterCarrierTenant = candidate.Tenant;
+                afterCarrierWorkId = candidate.WorkId ?? Guid.Empty;
+                (seenRunKeys ??= []).Add((candidate.Tenant, candidate.WorkflowName, candidate.WorkflowVersion, candidate.Scope));
+                candidates.Add(candidate);
             }
 
             if (pageRows < effectivePageSize)
@@ -523,59 +523,49 @@ internal sealed partial class ServerWorkflowStore
             }
         }
 
-        if (shouldScanUnadmitted)
+        if (!shouldScanUnadmitted) return (candidates, false);
+
+        string? afterTenant = null;
+        string? afterWfName = null;
+        int? afterWfVer = null;
+        string? afterScope = null;
+
+        while (true)
         {
-            string? afterTenant = null;
-            string? afterWfName = null;
-            int? afterWfVer = null;
-            string? afterScope = null;
+            cancellationToken.ThrowIfCancellationRequested();
+            await using var cmd = new PlannerPinnedCommand(ScanUnadmittedCheckpointsSql, conn);
+            PgParamBuilder.For(cmd.Parameters)
+                .TextArray(pools)
+                .Interval(checkpointGrace)
+                .Text(afterTenant)
+                .Text(afterWfName)
+                .Int(afterWfVer)
+                .Text(afterScope)
+                .Int(effectivePageSize)
+                .TimestampTz(unadmittedStartedBeforeUtc);
 
-            while (true)
+            int pageRows = 0;
+            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                await using var cmd = new PlannerPinnedCommand(ScanUnadmittedCheckpointsSql, conn);
-                cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = pools });
-                cmd.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = checkpointGrace });
-                cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)afterTenant ?? DBNull.Value });
-                cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)afterWfName ?? DBNull.Value });
-                cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = afterWfVer is { } v ? v : DBNull.Value });
-                cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)afterScope ?? DBNull.Value });
-                cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = effectivePageSize });
-                cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = unadmittedStartedBeforeUtc is { } cutoff ? cutoff : DBNull.Value });
+                pageRows++;
+                var (candidate, checkpointStale, hasOpenIntent) = await ReadRecoverableCandidateRowAsync(reader, cancellationToken);
+                afterTenant = candidate.Tenant;
+                afterWfName = candidate.WorkflowName;
+                afterWfVer = candidate.WorkflowVersion;
+                afterScope = candidate.Scope;
 
-                int pageRows = 0;
-                await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken))
-                {
-                    while (await reader.ReadAsync(cancellationToken))
-                    {
-                        pageRows++;
-                        var (candidate, checkpointStale, hasOpenIntent) = await ReadRecoverableCandidateRowAsync(reader, cancellationToken);
-                        afterTenant = candidate.Tenant;
-                        afterWfName = candidate.WorkflowName;
-                        afterWfVer = candidate.WorkflowVersion;
-                        afterScope = candidate.Scope;
+                bool stillActive = hasOpenIntent || !checkpointStale;
+                sawFreshUnadmitted |= stillActive;
+                if (stillActive) continue;
+                if (seenRunKeys is not null &&
+                    !seenRunKeys.Add((candidate.Tenant, candidate.WorkflowName, candidate.WorkflowVersion, candidate.Scope)))
+                    continue;
 
-                        if (hasOpenIntent || !checkpointStale)
-                        {
-                            sawFreshUnadmitted = true;
-                            continue;
-                        }
-
-                        if (seenRunKeys is not null &&
-                            !seenRunKeys.Add((candidate.Tenant, candidate.WorkflowName, candidate.WorkflowVersion, candidate.Scope)))
-                        {
-                            continue;
-                        }
-
-                        candidates.Add(candidate);
-                    }
-                }
-
-                if (pageRows < effectivePageSize)
-                {
-                    break;
-                }
+                candidates.Add(candidate);
             }
+
+            if (pageRows < effectivePageSize) break;
         }
 
         return (candidates, sawFreshUnadmitted);
@@ -595,17 +585,19 @@ internal sealed partial class ServerWorkflowStore
         long wfGeneration,
         CancellationToken cancellationToken)
     {
-        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        var conn = connScope.Connection;
         await using var cmd = new NpgsqlCommand(RotateLeaseForRetrySql, conn);
-        cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = tenant });
-        cmd.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = workId });
-        cmd.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = currentLeaseId });
-        cmd.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = nextLeaseId });
-        cmd.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = leaseDuration });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)wfName ?? DBNull.Value });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = wfName is not null ? wfVersion : DBNull.Value });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)wfScope ?? DBNull.Value });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = wfName is not null ? wfGeneration : DBNull.Value });
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(tenant)
+            .Uuid(workId)
+            .Uuid(currentLeaseId)
+            .Uuid(nextLeaseId)
+            .Interval(leaseDuration)
+            .Text(wfName)
+            .Int(wfName is not null ? wfVersion : null)
+            .Text(wfScope)
+            .BigInt(wfName is not null ? wfGeneration : null);
 
         object? scalar = await cmd.ExecuteScalarAsync(cancellationToken);
         return scalar switch
@@ -636,7 +628,8 @@ internal sealed partial class ServerWorkflowStore
         TimeSpan leaseDuration,
         CancellationToken cancellationToken)
     {
-        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        var conn = connScope.Connection;
         await using var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         await using (var lockRun = new NpgsqlCommand(
             """
@@ -655,11 +648,12 @@ internal sealed partial class ServerWorkflowStore
             conn,
             tx))
         {
-            lockRun.Parameters.AddWithValue(tenant);
-            lockRun.Parameters.AddWithValue(run.WorkflowName);
-            lockRun.Parameters.AddWithValue(run.WorkflowVersion);
-            lockRun.Parameters.AddWithValue(run.Scope);
-            lockRun.Parameters.AddWithValue(run.Generation);
+            PgParamBuilder.For(lockRun.Parameters)
+                .Text(tenant)
+                .Text(run.WorkflowName)
+                .Int(run.WorkflowVersion)
+                .Text(run.Scope)
+                .BigInt(run.Generation);
             if (await lockRun.ExecuteScalarAsync(cancellationToken) is null)
             {
                 return (null, false);
@@ -676,9 +670,10 @@ internal sealed partial class ServerWorkflowStore
             conn,
             tx))
         {
-            lockIntent.Parameters.AddWithValue(tenant);
-            lockIntent.Parameters.AddWithValue(workId);
-            lockIntent.Parameters.AddWithValue(leaseId);
+            PgParamBuilder.For(lockIntent.Parameters)
+                .Text(tenant)
+                .Uuid(workId)
+                .Uuid(leaseId);
             if (await lockIntent.ExecuteScalarAsync(cancellationToken) is null)
             {
                 return (null, false);
@@ -702,11 +697,12 @@ internal sealed partial class ServerWorkflowStore
             """,
             conn,
             tx);
-        end.Parameters.AddWithValue(tenant);
-        end.Parameters.AddWithValue(workId);
-        end.Parameters.AddWithValue(leaseId);
-        end.Parameters.AddWithValue(nextLeaseId);
-        end.Parameters.AddWithValue(NpgsqlDbType.Interval, leaseDuration);
+        PgParamBuilder.For(end.Parameters)
+            .Text(tenant)
+            .Uuid(workId)
+            .Uuid(leaseId)
+            .Uuid(nextLeaseId)
+            .Interval(leaseDuration);
         DateTimeOffset expiresAt;
         await using (var reader = await end.ExecuteReaderAsync(cancellationToken))
         {
@@ -718,7 +714,7 @@ internal sealed partial class ServerWorkflowStore
             expiresAt = await reader.GetFieldValueAsync<DateTimeOffset>(0, cancellationToken);
         }
 
-        await tx.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(tx, cancellationToken);
         return (expiresAt, false);
     }
 
@@ -732,7 +728,8 @@ internal sealed partial class ServerWorkflowStore
         string updatedPayload,
         CancellationToken cancellationToken)
     {
-        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        var conn = connScope.Connection;
         await using var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
 
         await using (var lockRunCmd = new NpgsqlCommand(
@@ -751,12 +748,13 @@ internal sealed partial class ServerWorkflowStore
             conn,
             tx))
         {
-            lockRunCmd.Parameters.AddWithValue(candidate.Tenant);
-            lockRunCmd.Parameters.AddWithValue(candidate.WorkflowName);
-            lockRunCmd.Parameters.AddWithValue(candidate.WorkflowVersion);
-            lockRunCmd.Parameters.AddWithValue(candidate.Scope);
-            lockRunCmd.Parameters.AddWithValue(candidate.Generation);
-            lockRunCmd.Parameters.AddWithValue(candidate.Revision);
+            PgParamBuilder.For(lockRunCmd.Parameters)
+                .Text(candidate.Tenant)
+                .Text(candidate.WorkflowName)
+                .Int(candidate.WorkflowVersion)
+                .Text(candidate.Scope)
+                .BigInt(candidate.Generation)
+                .Int(candidate.Revision);
             if (await lockRunCmd.ExecuteScalarAsync(cancellationToken) is null)
             {
                 await tx.RollbackAsync(cancellationToken);
@@ -766,9 +764,10 @@ internal sealed partial class ServerWorkflowStore
 
         await using (var lockCmd = new NpgsqlCommand(LockExpiredOrYieldedIntentForRecoverySql, conn, tx))
         {
-            lockCmd.Parameters.AddWithValue(candidate.Tenant);
-            lockCmd.Parameters.AddWithValue(workId);
-            lockCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = (object?)candidate.PriorLeaseId ?? DBNull.Value });
+            PgParamBuilder.For(lockCmd.Parameters)
+                .Text(candidate.Tenant)
+                .Uuid(workId)
+                .Uuid(candidate.PriorLeaseId);
             await using var lockReader = await lockCmd.ExecuteReaderAsync(cancellationToken);
             if (!await lockReader.ReadAsync(cancellationToken))
             {
@@ -786,7 +785,7 @@ internal sealed partial class ServerWorkflowStore
         if (unconfirmed)
         {
             await QuarantineRecoveredWorkflowInTransactionAsync(tx, candidate, workId, cancellationToken);
-            await tx.CommitAsync(cancellationToken);
+            await FencedCommit.CommitOnceAsync(tx, cancellationToken);
             return RecoveredIntentClaimResult.Quarantined();
         }
 
@@ -794,11 +793,12 @@ internal sealed partial class ServerWorkflowStore
         DateTimeOffset expiresAt;
         await using (var claimCmd = new NpgsqlCommand(RotateLockedRecoveredIntentSql, conn, tx))
         {
-            claimCmd.Parameters.AddWithValue(candidate.Tenant);
-            claimCmd.Parameters.AddWithValue(workId);
-            claimCmd.Parameters.AddWithValue(newLeaseId);
-            claimCmd.Parameters.AddWithValue(leaseDuration);
-            claimCmd.Parameters.AddWithValue(updatedPayload);
+            PgParamBuilder.For(claimCmd.Parameters)
+                .Text(candidate.Tenant)
+                .Uuid(workId)
+                .Uuid(newLeaseId)
+                .Interval(leaseDuration)
+                .Text(updatedPayload);
 
             await using var reader = await claimCmd.ExecuteReaderAsync(cancellationToken);
             if (!await reader.ReadAsync(cancellationToken))
@@ -828,19 +828,20 @@ internal sealed partial class ServerWorkflowStore
             conn,
             tx))
         {
-            bumpRunAttemptCmd.Parameters.AddWithValue(candidate.Tenant);
-            bumpRunAttemptCmd.Parameters.AddWithValue(candidate.WorkflowName);
-            bumpRunAttemptCmd.Parameters.AddWithValue(candidate.WorkflowVersion);
-            bumpRunAttemptCmd.Parameters.AddWithValue(candidate.Scope);
-            bumpRunAttemptCmd.Parameters.AddWithValue(candidate.Generation);
-            bumpRunAttemptCmd.Parameters.AddWithValue(candidate.Revision);
+            PgParamBuilder.For(bumpRunAttemptCmd.Parameters)
+                .Text(candidate.Tenant)
+                .Text(candidate.WorkflowName)
+                .Int(candidate.WorkflowVersion)
+                .Text(candidate.Scope)
+                .BigInt(candidate.Generation)
+                .Int(candidate.Revision);
             if (await bumpRunAttemptCmd.ExecuteScalarAsync(cancellationToken) is int storedAttempt)
             {
                 recoveredAttempt = storedAttempt;
             }
         }
 
-        await tx.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(tx, cancellationToken);
         return RecoveredIntentClaimResult.Claimed(admittedAt, expiresAt, recoveredAttempt);
     }
 
@@ -853,14 +854,16 @@ internal sealed partial class ServerWorkflowStore
         string? resultRef,
         string? reason)
     {
-        await using var conn = await dataSource.OpenConnectionAsync(CancellationToken.None);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, CancellationToken.None);
+        var conn = connScope.Connection;
         await using var cmd = new NpgsqlCommand(CompleteRecoveredIntentSql, conn);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(doneWorkId);
-        cmd.Parameters.AddWithValue(doneLeaseId);
-        cmd.Parameters.AddWithValue(kindCode);
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)resultRef ?? DBNull.Value });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)reason ?? DBNull.Value });
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(tenant)
+            .Uuid(doneWorkId)
+            .Uuid(doneLeaseId)
+            .SmallInt(kindCode)
+            .Text(resultRef)
+            .Text(reason);
         await cmd.ExecuteNonQueryAsync(CancellationToken.None);
     }
 
@@ -873,7 +876,8 @@ internal sealed partial class ServerWorkflowStore
         string allocatorOperationKey,
         CancellationToken cancellationToken)
     {
-        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        var conn = connScope.Connection;
         await using var existsCmd = candidate.IntentPool is not null
             ? new NpgsqlCommand(
                 """
@@ -897,18 +901,19 @@ internal sealed partial class ServerWorkflowStore
                 LIMIT 1
                 """,
                 conn);
-        existsCmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = candidate.Tenant });
+        PgParamBuilder.For(existsCmd.Parameters).Text(candidate.Tenant);
         if (candidate.IntentPool is { } poolParam)
         {
-            existsCmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = poolParam });
+            PgParamBuilder.For(existsCmd.Parameters).Text(poolParam);
         }
         else
         {
-            existsCmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = recoverablePools });
+            PgParamBuilder.For(existsCmd.Parameters).TextArray(recoverablePools);
         }
 
-        existsCmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = allocatorScope });
-        existsCmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = allocatorOperationKey });
+        PgParamBuilder.For(existsCmd.Parameters)
+            .Text(allocatorScope)
+            .Text(allocatorOperationKey);
         if (await existsCmd.ExecuteScalarAsync(cancellationToken) is not string matchedPool)
         {
             return UnadmittedCheckResult.Missing;
@@ -962,18 +967,19 @@ internal sealed partial class ServerWorkflowStore
             FROM quarantined
             """,
             conn);
-        command.Parameters.AddWithValue(candidate.Tenant);
-        command.Parameters.AddWithValue(string.IsNullOrEmpty(resolvedPool) ? (candidate.IntentPool ?? defaultPool) : resolvedPool);
-        command.Parameters.AddWithValue(allocatorScope);
-        command.Parameters.AddWithValue(allocatorOperationKey);
-        command.Parameters.AddWithValue(candidate.Generation);
-        command.Parameters.AddWithValue(invocationId);
-        command.Parameters.AddWithValue(workId);
-        command.Parameters.AddWithValue(candidate.WorkflowName);
-        command.Parameters.AddWithValue(candidate.WorkflowVersion);
-        command.Parameters.AddWithValue(candidate.Scope);
-        command.Parameters.AddWithValue(candidate.Revision);
-        command.Parameters.AddWithValue(candidate.CheckpointEffectScope!);
+        PgParamBuilder.For(command.Parameters)
+            .Text(candidate.Tenant)
+            .Text(string.IsNullOrEmpty(resolvedPool) ? (candidate.IntentPool ?? defaultPool) : resolvedPool)
+            .Text(allocatorScope)
+            .Text(allocatorOperationKey)
+            .BigInt(candidate.Generation)
+            .Uuid(invocationId)
+            .Uuid(workId)
+            .Text(candidate.WorkflowName)
+            .Int(candidate.WorkflowVersion)
+            .Text(candidate.Scope)
+            .Int(candidate.Revision)
+            .Text(candidate.CheckpointEffectScope!);
         return await command.ExecuteNonQueryAsync(cancellationToken) == 1
             ? UnadmittedCheckResult.Quarantined
             : UnadmittedCheckResult.Exists;
@@ -985,9 +991,10 @@ internal sealed partial class ServerWorkflowStore
         CancellationToken cancellationToken)
     {
         var runs = new List<(string Tenant, string Name, int Version, string Scope)>();
-        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        var conn = connScope.Connection;
         await using var cmd = new PlannerPinnedCommand(ScanUnnamedWaitsWithSignalsSql, conn);
-        cmd.Parameters.AddWithValue(untypedSignalWaitName);
+        PgParamBuilder.For(cmd.Parameters).Text(untypedSignalWaitName);
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
@@ -1004,13 +1011,15 @@ internal sealed partial class ServerWorkflowStore
         CancellationToken cancellationToken)
     {
         var page = new List<ServerWorkflowRuntime.UnadoptedWait>(pageSize);
-        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        var conn = connScope.Connection;
         await using var cmd = new PlannerPinnedCommand(ScanUnadoptedWaitsSql, conn);
-        cmd.Parameters.AddWithValue(after.Tenant);
-        cmd.Parameters.AddWithValue(after.Name);
-        cmd.Parameters.AddWithValue(after.Version);
-        cmd.Parameters.AddWithValue(after.Scope);
-        cmd.Parameters.AddWithValue(pageSize);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(after.Tenant)
+            .Text(after.Name)
+            .Int(after.Version)
+            .Text(after.Scope)
+            .Int(pageSize);
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
@@ -1018,10 +1027,10 @@ internal sealed partial class ServerWorkflowStore
                 reader.GetString(0),
                 new WorkflowKernel.Run(reader.GetString(1), reader.GetInt32(2), reader.GetString(3), reader.GetString(4), reader.GetString(5), reader.GetInt64(6)),
                 reader.GetInt32(7),
-                await reader.IsDBNullAsync(8, cancellationToken) ? null : reader.GetString(8),
+                PgRowReader.Over(reader).StringOrNull(8),
                 await reader.GetFieldValueAsync<DateTimeOffset>(9, cancellationToken),
-                await reader.IsDBNullAsync(10, cancellationToken) ? null : reader.GetString(10),
-                await reader.IsDBNullAsync(11, cancellationToken) ? "{}" : reader.GetString(11)));
+                PgRowReader.Over(reader).StringOrNull(10),
+                PgRowReader.Over(reader).IsNull(11) ? "{}" : reader.GetString(11)));
         }
 
         return page;
@@ -1057,9 +1066,10 @@ internal sealed partial class ServerWorkflowStore
             conn,
             tx))
         {
-            quarantineIntent.Parameters.AddWithValue(candidate.Tenant);
-            quarantineIntent.Parameters.AddWithValue(workId);
-            quarantineIntent.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = (object?)candidate.PriorLeaseId ?? DBNull.Value });
+            PgParamBuilder.For(quarantineIntent.Parameters)
+                .Text(candidate.Tenant)
+                .Uuid(workId)
+                .Uuid(candidate.PriorLeaseId);
             await quarantineIntent.ExecuteNonQueryAsync(cancellationToken);
         }
 
@@ -1080,11 +1090,12 @@ internal sealed partial class ServerWorkflowStore
             """,
             conn,
             tx);
-        quarantineRun.Parameters.AddWithValue(candidate.Tenant);
-        quarantineRun.Parameters.AddWithValue(candidate.WorkflowName);
-        quarantineRun.Parameters.AddWithValue(candidate.WorkflowVersion);
-        quarantineRun.Parameters.AddWithValue(candidate.Scope);
-        quarantineRun.Parameters.AddWithValue(candidate.Generation);
+        PgParamBuilder.For(quarantineRun.Parameters)
+            .Text(candidate.Tenant)
+            .Text(candidate.WorkflowName)
+            .Int(candidate.WorkflowVersion)
+            .Text(candidate.Scope)
+            .BigInt(candidate.Generation);
         await quarantineRun.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -1101,21 +1112,21 @@ internal sealed partial class ServerWorkflowStore
         long generation = reader.GetInt64(6);
         int revision = reader.GetInt32(7);
         bool checkpointStale = reader.GetBoolean(8);
-        Guid? invocationId = await reader.IsDBNullAsync(9, cancellationToken) ? null : reader.GetGuid(9);
-        Guid? workId = await reader.IsDBNullAsync(10, cancellationToken) ? null : reader.GetGuid(10);
-        Guid? priorLeaseId = await reader.IsDBNullAsync(11, cancellationToken) ? null : reader.GetGuid(11);
-        DateTimeOffset? admittedAt = await reader.IsDBNullAsync(12, cancellationToken)
+        Guid? invocationId = PgRowReader.Over(reader).GuidOrNull(9);
+        Guid? workId = PgRowReader.Over(reader).GuidOrNull(10);
+        Guid? priorLeaseId = PgRowReader.Over(reader).GuidOrNull(11);
+        DateTimeOffset? admittedAt = PgRowReader.Over(reader).IsNull(12)
             ? null
             : await reader.GetFieldValueAsync<DateTimeOffset>(12, cancellationToken);
-        string? intentPayloadJson = await reader.IsDBNullAsync(13, cancellationToken) ? null : reader.GetString(13);
-        bool leaseRecoverable = !await reader.IsDBNullAsync(14, cancellationToken) && reader.GetBoolean(14);
-        bool hasOpenIntent = !await reader.IsDBNullAsync(15, cancellationToken) && reader.GetBoolean(15);
-        string? checkpointNodeKey = await reader.IsDBNullAsync(16, cancellationToken) ? null : reader.GetString(16);
-        string? checkpointEffectScope = await reader.IsDBNullAsync(17, cancellationToken) ? null : reader.GetString(17);
-        string? checkpointStateJson = await reader.IsDBNullAsync(18, cancellationToken) ? null : reader.GetString(18);
-        string? checkpointLoopsJson = await reader.IsDBNullAsync(19, cancellationToken) ? null : reader.GetString(19);
-        string? checkpointStagedJson = await reader.IsDBNullAsync(20, cancellationToken) ? null : reader.GetString(20);
-        string? intentPool = await reader.IsDBNullAsync(21, cancellationToken) ? null : reader.GetString(21);
+        string? intentPayloadJson = PgRowReader.Over(reader).StringOrNull(13);
+        bool leaseRecoverable = !PgRowReader.Over(reader).IsNull(14) && reader.GetBoolean(14);
+        bool hasOpenIntent = !PgRowReader.Over(reader).IsNull(15) && reader.GetBoolean(15);
+        string? checkpointNodeKey = PgRowReader.Over(reader).StringOrNull(16);
+        string? checkpointEffectScope = PgRowReader.Over(reader).StringOrNull(17);
+        string? checkpointStateJson = PgRowReader.Over(reader).StringOrNull(18);
+        string? checkpointLoopsJson = PgRowReader.Over(reader).StringOrNull(19);
+        string? checkpointStagedJson = PgRowReader.Over(reader).StringOrNull(20);
+        string? intentPool = PgRowReader.Over(reader).StringOrNull(21);
 
         var candidate = new ServerWorkflowRuntime.RecoverableWorkflowCandidate(
             Tenant: tenant,

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 
+using Bifrost.Buffers;
 using Bifrost.Contracts;
 using Bifrost.Transport;
 
@@ -69,8 +70,7 @@ public sealed class BifrostEffectFreeRerunClient
             throw new HttpRequestException("The server did not return the expected replacement receipt.");
         }
 
-        await response.Content.LoadIntoBufferAsync(MaxResponseBytes, cancellationToken);
-        var receipt = RerunLineageHttpProtocol.ReadReceipt(await response.Content.ReadAsByteArrayAsync(cancellationToken));
+        var receipt = RerunLineageHttpProtocol.ReadReceipt(await BoundedStreamReader.ReadContentAsync(response.Content, MaxResponseBytes, cancellationToken));
         if (!RerunLineageHttpProtocol.Matches(job, parentWorkId, decisionId, request.ExpectedRevision, receipt))
         {
             throw new HttpRequestException("The server returned a replacement receipt for a different or invalid decision.");

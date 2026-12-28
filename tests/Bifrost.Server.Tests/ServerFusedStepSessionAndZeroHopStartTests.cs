@@ -10,6 +10,7 @@ using System.Net.Http.Headers;
 using System.Text.Json;
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
+using Bifrost.Postgres;
 using Bifrost.Server.Sdk;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -217,26 +218,28 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
             registerStartDescriptor: true,
             customStepHook: async (ctx, req, ct) =>
             {
-                if (req.StepOrdinal == 2)
+                if (req.StepOrdinal != 2)
                 {
-                    int attemptOrd = Interlocked.Increment(ref step2Attempts);
-                    int memoVal = await ctx.RunAsync(
-                        "step2-submemo",
-                        _ =>
-                        {
-                            Interlocked.Increment(ref memoExecutions);
-                            return ValueTask.FromResult(42);
-                        },
-                        cancellationToken: ct);
-                    if (memoVal != 42)
-                    {
-                        throw new InvalidOperationException("Unexpected memo value.");
-                    }
+                    return;
+                }
 
-                    if (attemptOrd == 1)
+                int attemptOrd = Interlocked.Increment(ref step2Attempts);
+                int memoVal = await ctx.RunAsync(
+                    "step2-submemo",
+                    _ =>
                     {
-                        throw new InvalidOperationException("Simulated transient step-2 failure.");
-                    }
+                        Interlocked.Increment(ref memoExecutions);
+                        return ValueTask.FromResult(42);
+                    },
+                    cancellationToken: ct);
+                if (memoVal != 42)
+                {
+                    throw new InvalidOperationException("Unexpected memo value.");
+                }
+
+                if (attemptOrd == 1)
+                {
+                    throw new InvalidOperationException("Simulated transient step-2 failure.");
                 }
             }));
 
@@ -270,18 +273,20 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
             registerStartDescriptor: true,
             customStepHook: async (_, req, ct) =>
             {
-                if (req.StepOrdinal == 2)
+                if (req.StepOrdinal != 2)
                 {
-                    step2Entered.TrySetResult();
-                    try
-                    {
-                        await Task.Delay(TimeSpan.FromSeconds(30), ct);
-                    }
-                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                    {
-                        step2Cancelled.TrySetResult();
-                        throw;
-                    }
+                    return;
+                }
+
+                step2Entered.TrySetResult();
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(30), ct);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    step2Cancelled.TrySetResult();
+                    throw;
                 }
             }));
 
@@ -350,12 +355,14 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
             },
             onStep2ScopeHook: async (scope, ct) =>
             {
-                if (string.Equals(scope, "pooled-cancel-run", StringComparison.Ordinal))
+                if (!string.Equals(scope, "pooled-cancel-run", StringComparison.Ordinal))
                 {
-                    using var registration = ct.Register(() => pauseCancelled.TrySetResult());
-                    pauseEntered.TrySetResult();
-                    await Task.Delay(TimeSpan.FromSeconds(30), ct);
+                    return;
                 }
+
+                using var registration = ct.Register(() => pauseCancelled.TrySetResult());
+                pauseEntered.TrySetResult();
+                await Task.Delay(TimeSpan.FromSeconds(30), ct);
             }));
 
         using var client = CreateHttp2Client(server.BaseUri, "tenant-reusable");
@@ -476,7 +483,7 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
         var baseConn = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN");
         Skip.When(string.IsNullOrEmpty(baseConn), "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
         await using var db = await PrivateDatabase.CreateAsync(baseConn!);
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         await ServerWorkflowRuntime.InitializeStorageAsync(source, defaultPool: "default");
         await ServerWorkflowRuntime.InitializeStorageAsync(source, defaultPool: "default");
         var limits = new Bifrost.Durable.Allocation.AllocationLimits
@@ -533,8 +540,8 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
         var dispatcher = server.App.Services.GetRequiredKeyedService<Bifrost.Durable.Allocation.PostgresWorkDispatcher>("default");
         var executor = server.App.Services.GetRequiredService<HttpStepExecutor>();
 
-        await using var conn = new NpgsqlConnection(db.ConnectionString);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString);
+        var conn = connScope.Connection;
         await using var install = new NpgsqlCommand(
             """
             CREATE TABLE legacy_writes (relation_name text);
@@ -1001,9 +1008,9 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
         public static async Task<PrivateDatabase> CreateAsync(string baseConnectionString)
         {
             string dbName = $"bifrost_fused_{Guid.NewGuid():N}";
-            await using (var conn = new NpgsqlConnection(baseConnectionString))
+            await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConnectionString))
             {
-                await conn.OpenAsync();
+                var conn = connScope.Connection;
                 await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), conn);
                 await cmd.ExecuteNonQueryAsync();
             }
@@ -1014,14 +1021,11 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
 
         public async ValueTask DisposeAsync()
         {
-            using (var pooled = new NpgsqlConnection(this.ConnectionString))
-            {
-                NpgsqlConnection.ClearPool(pooled);
-            }
+            WorkflowConnectionScope.ClearPool(this.ConnectionString);
 
-            await using var conn = new NpgsqlConnection(this.adminConnectionString);
-            await conn.OpenAsync();
-            await using var cmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{this.dbName}\" WITH (FORCE)", conn);
+            await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.adminConnectionString);
+            var conn = connScope.Connection;
+            await using var cmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(this.dbName)} WITH (FORCE)", conn);
             await cmd.ExecuteNonQueryAsync();
         }
     }
