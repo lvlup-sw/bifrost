@@ -1530,9 +1530,13 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             return;
         }
 
-        var warmed = this.topology is null
+        await this.InstallWarmSessionsAsync(this.topology is null
             ? await this.OpenBatchSessionAsync(warmPlpgsqlPlans: true, cancellationToken)
-            : await this.OpenShardSessionsAsync(cancellationToken);
+            : await this.OpenShardSessionsAsync(cancellationToken));
+    }
+
+    private async ValueTask InstallWarmSessionsAsync(WarmSessions? warmed)
+    {
         if (warmed is not null && Interlocked.CompareExchange(ref this.warmSessions, warmed, null) is not null)
         {
             await warmed.DisposeAsync();
@@ -1655,6 +1659,8 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
 
         public void SetConnection(int index, WorkflowConnectionScope scope) => this.Connections[index] = scope;
 
+        public void SetSession(int index, PreparedShardSession session) => this.Sessions[index] = session;
+
         public WarmSessions DetachToWarmSessions()
         {
             this.detached = true;
@@ -1752,7 +1758,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             PostgresAllocator.EnsurePoolShardsSql,
             EnsurePoolShardsParameterTypes,
             cancellationToken);
-        shardScope.Sessions[slot] = await PreparedShardSession.CreateAsync(
+        shardScope.SetSession(slot, await PreparedShardSession.CreateAsync(
             conn,
             this.pool,
             slot,
@@ -1762,7 +1768,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             this.options.AsynchronousGrantCommit,
             cancellationToken,
             warmPlpgsqlPlans: true,
-            shardCount: expectedShards);
+            shardCount: expectedShards));
     }
 
     private async Task PrepareShardSessionsAsync(
@@ -1800,7 +1806,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             shardScope.SetConnection(shard, await WorkflowConnectionScope.OpenDedicatedAsync(this.dataSource, cancellationToken));
         }
 
-        shardScope.Sessions[shard] = await PreparedShardSession.CreateAsync(
+        shardScope.SetSession(shard, await PreparedShardSession.CreateAsync(
             shardScope.Connections[shard].Connection,
             this.pool,
             shard,
@@ -1810,19 +1816,26 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             this.options.AsynchronousGrantCommit,
             cancellationToken,
             warmPlpgsqlPlans,
-            shardCount);
+            shardCount));
     }
 
-    private static async ValueTask DisposeShardSessionsAsync(WorkflowConnectionScope[] connections, PreparedShardSession?[] sessions)
+    private static ValueTask DisposeShardSessionsAsync(WorkflowConnectionScope[] connections, PreparedShardSession?[] sessions)
     {
-        for (int s = 0; s < connections.Length; s++)
+        var releases = new Task[connections.Length];
+        for (int index = 0; index < connections.Length; index++)
         {
-            if (sessions[s] is { } session)
-            {
-                await session.DisposeAsync();
-            }
+            releases[index] = DisposeShardSlotAsync(connections[index], sessions[index]);
+        }
 
-            await connections[s].DisposeAsync();
+        return new ValueTask(Task.WhenAll(releases));
+    }
+
+    private static async Task DisposeShardSlotAsync(WorkflowConnectionScope connection, PreparedShardSession? session)
+    {
+        await using var releaseConnection = connection;
+        if (session is not null)
+        {
+            await session.DisposeAsync();
         }
     }
 
@@ -1857,9 +1870,8 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         await using var wakeScope = !stopWhenDrained && this.wakeNotifier is not null
             ? this.wakeNotifier.AcquireScope()
             : null;
-        var warmed = this.TakeWarmSessions() ?? await this.OpenBatchSessionAsync(warmPlpgsqlPlans: false, cancellationToken);
-        await using var connection = warmed!.Connections[0];
-        await using var session = warmed.BatchSession!;
+        await using var warmed = this.TakeWarmSessions() ?? await this.OpenBatchSessionAsync(warmPlpgsqlPlans: false, cancellationToken);
+        var session = warmed?.BatchSession ?? throw new InvalidOperationException("Expected a prepared batch session.");
 
         var workChannel = Channel.CreateUnbounded<AllocatedWorkGrant>(new UnboundedChannelOptions
         {
@@ -2930,9 +2942,14 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         long? expectedCompletions,
         CancellationToken cancellationToken)
     {
-        if (this.TakeWarmSessions() is { ShardSessions: { } warmShardSessions } warmedShards)
+        if (Interlocked.Exchange(ref this.warmSessions, null) is { } warmed)
         {
-            return ShardSessionArrayScope.AdoptWarmed(warmedShards, warmShardSessions);
+            if (warmed.ShardSessions is { } sessions)
+            {
+                return ShardSessionArrayScope.AdoptWarmed(warmed, sessions);
+            }
+
+            await warmed.DisposeAsync();
         }
 
         await using var primaryScope = new BatchSessionOpenScope(
@@ -5108,20 +5125,21 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             int expandedKeyCap = PostgresAllocator.GetRelaxedShardKeyCapacity(collapsedKeyCap, shardIndex, shardCount);
             TimeSpan retention = limits.ReceiptRetention ?? TimeSpan.Zero;
 
-            var grant = new NpgsqlCommand(
+            await using var commands = new SessionCommands<NpgsqlCommand>();
+            commands.Add(new NpgsqlCommand(
                 asynchronousGrantCommit ? PostgresAllocator.WithAsynchronousCommit(PostgresAllocator.GrantRelaxedShardSql) : PostgresAllocator.GrantRelaxedShardSql,
-                connection);
+                connection), out var grant);
             grant.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
             grant.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = shardIndex });
             var grantWanted = new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = 1 };
             grant.Parameters.Add(grantWanted);
             var grantKeyCap = AddShardPolicyParameters(grant, expandedKeyCap, retention, limits.MaximumAdmissionWindow, leaseDuration);
 
-            var complete = new NpgsqlCommand(PostgresAllocator.CompleteRelaxedShardSql, connection);
+            commands.Add(new NpgsqlCommand(PostgresAllocator.CompleteRelaxedShardSql, connection), out var complete);
             var completeSegments = AddCompletionSegmentParameters(complete);
             complete.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
 
-            var handoff = new NpgsqlCommand(PostgresAllocator.HandoffRelaxedShardSql, connection);
+            commands.Add(new NpgsqlCommand(PostgresAllocator.HandoffRelaxedShardSql, connection), out var handoff);
             var handoffSegments = AddCompletionSegmentParameters(handoff);
             handoff.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
             handoff.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = shardIndex });
@@ -5130,10 +5148,10 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             handoff.Parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = false });
             var handoffKeyCap = AddShardPolicyParameters(handoff, expandedKeyCap, retention, limits.MaximumAdmissionWindow, leaseDuration);
 
-            var pending = new NpgsqlCommand(PostgresAllocator.PoolHasPendingSql, connection);
+            commands.Add(new NpgsqlCommand(PostgresAllocator.PoolHasPendingSql, connection), out var pending);
             pending.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
 
-            var collapse = new NpgsqlCommand(PostgresAllocator.SetRelaxedCollapseSql, connection);
+            commands.Add(new NpgsqlCommand(PostgresAllocator.SetRelaxedCollapseSql, connection), out var collapse);
             collapse.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
             var collapseParam = new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = false };
             collapse.Parameters.Add(collapseParam);
@@ -5148,7 +5166,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
                 await PostgresAllocator.WarmShardPlpgsqlPlansAsync(connection, cancellationToken);
             }
 
-            return new PreparedShardSession(
+            return commands.TransferTo(new PreparedShardSession(
                 grant,
                 grantWanted,
                 grantKeyCap,
@@ -5163,7 +5181,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
                 collapseParam,
                 expandedKeyCap,
                 collapsedKeyCap,
-                initialCompletionCapacity);
+                initialCompletionCapacity));
         }
 
         public async Task ExecuteGrantAsync(
@@ -5380,6 +5398,40 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         }
     }
 
+    /// <summary>
+    /// Holds the commands while a shard or batch session is being prepared. If preparation fails,
+    /// every command created up to that point is released before the connection returns to its pool.
+    /// </summary>
+    [ResourcePrimitive]
+    private sealed class SessionCommands<T> : IAsyncDisposable
+        where T : IAsyncDisposable
+    {
+        private readonly List<T> commands = new(7);
+
+        internal void Add(T command, out T borrowed)
+        {
+            this.commands.Add(command);
+            borrowed = command;
+        }
+
+        internal TSession TransferTo<TSession>(TSession session)
+            where TSession : IAsyncDisposable
+        {
+            this.commands.Clear();
+            return session;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            for (int index = this.commands.Count - 1; index >= 0; index--)
+            {
+                await this.commands[index].DisposeAsync();
+            }
+
+            this.commands.Clear();
+        }
+    }
+
     /// <summary>Open connections and prepared sessions handed from <see cref="WarmAsync"/> to the next run.</summary>
     private sealed class WarmSessions(
         WorkflowConnectionScope[] connections,
@@ -5396,10 +5448,12 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         {
             if (this.BatchSession is { } batch)
             {
+                await using var connection = this.Connections[0];
                 await batch.DisposeAsync();
+                return;
             }
 
-            await DisposeShardSessionsAsync(this.Connections, this.ShardSessions ?? new PreparedShardSession?[this.Connections.Length]);
+            await DisposeShardSessionsAsync(this.Connections, this.ShardSessions ?? throw new InvalidOperationException("Missing prepared shard sessions."));
         }
     }
 
@@ -5644,9 +5698,10 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             int recoverySelectionFloor = 8,
             string? excludedRecoveryScopePrefix = null)
         {
-            var grant = new PlannerPinnedCommand(
+            await using var commands = new SessionCommands<PlannerPinnedCommand>();
+            commands.Add(new PlannerPinnedCommand(
                 asynchronousGrantCommit ? PostgresAllocator.WithAsynchronousCommit(PostgresAllocator.GrantBatchSql) : PostgresAllocator.GrantBatchSql,
-                connection);
+                connection), out var grant);
             grant.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
             var grantWanted = new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = 1 };
             grant.Parameters.Add(grantWanted);
@@ -5663,14 +5718,14 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
                 limits.MaximumAdmissionWindow is null &&
                 topology is null)
             {
-                fastWakeLock = new PlannerPinnedCommand(PostgresAllocator.LockWakeFifoSql, connection, alreadyPinnedInFunction: true);
+                commands.Add(new PlannerPinnedCommand(PostgresAllocator.LockWakeFifoSql, connection, alreadyPinnedInFunction: true), out fastWakeLock);
                 fastWakeLock.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
                 fastWakeWanted = new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = 1 };
                 fastWakeLock.Parameters.Add(fastWakeWanted);
                 fastWakeLock.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = limits.Pool });
                 fastWakeLock.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = leaseDuration });
 
-                fastWakeSucceeded = new PlannerPinnedCommand(PostgresAllocator.FinalizeWakeFifoSucceededSql, connection, alreadyPinnedInFunction: true);
+                commands.Add(new PlannerPinnedCommand(PostgresAllocator.FinalizeWakeFifoSucceededSql, connection, alreadyPinnedInFunction: true), out fastWakeSucceeded);
                 fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = PgParamBuilder.ArrayType(NpgsqlDbType.Text), TypedValue = [] });
                 fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = PgParamBuilder.ArrayType(NpgsqlDbType.Uuid), TypedValue = [] });
                 fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = PgParamBuilder.ArrayType(NpgsqlDbType.Uuid), TypedValue = [] });
@@ -5679,7 +5734,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
                 fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = PgParamBuilder.ArrayType(NpgsqlDbType.Text), TypedValue = [] });
                 fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = retention });
 
-                fastWakeLease = new PlannerPinnedCommand(PostgresAllocator.FinalizeWakeFifoLeaseSql, connection);
+                commands.Add(new PlannerPinnedCommand(PostgresAllocator.FinalizeWakeFifoLeaseSql, connection), out fastWakeLease);
                 fastWakeLease.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = PgParamBuilder.ArrayType(NpgsqlDbType.Text), TypedValue = [] });
                 fastWakeLease.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = PgParamBuilder.ArrayType(NpgsqlDbType.Uuid), TypedValue = [] });
                 fastWakeLease.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = PgParamBuilder.ArrayType(NpgsqlDbType.Uuid), TypedValue = [] });
@@ -5695,19 +5750,19 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
                 hasPermitFence = await fenceProbe.ExecuteScalarAsync(cancellationToken) is true;
             }
 
-            var complete = new PlannerPinnedCommand(PostgresAllocator.CompleteBatchSql, connection);
+            commands.Add(new PlannerPinnedCommand(PostgresAllocator.CompleteBatchSql, connection), out var complete);
             var completeSegments = AddCompletionSegmentParameters(complete);
 
-            var inlineComplete = new PlannerPinnedCommand(
+            commands.Add(new PlannerPinnedCommand(
                 hasPermitFence ? PostgresAllocator.CompleteInlineClaimSql : PostgresAllocator.CompleteInlineClaimPre0044Sql,
-                connection);
+                connection), out var inlineComplete);
             var inlineCompleteSegments = AddCompletionSegmentParameters(inlineComplete);
 
             bool isFastFifoHandoff = fastWakeLock is not null;
-            var handoff = new PlannerPinnedCommand(
+            commands.Add(new PlannerPinnedCommand(
                 isFastFifoHandoff ? PostgresAllocator.HandoffFastFifoSql : PostgresAllocator.HandoffBatchSql,
                 connection,
-                alreadyPinnedInFunction: isFastFifoHandoff);
+                alreadyPinnedInFunction: isFastFifoHandoff), out var handoff);
             var handoffSegments = AddCompletionSegmentParameters(handoff);
             handoff.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
             var handoffMaxGrants = new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = 1 };
@@ -5752,7 +5807,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             bool initialRecoveryActive = effectiveRecoveryFloor > 0 &&
                 await Workflow.Kernel.WorkflowKernel.HasExpiredLeaseCoreAsync(connection, pool, excludedRecoveryScopePrefix, cancellationToken);
 
-            return new PreparedBatchSession(
+            return commands.TransferTo(new PreparedBatchSession(
                 connection,
                 pool,
                 effectiveRecoveryFloor,
@@ -5778,7 +5833,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
                 PoolLimit = limits.Pool,
                 PerTenantLimit = limits.PerTenant,
                 ExcludedRecoveryScopePrefix = excludedRecoveryScopePrefix,
-            };
+            });
         }
 
         public async ValueTask<bool> HasPendingRecoveryWorkAsync(CancellationToken cancellationToken)
