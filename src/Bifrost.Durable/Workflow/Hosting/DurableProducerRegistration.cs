@@ -62,11 +62,12 @@ public static class DurableProducerRegistration
         var window = admissionWindow ?? TimeSpan.FromMinutes(5);
         ArgumentOutOfRangeException.ThrowIfLessThan(window, TimeSpan.FromMicroseconds(1));
         services.TryAddScoped<DurableDispatcher>();
-        services.TryAddScoped(sp => new DurableStandaloneJobStore(sp.GetRequiredService<WorkflowTransactions>(),
-            sp.GetRequiredService<PostgresAllocator>(), sp.GetRequiredService<WorkflowActivationCatalog>(),
-            sp.GetRequiredService<DurableDispatchRoutes>(), sp.GetRequiredService<IJobStartPolicy>(),
-            sp.GetServices<RemoteJobInput>(), sp.GetRequiredService<VisitAndResultStore>(), DurableWorkflowRegistration.DataSource(sp), sp.GetRequiredService<DurableProducerCatalog>(),
-            sp.GetRequiredService<DurableDispatcher>(), window));
+        services.TryAddScoped(ServiceFactory.Bind(window, static (sp, duration) =>
+            new DurableStandaloneJobStore(sp.GetRequiredService<WorkflowTransactions>(),
+                sp.GetRequiredService<PostgresAllocator>(), sp.GetRequiredService<WorkflowActivationCatalog>(),
+                sp.GetRequiredService<DurableDispatchRoutes>(), sp.GetRequiredService<IJobStartPolicy>(),
+                sp.GetServices<RemoteJobInput>(), sp.GetRequiredService<VisitAndResultStore>(), DurableWorkflowRegistration.DataSource(sp),
+                sp.GetRequiredService<DurableProducerCatalog>(), sp.GetRequiredService<DurableDispatcher>(), duration)));
         services.AddHostedService<DurableBatchDispatcher>();
         services.TryAddScoped<IBatchItemStore>(sp => sp.GetRequiredService<DurableStandaloneJobStore>());
         services.TryAddScoped<IStandaloneJobStore>(sp => sp.GetRequiredService<DurableStandaloneJobStore>());
@@ -82,8 +83,9 @@ public static class DurableProducerRegistration
         ArgumentNullException.ThrowIfNull(serializers);
         services.TryAddSingleton<DurableProducerPreflight.WorkflowIngress>();
         services.AddHostedService<DurableProducerPreflight>();
-        services.TryAddScoped(sp => new DurableWorkflowClient(sp.GetRequiredService<DurableCoordinator>(),
-            sp.GetRequiredService<IDurableWorkflowStartPolicy>(), sp.GetRequiredService<RemoteJobPrincipal>(), serializers));
+        services.TryAddScoped(ServiceFactory.Bind(serializers, static (sp, options) =>
+            new DurableWorkflowClient(sp.GetRequiredService<DurableCoordinator>(),
+                sp.GetRequiredService<IDurableWorkflowStartPolicy>(), sp.GetRequiredService<RemoteJobPrincipal>(), options)));
         services.TryAddScoped<IWorkflowClient>(sp => sp.GetRequiredService<DurableWorkflowClient>());
         return services;
     }

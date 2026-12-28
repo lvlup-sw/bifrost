@@ -183,7 +183,7 @@ internal sealed partial class OnDemandWorkflowHost(
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var registration = lifetime.ApplicationStarted.Register(() => started.TrySetResult());
+        using var registration = lifetime.ApplicationStarted.Register(static signal => (signal as TaskCompletionSource)?.TrySetResult(), started);
         await started.Task.WaitAsync(stoppingToken);
         var state = new IdleMonitorState(clock.GetTimestamp(), null);
         var interval = TimeSpan.FromMilliseconds(Math.Min(1000, this.policy.IdleTimeout.TotalMilliseconds));
@@ -268,9 +268,14 @@ internal sealed partial class OnDemandWorkflowHost(
         if (!this.scope.Quiescent()) return false;
         var start = clock.GetTimestamp();
         var plan = await WorkflowWakePlan.ReadAsync(this.scope, this.scheduleService, cancellationToken);
-        var delay = plan.Match<TimeSpan?>(static () => TimeSpan.Zero,
-            due => due - clock.GetElapsedTime(start), static () => null,
-            reason => throw new InvalidOperationException(reason));
+        TimeSpan? delay = plan switch
+        {
+            WorkflowWakePlan.Ready => TimeSpan.Zero,
+            WorkflowWakePlan.Scheduled scheduled => scheduled.Delay - clock.GetElapsedTime(start),
+            WorkflowWakePlan.Idle => null,
+            WorkflowWakePlan.Unavailable unavailable => throw new InvalidOperationException(unavailable.Reason),
+            _ => throw new InvalidOperationException("Unknown workflow wake plan."),
+        };
         if (delay <= this.policy.KeepWarmFor || !this.scope.Quiescent()) return false;
         cancellationToken.ThrowIfCancellationRequested();
         pauseScope.MarkDrainingOnExit();

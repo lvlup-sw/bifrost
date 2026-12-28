@@ -64,19 +64,12 @@ public sealed partial class ProviderBoundDispatchTests
             services.AddSingleton(source);
             services.AddSingleton<IScopedOntologyActionDispatcher, PostgresScopedOntologyActionDispatcher>();
             ClaimsPrincipal current = Principal("north", "act", "old-grant");
-            services.AddMcpServer()
-                .AddScopedOntologyTools(graph, new Dictionary<string, string> { ["ontology_action"] = "act" },
-                    static (provider, _, _) => provider)
-                .WithMessageFilters(filters => filters.AddIncomingFilter(next => (request, token) =>
-                {
-                    request.User = current;
-                    return next(request, token);
-                }));
+            RegisterTools(services, graph, () => current);
 
             var (client, disposables, _) = await ConnectAsync(services);
             try
             {
-                await VerifyScopedMcpActionRechecksLiveGrantAndAsync(client);
+                await VerifyActionCatalogAsync(client);
                 UpdateAfterStaging(source, domain);
                 await Assert.That((await client.CallToolAsync("ontology_action", ActionArgs("P-1"))).StructuredContent!.Value.GetRawText())
                     .Contains("P-1");
@@ -121,6 +114,18 @@ public sealed partial class ProviderBoundDispatchTests
             await drop.ExecuteNonQueryAsync();
         }
 
+        static void RegisterTools(IServiceCollection services, OntologyGraph graph, Func<ClaimsPrincipal> principal)
+        {
+            services.AddMcpServer()
+                .AddScopedOntologyTools(graph, new Dictionary<string, string> { ["ontology_action"] = "act" },
+                    static (provider, _, _) => provider)
+                .WithMessageFilters(filters => filters.AddIncomingFilter(next => (request, token) =>
+                {
+                    request.User = principal();
+                    return next(request, token);
+                }));
+        }
+
         static void UpdateBeforeBinding(NpgsqlDataSource source, TransactionalTradingFixture domain)
         {
             domain.BeforeBinding = async () =>
@@ -150,7 +155,7 @@ public sealed partial class ProviderBoundDispatchTests
             };
         }
 
-        static async ValueTask VerifyScopedMcpActionRechecksLiveGrantAndAsync(ModelContextProtocol.Client.McpClient client)
+        static async ValueTask VerifyActionCatalogAsync(ModelContextProtocol.Client.McpClient client)
         {
             await Assert.That((await client.ListToolsAsync()).Select(tool => tool.Name)).IsEquivalentTo(new[] { "ontology_action" });
         }

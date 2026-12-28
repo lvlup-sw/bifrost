@@ -232,6 +232,102 @@ internal struct DeadlineScope : IDisposable
         }
     }
 
+    /// <summary>
+    /// Bounds the wait even when the operation ignores cancellation. An unfinished operation retains its token
+    /// source until completion so the source cannot be disposed or reused under a late registration.
+    /// </summary>
+    internal static async ValueTask<TResult> RunBoundedAsync<TState, TResult>(
+        TState state,
+        TimeSpan timeout,
+        CancellationToken callerToken,
+        Func<TState, CancellationToken, ValueTask<TResult>> action,
+        TimeProvider? timeProvider = null)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        using var call = new BoundedCall(callerToken, timeout, timeProvider);
+        try
+        {
+            call.Token.ThrowIfCancellationRequested();
+            var pending = action(state, call.Token);
+            if (pending.IsCompleted)
+            {
+                return await pending;
+            }
+
+            var running = pending.AsTask();
+            call.Track(running);
+            return await running.WaitAsync(call.Token);
+        }
+        catch (OperationCanceledException error)
+        {
+            callerToken.ThrowIfCancellationRequested();
+            throw call.Translate(error);
+        }
+    }
+
+    [MustScopeResource]
+    [ResourcePrimitive]
+    private sealed class BoundedCall : IDisposable
+    {
+        private DeadlineScope deadline;
+        private Task? running;
+
+        internal BoundedCall(CancellationToken callerToken, TimeSpan timeout, TimeProvider? timeProvider) =>
+            this.deadline = Start(callerToken, timeout, timeProvider);
+
+        internal CancellationToken Token => this.deadline.Token;
+
+        internal Exception Translate(OperationCanceledException error) => this.deadline.Translate(error);
+
+        internal void Track(Task operation) => this.running = operation;
+
+        public void Dispose()
+        {
+            if (this.running is { IsCompleted: false } pending)
+            {
+                pending.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(this.Release);
+                return;
+            }
+
+            this.Release();
+        }
+
+        private void Release()
+        {
+            _ = this.running?.Exception;
+            this.running = null;
+            this.deadline.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// A long-lived cancellation signal whose consumers may subscribe before a grace period starts.
+    /// Arming, explicit shutdown and parent cancellation all stop admission through the same stable token.
+    /// </summary>
+    [ResourcePrimitive]
+    internal sealed class Cutoff : IDisposable
+    {
+        private readonly CancellationTokenSource source;
+
+        internal Cutoff(CancellationToken parent = default)
+        {
+            this.source = parent.CanBeCanceled
+                ? CancellationTokenSource.CreateLinkedTokenSource(parent)
+                : new CancellationTokenSource();
+            this.Token = this.source.Token;
+        }
+
+        internal CancellationToken Token { get; }
+
+        internal void Arm(TimeSpan remaining) => this.source.CancelAfter(remaining);
+
+        internal void CancelNow() => this.source.Cancel();
+
+        internal Task CancelAsync() => this.source.CancelAsync();
+
+        public void Dispose() => this.source.Dispose();
+    }
+
     /// <summary>Disposes registrations and timers and returns the <see cref="CancellationTokenSource"/> to the thread-local pool when resettable.</summary>
     public void Dispose()
     {
@@ -247,7 +343,7 @@ internal struct DeadlineScope : IDisposable
         this.secondRegistration = default;
         this.cts = null;
 
-        activeFlag?.Detach();
+        var canReuse = activeFlag is null || activeFlag.TryDetach();
         activeTimer?.Dispose();
         reg1.Dispose();
         reg2.Dispose();
@@ -257,7 +353,7 @@ internal struct DeadlineScope : IDisposable
             return;
         }
 
-        if (activeCts.TryReset() && cachedCts is null)
+        if (canReuse && activeCts.TryReset() && cachedCts is null)
         {
             cachedCts = activeCts;
             return;
@@ -315,7 +411,8 @@ internal struct DeadlineScope : IDisposable
 
         public bool IsFired => Volatile.Read(ref this.fired) != 0;
 
-        public void Detach() => Interlocked.Exchange(ref this.target, null);
+        /// <summary>A timer that already claimed the source can still cancel it. Never lend that source to another scope.</summary>
+        public bool TryDetach() => Interlocked.Exchange(ref this.target, null) is not null;
 
         [ExpectedTransientException(Reason = "Timer callback can race with concurrent DeadlineScope disposal.")]
         private void Fire()

@@ -68,7 +68,7 @@ public sealed class BoundedEmbeddingResponseTests
             throw new InvalidOperationException("The body must receive a cancellation token.");
 
         protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken cancellationToken) =>
-            Task.Delay(TestTiming.Deadline(TimeSpan.FromSeconds(5)), cancellationToken);
+            Task.Delay(TestTiming.Deadline(TimeSpan.FromSeconds(5)), TimeProvider.System, cancellationToken);
 
         protected override bool TryComputeLength(out long length)
         {

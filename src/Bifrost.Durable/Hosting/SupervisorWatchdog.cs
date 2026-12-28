@@ -19,12 +19,20 @@ public static class SupervisorHealthChecks
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(tenantConcurrency);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(stallWindow, TimeSpan.Zero);
         checks.Services.TryAddSingleton<SupervisorProgress>();
-        checks.Services.AddKeyedSingleton<SupervisorWatchdog>(pool, (provider, _) => new SupervisorWatchdog(
+        var registration = new WatchdogRegistration(pool, tenantConcurrency, stallWindow);
+        checks.Services.AddKeyedSingleton<SupervisorWatchdog>(pool, registration.Create);
+        return checks.Add(new HealthCheckRegistration("bifrost.supervisor." + pool,
+            registration.Resolve, HealthStatus.Unhealthy, ["live"]));
+    }
+
+    private sealed class WatchdogRegistration(string pool, int tenantConcurrency, TimeSpan stallWindow)
+    {
+        internal SupervisorWatchdog Create(IServiceProvider provider, object? key) => new(
             provider.GetRequiredService<IWorkerDemandSource>(), provider.GetRequiredService<SupervisorProgress>(),
             provider.GetRequiredService<DurableWorkerDrain>(), provider.GetService<TimeProvider>() ?? TimeProvider.System,
-            pool, tenantConcurrency, stallWindow));
-        return checks.Add(new HealthCheckRegistration("bifrost.supervisor." + pool,
-            provider => provider.GetRequiredKeyedService<SupervisorWatchdog>(pool), HealthStatus.Unhealthy, ["live"]));
+            pool, tenantConcurrency, stallWindow);
+
+        internal IHealthCheck Resolve(IServiceProvider provider) => provider.GetRequiredKeyedService<SupervisorWatchdog>(pool);
     }
 }
 
