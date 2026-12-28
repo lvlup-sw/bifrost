@@ -72,6 +72,44 @@ public sealed class DurableWorkerDrain : IDisposable
         }
     }
 
+    // A handler that crossed the fence before the drain still has to record what it did. Admit its record during
+    // the drain, but not during a pause: a paused host has no open handler.
+    internal IDisposable? TryBeginSettlement()
+    {
+        lock (this.admission)
+        {
+            if (this.draining == 0) return this.TryBeginActivity();
+            this.activities++;
+            return new Activity(this, false);
+        }
+    }
+
+    // Close admission, then wait for the open activities or for the end of the grace period.
+    internal async Task DrainActivitiesAsync(CancellationToken cancellationToken)
+    {
+        this.BeginDrain();
+        using var bound = CancellationTokenSource.CreateLinkedTokenSource(this.Cutoff, cancellationToken);
+        while (true)
+        {
+            Task changed;
+            lock (this.admission)
+            {
+                if (this.activities == 0) return;
+                this.maintenanceChanged ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+                changed = this.maintenanceChanged.Task;
+            }
+
+            try
+            {
+                await changed.WaitAsync(bound.Token);
+            }
+            catch (OperationCanceledException) when (bound.IsCancellationRequested)
+            {
+                return;
+            }
+        }
+    }
+
     // A maintenance tick must finish before handoff but an empty tick does not restart the idle clock.
     internal IDisposable? TryBeginMaintenance()
     {
@@ -176,7 +214,7 @@ public sealed class DurableWorkerDrain : IDisposable
                 }
                 else
                 {
-                    active.activities--;
+                    if (--active.activities == 0 && active.draining != 0) active.SignalChange();
                 }
             }
         }

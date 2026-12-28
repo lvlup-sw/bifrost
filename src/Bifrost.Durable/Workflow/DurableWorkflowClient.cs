@@ -272,6 +272,9 @@ public sealed class DurableWorkflowClient(DurableCoordinator coordinator, IDurab
     /// after commit to wake local workers promptly.
     /// </summary>
     /// <returns>The provisional delivery and its post-commit notification.</returns>
+    /// <exception cref="Recovery.RecoveryGateException">
+    /// The host uses the independent recovery gate, which cannot fence the transaction of a caller, or its epoch moved.
+    /// </exception>
     public async ValueTask<(DurableSignalDeliveryResult Result, CallerTransactionCommit Commit)> SendSignalAsync<TPayload>(
         WorkflowRunIdentity run,
         WorkflowSignal signal,

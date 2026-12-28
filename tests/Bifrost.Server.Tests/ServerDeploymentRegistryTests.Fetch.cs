@@ -31,7 +31,7 @@ public sealed partial class ServerDeploymentRegistryTests
         await using var source = NpgsqlDataSource.Create(db.ConnectionString);
         await ServerWorkflowRuntime.InitializeStorageAsync(source);
         await using var worker = await NodeProcess.StartWorkerAsync(new { Fetch = true });
-        var binding = new FetchHandlerBinding(worker.Url, tenant, "fetch-tests", await ReadFetchContractsAsync());
+        var binding = new FetchHandlerBinding { Address = worker.Url, Tenant = tenant, DeploymentName = "fetch-tests", Jobs = await ReadFetchContractsAsync() };
         void Configure(BifrostServerOptions options)
         {
             options.FetchHandler = binding;
@@ -115,7 +115,7 @@ public sealed partial class ServerDeploymentRegistryTests
         await using var source = NpgsqlDataSource.Create(db.ConnectionString);
         await ServerWorkflowRuntime.InitializeStorageAsync(source);
         await using var worker = await NodeProcess.StartWorkerAsync(new { Fetch = true });
-        var binding = new FetchHandlerBinding(worker.Url, tenant, "fetch-tests", await ReadFetchContractsAsync());
+        var binding = new FetchHandlerBinding { Address = worker.Url, Tenant = tenant, DeploymentName = "fetch-tests", Jobs = await ReadFetchContractsAsync() };
         Guid single;
         Guid batched;
         string deployment;
@@ -220,7 +220,7 @@ public sealed partial class ServerDeploymentRegistryTests
         await using var worker = await NodeProcess.StartWorkerAsync(new { Fetch = true, Tenant = PortableTenant, Contract = contract });
         await using var server = await StartClientHostAsync(db.ConnectionString, options =>
         {
-            options.FetchHandler = new FetchHandlerBinding(worker.Url, PortableTenant, "fetch-tests", [contract]);
+            options.FetchHandler = new FetchHandlerBinding { Address = worker.Url, Tenant = PortableTenant, DeploymentName = "fetch-tests", Jobs = [contract] };
             options.HandlerTransportSigningKey = Enumerable.Repeat((byte)34, 32).ToArray();
             options.HandlerTransportSigningKeyId = "current";
             options.AllowedHandlerAddresses.Add(worker.Url.GetLeftPart(UriPartial.Authority));
@@ -257,7 +257,7 @@ public sealed partial class ServerDeploymentRegistryTests
         await using var worker = await NodeProcess.StartWorkerAsync(new { Fetch = true });
         var contracts = await ReadFetchContractsAsync();
         const string tenant = "tenant-cases";
-        var binding = new FetchHandlerBinding(worker.Url, tenant, "fetch-tests", contracts);
+        var binding = new FetchHandlerBinding { Address = worker.Url, Tenant = tenant, DeploymentName = "fetch-tests", Jobs = contracts };
         var manifest = new HandlerDiscoveryManifestV1
         {
             DeploymentName = "fetch-tests",
@@ -379,8 +379,11 @@ public sealed partial class ServerDeploymentRegistryTests
             JobName = "read", JobVersion = 1, RequestSchemaId = "read.request", ResultSchemaId = "read.result",
             RequestSchemaDigest = new string('a', 64), ResultSchemaDigest = new string('b', 64),
         };
-        var binding = new FetchHandlerBinding(address, "orders", "read", [job]);
-        var callbacks = new FetchHandlerBinding(address, "orders", "read", [job], callbacks: true);
+        var binding = new FetchHandlerBinding { Address = address, Tenant = "orders", DeploymentName = "read", Jobs = [job] };
+        var callbacks = new FetchHandlerBinding { Address = address, Tenant = "orders", DeploymentName = "read", Jobs = [job], Callbacks = true };
+        await Assert.That(() => new FetchHandlerBinding { Address = new Uri(address, "/path"), Tenant = "orders", DeploymentName = "read", Jobs = [job] }).Throws<ArgumentException>();
+        await Assert.That(() => new FetchHandlerBinding { Address = address, Tenant = "orders", DeploymentName = "read", Jobs = [] }).Throws<ArgumentException>();
+        await Assert.That(() => new FetchHandlerBinding { Address = address, Tenant = "orders", DeploymentName = "read", Jobs = [job, job] }).Throws<ArgumentException>();
         await Assert.That(() => new ServiceCollection().AddBifrostFetchHandlers(callbacks, _ => { }))
             .Throws<DeploymentPreflightException>();
         var sibling = job with { JobName = "write" };

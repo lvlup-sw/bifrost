@@ -35,22 +35,47 @@ export interface CloudflareHostOptions extends Omit<
   readonly container: HostContainer;
   /** Private application port. */
   readonly port: number;
-  /** Run the supplied fixed statement through an uncached primary connection. */
-  query(sql: string): Promise<{ rows: readonly unknown[] }>;
-  /** Prepare bindings and return a synchronous start. No I/O between checking the switch and start. */
-  prepare(generation: string): Promise<() => void>;
+  /** Run the supplied fixed statement through an uncached primary connection. Close it when the signal aborts. */
+  query(sql: string, signal: AbortSignal): Promise<{ rows: readonly unknown[] }>;
+  /** Prepare bindings and return a synchronous start. No I/O between checking the switch and start. Stop when the signal aborts. */
+  prepare(generation: string, signal: AbortSignal): Promise<() => void>;
   /** Register exit observation for the lifetime of the object. */
   waitUntil(task: Promise<void>): void;
   /** Maximum time to reach application readiness, in milliseconds. Defaults to 30 seconds. */
   readonly readinessMs?: number;
+  /** Maximum time of one primary query, in milliseconds. Defaults to 10 seconds. */
+  readonly queryMs?: number;
+}
+
+/**
+ * Settles within the limit even if the call ignores its signal. A call that never settles would
+ * hold the one probe in flight, and with it the alarm and the independent schedule.
+ */
+async function bounded<T>(limit: number, call: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const abort = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      call(abort.signal),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          const expired = new Error("The call passed its time limit.");
+          reject(expired);
+          abort.abort(expired);
+        }, limit);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Read-only, deployment-specific SQL wrapper. Never interpolate a tenant or pool from the caller. */
 const wakeSql = "SELECT wake_after_ms FROM bifrost_probe.read_wake_plan_v1()";
 
 /** Reject incomplete results. A single explicit null from the primary is the only idle answer. */
-async function read(options: CloudflareHostOptions): Promise<WakePlan> {
-  const { rows } = await options.query(wakeSql);
+async function read(options: CloudflareHostOptions, limit: number): Promise<WakePlan> {
+  const { rows } = await bounded(limit, (signal) => options.query(wakeSql, signal));
   const row = rows[0];
   if (rows.length !== 1 || typeof row !== "object" || row === null || !("wake_after_ms" in row)) {
     return { kind: "unavailable" };
@@ -66,25 +91,26 @@ async function read(options: CloudflareHostOptions): Promise<WakePlan> {
 export function createCloudflareHost(options: CloudflareHostOptions): HostController {
   const { container, storage, port } = options;
   const timeout = options.readinessMs ?? 30_000;
+  const queryTimeout = options.queryMs ?? 10_000;
   if (
     !Number.isInteger(port) ||
     port < 1 ||
     port > 65535 ||
-    !Number.isInteger(timeout) ||
-    timeout < 1 ||
-    timeout > 300_000
+    [timeout, queryTimeout].some(
+      (limit) => !Number.isInteger(limit) || limit < 1 || limit > 300_000,
+    )
   ) {
-    throw new RangeError("Invalid private port or readiness timeout.");
+    throw new RangeError("Invalid private port or time limit.");
   }
   let monitored: string | undefined;
   const controller = createHostController({
     ...options,
     transaction: (operation) => storage.transaction(operation),
     running: () => container.running,
-    readWakePlan: () => read(options),
+    readWakePlan: () => read(options, queryTimeout),
     async ensureReady(generation, canStart) {
       if (!container.running) {
-        const start = await options.prepare(generation);
+        const start = await bounded(timeout, (signal) => options.prepare(generation, signal));
         if (!(await canStart()) || !options.enabled() || container.running)
           throw new Error("Stale or disabled host launch.");
         start();

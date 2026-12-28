@@ -381,7 +381,7 @@ internal static partial class Program
             {
                 ArgumentNullException.ThrowIfNull(workerOrigin);
                 opts.AllowedHandlerAddresses.Add(workerOrigin.GetLeftPart(UriPartial.Authority));
-                opts.FetchHandler = new FetchHandlerBinding(workerOrigin, BenchTenant, "bench-fetch", [PortableContract("add"), PortableContract("twice")]);
+                opts.FetchHandler = new FetchHandlerBinding { Address = workerOrigin, Tenant = BenchTenant, DeploymentName = "bench-fetch", Jobs = [PortableContract("add"), PortableContract("twice")] };
             }
 
             if (workerCertificate is not null && serverClientCertificate is not null && workerOrigin is not null)

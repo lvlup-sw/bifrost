@@ -79,7 +79,10 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 - `LevelUp.Bifrost.Durable` and `LevelUp.Bifrost.Server` can pause admission and hand off an idle host to an external controller. Workflow storage version 12 adds a primary-only wake query. Apply migrations before starting these hosts. Resident hosting remains the default.
 - `WorkflowEffectClaim.FromAttempt` binds a supervised in-process job to its current lease. Enroll the physical pool in supervision before using this claim.
 - `DurableWorkflowClient.SendSignalAsync` accepts a caller-owned PostgreSQL transaction. Commit the application receipt and workflow signal together, then call `AfterCommitAsync`.
-- `@lvlup-sw/bifrost/fetch` serves signed, typed single attempts. `FetchHandlerBinding` pins the deployment and job contracts. The SDK's `/controller` and `/cloudflare` exports coordinate ingress, alarms and recovery. See the [deployment guide](docs/operations/on-demand-hosting.md).
+- `@lvlup-sw/bifrost/fetch` serves signed, typed single attempts. `FetchHandlerBinding` pins the deployment and job contracts through the required properties `Address`, `Tenant`, `DeploymentName` and `Jobs`. The SDK's `/controller` and `/cloudflare` exports coordinate ingress, alarms and recovery. See the [deployment guide](docs/operations/on-demand-hosting.md).
+- `DurableWorkflowClient.SendSignalAsync` with a transaction of the caller throws `RecoveryGateException` on a host with an independent recovery gate, because its permit cannot be part of that transaction. Send such a signal without a transaction.
+- A draining server records the memos and the effect results of its open Fetch attempts, refuses new effect permits, and keeps its web server until those attempts end. The time limit of an attempt counts from its own start, so a clock difference between the host and PostgreSQL does not change it.
+- The Cloudflare host limits each primary query (`queryMs`, 10 seconds by default) and each launch preparation (`readinessMs`), and gives both an `AbortSignal`. A repeat of a committed stop gets the original decision after the kill switch turned off.
 
 ### Pure-SQL workflow kernel and Wolverine extraction (#575, #593)
 

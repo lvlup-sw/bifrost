@@ -165,8 +165,9 @@ public static partial class BifrostServerRegistration
             group = root.MapGroup("");
             group.AddEndpointFilter(async (context, next) =>
             {
-                using var activity = drain?.TryBeginActivity();
-                if ((drain is not null && activity is null) || !Ready())
+                bool settles = drain is not null && context.HttpContext.GetEndpoint()?.Metadata.GetMetadata<SettlesOpenAttempt>() is not null;
+                using var activity = settles ? drain?.TryBeginSettlement() : drain?.TryBeginActivity();
+                if ((drain is not null && activity is null) || !(settles ? startup is not { Ready: false } : Ready()))
                 {
                     return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
                 }
@@ -1558,6 +1559,7 @@ public static partial class BifrostServerRegistration
             return runtime;
         });
 
+        services.AddSingleton<IHostedService>(static provider => new OpenAttemptDrain(provider.GetService<DurableWorkerDrain>()));
         services.AddSingleton<IHostedService>(provider => new ServerRecoverySweeperHostedService(
                 provider.GetRequiredService<ServerWorkflowRuntime>(),
                 options,
@@ -1892,6 +1894,28 @@ public static partial class BifrostServerRegistration
         bufferWriter.Advance(suffix.Length);
     }
 
+    // An attempt that started before the drain can still record its memo and the result of an effect that it ran.
+    // A new effect permit is new work, so the drain refuses it.
+    private sealed class SettlesOpenAttempt;
+
+    // The web server stops before the dispatchers, because the host adds it last. Hold the stop of every service until
+    // the open attempts end, so their callbacks still reach this host.
+    private sealed class OpenAttemptDrain(DurableWorkerDrain? drain) : IHostedLifecycleService
+    {
+        public Task StartingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task StartedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task StoppingAsync(CancellationToken cancellationToken) =>
+            drain?.DrainActivitiesAsync(cancellationToken) ?? Task.CompletedTask;
+
+        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task StoppedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
     private static void MapAttemptCallbacks(RouteGroupBuilder group)
     {
         group.MapWorkerAuthenticatedPost("/memos:write", async (
@@ -1926,7 +1950,7 @@ public static partial class BifrostServerRegistration
                 LeaseFenceStatus.StaleLease => Results.StatusCode(StatusCodes.Status409Conflict),
                 _ => throw new System.Diagnostics.UnreachableException(),
             };
-        });
+        }).WithMetadata(new SettlesOpenAttempt());
 
         group.MapWorkerAuthenticatedPost("/effects:authorize", async (
             HttpContext http,
@@ -1994,7 +2018,7 @@ public static partial class BifrostServerRegistration
                 LeaseFenceStatus.StaleLease => Results.StatusCode(StatusCodes.Status409Conflict),
                 _ => throw new System.Diagnostics.UnreachableException(),
             };
-        });
+        }).WithMetadata(new SettlesOpenAttempt());
     }
 
     private static async ValueTask<IResult?> VerifyHandlerCallbackTransportAsync(

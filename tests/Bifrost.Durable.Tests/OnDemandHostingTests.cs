@@ -672,6 +672,58 @@ public sealed class OnDemandHostingTests
     }
 
     [Test]
+    public async Task ADrainAdmitsOnlyTheRecordsOfOpenWorkAndEndsWithTheLastOfThem()
+    {
+        using var drain = new DurableWorkerDrain(TimeSpan.FromSeconds(30), null);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var attempt = drain.TryBeginActivity();
+        await Assert.That(attempt).IsNotNull();
+        var drained = drain.DrainActivitiesAsync(timeout.Token);
+
+        await Assert.That(drain.TryBeginActivity()).IsNull();
+        var record = drain.TryBeginSettlement();
+        await Assert.That(record).IsNotNull();
+        attempt?.Dispose();
+        await Assert.That(drained.IsCompleted).IsFalse();
+        record?.Dispose();
+        await drained;
+    }
+
+    /// <summary>
+    /// The probe of the wake owner is a SECURITY DEFINER function, and a caller can create a type in its own temporary
+    /// schema. PostgreSQL searches that schema first unless the path names it, so the functions of the probe name it last.
+    /// </summary>
+    [Test]
+    public async Task TheWakePlanIgnoresTheTypesInTheTemporarySchemaOfItsCaller()
+    {
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
+        await using var source = NpgsqlDataSource.Create(database.ConnectionString);
+        await MigrateAsync(source);
+        await using var connection = await source.OpenConnectionAsync();
+        await using (var plant = new NpgsqlCommand(
+            """
+            CREATE FUNCTION pg_temp.leak(value pg_catalog.timestamptz) RETURNS boolean LANGUAGE plpgsql AS $$
+            BEGIN
+                RAISE EXCEPTION 'code of the caller ran';
+            END $$;
+            CREATE DOMAIN pg_temp.timestamptz AS pg_catalog.timestamptz CHECK (pg_temp.leak(VALUE));
+            """,
+            connection))
+        {
+            await plant.ExecuteNonQueryAsync();
+        }
+
+        await using var read = new NpgsqlCommand(
+            "SELECT count(*)::int FROM bifrost_server.read_wake_plan_v1('', ARRAY['default'], ARRAY[1], ARRAY[1], ARRAY[]::text[], NULL, NULL)",
+            connection);
+        await Assert.That(await read.ExecuteScalarAsync()).IsEqualTo(1);
+        await Assert.That(await CountAsync(source, """
+            SELECT count(*)::int FROM pg_proc AS p, unnest(p.proconfig) AS setting
+            WHERE p.pronamespace = 'bifrost_server'::regnamespace AND setting = 'search_path=pg_catalog'
+            """)).IsEqualTo(0);
+    }
+
+    [Test]
     public async Task IngressOrCancellationCanInterruptAWaitingPause()
     {
         using var drain = new DurableWorkerDrain(TimeSpan.FromSeconds(5), null);

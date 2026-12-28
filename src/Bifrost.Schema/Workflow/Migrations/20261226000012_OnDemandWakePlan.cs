@@ -23,7 +23,7 @@ internal sealed class OnDemandWakePlan : Microsoft.EntityFrameworkCore.Migration
                 checkpoint_grace interval DEFAULT interval '2 seconds')
             RETURNS TABLE(observed_at timestamptz, wake_at timestamptz)
             LANGUAGE plpgsql STABLE SECURITY INVOKER
-            SET search_path = pg_catalog
+            SET search_path = pg_catalog, pg_temp
             SET enable_seqscan = off
             SET jit = off
             SET plan_cache_mode = force_generic_plan

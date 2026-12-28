@@ -24,47 +24,67 @@ public sealed class FetchHandlerBinding
     internal const int MaxBytes = 16 * 1024 * 1024;
     private const string Capability = "fetch-step.v1";
     private const string CallbackCapability = "attempt-callbacks.v1";
-    private readonly FrozenDictionary<string, HandlerJobContractV1> jobs;
-    private readonly string[] capabilities;
+    private readonly FrozenDictionary<string, HandlerJobContractV1> contracts = FrozenDictionary<string, HandlerJobContractV1>.Empty;
+    private readonly IReadOnlyList<HandlerJobContractV1> jobs = [];
+    private readonly Uri address = new("about:blank");
+    private readonly string tenant = string.Empty;
+    private readonly string deploymentName = string.Empty;
+    private string? digest;
 
-    /// <summary>Creates a binding. The address is an origin with no path, credentials, query or fragment.</summary>
-    public FetchHandlerBinding(Uri address, string tenant, string deploymentName,
-        IReadOnlyList<HandlerJobContractV1> jobs, bool callbacks = false)
+    /// <summary>Gets the private service origin. It has no path, credentials, query or fragment.</summary>
+    /// <exception cref="ArgumentException">The address is not an HTTP or HTTPS origin.</exception>
+    public required Uri Address
     {
-        ArgumentNullException.ThrowIfNull(address);
-        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
-        ArgumentException.ThrowIfNullOrWhiteSpace(deploymentName);
-        ArgumentNullException.ThrowIfNull(jobs);
-        if (!address.IsAbsoluteUri || address.Scheme is not ("http" or "https") ||
-            address.UserInfo.Length != 0 || address.PathAndQuery != "/" || address.Fragment.Length != 0)
-            throw new ArgumentException("A Fetch handler needs an HTTP or HTTPS origin.", nameof(address));
-        if (jobs.Count == 0) throw new ArgumentException("A Fetch handler needs at least one typed job.", nameof(jobs));
-
-        this.Address = address;
-        this.Tenant = tenant;
-        this.DeploymentName = deploymentName;
-        this.Callbacks = callbacks;
-        this.capabilities = callbacks ? ["portable-jobs.v1", Capability, CallbackCapability] : ["portable-jobs.v1", Capability];
-        this.jobs = jobs.ToDictionary(Key, StringComparer.Ordinal).ToFrozenDictionary(StringComparer.Ordinal);
-        this.Digest = Fingerprint(tenant, deploymentName, callbacks, jobs);
+        get => this.address;
+        init
+        {
+            ArgumentNullException.ThrowIfNull(value);
+            if (!value.IsAbsoluteUri || value.Scheme is not ("http" or "https") ||
+                value.UserInfo.Length != 0 || value.PathAndQuery != "/" || value.Fragment.Length != 0)
+                throw new ArgumentException("A Fetch handler needs an HTTP or HTTPS origin.", nameof(value));
+            this.address = value;
+        }
     }
 
-    /// <summary>Gets the private service origin.</summary>
-    public Uri Address { get; }
-
     /// <summary>Gets the authorized tenant.</summary>
-    public string Tenant { get; }
+    public required string Tenant
+    {
+        get => this.tenant;
+        init => this.tenant = Field(value);
+    }
 
     /// <summary>Gets the registered deployment name.</summary>
-    public string DeploymentName { get; }
+    public required string DeploymentName
+    {
+        get => this.deploymentName;
+        init => this.deploymentName = Field(value);
+    }
+
+    /// <summary>Gets the typed jobs that the handler serves. The binding keeps a copy.</summary>
+    /// <exception cref="ArgumentException">There is no job, or a job key repeats.</exception>
+    /// <exception cref="DeploymentPreflightException">A job has no versioned key, schema id or SHA-256 digest.</exception>
+    public required IReadOnlyList<HandlerJobContractV1> Jobs
+    {
+        get => this.jobs;
+        init
+        {
+            ArgumentNullException.ThrowIfNull(value);
+            if (value.Count == 0) throw new ArgumentException("A Fetch handler needs at least one typed job.", nameof(value));
+            this.jobs = Array.AsReadOnly(value.ToArray());
+            foreach (var job in this.jobs) CheckJob(job);
+            this.contracts = this.jobs.ToDictionary(Key, StringComparer.Ordinal).ToFrozenDictionary(StringComparer.Ordinal);
+        }
+    }
 
     /// <summary>Gets a value indicating whether signed memo and effect callbacks are required.</summary>
-    public bool Callbacks { get; }
+    public bool Callbacks { get; init; }
 
     /// <summary>Gets the fingerprint shared with the Fetch listener.</summary>
-    public string Digest { get; }
+    public string Digest => this.digest ??= Fingerprint(this.Tenant, this.DeploymentName, this.Callbacks, this.Jobs);
 
-    internal IEnumerable<HandlerJobContractV1> Contracts => this.jobs.Values;
+    private string[] Capabilities => this.Callbacks
+        ? ["portable-jobs.v1", Capability, CallbackCapability]
+        : ["portable-jobs.v1", Capability];
 
     internal string Query => "?binding=" + this.Digest;
 
@@ -72,12 +92,12 @@ public sealed class FetchHandlerBinding
         address.IsAbsoluteUri && address.GetLeftPart(UriPartial.Authority) == this.Address.GetLeftPart(UriPartial.Authority);
 
     internal bool Contains(StepExecutionRequest request) =>
-        this.jobs.ContainsKey(string.Create(CultureInfo.InvariantCulture, $"{request.Executable.Job.Name}@{request.Executable.Job.Version}"));
+        this.contracts.ContainsKey(string.Create(CultureInfo.InvariantCulture, $"{request.Executable.Job.Name}@{request.Executable.Job.Version}"));
 
     internal void CheckAttempt(StepExecutionRequest request, string jobKey, string? operationPolicy)
     {
         if (request.Address.Tenant != this.Tenant || operationPolicy is not null ||
-            !this.jobs.TryGetValue(jobKey, out var job) ||
+            !this.contracts.TryGetValue(jobKey, out var job) ||
             job.RequestSchemaId != request.InputSchema || job.ResultSchemaId != request.ResultSchema)
             throw new DeploymentPreflightException("The Fetch binding does not admit this tenant, operation or job contract.");
     }
@@ -95,10 +115,10 @@ public sealed class FetchHandlerBinding
             manifest.DeploymentName != binding.DeploymentName || manifest.ProtocolVersion != "1.0" ||
             manifest.ServiceDefinitionsJson is not { Count: 0 } || manifest.Bindings is not { Count: 0 } ||
             manifest.Upcasters is not { Count: 0 } || manifest.WorkflowStarts is { Count: > 0 } ||
-            manifest.Capabilities is not { } offered || offered.Count != binding.capabilities.Length ||
-            !binding.capabilities.All(offered.Contains) || manifest.Jobs.Count != binding.jobs.Count ||
-            !binding.jobs.Keys.All(manifest.Jobs.Contains) || manifest.JobContracts is not { } contracts ||
-            Fingerprint(tenant, manifest.DeploymentName, binding.Callbacks, contracts) != binding.Digest)
+            manifest.Capabilities is not { } offered || offered.Count != binding.Capabilities.Length ||
+            !binding.Capabilities.All(offered.Contains) || manifest.Jobs.Count != binding.contracts.Count ||
+            !binding.contracts.Keys.All(manifest.Jobs.Contains) || manifest.JobContracts is not { } offeredJobs ||
+            Fingerprint(tenant, manifest.DeploymentName, binding.Callbacks, offeredJobs) != binding.Digest)
             throw new DeploymentPreflightException("Fetch discovery differs from the pinned tenant, capabilities or typed job contracts.");
     }
 
@@ -131,22 +151,36 @@ public sealed class FetchHandlerBinding
     private static string Key(HandlerJobContractV1 job) =>
         string.Create(CultureInfo.InvariantCulture, $"{job.JobName}@{job.JobVersion}");
 
+    private static string Field(string value)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(value);
+        return value.Contains('\0', StringComparison.Ordinal)
+            ? throw new DeploymentPreflightException("Binding fields cannot contain NUL.")
+            : value;
+    }
+
+    private static void CheckJob(HandlerJobContractV1 job)
+    {
+        if (job.JobVersion < 1 || !IsDigest(job.RequestSchemaDigest) || !IsDigest(job.ResultSchemaDigest) ||
+            string.IsNullOrWhiteSpace(job.JobName) || string.IsNullOrWhiteSpace(job.RequestSchemaId) || string.IsNullOrWhiteSpace(job.ResultSchemaId))
+            throw new DeploymentPreflightException("A Fetch job needs a versioned key, schema ids and two SHA-256 digests.");
+        _ = Field(job.JobName);
+        _ = Field(job.RequestSchemaId);
+        _ = Field(job.ResultSchemaId);
+
+        static bool IsDigest(string value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigitLower);
+    }
+
     private static string Fingerprint(string tenant, string deploymentName, bool callbacks, IReadOnlyList<HandlerJobContractV1> jobs)
     {
-        List<string> fields = [Capability, tenant, deploymentName, callbacks ? CallbackCapability : ""];
+        List<string> fields = [Capability, Field(tenant), Field(deploymentName), callbacks ? CallbackCapability : ""];
         foreach (var job in jobs.OrderBy(x => x.JobName, StringComparer.Ordinal).ThenBy(x => x.JobVersion))
         {
-            if (job.JobVersion < 1 || !IsDigest(job.RequestSchemaDigest) || !IsDigest(job.ResultSchemaDigest) ||
-                string.IsNullOrWhiteSpace(job.JobName) || string.IsNullOrWhiteSpace(job.RequestSchemaId) || string.IsNullOrWhiteSpace(job.ResultSchemaId))
-                throw new DeploymentPreflightException("A Fetch job needs a versioned key, schema ids and two SHA-256 digests.");
+            CheckJob(job);
             fields.AddRange([job.JobName, job.JobVersion.ToString(CultureInfo.InvariantCulture), job.RequestSchemaId,
                 job.RequestSchemaDigest, job.ResultSchemaId, job.ResultSchemaDigest]);
         }
 
-        if (fields.Any(value => value.Contains('\0', StringComparison.Ordinal)))
-            throw new DeploymentPreflightException("Binding fields cannot contain NUL.");
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\0', fields))));
-
-        static bool IsDigest(string value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigitLower);
     }
 }

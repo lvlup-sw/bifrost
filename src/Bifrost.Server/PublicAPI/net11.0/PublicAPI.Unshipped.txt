@@ -80,9 +80,15 @@ Bifrost.Server.BifrostServerOptions.FetchHandler.get -> Bifrost.Server.FetchHand
 Bifrost.Server.BifrostServerOptions.FetchHandler.set -> void
 Bifrost.Server.FetchHandlerBinding
 Bifrost.Server.FetchHandlerBinding.Address.get -> System.Uri!
+Bifrost.Server.FetchHandlerBinding.Address.init -> void
 Bifrost.Server.FetchHandlerBinding.Callbacks.get -> bool
+Bifrost.Server.FetchHandlerBinding.Callbacks.init -> void
 Bifrost.Server.FetchHandlerBinding.DeploymentName.get -> string!
+Bifrost.Server.FetchHandlerBinding.DeploymentName.init -> void
 Bifrost.Server.FetchHandlerBinding.Digest.get -> string!
-Bifrost.Server.FetchHandlerBinding.FetchHandlerBinding(System.Uri! address, string! tenant, string! deploymentName, System.Collections.Generic.IReadOnlyList<Bifrost.Contracts.Generated.HandlerJobContractV1!>! jobs, bool callbacks = false) -> void
+Bifrost.Server.FetchHandlerBinding.FetchHandlerBinding() -> void
+Bifrost.Server.FetchHandlerBinding.Jobs.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Contracts.Generated.HandlerJobContractV1!>!
+Bifrost.Server.FetchHandlerBinding.Jobs.init -> void
 Bifrost.Server.FetchHandlerBinding.Tenant.get -> string!
+Bifrost.Server.FetchHandlerBinding.Tenant.init -> void
 static Bifrost.Server.BifrostServerRegistration.AddBifrostFetchHandlers(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Bifrost.Server.FetchHandlerBinding! binding, System.Action<Bifrost.Server.BifrostServerOptions!>! configure) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!

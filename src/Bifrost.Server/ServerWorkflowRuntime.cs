@@ -1812,6 +1812,7 @@ public sealed partial class ServerWorkflowRuntime
                     omitSpeculativeEchoOnContinue = false;
                 }
 
+                    ExecutionBudget = this.options.StepLeaseDuration,
                 StepExecutionOutcome stepOutcome;
                 if (routeRefusal is not null)
                 {

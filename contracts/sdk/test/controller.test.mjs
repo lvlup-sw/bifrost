@@ -105,3 +105,51 @@ test("an evicted controller cannot launch after a replacement took over",async()
   assert.equal(f.starts,1);
   assert.equal(f.committed.size,1);
 });
+
+test("a primary query that never settles releases the probe and arms a retry",async()=>{
+  const storage=memory();
+  let hung=true,aborted=0;
+  const f=fixture(true,storage,{queryMs:20,async query(_sql,signal) {
+    if (!hung) return {rows:[{wake_after_ms:null}]};
+    signal.addEventListener("abort",()=>{aborted++;});
+    return new Promise(()=>{});
+  }});
+  const host=f.open();
+  await assert.rejects(host.probe(),/time limit/);
+  assert.equal(aborted,1);
+  assert.equal(await storage.getAlarm(),f.now+1000);
+  hung=false; f.now+=1000;
+  await host.probe();
+  assert.equal(f.starts,0);
+});
+
+test("a launch preparation that never settles releases the probe",async()=>{
+  const storage=memory();
+  let hung=true;
+  const f=fixture(true,storage,{readinessMs:20,async prepare(generation) {
+    if (hung) return new Promise(()=>{});
+    return ()=>f.start(generation);
+  }});
+  const host=f.open();
+  await host.accept(event());
+  await assert.rejects(host.probe(),/time limit/);
+  assert.equal(f.starts,0);
+  hung=false; f.now+=31000;
+  await host.probe();
+  assert.equal(f.starts,1);
+  assert.equal(f.committed.size,1);
+});
+
+test("a committed stop answers its repeat after the kill switch turned off",async()=>{
+  const storage=memory(),f=fixture(true,storage),host=f.open();
+  f.plan={kind:"ready"};
+  await host.probe();
+  f.plan={kind:"idle"};
+  const ticket=await host.ticket(f.generation);
+  storage.after=true;
+  await assert.rejects(host.suspend(f.generation,ticket,2000));
+  f.enabled=false;
+  assert.equal(await host.suspend(f.generation,ticket,2000),true);
+  assert.equal(await host.suspend(f.generation,ticket,3000),false);
+  assert.equal(await host.suspend(f.generation,"another",2000),false);
+});

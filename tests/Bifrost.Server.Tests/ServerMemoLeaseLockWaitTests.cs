@@ -12,6 +12,7 @@ using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using Bifrost.Durable.Hosting;
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
@@ -133,7 +134,7 @@ public sealed class ServerMemoLeaseLockWaitTests
             JobName = "echo", JobVersion = 1, RequestSchemaId = "in", RequestSchemaDigest = digest,
             ResultSchemaId = "out", ResultSchemaDigest = digest,
         };
-        var binding = new FetchHandlerBinding(new Uri("https://worker.internal"), bench.Claims.Tenant, "test", [job], callbacks: true);
+        var binding = new FetchHandlerBinding { Address = new Uri("https://worker.internal"), Tenant = bench.Claims.Tenant, DeploymentName = "test", Jobs = [job], Callbacks = true };
         var signed = bench.Codec.Mint(bench.Claims with { FetchAttempt = binding.Digest + "." + Guid.NewGuid().ToString("N") });
         var memo = bench.Request("fetch") with { LeaseToken = signed };
         var replacement = bench.NewStore();
@@ -370,12 +371,8 @@ public sealed class ServerMemoLeaseLockWaitTests
         var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
         var claims = bench.Claims;
         var stall = new StalledFetch(stalledEof);
-        var contract = new HandlerJobContractV1
-        {
-            JobName = "echo", JobVersion = 1, RequestSchemaId = "in", RequestSchemaDigest = new string('a', 64),
-            ResultSchemaId = "out", ResultSchemaDigest = new string('b', 64),
-        };
-        var binding = new FetchHandlerBinding(new Uri("https://private.invalid"), Tenant, "pinned", [contract], callbacks: true);
+        var contract = EchoContract();
+        var binding = new FetchHandlerBinding { Address = new Uri("https://private.invalid"), Tenant = Tenant, DeploymentName = "pinned", Jobs = [contract], Callbacks = true };
         using var client = new HttpClient(stall) { Timeout = Timeout.InfiniteTimeSpan };
         using var executor = new HttpStepExecutor(client, false, new ServerHandlerEndpointRegistry(binding.Address),
             bench.Store, bench.Codec, allowDuplexSessions: false)
@@ -424,12 +421,8 @@ public sealed class ServerMemoLeaseLockWaitTests
         var ct = timeout.Token;
         await using var bench = await MemoBench.StartAsync(carrierLease: true, LongLease);
         var claims = bench.Claims;
-        var contract = new HandlerJobContractV1
-        {
-            JobName = "echo", JobVersion = 1, RequestSchemaId = "in", RequestSchemaDigest = new string('a', 64),
-            ResultSchemaId = "out", ResultSchemaDigest = new string('b', 64),
-        };
-        var binding = new FetchHandlerBinding(new Uri("https://private.invalid"), Tenant, "pinned", [contract], callbacks: true);
+        var contract = EchoContract();
+        var binding = new FetchHandlerBinding { Address = new Uri("https://private.invalid"), Tenant = Tenant, DeploymentName = "pinned", Jobs = [contract], Callbacks = true };
         var relay = new PermitDuringFetch(bench, ending, ct);
         using var client = new HttpClient(relay);
         using var executor = new HttpStepExecutor(client, false, new ServerHandlerEndpointRegistry(binding.Address),
@@ -540,12 +533,8 @@ public sealed class ServerMemoLeaseLockWaitTests
     {
         await using var bench = await MemoBench.StartAsync(carrierLease, LongLease);
         using var client = bench.CallbackClient();
-        var contract = new HandlerJobContractV1
-        {
-            JobName = "echo", JobVersion = 1, RequestSchemaId = "in", RequestSchemaDigest = new string('a', 64),
-            ResultSchemaId = "out", ResultSchemaDigest = new string('b', 64),
-        };
-        var binding = new FetchHandlerBinding(new Uri("https://private.invalid"), Tenant, "pinned", [contract], callbacks: true);
+        var contract = EchoContract();
+        var binding = new FetchHandlerBinding { Address = new Uri("https://private.invalid"), Tenant = Tenant, DeploymentName = "pinned", Jobs = [contract], Callbacks = true };
         var token = bench.Codec.Mint(bench.Claims with { FetchAttempt = binding.Digest + "." + Guid.NewGuid().ToString("N") });
         await using var live = bench.CallbackStore.TrackFetch(token, binding);
         using var memo = await SendAsync("memos:write", bench.Request("signed-read") with { LeaseToken = token });
@@ -615,6 +604,83 @@ public sealed class ServerMemoLeaseLockWaitTests
             return JsonSerializer.Deserialize<EffectObserveResponseV1>(await reply.Content.ReadAsByteArrayAsync(), WireOptions)!;
         }
     }
+
+    /// <summary>
+    /// The host drains while a Fetch attempt is open. The attempt can still record a memo and the result of an effect that
+    /// it ran, so the effect does not go to a review. A new effect permit is new work and stays refused.
+    /// </summary>
+    [Test]
+    public async Task ADrainingHostStillRecordsTheMemosAndTheEffectsOfAnOpenFetchAttempt()
+    {
+        await using var bench = await MemoBench.StartAsync(carrierLease: true, LongLease, drain: true);
+        using var client = bench.CallbackClient();
+        var binding = new FetchHandlerBinding { Address = new Uri("https://private.invalid"), Tenant = Tenant, DeploymentName = "pinned", Jobs = [EchoContract()], Callbacks = true };
+        var token = bench.Codec.Mint(bench.Claims with { FetchAttempt = binding.Digest + "." + Guid.NewGuid().ToString("N") });
+        await using var live = bench.CallbackStore.TrackFetch(token, binding);
+        using var permitted = await SendAsync("effects:authorize", bench.AuthorizeRequest("send") with { LeaseToken = token });
+        permitted.EnsureSuccessStatusCode();
+        var permit = JsonSerializer.Deserialize<EffectAuthorizeResponseV1>(await permitted.Content.ReadAsByteArrayAsync(), WireOptions)
+            ?? throw new InvalidOperationException("Expected a permit.");
+        await Assert.That(permit.Disposition).IsEqualTo(EffectPermitDispositionV1.Granted);
+
+        bench.Drain.BeginDrain();
+        using var memo = await SendAsync("memos:write", bench.Request("during-drain") with { LeaseToken = token });
+        using var observed = await SendAsync("effects:observe", bench.ObserveRequest("send", permit.PermitId) with { LeaseToken = token });
+        using var refused = await SendAsync("effects:authorize", bench.AuthorizeRequest("next") with { LeaseToken = token });
+
+        await Assert.That(memo.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(observed.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(refused.StatusCode).IsEqualTo(HttpStatusCode.ServiceUnavailable);
+
+        async Task<HttpResponseMessage> SendAsync<T>(string path, T body)
+        {
+            using var content = JsonContent(body);
+            return await client.PostAsync("/bifrost/v1/" + path + binding.Query, content);
+        }
+    }
+
+    /// <summary>
+    /// The clock of the host is ahead of the clock that wrote the lease deadline. The attempt has the full budget of its
+    /// lease, because it counts that budget from its own start (U-16).
+    /// </summary>
+    [Test]
+    public async Task AFetchAttemptCountsItsBudgetFromItsOwnStartAndNotFromTheStorageDeadline()
+    {
+        await using var bench = await MemoBench.StartAsync(carrierLease: true, LongLease);
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var claims = bench.Claims;
+        var stall = new StalledFetch(false);
+        var binding = new FetchHandlerBinding { Address = new Uri("https://private.invalid"), Tenant = Tenant, DeploymentName = "pinned", Jobs = [EchoContract()], Callbacks = true };
+        using var client = new HttpClient(stall) { Timeout = Timeout.InfiniteTimeSpan };
+        using var executor = new HttpStepExecutor(client, false, new ServerHandlerEndpointRegistry(binding.Address),
+            bench.Store, bench.Codec, allowDuplexSessions: false)
+        {
+            FetchHandler = binding, SessionClock = clock, FetchTimeout = TimeSpan.FromMinutes(3),
+        };
+        string digest = new('d', 64);
+        var running = executor.ExecuteAsync(new StepExecutionRequest
+        {
+            Address = new(Tenant, claims.Scope, claims.Generation, claims.InvocationId),
+            WorkId = claims.WorkId, LeaseId = claims.LeaseId, AttemptId = Guid.NewGuid(), EffectId = Guid.NewGuid(),
+            ActivationId = "pinned", GraphDigest = digest,
+            Executable = new ActivatedJobExecutable(new VersionedKey("echo", 1), "echo", digest, digest, digest, digest),
+            OperationKey = "wake", InputSchema = "in", InputUtf8 = "{}"u8.ToArray(), ResultSchema = "out",
+            ExecutionDeadline = clock.GetUtcNow().AddMinutes(-5), ExecutionBudget = TimeSpan.FromMinutes(1),
+        }).AsTask();
+
+        await stall.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        clock.Advance(TimeSpan.FromSeconds(59));
+        await Assert.That(running.IsCompleted).IsFalse();
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var outcome = await running.WaitAsync(TimeSpan.FromSeconds(10));
+        await Assert.That(outcome.Outcome.Reason).IsEqualTo("FetchDeadlineExceeded");
+    }
+
+    private static HandlerJobContractV1 EchoContract() => new()
+    {
+        JobName = "echo", JobVersion = 1, RequestSchemaId = "in", RequestSchemaDigest = new string('a', 64),
+        ResultSchemaId = "out", ResultSchemaDigest = new string('b', 64),
+    };
 
     /// <summary>An abort left without matching evidence during recovery cannot authorize a second send.</summary>
     [Test]
@@ -917,6 +983,8 @@ public sealed class ServerMemoLeaseLockWaitTests
 
         public ServerStepStore Store { get; }
 
+        public DurableWorkerDrain Drain => this.server.App.Services.GetRequiredService<DurableWorkerDrain>();
+
         public ServerStepStore CallbackStore => this.server.App.Services.GetRequiredService<ServerStepStore>();
 
         public HttpClient CallbackClient()
@@ -950,7 +1018,7 @@ public sealed class ServerMemoLeaseLockWaitTests
             ? $"FROM bifrost_allocation.intent WHERE tenant = '{Tenant}' AND work_id = '{this.Claims.WorkId}'"
             : $"FROM bifrost_server.workflow_run WHERE tenant = '{Tenant}' AND scope = '{Scope}'";
 
-        public static async Task<MemoBench> StartAsync(bool carrierLease, TimeSpan stepLease)
+        public static async Task<MemoBench> StartAsync(bool carrierLease, TimeSpan stepLease, bool drain = false)
         {
             string baseConnectionString = LockWaitHarness.RequireConnectionString();
             string databaseName = "memo_lease_" + Guid.NewGuid().ToString("N");
@@ -967,7 +1035,7 @@ public sealed class ServerMemoLeaseLockWaitTests
             try
             {
                 worker = await StartWorkerAsync(transportKey, entered, release);
-                server = await StartServerAsync(owner, leaseKey, transportKey, stepLease);
+                server = await StartServerAsync(owner, leaseKey, transportKey, stepLease, drain);
                 worker.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = server.BaseUri;
                 server.App.Services.GetRequiredService<ServerWorkflowRuntime>().AdmitThroughAllocatorOnly = carrierLease;
                 role = await LockWaitWorkloadRole.CreateAsync(owner, "bifrost_allocation", "bifrost_server", "bifrost_effects");
@@ -1237,7 +1305,7 @@ public sealed class ServerMemoLeaseLockWaitTests
             return new RunningApp(app, new Uri(app.Urls.First()));
         }
 
-        private static async Task<RunningApp> StartServerAsync(string connectionString, byte[] leaseKey, byte[] transportKey, TimeSpan stepLease)
+        private static async Task<RunningApp> StartServerAsync(string connectionString, byte[] leaseKey, byte[] transportKey, TimeSpan stepLease, bool drain)
         {
             var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
             builder.Logging.ClearProviders();
@@ -1258,6 +1326,11 @@ public sealed class ServerMemoLeaseLockWaitTests
                 options.StepLeaseDuration = stepLease;
                 options.EnableBackgroundRecovery = false;
             });
+            if (drain)
+            {
+                builder.Services.AddBifrostWorkerDrain(TimeSpan.FromSeconds(30));
+            }
+
             var app = builder.Build();
             app.UseAuthentication();
             app.UseAuthorization();
