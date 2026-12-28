@@ -103,6 +103,8 @@ internal sealed class LocalOperations(InMemoryAttemptStepMemoizer memoizer)
         }
     }
 
+    // A sibling waiting for the same memo can encounter a quota wait as the attempt drains.
+    // Only the closed scope contains the final disposition of every operation.
     private async ValueTask<(TResult Result, QuotaWait? Pending)> RunAttemptOnceAsync<TInput, TResult>(
         FrozenDictionary<string, LocalDependency> resources,
         Func<JobAttemptContext, TInput, CancellationToken, ValueTask<TResult>> handler,
@@ -111,17 +113,24 @@ internal sealed class LocalOperations(InMemoryAttemptStepMemoizer memoizer)
         CancellationToken token,
         QuotaWait? reserved)
     {
-        await using var scope = new Scope(this, resources, context, token, reserved);
-        try
+        Scope completed;
+        TResult result;
+        await using (var scope = new Scope(this, resources, context, token, reserved))
         {
-            token.ThrowIfCancellationRequested();
-            var result = await handler(context with { Operations = scope }, input, token);
-            return (result, scope.Pending);
+            try
+            {
+                token.ThrowIfCancellationRequested();
+                result = await handler(context with { Operations = scope }, input, token);
+            }
+            catch (QuotaWait) when (scope.Pending is not null)
+            {
+                result = default!;
+            }
+
+            completed = scope;
         }
-        catch (QuotaWait) when (scope.Pending is not null)
-        {
-            return (default!, scope.Pending);
-        }
+
+        return (result, completed.Pending);
     }
 
     [Bifrost.Conventions.MustScopeResource]

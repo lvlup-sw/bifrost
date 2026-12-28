@@ -457,6 +457,39 @@ public sealed partial class LocalExecutionTests
         await Assert.That(result.Service).IsNull();
     }
 
+    // The first call fails after the handler has returned. Its sibling must acquire the same
+    // memo gate and hit the empty bucket before the attempt can publish a successful result.
+    [Test]
+    public async Task MeteredAttemptObservesAQuotaWaitDiscoveredWhileDraining()
+    {
+        var memoizer = new InMemoryAttemptStepMemoizer(1);
+        var operations = new LocalOperations(memoizer);
+        var quota = new LocalOperationQuota { MaximumConcurrent = 1, Burst = 1, StartsPerSecond = 1 };
+        var permits = new Dictionary<string, LocalDependency> { ["supplier"] = new(1, new Lock(), new FakeTimeProvider(Start), quota) };
+        var release = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = new List<Task<string>>();
+        var handler = operations.Bind<string, string>(permits.ToFrozenDictionary(), (context, input, token) =>
+        {
+            calls.Add(context.RunAsync("page", Supplier, LocalCommandJson.Default.String,
+                _ => new ValueTask<string>(release.Task), "page.v1", token).AsTask());
+            calls.Add(context.RunAsync("page", Supplier, LocalCommandJson.Default.String,
+                _ => ValueTask.FromResult("unexpected"), "page.v1", token).AsTask());
+            return ValueTask.FromResult(input);
+        });
+        var issued = new JobAttemptContext("tenant", Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), new("sync"))
+        {
+            StepMemoizer = memoizer,
+        };
+        using var deadline = new CancellationTokenSource(Timeout);
+        var attempt = handler(issued, "premature", deadline.Token).AsTask();
+        await Assert.That(attempt.IsCompleted).IsFalse();
+        release.SetException(new InvalidOperationException("first send failed"));
+        var failure = await Assert.That(async () => await attempt.WaitAsync(deadline.Token)).Throws<InvalidOperationException>();
+        await Assert.That(failure.Message).IsEqualTo("A quota wait requires local dispatch.");
+        await Assert.That(calls[0].Exception?.InnerException?.Message).IsEqualTo("first send failed");
+        await Assert.That(calls[1].Exception?.InnerException?.Message).IsEqualTo("Waiting for a supplier quota.");
+    }
+
     [Test]
     public async Task LiveOperationKeepsOneGateUnderMemoEvictionPressure()
     {
