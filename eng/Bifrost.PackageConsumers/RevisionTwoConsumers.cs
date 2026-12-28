@@ -158,11 +158,11 @@ internal static class RevisionTwoConsumers
         }
 
         const string Name = "Bifrost.PortableSchedule.AotSmoke";
-        var directory = Path.Combine(work, Name);
-        var project = CopyProject(Path.Combine(root, "samples", Name), directory);
-        RevisionTwoFeed.Run(directory, "dotnet", ["publish", project, "-c", "Release", "-r", rid, "-p:PublishAot=true", .. restore, .. properties, "-o", "native"]);
-        _ = Check(directory, ["Npgsql", "Marten", "Wolverine", "Quartz"]);
-        RevisionTwoFeed.Run(directory, Path.Combine(directory, "native", Name + (rid.StartsWith("win-", StringComparison.Ordinal) ? ".exe" : "")));
+        var aotDirectory = Path.Combine(work, Name);
+        var aotProject = CopyProject(Path.Combine(root, "samples", Name), aotDirectory);
+        RevisionTwoFeed.Run(aotDirectory, "dotnet", ["publish", aotProject, "-c", "Release", "-r", rid, "-p:PublishAot=true", .. restore, .. properties, "-o", "native"]);
+        _ = Check(aotDirectory, ["Npgsql", "Marten", "Wolverine", "Quartz"]);
+        RevisionTwoFeed.Run(aotDirectory, Path.Combine(aotDirectory, "native", Name + (rid.StartsWith("win-", StringComparison.Ordinal) ? ".exe" : "")));
     }
 
     internal static string[] AnalyzerAssets(JsonNode catalog)
