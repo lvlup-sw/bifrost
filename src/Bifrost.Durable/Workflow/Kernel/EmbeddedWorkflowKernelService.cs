@@ -125,7 +125,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
     internal TimeProvider Clock => clock;
 
-    internal string? FallbackPoolName => this.controlPoolName ?? this.FindFirstPlainPoolKernel()?.PoolName;
+    internal string? FallbackPoolName => this.controlPoolName ??
+        (this.TryGetFirstPlainPool(out var pool) ? pool.PoolName : null);
 
     internal static string QueuedCarrierWakeKey(string pool) => "__queued_carrier:" + pool;
 
@@ -880,7 +881,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     $"On-demand hosting requires a route for job '{worker.Job}' in activation '{pin.Identity}'.");
             }
 
-            if (this.RequireWakeDispatcher(route.Pool, polling).Supervised &&
+            if (this.RequireWakeDispatcher(route.Pool, polling) &&
                 !ServesRun(this.dispatcherRoles, pin.Identity, pin.GraphDigest))
             {
                 throw new InvalidOperationException(
@@ -889,7 +890,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         }
     }
 
-    private EmbeddedPoolKernel RequireWakeDispatcher(string pool, SupervisorPollingPolicy? polling)
+    /// <returns>True if the local dispatcher requires supervision.</returns>
+    private bool RequireWakeDispatcher(string pool, SupervisorPollingPolicy? polling)
     {
         if (!this.poolKernels.TryGetValue(pool, out var kernel) || kernel.SubmitOnly)
         {
@@ -903,7 +905,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 $"On-demand hosting requires supervisor polling for pool '{pool}'. Manual claims cannot resume from zero.");
         }
 
-        return kernel;
+        return kernel.Supervised;
     }
 
     /// <remarks>
@@ -980,24 +982,35 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
         await this.WaitForSweepDrainThenCancelExecutionAsync(cancellationToken);
 
-        if (this.CurrentGeneration is { } stopping)
+        if (this.CurrentGeneration is not { } stopping)
         {
-            await stopping.WaitForGrantsAsync();
-            await stopping.DrainAsync();
+            return;
         }
+
+        await stopping.WaitForGrantsAsync();
+        await stopping.DrainAsync();
     }
 
     public async Task StoppedAsync(CancellationToken cancellationToken)
     {
-        await using var ended = Interlocked.Exchange(ref this.generation, null);
+        if (this.CurrentGeneration is not { } run)
+        {
+            return;
+        }
+
+        await run.BeginStop();
+        Interlocked.CompareExchange(ref this.generation, null, run);
     }
 
     public override void Dispose()
     {
+        this.isReady = false;
         base.Dispose();
-        this.scopeInitializers.Dispose();
-        this.sweepGate.Dispose();
-        this.initGate.Dispose();
+        var stopping = this.CurrentGeneration?.BeginStop() ?? Task.CompletedTask;
+        var pending = this.ExecuteTask is { IsCompleted: false } executing ? Task.WhenAll(executing, stopping) : stopping;
+        TrackedLoopOwner.DisposeAfter(pending, this.scopeInitializers);
+        TrackedLoopOwner.DisposeAfter(pending, this.sweepGate);
+        TrackedLoopOwner.DisposeAfter(pending, this.initGate);
     }
 
     private readonly TaskCompletionSource startupSweepDone = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1129,9 +1142,10 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     /// </summary>
     internal bool CarrierPoolsDrainNoSleeps { get; set; }
 
-    private EmbeddedPoolKernel? FindFirstPlainPoolKernel()
+    /// <summary>Borrow the first local pool in ordinal order. The generation retains its timers.</summary>
+    private bool TryGetFirstPlainPool([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out EmbeddedPoolKernel? best)
     {
-        EmbeddedPoolKernel? best = null;
+        best = null;
         foreach (var kernel in this.poolKernels.Values)
         {
             if (!kernel.NeedsCarrier &&
@@ -1141,7 +1155,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             }
         }
 
-        return best;
+        return best is not null;
     }
 
     private struct GraphEligibilityAccumulator(string graphDigest, IsolatedWorkerLaunchers? customLaunchers)
@@ -1177,10 +1191,9 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
         if (!activeWorkflowStack.Add(workflowKey))
         {
-            var cyclePool = this.FindFirstPlainPoolKernel();
-            return cyclePool is null
-                ? ineligible
-                : new KernelGraphEligibility(true, cyclePool.PoolName, cyclePool.ConfiguredPendingLimits, cyclePool.ConfiguredAllocationLimits);
+            return this.TryGetFirstPlainPool(out var cyclePool)
+                ? new KernelGraphEligibility(true, cyclePool.PoolName, cyclePool.ConfiguredPendingLimits, cyclePool.ConfiguredAllocationLimits)
+                : ineligible;
         }
 
         using var stackScope = new ActiveWorkflowStackScope(activeWorkflowStack, workflowKey);
@@ -1422,17 +1435,16 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 acc.HasEmittingTerminalEnd);
         }
 
-        var firstKernel = this.FindFirstPlainPoolKernel();
-        return firstKernel is null
-            ? ineligible
-            : new KernelGraphEligibility(
+        return this.TryGetFirstPlainPool(out var firstKernel)
+            ? new KernelGraphEligibility(
                 true,
                 firstKernel.PoolName,
                 firstKernel.ConfiguredPendingLimits,
                 firstKernel.ConfiguredAllocationLimits,
                 acc.HasCompensations,
                 acc.UsesCarrier,
-                acc.HasEmittingTerminalEnd);
+                acc.HasEmittingTerminalEnd)
+            : ineligible;
     }
 
     internal void NotifyRunCancelled(WorkflowRunIdentity run)
@@ -5823,7 +5835,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         private readonly TrackedLoopOwner grants = new();
         private NpgsqlDataSource? enrolled;
         private KernelRecoveryFence? fence;
-        private bool closed;
+        private TaskCompletionSource? stopping;
 
         /// <summary>Gets the source that the stop of this generation cancels.</summary>
         internal CancellationTokenSource Cancellation { get; } = new();
@@ -5831,9 +5843,9 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         /// <summary>Gets the token of this generation. It stays readable after the generation is disposed.</summary>
         internal CancellationToken Token { get; }
 
-        internal KernelGeneration(ConcurrentDictionary<string, EmbeddedPoolKernel> pools)
+        internal KernelGeneration(ConcurrentDictionary<string, EmbeddedPoolKernel>? pools = null)
         {
-            this.pools = pools;
+            this.pools = pools ?? new(StringComparer.Ordinal);
             this.Token = this.Cancellation.Token;
         }
 
@@ -5876,12 +5888,15 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             }
         }
 
+        /// <summary>Registers a server operation whose cancellation is controlled by the host.</summary>
+        internal bool Run(Func<Task> work) => this.Run(work, static (start, _) => start());
+
         /// <summary>Registers a sweep before releasing the shutdown gate.</summary>
         internal bool Run<TState>(TState state, Func<TState, CancellationToken, Task> work)
         {
             lock (this.gate)
             {
-                if (this.closed || this.Token.IsCancellationRequested)
+                if (this.stopping is not null || this.Token.IsCancellationRequested)
                 {
                     return false;
                 }
@@ -5912,37 +5927,53 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             }
         }
 
-        internal Task DrainAsync() => this.detached.DrainAsync();
+        internal Task DrainAsync() => Volatile.Read(ref this.stopping)?.Task ?? this.detached.DrainAsync();
 
-        public async ValueTask DisposeAsync()
+        public ValueTask DisposeAsync() => new(this.BeginStop());
+
+        /// <summary>Close admission and join the same drain for every caller, including a reentrant stop.</summary>
+        internal Task BeginStop()
         {
             lock (this.gate)
             {
-                if (this.closed)
-                {
-                    return;
-                }
-
-                this.closed = true;
+                return TrackedLoopOwner.StopOnceAsync(ref this.stopping, this, static run => run.StopAsync());
             }
+        }
 
+        private async Task StopAsync()
+        {
             using var source = this.Cancellation;
+            using var registration = new Enrollment(this);
+            await using var pools = new PoolLifetime(this.pools);
             await using var sweeps = this.detached;
             await using var executions = this.grants;
-            try
+            await source.CancelAsync();
+            await this.WaitForGrantsAsync();
+            await this.detached.DrainAsync();
+        }
+
+        /// <summary>Withdraw the fence even when a timer fails to close during startup rollback.</summary>
+        [ResourcePrimitive]
+        private readonly struct Enrollment(KernelGeneration run) : IDisposable
+        {
+            public void Dispose()
             {
-                await source.CancelAsync();
-                await this.WaitForGrantsAsync();
-                await this.DrainAsync();
-            }
-            finally
-            {
-                await TrackedLoopOwner.DisposeAllAsync(this.pools.Values);
-                this.pools.Clear();
-                if (this.enrolled is { } dataSource && this.fence is { } recovery)
+                if (run.enrolled is { } source && run.fence is { } recovery)
                 {
-                    KernelRecoveryFence.Withdraw(dataSource, recovery);
+                    KernelRecoveryFence.Withdraw(source, recovery);
                 }
+            }
+        }
+
+        /// <summary>Stop pool timers after the handlers, sweeps and their retries have settled.</summary>
+        [ResourcePrimitive]
+        private readonly struct PoolLifetime(ConcurrentDictionary<string, EmbeddedPoolKernel> pools) : IAsyncDisposable
+        {
+            public ValueTask DisposeAsync()
+            {
+                var owners = pools.Values;
+                pools.Clear();
+                return new ValueTask(TrackedLoopOwner.DisposeAllAsync(owners));
             }
         }
     }

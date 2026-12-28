@@ -3459,7 +3459,6 @@ public sealed partial class ServerWorkflowRuntime
         private ITimer? timer;
         private long armedWakeUtcTicks = long.MaxValue;
         private int disposed;
-        private int detachedStopped;
 
         internal RuntimeResources() => this.StopToken = this.timerStop.Token;
 
@@ -3523,22 +3522,8 @@ public sealed partial class ServerWorkflowRuntime
             }
         }
 
-        internal void StopDetached()
-        {
-            if (Interlocked.Exchange(ref this.detachedStopped, 1) != 0)
-            {
-                return;
-            }
-
-            try
-            {
-                this.Detached.Cancellation.Cancel();
-            }
-            finally
-            {
-                this.Detached.Dispose();
-            }
-        }
+        /// <summary>The hosted service joins this drain after publishing the lifecycle stop.</summary>
+        internal void StopDetached() => _ = this.Detached.BeginStop();
 
         public void Dispose()
         {
@@ -3598,7 +3583,7 @@ public sealed partial class ServerWorkflowRuntime
     {
         if (this.resources.TryFire())
         {
-            this.Detached.Run(this.ServeDueWaitsAsync);
+            this.Detached.Run(this, static (runtime, _) => runtime.ServeDueWaitsAsync());
         }
     }
 

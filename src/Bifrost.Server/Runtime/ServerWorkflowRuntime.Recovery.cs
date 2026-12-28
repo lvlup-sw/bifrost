@@ -505,7 +505,7 @@ public sealed partial class ServerWorkflowRuntime
     {
         var execution = new RecoveredGrant(this, taskKey, lane ?? this.defaultLane, grant, initialLeaseId, cancellationToken);
         this.activeRecoveredTasks[taskKey] = execution;
-        if (!this.Detached.Run(execution.RunAsync))
+        if (!this.Detached.Run(execution, static (recovered, _) => recovered.RunAsync()))
         {
             execution.Finish();
         }
