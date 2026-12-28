@@ -521,8 +521,8 @@ public sealed partial class WorkflowCoordinatorTests
                 inProcessWorker: static (value, _, _) => ValueTask.FromResult(value * 2));
             var client = new DurableWorkflowClient(fixture.Coordinator, new WaitProtocolStartPolicy(), principal, JsonSerializerOptions.Web);
             var run = IdentityFromReceipt(AcceptedReceipt(await client.StartWorkflowAsync(waiting, 5, "caller-run")));
-            string audit = schema + "doc.caller_audit";
-            await fixture.ExecuteEffectFixtureSqlAsync($"CREATE SCHEMA IF NOT EXISTS {schema}doc; CREATE TABLE {audit}(entry text PRIMARY KEY)");
+            var audit = PgIdentifier.Qualify(schema + "doc", "caller_audit");
+            await fixture.ExecuteEffectFixtureSqlAsync($"CREATE SCHEMA IF NOT EXISTS {PgIdentifier.Quote(schema + "doc")}; CREATE TABLE {audit}(entry text PRIMARY KEY)");
             await using var callerScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
             var caller = callerScope.Connection;
             await using (var quick = new NpgsqlCommand("SET deadlock_timeout = '100ms'", caller))

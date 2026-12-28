@@ -16,7 +16,7 @@ internal static class SqlGenerator
     /// Quotes a SQL identifier, escaping any embedded double quotes per the SQL standard.
     /// </summary>
     internal static string QuoteIdentifier(string identifier) =>
-        $"\"{identifier.Replace("\"", "\"\"")}\"";
+        Bifrost.Postgres.PgIdentifier.Quote(identifier).Sql;
 
     /// <summary>
     /// Escapes a value destined for a single-quoted SQL string LITERAL by doubling

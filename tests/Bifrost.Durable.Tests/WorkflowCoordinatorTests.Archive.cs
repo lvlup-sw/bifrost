@@ -177,12 +177,14 @@ public sealed partial class WorkflowCoordinatorTests
         PgParamBuilder.For(pool.Parameters).Text(work.Pool);
         await pool.ExecuteNonQueryAsync();
 
-        string extraColumns = portable ? ", policy_generation, stripe, virtual_rank, revision" : string.Empty;
-        string extraValues = portable ? ", 1, 0, 0, 2" : string.Empty;
-        await using var item = source.CreateCommand($"""
-            INSERT INTO {PgIdentifier.Quote(schema)}.work (pool, tenant, work_id, source, request_id, schema_version, work_class, payload, accepted_at, job_type{extraColumns})
-            VALUES ($1, 'tenant-test', $2, 0, 'original-request', 1, 0, jsonb_build_object(), now(), 'invoice'{extraValues}),
-                ($1, 'tenant-test', gen_random_uuid(), 0, 'another-request', 1, 0, jsonb_build_object(), now() - interval '1 minute', 'invoice'{extraValues})
+        await using var item = source.CreateCommand(portable ? $"""
+            INSERT INTO {PgIdentifier.Quote(schema)}.work (pool, tenant, work_id, source, request_id, schema_version, work_class, payload, accepted_at, job_type, policy_generation, stripe, virtual_rank, revision)
+            VALUES ($1, 'tenant-test', $2, 0, 'original-request', 1, 0, jsonb_build_object(), now(), 'invoice', 1, 0, 0, 2),
+                ($1, 'tenant-test', gen_random_uuid(), 0, 'another-request', 1, 0, jsonb_build_object(), now() - interval '1 minute', 'invoice', 1, 0, 0, 2)
+            """ : $"""
+            INSERT INTO {PgIdentifier.Quote(schema)}.work (pool, tenant, work_id, source, request_id, schema_version, work_class, payload, accepted_at, job_type)
+            VALUES ($1, 'tenant-test', $2, 0, 'original-request', 1, 0, jsonb_build_object(), now(), 'invoice'),
+                ($1, 'tenant-test', gen_random_uuid(), 0, 'another-request', 1, 0, jsonb_build_object(), now() - interval '1 minute', 'invoice')
             """);
         PgParamBuilder.For(item.Parameters)
             .Text(work.Pool)

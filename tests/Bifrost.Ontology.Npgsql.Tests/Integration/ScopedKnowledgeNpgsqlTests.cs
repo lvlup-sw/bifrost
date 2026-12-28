@@ -58,7 +58,7 @@ public sealed class ScopedKnowledgeNpgsqlTests
             await Assert.That(vector.Items.Select(item => item.Id)).IsEquivalentTo(new[] { "allowed" });
 
             await ScopedKnowledgeFixture.SeedRankingTiesAsync(scope.ServiceProvider.GetRequiredService<IObjectSetWriter>());
-            var table = SqlGenerator.QuoteIdentifier(SqlGenerator.ObjectTableName(ScopedKnowledgeFixture.Subject.ObjectTypeName));
+            var table = Bifrost.Postgres.PgIdentifier.Quote(SqlGenerator.ObjectTableName(ScopedKnowledgeFixture.Subject.ObjectTypeName));
             await using var orderStorageIds = bootstrap.CreateCommand($"""
                 UPDATE {Bifrost.Postgres.PgIdentifier.Quote(schema)}.{table}
                    SET id = CASE data ->> 'Id'

@@ -2018,18 +2018,18 @@ public sealed class ServerRecoveryAndSoakTests
             await pruneCmd.ExecuteNonQueryAsync();
         }
 
-        string[] tables =
+        QualifiedPgObject[] tables =
         [
-            "bifrost_server.workflow_run",
-            "bifrost_server.workflow_checkpoint",
-            "bifrost_server.workflow_slot",
-            "bifrost_allocation.intent",
-            "bifrost_allocation.outcome",
-            "bifrost_allocation.open_work",
-            "bifrost_allocation.workflow_pending",
-            "bifrost_allocation.generation",
+            PgIdentifier.Qualify("bifrost_server", "workflow_run"),
+            PgIdentifier.Qualify("bifrost_server", "workflow_checkpoint"),
+            PgIdentifier.Qualify("bifrost_server", "workflow_slot"),
+            PgIdentifier.Qualify("bifrost_allocation", "intent"),
+            PgIdentifier.Qualify("bifrost_allocation", "outcome"),
+            PgIdentifier.Qualify("bifrost_allocation", "open_work"),
+            PgIdentifier.Qualify("bifrost_allocation", "workflow_pending"),
+            PgIdentifier.Qualify("bifrost_allocation", "generation"),
         ];
-        foreach (string table in tables)
+        foreach (var table in tables)
         {
             await using var vac = new NpgsqlCommand($"VACUUM (ANALYZE) {table}", conn);
             await vac.ExecuteNonQueryAsync();

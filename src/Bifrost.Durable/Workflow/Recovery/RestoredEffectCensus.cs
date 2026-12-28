@@ -103,9 +103,9 @@ internal static class RestoredEffectCensus
                 .Text(independent.Scope.Tenant)
                 .Text(independent.Scope.Scope);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            var pg = PgRowReader.Over(reader);
             while (await reader.ReadAsync(cancellationToken))
             {
+                var pg = PgRowReader.Over(reader);
                 var id = pg.Guid(0);
                 var destination = RecoveryEffectDestination.Key(pg.String(2), pg.String(3), pg.String(4));
                 long lastSendRevision = pg.Int64(11);
@@ -180,9 +180,9 @@ internal static class RestoredEffectCensus
 
         var sends = new Dictionary<Guid, WitnessedSend>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        var pg = PgRowReader.Over(reader);
         while (await reader.ReadAsync(cancellationToken))
         {
+            var pg = PgRowReader.Over(reader);
             sends.Add(pg.Guid(0), new WitnessedSend(
                 pg.Guid(1),
                 pg.String(2),

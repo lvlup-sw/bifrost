@@ -2521,44 +2521,38 @@ public static partial class BifrostServerRegistration
 
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
-            TimeSpan cadence = TimeSpan.FromMilliseconds(Math.Clamp(options.StepLeaseDuration.TotalMilliseconds / 2.0, 50.0, 500.0));
+            if (!options.EnableBackgroundRecovery) return;
+            var cadence = TimeSpan.FromMilliseconds(Math.Clamp(options.StepLeaseDuration.TotalMilliseconds / 2.0, 50.0, 500.0));
+            using var timer = new PeriodicTimer(cadence);
             try
             {
-                if (!options.EnableBackgroundRecovery)
-            {
-                return;
-            }
-
-                using var timer = new PeriodicTimer(cadence);
                 while (!stoppingToken.IsCancellationRequested)
                 {
-                    try
-                    {
-                        using var maintenance = drain?.TryBeginMaintenance();
-                        if ((drain is null || (maintenance is not null && drain.IsAccepting)) && (startup is null || startup.Ready))
-                            await runtime.RecoverInFlightWorkflowsAsync(stoppingToken);
-                    }
-                    catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-                    {
-                        break;
-                    }
-                    catch (NpgsqlException ex) when (ex is not PostgresException)
-                    {
-                        SweepFailed(logger, ex);
-                    }
-                    catch (ServerWorkflowRuntime.DueWaitNotServedException ex)
-                    {
-                        DueWaitNotServed(logger, ex);
-                    }
-
-                    if (!await timer.WaitForNextTickAsync(stoppingToken))
-                    {
-                        break;
-                    }
+                    await this.SweepOnceAsync(stoppingToken);
+                    if (!await timer.WaitForNextTickAsync(stoppingToken)) break;
                 }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
+            }
+        }
+
+        private async Task SweepOnceAsync(CancellationToken stoppingToken)
+        {
+            using var maintenance = drain?.TryBeginMaintenance();
+            if (drain is not null && (maintenance is null || !drain.IsAccepting)) return;
+            if (startup is { Ready: false }) return;
+            try
+            {
+                await runtime.RecoverInFlightWorkflowsAsync(stoppingToken);
+            }
+            catch (NpgsqlException ex) when (ex is not PostgresException)
+            {
+                SweepFailed(logger, ex);
+            }
+            catch (ServerWorkflowRuntime.DueWaitNotServedException ex)
+            {
+                DueWaitNotServed(logger, ex);
             }
         }
 

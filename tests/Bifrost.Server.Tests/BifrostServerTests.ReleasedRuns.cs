@@ -547,7 +547,7 @@ public sealed partial class BifrostServerTests
     {
         await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
         var connection = connectionScope.Connection;
-        await using var cmd = new NpgsqlCommand($"SELECT {column} FROM bifrost_server.{table} WHERE scope = $1 AND status = 'Pending'", connection);
+        await using var cmd = new NpgsqlCommand($"SELECT {PgIdentifier.Quote(column)} FROM {PgIdentifier.Qualify("bifrost_server", table)} WHERE scope = $1 AND status = 'Pending'", connection);
         PgParamBuilder.For(cmd.Parameters).Text(scope);
         return await cmd.ExecuteScalarAsync() is DateTime value ? new DateTimeOffset(value, TimeSpan.Zero) : null;
     }

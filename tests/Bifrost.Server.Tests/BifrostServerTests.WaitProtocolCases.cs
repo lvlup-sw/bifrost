@@ -1090,9 +1090,9 @@ public sealed partial class BifrostServerTests
         await using var command = new NpgsqlCommand(
             $"""
             WITH due AS (
-                UPDATE bifrost_server.{table} SET {dueColumn} = clock_timestamp()
-                WHERE {idColumn} = $1
-                RETURNING {idColumn} AS visit_id
+                UPDATE {PgIdentifier.Qualify("bifrost_server", table)} SET {PgIdentifier.Quote(dueColumn)} = clock_timestamp()
+                WHERE {PgIdentifier.Quote(idColumn)} = $1
+                RETURNING {PgIdentifier.Quote(idColumn)} AS visit_id
             )
             UPDATE bifrost_server.workflow_queue AS q SET not_before = clock_timestamp()
             FROM due

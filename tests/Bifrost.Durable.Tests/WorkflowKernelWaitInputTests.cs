@@ -222,7 +222,7 @@ public sealed partial class WorkflowKernelWaitInputTests
             {
                 return brokenLockOrder
                     ? await CrossedSqlAsync(
-                        source, reversed ? "kt.apply_wait_inputs_reversed" : "bifrost_server.apply_wait_inputs_v1", firstRun, firstVisit, secondRun, secondVisit, decision, deadline.Token)
+                        source, reversed ? PgIdentifier.Qualify("kt", "apply_wait_inputs_reversed") : PgIdentifier.Qualify("bifrost_server", "apply_wait_inputs_v1"), firstRun, firstVisit, secondRun, secondVisit, decision, deadline.Token)
                     : await CrossedKernelAsync(new ProbeKernel(source), firstRun, firstVisit, secondRun, secondVisit, decision, wait, deadline.Token);
             }
             catch (PostgresException exception)
@@ -271,7 +271,7 @@ public sealed partial class WorkflowKernelWaitInputTests
             "UPDATE bifrost_server.workflow_approval SET status = 'Approved', decision_id = $1, actor = 'amy', decided_at = clock_timestamp() WHERE approval_id = $2",
             U(800_001),
             savedVisit.Value);
-        await bench.WaitForDatabaseTimeAsync("SELECT max(timeout_at) FROM bifrost_server.workflow_approval");
+        await bench.WaitForDatabaseTimeAsync("SELECT clock_timestamp() > max(timeout_at) FROM bifrost_server.workflow_approval");
 
         var results = await bench.Kernel.ApplyWaitInputsAsync(
             [
@@ -634,7 +634,7 @@ public sealed partial class WorkflowKernelWaitInputTests
         var instant = new DateTimeOffset(2030, 1, 2, 3, 4, 5, TimeSpan.FromHours(2));
         WaitRegistrationResult registered = await bench.Kernel.RegisterWaitAsync(
             bench.Registration(recorded, WaitTarget.Sleep(VisitId.From(U(recorded.N + 5)), WaitDeadline.At(instant)), "nap"), CancellationToken.None);
-        await bench.WaitForDatabaseTimeAsync("SELECT timeout_at FROM bifrost_server.workflow_approval WHERE scope = 'x'");
+        await bench.WaitForDatabaseTimeAsync("SELECT clock_timestamp() > timeout_at FROM bifrost_server.workflow_approval WHERE scope = 'x'");
         VisitId nap = VisitId.From(U(run.N + 6));
         var options = new WaitInputBatchOptions();
 
@@ -1003,7 +1003,7 @@ public sealed partial class WorkflowKernelWaitInputTests
             cancellationToken));
 
     private static async Task<string> CrossedSqlAsync(
-        NpgsqlDataSource source, string function, RunIds firstRun, VisitId firstVisit, RunIds secondRun, VisitId secondVisit, int decision, CancellationToken cancellationToken)
+        NpgsqlDataSource source, QualifiedPgObject function, RunIds firstRun, VisitId firstVisit, RunIds secondRun, VisitId secondVisit, int decision, CancellationToken cancellationToken)
     {
         await using var command = source.CreateCommand($"""
             SELECT string_agg(o_code::text, ',' ORDER BY o_ord)
@@ -1369,11 +1369,11 @@ public sealed partial class WorkflowKernelWaitInputTests
             }
         }
 
-        /// <summary>Returns when the database clock passed the instant that <paramref name="instantSql"/> selects.</summary>
-        public async Task WaitForDatabaseTimeAsync(string instantSql)
+        /// <summary>Returns when <paramref name="dueSql"/> observes a deadline in the past.</summary>
+        public async Task WaitForDatabaseTimeAsync(string dueSql)
         {
             using var deadline = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
-            await using var command = this.observer.CreateCommand($"SELECT clock_timestamp() > ({instantSql})");
+            await using var command = this.observer.CreateCommand(dueSql);
             while (await command.ExecuteScalarAsync(deadline.Token) is not true)
             {
                 await Task.Delay(20, deadline.Token);

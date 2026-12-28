@@ -28,9 +28,9 @@ public sealed partial class PostgresRecoveryRuntimeGate
         ScopeParameters(query, epoch, scope);
         var unsettled = new List<RecoveryUnsettledMutation>();
         await using var reader = await query.ExecuteReaderAsync(cancellationToken);
-        var pg = PgRowReader.Over(reader);
         while (await reader.ReadAsync(cancellationToken))
         {
+            var pg = PgRowReader.Over(reader);
             unsettled.Add(new(
                 new RecoveryEpoch(epoch.Installation, pg.Int64(0)),
                 pg.Guid(1),
@@ -108,9 +108,9 @@ public sealed partial class PostgresRecoveryRuntimeGate
         ScopeParameters(command, epoch, scope);
         var permits = new List<RecoveryRewindPermit>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        var pg = PgRowReader.Over(reader);
         while (await reader.ReadAsync(cancellationToken))
         {
+            var pg = PgRowReader.Over(reader);
             var recordedScope = pg.IsNull(3)
                 ? null
                 : new RecoveryScope(pg.String(3), pg.String(4));

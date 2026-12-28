@@ -118,9 +118,9 @@ internal static partial class RecoveryPostgresSnapshot
         PgParamBuilder.For(command.Parameters).Text(serviceSchema);
         var programs = ImmutableArray.CreateBuilder<RecoveryComponentRequirement>();
         await using var rows = await command.ExecuteReaderAsync(cancellationToken);
-        var pg = PgRowReader.Over(rows);
         while (await rows.ReadAsync(cancellationToken))
         {
+            var pg = PgRowReader.Over(rows);
             string tenant = pg.String(0);
             string key = pg.String(1);
             if (pg.IsNull(2))

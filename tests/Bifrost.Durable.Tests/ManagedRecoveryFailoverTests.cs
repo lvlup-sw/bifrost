@@ -36,6 +36,7 @@ public sealed class ManagedRecoveryFailoverTests
 
             async Task SendAsync(int effect, RecoveryEpoch? prepared)
             {
+                var retry = PostgresTransientRetry.Start(50, initialBackoff: TimeSpan.FromMilliseconds(40), maxBackoff: TimeSpan.FromMilliseconds(40));
                 for (int attempt = 0; attempt < 50; attempt++)
                 {
                     var epoch = prepared ?? session.Epoch;
@@ -50,9 +51,9 @@ public sealed class ManagedRecoveryFailoverTests
                     {
                         Interlocked.Increment(ref refused);
                     }
-                    catch (NpgsqlException)
+                    catch (NpgsqlException error) when (retry.ShouldRetry(error))
                     {
-                        await Task.Delay(TimeSpan.FromMilliseconds(20));
+                        await retry.DelayNextAsync();
                     }
                 }
 
@@ -79,17 +80,15 @@ public sealed class ManagedRecoveryFailoverTests
             await Assert.ThrowsAsync<RecoveryGateException>(() => follower.VerifySendAsync(before, CancellationToken.None));
             await Assert.That(follower.CurrentEpoch).IsEqualTo(session.Epoch);
             await follower.VerifySendAsync(session.Epoch, CancellationToken.None);
-            if (RuntimeObservations.Directory is null)
+            if (RuntimeObservations.Directory is not null)
             {
-                return;
+                var current = (long)(await ScalarAsync(standby, "SELECT epoch FROM bifrost_allocation.managed_epoch"))!;
+                RuntimeObservations.Save<int>("epochs",
+                [
+                    [(int)before.Value, (int)current, (int)follower.CurrentEpoch!.Value, (int)host.RenewalCount],
+                    [.. destination.OrderBy(entry => entry.Key).Select(entry => (int)entry.Value.Single())],
+                ]);
             }
-
-            var current = (long)(await ScalarAsync(standby, "SELECT epoch FROM bifrost_allocation.managed_epoch"))!;
-            RuntimeObservations.Save<int>("epochs",
-            [
-                [(int)before.Value, (int)current, (int)follower.CurrentEpoch!.Value, (int)host.RenewalCount],
-                [.. destination.OrderBy(entry => entry.Key).Select(entry => (int)entry.Value.Single())],
-            ]);
         }
         finally
         {
@@ -106,37 +105,6 @@ public sealed class ManagedRecoveryFailoverTests
         var standby = await CreateDatabaseAsync(Standby, name: name);
         try
         {
-            await CreatePooledAsync(primary, standby);
-        }
-        finally
-        {
-            await DropDatabaseAsync(primary);
-            await DropDatabaseAsync(standby);
-        }
-
-        static async ValueTask ProcessHostAsync(ManagedRecoveryRuntimeGate host, RecoveryEpoch epoch)
-        {
-            for (int attempt = 0; attempt < 200; attempt++)
-            {
-                try
-                {
-                    await host.VerifySendAsync(epoch, CancellationToken.None);
-                }
-                catch (RecoveryGateException)
-                {
-                    return;
-                }
-                catch (NpgsqlException)
-                {
-                    await Task.Delay(TimeSpan.FromMilliseconds(20));
-                }
-            }
-
-            throw new InvalidOperationException("The stale send was never refused.");
-        }
-
-        static async ValueTask CreatePooledAsync(string primary, string standby)
-        {
             await using var route = new Route(primary);
             await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(route.Through(primary));
             var host = Gate(workload, "in-flight", HighWaterDirectory());
@@ -147,8 +115,24 @@ public sealed class ManagedRecoveryFailoverTests
 
             var renewal = Task.Run(async () =>
             {
-                await ProcessHostAsync(host, epoch);
-                return;
+                var retry = PostgresTransientRetry.Start(200, initialBackoff: TimeSpan.FromMilliseconds(40), maxBackoff: TimeSpan.FromMilliseconds(40));
+                for (int attempt = 0; attempt < 200; attempt++)
+                {
+                    try
+                    {
+                        await host.VerifySendAsync(epoch, CancellationToken.None);
+                    }
+                    catch (RecoveryGateException)
+                    {
+                        return;
+                    }
+                    catch (NpgsqlException error) when (retry.ShouldRetry(error))
+                    {
+                        await retry.DelayNextAsync();
+                    }
+                }
+
+                throw new InvalidOperationException("The stale send was never refused.");
             });
             await Task.Delay(TimeSpan.FromMilliseconds(200));
             await Assert.That(renewal.IsCompleted).IsFalse();
@@ -167,6 +151,11 @@ public sealed class ManagedRecoveryFailoverTests
             await Assert.ThrowsAsync<RecoveryGateException>(() =>
                 PostgresRecoveryRuntimeGate.StageWorkloadReceiptAsync(stale, permit, CancellationToken.None));
             await Assert.That(host.CurrentEpoch!.Value).IsEqualTo(epoch.Value + 1);
+        }
+        finally
+        {
+            await DropDatabaseAsync(primary);
+            await DropDatabaseAsync(standby);
         }
     }
 

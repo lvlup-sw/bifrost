@@ -276,16 +276,14 @@ internal sealed class NpgsqlRationaleHarness : IAsyncDisposable
     private string ResolveFarEndpointId(
         string sourceId, AssociationEndpoint sourceEndpoint, AssociationEndpoint targetEndpoint)
     {
-        var farTable = TypeMapper.ToSnakeCase(targetEndpoint.DescriptorName);
-        var farKey = ResolveKey(targetEndpoint.DescriptorName).Replace("'", "''");
+        var farTable = Bifrost.Postgres.PgIdentifier.Qualify(_schema, TypeMapper.ToSnakeCase(targetEndpoint.DescriptorName));
         var selfAssociation = sourceEndpoint.DescriptorName == targetEndpoint.DescriptorName;
-
-        var sql =
-            $"SELECT data->>'{farKey}' FROM \"{_schema}\".\"{farTable}\" "
-            + (selfAssociation ? $"WHERE data->>'{farKey}' <> @srcId " : string.Empty)
-            + "LIMIT 1;";
+        var sql = selfAssociation
+            ? $"SELECT data->> @key FROM {farTable} WHERE data->> @key <> @srcId LIMIT 1;"
+            : $"SELECT data->> @key FROM {farTable} LIMIT 1;";
 
         using var cmd = _dataSource.CreateCommand(sql);
+        PgParamBuilder.For(cmd.Parameters).Text("key", ResolveKey(targetEndpoint.DescriptorName));
         if (selfAssociation)
         {
             PgParamBuilder.For(cmd.Parameters).Text("srcId", sourceId);
