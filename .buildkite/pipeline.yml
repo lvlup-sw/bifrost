@@ -29,9 +29,9 @@ steps:
       - "contracts/**"
       - "src/**"
       - "tests/**"
-      - "verification/benchmarks/postgres-dispatch/Shared/**"
-      - "verification/benchmarks/postgres-dispatch/testdata/**"
-      - "verification/benchmarks/postgres-dispatch/CONTRACT.md"
+      - "benchmarks/engines/postgres-dispatch/Shared/**"
+      - "benchmarks/engines/postgres-dispatch/testdata/**"
+      - "benchmarks/engines/postgres-dispatch/CONTRACT.md"
       - "benchmarks/engines/postgres-grant-next/HostedGrantExperiment.cs"
       - "samples/Bifrost.ManagedWork/**"
       - "samples/Bifrost.RuntimeParity/**"
@@ -298,7 +298,7 @@ steps:
     timeout_in_minutes: 25
     cancel_on_build_failing: true
     if_changed:
-      - "verification/benchmarks/postgres-dispatch/**"
+      - "benchmarks/engines/postgres-dispatch/**"
       - "verification/distributed-workflows/CombinerBench/**"
       - "tests/Bifrost.DispatchBenchmarks.Tests/**"
       - "scripts/bench/**"

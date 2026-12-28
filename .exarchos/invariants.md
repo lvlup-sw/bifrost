@@ -679,7 +679,7 @@ invariants:
     cost-of-load: always-load
     integrity-class: user
     applies-to:
-      - verification/benchmarks/**
+      - benchmarks/engines/**
       - scripts/benchmarks/**
       - benchmarks/site/**
     summary: >
@@ -695,7 +695,7 @@ invariants:
       - docs/architecture/invariants/deterministic-checks.md
       - scripts/ci/fast-gates.sh
       - scripts/benchmarks/postgres-dispatch-site-data.py
-      - verification/benchmarks/postgres-dispatch/test_compare.py
+      - benchmarks/engines/postgres-dispatch/test_compare.py
     severity:
       default: blocking
     enforcement:

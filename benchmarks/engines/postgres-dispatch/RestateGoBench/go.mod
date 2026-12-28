@@ -1,4 +1,4 @@
-module github.com/lvlup-sw/bifrost/verification/benchmarks/postgres-dispatch/RestateGoBench
+module github.com/lvlup-sw/bifrost/benchmarks/engines/postgres-dispatch/RestateGoBench
 
 go 1.26.0
 

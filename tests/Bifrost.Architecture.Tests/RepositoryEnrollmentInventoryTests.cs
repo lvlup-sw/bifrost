@@ -34,7 +34,7 @@ public sealed class RepositoryEnrollmentInventoryTests
         "templates/Bifrost.Templates/content/bifrost-pr-delivery/PrDelivery.Runner/PrDelivery.Runner.csproj",
         "templates/Bifrost.Templates/content/bifrost-pr-delivery/PrDelivery.Tests/PrDelivery.Tests.csproj",
         "templates/Bifrost.Templates/content/bifrost-pr-delivery/PrDelivery.Worker/PrDelivery.Worker.csproj",
-        "verification/benchmarks/postgres-dispatch/ExternalSchedulersBench/ExternalSchedulersBench.csproj",
+        "benchmarks/engines/postgres-dispatch/ExternalSchedulersBench/ExternalSchedulersBench.csproj",
     };
 
     /// <summary>Every tracked .csproj belongs to exactly one of the four disjoint rings with zero missing or stale exclusions.</summary>

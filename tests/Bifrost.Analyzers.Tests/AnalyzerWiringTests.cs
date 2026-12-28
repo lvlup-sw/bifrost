@@ -130,7 +130,7 @@ public sealed class AnalyzerWiringTests
             ("samples/AgenticCoder.Tests/AgenticCoder.Tests.csproj", "Test"),
             ("eng/Bifrost.Recovery/Bifrost.Recovery.csproj", "Tool"),
             ("src/Bifrost.Contracts/Bifrost.Contracts.csproj", "Product"),
-            ("verification/benchmarks/postgres-dispatch/BifrostBench/BifrostBench.csproj", "Tool"),
+            ("benchmarks/engines/postgres-dispatch/BifrostBench/BifrostBench.csproj", "Tool"),
         };
 
         foreach (var (rel, expectedRing) in samples)

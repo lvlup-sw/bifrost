@@ -169,9 +169,9 @@ public sealed class ReleaseContractTests
     [Test]
     public async Task TheBenchmarkHarnessHasThePortableArms()
     {
-        string bench = File.ReadAllText(RepoTree.RequireFile("verification/benchmarks/postgres-dispatch/BifrostServerBench/PortableArms.cs"));
-        string compare = File.ReadAllText(RepoTree.RequireFile("verification/benchmarks/postgres-dispatch/compare.py"));
-        RepoTree.RequireFile("verification/benchmarks/postgres-dispatch/BifrostServerBench/portable-arms.mjs");
+        string bench = File.ReadAllText(RepoTree.RequireFile("benchmarks/engines/postgres-dispatch/BifrostServerBench/PortableArms.cs"));
+        string compare = File.ReadAllText(RepoTree.RequireFile("benchmarks/engines/postgres-dispatch/compare.py"));
+        RepoTree.RequireFile("benchmarks/engines/postgres-dispatch/BifrostServerBench/portable-arms.mjs");
         foreach (string arm in new[] { "portable", "approval", "signal", "crosspool", "tsworker", "mtls" })
         {
             await Assert.That(bench).Contains($"\"{arm}\"");

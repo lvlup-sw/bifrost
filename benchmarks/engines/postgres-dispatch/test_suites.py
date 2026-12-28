@@ -1127,6 +1127,16 @@ class Gate(unittest.TestCase):
     def test_committed_reads_the_file_of_a_revision(self):
         self.assertIn(b"overlays", qualify.committed("HEAD", "profile.json"))
 
+    def test_the_gate_reads_the_plan_of_a_session_that_is_older_than_the_move(self):
+        with tempfile.TemporaryDirectory() as temp:
+            old = Path(temp) / "verification/benchmarks/postgres-dispatch/profile.json"
+            old.parent.mkdir(parents=True)
+            old.write_text("old plan")
+            for command in (("init", "-q"), ("add", "."), ("-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "test")):
+                subprocess.run(["git", *command], cwd=temp, check=True)
+            with patch.object(compare, "ROOT", Path(temp)), patch.object(compare, "HERE", Path(temp) / "benchmarks/engines/postgres-dispatch"):
+                self.assertEqual(qualify.committed("HEAD", "profile.json"), b"old plan")
+
     def test_each_host_rule_rejects(self):
         self.assertIn("the session ran", self.verdict(self.good, "0" * 40))
         for change, message in (
