@@ -300,8 +300,15 @@ internal static partial class EmbeddedWorkflowKernelStore
             }
         }
 
-        var effective = composition is KernelCompositionPlan.Folded folded ? folded.Transition : transition;
-        var message = ProjectKernelTerminalMessage(transactions?.TerminalMessages, activations, effective, runOriginJson, expectedRevision + 1);
+        var (effective, message) = ProjectKernelTerminalMessageOrReview(
+            transactions?.TerminalMessages,
+            activations,
+            composition is KernelCompositionPlan.Folded folded ? folded.Transition : transition,
+            runOriginJson,
+            expectedRevision,
+            WorkflowKernel.DecisionInputKind.Position,
+            expectedRevision.ToString(CultureInfo.InvariantCulture),
+            nowUtc);
         List<WorkflowKernel.KernelSideRecord> commitSides = [];
         if (message is { } projected)
         {
@@ -328,7 +335,9 @@ internal static partial class EmbeddedWorkflowKernelStore
             wakes.Add(emitted.Wake);
         }
 
-        return new(transition, commitSides, composition, wakes);
+        return effective.Failure is not null
+            ? new(effective, commitSides, null, wakes)
+            : new(transition, commitSides, composition, wakes);
     }
 
     /// <summary>
@@ -423,6 +432,63 @@ internal static partial class EmbeddedWorkflowKernelStore
             transition.TerminalApproval, transition.TerminalApprovalGrant, transition.TerminalDispatch, transition.TerminalChildCall);
         var message = terminalMessages.ProjectKernelMessage(execution.Activation, execution.Bindings, emission, arrival);
         return (message.Record, message.Wake, message.EmissionId, message.Schema);
+    }
+
+    /// <summary>
+    /// Projects the terminal message of a transition that ends at an emitting end node, and turns a projection that fails
+    /// into a move to review (DR-5). The projection is a function of the program. When it throws, or when its message does
+    /// not keep the emission identity, the same end fails in the same way on each try. So the run goes to
+    /// <c>ReviewRequired</c> with the evidence and with the state that it had at the end, and nothing runs the step, the
+    /// timer or the wake again.
+    /// </summary>
+    /// <remarks>
+    /// Each host path that commits an end of a run that exists calls this method. The rows that the end carries, for
+    /// example a ledger entry, commit with the review. The settlement of a child or of an arm does not, because a review
+    /// is not an outcome.
+    /// </remarks>
+    /// <param name="terminalMessages">The terminal messages of the host, or null when it has none.</param>
+    /// <param name="activations">The programs of the host.</param>
+    /// <param name="transition">The transition.</param>
+    /// <param name="runOriginJson">The origin of the run, or null.</param>
+    /// <param name="expectedRevision">The revision that the transition replaces.</param>
+    /// <param name="inputKind">The kind of the input that led to the end.</param>
+    /// <param name="inputIdentity">The identity of that input.</param>
+    /// <param name="now">The time of the plan, used when the run has no origin.</param>
+    /// <returns>The transition to commit, and its message, or null when it has none.</returns>
+    internal static (DurableCoordinator.EmbeddedKernelTransition Transition, (WorkflowKernel.KernelSideRecord Record, IOutboxFlushHandle Wake)? Message)
+        ProjectKernelTerminalMessageOrReview(
+            DurableTerminalMessages? terminalMessages,
+            WorkflowActivationCatalog activations,
+            DurableCoordinator.EmbeddedKernelTransition transition,
+            string? runOriginJson,
+            int expectedRevision,
+            WorkflowKernel.DecisionInputKind inputKind,
+            string inputIdentity,
+            DateTimeOffset now)
+    {
+        try
+        {
+            return ProjectKernelTerminalMessage(terminalMessages, activations, transition, runOriginJson, checked(expectedRevision + 1)) is { } message
+                ? (transition, (message.Record, message.Wake))
+                : (transition, null);
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            var review = DurableCoordinator.ReviewEmbeddedKernelDecision(
+                expectedRevision,
+                transition.RunIdentity,
+                runOriginJson,
+                transition.StateElement,
+                transition.LoopIterations,
+                WorkflowKernel.DecisionFailure.Of(error, inputKind, transition.TerminalEndNode ?? string.Empty, inputIdentity),
+                now);
+            if (transition.CarriedRecords is { Count: > 0 } carried)
+            {
+                review.Carry(carried);
+            }
+
+            return (review, null);
+        }
     }
 
     internal static async Task<IReadOnlyList<WorkflowApprovalDocument>> ReadKernelApprovalsAsync(

@@ -2756,6 +2756,9 @@ public sealed partial class DurableCoordinator
             }
         }
 
+        /// <summary>Gets the rows that <see cref="Carry"/> added. They do not include the settlement of this end or its failure.</summary>
+        internal IReadOnlyList<WorkflowKernel.KernelSideRecord>? CarriedRecords => this.carriedRecords;
+
         /// <summary>Adds rows that must commit with this transition: the terminal messages of fork arms that ended at entry.</summary>
         internal void Carry(IReadOnlyList<WorkflowKernel.KernelSideRecord> records)
         {

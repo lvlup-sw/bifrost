@@ -453,9 +453,9 @@ internal static partial class EmbeddedWorkflowKernelStore
         string? effectScope = null;
         KernelCompositionPlan.Start? children = null;
         IReadOnlyList<IOutboxFlushHandle> carriedWakes = [];
+        DateTimeOffset planNow = host.Service?.Clock.GetUtcNow() ?? TimeProvider.System.GetUtcNow();
         if (transition.Failure is null && EntersComposition(transition))
         {
-            DateTimeOffset planNow = host.Service?.Clock.GetUtcNow() ?? TimeProvider.System.GetUtcNow();
             try
             {
                 var composition = PlanKernelComposition(
@@ -494,10 +494,14 @@ internal static partial class EmbeddedWorkflowKernelStore
             }
         }
 
+        var (decisionKind, decisionIdentity) = DecisionOfInput(input, expectedRevision);
+        (transition, var terminalMessage) = ProjectKernelTerminalMessageOrReview(
+            host.TerminalMessages, host.Activations, transition, runOriginJson, expectedRevision, decisionKind, decisionIdentity, planNow);
         bool composes = children is not null;
         if (transition.Failure is { } failure)
         {
             successor = WorkflowKernel.WaitSuccessor.Review(failure);
+            sides = transition.CarriedRecords ?? [];
         }
         else if (composes)
         {
@@ -558,8 +562,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                 "Cancelled" => WorkflowKernel.RunEnd.Cancelled,
                 _ => WorkflowKernel.RunEnd.Failed,
             });
-            if (transition.TerminalEndNode is { } end
-                && TryProjectKernelTerminalMessage(host, transition, runOriginJson, expectedRevision + 1, end) is { } message)
+            if (terminalMessage is { } message)
             {
                 sides = [message.Record];
                 relayWake = message.Wake;
@@ -655,10 +658,15 @@ internal static partial class EmbeddedWorkflowKernelStore
     }
 
     /// <summary>Gives the evidence of a function of the program that threw while the host planned the successor of an input.</summary>
-    private static WorkflowKernel.DecisionFailure FailureOfInput(Exception error, WorkflowKernel.WaitInput input, string? node, int expectedRevision) =>
-        WorkflowKernel.DecisionFailure.Of(
-            error,
-            input.Kind switch
+    private static WorkflowKernel.DecisionFailure FailureOfInput(Exception error, WorkflowKernel.WaitInput input, string? node, int expectedRevision)
+    {
+        var (kind, identity) = DecisionOfInput(input, expectedRevision);
+        return WorkflowKernel.DecisionFailure.Of(error, kind, node ?? string.Empty, identity);
+    }
+
+    /// <summary>Gives the kind and the identity that the evidence of a failed decision uses for one input.</summary>
+    private static (WorkflowKernel.DecisionInputKind Kind, string Identity) DecisionOfInput(WorkflowKernel.WaitInput input, int expectedRevision) =>
+        (input.Kind switch
             {
                 1 => WorkflowKernel.DecisionInputKind.Approval,
                 2 => WorkflowKernel.DecisionInputKind.Signal,
@@ -667,7 +675,6 @@ internal static partial class EmbeddedWorkflowKernelStore
                 5 => WorkflowKernel.DecisionInputKind.Arm,
                 _ => WorkflowKernel.DecisionInputKind.Position,
             },
-            node ?? string.Empty,
             input.InputId ?? input.Visit?.Value.ToString("D") ?? expectedRevision.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
     /// <summary>
@@ -794,45 +801,6 @@ internal static partial class EmbeddedWorkflowKernelStore
                 report?.Invoke(error);
             }
         }
-    }
-
-    /// <summary>
-    /// Projects the terminal message of a run that ends at an emitting end node. It runs the projection of the program
-    /// before the kernel call, so no function runs while a kernel transaction is open (DR-8).
-    /// </summary>
-    internal static (WorkflowKernel.KernelSideRecord Record, IOutboxFlushHandle Wake)? TryProjectKernelTerminalMessage(
-        KernelWaitHost host,
-        DurableCoordinator.EmbeddedKernelTransition transition,
-        string? runOriginJson,
-        int committedRevision,
-        string terminalEndNode)
-    {
-        if (host.TerminalMessages is not { } terminalMessages)
-        {
-            return null;
-        }
-
-        var execution = DurableCoordinator.CreateKernelExecutionStatic(host.Activations, transition.RunIdentity, runOriginJson, DateTimeOffset.UnixEpoch);
-        if (execution is null
-            || !execution.Table.Nodes.TryGetValue(terminalEndNode, out var endDefinition)
-            || endDefinition.Emit is not { } emission)
-        {
-            return null;
-        }
-
-        var arrival = BuildKernelTerminalArrival(
-            execution,
-            transition.RunIdentity,
-            committedRevision,
-            transition.StateElement,
-            transition.LoopIterations,
-            terminalEndNode,
-            transition.TerminalApproval,
-            transition.TerminalApprovalGrant,
-            transition.TerminalDispatch,
-            transition.TerminalChildCall);
-        var message = terminalMessages.ProjectKernelMessage(execution.Activation, execution.Bindings, emission, arrival);
-        return (message.Record, message.Wake);
     }
 
     /// <summary>

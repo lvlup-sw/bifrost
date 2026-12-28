@@ -443,6 +443,154 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static int ApplySignalDelta(int state, int delta) => state + delta;
 
+    /// <summary>
+    /// The projection of the terminal message throws, or gives a message without the emission identity. The run reached its
+    /// end after a job, at a timer, at the wake of a parent, or as a child. It goes to <c>ReviewRequired</c> with the
+    /// evidence and the state of the end. The job does not run again, the ledger entry of the job commits with the review,
+    /// and a child in review gives its parent no outcome.
+    /// </summary>
+    /// <remarks>
+    /// Kill probe: when the exception leaves the step, the timer or the wake, nothing commits. The lease or the claim
+    /// ends, and the host runs the job, the timer or the wake again: the wait stops at the second projection.
+    /// </remarks>
+    /// <param name="workflow">The workflow, which selects how the run reaches its end.</param>
+    /// <param name="path">The call site of a job: <c>in-process</c>, <c>carried</c> or <c>detached</c>.</param>
+    /// <param name="wrongIdentity">Whether the projection gives another emission identity in place of an exception.</param>
+    /// <returns>A task that completes when the test ends.</returns>
+    [Test]
+    [Arguments("emit-job", "in-process", false)]
+    [Arguments("emit-job", "in-process", true)]
+    [Arguments("emit-job", "carried", false)]
+    [Arguments("emit-job", "detached", false)]
+    [Arguments("emit-timer", "in-process", false)]
+    [Arguments("emit-parent", "in-process", false)]
+    [Arguments("emit-child", "in-process", false)]
+    public async Task ATerminalMessageThatCannotBeProjectedMovesTheRunToReviewAsync(string workflow, string path, bool wrongIdentity)
+    {
+        int jobs = 0;
+        int projections = 0;
+        await using var bench = await FailingUndoBench.StartAsync(
+            (binding, args, context) =>
+            {
+                if (binding.Id != "kernel.emit.notice")
+                {
+                    return InvokeFailingUndoBindings(binding, args, context, "throws");
+                }
+
+                Interlocked.Increment(ref projections);
+                if (!wrongIdentity)
+                {
+                    throw new InvalidOperationException("notice-boom");
+                }
+
+                var receipt = args[1].Deserialize(DurableWebJsonContext.Default.CompletionReceipt)
+                    ?? throw new InvalidOperationException("Expected non-null value.");
+                return JsonSerializer.SerializeToElement(
+                    ProjectKernelNotice(args[0].GetInt32(), receipt) with { EmissionId = Guid.NewGuid() },
+                    (JsonTypeInfo<KernelTerminalNotice>)JsonSerializerOptions.Web.GetTypeInfo(typeof(KernelTerminalNotice)));
+            },
+            other: (_, input, _, _) =>
+            {
+                Interlocked.Increment(ref jobs);
+                return ValueTask.FromResult(input + 20);
+            },
+            undo: static (_, ordinal, _, _) => ValueTask.FromResult(ordinal),
+            admissionWindow: path == "in-process" ? null : TimeSpan.FromHours(1),
+            service: CompileFailingEmissionService(),
+            configure: static options =>
+            {
+                options.Durability.Mode = DurabilityMode.Solo;
+                UseTerminalJson(options);
+                options.Services.AddWorkflowTerminalMessage(
+                    KernelNoticeSchema,
+                    1,
+                    Digest(KernelNoticeSchema),
+                    (JsonTypeInfo<KernelTerminalNotice>)JsonSerializerOptions.Web.GetTypeInfo(typeof(KernelTerminalNotice)));
+                options.PublishMessage<KernelTerminalNotice>().ToPostgresqlQueue("kernel_notice_q").UseDurableOutbox();
+            });
+        bench.Kernel.CarriedOutcomesDetached = path == "detached";
+        var run = await bench.StartAsync(workflow);
+        var reviewed = run;
+        if (workflow == "emit-child")
+        {
+            string? child = null;
+            await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                async token => (child = await ScalarTextAsync(
+                    bench.Connection,
+                    "SELECT scope FROM bifrost_server.workflow_run WHERE tenant = $1 AND workflow_name = 'emit-leaf'",
+                    token,
+                    bench.Tenant)) is { Length: > 0 },
+                TimeSpan.FromSeconds(15),
+                bench.Token);
+            reviewed = run with { Scope = child ?? throw new InvalidOperationException("The parent started no child.") };
+        }
+
+        string reason = wrongIdentity
+            ? "InvalidDataException: A terminal projection must preserve its emission identity."
+            : "InvalidOperationException: notice-boom";
+        string expected = workflow switch
+        {
+            "emit-job" => "ReviewRequired state=25 0:done:DecisionFailed: " + reason + ":- ledger=step:false",
+            "emit-timer" => "ReviewRequired state=5 3:done:DecisionFailed: " + reason + ":-",
+            "emit-parent" => "ReviewRequired state=25 4:done:DecisionFailed: " + reason + ":-",
+            _ => "ReviewRequired state=25 0:leaf-done:DecisionFailed: " + reason + ":-",
+        };
+        await bench.AssertReviewAsync(
+            reviewed, expected + " rollbacks=- queued=0 slots=0 leases=0 intents=0", () => Volatile.Read(ref projections) > 1);
+        await Assert.That(Volatile.Read(ref projections)).IsEqualTo(1);
+        await Assert.That(Volatile.Read(ref jobs)).IsEqualTo(workflow == "emit-timer" ? 0 : 1);
+        await Assert.That(await ScalarTextAsync(
+            bench.Connection, "SELECT count(*)::text FROM bifrost_server.workflow_emission_receipt WHERE tenant = $1", bench.Token, bench.Tenant)).IsEqualTo("0");
+        if (workflow == "emit-child")
+        {
+            await Assert.That(await ScalarTextAsync(
+                bench.Connection, "SELECT status FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2", bench.Token, bench.Tenant, run.Scope))
+                .IsEqualTo("Waiting").Because("a child in review has no outcome for its parent");
+        }
+    }
+
+    /// <summary>Compiles workflows that end at an emitting node after a job, after a timer, after a child, and as a child.</summary>
+    private static CompiledService CompileFailingEmissionService()
+    {
+        var definition = Service.Create("kernel-failing-undo");
+        var number = new Schema<int>(Schema);
+        var notice = new Schema<KernelTerminalNotice>(KernelNoticeSchema);
+        var pool = definition.Pool("logical");
+        definition.Job("forward-job", 1, number, number).In(pool).Recovery(JobRecovery.Idempotent).Handler("kundo.fwd");
+        var other = definition.Job("other-job", 1, number, number).In(pool).Recovery(JobRecovery.Idempotent).Handler("kundo.other");
+        definition.Job("undo-job", 1, number, number).In(pool).Recovery(JobRecovery.Idempotent).Handler("kundo.undo");
+        definition.Workflow("emit-job", 1, number)
+            .Dispatch(
+                "step",
+                other,
+                d => d.Request("kundo.id", KCompIdentity).Deadline("kundo.dl", KCompMaxDeadline).OnSuccess("kundo.rep", KCompReplace, "done"),
+                p => p.Compensate("undo-step", "kundo.undo1", KCompSagaSync2))
+            .End("done", "kernel.emit.notice", notice, 1, ProjectKernelNotice);
+        definition.Workflow("emit-timer", 1, number)
+            .Sleep("nap", TimeSpan.FromMilliseconds(30), "done")
+            .End("done", "kernel.emit.notice", notice, 1, ProjectKernelNotice);
+        var quiet = definition.Workflow("quiet-leaf", 1, number)
+            .Dispatch(
+                "leaf-step",
+                other,
+                d => d.Request("kundo.id", KCompIdentity).Deadline("kundo.dl", KCompMaxDeadline).OnSuccess("kundo.rep", KCompReplace, "leaf-done"))
+            .End("leaf-done");
+        definition.Workflow("emit-parent", 1, number)
+            .Subworkflow("call", quiet, "kundo.id", KCompIdentity, "kundo.rep", KCompReplace, next: "done")
+            .End("done", "kernel.emit.notice", notice, 1, ProjectKernelNotice);
+        var leaf = definition.Workflow("emit-leaf", 1, number)
+            .Dispatch(
+                "leaf-step",
+                other,
+                d => d.Request("kundo.id", KCompIdentity).Deadline("kundo.dl", KCompMaxDeadline).OnSuccess("kundo.rep", KCompReplace, "leaf-done"))
+            .End("leaf-done", "kernel.emit.notice", notice, 1, ProjectKernelNotice);
+        definition.Workflow("emit-child", 1, number)
+            .Subworkflow("call", leaf, "kundo.id", KCompIdentity, "kundo.rep", KCompReplace, next: "done")
+            .End("done");
+        var compiled = ServiceCompiler.Compile(definition.Build());
+        return compiled.Service ?? throw new InvalidOperationException(string.Join(Environment.NewLine, compiled.Diagnostics));
+    }
+
     private static KernelTerminalNotice ProjectKernelNotice(int state, CompletionReceipt receipt) =>
         new(
             receipt.EmissionId,
