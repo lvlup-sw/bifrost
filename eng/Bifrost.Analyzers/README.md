@@ -4,13 +4,13 @@ The internal `BFI` analyzer of DR-18. It enforces the engineering convention (U-
 
 ## How it loads
 
-`Directory.Build.targets` imports `Bifrost.Analyzers.targets` for every project under `src/`. The targets file adds:
+`Directory.Build.targets` imports `Bifrost.Analyzers.targets` for every Ring 1, Ring 2 and Ring 3 project: `src/`, `tests/`, `samples/`, `eng/`, `scripts/`, `verification/` and `benchmarks/`. Only the Ring 4 exclusions do not load it, which are this project, the templates and the consumers that build outside the repository; `RepositoryEnrollmentInventoryTests` holds their exact list. The targets file adds:
 
 - a `ProjectReference` to `Bifrost.Analyzers.csproj` with `OutputItemType="Analyzer"`, `ReferenceOutputAssembly="false"` and `PrivateAssets="all"`, so the analyzer runs in the compiler and never enters `lib/` or the package dependencies;
 - `scopes.json` and `eng/conventions/exceptions.json` as `AdditionalFiles`;
 - `AD0001`, `CS8032` and `CS8034` in `WarningsAsErrors`, so an analyzer that throws, cannot be created or cannot be loaded fails the build.
 
-A product project must not replace, remove or silence this reference. `AnalyzerWiringTests` checks that each project under `src/` evaluates the reference and both files and does not set `RunAnalyzers` or `RunAnalyzersDuringBuild` to `false`, that no project names the analyzer to opt out, that a packed product project does not contain the analyzer, that a build with a broken analyzer fails while the intact build passes, and that a probe built with `NoWarn` or a `.globalconfig` severity for a `BFI` id fails with BFI000.
+An enrolled project must not replace, remove or silence this reference. `RepositoryEnrollmentInventoryTests` checks the text of each enrolled project. `AnalyzerWiringTests` checks that each project under `src/` evaluates the reference and both files and does not set `RunAnalyzers` or `RunAnalyzersDuringBuild` to `false`, that no project names the analyzer to opt out, that a packed product project does not contain the analyzer, that a build with a broken analyzer fails while the intact build passes, and that a probe built with `NoWarn` or a `.globalconfig` severity for a `BFI` id fails with BFI000.
 
 ## Rules
 
@@ -20,12 +20,17 @@ A product project must not replace, remove or silence this reference. `AnalyzerW
 |---|---|---|---|
 | BFI000 | U-10 | A missing or invalid `scopes.json` or `exceptions.json`, an active rule whose symbols do not resolve, or a source suppression of a `BFI` id | The two files and the source |
 | BFI001 | U-10 | A restricted persistence symbol used outside its owner | `restrictions`: exact symbols, owner types and the `tables` of each owner |
+| BFI002 | U-11 | A commit, a rollback or a transaction extraction by an enlisted participant | `participants` |
+| BFI003 | U-11 | A direct dispatch, acknowledgement or publication from a staging path | `symbols` and `receipts` |
 | BFI004 | U-13 | An identity parameter typed as a string, an integer or a `Guid`, or a default typed identity, at a protected boundary | `boundaries` and `identityTypes` |
 | BFI005 | U-16 | Ambient time or entropy in deterministic code | `deterministic` types and `symbols` |
+| BFI006 | U-14 | Direct execution or a bypass of a bounded writer in a capacity-managed component | `symbols`, `owners` and `receipts` |
 | BFI007 | U-12 | A durable position without its evidence, discovery or recovery binding, a binding with an empty body, an empty catalog, or a successor matrix that names a position outside its catalog or leaves a position unreached | `[DurablePositionCatalog]`, `[DurablePosition]`, `[DurableSuccessorMatrix]`, `[DurableSuccessor]` and `catalogs` |
+| BFI008 | U-18 | A direct timer, a detached launch, a discard catch or sync-over-async blocking outside the lifecycle owner | `owners` |
 | BFI009 | U-19 | A discard, `default` or catch-all arm over a closed outcome | `[ClosedOutcome]` and `closedOutcomes` |
+| BFI010 | U-15 | A static provider with a missing capability implementation, a duplicate mapping or a missing test binding | `[ProviderCapability]` and `[WorkflowVerb]` |
 
-BFI002, 003, 006, 008 and 010 are in the catalog and come in the second stack. The scope file cannot activate them.
+The catalog also has BFI011 to BFI018, which `scopes.json` activates in the same way. `BfiCatalog.cs` describes each one, and [deterministic-checks.md](../../docs/architecture/invariants/deterministic-checks.md) lists the restrictions that U-21 adds to them. BFI019 to BFI026 have their own section below.
 
 The marker attributes are in `Markers/ConventionMarkers.cs`. A product project that declares positions or closed outcomes compiles that file as internal source: `Bifrost.Analyzers.targets` adds it to each project that `BifrostConventionMarkerProjects` names (today `Bifrost.Durable`), so no product project file changes. A product project may not set that property. The analyzer matches the attributes by their full name.
 
