@@ -225,40 +225,8 @@ public sealed class ActivationManifest
         writer.WriteEndObject();
     }
 
-    private static void WriteSettledValue(Utf8JsonWriter writer, JsonElement value)
-    {
-        switch (value.ValueKind)
-        {
-            case JsonValueKind.Object:
-                var seen = new HashSet<string>(StringComparer.Ordinal);
-                writer.WriteStartObject();
-                foreach (var property in value.EnumerateObject().OrderBy(property => property.Name, StringComparer.Ordinal))
-                {
-                    if (!seen.Add(property.Name))
-                    {
-                        throw new ArgumentException("Effective activation settings cannot contain duplicate names.");
-                    }
-
-                    writer.WritePropertyName(property.Name);
-                    WriteSettledValue(writer, property.Value);
-                }
-
-                writer.WriteEndObject();
-                break;
-            case JsonValueKind.Array:
-                writer.WriteStartArray();
-                foreach (var item in value.EnumerateArray())
-                {
-                    WriteSettledValue(writer, item);
-                }
-
-                writer.WriteEndArray();
-                break;
-            default:
-                value.WriteTo(writer);
-                break;
-        }
-    }
+    private static void WriteSettledValue(Utf8JsonWriter writer, JsonElement value) =>
+        Bifrost.Buffers.CanonicalJson.WriteTo(writer, value, rejectDuplicateNames: true);
 
     private static JsonElement ParseSettledSettings(JsonElement settings)
     {

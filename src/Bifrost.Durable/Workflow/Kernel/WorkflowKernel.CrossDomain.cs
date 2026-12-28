@@ -59,14 +59,15 @@ internal abstract partial class WorkflowKernel
     internal static byte[] ComputeCrossDomainFingerprint(string payloadJson)
     {
         ArgumentNullException.ThrowIfNull(payloadJson);
+        var digest = new byte[SHA256.HashSizeInBytes];
         if (DetachedJson.TryParseElement(payloadJson, out var element))
         {
-            return Convert.FromHexString(CanonicalJsonDigest.ComputeHex(element));
+            CanonicalJsonDigest.ComputeHash(element, digest);
+            return digest;
         }
 
-        byte[] fallback = new byte[SHA256.HashSizeInBytes];
-        Utf8Sha256.WriteDigest(payloadJson, fallback);
-        return fallback;
+        Utf8Sha256.WriteDigest(payloadJson, digest);
+        return digest;
     }
 
     /// <summary>

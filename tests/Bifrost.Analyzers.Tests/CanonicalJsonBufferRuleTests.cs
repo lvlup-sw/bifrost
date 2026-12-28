@@ -597,9 +597,9 @@ public sealed class CanonicalJsonBufferRuleTests
             using System.Security.Cryptography;
             using System.Text.Json;
 
-            namespace Bifrost.Durable.Workflow;
+            namespace Bifrost.Buffers;
 
-            internal static class CanonicalJsonDigest
+            internal static class CanonicalJson
             {
                 [ThreadStatic]
                 private static ArrayBufferWriter<byte>? bufferWriter;
@@ -658,7 +658,7 @@ public sealed class CanonicalJsonBufferRuleTests
             }
             """;
 
-        var result = await AnalyzerHarness.RunAsync(source, RepositoryBlock(), sourcePath: "src/Bifrost.Durable/Workflow/Execution/CanonicalJsonDigest.cs");
+        var result = await AnalyzerHarness.RunAsync(source, RepositoryBlock(), sourcePath: "src/Bifrost/Primitives/CanonicalJson.cs");
 
         await Assert.That(result.CompilerErrors).IsEmpty();
         await Assert.That(Read(result).Select(found => (found.Line, found.Text)).OrderBy(found => found.Line).ToList()).IsEquivalentTo(
@@ -771,9 +771,9 @@ public sealed class CanonicalJsonBufferRuleTests
                 }
             }
 
-            namespace Bifrost.Durable.Workflow
+            namespace Bifrost.Buffers
             {
-                internal static class CanonicalJsonDigest
+                internal static class CanonicalJson
                 {
                     public static void Order(JsonProperty[] rented, int count) =>
                         Array.Sort(rented, 0, count, Comparer<JsonProperty>.Create(static (a, b) => string.CompareOrdinal(a.Name, b.Name)));

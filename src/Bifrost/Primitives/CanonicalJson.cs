@@ -1,0 +1,210 @@
+// =============================================================================
+// <copyright file="CanonicalJson.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+using System.Text.Unicode;
+
+namespace Bifrost.Buffers;
+
+/// <summary>
+/// Writes JSON with ordinal property order using the caller's encoder. Activation settings require
+/// distinct names. Stored payloads preserve the established digest semantics for repeated names.
+/// </summary>
+internal static class CanonicalJson
+{
+    internal static void WriteTo(Utf8JsonWriter writer, JsonElement element, bool rejectDuplicateNames = false)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                WriteCanonicalObject(writer, element, rejectDuplicateNames);
+                break;
+            case JsonValueKind.Array:
+                writer.WriteStartArray();
+                foreach (var item in element.EnumerateArray())
+                {
+                    WriteTo(writer, item, rejectDuplicateNames);
+                }
+
+                writer.WriteEndArray();
+                break;
+            case JsonValueKind.String:
+                ReadOnlySpan<byte> rawString = JsonMarshal.GetRawUtf8Value(element);
+                if (rawString.Length >= 2 && rawString.IndexOf((byte)'\\') < 0)
+                {
+                    writer.WriteStringValue(rawString[1..^1]);
+                }
+                else
+                {
+                    writer.WriteStringValue(element.GetString());
+                }
+
+                break;
+            case JsonValueKind.Number:
+                writer.WriteRawValue(JsonMarshal.GetRawUtf8Value(element), skipInputValidation: true);
+                break;
+            case JsonValueKind.True:
+                writer.WriteBooleanValue(true);
+                break;
+            case JsonValueKind.False:
+                writer.WriteBooleanValue(false);
+                break;
+            case JsonValueKind.Null:
+                writer.WriteNullValue();
+                break;
+        }
+    }
+
+    private static void WriteCanonicalObject(Utf8JsonWriter writer, JsonElement element, bool rejectDuplicateNames)
+    {
+        writer.WriteStartObject();
+        var enumerator = element.EnumerateObject();
+        if (!enumerator.MoveNext())
+        {
+            writer.WriteEndObject();
+            return;
+        }
+
+        JsonProperty first = enumerator.Current;
+        if (!enumerator.MoveNext())
+        {
+            WriteCanonicalProperty(writer, first, rejectDuplicateNames);
+            writer.WriteEndObject();
+            return;
+        }
+
+        JsonProperty second = enumerator.Current;
+        if (!enumerator.MoveNext())
+        {
+            int order = CompareCanonicalPropertyNames(first, second);
+            RejectDuplicateName(rejectDuplicateNames, order);
+            if (order <= 0)
+            {
+                WriteCanonicalProperty(writer, first, rejectDuplicateNames);
+                WriteCanonicalProperty(writer, second, rejectDuplicateNames);
+            }
+            else
+            {
+                WriteCanonicalProperty(writer, second, rejectDuplicateNames);
+                WriteCanonicalProperty(writer, first, rejectDuplicateNames);
+            }
+
+            writer.WriteEndObject();
+            return;
+        }
+
+        using var properties = PooledArrayLease<JsonProperty>.Rent(element.GetPropertyCount());
+        var values = properties.Span;
+        values[0] = first;
+        values[1] = second;
+        values[2] = enumerator.Current;
+        int count = 3;
+        while (enumerator.MoveNext())
+        {
+            values[count++] = enumerator.Current;
+        }
+
+        SortProperties(values);
+        for (int index = 0; index < count; index++)
+        {
+            if (rejectDuplicateNames && index != 0)
+            {
+                RejectDuplicateName(true, CompareCanonicalPropertyNames(values[index - 1], values[index]));
+            }
+
+            WriteCanonicalProperty(writer, values[index], rejectDuplicateNames);
+        }
+
+        writer.WriteEndObject();
+    }
+
+    private static void RejectDuplicateName(bool reject, int order)
+    {
+        if (reject && order == 0)
+        {
+            throw new ArgumentException("Effective activation settings cannot contain duplicate names.");
+        }
+    }
+
+    private static void SortProperties(Span<JsonProperty> values)
+    {
+        if (values.Length > 16)
+        {
+            values.Sort(CanonicalPropertyNameComparer.Instance);
+            return;
+        }
+
+        for (int index = 1; index < values.Length; index++)
+        {
+            JsonProperty current = values[index];
+            int j = index - 1;
+            while (j >= 0 && CompareCanonicalPropertyNames(values[j], current) > 0)
+            {
+                values[j + 1] = values[j];
+                j--;
+            }
+
+            values[j + 1] = current;
+        }
+    }
+
+    private static void WriteCanonicalProperty(Utf8JsonWriter writer, JsonProperty prop, bool rejectDuplicateNames)
+    {
+        ReadOnlySpan<byte> rawName = JsonMarshal.GetRawUtf8PropertyName(prop);
+        if (rawName.IndexOf((byte)'\\') < 0 && Utf8.IsValid(rawName))
+        {
+            writer.WritePropertyName(rawName);
+        }
+        else
+        {
+            writer.WritePropertyName(prop.Name);
+        }
+
+        WriteTo(writer, prop.Value, rejectDuplicateNames);
+    }
+
+    private static int CompareCanonicalPropertyNames(JsonProperty left, JsonProperty right)
+    {
+        ReadOnlySpan<byte> leftRaw = JsonMarshal.GetRawUtf8PropertyName(left);
+        ReadOnlySpan<byte> rightRaw = JsonMarshal.GetRawUtf8PropertyName(right);
+        if (leftRaw.IndexOf((byte)'\\') < 0
+            && rightRaw.IndexOf((byte)'\\') < 0
+            && !ContainsFourByteUtf8(leftRaw)
+            && !ContainsFourByteUtf8(rightRaw))
+        {
+            return leftRaw.SequenceCompareTo(rightRaw);
+        }
+
+        return StringComparer.Ordinal.Compare(left.Name, right.Name);
+    }
+
+    private static bool ContainsFourByteUtf8(ReadOnlySpan<byte> utf8)
+    {
+        if (Ascii.IsValid(utf8))
+        {
+            return false;
+        }
+
+        for (int i = 0; i < utf8.Length; i++)
+        {
+            if (utf8[i] >= 0xF0)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private sealed class CanonicalPropertyNameComparer : IComparer<JsonProperty>
+    {
+        public static readonly CanonicalPropertyNameComparer Instance = new();
+
+        public int Compare(JsonProperty x, JsonProperty y) => CompareCanonicalPropertyNames(x, y);
+    }
+}

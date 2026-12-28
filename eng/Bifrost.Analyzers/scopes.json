@@ -1448,7 +1448,7 @@
           "Bifrost.Generators.Helpers.PooledJsonWriterScope"
         ],
         "sortOwners": [
-          "Bifrost.Durable.Workflow.CanonicalJsonDigest"
+          "Bifrost.Buffers.CanonicalJson"
         ],
         "detachOwners": [
           "Bifrost.Buffers.DetachedJson"
@@ -1456,7 +1456,7 @@
       },
       "settings": {
         "writerEntryPoint": "PooledJsonWriterScope.Rent, RentRelaxed, RentForTarget or RentForStream in a using declaration",
-        "sortEntryPoint": "CanonicalJsonDigest.ComputeHex, ComputeCanonicalText or MatchesHex",
+        "sortEntryPoint": "CanonicalJson.WriteTo or CanonicalJsonDigest.ComputeHex, ComputeCanonicalText or MatchesHex",
         "detachEntryPoint": "DetachedJson.ParseElement or DetachedJson.TryParseElement"
       },
       "entryPoint": "PooledJsonWriterScope.Rent, CanonicalJsonDigest, or DetachedJson.Parse"
