@@ -647,7 +647,7 @@ public sealed partial class WorkflowCoordinatorTests
             this.Host.Coordinator, new WaitProtocolStartPolicy(), new RemoteJobPrincipal { TenantId = this.Tenant, ActorId = "caller" }, JsonSerializerOptions.Web);
 
         /// <summary>Starts a host. A test that installs a timer fault needs <paramref name="ownDatabase"/>.</summary>
-        public static async Task<TimedPage> StartAsync(int places = 16, bool ownDatabase = false)
+        public static async Task<TimedPage> StartAsync(int places = 16, bool ownDatabase = false, int maxOwned = 8)
         {
             var page = new TimedPage();
             if (ownDatabase)
@@ -655,17 +655,17 @@ public sealed partial class WorkflowCoordinatorTests
                 page.database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
             }
 
-            page.Host = await page.StartHostAsync(places);
+            page.Host = await page.StartHostAsync(places, maxOwned);
             return page;
         }
 
-        public Task<Fixture> StartHostAsync(int places = 16) => Fixture.StartAsync(
+        public Task<Fixture> StartHostAsync(int places = 16, int maxOwned = 8) => Fixture.StartAsync(
             service: Program(),
             connectionString: this.database?.ConnectionString,
             providerSchema: this.schema,
             physicalPool: Pool + this.schema,
             supervisedLimits: NewSupervisorLimits(),
-            polling: new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(15), MaxOwned = 8, ScanBatch = 16 },
+            polling: new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(15), MaxOwned = maxOwned, ScanBatch = Math.Max(16, maxOwned) },
             allocationLimits: new() { Pool = places, PerTenant = places },
             pending: new() { Pool = 64, PerTenant = 64 },
             effects: true,
