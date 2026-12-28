@@ -1734,7 +1734,7 @@ public sealed class OntologyGraphBuilder
         for (var i = 0; i < objectType.Properties.Count; i++)
         {
             var prop = objectType.Properties[i];
-            lookup[prop.Name] = prop.PropertyType;
+            lookup.Add(prop.Name, prop.PropertyType);
         }
 
         if (objectType.KeyProperty is not null)
@@ -1755,7 +1755,7 @@ public sealed class OntologyGraphBuilder
             var mapping = objectType.InterfacePropertyMappings[i];
             if (mapping.InterfaceName == interfaceName)
             {
-                map[mapping.TargetPropertyName] = mapping.SourcePropertyName;
+                map.Add(mapping.TargetPropertyName, mapping.SourcePropertyName);
             }
         }
 
@@ -1925,7 +1925,7 @@ public sealed class OntologyGraphBuilder
         for (var i = 0; i < propCount; i++)
         {
             var p = objectType.Properties[i];
-            propertyLookup[p.Name] = p;
+            propertyLookup.Add(p.Name, p);
             propertyNames[i] = p.Name;
             maxDegree = Math.Max(maxDegree, p.DerivedFrom.Count);
         }
@@ -1942,7 +1942,8 @@ public sealed class OntologyGraphBuilder
                 $"Derivation cycle detected involving property '{cyclePath[0]}'.");
         }
 
-        var memo = new Dictionary<string, HashSet<DerivationSource>>(StringComparer.Ordinal);
+        // A validated acyclic path can never contain more frames than there are properties.
+        using var path = PooledArrayLease<(PropertyDescriptor Property, int Next)>.Rent(propCount);
         var updatedProperties = new List<PropertyDescriptor>(propCount);
 
         for (var i = 0; i < propCount; i++)
@@ -1954,10 +1955,10 @@ public sealed class OntologyGraphBuilder
                 continue;
             }
 
-            var transitive = CollectTransitiveDerivationSources(prop, propertyLookup, memo);
+            var transitive = CollectTransitiveDerivationSources(prop, propertyLookup, path.Span);
             updatedProperties.Add(prop with
             {
-                TransitiveDerivedFrom = transitive.ToList().AsReadOnly(),
+                TransitiveDerivedFrom = transitive.AsReadOnly(),
             });
         }
 
@@ -1982,60 +1983,44 @@ public sealed class OntologyGraphBuilder
         return scratch.AsSpan(0, count);
     }
 
-    private static HashSet<DerivationSource> CollectTransitiveDerivationSources(
-        PropertyDescriptor rootProp,
-        Dictionary<string, PropertyDescriptor> propertyLookup,
-        Dictionary<string, HashSet<DerivationSource>> memo)
+    private static List<DerivationSource> CollectTransitiveDerivationSources(
+        PropertyDescriptor root,
+        Dictionary<string, PropertyDescriptor> properties,
+        Span<(PropertyDescriptor Property, int Next)> path)
     {
-        if (memo.TryGetValue(rootProp.Name, out var cachedRoot))
+        // GetDerivationChain exposes first-discovery order. Visit each source before its
+        // siblings, resuming the parent at its next edge when a child is exhausted.
+        var ordered = new List<DerivationSource>(root.DerivedFrom.Count);
+        using var walk = BoundedGraphWalk<DerivationSource>.Create();
+        path[0] = (root, 0);
+        var depth = 1;
+        while (depth > 0)
         {
-            return cachedRoot;
-        }
+            ref var current = ref path[depth - 1];
+            var sources = current.Property.DerivedFrom;
+            if (current.Next == sources.Count)
+            {
+                depth--;
+                continue;
+            }
 
-        var transitive = new HashSet<DerivationSource>();
-        using var walk = BoundedGraphWalk<string>.Create(
-            StringComparer.Ordinal,
-            Math.Max(propertyLookup.Count, 4));
-        walk.MarkVisited(rootProp.Name);
-        EnqueuePropertyDerivationSources(rootProp, memo, transitive, walk);
-
-        while (walk.TryDequeueBfs(out var nextPropName))
-        {
-            if (!propertyLookup.TryGetValue(nextPropName, out var nextProp))
+            var source = sources[current.Next++];
+            if (!walk.MarkVisited(source))
             {
                 continue;
             }
 
-            EnqueuePropertyDerivationSources(nextProp, memo, transitive, walk);
-        }
-
-        memo[rootProp.Name] = transitive;
-        return transitive;
-    }
-
-    private static void EnqueuePropertyDerivationSources(
-        PropertyDescriptor prop,
-        Dictionary<string, HashSet<DerivationSource>> memo,
-        HashSet<DerivationSource> transitive,
-        BoundedGraphWalk<string> walk)
-    {
-        for (var i = 0; i < prop.DerivedFrom.Count; i++)
-        {
-            var source = prop.DerivedFrom[i];
-            transitive.Add(source);
-            if (source.Kind != DerivationSourceKind.Local || source.PropertyName is not { } localName)
+            ordered.Add(source);
+            if (source.Kind != DerivationSourceKind.Local || source.PropertyName is not { } name
+                || !properties.TryGetValue(name, out var child) || child.DerivedFrom.Count == 0)
             {
                 continue;
             }
 
-            if (memo.TryGetValue(localName, out var cachedTarget))
-            {
-                transitive.UnionWith(cachedTarget);
-                continue;
-            }
-
-            walk.TryEnqueue(localName);
+            path[depth++] = (child, 0);
         }
+
+        return ordered;
     }
 
     // Keyed by (DomainName, Name) because descriptor names are unique only within a
