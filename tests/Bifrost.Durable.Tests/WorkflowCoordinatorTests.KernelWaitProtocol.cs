@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Data;
 using System.Text.Json;
@@ -366,6 +367,91 @@ public sealed partial class WorkflowCoordinatorTests
             useWorkflowKernel: true,
             customBindings: WaitProtocolBinding,
             inProcessWorker: static (value, _, _) => ValueTask.FromResult(value * 2));
+    }
+
+    /// <summary>
+    /// A host stops after it claimed a page of due timers and before it applies the page. The timers stay open, and a
+    /// fresh host with empty queues claims the page again at the end of the first claim and finishes each run one time.
+    /// </summary>
+    /// <remarks>
+    /// Broken control: one run has its due row removed, as a claim that deletes the rows before the apply would leave it.
+    /// The fresh host finishes the other runs, and that run still waits.
+    /// </remarks>
+    [Test]
+    public async Task FreshHostFinishesAPageThatAStoppedHostClaimedAndDidNotApply()
+    {
+        await using var page = await TimedPage.StartAsync();
+        var runs = await page.ParkAsync(4, "nap-then-work", "approval-then-work");
+        var control = runs[0];
+        await page.RestartAsync(async schema =>
+        {
+            await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+            await Assert.That(await page.MakeDueAsync(source)).IsEqualTo(8);
+            var stopped = new WaitProtocolKernel(source, schema + "doc", Pool + schema, lease: TimeSpan.FromMilliseconds(200));
+            var due = await stopped.ClaimDueWaitsAsync(Pool + schema, 64, CancellationToken.None);
+            await Assert.That(due.Count).IsEqualTo(8);
+            await using var drop = source.CreateCommand("DELETE FROM bifrost_server.workflow_queue WHERE tenant = $1 AND scope = $2");
+            drop.Parameters.AddWithValue(control.Tenant);
+            drop.Parameters.AddWithValue(control.Scope);
+            await Assert.That(await drop.ExecuteNonQueryAsync()).IsEqualTo(1);
+        });
+
+        await page.WaitForEndAsync(runs[1..]);
+        await page.AssertEachRunWorkedOnceAsync(runs[1..]);
+        await Assert.That((await page.Host.ReadRunOrKernelAsync(control))!.NextNode).IsEqualTo("nap");
+    }
+
+    /// <summary>
+    /// A host stops while the call of a page runs. The call is one transaction, so no run of the page moves, and each
+    /// reserved place comes back. The next claim applies the whole page.
+    /// </summary>
+    /// <remarks>
+    /// The call skips a held run but waits for a held timer row, so the held timer stops it at the last run of the page. A
+    /// sweep of the host can hold more places for a moment, so the count of places in flight is not exact.
+    /// </remarks>
+    /// <returns>A task that completes when the test ends.</returns>
+    [Test]
+    public async Task ACancelledCallOfAPageAppliesNothingAndGivesBackEachPlace()
+    {
+        await using var page = await TimedPage.StartAsync();
+        var runs = await page.ParkAsync(6, "nap-then-work");
+        var due = await page.MakeDueAndClaimAsync();
+        await Assert.That(due.Count).IsEqualTo(6);
+        string last = runs.Select(static run => run.Scope).Order(StringComparer.Ordinal).Last();
+        var tracker = page.Kernel().SlotTracker;
+        using var stop = new CancellationTokenSource();
+        var failures = new ConcurrentQueue<Exception>();
+
+        await using (var holder = await page.Host.Database.OpenConnectionAsync())
+        await using (var hold = await holder.BeginTransactionAsync())
+        {
+            await using (var lockTimer = new NpgsqlCommand(
+                "SELECT pg_backend_pid() FROM bifrost_server.workflow_timer WHERE tenant = $1 AND scope = $2 FOR UPDATE", holder, hold))
+            {
+                lockTimer.Parameters.AddWithValue(page.Tenant);
+                lockTimer.Parameters.AddWithValue(last);
+                int pid = (int)(await lockTimer.ExecuteScalarAsync())!;
+                var applying = page.ApplyAsync(due, failures.Enqueue, stop.Token);
+
+                _ = await page.Host.WaitForAsync("the call that waits for the held timer", async () =>
+                    tracker.InFlight > 0 && (bool)(await page.Host.ExecuteEffectFixtureSqlAsync(
+                        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid)))", pid))! ? Guid.NewGuid() : null);
+                await stop.CancelAsync();
+                await applying.WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(10))).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                await Assert.That(applying.IsCanceled).IsTrue();
+            }
+
+            await hold.RollbackAsync();
+        }
+
+        await Assert.That(await page.CountTimersAsync("Pending")).IsEqualTo(6L);
+        await Assert.That(failures).IsEmpty();
+        await page.AssertNoPlaceIsHeldAsync();
+
+        await Assert.That(await page.MakeDueAsync()).IsEqualTo(6);
+        await page.SweepAsync();
+        await page.WaitForEndAsync(runs);
+        await page.AssertEachRunWorkedOnceAsync(runs);
     }
 
     /// <summary>

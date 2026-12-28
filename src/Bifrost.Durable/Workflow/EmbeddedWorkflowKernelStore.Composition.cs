@@ -684,9 +684,7 @@ internal static partial class EmbeddedWorkflowKernelStore
 
                     break;
                 case KernelParentWake.Review review:
-                    var reviewed = (await host.Kernel.ApplyWaitInputsAsync(
-                        [review.Wake], host.Options(host.Pool, waitForLock: false), cancellationToken))[0];
-                    code = reviewed.Code;
+                    code = await ApplyKernelParentReviewAsync(host, review, cancellationToken);
                     if (code == WorkflowKernel.WaitInputCode.Applied)
                     {
                         return;
@@ -724,52 +722,67 @@ internal static partial class EmbeddedWorkflowKernelStore
             return PlanKernelParentWake(host, identity, view);
         }
         catch (Exception failure) when (failure is not OperationCanceledException
-            && view is { Visit: { } visit, Node: { } node, StateJson: { } stateJson })
+            && view is { Visit: not null, Node: not null, StateJson: not null })
         {
-            bool join = view.VisitKind == WorkflowKernel.WaitKindFork;
-            var key = KeyOf(identity);
-            var proposal = new WorkflowKernel.WaitProposal(
-                WorkflowKernel.RunRevision.From(view.Revision),
-                WorkflowKernel.WaitSuccessor.Review(WorkflowKernel.DecisionFailure.Of(
-                    failure,
-                    join ? WorkflowKernel.DecisionInputKind.Arm : WorkflowKernel.DecisionInputKind.Child,
-                    node,
-                    visit.ToString("D"))),
-                stateJson)
-            {
-                LoopsJson = string.IsNullOrEmpty(view.LoopsJson) ? "{}" : view.LoopsJson,
-            };
-            var wake = join
-                ? WorkflowKernel.WaitInput.JoinWake(key, WorkflowKernel.VisitId.From(visit), proposal)
-                : WorkflowKernel.WaitInput.ChildWake(key, WorkflowKernel.VisitId.From(visit), call: null, proposal);
-            return new KernelParentWake.Review(wake);
+            return ReviewKernelParentWake(identity, view, failure);
         }
     }
 
+    /// <summary>Makes the wake that moves a parent to review, with the evidence of a plan that failed (DR-5).</summary>
+    /// <param name="identity">The parent run.</param>
+    /// <param name="view">The snapshot of the parent, with its open visit. The run keeps the state of the snapshot.</param>
+    /// <param name="failure">The failure of the plan.</param>
+    /// <returns>The wake with its proposal.</returns>
+    internal static KernelParentWake.Review ReviewKernelParentWake(WorkflowRunIdentity identity, WorkflowKernel.RunSnapshot view, Exception failure)
+    {
+        bool join = view.VisitKind == WorkflowKernel.WaitKindFork;
+        var key = KeyOf(identity);
+        var visit = WorkflowKernel.VisitId.From(view.Visit!.Value);
+        var proposal = new WorkflowKernel.WaitProposal(
+            WorkflowKernel.RunRevision.From(view.Revision),
+            WorkflowKernel.WaitSuccessor.Review(WorkflowKernel.DecisionFailure.Of(
+                failure,
+                join ? WorkflowKernel.DecisionInputKind.Arm : WorkflowKernel.DecisionInputKind.Child,
+                view.Node!,
+                visit.Value.ToString("D"))),
+            view.StateJson!)
+        {
+            LoopsJson = string.IsNullOrEmpty(view.LoopsJson) ? "{}" : view.LoopsJson,
+        };
+        return new KernelParentWake.Review(join
+            ? WorkflowKernel.WaitInput.JoinWake(key, visit, proposal)
+            : WorkflowKernel.WaitInput.ChildWake(key, visit, call: null, proposal));
+    }
+
+    /// <summary>Sends the wake that moves a parent to review.</summary>
+    private static async Task<WorkflowKernel.WaitInputCode> ApplyKernelParentReviewAsync(
+        KernelWaitHost host, KernelParentWake.Review review, CancellationToken cancellationToken) =>
+        (await host.Kernel.ApplyWaitInputsAsync([review.Wake], host.Options(host.Pool, waitForLock: false), cancellationToken))[0].Code;
+
     /// <summary>
-    /// Starts the rollback of a parent whose child or fork arm failed while the parent has ledger entries that are not
-    /// rolled back, or whose fork an operator rollback waits for.
+    /// Plans the first rollback step of a parent whose child or fork arm failed while the parent has ledger entries that
+    /// are not rolled back, or whose fork an operator rollback waits for.
     /// </summary>
     /// <remarks>
-    /// The decision and the first rollback step are planned from the one snapshot of the wake, with no transaction
-    /// open: the synchronous compensations run on the state of the snapshot. The step commits as one call of
-    /// <c>commit_transition_v1</c>, which closes the link or the barrier of the parent in the same commit. The ledger
-    /// entries come from the snapshot, newest first, in the order that the rollback readers use.
+    /// The decision and the step are planned from the one snapshot of the wake, with no transaction open: the synchronous
+    /// compensations run on the state of the snapshot. The ledger entries come from the snapshot, newest first, in the
+    /// order that the rollback readers use. <c>recorded</c> is the rollback that an operator recorded for a fork that
+    /// quiesces, or null.
     /// </remarks>
-    /// <returns>The result code of the call, so the wake can send the same plan again when the parent is busy.</returns>
-    private static async Task<WorkflowKernel.WaitInputCode> BeginKernelRollbackAtWakeAsync(
-        KernelWaitHost host,
-        string tenant,
-        WorkflowKernel.Run run,
+    /// <returns>The step, or null when the program does not hold the workflow.</returns>
+    internal static KernelRollbackStep? PlanKernelRollbackAtWake(
+        WorkflowActivationCatalog activations,
+        DurableDispatchRoutes? routes,
+        string defaultPool,
         WorkflowRunIdentity identity,
         WorkflowKernel.RunSnapshot view,
         KernelParentWake.Rollback rollback,
-        CancellationToken cancellationToken)
+        KernelRollbackIdentity? recorded)
     {
-        var execution = DurableCoordinator.CreateKernelExecutionStatic(host.Activations, identity, view.OriginJson, view.Now);
+        var execution = DurableCoordinator.CreateKernelExecutionStatic(activations, identity, view.OriginJson, view.Now);
         if (execution is null)
         {
-            return WorkflowKernel.WaitInputCode.NotFound;
+            return null;
         }
 
         KernelLedgerItem[] pending =
@@ -781,12 +794,45 @@ internal static partial class EmbeddedWorkflowKernelStore
                 .ThenByDescending(static entry => entry.StepOrdinal)
                 .Select(static entry => new KernelLedgerItem(entry.StepOrdinal, entry.Node, entry.Invocation, entry.EffectId, entry.RunId)),
         ];
-        var recorded = view.VisitStatus == "Quiescing"
-            ? await ReadRecordedKernelRollbackAsync(host.DataSource, tenant, run, cancellationToken)
-            : null;
-        var step = PlanKernelRollbackStep(
-            execution, host.Routes, host.Pool, identity, view.Revision, ParseState(view.StateJson), ParseLoops(view.LoopsJson), pending,
+        return PlanKernelRollbackStep(
+            execution, routes, defaultPool, identity, view.Revision, ParseState(view.StateJson), ParseLoops(view.LoopsJson), pending,
             recorded ?? new KernelRollbackIdentity(Guid.CreateVersion7(), null, rollback.Reason, rollback.FinalOutcome), view.Now);
+    }
+
+    /// <summary>
+    /// Starts the rollback that <see cref="PlanKernelRollbackAtWake"/> plans. The step commits as one call of
+    /// <c>commit_transition_v1</c>, which closes the link or the barrier of the parent in the same commit. A compensation
+    /// function that fails would fail the same way at each serve of the run-ready row, so the parent goes to review
+    /// instead (DR-5).
+    /// </summary>
+    /// <returns>The result code of the call, so the wake can send the same plan again when the parent is busy.</returns>
+    private static async Task<WorkflowKernel.WaitInputCode> BeginKernelRollbackAtWakeAsync(
+        KernelWaitHost host,
+        string tenant,
+        WorkflowKernel.Run run,
+        WorkflowRunIdentity identity,
+        WorkflowKernel.RunSnapshot view,
+        KernelParentWake.Rollback rollback,
+        CancellationToken cancellationToken)
+    {
+        var recorded = view.VisitStatus == "Quiescing"
+            ? await ReadRecordedKernelRollbackAsync(host.DataSource, identity, cancellationToken)
+            : null;
+        KernelRollbackStep step;
+        try
+        {
+            if (PlanKernelRollbackAtWake(host.Activations, host.Routes, host.Pool, identity, view, rollback, recorded) is not { } planned)
+            {
+                return WorkflowKernel.WaitInputCode.NotFound;
+            }
+
+            step = planned;
+        }
+        catch (Exception failure) when (failure is not OperationCanceledException && view is { Visit: not null, Node: not null, StateJson: not null })
+        {
+            return await ApplyKernelParentReviewAsync(host, ReviewKernelParentWake(identity, view, failure), cancellationToken);
+        }
+
         var unwound = await CommitKernelTransitionAsync(
             host.Kernel,
             host.Pool,
@@ -821,7 +867,7 @@ internal static partial class EmbeddedWorkflowKernelStore
     /// that rollback with its id, actor, reason and final status.
     /// </summary>
     private static async Task<KernelRollbackIdentity?> ReadRecordedKernelRollbackAsync(
-        NpgsqlDataSource dataSource, string tenant, WorkflowKernel.Run run, CancellationToken cancellationToken)
+        NpgsqlDataSource dataSource, WorkflowRunIdentity run, CancellationToken cancellationToken)
     {
         await using var cmd = dataSource.CreateCommand(
             """
@@ -830,9 +876,9 @@ internal static partial class EmbeddedWorkflowKernelStore
             JOIN bifrost_server.workflow_run AS wr ON wr.run_id = rb.run_id
             WHERE wr.tenant = $1 AND wr.workflow_name = $2 AND wr.workflow_version = $3 AND wr.scope = $4
             """);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(run.WorkflowName);
-        cmd.Parameters.AddWithValue(run.WorkflowVersion);
+        cmd.Parameters.AddWithValue(run.Tenant);
+        cmd.Parameters.AddWithValue(run.Workflow.Name);
+        cmd.Parameters.AddWithValue(run.Workflow.Version);
         cmd.Parameters.AddWithValue(run.Scope);
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))

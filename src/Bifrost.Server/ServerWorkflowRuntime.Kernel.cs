@@ -8,6 +8,7 @@ using System.Globalization;
 using System.Text.Json;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Kernel;
 using Npgsql;
 
@@ -141,6 +142,10 @@ public sealed partial class ServerWorkflowRuntime
         /// <summary>Gets the kernel of the pool. Its lanes start, hand off and finish the steps of the pool.</summary>
         internal ServerKernel Kernel { get; }
 
+        /// <summary>Gets or sets a value indicating whether the last timed sweep left a due wake, which is a delayed retry in the queue.</summary>
+        /// <remarks>Only the timed sweep of the host reads and writes it, under its gate.</remarks>
+        internal bool RetryDue { get; set; }
+
         /// <summary>Gets the pending limits of the pool.</summary>
         internal WorkflowPendingLimits PendingLimits => this.limits.Pending;
 
@@ -180,6 +185,10 @@ public sealed partial class ServerWorkflowRuntime
     private sealed class ServerKernel(ServerWorkflowRuntime runtime, ServerPoolLane lane) : WorkflowKernel<DispatchedGrantPayload, ServerWorkflowSnapshot>
     {
         private readonly DispatcherKernelWorkerPool workerPool = new(lane.Dispatcher);
+
+        protected override CancellationToken LifetimeToken => runtime.Detached.Token;
+
+        protected override void TrackDetached(Task task) => runtime.Detached.Track(task);
 
         protected override int EffectiveLowDepthBypassThreshold =>
             LaneRoundMinimumStarts == 4 ? ServerLowDepthBypassThreshold : LaneRoundMinimumStarts;
@@ -292,7 +301,9 @@ public sealed partial class ServerWorkflowRuntime
             IReadOnlyList<WorkflowKernel.KernelSideRecord>? sideRecords,
             string? pool,
             TimeSpan? sleepDelay,
-            DateTimeOffset? admissionDeadline)
+            DateTimeOffset? admissionDeadline,
+            EmbeddedWorkflowKernelStore.KernelCompositionPlan.Start? children,
+            bool endsFailed)
         {
             this.runtime = runtime;
             this.continuation = continuation;
@@ -304,6 +315,8 @@ public sealed partial class ServerWorkflowRuntime
             this.Pool = pool;
             this.SleepDelay = sleepDelay;
             this.AdmissionDeadline = admissionDeadline;
+            this.Children = children;
+            this.EndsFailed = endsFailed;
         }
 
         public static ServerTransition FromContinuation(
@@ -320,7 +333,9 @@ public sealed partial class ServerWorkflowRuntime
                 sideRecords: null,
                 pool: null,
                 sleepDelay: SleepDelayFromMs(continuation.SleepDurationMs),
-                admissionDeadline: admissionDeadline);
+                admissionDeadline: admissionDeadline,
+                children: null,
+                endsFailed: false);
 
         /// <summary>Gets the checked state of the transition.</summary>
         internal ValidatedStateEnvelope ValidatedState => this.validatedState;
@@ -339,6 +354,25 @@ public sealed partial class ServerWorkflowRuntime
 
         /// <summary>Gets the full sleep duration of a sleep wait, without clamping to <see cref="int.MaxValue"/> milliseconds.</summary>
         internal TimeSpan? SleepDelay { get; }
+
+        /// <summary>
+        /// Gets the children or the arms that the transition starts, in the stored forms of the server, or null. The run
+        /// then waits for them at <see cref="NextNode"/>, and their start carries the side records of the transition.
+        /// </summary>
+        internal EmbeddedWorkflowKernelStore.KernelCompositionPlan.Start? Children { get; }
+
+        /// <summary>
+        /// Gets or sets the first step of the rollback that a wait input begins in place of the end of the run, in the stored
+        /// forms of the server, or null. It is planned from the revision after the input, and its marks hold the side records
+        /// of the transition.
+        /// </summary>
+        internal EmbeddedWorkflowKernelStore.KernelRollbackStep? Rollback { get; set; }
+
+        /// <summary>Gets a value indicating whether the plan ends the run as failed, which a rollback replaces when steps applied.</summary>
+        internal bool EndsFailed { get; }
+
+        /// <summary>Gets a value indicating whether a wait input with this transition needs a second call in its transaction.</summary>
+        internal bool FollowsInput => this.Children is not null || this.Rollback is not null;
 
         /// <summary>Gets the continuation that the transition commits.</summary>
         internal SpeculativeContinuationV1 Continuation => this.continuation;
@@ -420,9 +454,6 @@ public sealed partial class ServerWorkflowRuntime
         {
             var staged = this.continuation.NextDispatch!;
             Guid invocationId = Guid.CreateVersion7();
-            DateTimeOffset deadline = DateTimeOffset.TryParse(staged.DeadlineUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsedDeadline)
-                ? parsedDeadline
-                : DateTimeOffset.UtcNow.AddHours(1);
             var compact = this.CompactPayload(run, revision, invocationId, effectScope);
             string operationKey = run.Generation > 1
                 ? string.Create(CultureInfo.InvariantCulture, $"{staged.OperationKey}:g{run.Generation}")
@@ -437,7 +468,7 @@ public sealed partial class ServerWorkflowRuntime
                 Pool: this.Pool ?? this.runtime.options.DefaultPool,
                 OperationKey: operationKey,
                 Payload: JsonSerializer.Serialize(compact, WireOptions),
-                Deadline: deadline)
+                Deadline: AllocatorDeadlineOf(this.runtime.LaneOf(this.Pool), run.DeploymentId, staged))
             {
                 FairnessKey = staged.FairnessKey,
             };
@@ -463,6 +494,7 @@ public sealed partial class ServerWorkflowRuntime
                 EffectScope = effectScope,
                 ParsedEffectId = effectId,
                 HydratePriorMemos = false,
+                AdmissionDeadlineUtc = AuthoredDeadlineOf(deploymentId, staged),
                 Input = UnwrapOrSerializeJsonElement(staged.Request),
                 ContinuationContext = new StepContinuationContextV1
                 {
@@ -523,7 +555,10 @@ public sealed partial class ServerWorkflowRuntime
                 input: UnwrapOrSerializeJsonElement(staged.Request),
                 continuationContext: continuationContext,
                 invocationId: invocationId,
-                intentScope: scope);
+                intentScope: scope) with
+            {
+                AdmissionDeadlineUtc = AuthoredDeadlineOf(deploymentId, staged),
+            };
         }
     }
 }

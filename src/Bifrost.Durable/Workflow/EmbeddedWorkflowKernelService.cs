@@ -211,19 +211,29 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     /// A finish is one exchange, so no point exists between its writes and its commit. The observer gets the staged
     /// writes and the moment before the commit here, before the lane sends the call.
     /// </remarks>
-    /// <returns>The relay wake and the end node, or null when the end emits nothing.</returns>
-    private async Task<KernelStagedTerminalMessage?> StageKernelTerminalMessageAsync(
-        EmbeddedPoolKernel poolKernel,
-        DurableCoordinator.EmbeddedKernelTransition transition,
+    /// <returns>
+    /// The transition to commit, which is a move to review when the projection failed, and the relay wake with the end
+    /// node, or null when the transition emits nothing.
+    /// </returns>
+    private async Task<(DurableCoordinator.EmbeddedKernelTransition Transition, KernelStagedTerminalMessage? Message)> StageKernelTerminalMessageAsync(
+        DurableCoordinator.EmbeddedKernelTransition ending,
         string originJson,
+        WorkflowKernel.DecisionInputKind inputKind,
         Guid observeInvocationId,
         CancellationToken cancellationToken)
     {
-        if (transition.TerminalEndNode is not { } end
-            || EmbeddedWorkflowKernelStore.TryProjectKernelTerminalMessage(
-                this.CreateWaitHost(poolKernel), transition, originJson, checked(transition.ExpectedRunRevision + 1), end) is not { } message)
+        var (transition, projected) = EmbeddedWorkflowKernelStore.ProjectKernelTerminalMessageOrReview(
+            rootServices.GetService<DurableTerminalMessages>(),
+            this.activations!,
+            ending,
+            originJson,
+            ending.ExpectedRunRevision,
+            inputKind,
+            observeInvocationId.ToString("D"),
+            this.DatabaseNow);
+        if (projected is not { } message || transition.TerminalEndNode is not { } end)
         {
-            return null;
+            return (transition, null);
         }
 
         transition.Carry([message.Record]);
@@ -234,7 +244,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             await observer.ReachAsync(new TransactionCheckpoint(ExecutionTransaction.Resume, TransactionMoment.BeforeCommit, invocationHex), cancellationToken);
         }
 
-        return new KernelStagedTerminalMessage(end, message.Wake, invocationHex);
+        return (transition, new KernelStagedTerminalMessage(end, message.Wake, invocationHex));
     }
 
     /// <summary>
@@ -1813,18 +1823,12 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 break;
             }
 
-            var waitHost = this.CreateWaitHost(poolKernel);
-            for (int i = 0; i < dueWaits.Count; i++)
-            {
-                try
-                {
-                    await EmbeddedWorkflowKernelStore.ApplyDueKernelWaitAsync(waitHost, dueWaits[i], clock.GetUtcNow(), cancellationToken);
-                }
-                catch (Exception error) when (error is not OperationCanceledException)
-                {
-                    LogKernelSweepFailure(logger, poolKernel.PoolName, error);
-                }
-            }
+            await EmbeddedWorkflowKernelStore.ApplyDueKernelWaitsAsync(
+                this.CreateWaitHost(poolKernel),
+                dueWaits,
+                clock,
+                error => LogKernelSweepFailure(logger, poolKernel.PoolName, error),
+                cancellationToken);
 
             if (dueWaits.Count < 64)
             {
@@ -2154,9 +2158,10 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             return RestingEntry.Left;
         }
 
-        var terminalMessage = this.HasEmittingTerminalEnd(step.Run.DeploymentId, step.Run.WorkflowName, step.Run.WorkflowVersion, transition.TerminalEndNode)
-            ? await this.StageKernelTerminalMessageAsync(poolKernel, transition, step.RunOriginJson ?? string.Empty, grant.InvocationId, cancellationToken)
-            : null;
+        (transition, var terminalMessage) = this.HasEmittingTerminalEnd(step.Run.DeploymentId, step.Run.WorkflowName, step.Run.WorkflowVersion, transition.TerminalEndNode)
+            ? await this.StageKernelTerminalMessageAsync(
+                transition, step.RunOriginJson ?? string.Empty, WorkflowKernel.DecisionInputKind.Position, grant.InvocationId, cancellationToken)
+            : (transition, null);
         bool ended = await poolKernel.EnqueueFusedTerminalStepAsync(
             grant, grant, lease, step.Run, previousResultReference: string.Empty, transition, fromDispatcherWorker: true, CancellationToken.None);
         if (!ended)
@@ -2950,7 +2955,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                         new EmbeddedKernelRunOrigin(payload.Inputs.CapturedAt, payload.Inputs.FactsJson, payload.IngressActor, payload.WorkClass is { } fwc ? (int)fwc : null, ExecutionDeadline: payload.Inputs.ExecutionDeadline),
                         DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
                     trackedLease.InTransition = true;
-                    bool startedRollback = await EmbeddedWorkflowKernelStore.TryStartUnhandledKernelFailureRollbackAsync(
+                    var rollback = await EmbeddedWorkflowKernelStore.TryStartUnhandledKernelFailureRollbackAsync(
                         this,
                         poolKernel,
                         this.dataSource!,
@@ -2965,11 +2970,12 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                         transition.LoopIterations,
                         originJson,
                         finalOutcome.Reason,
+                        transition.SideRecords,
                         this.activations!,
                         this.routes,
                         this.DatabaseNow,
                         stoppingToken);
-                    if (startedRollback)
+                    if (rollback is EmbeddedWorkflowKernelStore.KernelFailureRollback.Started)
                     {
                         localSlotOwned = false;
                         poolKernel.SlotTracker.Release(1);
@@ -2978,23 +2984,27 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     }
 
                     trackedLease.InTransition = false;
+                    if (rollback is EmbeddedWorkflowKernelStore.KernelFailureRollback.PlanFailed unplanned)
+                    {
+                        transition = ReviewFailedRollbackPlan(payload, transition, unplanned.Error);
+                    }
                 }
 
-                var terminalMessage = currentRunEligibility is { HasEmittingTerminalEnd: true } &&
+                (transition, var terminalMessage) = currentRunEligibility is { HasEmittingTerminalEnd: true } &&
                     this.HasEmittingTerminalEnd(
                         payload.RunIdentity.ActivationId,
                         payload.RunIdentity.Workflow.Name,
                         payload.RunIdentity.Workflow.Version,
                         transition.TerminalEndNode)
                     ? await this.StageKernelTerminalMessageAsync(
-                        poolKernel,
                         transition,
                         JsonSerializer.Serialize(
                             new EmbeddedKernelRunOrigin(payload.Inputs.CapturedAt, payload.Inputs.FactsJson, payload.IngressActor, payload.WorkClass is { } ewc ? (int)ewc : null, ExecutionDeadline: payload.Inputs.ExecutionDeadline),
                             DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin),
+                        WorkflowKernel.DecisionInputKind.Job,
                         payload.Intent.InvocationId,
                         stoppingToken)
-                    : null;
+                    : (transition, null);
                 trackedLease.InTransition = true;
                 bool applied = await poolKernel.EnqueueFusedTerminalStepAsync(
                     rootGrant,
@@ -3333,7 +3343,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         if (transition.IsSettled && transition.Status == "Failed" && runHasCompensations)
         {
             holder?.Tracked.InTransition = true;
-            if (await EmbeddedWorkflowKernelStore.TryStartUnhandledKernelFailureRollbackAsync(
+            var rollback = await EmbeddedWorkflowKernelStore.TryStartUnhandledKernelFailureRollbackAsync(
                 this,
                 restKernel,
                 this.dataSource!,
@@ -3348,13 +3358,20 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 transition.LoopIterations,
                 originJson,
                 finalOutcome.Reason,
+                transition.SideRecords,
                 this.activations!,
                 this.routes,
                 this.DatabaseNow,
                 cancellationToken,
-                carrierClaim: claim.Claim))
+                carrierClaim: claim.Claim);
+            if (rollback is EmbeddedWorkflowKernelStore.KernelFailureRollback.Started)
             {
                 return this.RestedSettlement(restKernel);
+            }
+
+            if (rollback is EmbeddedWorkflowKernelStore.KernelFailureRollback.PlanFailed unplanned)
+            {
+                transition = ReviewFailedRollbackPlan(payload, transition, unplanned.Error);
             }
         }
 
@@ -3430,13 +3447,14 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             return CarriedOutcomeSettlement.Continued(poolKernel, next);
         }
 
-        var terminalMessage = this.HasEmittingTerminalEnd(
+        (transition, var terminalMessage) = this.HasEmittingTerminalEnd(
             payload.RunIdentity.ActivationId,
             payload.RunIdentity.Workflow.Name,
             payload.RunIdentity.Workflow.Version,
             transition.TerminalEndNode)
-            ? await this.StageKernelTerminalMessageAsync(poolKernel, transition, originJson, payload.Intent.InvocationId, cancellationToken)
-            : null;
+            ? await this.StageKernelTerminalMessageAsync(
+                transition, originJson, WorkflowKernel.DecisionInputKind.Job, payload.Intent.InvocationId, cancellationToken)
+            : (transition, null);
         holder?.Tracked.InTransition = true;
         bool applied = await poolKernel.EnqueueFusedTerminalStepAsync(
             holder?.RootGrant ?? grant,
@@ -3464,6 +3482,30 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         }
 
         return CarriedOutcomeSettlement.Ended;
+    }
+
+    /// <summary>
+    /// Makes the move to review of a run whose step failed with no handler and whose rollback could not be planned, because
+    /// a compensation function of the program failed (DR-5). The entries of the ledger stay pending. The review keeps the
+    /// ledger entry of a step that applied, and drops the other records of <paramref name="failed"/>: a review does not end
+    /// the run, so it settles no parent and sends no terminal message, and one revision holds one decision failure.
+    /// </summary>
+    /// <param name="payload">The step.</param>
+    /// <param name="failed">The transition that ended the run as failed.</param>
+    /// <param name="error">The failure of the compensation function.</param>
+    /// <returns>The transition to review.</returns>
+    private static DurableCoordinator.EmbeddedKernelTransition ReviewFailedRollbackPlan(
+        EmbeddedKernelStepPayload payload, DurableCoordinator.EmbeddedKernelTransition failed, Exception error)
+    {
+        var review = DurableCoordinator.ReviewEmbeddedKernelStep(payload, WorkflowKernel.DecisionFailure.Of(
+            error, WorkflowKernel.DecisionInputKind.Job, payload.Intent.Node, payload.Intent.InvocationId.ToString("D")));
+        WorkflowKernel.KernelSideRecord[] applied = [.. (failed.SideRecords ?? []).Where(static record => record.IsLedgerEntry)];
+        if (applied.Length > 0)
+        {
+            review.Carry(applied);
+        }
+
+        return review;
     }
 
     /// <summary>The allocator whose grant and claim the supervisor uses for an intent of a kernel run.</summary>

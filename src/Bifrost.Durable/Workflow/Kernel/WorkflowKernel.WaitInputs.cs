@@ -279,8 +279,169 @@ internal abstract partial class WorkflowKernel
     {
         ArgumentNullException.ThrowIfNull(inputs);
         ArgumentNullException.ThrowIfNull(options);
-        this.RequireMatchingGenerationScope();
         var results = new WaitInputResult[inputs.Count];
+        await this.ApplyWaitInputsAsync(inputs, options, results, cancellationToken);
+        return results;
+    }
+
+    /// <summary>
+    /// Applies a page of claimed inputs as a set: each part of the page is one call and one transaction. When the call
+    /// of a part fails for any reason, the kernel sends the items of that part again, one at a time, so a fault of the
+    /// call, such as a deadlock, never leaves the page to the end of its claim.
+    /// </summary>
+    /// <param name="inputs">The items. Each item has a proposal for a successor in the pool of the call.</param>
+    /// <param name="options">The pool, its limits and the mode of the calls. A part keeps within the byte limit.</param>
+    /// <param name="reportFailure">The report of a call that failed. It gets each failure.</param>
+    /// <param name="cancellationToken">A token that stops the page.</param>
+    /// <param name="onAnswer">
+    /// Gets the position and the result of each item as soon as its call is committed. A granted lease runs from that commit,
+    /// so a caller starts the step here and not after the last call of the page. It must not throw.
+    /// </param>
+    /// <returns>
+    /// One result for each item, in the order of <paramref name="inputs"/>. An item with no answer has a null result.
+    /// </returns>
+    /// <remarks>
+    /// <para>
+    /// An item that settles its run on a parent has a call of its own, after the parts of the other items. The settlement
+    /// locks the queue row of the parent. A step that ends a sibling locks that row before the pool, but a part locks the pool
+    /// first, and the rows of several parents have no common order in a part. One of the two commits would end as a deadlock.
+    /// </para>
+    /// <para>
+    /// This method does not throw for a call that failed or was cancelled, because the caller must finish the items that
+    /// are committed: each one can hold a granted lease. The caller tests the token after that work.
+    /// </para>
+    /// <para>
+    /// The second send of an item has the same identities as the first (U-11). When the first call committed and its
+    /// answer was lost, the second send is a <c>Duplicate</c> and the granted lease has no owner. The kernel ends such a
+    /// lease at once, so the pool recovers the step and does not wait for the full lease time. When that call fails too,
+    /// the lease ends by itself at its expiry.
+    /// </para>
+    /// </remarks>
+    internal async Task<WaitInputResult?[]> ApplyWaitInputPageAsync(
+        IReadOnlyList<WaitInput> inputs,
+        WaitInputBatchOptions options,
+        Action<Exception>? reportFailure,
+        CancellationToken cancellationToken,
+        Action<int, WaitInputResult>? onAnswer = null)
+    {
+        ArgumentNullException.ThrowIfNull(inputs);
+        ArgumentNullException.ThrowIfNull(options);
+        var results = new WaitInputResult?[inputs.Count];
+        int[] order = [.. Enumerable.Range(0, inputs.Count).OrderBy(index => inputs[index].SettlesOnParent)];
+        var part = new List<WaitInput>(Math.Min(inputs.Count, WaitInputBatchLimit));
+        for (int start = 0; start < inputs.Count && !cancellationToken.IsCancellationRequested; start += part.Count)
+        {
+            part.Clear();
+            long bytes = 0;
+            for (int next = start; next < inputs.Count && part.Count < WaitInputBatchLimit; next++)
+            {
+                WaitInput input = inputs[order[next]];
+                bytes += input.ByteCount;
+                if (part.Count > 0 && (bytes > options.ByteLimit || input.SettlesOnParent))
+                {
+                    break;
+                }
+
+                part.Add(input);
+            }
+
+            var answers = new WaitInputResult?[part.Count];
+            bool sent = await TrySendAsync(part, answers);
+            for (int index = 0; index < answers.Length; index++)
+            {
+                Publish(start + index, answers[index]);
+            }
+
+            if (!sent)
+            {
+                await SendOneByOneAsync(part, answers, start);
+            }
+        }
+
+        return results;
+
+        void Publish(int position, WaitInputResult? answer)
+        {
+            if (answer is not null)
+            {
+                results[order[position]] = answer;
+                onAnswer?.Invoke(order[position], answer);
+            }
+        }
+
+        async Task<bool> TrySendAsync(IReadOnlyList<WaitInput> items, WaitInputResult?[] answers)
+        {
+            try
+            {
+                await this.ApplyWaitInputsAsync(items, options, answers, cancellationToken);
+                return true;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return false;
+            }
+            catch (Exception error)
+            {
+                reportFailure?.Invoke(error);
+                return false;
+            }
+        }
+
+        async Task SendOneByOneAsync(List<WaitInput> items, WaitInputResult?[] answers, int start)
+        {
+            var unowned = new List<WaitInput>();
+            var answer = new WaitInputResult?[1];
+            for (int index = 0; index < items.Count; index++)
+            {
+                if (answers[index] is null && !cancellationToken.IsCancellationRequested)
+                {
+                    answer[0] = null;
+                    _ = await TrySendAsync([items[index]], answer);
+                    answers[index] = answer[0];
+                    Publish(start + index, answer[0]);
+                }
+
+                if (answers[index]?.Code != WaitInputCode.Applied && items[index].Proposal?.Successor.ReservedSlot is not null)
+                {
+                    unowned.Add(items[index]);
+                }
+            }
+
+            if (unowned.Count == 0)
+            {
+                return;
+            }
+
+            try
+            {
+                var slots = unowned.ConvertAll(static item => item.Proposal!.Successor.ReservedSlot!.Value);
+                await EmbeddedWorkflowKernelStore.ExpireOwnedKernelLeasesAsync(
+                    this.DataSource,
+                    [.. unowned.Select(static item => item.Run.Tenant)],
+                    [.. unowned.Select(static item => item.Run.WorkflowName)],
+                    [.. unowned.Select(static item => item.Run.WorkflowVersion)],
+                    [.. unowned.Select(static item => item.Run.Scope)],
+                    [.. slots.Select(static slot => slot.Work.Value)],
+                    [.. slots.Select(static slot => slot.Lease.Value)]);
+            }
+            catch (Exception error)
+            {
+                reportFailure?.Invoke(error);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Sends the items and writes each result at the position of its item. When a call fails, the results of the calls
+    /// that are committed stay in <paramref name="results"/>, and each other item has no result.
+    /// </summary>
+    private async ValueTask ApplyWaitInputsAsync(
+        IReadOnlyList<WaitInput> inputs,
+        WaitInputBatchOptions options,
+        WaitInputResult?[] results,
+        CancellationToken cancellationToken)
+    {
+        this.RequireMatchingGenerationScope();
         var chunk = new List<int>(Math.Min(inputs.Count, WaitInputBatchLimit));
         long chunkBytes = 0;
         for (int index = 0; index < inputs.Count; index++)
@@ -308,8 +469,6 @@ internal abstract partial class WorkflowKernel
         {
             await this.ApplyChunkAsync(inputs, chunk, options, results, cancellationToken);
         }
-
-        return results;
     }
 
     /// <summary>
@@ -434,24 +593,36 @@ internal abstract partial class WorkflowKernel
     /// <param name="callerTransaction">The transaction of a caller that must see its own writes, or null.</param>
     /// <param name="cancellationToken">A token that cancels the read.</param>
     /// <returns>The snapshot, or null when the run does not exist or its state did not fit the byte limit.</returns>
-    internal async ValueTask<RunSnapshot?> ReadRunSnapshotAsync(RunKey run, NpgsqlTransaction? callerTransaction, CancellationToken cancellationToken)
+    internal async ValueTask<RunSnapshot?> ReadRunSnapshotAsync(RunKey run, NpgsqlTransaction? callerTransaction, CancellationToken cancellationToken) =>
+        (await this.ReadRunSnapshotsAsync([run], callerTransaction, cancellationToken))[0];
+
+    /// <summary>Reads the snapshots of several runs as <see cref="ReadRunSnapshotAsync"/> reads one: one exchange and one statement.</summary>
+    /// <param name="runs">The runs. All of them share the byte limit of the result.</param>
+    /// <param name="callerTransaction">The transaction of a caller that must see its own writes, or null.</param>
+    /// <param name="cancellationToken">A token that cancels the read.</param>
+    /// <returns>
+    /// One entry for each run, in the order of <paramref name="runs"/>. It is null when the run does not exist or its state
+    /// did not fit the byte limit. Such a run can fit when it is read alone.
+    /// </returns>
+    internal async ValueTask<RunSnapshot?[]> ReadRunSnapshotsAsync(
+        IReadOnlyList<RunKey> runs, NpgsqlTransaction? callerTransaction, CancellationToken cancellationToken)
     {
         NpgsqlConnection? owned = callerTransaction is null ? await this.DataSource.OpenConnectionAsync(cancellationToken) : null;
         try
         {
             await using var cmd = new NpgsqlCommand(ReadSnapshotsCallSql, owned ?? callerTransaction!.Connection, callerTransaction);
-            AddArray(cmd, NpgsqlDbType.Text, new[] { run.Tenant });
-            AddArray(cmd, NpgsqlDbType.Text, new[] { run.WorkflowName });
-            AddArray(cmd, NpgsqlDbType.Integer, new[] { run.WorkflowVersion });
-            AddArray(cmd, NpgsqlDbType.Text, new[] { run.Scope });
+            AddArray(cmd, NpgsqlDbType.Text, runs.Select(static run => run.Tenant).ToArray());
+            AddArray(cmd, NpgsqlDbType.Text, runs.Select(static run => run.WorkflowName).ToArray());
+            AddArray(cmd, NpgsqlDbType.Integer, runs.Select(static run => run.WorkflowVersion).ToArray());
+            AddArray(cmd, NpgsqlDbType.Text, runs.Select(static run => run.Scope).ToArray());
             AddArray<string>(cmd, NpgsqlDbType.Text, null);
             AddScalar(cmd, NpgsqlDbType.Integer, WaitInputByteLimit);
             await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-            RunSnapshot? snapshot = null;
-            bool truncated = false;
-            var children = new List<SettledChild>();
-            var arms = new List<SettledArm>();
-            var ledger = new List<LedgerFact>();
+            var snapshots = new RunSnapshot?[runs.Count];
+            var truncated = new bool[runs.Count];
+            var children = new List<SettledChild>[runs.Count];
+            var arms = new List<SettledArm>[runs.Count];
+            var ledger = new List<LedgerFact>[runs.Count];
             while (await reader.ReadAsync(cancellationToken))
             {
                 short kind = reader.GetInt16(0);
@@ -460,15 +631,16 @@ internal abstract partial class WorkflowKernel
                     continue;
                 }
 
+                int at = reader.GetInt32(1) - 1;
                 if (reader.GetBoolean(30) && kind != SnapshotKindLedger)
                 {
-                    truncated = true;
+                    truncated[at] = true;
                     continue;
                 }
 
                 if (kind == SnapshotKindChild)
                 {
-                    children.Add(new SettledChild(
+                    (children[at] ??= []).Add(new SettledChild(
                         ChildCallId.From(reader.GetGuid(17)),
                         await reader.IsDBNullAsync(21, cancellationToken) ? null : reader.GetString(21),
                         await reader.IsDBNullAsync(27, cancellationToken) ? null : reader.GetString(27),
@@ -483,7 +655,7 @@ internal abstract partial class WorkflowKernel
 
                 if (kind == SnapshotKindArm)
                 {
-                    arms.Add(new SettledArm(
+                    (arms[at] ??= []).Add(new SettledArm(
                         VisitId.From(reader.GetGuid(17)),
                         reader.GetInt32(2),
                         reader.GetGuid(3),
@@ -495,7 +667,7 @@ internal abstract partial class WorkflowKernel
                 if (kind == SnapshotKindLedger)
                 {
                     string? fork = await reader.IsDBNullAsync(22, cancellationToken) ? null : reader.GetString(22);
-                    ledger.Add(new LedgerFact(
+                    (ledger[at] ??= []).Add(new LedgerFact(
                         reader.GetGuid(3),
                         reader.GetInt64(4),
                         await reader.IsDBNullAsync(5, cancellationToken) ? 0 : reader.GetInt32(5),
@@ -522,7 +694,7 @@ internal abstract partial class WorkflowKernel
                 {
                     string inputId = reader.GetString(22);
                     string? actor = await reader.IsDBNullAsync(25, cancellationToken) ? null : reader.GetString(25);
-                    DateTimeOffset? at = await reader.IsDBNullAsync(26, cancellationToken) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(26, cancellationToken);
+                    DateTimeOffset? inputAt = await reader.IsDBNullAsync(26, cancellationToken) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(26, cancellationToken);
                     if (visitKind == WaitKindSignal)
                     {
                         signal = new BufferedSignal(
@@ -530,15 +702,15 @@ internal abstract partial class WorkflowKernel
                             await reader.IsDBNullAsync(23, cancellationToken) ? string.Empty : reader.GetString(23),
                             await reader.IsDBNullAsync(24, cancellationToken) ? "null" : reader.GetString(24),
                             actor,
-                            at ?? default);
+                            inputAt ?? default);
                     }
                     else if (visitKind == WaitKindApproval && Guid.TryParse(inputId, out Guid decision) && decision != Guid.Empty)
                     {
-                        saved = new WaitSavedDecisionFacts(DecisionId.From(decision), actor, at);
+                        saved = new WaitSavedDecisionFacts(DecisionId.From(decision), actor, inputAt);
                     }
                 }
 
-                snapshot = new RunSnapshot(
+                snapshots[at] = new RunSnapshot(
                     RunGeneration.From(reader.GetInt64(4)),
                     reader.GetInt32(5),
                     reader.GetString(6),
@@ -562,12 +734,14 @@ internal abstract partial class WorkflowKernel
                     await reader.GetFieldValueAsync<DateTimeOffset>(31, cancellationToken));
             }
 
-            if (truncated || snapshot is null)
+            for (int index = 0; index < snapshots.Length; index++)
             {
-                return null;
+                snapshots[index] = truncated[index] || snapshots[index] is not { } snapshot
+                    ? null
+                    : snapshot with { Children = children[index] ?? [], Arms = arms[index] ?? [], Ledger = ledger[index] ?? [] };
             }
 
-            return snapshot with { Children = children, Arms = arms, Ledger = ledger };
+            return snapshots;
         }
         finally
         {
@@ -745,7 +919,7 @@ internal abstract partial class WorkflowKernel
         IReadOnlyList<WaitInput> inputs,
         List<int> chunk,
         WaitInputBatchOptions options,
-        WaitInputResult[] results,
+        WaitInputResult?[] results,
         CancellationToken cancellationToken)
     {
         PostgresException fault;
@@ -788,7 +962,7 @@ internal abstract partial class WorkflowKernel
         IReadOnlyList<WaitInput> inputs,
         IReadOnlyList<int> chunk,
         WaitInputBatchOptions options,
-        WaitInputResult[] results,
+        WaitInputResult?[] results,
         CancellationToken cancellationToken)
     {
         int count = chunk.Count;
@@ -1982,6 +2156,9 @@ internal abstract partial class WorkflowKernel
 
         /// <summary>Gets the decision of the host, or null for an input with no proposal.</summary>
         internal WaitProposal? Proposal { get; }
+
+        /// <summary>Gets a value indicating whether the proposal ends the run and settles it on its parent.</summary>
+        internal bool SettlesOnParent => this.Proposal?.SideRecords.Any(static record => record.IsSettlement) ?? false;
 
         /// <summary>Gets a value indicating whether the function stores the signal with its wake and decides nothing.</summary>
         internal bool Store { get; }

@@ -6,10 +6,12 @@
 
 using System.Collections.Concurrent;
 using System.Text.Json;
+using Bifrost.Builders;
 using Bifrost.Contracts;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Effects;
+using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
@@ -17,6 +19,7 @@ using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Bifrost.Services.Routes;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Npgsql;
@@ -445,6 +448,445 @@ public sealed partial class WorkflowCoordinatorTests
         finally
         {
             await DropCarrierSchemasAsync(prefix);
+        }
+    }
+
+    /// <summary>
+    /// A claimed page of due sleeps, signal timeouts and approval timeouts is applied as one set: the page has one clock
+    /// sample, each run advances one time, and each local and pool place comes back.
+    /// </summary>
+    /// <returns>A task that completes when the test ends.</returns>
+    [Test]
+    public async Task ADuePageOfTimersOfEachKindIsAppliedAsOneSet()
+    {
+        await using var page = await TimedPage.StartAsync();
+        var runs = await page.ParkAsync(4, "nap-then-work", "signal-then-work", "approval-then-work");
+        await Assert.That(await page.MakeDueAsync()).IsEqualTo(12);
+
+        await page.SweepAsync();
+        await page.WaitForEndAsync(runs);
+
+        await Assert.That(await page.DistinctCallsAsync()).IsEqualTo(1L).Because("one call applies the 12 timers of the page");
+        await page.AssertEachRunWorkedOnceAsync(runs);
+    }
+
+    /// <summary>
+    /// The call of a page fails for a reason that is not one item, as a deadlock does. The host applies the items one at a
+    /// time in the same sweep, so no run waits for the end of its claim. The total of the fault comes from a sequence, which
+    /// does not roll back, so it counts the timers that fire over all transactions.
+    /// </summary>
+    /// <param name="afterAnItemFault">
+    /// True when the page first fails for one item, and the fault comes between the single calls of the kernel.
+    /// </param>
+    /// <returns>A task that completes when the test ends.</returns>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ADeadlockInTheCallOfAPageStillAdvancesEachRunInTheSameSweep(bool afterAnItemFault)
+    {
+        await using var page = await TimedPage.StartAsync(ownDatabase: true);
+        var runs = await page.ParkAsync(8, "nap-then-work");
+
+        await page.InstallTimerFaultAsync(afterAnItemFault
+            ? "IF fired = 2 THEN RAISE SQLSTATE '22000'; ELSIF total = 5 THEN RAISE SQLSTATE '40P01'; END IF;"
+            : "IF fired = 2 THEN RAISE SQLSTATE '40P01'; END IF;");
+        await Assert.That(await page.MakeDueAsync()).IsEqualTo(8);
+
+        await page.SweepAsync();
+        await page.WaitForEndAsync(runs);
+        await Assert.That(await page.CountTimersOfFirstClaimAsync()).IsEqualTo(8L).Because("no timer of the page stays for a later claim");
+        await page.AssertEachRunWorkedOnceAsync(runs);
+        await Assert.That(await page.CountTimersAsync("Pending")).IsEqualTo(0L);
+    }
+
+    /// <summary>
+    /// One page has a run that another session holds, a run that another host served after the claim, and a timer that the
+    /// store refuses. Each one keeps its own result, and the other runs of the page advance. The next claim of the held run
+    /// and of the refused run finds them as they were.
+    /// </summary>
+    /// <returns>A task that completes when the test ends.</returns>
+    [Test]
+    public async Task AHeldRunAStaleRunAndAnItemFaultDoNotStopTheOtherRunsOfThePage()
+    {
+        await using var page = await TimedPage.StartAsync(ownDatabase: true);
+        var runs = await page.ParkAsync(6, "nap-then-work");
+        var (held, refused, stale) = (runs[0], runs[1], runs[2]);
+        var others = runs[2..];
+        await page.InstallTimerFaultAsync($"IF NEW.scope = '{refused.Scope}' THEN RAISE SQLSTATE '22000'; END IF;");
+        var due = await page.MakeDueAndClaimAsync();
+        await Assert.That(due.Count).IsEqualTo(6);
+
+        var failures = new ConcurrentQueue<Exception>();
+        await page.ApplyAsync([due.Single(item => item.Run.Scope == stale.Scope)], failures.Enqueue, CancellationToken.None);
+        await page.WaitForEndAsync([stale]);
+        await using (var holder = await page.Host.Database.OpenConnectionAsync())
+        await using (var hold = await holder.BeginTransactionAsync())
+        {
+            await using (var lockRun = new NpgsqlCommand("SELECT 1 FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2 FOR UPDATE", holder, hold))
+            {
+                lockRun.Parameters.AddWithValue(held.Tenant);
+                lockRun.Parameters.AddWithValue(held.Scope);
+                await Assert.That(await lockRun.ExecuteScalarAsync()).IsEqualTo(1);
+            }
+
+            await page.ApplyAsync(due, failures.Enqueue, CancellationToken.None).WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(10)));
+            await page.WaitForEndAsync(others);
+            await Assert.That((await page.Host.ReadRunOrKernelAsync(refused))!.NextNode).IsEqualTo("nap");
+            await hold.RollbackAsync();
+        }
+
+        await Assert.That(failures).IsEmpty().Because("each of the three runs has a result and no exception");
+        await page.AssertEachRunWorkedOnceAsync(others);
+
+        await page.RemoveTimerFaultAsync();
+        await Assert.That(await page.MakeDueAsync()).IsEqualTo(2);
+        await page.SweepAsync();
+        await page.WaitForEndAsync([held, refused]);
+        await page.AssertEachRunWorkedOnceAsync([held, refused, .. others]);
+    }
+
+    /// <summary>
+    /// A page has more successors than the pool has places, and its successors are in two pools. Each pool gets one call,
+    /// the successors with no place wait in the queue of their pool, and each run works one time.
+    /// </summary>
+    /// <returns>A task that completes when the test ends.</returns>
+    [Test]
+    public async Task APageWithMoreSuccessorsThanPlacesInTwoPoolsStartsEachStepOnce()
+    {
+        await using var page = await TimedPage.StartAsync(places: 2);
+        var runs = await page.ParkAsync(6, "nap-then-work", "nap-then-late");
+        await Assert.That(await page.MakeDueAsync()).IsEqualTo(12);
+
+        await page.SweepAsync();
+        await page.WaitForEndAsync(runs);
+
+        await Assert.That(await page.DistinctCallsAsync()).IsEqualTo(2L).Because("each successor pool gets one call");
+        await page.AssertEachRunWorkedOnceAsync(runs);
+    }
+
+    /// <summary>
+    /// A kernel that lost the answer of a committed call sends its items again. The run that the first call advanced is a
+    /// duplicate, and the lease that nobody owns ends at once, so the pool recovers its step. The other leases stay. The test
+    /// starts no granted step itself.
+    /// </summary>
+    /// <returns>A task that completes when the test ends.</returns>
+    [Test]
+    public async Task ALeaseWhoseGrantWasLostEndsWhenThePageIsSentAgain()
+    {
+        await using var page = await TimedPage.StartAsync(ownDatabase: true);
+        var runs = await page.ParkAsync(3, "nap-then-work");
+        var due = (await page.MakeDueAndClaimAsync()).OrderBy(static item => item.Run.Scope, StringComparer.Ordinal).ToArray();
+        await Assert.That(due.Length).IsEqualTo(3);
+        var inputs = due.Select(static item => WorkflowKernel.WaitInput.Timer(
+            WorkflowKernel.RunKey.From(item.Tenant, item.Run.WorkflowName, item.Run.WorkflowVersion, item.Run.Scope),
+            WorkflowKernel.TimerInput.Sleep,
+            WorkflowKernel.VisitId.From(item.CursorId),
+            wakeToken: null).WithProposal(new WorkflowKernel.WaitProposal(
+                WorkflowKernel.RunRevision.From(item.Revision),
+                WorkflowKernel.WaitSuccessor.Dispatch(
+                    "work",
+                    WorkflowKernel.InvocationId.From(Guid.CreateVersion7()),
+                    new WorkflowKernel.StepLeaseClaim(WorkflowKernel.WorkId.From(Guid.CreateVersion7()), WorkflowKernel.LeaseId.From(Guid.CreateVersion7())),
+                    Guid.NewGuid().ToString("N"),
+                    pool: null),
+                "7"))).ToArray();
+
+        var kernel = page.Kernel();
+        var options = page.KernelService.CreateWaitHost(kernel).Options(page.Host.PhysicalPool, waitForLock: false);
+        var lost = await kernel.ApplyWaitInputPageAsync([inputs[0]], options, reportFailure: null, CancellationToken.None);
+        await Assert.That(lost[0]!.Code).IsEqualTo(WorkflowKernel.WaitInputCode.Applied);
+        await page.InstallTimerFaultAsync("IF fired = 2 THEN RAISE SQLSTATE '40P01'; END IF;");
+
+        var failures = new List<Exception>();
+        var published = new List<(int Index, long Fired)>();
+        var answers = await kernel.ApplyWaitInputPageAsync(inputs, options, failures.Add, CancellationToken.None, Publish);
+
+        await Assert.That(published).IsEquivalentTo([(0, 1L), (1, 2L), (2, 3L)], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+            .Because("the host gets each answer after its own commit and before the next call, so a granted step starts in its lease");
+        await Assert.That(failures.Count).IsEqualTo(1);
+        await Assert.That(answers.Select(static answer => answer!.Code).ToArray()).IsEquivalentTo(
+            [WorkflowKernel.WaitInputCode.Duplicate, WorkflowKernel.WaitInputCode.Applied, WorkflowKernel.WaitInputCode.Applied],
+            TUnit.Assertions.Enums.CollectionOrdering.Matching);
+
+        await page.SweepAsync();
+        await page.WaitForEndAsync([runs.Single(run => run.Scope == due[0].Run.Scope)]);
+        await Assert.That((long)(await page.Host.ExecuteEffectFixtureSqlAsync(
+            "SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1 AND status = 'Running' AND lease_expires_at > clock_timestamp()",
+            page.Tenant))!).IsEqualTo(2L);
+
+        void Publish(int index, WorkflowKernel.WaitInputResult answer)
+        {
+            using var connection = page.Host.Database.OpenConnection();
+            using var count = new NpgsqlCommand(
+                "SELECT count(*) FROM bifrost_server.workflow_timer WHERE tenant = $1 AND status = 'Fired'", connection);
+            count.Parameters.AddWithValue(page.Tenant);
+            published.Add((index, (long)count.ExecuteScalar()!));
+        }
+    }
+
+    /// <summary>A host with timed runs of one tenant, whose timers become due only when the test says so.</summary>
+    private sealed partial class TimedPage : IAsyncDisposable
+    {
+        private const int Input = 7;
+        private readonly string schema = "ktp" + Guid.NewGuid().ToString("N")[..16];
+        private readonly ConcurrentQueue<int> works = new();
+        private WorkflowTransactionTests.OwnedDatabase? database;
+        private int started;
+
+        private TimedPage()
+        {
+        }
+
+        public string Tenant { get; } = Guid.NewGuid().ToString("N");
+
+        public Fixture Host { get; private set; } = null!;
+
+        public EmbeddedWorkflowKernelService KernelService => this.Host.Services.GetRequiredService<EmbeddedWorkflowKernelService>();
+
+        public DurableWorkflowClient Client => new(
+            this.Host.Coordinator, new WaitProtocolStartPolicy(), new RemoteJobPrincipal { TenantId = this.Tenant, ActorId = "caller" }, JsonSerializerOptions.Web);
+
+        /// <summary>Starts a host. A test that installs a timer fault needs <paramref name="ownDatabase"/>.</summary>
+        public static async Task<TimedPage> StartAsync(int places = 16, bool ownDatabase = false)
+        {
+            var page = new TimedPage();
+            if (ownDatabase)
+            {
+                page.database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
+            }
+
+            page.Host = await page.StartHostAsync(places);
+            return page;
+        }
+
+        public Task<Fixture> StartHostAsync(int places = 16) => Fixture.StartAsync(
+            service: Program(),
+            connectionString: this.database?.ConnectionString,
+            providerSchema: this.schema,
+            physicalPool: Pool + this.schema,
+            supervisedLimits: NewSupervisorLimits(),
+            polling: new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(15), MaxOwned = 8, ScanBatch = 16 },
+            allocationLimits: new() { Pool = places, PerTenant = places },
+            pending: new() { Pool = 64, PerTenant = 64 },
+            effects: true,
+            effectPlan: new FixtureRerunEffectPlan(),
+            productionFastPath: true,
+            useWorkflowKernel: true,
+            bindEveryJob: true,
+            configureRoute: static route => route.Job.Name == "late" ? route with { Pool = route.Pool + "-late" } : route,
+            configureHost: static options => options.Services.RemoveAll<IDurableCompensationEvidence>(),
+            customBindings: ParentWakePageBinding,
+            inProcessWorker: async (value, _, token) =>
+            {
+                if (value == ArmWork)
+                {
+                    await this.armsMayEnd.Task.WaitAsync(token);
+                    return value;
+                }
+
+                if (value == HeldWork)
+                {
+                    return await this.RunHeldWorkAsync(value, token);
+                }
+
+                this.works.Enqueue(value);
+                return value == FailingWork ? throw new InvalidOperationException("The work of a failing child.") : value * 2;
+            });
+
+        /// <summary>Replaces a host that stopped by a fresh one with the same store.</summary>
+        public async Task RestartAsync(Func<string, Task> whileStopped)
+        {
+            await this.Host.DisposeAsync();
+            await whileStopped(this.schema);
+            this.Host = await this.StartHostAsync();
+        }
+
+        /// <summary>Starts <paramref name="count"/> runs of each workflow. Each run then waits for a timer that is one hour away.</summary>
+        public async Task<List<WorkflowRunIdentity>> ParkAsync(int count, params string[] workflows)
+        {
+            var client = this.Client;
+            var runs = new List<WorkflowRunIdentity>();
+            foreach (string workflow in workflows)
+            {
+                for (int index = 0; index < count; index++)
+                {
+                    runs.Add(IdentityFromReceipt(AcceptedReceipt(await client.StartWorkflowAsync(
+                        new WorkflowHandle<int>("kernel-timed-page", workflow, 1, Schema), Input, $"{workflow}-{this.started++}"))));
+                }
+            }
+
+            return runs;
+        }
+
+        /// <summary>Makes each open timer of the tenant due with its queue row, in one statement.</summary>
+        public Task<int> MakeDueAsync() => this.MakeDueAsync(this.Host.Database);
+
+        public async Task<int> MakeDueAsync(NpgsqlDataSource source, string? pool = null)
+        {
+            await using var command = source.CreateCommand(
+                """
+                WITH past AS (SELECT clock_timestamp() - interval '1 second' AS at),
+                timers AS (UPDATE bifrost_server.workflow_timer AS t SET due_at = past.at FROM past WHERE t.tenant = $1 AND t.status = 'Pending'),
+                signals AS (UPDATE bifrost_server.workflow_signal_cursor AS c SET timeout_at = past.at FROM past WHERE c.tenant = $1 AND c.status = 'Pending'),
+                approvals AS (UPDATE bifrost_server.workflow_approval AS a SET timeout_at = past.at FROM past WHERE a.tenant = $1 AND a.status = 'Pending'),
+                due AS (
+                    UPDATE bifrost_server.workflow_queue AS q SET not_before = past.at, pool = COALESCE($2, q.pool) FROM past
+                    WHERE q.tenant = $1 AND q.queue_kind IN (2, 4, 5) RETURNING 1)
+                SELECT count(*)::integer FROM due
+                """);
+            command.Parameters.AddWithValue(this.Tenant);
+            command.Parameters.Add(new NpgsqlParameter<string?> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = pool });
+            return (int)(await command.ExecuteScalarAsync())!;
+        }
+
+        public Task SweepAsync() =>
+            this.KernelService.SweepPoolAsync(this.Host.PhysicalPool, reclaimExpired: true, CancellationToken.None, checkTimedHorizon: true);
+
+        /// <summary>
+        /// Makes each open timer due and claims the page for the test. The rows become due in a pool that no host serves, so
+        /// a sweep of the host cannot claim them first. They then go back to their pool.
+        /// </summary>
+        public async Task<List<WorkflowKernel.DueSleepCursor>> MakeDueAndClaimAsync()
+        {
+            int count = await this.MakeDueAsync(this.Host.Database, this.Aside);
+            var due = await this.Kernel().ClaimDueWaitsAsync(this.Aside, 64, CancellationToken.None);
+            await Assert.That(due.Count).IsEqualTo(count);
+            _ = await this.Host.ExecuteEffectFixtureSqlAsync(
+                "UPDATE bifrost_server.workflow_queue SET pool = $3 WHERE tenant = $1 AND pool = $2", this.Tenant, this.Aside, this.Host.PhysicalPool);
+            return due;
+        }
+
+        /// <summary>Applies a page that the test claimed, as the sweep of the host does.</summary>
+        public Task ApplyAsync(IReadOnlyList<WorkflowKernel.DueSleepCursor> due, Action<Exception> report, CancellationToken cancellationToken) =>
+            EmbeddedWorkflowKernelStore.ApplyDueKernelWaitsAsync(
+                this.KernelService.CreateWaitHost(this.Kernel()), due, TimeProvider.System, report, cancellationToken);
+
+        public EmbeddedWorkflowKernelService.EmbeddedPoolKernel Kernel(string suffix = "") =>
+            this.KernelService.TryGetPoolKernel(this.Host.PhysicalPool + suffix, out var kernel)
+                ? kernel
+                : throw new InvalidOperationException("The host has no such pool.");
+
+        /// <summary>
+        /// Runs <paramref name="body"/> for each timer of the tenant that fires. <c>fired</c> counts the timers of the
+        /// transaction, and <c>total</c> counts them over all transactions. The trigger changes the shape of the schema, and
+        /// a host that starts on such a database refuses it, so the page must have its own database.
+        /// </summary>
+        public Task InstallTimerFaultAsync(string body) => this.database is null
+            ? throw new InvalidOperationException("A timer fault needs a page with its own database.")
+            : this.Host.ExecuteEffectFixtureSqlAsync(
+            $"""
+            CREATE SCHEMA IF NOT EXISTS {this.schema}doc;
+            CREATE SEQUENCE {this.schema}doc.fired_total;
+            CREATE FUNCTION {this.schema}doc.timer_fault() RETURNS trigger LANGUAGE plpgsql AS $fault$
+            DECLARE
+                fired integer := COALESCE(NULLIF(current_setting('bifrost_test.fired', true), ''), '0')::integer + 1;
+                total bigint := nextval('{this.schema}doc.fired_total');
+            BEGIN
+                PERFORM set_config('bifrost_test.fired', fired::text, true);
+                {body}
+                RETURN NEW;
+            END $fault$;
+            CREATE TRIGGER {this.schema}_fault BEFORE UPDATE ON bifrost_server.workflow_timer FOR EACH ROW
+                WHEN (NEW.tenant = '{this.Tenant}' AND NEW.status = 'Fired' AND OLD.status = 'Pending') EXECUTE FUNCTION {this.schema}doc.timer_fault();
+            """);
+
+        public Task RemoveTimerFaultAsync() => this.Host.ExecuteEffectFixtureSqlAsync(
+            $"DROP TRIGGER IF EXISTS {this.schema}_fault ON bifrost_server.workflow_timer");
+
+        public async Task<long> CountTimersAsync(string status) => (long)(await this.Host.ExecuteEffectFixtureSqlAsync(
+            "SELECT count(*) FROM bifrost_server.workflow_timer WHERE tenant = $1 AND status = $2", this.Tenant, status))!;
+
+        /// <summary>Counts the timers that fired before the claim of 30 seconds that started when they became due could end.</summary>
+        public async Task<long> CountTimersOfFirstClaimAsync() => (long)(await this.Host.ExecuteEffectFixtureSqlAsync(
+            "SELECT count(*) FROM bifrost_server.workflow_timer WHERE tenant = $1 AND status = 'Fired' AND resolved_at < due_at + interval '30 seconds'",
+            this.Tenant))!;
+
+        /// <summary>Counts the clock samples of the calls that resolved the timers. The function reads its clock one time in a call.</summary>
+        public async Task<long> DistinctCallsAsync() => (long)(await this.Host.ExecuteEffectFixtureSqlAsync(
+            """
+            SELECT count(DISTINCT at) FROM (
+                SELECT resolved_at AS at FROM bifrost_server.workflow_timer WHERE tenant = $1 AND status = 'Fired'
+                UNION ALL SELECT resolved_at FROM bifrost_server.workflow_signal_cursor WHERE tenant = $1 AND status = 'TimedOut'
+                UNION ALL SELECT decided_at FROM bifrost_server.workflow_approval WHERE tenant = $1 AND status = 'TimedOut') AS resolved
+            """,
+            this.Tenant))!;
+
+        /// <summary>
+        /// Waits for the end of each run. The limit is far below the 30 seconds of a claim, so a run that waits for a second
+        /// claim fails here.
+        /// </summary>
+        public async Task WaitForEndAsync(IReadOnlyList<WorkflowRunIdentity> runs)
+        {
+            foreach (var run in runs)
+            {
+                _ = await this.Host.WaitForAsync("the end of " + run.Scope, async () =>
+                    await this.Host.ReadRunOrKernelAsync(run) is { TerminalOutcome: EdgeKind.Success } document ? document.Id : null);
+            }
+        }
+
+        public async Task AssertEachRunWorkedOnceAsync(IReadOnlyList<WorkflowRunIdentity> runs)
+        {
+            foreach (var run in runs)
+            {
+                await Assert.That((await this.Host.ReadRunOrKernelAsync(run))!.State.GetInt32()).IsEqualTo(Input * 2);
+            }
+
+            await Assert.That(this.works.Count).IsEqualTo(runs.Count);
+            await this.AssertNoPlaceIsHeldAsync();
+        }
+
+        /// <summary>Waits until no place is held. A sweep of the host can hold free places for a moment; a lost place never comes back.</summary>
+        public async Task AssertNoPlaceIsHeldAsync()
+        {
+            foreach (string suffix in new[] { string.Empty, "-late" })
+            {
+                var tracker = this.Kernel(suffix).SlotTracker;
+                await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                    async token => tracker.InFlight == 0
+                        && await ReadPoolActiveCountAsync(this.Host.Database, this.Host.PhysicalPool + suffix, token) == 0,
+                    TestTiming.Deadline(TimeSpan.FromSeconds(10)));
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await this.Host.DisposeAsync();
+            if (this.database is null)
+            {
+                await DropCarrierSchemasAsync(this.schema);
+            }
+            else
+            {
+                await this.database.DisposeAsync();
+            }
+        }
+
+        private static CompiledService Program()
+        {
+            var builder = Service.Create("kernel-timed-page");
+            var number = new Schema<int>(Schema);
+            var pool = builder.Pool("logical");
+            var job = builder.Job("execute", 1, number, number).In(pool).Recovery(JobRecovery.Idempotent).Handler("durable.execute");
+            var late = builder.Job("late", 1, number, number).In(pool).Recovery(JobRecovery.Idempotent).Handler("durable.late");
+            var hour = TimeSpan.FromHours(1);
+            builder.Workflow("nap-then-work", 1, number).Sleep("nap", hour, "work").Dispatch("work", job, Work);
+            builder.Workflow("nap-then-late", 1, number).Sleep("nap", hour, "work").Dispatch("work", late, Work);
+            builder.Workflow("signal-then-work", 1, number)
+                .Signal("wait-sig", "sig.go", number, "sig.apply", ApplySignalDelta, signaled: "signaled", timedOut: "work", policy: policy => policy.Timeout(hour))
+                .End("signaled")
+                .Dispatch("work", job, Work);
+            builder.Workflow("approval-then-work", 1, number)
+                .Approval("gate", WaitProtocolGrant, "approved", "work", policy => policy.Timeout(hour))
+                .End("approved")
+                .Dispatch("work", job, Work);
+            AddParentWakeWorkflows(builder, number, job, hour, Work);
+            var compiled = ServiceCompiler.Compile(builder.Build());
+            return compiled.Service ?? throw new InvalidOperationException(string.Join(Environment.NewLine, compiled.Diagnostics));
+
+            static void Work(DispatchBuilder<int, int, int> dispatch) => dispatch
+                .Request("durable.request", Project)
+                .Deadline("durable.deadline", Deadline)
+                .OnSuccess("durable.reduce", Reduce);
         }
     }
 

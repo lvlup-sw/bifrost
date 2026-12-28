@@ -245,6 +245,72 @@ public sealed partial class ServerDeploymentRegistryTests
     }
 
     /// <summary>
+    /// A signal for a run whose row another session holds for longer than the short tries of the server waits for the row.
+    /// The first signal is stored and applied, and a copy of it that also met the held row gets the same receipt. Before,
+    /// each of them got 409 "Send it again" after about 50 ms, so copies of an accepted signal failed under load.
+    /// </summary>
+    [Test]
+    public async Task ASignalWaitsForARunThatAnotherSessionHoldsAndItsCopyGetsTheSameReceipt()
+    {
+        await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
+        await using var server = await StartClientHostAsync(db.ConnectionString);
+        var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        await PublishAndActivateAsync(server.BaseUri, PortableProgram(GateFlow()));
+        using var http = RaceClient(server.BaseUri);
+        using var started = await http.PostAsync("/bifrost/v1/workflows:start", WireJson(GateStart("held", "op-held", count: 1)));
+        await Assert.That(started.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        await WaitForRaceRunAsync(runtime, static run => run.CurrentNode == "gate" && run.Status == ServerWorkflowRunStatus.Waiting, "held");
+        Guid approval = await PendingApprovalAsync(db.ConnectionString, RaceTenant, "held");
+        using var decided = await http.PostAsync(
+            $"/bifrost/v1/approvals/{approval:D}/decisions",
+            WireJson(new ApprovalDecisionRequestV1 { DecisionId = "6c5f2e4a-3d4f-4a71-8c1d-2e3f4a5b6c7d", Outcome = ApprovalOutcomeV1.Approved }));
+        await Assert.That(decided.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await WaitForRaceRunAsync(runtime, static run => run.CurrentNode == "wait" && run.Status == ServerWorkflowRunStatus.Waiting, "held");
+        string signal = JsonSerializer.Serialize(new { workflowName = "gate-flow", workflowVersion = 1, scope = "held", signalName = "go", deduplicationId = "sig-held", payload = new { count = 5, tags = Array.Empty<int>() } });
+
+        async Task<RaceAnswer> SendAsync()
+        {
+            using var answer = await http.PostAsync("/bifrost/v1/workflows:signal", RawJson(signal));
+            return new RaceAnswer("same", (int)answer.StatusCode, await answer.Content.ReadAsStringAsync());
+        }
+
+        Task<RaceAnswer[]> sent;
+        await using (var holder = new NpgsqlConnection(db.ConnectionString))
+        {
+            await holder.OpenAsync();
+            await using var transaction = await holder.BeginTransactionAsync();
+            await using (var hold = new NpgsqlCommand("SELECT 1 FROM bifrost_server.workflow_run WHERE scope = 'held' FOR NO KEY UPDATE", holder, transaction))
+            {
+                await hold.ExecuteScalarAsync();
+            }
+
+            sent = Task.WhenAll(SendAsync(), SendAsync());
+            await using var observer = new NpgsqlConnection(db.ConnectionString);
+            await observer.OpenAsync();
+            await using var waiting = new NpgsqlCommand(
+                """
+                SELECT count(*) FROM pg_stat_activity
+                WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0 AND query LIKE '%apply_wait_inputs_v1%'
+                """,
+                observer);
+            await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                async token => sent.IsCompleted || (long)(await waiting.ExecuteScalarAsync(token))! >= 2L,
+                TimeSpan.FromSeconds(30));
+            await transaction.RollbackAsync();
+        }
+
+        var answers = await sent;
+        await Assert.That(answers.Select(static answer => answer.Status)).IsEquivalentTo([200, 200])
+            .Because(string.Join("\n", answers.Select(static answer => answer.Text)));
+        await Assert.That(answers.Select(ReceiptOfSignal).Distinct(StringComparer.Ordinal).Count()).IsEqualTo(1);
+        using var attach = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var finished = await runtime.AttachWorkflowAsync(RaceTenant, "gate-flow", 1, "held", attach.Token);
+        await Assert.That(finished!.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+        await Assert.That(((JsonElement)finished.State.Payload!).GetProperty("count").GetInt32()).IsEqualTo(6);
+        await Assert.That(await CountAsync(db.ConnectionString, "SELECT count(*) FROM bifrost_server.workflow_signal WHERE tenant = $1", RaceTenant)).IsEqualTo(1L);
+    }
+
+    /// <summary>
     /// Checks one race. Each identical request that carries the content of the winner must succeed with the same receipt
     /// as the others of that content, and each request with other content must get 409. There must be at least one
     /// conflict, because both contents ran.

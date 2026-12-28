@@ -174,7 +174,10 @@ public sealed class BifrostServerOptions
         }
     }
 
-    /// <summary>Gets or sets the concurrency capacity provisioned on <see cref="DefaultPool"/> during server initialization.</summary>
+    /// <summary>
+    /// Gets or sets the concurrency capacity provisioned on <see cref="DefaultPool"/> during server initialization. One
+    /// server runs up to 128 steps of the pool at the same time.
+    /// </summary>
     public int DefaultPoolCapacity
     {
         get => this.defaultPoolCapacity;
@@ -197,7 +200,7 @@ public sealed class BifrostServerOptions
     /// waits. A step whose next step is in another pool hands its run to that pool in one commit.
     /// </summary>
     /// <param name="pool">The name of the pool. It must not be the name of <see cref="DefaultPool"/>, and it is added once.</param>
-    /// <param name="capacity">The number of steps that the pool runs at the same time, at least 1.</param>
+    /// <param name="capacity">The number of steps that the pool runs at the same time, at least 1. One server runs up to 128 of them.</param>
     /// <returns>These options.</returns>
     /// <exception cref="ArgumentException">The name is empty or already added.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The capacity is less than 1.</exception>

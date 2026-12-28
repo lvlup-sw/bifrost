@@ -36,7 +36,7 @@ A server that runs outside the Development environment checks its transport at s
 A portable workflow is a format 4 program that the server plans itself. The worker only runs jobs.
 
 1. Author the program in C# (a `[Service]` catalog with `Portable = true`) or in TypeScript (`defineService` of `@lvlup-sw/bifrost`). Both give the same bytes and the same digest.
-2. Publish it with `POST /bifrost/v1/programs:publish`, then make it live with `programs:activate`. Pass `expectedActivationId` to replace one activation only. A run keeps the program that it started with. New starts use the new version. `programs:retire` removes a digest that no live run needs.
+2. Publish it with `POST /bifrost/v1/programs:publish`, then make it live with `programs:activate`. Pass `expectedActivationId` to replace one activation only. A run keeps the program that it started with. New starts use the new version. `programs:retire` removes a digest that no live run needs. The server does not send the message of an end with `emit`. `programs:publish` and `programs:activate` refuse a program that has one, with status 400 and the name of the node. Each arm of a fork and each child of a subworkflow is a run of its own, and a parent that waits for them holds no pool place. You cannot pause or restart a parent while it waits: act on the arm or on the child. When a step fails with no handler, the server runs the compensation of each applied step, newest first, and then the run ends `Failed`. This is also true when the run leaves a sleep, a signal, an approval or a join for a step whose deadline passed. You cannot pause or restart a run that has a rollback, and `workflows:abandon` runs no compensation.
 3. Start a worker that states the job contracts of the program. A worker that states its contracts needs no service document. Register it with `POST /bifrost/v1/deployments`.
 4. Start runs with `workflows:start`. The server sends each step to a deployment that serves the job with the pinned contract. When no deployment can serve a step, the run goes to `ReviewRequired`. The server never sends a step to the default address.
 
@@ -57,6 +57,25 @@ The program routes fail closed. When `ProgramAuthorizationPolicy` is not set, ev
 ## Serve more than one pool
 
 Call `AddPool("payments", 8)` on `BifrostServerOptions` for each pool beyond the default pool. Each pool has its own capacity and its own queue. A job that names a pool that the host does not serve runs in the default pool. The recovery sweep of the server covers every served pool.
+
+The capacity of a served pool comes from `DefaultPoolCapacity` or `AddPool`, not from the program. The server also does not apply the `perTenantConcurrency` of a published pool: one tenant can use each place of the pool. Publish and activate accept such a program, and the server logs the warning `TenantLimitNotApplied` for each pool in which one tenant can run more steps than the program states.
+
+A step of a published program follows the `retry` policy of its dispatch: the attempt limit and the delay. During the delay the run has the status `Waiting` and holds no lease, no pool place and no handler place. This is also true for a step that ran an external effect. The next attempt does not run a confirmed effect again. A step without a policy gets 4 attempts, 25 ms apart.
+
+There is one exception. A pool with a fairness key, a relaxed priority, an admission window or a capacity rule admits work only through the allocator. In such a pool, a delayed retry gives its lease back and keeps its pool place, and the run stays `Running`.
+
+The server enforces the two time limits of a dispatch:
+
+- `deadline` is the last time at which the step can begin. A step that gets its pool place at the deadline or later does not begin. The worker gets no call, and the step fails with the reason `DeadlineElapsed`. A later attempt does not look at the deadline. In a pool with an admission window, the allocator does not admit a step after its deadline. A compensation that states no `deadline` can begin at any time. A compensation that states one looks at it at each attempt.
+- `timeout` is the longest time of one attempt. The server stops an attempt that runs longer, cancels the call, and counts a failed attempt. The next attempt gets the whole timeout again. When an effect permit is open at that time, the effect can have happened, so the run goes to `ReviewRequired`. After the server ends the attempt, its handler cannot open a new permit. Look at the cancellation token of the call, because the server cannot stop other work of a handler.
+
+## Pause, resume and restart a run
+
+A resume and a restart dispatch the step again. The attempts of that dispatch count from one, and the step gets all the attempts of its policy. A step that is resumed after its deadline does not begin, and fails with the reason `DeadlineElapsed`.
+
+A restart from an earlier step does not undo the steps that ran before it. When `clearMemos` is `false`, which is the default, the step at the restart point keeps its effects, so a confirmed effect does not run again. When `clearMemos` is `true`, that step starts with no effects, so a confirmed effect can run again. Each later step runs again with an effect of its own, and its first effect stays applied. A rollback after that undoes each applied effect one time, newest first. So the undo of a later step runs two times: one time for each effect. Make the undo of a step act on the result of that step, not on the current state.
+
+A fork arm that ended cannot be restarted, and the verb gives 409. The join already has its outcome. Restart the parent from a step before the fork, or start a new run when the parent rolled back.
 
 ## Resolve a run in review
 

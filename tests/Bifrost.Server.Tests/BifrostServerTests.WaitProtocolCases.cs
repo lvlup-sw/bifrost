@@ -960,7 +960,7 @@ public sealed partial class BifrostServerTests
         return compilation.Service;
     }
 
-    private static async Task<LoggedHost> StartLoggedServerHostAsync(string connectionString, Uri workerBaseUri, ILoggerProvider log, int poolCapacity = 32)
+    private static async Task<LoggedHost> StartLoggedServerHostAsync(string connectionString, Uri workerBaseUri, ILoggerProvider log, int poolCapacity = 32, bool backgroundRecovery = true)
     {
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.Logging.ClearProviders();
@@ -974,6 +974,7 @@ public sealed partial class BifrostServerTests
             opts.UseInsecureDevelopmentDefaults();
             opts.DefaultHandlerBaseUri = workerBaseUri;
             opts.DefaultPoolCapacity = poolCapacity;
+            opts.EnableBackgroundRecovery = backgroundRecovery;
             opts.AttachPollInterval = TimeSpan.FromMilliseconds(15);
         });
 

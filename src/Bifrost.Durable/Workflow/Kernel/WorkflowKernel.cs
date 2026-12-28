@@ -142,7 +142,18 @@ internal abstract partial class WorkflowKernel
         string Scope,
         string DeploymentId,
         string GraphDigest,
-        long Generation);
+        long Generation)
+    {
+        /// <summary>
+        /// Gets the run of a claimed row as a later snapshot shows it. An operator can move the run to another deployment
+        /// and generation after the claim. Its successor and its new children must have the pins of the snapshot, because
+        /// the commit checks only the revision of the snapshot.
+        /// </summary>
+        /// <param name="stored">The snapshot that the plan reads.</param>
+        /// <returns>The run with the generation, the deployment and the graph of the snapshot.</returns>
+        internal Run PinnedAs(RunSnapshot stored) =>
+            this with { Generation = stored.Generation.Value, DeploymentId = stored.DeploymentId, GraphDigest = stored.GraphDigest };
+    }
 
     /// <summary>
     /// Gets or sets how long a lane's queue must stay unchanged before the lane flushes, in microseconds. Zero flushes at

@@ -194,7 +194,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         string schema = transactions.DocumentStore.Options.DatabaseSchemaName;
         var key = KeyOf(run);
         var held = await ReviewResolution.ReadAsync(transactions.DataSource, schema, key, cancellationToken);
-        if (ReviewResolution.Precheck(held, run.Generation) is { } early)
+        if (ReviewResolution.PrecheckMigration(held, run.Generation) is { } early)
         {
             return await ReviewResolution.ReplayOrAsync(
                 transactions.DataSource, key, ReviewResolution.MigrateAction, run.Generation, request.Actor, request.TargetDigest, early, cancellationToken);
@@ -355,6 +355,21 @@ internal static class ReviewResolution
                     : null;
 
     /// <summary>
+    /// Checks the run that the host read against a migration: the claim of <see cref="Precheck"/>, and no rollback. A
+    /// rollback undid steps of the run, so a program that goes forward would continue from effects that are gone, and a
+    /// later failure would undo them again. Only a commit that moves the revision adds a rollback, and the migration
+    /// checks the revision of this read, so the check needs no lock.
+    /// </summary>
+    /// <param name="run">The run, or null.</param>
+    /// <param name="expectedGeneration">The generation that the operator expects.</param>
+    /// <returns>The refusal, or null when the host can plan.</returns>
+    internal static DurableReviewRefusal? PrecheckMigration(ReviewRun? run, long expectedGeneration) =>
+        Precheck(run, expectedGeneration) ??
+        (run is { HasRollback: true }
+            ? new(DurableReviewRefusalKind.Conflict, "The run rolls back its completed steps, and a new generation cannot continue from them. Abandon the run, or start a new one.")
+            : null);
+
+    /// <summary>
     /// Answers a command that cannot apply: the first result when the same operator already made the same command at the
     /// expected generation (U-17), otherwise the refusal.
     /// </summary>
@@ -512,7 +527,7 @@ internal static class ReviewResolution
 
     /// <summary>A run that the host read: its claim, its pinned program and its newest state.</summary>
     internal sealed record ReviewRun(
-        Guid RunId, long Generation, int Revision, string Status, string DeploymentId, string GraphDigest, string StateJson, string LoopsJson);
+        Guid RunId, long Generation, int Revision, string Status, string DeploymentId, string GraphDigest, string StateJson, string LoopsJson, bool HasRollback);
 
     /// <summary>The plan of a migration: the transition at the target step, or the refusal.</summary>
     internal sealed record MigrationPlan(DurableCoordinator.EmbeddedKernelTransition? Transition, string? Node, string? MigrationDigest, DurableReviewRefusal? Refusal)

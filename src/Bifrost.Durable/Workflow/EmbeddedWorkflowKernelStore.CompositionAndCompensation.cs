@@ -585,12 +585,32 @@ internal static partial class EmbeddedWorkflowKernelStore
     /// <summary>The identity of a rollback: its id, actor, reason and the status of the run when it ends.</summary>
     internal sealed record KernelRollbackIdentity(Guid RollbackId, string? Actor, string Reason, string FinalOutcome);
 
-    /// <summary>One planned rollback step: the transition, the ledger marks that commit with it, the rollback row and the retry delay.</summary>
+    /// <summary>
+    /// One planned rollback step: the transition, the ledger marks that commit with it, the rollback row and the retry
+    /// delay. The step of a rollback that stops with an undo that failed has no row, so the stored rollback stays open.
+    /// </summary>
     internal sealed record KernelRollbackStep(
         DurableCoordinator.EmbeddedKernelTransition Transition,
         IReadOnlyList<WorkflowKernel.KernelSideRecord> Marks,
-        WorkflowKernel.RollbackRecord Row,
+        WorkflowKernel.RollbackRecord? Row,
         TimeSpan? RetryDelay);
+
+    /// <summary>What the start of the rollback of an unhandled step failure did. The set is closed.</summary>
+    internal abstract record KernelFailureRollback
+    {
+        private KernelFailureRollback()
+        {
+        }
+
+        /// <summary>The first rollback step committed under the claim of the failed step.</summary>
+        internal sealed record Started : KernelFailureRollback;
+
+        /// <summary>Nothing committed: the run has no entry to roll back, or the claim did not hold.</summary>
+        internal sealed record NotStarted : KernelFailureRollback;
+
+        /// <summary>Nothing committed: a compensation function of the program failed, so the run must go to review.</summary>
+        internal sealed record PlanFailed(Exception Error) : KernelFailureRollback;
+    }
 
     /// <summary>
     /// Reads the ledger entries of a run and of its fork arms that are not rolled back, newest first, with no lock. The
@@ -980,12 +1000,119 @@ internal static partial class EmbeddedWorkflowKernelStore
     }
 
     /// <summary>
+    /// Reads the ledger entries that the failure of a step of <paramref name="run"/> rolls back. A fork arm gives its
+    /// entries to the rollback of its parent, so it has none.
+    /// </summary>
+    /// <remarks>
+    /// A step that succeeds can fail its run in the same commit, for example when the deadline of the next dispatch passed.
+    /// Its entry is then in <paramref name="failed"/> and not yet in the store, and it is the newest entry. The caller holds
+    /// the lease of the run, so no other writer takes the ordinal that the store gives to the entry. After an operator
+    /// restart a step can apply the effect that it applied before. The store holds one entry for each invocation of a run,
+    /// so that step has its stored entry and no second one.
+    /// </remarks>
+    /// <param name="dataSource">The store of the run.</param>
+    /// <param name="run">The run that failed.</param>
+    /// <param name="failed">The side records of the transition that fails the run.</param>
+    /// <param name="cancellationToken">Stops the read.</param>
+    /// <returns>The entries in the order in which the rollback takes them.</returns>
+    internal static async Task<IReadOnlyList<KernelLedgerItem>> ReadFailureRollbackLedgerAsync(
+        NpgsqlDataSource dataSource,
+        WorkflowRunIdentity run,
+        IReadOnlyList<WorkflowKernel.KernelSideRecord>? failed,
+        CancellationToken cancellationToken)
+    {
+        if (TryParseForkArmScope(run.Scope, out _, out _, out _))
+        {
+            return [];
+        }
+
+        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
+        var stored = await ReadPendingKernelLedgerAsync(
+            conn, null, run.Tenant, run.Workflow.Name, run.Workflow.Version, run.Scope, cancellationToken);
+        var applied = failed?.Where(static record => record.Kind == WorkflowKernel.KernelSideRecord.LedgerEntryKind).ToArray() ?? [];
+        if (applied.Length == 0)
+        {
+            return stored;
+        }
+
+        await using var cmd = new NpgsqlCommand(
+            """
+            SELECT wr.run_id,
+                   COALESCE((SELECT max(l.step_ord) FROM bifrost_server.workflow_compensation_ledger AS l WHERE l.run_id = wr.run_id), 0),
+                   ARRAY(SELECT l.invocation_id FROM bifrost_server.workflow_compensation_ledger AS l
+                         WHERE l.run_id = wr.run_id AND l.invocation_id = ANY ($5))
+            FROM bifrost_server.workflow_run AS wr
+            WHERE wr.tenant = $1 AND wr.workflow_name = $2 AND wr.workflow_version = $3 AND wr.scope = $4
+            """,
+            conn);
+        cmd.Parameters.AddWithValue(run.Tenant);
+        cmd.Parameters.AddWithValue(run.Workflow.Name);
+        cmd.Parameters.AddWithValue(run.Workflow.Version);
+        cmd.Parameters.AddWithValue(run.Scope);
+        cmd.Parameters.AddWithValue(Array.ConvertAll(applied, static entry => entry.Uuid1!.Value));
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return stored;
+        }
+
+        Guid runId = reader.GetGuid(0);
+        long last = reader.GetInt64(1);
+        Guid[] known = await reader.GetFieldValueAsync<Guid[]>(2, cancellationToken);
+        return
+        [
+            .. applied.Where(entry => !known.Contains(entry.Uuid1!.Value)).Select((entry, index) => new KernelLedgerItem(last + index + 1, entry.Text1!, entry.Uuid1!.Value, entry.Text2!, runId)).Reverse(),
+            .. stored,
+        ];
+    }
+
+    /// <summary>
+    /// Gives the first step of a rollback the records of the transition that it replaces: the ledger entry of the step and
+    /// the evidence of a failure. The settlement of a child or of an arm waits for the end of the rollback.
+    /// </summary>
+    internal static KernelRollbackStep WithRecordsOfFailure(KernelRollbackStep step, IReadOnlyList<WorkflowKernel.KernelSideRecord>? failed) =>
+        failed is { Count: > 0 }
+            ? step with { Marks = [.. failed.Where(static record => !record.IsSettlement), .. step.Marks] }
+            : step;
+
+    /// <summary>
+    /// Plans the first step of the rollback of a run whose step failed with no handler. It runs the compensation functions
+    /// of the program and reads no store.
+    /// </summary>
+    /// <returns>The step, or null when there is no entry to roll back.</returns>
+    internal static KernelRollbackStep? PlanKernelFailureRollback(
+        WorkflowActivationCatalog activations,
+        DurableDispatchRoutes? routes,
+        string defaultPool,
+        WorkflowRunIdentity run,
+        int expectedRevision,
+        JsonElement state,
+        ImmutableDictionary<string, int> loops,
+        IReadOnlyList<KernelLedgerItem> pending,
+        string? runOriginJson,
+        string? failureReason,
+        DateTimeOffset nowUtc)
+    {
+        var execution = pending.Count == 0 ? null : DurableCoordinator.CreateKernelExecutionStatic(activations, run, runOriginJson, nowUtc);
+        return execution is null
+            ? null
+            : PlanKernelRollbackStep(
+                execution, routes, defaultPool, run, expectedRevision, state, loops, pending,
+                new KernelRollbackIdentity(Guid.CreateVersion7(), null, failureReason ?? "unhandled-step-failure", "Failed"), nowUtc);
+    }
+
+    /// <summary>
     /// Begins the rollback of a run whose step failed with no handler while the run has ledger entries that are not
     /// rolled back. The step lease of the failed step is the claim: the first rollback step commits under it, as one call
     /// of <c>commit_transition_v1</c> with the marks of its synchronous compensations.
     /// </summary>
-    /// <returns>True when the rollback began. False when the run has no pending entry or the claim did not hold.</returns>
-    internal static async Task<bool> TryStartUnhandledKernelFailureRollbackAsync(
+    /// <remarks>
+    /// The plan runs the compensation functions of the program and reads no store. So each exception of the plan other than
+    /// a cancellation is a fault of the program that repeats on each try: the method then writes nothing and gives the
+    /// fault, and the caller moves the run to review (DR-5). A fault of the store leaves the method.
+    /// </remarks>
+    /// <returns>What the attempt did.</returns>
+    internal static async Task<KernelFailureRollback> TryStartUnhandledKernelFailureRollbackAsync(
         EmbeddedWorkflowKernelService kernelService,
         WorkflowKernel kernel,
         NpgsqlDataSource dataSource,
@@ -1000,28 +1127,31 @@ internal static partial class EmbeddedWorkflowKernelStore
         ImmutableDictionary<string, int> currentLoops,
         string? runOriginJson,
         string? failureReason,
+        IReadOnlyList<WorkflowKernel.KernelSideRecord>? failedRecords,
         WorkflowActivationCatalog activations,
         DurableDispatchRoutes? routes,
         DateTimeOffset nowUtc,
         CancellationToken cancellationToken,
         WorkflowKernel.CarrierLeaseClaim? carrierClaim = null)
     {
-        if (TryParseForkArmScope(kernelRun.Scope, out _, out _, out _))
+        var pending = await ReadFailureRollbackLedgerAsync(dataSource, runIdentity, failedRecords, cancellationToken);
+        KernelRollbackStep step;
+        try
         {
-            return false;
+            if (PlanKernelFailureRollback(
+                    activations, routes, defaultPool, runIdentity, expectedRevision, currentState, currentLoops, pending, runOriginJson, failureReason,
+                    nowUtc) is not { } planned)
+            {
+                return new KernelFailureRollback.NotStarted();
+            }
+
+            step = planned;
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            return new KernelFailureRollback.PlanFailed(error);
         }
 
-        var pending = await ReadPendingKernelLedgerAsync(
-            dataSource, tenant, kernelRun.WorkflowName, kernelRun.WorkflowVersion, kernelRun.Scope, cancellationToken);
-        var execution = pending.Count == 0 ? null : DurableCoordinator.CreateKernelExecutionStatic(activations, runIdentity, runOriginJson, nowUtc);
-        if (execution is null)
-        {
-            return false;
-        }
-
-        var step = PlanKernelRollbackStep(
-            execution, routes, defaultPool, runIdentity, expectedRevision, currentState, currentLoops, pending,
-            new KernelRollbackIdentity(Guid.CreateVersion7(), null, failureReason ?? "unhandled-step-failure", "Failed"), nowUtc);
         var unwound = await CommitKernelTransitionAsync(
             kernel,
             defaultPool,
@@ -1030,7 +1160,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             expectedRevision,
             carrierClaim is null ? new WorkflowKernel.StepLeaseClaim(WorkflowKernel.WorkId.From(sourceWorkId), WorkflowKernel.LeaseId.From(sourceLeaseId)) : null,
             step.Transition,
-            step.Marks,
+            WithRecordsOfFailure(step, failedRecords).Marks,
             callerTransaction: null,
             cancellationToken,
             rollback: step.Row,
@@ -1039,18 +1169,164 @@ internal static partial class EmbeddedWorkflowKernelStore
             carriers: kernelService);
         if (!unwound.Applied)
         {
-            return false;
+            return new KernelFailureRollback.NotStarted();
         }
 
         NotifyKernelAfterTransitionCommit(kernelService, unwound);
-        return true;
+        return new KernelFailureRollback.Started();
     }
 
     /// <summary>
-    /// Commits the outcome of a compensation step under its step lease. A success runs the reducer of the compensation
-    /// before the call, marks its entry and plans the next rollback step. A failure with attempts left dispatches the same
-    /// compensation again after its delay. Any other failure ends the run, and the rollback stays open.
+    /// Plans the step after a compensation ran. A success runs the reducer of the compensation, marks its entry and gives
+    /// the next rollback step. A failure with attempts left dispatches the same compensation again after its delay. Any
+    /// other failure ends the run, and the rollback stays open. It runs the functions of the program and reads no store.
+    /// <paramref name="undone"/> gets the reduced state and the mark of the entry before the next step is planned, so a
+    /// caller that moves a failed plan to review commits the undo that ran.
     /// </summary>
+    /// <returns>The step, or null when the program does not hold the compensation of <paramref name="compStaged"/>.</returns>
+    internal static KernelRollbackStep? PlanKernelCompensationOutcome(
+        WorkflowActivationCatalog activations,
+        DurableDispatchRoutes? routes,
+        string defaultPool,
+        EmbeddedKernelStepPayload payload,
+        EmbeddedKernelStagedDispatch compStaged,
+        AllocationOutcome outcome,
+        DurableTypedResult? typedResult,
+        IReadOnlyList<KernelLedgerItem> pending,
+        DateTimeOffset nowUtc,
+        Action<JsonElement, WorkflowKernel.KernelSideRecord>? undone = null)
+    {
+        var run = payload.RunIdentity;
+        int expectedRevision = payload.ExpectedRunRevision;
+        string originJson = JsonSerializer.Serialize(
+            new EmbeddedKernelRunOrigin(
+                payload.Inputs.CapturedAt,
+                payload.Inputs.FactsJson,
+                payload.IngressActor,
+                payload.WorkClass is { } wc ? (int)wc : null,
+                ExecutionDeadline: payload.Inputs.ExecutionDeadline),
+            DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
+        var execution = DurableCoordinator.CreateKernelExecutionStatic(activations, run, originJson, nowUtc);
+        if (execution is null ||
+            !execution.Table.Nodes.TryGetValue(payload.Intent.Node, out var nodeDef) ||
+            nodeDef.Compensation?.Dispatch is not { } compDispatch ||
+            compStaged.RollbackId is not { } rollbackId)
+        {
+            return null;
+        }
+
+        var rollback = new KernelRollbackIdentity(
+            rollbackId, compStaged.RollbackActor, compStaged.RollbackReason ?? string.Empty, compStaged.RollbackFinalOutcome ?? "Failed");
+        int currentAttempt = compStaged.CompensationAttempt ?? 1;
+        if (outcome.Kind == AllocationOutcomeKind.Succeeded)
+        {
+            JsonElement nextState = compDispatch.OnSuccess is { } reducer && typedResult is not null
+                ? execution.Bindings.Invoke(reducer, [payload.State, typedResult.Value]).Clone()
+                : payload.State.Clone();
+            Guid? entryRun = compStaged.CompensationEntryRunId;
+            long? entryStep = compStaged.CompensationStepOrd;
+            var rest = pending.Where(item => !(item.StepOrd == entryStep && (entryRun is null || item.EntryRun == entryRun))).ToArray();
+            WorkflowKernel.KernelSideRecord? mark = entryStep is { } done ? WorkflowKernel.KernelSideRecord.LedgerRolledBack(done, entryRun) : null;
+            if (mark is { } entry)
+            {
+                undone?.Invoke(nextState, entry);
+            }
+
+            return PlanKernelRollbackStep(
+                execution, routes, defaultPool, run, expectedRevision, nextState, payload.LoopIterations, rest, rollback, nowUtc,
+                marks: mark is { } undoneEntry ? [undoneEntry] : null);
+        }
+
+        if (outcome.Kind == AllocationOutcomeKind.Failed && currentAttempt < (compDispatch.Retry?.MaxAttempts ?? 1))
+        {
+            return PlanKernelRollbackStep(
+                execution, routes, defaultPool, run, expectedRevision, payload.State, payload.LoopIterations, pending, rollback, nowUtc,
+                nextAttempt: currentAttempt + 1, retryDelay: compDispatch.Retry?.Delay);
+        }
+
+        bool review = outcome.Kind == AllocationOutcomeKind.ReviewRequired;
+        return new KernelRollbackStep(
+            StopRollback(payload, compStaged, review ? "ReviewRequired" : "Failed", payload.State, review ? compStaged.CompensationStepOrd : null, failure: null),
+            [],
+            Row: null,
+            RetryDelay: null);
+    }
+
+    /// <summary>
+    /// Makes the transition that ends the work of a compensation step while its rollback stays open. The staged data keeps
+    /// the identity of the rollback for the readers of the run.
+    /// </summary>
+    private static DurableCoordinator.EmbeddedKernelTransition StopRollback(
+        EmbeddedKernelStepPayload payload,
+        EmbeddedKernelStagedDispatch compStaged,
+        string status,
+        JsonElement state,
+        long? activeStep,
+        WorkflowKernel.DecisionFailure? failure) =>
+        new(
+            payload.ExpectedRunRevision,
+            payload.RunIdentity,
+            payload.Inputs,
+            payload.IngressActor,
+            payload.WorkClass,
+            status,
+            state,
+            payload.LoopIterations,
+            nextCursorId: null,
+            nextIntent: null,
+            deterministicRunId: null,
+            originJson: null,
+            customStagedJson: JsonSerializer.Serialize(
+                compStaged with { CompensationStepOrd = activeStep, RollbackCompleted = false },
+                DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch))
+        {
+            Failure = failure,
+        };
+
+    /// <summary>
+    /// Plans the step after a compensation ran, and moves the run to review when a function of the program fails (DR-5).
+    /// The plan reads no store, so each exception other than a cancellation repeats on each try, and a retry would run the
+    /// compensation job that succeeded again. When the reducer of the job ran, its state and the mark of its entry commit
+    /// with the review. When it did not, the entry stays pending and the evidence holds the result of the job.
+    /// </summary>
+    private static KernelRollbackStep? PlanKernelCompensationOutcomeOrReview(
+        WorkflowActivationCatalog activations,
+        DurableDispatchRoutes? routes,
+        string defaultPool,
+        EmbeddedKernelStepPayload payload,
+        EmbeddedKernelStagedDispatch compStaged,
+        AllocationOutcome outcome,
+        DurableTypedResult? typedResult,
+        IReadOnlyList<KernelLedgerItem> pending,
+        DateTimeOffset nowUtc)
+    {
+        (JsonElement State, WorkflowKernel.KernelSideRecord Mark)? finished = null;
+        try
+        {
+            return PlanKernelCompensationOutcome(
+                activations, routes, defaultPool, payload, compStaged, outcome, typedResult, pending, nowUtc,
+                undone: (state, mark) => finished = (state, mark));
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            string? evidence = finished is null && typedResult is { } kept && kept.Value.ValueKind != JsonValueKind.Undefined
+                ? "{\"result\":" + kept.Value.GetRawText() + "}"
+                : null;
+            var failure = WorkflowKernel.DecisionFailure.Of(
+                error, WorkflowKernel.DecisionInputKind.Job, payload.Intent.Node, payload.Intent.InvocationId.ToString("D"), evidence);
+            return new KernelRollbackStep(
+                StopRollback(payload, compStaged, "ReviewRequired", finished?.State ?? payload.State, activeStep: null, failure),
+                finished is { } undo ? [undo.Mark] : [],
+                Row: null,
+                RetryDelay: null);
+        }
+    }
+
+    /// <summary>
+    /// Commits the outcome of a compensation step under its step lease, as <see cref="PlanKernelCompensationOutcome"/>
+    /// plans it, or the move to review when a function of the program fails.
+    /// </summary>
+    /// <returns>True when the outcome committed. False when the program has no such compensation or the claim did not hold.</returns>
     internal static async Task<bool> CompleteKernelCompensationStepAsync(
         EmbeddedWorkflowKernelService kernelService,
         WorkflowKernel kernel,
@@ -1071,88 +1347,17 @@ internal static partial class EmbeddedWorkflowKernelStore
         CancellationToken cancellationToken,
         WorkflowKernel.CarrierLeaseClaim? carrierClaim = null)
     {
-        string originJson = JsonSerializer.Serialize(
-            new EmbeddedKernelRunOrigin(
-                payload.Inputs.CapturedAt,
-                payload.Inputs.FactsJson,
-                payload.IngressActor,
-                payload.WorkClass is { } wc ? (int)wc : null,
-                ExecutionDeadline: payload.Inputs.ExecutionDeadline),
-            DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
-        var execution = DurableCoordinator.CreateKernelExecutionStatic(activations, payload.RunIdentity, originJson, nowUtc);
-        if (execution is null ||
-            !execution.Table.Nodes.TryGetValue(payload.Intent.Node, out var nodeDef) ||
-            nodeDef.Compensation?.Dispatch is not { } compDispatch ||
-            compStaged.RollbackId is not { } rollbackId)
+        var pending = await ReadPendingKernelLedgerAsync(
+            dataSource, tenant, kernelRun.WorkflowName, kernelRun.WorkflowVersion, kernelRun.Scope, cancellationToken);
+        if (PlanKernelCompensationOutcomeOrReview(
+                activations, routes, defaultPool, payload, compStaged, outcome, typedResult, pending, nowUtc) is not { } step)
         {
             return false;
         }
 
-        var rollback = new KernelRollbackIdentity(
-            rollbackId, compStaged.RollbackActor, compStaged.RollbackReason ?? string.Empty, compStaged.RollbackFinalOutcome ?? "Failed");
         WorkflowKernel.StepLeaseClaim? claim = carrierClaim is null
             ? new WorkflowKernel.StepLeaseClaim(WorkflowKernel.WorkId.From(sourceWorkId), WorkflowKernel.LeaseId.From(sourceLeaseId))
             : null;
-        KernelRollbackStep step;
-        int currentAttempt = compStaged.CompensationAttempt ?? 1;
-        if (outcome.Kind == AllocationOutcomeKind.Succeeded)
-        {
-            JsonElement nextState = compDispatch.OnSuccess is { } reducer && typedResult is not null
-                ? execution.Bindings.Invoke(reducer, [payload.State, typedResult.Value]).Clone()
-                : payload.State.Clone();
-            var pending = await ReadPendingKernelLedgerAsync(
-                dataSource, tenant, kernelRun.WorkflowName, kernelRun.WorkflowVersion, kernelRun.Scope, cancellationToken);
-            Guid? entryRun = compStaged.CompensationEntryRunId;
-            long? entryStep = compStaged.CompensationStepOrd;
-            var rest = pending.Where(item => !(item.StepOrd == entryStep && (entryRun is null || item.EntryRun == entryRun))).ToArray();
-            step = PlanKernelRollbackStep(
-                execution, routes, defaultPool, payload.RunIdentity, expectedRevision, nextState, payload.LoopIterations, rest, rollback, nowUtc,
-                marks: entryStep is { } done ? [WorkflowKernel.KernelSideRecord.LedgerRolledBack(done, entryRun)] : null);
-        }
-        else if (outcome.Kind == AllocationOutcomeKind.Failed && currentAttempt < (compDispatch.Retry?.MaxAttempts ?? 1))
-        {
-            var pending = await ReadPendingKernelLedgerAsync(
-                dataSource, tenant, kernelRun.WorkflowName, kernelRun.WorkflowVersion, kernelRun.Scope, cancellationToken);
-            step = PlanKernelRollbackStep(
-                execution, routes, defaultPool, payload.RunIdentity, expectedRevision, payload.State, payload.LoopIterations, pending, rollback, nowUtc,
-                nextAttempt: currentAttempt + 1, retryDelay: compDispatch.Retry?.Delay);
-        }
-        else
-        {
-            string failedStatus = outcome.Kind == AllocationOutcomeKind.ReviewRequired ? "ReviewRequired" : "Failed";
-            string failedStagedJson = JsonSerializer.Serialize(
-                compStaged with
-                {
-                    CompensationStepOrd = outcome.Kind == AllocationOutcomeKind.ReviewRequired ? compStaged.CompensationStepOrd : null,
-                    RollbackCompleted = false,
-                },
-                DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch);
-            var failTransition = new DurableCoordinator.EmbeddedKernelTransition(
-                expectedRevision,
-                payload.RunIdentity,
-                payload.Inputs,
-                payload.IngressActor,
-                payload.WorkClass,
-                failedStatus,
-                payload.State,
-                payload.LoopIterations,
-                nextCursorId: null,
-                nextIntent: null,
-                deterministicRunId: null,
-                originJson: null,
-                customStagedJson: failedStagedJson);
-            var failed = await CommitKernelTransitionAsync(
-                kernel, defaultPool, tenant, kernelRun, expectedRevision, claim, failTransition, [], callerTransaction: null, cancellationToken,
-                carrierClaim: carrierClaim, carriers: kernelService);
-            if (!failed.Applied)
-            {
-                return false;
-            }
-
-            NotifyKernelAfterTransitionCommit(kernelService, failed);
-            return true;
-        }
-
         var unwound = await CommitKernelTransitionAsync(
             kernel, defaultPool, tenant, kernelRun, expectedRevision, claim, step.Transition, step.Marks, callerTransaction: null, cancellationToken,
             rollback: step.Row, retryDelay: step.RetryDelay, carrierClaim: carrierClaim, carriers: kernelService);
@@ -2205,7 +2410,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    private static async Task<WorkflowRollbackState?> TryReadKernelRollbackStateInTxAsync(
+    internal static async Task<WorkflowRollbackState?> TryReadKernelRollbackStateInTxAsync(
         NpgsqlConnection conn,
         NpgsqlTransaction? tx,
         Guid runId,

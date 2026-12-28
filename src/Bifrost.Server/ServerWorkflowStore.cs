@@ -4,8 +4,10 @@
 // </copyright>
 // =============================================================================
 
+using System.Data;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Execution;
 using Bifrost.Services;
 using Npgsql;
@@ -328,6 +330,188 @@ internal sealed partial class ServerWorkflowStore
         releaseCmd.Parameters.AddWithValue(leaseId);
         releaseCmd.Parameters.AddWithValue(recheckAt);
         await releaseCmd.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Parks the delayed retry of a step whose lease is on a carrier intent, as the kernel parks one whose lease is on the
+    /// run: the run waits in the queue of its pool, and the place of the intent is free in the same commit (U-14). Each
+    /// host of the pool claims the queue row after the delay (U-12).
+    /// </summary>
+    /// <remarks>
+    /// The transaction locks the run and then the intent, and samples the storage clock one time after both locks (U-10).
+    /// An open intent holds a place, so the transaction ends it. The row stays, because the permits of the step refer to it.
+    /// The retry gets an invocation and a work id of its own, as after an operator restart, and its next permit makes a new
+    /// intent with the operation key that this one gives up. The run row keeps the effect scope, which is the identity of the
+    /// effects and the memos of the step, so a confirmed effect does not run again.
+    /// </remarks>
+    /// <returns>
+    /// The instant at which the retry is due, or null when nothing changed, because the claim is not current or an effect of
+    /// the attempt is not confirmed.
+    /// </returns>
+    internal static async ValueTask<DateTimeOffset?> TryParkCarrierRetryAsync(
+        NpgsqlDataSource dataSource,
+        string tenant,
+        WorkflowKernel.Run run,
+        int revision,
+        string pool,
+        Guid invocationId,
+        Guid workId,
+        Guid leaseId,
+        int attempts,
+        TimeSpan delay,
+        CancellationToken cancellationToken)
+    {
+        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        await using (var lockRun = new NpgsqlCommand(
+            """
+            SELECT 1
+            FROM bifrost_server.workflow_run
+            WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
+              AND generation = $5 AND revision = $6 AND status = 'Running' AND lease_id IS NULL
+              AND (active_work_id IS NULL OR active_work_id = $7)
+            FOR NO KEY UPDATE
+            """,
+            conn,
+            tx))
+        {
+            lockRun.Parameters.AddWithValue(tenant);
+            lockRun.Parameters.AddWithValue(run.WorkflowName);
+            lockRun.Parameters.AddWithValue(run.WorkflowVersion);
+            lockRun.Parameters.AddWithValue(run.Scope);
+            lockRun.Parameters.AddWithValue(run.Generation);
+            lockRun.Parameters.AddWithValue(revision);
+            lockRun.Parameters.AddWithValue(workId);
+            if (await lockRun.ExecuteScalarAsync(cancellationToken) is null)
+            {
+                return null;
+            }
+        }
+
+        await using (var lockIntent = new NpgsqlCommand(
+            """
+            SELECT 1
+            FROM bifrost_allocation.intent
+            WHERE tenant = $1 AND work_id = $2 AND lease_id = $3 AND outcome_kind IS NULL
+            FOR UPDATE
+            """,
+            conn,
+            tx))
+        {
+            lockIntent.Parameters.AddWithValue(tenant);
+            lockIntent.Parameters.AddWithValue(workId);
+            lockIntent.Parameters.AddWithValue(leaseId);
+            if (await lockIntent.ExecuteScalarAsync(cancellationToken) is null ||
+                await ServerStepStore.HasUnconfirmedExternalEffectsInTransactionAsync(tx, tenant, invocationId, workId, cancellationToken))
+            {
+                return null;
+            }
+        }
+
+        await using var park = new NpgsqlCommand(
+            """
+            WITH sample AS MATERIALIZED (
+                SELECT clock_timestamp() AS now
+            ),
+            ended AS (
+                UPDATE bifrost_allocation.intent AS i
+                SET external_recheck_at = NULL,
+                    outcome_kind = 5,
+                    revision = i.revision + 1,
+                    lease_id = NULL,
+                    lease_expires_at = NULL,
+                    operation_key = i.operation_key || ':retried:' || i.work_id::text
+                FROM sample AS t
+                WHERE i.tenant = $1 AND i.work_id = $7 AND i.lease_id = $8 AND i.outcome_kind IS NULL AND i.lease_expires_at > t.now
+                RETURNING i.revision, i.admitted_at, t.now
+            ),
+            recorded AS (
+                INSERT INTO bifrost_allocation.outcome
+                    (tenant, work_id, revision, outcome_kind, result_reference, reason, lease_id, recorded_at)
+                SELECT $1, $7, e.revision, 5, NULL, 'RetryDelayed', $8, e.now
+                FROM ended AS e
+            ),
+            parked AS (
+                UPDATE bifrost_server.workflow_run AS wr
+                SET status = 'Waiting',
+                    active_work_id = $12,
+                    current_effect_scope = COALESCE(wr.current_effect_scope, replace($6::uuid::text, '-', '')),
+                    attempt = $9,
+                    updated_at = e.now
+                FROM ended AS e
+                WHERE wr.tenant = $1 AND wr.workflow_name = $2 AND wr.workflow_version = $3 AND wr.scope = $4
+                RETURNING e.admitted_at, e.now
+            )
+            INSERT INTO bifrost_server.workflow_queue
+                (pool, tenant, workflow_name, workflow_version, scope, invocation_id, queued_at, not_before, queue_kind)
+            SELECT $5, $1, $2, $3, $4, $11, p.admitted_at, p.now + $10, 1
+            FROM parked AS p
+            ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO UPDATE
+            SET pool = EXCLUDED.pool,
+                invocation_id = EXCLUDED.invocation_id,
+                queued_at = EXCLUDED.queued_at,
+                not_before = EXCLUDED.not_before,
+                queue_kind = EXCLUDED.queue_kind
+            RETURNING not_before
+            """,
+            conn,
+            tx);
+        park.Parameters.AddWithValue(tenant);
+        park.Parameters.AddWithValue(run.WorkflowName);
+        park.Parameters.AddWithValue(run.WorkflowVersion);
+        park.Parameters.AddWithValue(run.Scope);
+        park.Parameters.AddWithValue(pool);
+        park.Parameters.AddWithValue(invocationId);
+        park.Parameters.AddWithValue(workId);
+        park.Parameters.AddWithValue(leaseId);
+        park.Parameters.AddWithValue(attempts);
+        park.Parameters.AddWithValue(NpgsqlDbType.Interval, delay);
+        park.Parameters.AddWithValue(Guid.CreateVersion7());
+        park.Parameters.AddWithValue(Guid.CreateVersion7());
+        DateTimeOffset due;
+        await using (var reader = await park.ExecuteReaderAsync(cancellationToken))
+        {
+            if (!await reader.ReadAsync(cancellationToken))
+            {
+                return null;
+            }
+
+            due = await reader.GetFieldValueAsync<DateTimeOffset>(0, cancellationToken);
+        }
+
+        await tx.CommitAsync(cancellationToken);
+        return due;
+    }
+
+    /// <summary>
+    /// Gives back the live lease of a carrier intent for <paramref name="delay"/>, which the statement adds to its own clock
+    /// sample (U-10). The recovery sweep claims the intent after that instant and counts the attempt. The intent keeps its
+    /// place, so this form is only for a pool that takes no work from the queue.
+    /// </summary>
+    internal static async ValueTask<bool> TryParkIntentRetryAsync(
+        NpgsqlDataSource dataSource,
+        string tenant,
+        Guid workId,
+        Guid leaseId,
+        TimeSpan delay,
+        CancellationToken cancellationToken)
+    {
+        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var park = new NpgsqlCommand(
+            """
+            UPDATE bifrost_allocation.intent
+            SET lease_id = NULL,
+                lease_expires_at = NULL,
+                first_grant_after = clock_timestamp() + $4
+            WHERE tenant = $1 AND work_id = $2 AND lease_id = $3 AND outcome_kind IS NULL
+              AND lease_expires_at > clock_timestamp()
+            """,
+            conn);
+        park.Parameters.AddWithValue(tenant);
+        park.Parameters.AddWithValue(workId);
+        park.Parameters.AddWithValue(leaseId);
+        park.Parameters.AddWithValue(NpgsqlDbType.Interval, delay);
+        return await park.ExecuteNonQueryAsync(cancellationToken) > 0;
     }
 
     internal static async ValueTask<IReadOnlyList<InspectedServerRunRow>> ReadServerInspectedRunRowsAsync(

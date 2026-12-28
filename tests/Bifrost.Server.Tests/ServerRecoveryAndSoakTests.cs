@@ -2141,6 +2141,156 @@ public sealed class ServerRecoveryAndSoakTests
         return client;
     }
 
+    /// <summary>
+    /// A step whose stream breaks and whose lease ends before the host can answer runs again with the next attempt number,
+    /// also when the recovery started that attempt. The run does not stay without an owner.
+    /// </summary>
+    [Test]
+    [Arguments(false, 1)]
+    [Arguments(true, 1)]
+    [Arguments(true, 2)]
+    public async Task AStepWhoseLeaseEndsWithItsStreamRunsAgain(bool carrier, int lost)
+    {
+        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        await using var db = await PrivateDatabase.CreateAsync(GetBaseConnectionString()!);
+        var attempts = new ConcurrentQueue<int>();
+        await using var workerApp = await StartSdkWorkerAsync(
+            opts => opts.DeploymentName = "dep-lost",
+            services => services.AddHttpContextAccessor(),
+            (registry, sp) => registry
+                .AddWorkflowEvaluator("lost-flow", 1, "recovery.state", 1, (item, _) => ValueTask.FromResult(new BindingEvaluateResultV1
+                {
+                    ItemId = item.ItemId,
+                    Succeeded = item.EvaluateKind == BindingEvaluateKindV1.WorkflowStart,
+                    Continuation = new SpeculativeContinuationV1
+                    {
+                        ExpectedRunRevision = 0,
+                        NextState = item.CurrentState!,
+                        NextNode = "step-1",
+                        LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                        NextDispatch = MakeDispatch("lost-step", new StepValue(1), "op-lost"),
+                    },
+                }))
+                .AddJobHandler<StepValue, StepValue>("lost-step", 1, async (ctx, input, ct) =>
+                {
+                    attempts.Enqueue(ctx.Attempt);
+                    if (attempts.Count <= lost)
+                    {
+                        sp().GetRequiredService<IHttpContextAccessor>().HttpContext!.Abort();
+                        await Task.Delay(Timeout.Infinite, ct);
+                    }
+
+                    ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
+                    {
+                        ExpectedRunRevision = ctx.ContinuationContext!.ExpectedRunRevision,
+                        NextState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { value = 2 }, WireOptions)),
+                        NextNode = null,
+                        LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                    });
+                    return new StepValue(2);
+                }));
+        await using var server = await StartServerHostAsync(db.ConnectionString, workerApp.BaseUri, TimeSpan.FromSeconds(2));
+        workerApp.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = server.BaseUri;
+        var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        runtime.AdmitThroughAllocatorOnly = carrier;
+        runtime.RegisterWorkflowRoute("dep-lost", new string('1', 64), "lost-flow", 1);
+        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        runtime.AfterAttemptLostProbe = async ct =>
+        {
+            await using var live = source.CreateCommand(
+                "SELECT EXISTS (SELECT 1 FROM bifrost_allocation.intent WHERE outcome_kind IS NULL AND lease_expires_at > clock_timestamp()) OR EXISTS (SELECT 1 FROM bifrost_server.workflow_run WHERE lease_expires_at > clock_timestamp())");
+            while (await live.ExecuteScalarAsync(ct) is true)
+            {
+                await Task.Delay(1, ct);
+            }
+        };
+        await runtime.StartWorkflowAsync("tenant-lost", new ServerWorkflowStartRequest
+        {
+            WorkflowName = "lost-flow",
+            WorkflowVersion = 1,
+            Scope = "lost",
+            DeploymentId = "dep-lost",
+            OperationKey = "op-start",
+            InitialState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { value = 1 }, WireOptions)),
+        });
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var finished = await runtime.AttachWorkflowAsync("tenant-lost", "lost-flow", 1, "lost", limit.Token);
+
+        await Assert.That(finished?.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+        await Assert.That(attempts.ToArray()).IsEquivalentTo(Enumerable.Range(1, lost + 1));
+    }
+
+    /// <summary>
+    /// A step fails, and its lease ends while the worker evaluates the failure. The step runs again, and the run then ends
+    /// <c>Failed</c>. It does not stay without an owner.
+    /// </summary>
+    [Test]
+    public async Task AFailureWhoseLeaseEndsWhileTheWorkerEvaluatesItRunsAgain()
+    {
+        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        await using var db = await PrivateDatabase.CreateAsync(GetBaseConnectionString()!);
+        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        var attempts = new ConcurrentQueue<int>();
+        int failures = 0;
+        await using var workerApp = await StartSdkWorkerAsync(
+            opts => opts.DeploymentName = "dep-lost",
+            configureServices: null,
+            (registry, _) => registry
+                .AddWorkflowEvaluator("lost-flow", 1, "recovery.state", 1, async (item, ct) =>
+                {
+                    if (item.EvaluateKind != BindingEvaluateKindV1.WorkflowStart)
+                    {
+                        if (Interlocked.Increment(ref failures) == 1)
+                        {
+                            await using var live = source.CreateCommand("SELECT EXISTS (SELECT 1 FROM bifrost_server.workflow_run WHERE lease_expires_at > clock_timestamp())");
+                            while (await live.ExecuteScalarAsync(ct) is true)
+                            {
+                                await Task.Delay(1, ct);
+                            }
+                        }
+
+                        return new BindingEvaluateResultV1 { ItemId = item.ItemId, Succeeded = false };
+                    }
+
+                    return new BindingEvaluateResultV1
+                    {
+                        ItemId = item.ItemId,
+                        Succeeded = true,
+                        Continuation = new SpeculativeContinuationV1
+                        {
+                            ExpectedRunRevision = 0,
+                            NextState = item.CurrentState!,
+                            NextNode = "step-1",
+                            LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                            NextDispatch = MakeDispatch("lost-step", new StepValue(1), "op-lost"),
+                        },
+                    };
+                })
+                .AddJobHandler<StepValue, StepValue>("lost-step", 1, (ctx, input, _) =>
+                {
+                    attempts.Enqueue(ctx.Attempt);
+                    return ValueTask.FromResult(input);
+                }));
+        await using var server = await StartServerHostAsync(db.ConnectionString, workerApp.BaseUri, TimeSpan.FromSeconds(2));
+        workerApp.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = server.BaseUri;
+        var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        runtime.RegisterWorkflowRoute("dep-lost", new string('1', 64), "lost-flow", 1);
+        await runtime.StartWorkflowAsync("tenant-lost", new ServerWorkflowStartRequest
+        {
+            WorkflowName = "lost-flow",
+            WorkflowVersion = 1,
+            Scope = "lost",
+            DeploymentId = "dep-lost",
+            OperationKey = "op-start",
+            InitialState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { value = 1 }, WireOptions)),
+        });
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var finished = await runtime.AttachWorkflowAsync("tenant-lost", "lost-flow", 1, "lost", limit.Token);
+
+        await Assert.That(finished?.Status).IsEqualTo(ServerWorkflowRunStatus.Failed);
+        await Assert.That(attempts.ToArray()).IsEquivalentTo([1, 2]);
+    }
+
     private static async Task<RunningApp> StartSdkWorkerAsync(
         Action<BifrostHandlerSdkOptions> configureOptions,
         Action<IServiceCollection>? configureServices,
@@ -2691,10 +2841,15 @@ public sealed class ServerRecoveryAndSoakTests
 
     /// <summary>
     /// Verifies DR-3 across a 2,048-run fused kernel workflow batch with periodic recovery sweeps active:
-    /// zero sequential scans on <c>bifrost_server.workflow_run</c>, at least 99% HOT updates on <c>workflow_run</c>,
+    /// zero sequential scans on <c>bifrost_server.workflow_run</c>, no update that changes an indexed column of <c>workflow_run</c>,
     /// low-depth quiet-period lane wait bypass below <c>LaneRoundMinimumStarts</c>, and full recovery of expired
     /// carrier intents and dirty-counter-gated unadmitted checkpoints.
     /// </summary>
+    /// <remarks>
+    /// An update is not HOT for one of two reasons: it changes an indexed column, or its page is full. The schema decides the
+    /// first one, and the load of the machine decides the second one. PostgreSQL counts the second one alone in
+    /// <c>n_tup_newpage_upd</c>, so the two counts are equal when no update changes an indexed column.
+    /// </remarks>
     [Test]
     [NotInParallel]
     public async Task FusedTwoThousandFortyEightRunBatchWithPeriodicSweepsHasZeroWorkflowRunSeqScansPreservesHotUpdatesAndRecoversCarriersAndDirtyCheckpoints()
@@ -2855,7 +3010,7 @@ public sealed class ServerRecoveryAndSoakTests
 
         await Task.Delay(50);
 
-        var (seqBefore, updBefore, hotBefore) = await ReadWorkflowRunTableStatsAsync(statsConn);
+        var (seqBefore, updBefore, hotBefore, newPageBefore) = await ReadWorkflowRunTableStatsAsync(statsConn);
 
         int periodicSweepCount = 0;
         int next = -1;
@@ -2919,15 +3074,15 @@ public sealed class ServerRecoveryAndSoakTests
             await sweeperLoop;
         }
 
-        var (seqAfter, updAfter, hotAfter) = await ReadWorkflowRunTableStatsAsync(statsConn);
+        var (seqAfter, updAfter, hotAfter, newPageAfter) = await ReadWorkflowRunTableStatsAsync(statsConn);
         long seqDelta = seqAfter - seqBefore;
         long updDelta = updAfter - updBefore;
         long hotDelta = hotAfter - hotBefore;
-        double hotRatio = updDelta > 0 ? (double)hotDelta / updDelta : 1.0;
+        long newPageDelta = newPageAfter - newPageBefore;
 
         await Assert.That(Volatile.Read(ref periodicSweepCount)).IsGreaterThanOrEqualTo(1);
         await Assert.That(seqDelta).IsEqualTo(0L);
-        await Assert.That(hotRatio).IsGreaterThanOrEqualTo(0.99);
+        await Assert.That(updDelta - hotDelta).IsEqualTo(newPageDelta).Because("no update changes an indexed column");
 
         int previousQuietUs = ServerWorkflowRuntime.LanePaceQuietMicroseconds;
         int previousCapUs = ServerWorkflowRuntime.LanePaceCapMicroseconds;
@@ -2965,7 +3120,7 @@ public sealed class ServerRecoveryAndSoakTests
             ServerWorkflowRuntime.LaneRoundMinimumStarts = previousRoundMin;
         }
 
-        var (seqAfterUnary, _, _) = await ReadWorkflowRunTableStatsAsync(statsConn);
+        var (seqAfterUnary, _, _, _) = await ReadWorkflowRunTableStatsAsync(statsConn);
 
         serverDisposed = true;
         await serverApp.DisposeAsync();
@@ -2976,16 +3131,16 @@ public sealed class ServerRecoveryAndSoakTests
 
         await Task.Delay(50);
 
-        var (seqFlushed, updFlushed, hotFlushed) = await ReadWorkflowRunTableStatsAsync(statsConn);
+        var (seqFlushed, updFlushed, hotFlushed, newPageFlushed) = await ReadWorkflowRunTableStatsAsync(statsConn);
         long totalUpdDelta = updFlushed - updBefore;
         long totalHotDelta = hotFlushed - hotBefore;
-        double totalHotRatio = totalUpdDelta > 0 ? (double)totalHotDelta / totalUpdDelta : 1.0;
+        long totalNewPageDelta = newPageFlushed - newPageBefore;
 
         await Assert.That(seqFlushed - seqBefore)
             .IsEqualTo(0L)
-            .Because($"seqBefore={seqBefore}, seqAfter={seqAfter}, seqAfterUnary={seqAfterUnary}, seqFlushed={seqFlushed}, sweeps={periodicSweepCount}, updDelta={totalUpdDelta}, hotRatio={totalHotRatio:F4}");
+            .Because($"seqBefore={seqBefore}, seqAfter={seqAfter}, seqAfterUnary={seqAfterUnary}, seqFlushed={seqFlushed}, sweeps={periodicSweepCount}, updDelta={totalUpdDelta}, hotDelta={totalHotDelta}, newPageDelta={totalNewPageDelta}");
         await Assert.That(totalUpdDelta).IsGreaterThanOrEqualTo(measuredRuns * 3L);
-        await Assert.That(totalHotRatio).IsGreaterThanOrEqualTo(0.99);
+        await Assert.That(totalUpdDelta - totalHotDelta).IsEqualTo(totalNewPageDelta).Because("no update changes an indexed column");
         }
         finally
         {
@@ -3199,7 +3354,7 @@ public sealed class ServerRecoveryAndSoakTests
         }
     }
 
-    private static async Task<(long SeqScan, long TupUpd, long TupHotUpd)> ReadWorkflowRunTableStatsAsync(NpgsqlConnection conn)
+    private static async Task<(long SeqScan, long TupUpd, long TupHotUpd, long TupNewPageUpd)> ReadWorkflowRunTableStatsAsync(NpgsqlConnection conn)
     {
         await using (var flush = new NpgsqlCommand("SELECT pg_stat_force_next_flush(), pg_stat_clear_snapshot()", conn))
         {
@@ -3210,7 +3365,8 @@ public sealed class ServerRecoveryAndSoakTests
             """
             SELECT COALESCE(seq_scan, 0)::bigint,
                    COALESCE(n_tup_upd, 0)::bigint,
-                   COALESCE(n_tup_hot_upd, 0)::bigint
+                   COALESCE(n_tup_hot_upd, 0)::bigint,
+                   COALESCE(n_tup_newpage_upd, 0)::bigint
             FROM pg_stat_user_tables
             WHERE schemaname = 'bifrost_server'
               AND relname = 'workflow_run'
@@ -3219,10 +3375,10 @@ public sealed class ServerRecoveryAndSoakTests
         await using var reader = await cmd.ExecuteReaderAsync();
         if (!await reader.ReadAsync())
         {
-            return (0L, 0L, 0L);
+            return (0L, 0L, 0L, 0L);
         }
 
-        return (reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2));
+        return (reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3));
     }
 
     private static async Task SeedKernelRunRowAsync(
