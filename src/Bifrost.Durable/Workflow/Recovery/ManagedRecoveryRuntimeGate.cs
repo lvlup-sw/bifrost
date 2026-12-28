@@ -133,9 +133,10 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
 
     private async Task AdmitAsync(RecoveryEpoch epoch, CancellationToken cancellationToken)
     {
-        while (this.TryEnterInFlightOrGetRenewal(epoch) is { } wait)
+        while (this.TryEnterInFlightOrGetRenewal(epoch) is { } renewal)
         {
-            await this.WaitRenewalAsync(wait.Task, cancellationToken);
+            Task wait = renewal.Task;
+            await this.WaitRenewalAsync(wait, cancellationToken);
         }
     }
 
