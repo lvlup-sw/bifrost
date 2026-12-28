@@ -9,6 +9,12 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- The compilation benchmarks load these assemblies from their Release directories. -->
+    <ProjectReference Include="../../src/Bifrost.Generators/Bifrost.Generators.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../../src/Bifrost.Ontology.Generators/Bifrost.Ontology.Generators.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <ItemGroup>
     <InternalsVisibleTo Include="Bifrost.Benchmarks.Tests" />
     <PackageReference Include="BenchmarkDotNet" />
     <PackageReference Include="Microsoft.Extensions.Hosting" />
