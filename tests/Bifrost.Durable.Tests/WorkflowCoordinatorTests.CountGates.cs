@@ -883,7 +883,7 @@ public sealed partial class WorkflowCoordinatorTests
                         ("work", work),
                         ("other", async (_, input, _, token) =>
                         {
-                            return await TrySetResultAsync(self, input, token);
+                            return await RunOtherJobAsync(self, input, token);
                         }),
                     ],
                     maxInFlight,
@@ -919,13 +919,13 @@ public sealed partial class WorkflowCoordinatorTests
                 }
                 else
                 {
-                    await ProcessObserverAsync(database, counted, observer);
+                    await ReleasePartialBenchAsync(database, counted, observer);
                 }
 
                 throw;
             }
 
-            static async ValueTask<int> TrySetResultAsync(CountBench self, int input, CancellationToken token)
+            static async ValueTask<int> RunOtherJobAsync(CountBench? self, int input, CancellationToken token)
             {
                 if (input == HeldOtherInput && self is { } held)
                 {
@@ -936,22 +936,14 @@ public sealed partial class WorkflowCoordinatorTests
                 return input + 1;
             }
 
-            static async ValueTask ProcessObserverAsync(
+            static async ValueTask ReleasePartialBenchAsync(
                 CountDatabase database,
-                ExchangeCounter.CountedSource counted,
-                NpgsqlDataSource observer)
+                ExchangeCounter.CountedSource? counted,
+                NpgsqlDataSource? observer)
             {
-                if (observer is not null)
-                {
-                    await observer.DisposeAsync();
-                }
-
-                if (counted is not null)
-                {
-                    await counted.DisposeAsync();
-                }
-
-                await database.DisposeAsync();
+                await using var ownedDatabase = database;
+                await using var ownedCounter = counted;
+                await using var ownedObserver = observer;
             }
         }
 

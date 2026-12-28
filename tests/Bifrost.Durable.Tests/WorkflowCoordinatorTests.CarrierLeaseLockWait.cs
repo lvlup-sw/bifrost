@@ -545,13 +545,13 @@ public sealed partial class WorkflowCoordinatorTests
                     }
                     else
                     {
-                        await HandleExecuteOnAsync(databaseName, admin, role);
+                        await ReleasePartialWorkloadAsync(databaseName, admin, role);
                     }
 
                     throw;
                 }
 
-                static async ValueTask HandleExecuteOnAsync(string databaseName, string admin, LockWaitWorkloadRole role)
+                static async ValueTask ReleasePartialWorkloadAsync(string databaseName, string admin, LockWaitWorkloadRole? role)
                 {
                     if (role is not null)
                     {

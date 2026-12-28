@@ -2226,18 +2226,18 @@ public sealed class WorkflowKernelLaneProtocolTests
                 }
                 else
                 {
-                    await ProcessWorkflowConnectionScopeAsync(baseConnection, name, direct, relay, lanes);
+                    await ReleasePartialLaneDatabaseAsync(baseConnection, name, direct, relay, lanes);
                 }
 
                 throw;
             }
 
-            static async ValueTask ProcessWorkflowConnectionScopeAsync(
+            static async ValueTask ReleasePartialLaneDatabaseAsync(
                 string baseConnection,
                 string name,
-                NpgsqlDataSource direct,
-                DatabaseRoundTrips relay,
-                NpgsqlDataSource lanes)
+                NpgsqlDataSource? direct,
+                DatabaseRoundTrips? relay,
+                NpgsqlDataSource? lanes)
             {
                 if (lanes is not null)
                 {

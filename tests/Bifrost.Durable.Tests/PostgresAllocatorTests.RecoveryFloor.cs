@@ -607,7 +607,7 @@ public sealed class PostgresAllocatorRecoveryFloorTests
             await using (var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct))
             await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
-                await CreateVersion7Async(ct, connScope, tx);
+                await AdmitReservedCarrierAsync(pool, ct, connScope, tx);
             }
         }
         finally
@@ -733,7 +733,7 @@ public sealed class PostgresAllocatorRecoveryFloorTests
             await FencedCommit.CommitOnceAsync(tx, ct);
         }
 
-        static async ValueTask CreateVersion7Async(CancellationToken ct, WorkflowConnectionScope connScope, NpgsqlTransaction tx)
+        static async ValueTask AdmitReservedCarrierAsync(string pool, CancellationToken ct, WorkflowConnectionScope connScope, NpgsqlTransaction tx)
         {
             var conn = connScope.Connection;
             Guid runId = Guid.CreateVersion7();
