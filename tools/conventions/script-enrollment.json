@@ -71,6 +71,7 @@
     "tools/conventions/bifrost-ts-rules.mjs",
     "tools/conventions/bifrost-ts-rules.test.mjs",
     "tools/conventions/bifrost-ts-rules/enrollment.mjs",
+    "tools/conventions/bifrost-ts-rules/erasure-rules.mjs",
     "tools/conventions/bifrost-ts-rules/owners.mjs",
     "tools/conventions/bifrost-ts-rules/plumbing-rules.mjs",
     "tools/conventions/bifrost-ts-rules/program.mjs",

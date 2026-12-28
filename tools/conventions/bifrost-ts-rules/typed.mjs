@@ -1,9 +1,10 @@
 /** Runs the typed rules over one source file of a program. Each rule is a function of one node kind. */
 import { typedMethod } from "./types.mjs";
+import { argumentErasure, guardedTypeErasure } from "./erasure-rules.mjs";
 import {
   abortHandlerAssignment,
+  abortHelper,
   abortListener,
-  guardedTypeErasure,
   headerBagForIn,
   lifecycleCall,
   lifecycleTry,
@@ -33,9 +34,11 @@ function rulesOf(ts) {
         abortListener,
         transportAndExpiryCall,
         lifecycleCall,
+        abortHelper,
+        argumentErasure,
       ],
     ],
-    [kind.NewExpression, [stringDecoder]],
+    [kind.NewExpression, [stringDecoder, argumentErasure]],
     [kind.ForOfStatement, [rawForAwait]],
     [kind.ForInStatement, [headerBagForIn]],
     [kind.BinaryExpression, [abortHandlerAssignment]],
@@ -43,6 +46,7 @@ function rulesOf(ts) {
     [kind.AsExpression, [guardedTypeErasure]],
     [kind.TypeAssertionExpression, [guardedTypeErasure]],
     [kind.VariableDeclaration, [guardedTypeErasure]],
+    [kind.PropertyDeclaration, [guardedTypeErasure]],
   ]);
   rulesByCompiler.set(ts, rules);
   return rules;

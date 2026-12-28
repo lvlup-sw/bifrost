@@ -5,7 +5,8 @@
  * the callback of `AttemptController.runFenced` or inside `AttemptController`.
  *
  * BFT006, AbortSignalOwnership: outside `bindAbort` and `linkAbortController`, no `addEventListener` or
- * `removeEventListener` on an `AbortSignal`, and no assignment to its `onabort`.
+ * `removeEventListener` on an `AbortSignal`, no `abort` listener on a plain `EventTarget`, no
+ * `addAbortListener`, `once` or `on` of `node:events` for an abort, and no assignment to its `onabort`.
  *
  * BFT007, CanonicalTransportAndExpiryKeys: outside `verifyTransport` and `verifyFetchTransport`, no
  * enumeration of `transportHeaders` and no `verifyTransport` call with a header bag that is not the
@@ -27,6 +28,7 @@ import {
   typedMember,
   typedMethod,
   typeIs,
+  typeIsExactly,
   valueIs,
   valueIsExport,
 } from "./types.mjs";
@@ -41,6 +43,12 @@ const callbackMethods = new Set(["recordEffect", "recordMemo", "completeAttempt"
 
 /** The methods that attach or detach a listener of an event target. */
 const eventTargetMethods = new Set(["addEventListener", "removeEventListener"]);
+
+/** The functions of `node:events` that listen on a target that they take as an argument. */
+const eventHelpers = new Set(["addAbortListener", "once", "on"]);
+
+/** The declaration file of `node:events` in the types of Node. */
+const eventsModule = /[\\/]@types[\\/]node[\\/]events\.d\.ts$/;
 
 /** The methods that enumerate the members of an object. */
 const enumerators = new Set(["values", "keys", "entries"]);
@@ -110,13 +118,53 @@ export function abortListener(context, node) {
   );
 }
 
-/** True when the receiver is an `AbortSignal`, or is untyped and the event is `abort`. */
+/** True when the receiver is an `AbortSignal`, or the event is `abort` and the receiver could be one. */
 function isAbortTarget(context, call) {
   if (valueIs(context.facts, call.receiver, "abortSignal")) {
     return true;
   }
-  const abort = literalText(context.facts, call.args[0]) === "abort";
-  return abort && isOpaqueValue(context.facts, unwrap(context.ts, call.receiver));
+  return literalText(context.facts, call.args[0]) === "abort" && couldBeSignal(context, call.receiver);
+}
+
+/** True for an untyped value and for a value typed as the plain platform `EventTarget`. */
+function couldBeSignal(context, expression) {
+  const inner = unwrap(context.ts, expression);
+  return isOpaqueValue(context.facts, inner) || typeIsExactly(context.facts, inner, "eventTarget");
+}
+
+/** BFT006 for `addAbortListener(signal, ...)`, `once(signal, "abort")` and `on(signal, "abort")`. */
+export function abortHelper(context, node) {
+  const name = eventHelperName(context, node);
+  if (name === undefined || inOwner(context, node, owners.bindAbort, owners.linkAbort)) {
+    return;
+  }
+  if (!listensForAbort(context, name, node.arguments)) {
+    return;
+  }
+  context.report(
+    "BFT006",
+    node,
+    `'${node.expression.getText()}(...)' of node:events listens on an AbortSignal outside its scope owners; use bindAbort or linkAbortController.`,
+  );
+}
+
+/** Gives the declared name of a called `node:events` helper, under any local name, or `undefined`. */
+function eventHelperName(context, node) {
+  const declaration = context.facts.checker.getResolvedSignature(node)?.declaration;
+  if (declaration === undefined || !eventsModule.test(declaration.getSourceFile().fileName)) {
+    return undefined;
+  }
+  const name = declaration.name?.getText();
+  return eventHelpers.has(name) ? name : undefined;
+}
+
+/** True when the arguments of a helper name an abort signal and, for `once` and `on`, the `abort` event. */
+function listensForAbort(context, name, args) {
+  const [target, event] = args;
+  if (target === undefined) return false;
+  if (name === "addAbortListener") return true;
+  if (literalText(context.facts, event) !== "abort") return false;
+  return valueIs(context.facts, target, "abortSignal") || couldBeSignal(context, target);
 }
 
 /** BFT006 for an assignment to `onabort`. */
@@ -277,35 +325,4 @@ function promiseCeremony(context, node, call) {
   if (call.name !== "catch") return undefined;
   const loop = ancestorInCallable(ts, node, (ancestor) => isCountedLoop(ts, ancestor));
   return loop === undefined ? undefined : "retry";
-}
-
-/** The guarded types that a cast must not erase. */
-const guardedTypes = ["readable", "http2Session", "abortSignal", "bytes", "bufferConstructor", "stringDecoder"];
-
-/**
- * BFT000 for a type erasure: a cast of a stream, a session or an abort signal to `any` or `unknown`, or a
- * variable of such a type that takes one. The typed rules read the static type, so the cast would switch
- * them off for the value.
- */
-export function guardedTypeErasure(context, node) {
-  const { ts, facts } = context;
-  const source = ts.isVariableDeclaration(node) ? node.initializer : node.expression;
-  if (node.type === undefined || source === undefined || !isOpaqueType(context, node.type)) {
-    return;
-  }
-  const type = facts.checker.getTypeAtLocation(unwrap(ts, source));
-  if (!guardedTypes.some((key) => typeIs(facts, type, key))) {
-    return;
-  }
-  context.report(
-    "BFT000",
-    node,
-    `Casting '${unwrap(ts, source).getText()}' to an untyped value hides it from the typed rules; keep its static type.`,
-    "type-erasure",
-  );
-}
-
-/** True for the type nodes `any` and `unknown`. */
-function isOpaqueType(context, typeNode) {
-  return isOpaqueValue(context.facts, typeNode);
 }
