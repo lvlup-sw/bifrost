@@ -34,32 +34,26 @@ internal sealed class WorkflowVocabularyChecker(JsonNode rules)
     {
         foreach (var symbol in parent.GetMembers())
         {
-            if (symbol is INamespaceSymbol ns)
+            bool visible = symbol.DeclaredAccessibility is Accessibility.Public or Accessibility.Protected or Accessibility.ProtectedOrInternal;
+            if (visible && symbol is INamedTypeSymbol or IFieldSymbol or IPropertySymbol or IMethodSymbol { MethodKind: MethodKind.Ordinary, CanBeReferencedByName: true })
             {
-                foreach (var member in Surface(ns, consumer))
-                {
-                    yield return member;
-                }
+                yield return symbol;
+            }
 
+            INamespaceOrTypeSymbol? child = symbol switch
+            {
+                INamespaceSymbol ns => ns,
+                INamedTypeSymbol type when visible || consumer => type,
+                _ => null,
+            };
+            if (child is null)
+            {
                 continue;
             }
 
-            var visible = symbol.DeclaredAccessibility is Accessibility.Public or Accessibility.Protected or Accessibility.ProtectedOrInternal;
-            if (symbol is INamedTypeSymbol type && (visible || consumer))
+            foreach (var member in Surface(child, consumer))
             {
-                if (visible)
-                {
-                    yield return type;
-                }
-
-                foreach (var member in Surface(type, consumer))
-                {
-                    yield return member;
-                }
-            }
-            else if (visible && symbol is IFieldSymbol or IPropertySymbol or IMethodSymbol { MethodKind: MethodKind.Ordinary, CanBeReferencedByName: true })
-            {
-                yield return symbol;
+                yield return member;
             }
         }
     }
