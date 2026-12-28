@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Bifrost.Buffers;
 using Bifrost.Conventions;
 
 namespace Bifrost.Concurrency;
@@ -60,46 +61,17 @@ internal sealed class KeyedAsyncMutex<TKey> : IDisposable
         }
         catch
         {
-            this.DecrementRefOnly(key, entry);
+            this.DropReference(key, entry);
             throw;
         }
     }
 
-    /// <summary>Disposes any remaining unheld entries and marks the map disposed.</summary>
+    /// <summary>Close admission. Each live key still has an owner or waiter to dispose it on its last return.</summary>
     public void Dispose()
     {
-        List<Entry>? snapshot = this.DrainEntriesForDispose();
-        if (snapshot is null)
-        {
-            return;
-        }
-
-        for (int i = 0; i < snapshot.Count; i++)
-        {
-            if (snapshot[i].RefCount == 0)
-            {
-                snapshot[i].Semaphore.Dispose();
-            }
-        }
-    }
-
-    private List<Entry>? DrainEntriesForDispose()
-    {
         using var guard = this.sync.EnterScope();
-        if (this.disposed)
-        {
-            return null;
-        }
-
         this.disposed = true;
-        if (this.entries.Count == 0)
-        {
-            return null;
-        }
-
-        var snapshot = new List<Entry>(this.entries.Values);
         this.entries.Clear();
-        return snapshot;
     }
 
     private Entry RetainEntry(TKey key)
@@ -116,27 +88,7 @@ internal sealed class KeyedAsyncMutex<TKey> : IDisposable
         return entry;
     }
 
-    private void ReleaseAndDecrement(TKey key, Entry entry)
-    {
-        bool shouldDispose = false;
-        using (this.sync.EnterScope())
-        {
-            entry.Semaphore.Release();
-            entry.RefCount--;
-            if (entry.RefCount == 0)
-            {
-                this.entries.Remove(key);
-                shouldDispose = true;
-            }
-        }
-
-        if (shouldDispose)
-        {
-            entry.Semaphore.Dispose();
-        }
-    }
-
-    private void DecrementRefOnly(TKey key, Entry entry)
+    private void DropReference(TKey key, Entry entry)
     {
         bool shouldDispose = false;
         using (this.sync.EnterScope())
@@ -155,32 +107,34 @@ internal sealed class KeyedAsyncMutex<TKey> : IDisposable
         }
     }
 
-    /// <summary>Zero-allocation RAII lease for a single key in <see cref="KeyedAsyncMutex{TKey}"/>.</summary>
+    /// <summary>Pooled RAII lease for a single key in <see cref="KeyedAsyncMutex{TKey}"/>.</summary>
     [MustScopeResource]
     [ResourcePrimitive]
-    internal struct Lease : IDisposable
+    internal readonly struct Lease : IDisposable
     {
         private readonly TKey key;
-        private KeyedAsyncMutex<TKey>? owner;
-        private Entry? entry;
+        private readonly KeyedAsyncMutex<TKey>? owner;
+        private readonly Entry? entry;
+        private readonly PooledLeaseToken token;
 
         internal Lease(KeyedAsyncMutex<TKey> owner, TKey key, Entry entry)
         {
             this.owner = owner;
             this.key = key;
             this.entry = entry;
+            this.token = PooledLeaseToken.Acquire();
         }
 
         /// <summary>Releases the key's gate and evicts it when no waiters remain.</summary>
         public void Dispose()
         {
-            var activeOwner = Interlocked.Exchange(ref this.owner, null);
-            var activeEntry = this.entry;
-            this.entry = null;
-            if (activeOwner is not null && activeEntry is not null)
+            if (!this.token.TryRelease() || this.owner is null || this.entry is null)
             {
-                activeOwner.ReleaseAndDecrement(this.key, activeEntry);
+                return;
             }
+
+            this.entry.Semaphore.Release();
+            this.owner.DropReference(this.key, this.entry);
         }
     }
 

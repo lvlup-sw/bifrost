@@ -9,12 +9,13 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Bifrost.Buffers;
 using Bifrost.Conventions;
 
 namespace Bifrost.Concurrency;
 
 /// <summary>
-/// Asynchronous mutual-exclusion primitive returning a zero-allocation RAII <see cref="Lease"/>
+/// Asynchronous mutual-exclusion primitive returning a pooled RAII <see cref="Lease"/>
 /// so callers use <c>using var lease = await mutex.AcquireAsync(ct);</c> instead of raw
 /// <see cref="SemaphoreSlim"/> <c>WaitAsync</c> + <c>try / finally</c> ceremony (BFI011, BFI018, BFI026).
 /// </summary>
@@ -23,19 +24,30 @@ namespace Bifrost.Concurrency;
 internal sealed class AsyncMutex : IDisposable
 {
     private readonly SemaphoreSlim semaphore = new(1, 1);
-    private int disposed;
+
+    /// <summary>The sign bit closes admission. The remaining bits count owners and pending waits.</summary>
+    private int borrowers;
 
     /// <summary>Gets a value indicating whether the mutex is currently unheld.</summary>
-    public bool IsAvailable => Volatile.Read(ref this.disposed) == 0 && this.semaphore.CurrentCount > 0;
+    public bool IsAvailable => Volatile.Read(ref this.borrowers) >= 0 && this.semaphore.CurrentCount > 0;
 
     /// <summary>Asynchronously acquires the mutex and returns an RAII <see cref="Lease"/>.</summary>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>A scoped <see cref="Lease"/> releasing the mutex on disposal.</returns>
     public async ValueTask<Lease> AcquireAsync(CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref this.disposed) != 0, this);
-        await this.semaphore.WaitAsync(cancellationToken);
-        return new Lease(this.semaphore);
+        this.Reserve();
+        try
+        {
+            await this.semaphore.WaitAsync(cancellationToken);
+        }
+        catch
+        {
+            this.DropReservation();
+            throw;
+        }
+
+        return this.GrantOrRelease();
     }
 
     /// <summary>Asynchronously acquires the mutex within <paramref name="timeout"/>, throwing <see cref="TimeoutException"/> on expiry.</summary>
@@ -48,12 +60,25 @@ internal sealed class AsyncMutex : IDisposable
         CancellationToken cancellationToken = default,
         TimeProvider? timeProvider = null)
     {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref this.disposed) != 0, this);
-        using var deadline = DeadlineScope.Start(cancellationToken, timeout, timeProvider);
+        Lease acquired = default;
         try
         {
-            await this.semaphore.WaitAsync(deadline.Token);
-            return new Lease(this.semaphore);
+            using var deadline = DeadlineScope.Start(cancellationToken, timeout, timeProvider);
+            acquired = await this.EnterBeforeDeadlineAsync(deadline);
+            return acquired;
+        }
+        catch
+        {
+            acquired.Dispose();
+            throw;
+        }
+    }
+
+    private async ValueTask<Lease> EnterBeforeDeadlineAsync(DeadlineScope deadline)
+    {
+        try
+        {
+            return await this.AcquireAsync(deadline.Token);
         }
         catch (OperationCanceledException ex)
         {
@@ -66,13 +91,14 @@ internal sealed class AsyncMutex : IDisposable
     /// <returns><see langword="true"/> if immediately acquired; otherwise <see langword="false"/>.</returns>
     public bool TryAcquire(out Lease lease)
     {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref this.disposed) != 0, this);
+        this.Reserve();
         if (this.semaphore.Wait(0))
         {
-            lease = new Lease(this.semaphore);
+            lease = this.GrantOrRelease();
             return true;
         }
 
+        this.DropReservation();
         lease = default;
         return false;
     }
@@ -82,47 +108,88 @@ internal sealed class AsyncMutex : IDisposable
     /// <returns>A scoped <see cref="Lease"/>.</returns>
     public Lease AcquireSynchronously(CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref this.disposed) != 0, this);
-        this.semaphore.Wait(cancellationToken);
-        return new Lease(this.semaphore);
-    }
-
-    /// <summary>Disposes the underlying <see cref="SemaphoreSlim"/>.</summary>
-    public void Dispose()
-    {
-        if (Interlocked.Exchange(ref this.disposed, 1) != 0)
+        this.Reserve();
+        try
         {
-            return;
+            this.semaphore.Wait(cancellationToken);
+        }
+        catch
+        {
+            this.DropReservation();
+            throw;
         }
 
-        this.semaphore.Dispose();
+        return this.GrantOrRelease();
     }
 
-    /// <summary>Zero-allocation RAII release token for <see cref="AsyncMutex"/>.</summary>
+    /// <summary>
+    /// Stop new admissions. A pending waiter must observe closure when the current owner
+    /// releases the gate, so the semaphore stays alive through the last return.
+    /// </summary>
+    public void Dispose()
+    {
+        if (Interlocked.Or(ref this.borrowers, int.MinValue) == 0)
+        {
+            this.semaphore.Dispose();
+        }
+    }
+
+    private void Reserve()
+    {
+        int current;
+        do
+        {
+            current = Volatile.Read(ref this.borrowers);
+            ObjectDisposedException.ThrowIf(current < 0, this);
+        }
+        while (Interlocked.CompareExchange(ref this.borrowers, checked(current + 1), current) != current);
+    }
+
+    private void DropReservation()
+    {
+        if (Interlocked.Decrement(ref this.borrowers) == int.MinValue)
+        {
+            this.semaphore.Dispose();
+        }
+    }
+
+    private Lease GrantOrRelease()
+    {
+        if (Volatile.Read(ref this.borrowers) >= 0)
+        {
+            return new Lease(this);
+        }
+
+        this.Release();
+        throw new ObjectDisposedException(nameof(AsyncMutex));
+    }
+
+    private void Release()
+    {
+        this.semaphore.Release();
+        this.DropReservation();
+    }
+
+    /// <summary>Only the first copy to return the lease can wake another waiter.</summary>
     [MustScopeResource]
     [ResourcePrimitive]
-    internal struct Lease : IDisposable
+    internal readonly struct Lease : IDisposable
     {
-        private SemaphoreSlim? target;
+        private readonly AsyncMutex? owner;
+        private readonly PooledLeaseToken token;
 
-        internal Lease(SemaphoreSlim target) => this.target = target;
+        internal Lease(AsyncMutex owner)
+        {
+            this.owner = owner;
+            this.token = PooledLeaseToken.Acquire();
+        }
 
         /// <summary>Releases the mutex exactly once.</summary>
-        [ExpectedTransientException(Reason = "Owner mutex disposal can race with late lease disposal during host shutdown.")]
         public void Dispose()
         {
-            var sem = Interlocked.Exchange(ref this.target, null);
-            if (sem is null)
+            if (this.token.TryRelease())
             {
-                return;
-            }
-
-            try
-            {
-                sem.Release();
-            }
-            catch (ObjectDisposedException)
-            {
+                this.owner?.Release();
             }
         }
     }

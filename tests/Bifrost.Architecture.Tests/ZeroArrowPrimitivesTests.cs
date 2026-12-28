@@ -715,6 +715,72 @@ public sealed class ZeroArrowPrimitivesTests
     }
 
     [Test]
+    public async Task AStaleCopyCannotUnlockTheNextOwner()
+    {
+        using var mutex = new AsyncMutex();
+        using var first = await mutex.AcquireAsync();
+        var copy = first;
+        var next = mutex.AcquireAsync().AsTask();
+        first.Dispose();
+        using var second = await next.WaitAsync(TimeSpan.FromSeconds(5));
+        copy.Dispose();
+        bool granted = mutex.TryAcquire(out var extra);
+        extra.Dispose();
+        await Assert.That(granted).IsFalse();
+        second.Dispose();
+        await Assert.That(mutex.IsAvailable).IsTrue();
+    }
+
+    [Test]
+    public async Task ClosingAMutexLetsTheLastOwnerReleaseAndSettlesAllWaiters()
+    {
+        using var mutex = new AsyncMutex();
+        using var first = mutex.AcquireSynchronously();
+        var next = mutex.AcquireAsync().AsTask();
+        var last = mutex.AcquireAsync().AsTask();
+        mutex.Dispose();
+        first.Dispose();
+        var bound = TimeSpan.FromSeconds(5);
+        await Assert.That(() => next.WaitAsync(bound)).Throws<ObjectDisposedException>();
+        await Assert.That(() => last.WaitAsync(bound)).Throws<ObjectDisposedException>();
+        await Assert.That(() => mutex.AcquireAsync().AsTask()).Throws<ObjectDisposedException>();
+        await Assert.That(mutex.IsAvailable).IsFalse();
+    }
+
+    [Test]
+    public async Task AFailedTimerReturnDoesNotKeepTheAcquiredGate()
+    {
+        using var mutex = new AsyncMutex();
+        await Assert.That(() => mutex.AcquireAsync(TimeSpan.FromMinutes(1), timeProvider: new FailingClock(false)).AsTask())
+            .Throws<InvalidOperationException>();
+        await Assert.That(mutex.IsAvailable).IsTrue();
+    }
+
+    [Test]
+    public async Task CopiedKeyLeasesAndCancellationCannotEvictALiveKey()
+    {
+        using var keys = new KeyedAsyncMutex<string>(StringComparer.OrdinalIgnoreCase);
+        using var first = await keys.AcquireAsync("a");
+        var copy = first;
+        var next = keys.AcquireAsync("A").AsTask();
+        first.Dispose();
+        using var second = await next.WaitAsync(TimeSpan.FromSeconds(5));
+        copy.Dispose();
+        using var caller = new CancellationTokenSource();
+        var pending = keys.AcquireAsync("a", caller.Token).AsTask();
+        await Assert.That(pending.IsCompleted).IsFalse();
+        await caller.CancelAsync();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => pending.WaitAsync(TimeSpan.FromSeconds(5)));
+        await Assert.That(keys.ActiveKeyCount).IsEqualTo(1);
+        second.Dispose();
+        await Assert.That(keys.ActiveKeyCount).IsEqualTo(0);
+        using var late = await keys.AcquireAsync("b");
+        keys.Dispose();
+        late.Dispose();
+        await Assert.That(() => keys.AcquireAsync("c").AsTask()).Throws<ObjectDisposedException>();
+    }
+
+    [Test]
     public async Task KeyedAsyncMutex_AndAsyncMonotonicWakeSignal_EvictIdleKeysAndPreventLostWakes()
     {
         using var keyed = new KeyedAsyncMutex<string>(StringComparer.Ordinal);

@@ -54,9 +54,7 @@ internal sealed class BifrostFunctionsChatClient : DelegatingChatClient
     private const int SmallHostToolsThreshold = 8;
 
     private readonly IReadOnlyList<IToolSource> _toolSources;
-#pragma warning disable CA2213 // AsyncMutex without WaitHandle allocation holds no unmanaged handle
     private readonly AsyncMutex _resolveLock = new();
-#pragma warning restore CA2213
     private AITool[]? _cachedMergedTools;
 
     /// <summary>Initializes a new instance of the <see cref="BifrostFunctionsChatClient"/> class.</summary>
@@ -82,6 +80,17 @@ internal sealed class BifrostFunctionsChatClient : DelegatingChatClient
 
     /// <summary>Gets the Bifrost-registered AIFunction tools carried by this chain step.</summary>
     public IReadOnlyList<AIFunction> Tools { get; }
+
+    /// <inheritdoc/>
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _resolveLock.Dispose();
+        }
+
+        base.Dispose(disposing);
+    }
 
     /// <inheritdoc/>
     public override object? GetService(Type serviceType, object? serviceKey = null)
