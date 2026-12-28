@@ -8,11 +8,19 @@ using System;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Bifrost.Builders;
+using Bifrost.Durable.Workflow.Scheduling;
+using Bifrost.Postgres;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
 using TUnit.Core;
 
 namespace Bifrost.Server.Tests;
@@ -122,6 +130,36 @@ public sealed class ServerIngressFuzzTests
         var invalid = await BoundedIngress.ReadCommandAsync(malformed.Request, typeInfo: null, JsonSerializerOptions.Web,
             CancellationToken.None, static () => new ProbePayload("missing"));
         await Assert.That(invalid).IsNull();
+    }
+
+    [Test]
+    [Arguments(131072, StatusCodes.Status400BadRequest)]
+    [Arguments(131073, StatusCodes.Status413PayloadTooLarge)]
+    public async Task RuntimeCalendarRejectsOversizedChunkedInputBeforeDecodingJson(int length, int expectedStatus)
+    {
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled("Host=localhost;Database=unused");
+        var service = Service.Create("calendar-limit");
+        var schema = new Schema<string>("value");
+        service.Job("run", 1, schema, schema).In(service.Pool("default")).Handler("calendar.run");
+        var compiled = ServiceCompiler.Compile(service.Build()).Service ?? throw new InvalidOperationException("Invalid calendar fixture.");
+        var bindings = new PostgresScheduleBindings(compiled.Dispatcher, compiled.Digest, []);
+        await using var host = WebApplication.CreateSlimBuilder().Build();
+        host.MapBifrostRuntimeCalendars(new PostgresWorkflowScheduleJournal(source), bindings);
+        var route = ((IEndpointRouteBuilder)host).DataSources.SelectMany(static source => source.Endpoints).OfType<RouteEndpoint>()
+            .Single(static endpoint => endpoint.RoutePattern.RawText == "/bifrost/calendars");
+        var context = new DefaultHttpContext
+        {
+            RequestServices = host.Services,
+            User = new ClaimsPrincipal(new ClaimsIdentity("operator")),
+        };
+        using var input = new MemoryStream(new byte[length]);
+        context.Request.Method = HttpMethods.Post;
+        context.Request.ContentType = "application/json";
+        context.Request.Headers.TransferEncoding = "chunked";
+        context.Request.Body = input;
+        await (route.RequestDelegate ?? throw new InvalidOperationException("Missing route handler."))(context);
+
+        await Assert.That(context.Response.StatusCode).IsEqualTo(expectedStatus);
     }
 
     [Test]
