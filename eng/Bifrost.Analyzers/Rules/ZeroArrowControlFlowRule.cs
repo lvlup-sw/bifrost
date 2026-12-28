@@ -95,8 +95,9 @@ namespace Bifrost.Analyzers.Rules;
 /// </para>
 /// <para>
 /// <b>Tail-wrapping.</b> The tail of a callable body (also of a lambda or local function block) or of a loop body
-/// is its last statement, or the statement before a last <c>return;</c>, <c>return</c> of a literal or
-/// <c>default</c>, or <c>yield break;</c> (callable) or <c>continue;</c> (loop). The tail passes through
+/// is its last executable statement, or the statement before a last <c>return;</c>, <c>return</c> of a literal or
+/// <c>default</c>, <c>yield break;</c> (callable) or <c>continue;</c> (loop). Local function declarations do
+/// not change the tail of the enclosing body. The tail passes through
 /// <c>lock</c>, <c>using</c>, <c>fixed</c>, <c>checked</c>, <c>unchecked</c>, <c>unsafe</c>, a bare block, a
 /// label, and the <c>try</c> and <c>catch</c> blocks of a <c>try</c> statement, because a guard that returns from
 /// inside them does the same; it does not pass through <c>finally</c>, an <c>if</c> body or a <c>switch</c>

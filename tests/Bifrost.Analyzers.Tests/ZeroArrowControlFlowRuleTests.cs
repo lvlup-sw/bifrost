@@ -431,6 +431,12 @@ public sealed class ZeroArrowControlFlowRuleTests
     [Arguments("public IEnumerable<int> Run(int a) { yield return 1;\n if (a > 0) { yield return 2; yield return 3; }\n yield break; }", "with 2 statements at the end of the callable")]
     [Arguments("public void Run(List<int> xs) { foreach (var x in xs) { Work();\n if (x > 0) { Work(); this.total++; } } }", "'tail-wrapping if with 2 statements at the end of the loop body'")]
     [Arguments("public void Run(List<int> xs) { foreach (var x in xs) { Work();\n if (x > 0) { Work(); this.total++; }\n continue; } }", "with 2 statements at the end of the loop body")]
+    [Arguments("public void Run() { while (Ready()) {\n if (Ready()) { Work(); continue; } return; } }", "with 2 statements at the end of the loop body")]
+    [Arguments("public bool Run() { while (true) {\n if (Ready()) { Work(); return false; } return true; } }", "with 2 statements at the end of the loop body")]
+    [Arguments("public int Run() { for (;;) {\n if (Ready()) { Work(); continue; } return default; } }", "with 2 statements at the end of the loop body")]
+    [Arguments("public void Run() {\n if (Ready()) { Local(); Work(); } void Local() => this.total++; }", "with 2 statements at the end of the callable")]
+    [Arguments("public int Run() {\n if (Ready()) { Local(); return 1; } static void Local() => Work(); return 0; static void Other() { } }", "with 2 statements at the end of the callable")]
+    [Arguments("public void Run() { while (Ready()) {\n if (Ready()) { Local(); Work(); } static void Local() => Work(); } }", "with 2 statements at the end of the loop body")]
     [Arguments("public void Run(List<int> xs) { for (var k = 0; k < 3; k++)\n if (k > 0) { Work(); this.total++; } }", "with 2 statements at the end of the loop body")]
     [Arguments("public void Run(List<int> xs) { Work();\n if (xs.Count > 0) { foreach (var x in xs) { this.total += x; } } }", "'tail-wrapping if around a nested foreach at the end of the callable'")]
     [Arguments("public void Run(int a) { Work();\n if (a > 0) { if (a > 5) { Work(); } else { this.total++; } } }", "'tail-wrapping if around a nested if at the end of the callable'")]
@@ -462,6 +468,11 @@ public sealed class ZeroArrowControlFlowRuleTests
     [Arguments("public void Run(int a) { if (a > 0) { Work(); if (a > 5) { Work(); this.total++; } } else { Work(); } }")]
     [Arguments("public void Run(List<int> xs) { foreach (var x in xs) { Work(); if (x > 0) Work(); } }")]
     [Arguments("public void Run(List<int> xs) { foreach (var x in xs) { if (x > 0) continue; Work(); this.total++; } }")]
+    [Arguments("public int Run() { while (true) { if (Ready()) { Work(); this.total++; } return this.total; } }")]
+    [Arguments("public int Run() { while (true) { if (!Ready()) return 0; Work(); } }")]
+    [Arguments("public void Run() { if (Ready()) { Local(); Work(); } static void Local() => Work(); Work(); }")]
+    [Arguments("public void Run() { if (Ready()) Local(); static void Local() => Work(); }")]
+    [Arguments("public void Run() { static void Local() => Work(); return; }")]
     public async Task AnIfThatDoesNotWrapTheTailIsValid(string member)
     {
         await AssertCleanAsync(Subject(member));

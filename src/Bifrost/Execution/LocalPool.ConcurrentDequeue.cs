@@ -3585,15 +3585,15 @@ internal sealed partial class LocalPool
                     return false;
                 }
 
-                if (this.ReservedPending != 0 || this.pool.stopped || this.pool.aborting)
+                if (this.ReservedPending == 0 && !this.pool.stopped && !this.pool.aborting)
                 {
-                    int rem = Interlocked.Decrement(ref this.activeCounter.Value);
-                    rolledBack = true;
-                    droppedPoolActiveToZero = rem == 0;
-                    return false;
+                    return true;
                 }
 
-                return true;
+                int rem = Interlocked.Decrement(ref this.activeCounter.Value);
+                rolledBack = true;
+                droppedPoolActiveToZero = rem == 0;
+                return false;
             }
         }
 

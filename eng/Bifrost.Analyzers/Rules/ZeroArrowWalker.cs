@@ -178,14 +178,14 @@ internal readonly struct ZeroArrowWalker
 
     private static bool IsTrailingExit(StatementSyntax statement, Tail tail)
     {
-        if (tail == Tail.Loop)
+        if (statement.IsKind(SyntaxKind.ContinueStatement))
         {
-            return statement.IsKind(SyntaxKind.ContinueStatement);
+            return tail == Tail.Loop;
         }
 
         if (statement.IsKind(SyntaxKind.YieldBreakStatement))
         {
-            return true;
+            return tail == Tail.Callable;
         }
 
         return statement is ReturnStatementSyntax exit && (exit.Expression is null || IsLiteral(exit.Expression));
@@ -318,6 +318,11 @@ internal readonly struct ZeroArrowWalker
             }
 
             this.Statement(global.Statement, 0);
+            if (global.Statement is LocalFunctionStatementSyntax)
+            {
+                continue;
+            }
+
             previous = last;
             last = global.Statement;
         }
@@ -559,13 +564,27 @@ internal readonly struct ZeroArrowWalker
             return;
         }
 
-        var last = statements.Count - 1;
+        var last = LastExecutable(statements, statements.Count - 1);
         if (last > 0 && IsTrailingExit(statements[last], tail))
         {
-            last--;
+            last = LastExecutable(statements, last - 1);
         }
 
-        this.TailStatement(statements[last], tail);
+        if (last >= 0)
+        {
+            this.TailStatement(statements[last], tail);
+        }
+    }
+
+    /// <summary>Local functions have their own tails. Their declarations do not run on the enclosing path.</summary>
+    private static int LastExecutable(SyntaxList<StatementSyntax> statements, int index)
+    {
+        while (index >= 0 && statements[index] is LocalFunctionStatementSyntax)
+        {
+            index--;
+        }
+
+        return index;
     }
 
     private void TailStatement(StatementSyntax statement, Tail tail)

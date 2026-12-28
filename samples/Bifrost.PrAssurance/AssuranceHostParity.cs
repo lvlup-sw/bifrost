@@ -104,11 +104,13 @@ internal static class AssuranceHostParity
             options.Discovery.IncludeType(typeof(AssuranceCaseHandler));
         }
 
-        if (role.HasFlag(AssuranceRole.Dispatcher))
+        if (!role.HasFlag(AssuranceRole.Dispatcher))
         {
-            options.Discovery.IncludeType(typeof(AssuranceAdmissionHandler));
-            options.ListenToPostgresqlQueue(DurableWorkflowRegistration.AdmissionQueue).UseDurableInbox();
+            return;
         }
+
+        options.Discovery.IncludeType(typeof(AssuranceAdmissionHandler));
+        options.ListenToPostgresqlQueue(DurableWorkflowRegistration.AdmissionQueue).UseDurableInbox();
 
         void Register<T>(string schema) where T : class, IWorkflowTerminalMessage
         {
