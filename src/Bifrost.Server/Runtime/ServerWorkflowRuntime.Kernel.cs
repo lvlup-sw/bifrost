@@ -72,7 +72,7 @@ public sealed partial class ServerWorkflowRuntime
     {
         this.kernel.RegisterPool(pool, pendingLimits, allocationLimits);
         if (pendingLimits is { } pending && allocationLimits is { } allocation &&
-            Array.Find(this.lanes, lane => string.Equals(lane.Name, pool, StringComparison.Ordinal)) is { } served)
+            this.lanesByPool.TryGetValue(pool, out var served))
         {
             served.UseLimits(pending, allocation);
         }

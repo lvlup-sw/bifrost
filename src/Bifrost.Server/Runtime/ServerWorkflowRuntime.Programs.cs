@@ -7,6 +7,7 @@
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Text.Json;
+using Bifrost.Buffers;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
@@ -90,10 +91,15 @@ public sealed partial class ServerWorkflowRuntime
         }
 
         var resolution = await programs.ResolveStartAsync(tenant, request.WorkflowName, cancellationToken);
-        var (published, activationId) = resolution.Match<(ResolvedProgram.Published?, string?)>(
-            static (program, activation) => (program.Match<ResolvedProgram.Published?>(static _ => null, static found => found), activation),
-            static () => (null, null),
-            () => throw new DeploymentConflictException($"The program of the workflow '{request.WorkflowName}' is retired and starts no new run."));
+        var (published, activationId, retired) = resolution.Match<(ResolvedProgram.Published?, string?, bool)>(
+            static (program, activation) => (program.Match<ResolvedProgram.Published?>(static _ => null, static found => found), activation, false),
+            static () => (null, null, false),
+            static () => (null, null, true));
+        if (retired)
+        {
+            throw new DeploymentConflictException($"The program of the workflow '{request.WorkflowName}' is retired and starts no new run.");
+        }
+
         if (published is null || activationId is null)
         {
             return null;
@@ -298,15 +304,15 @@ public sealed partial class ServerWorkflowRuntime
 
         if (await ServerWorkflowStore.TryParkCarrierRetryAsync(
                 this.dataSource, grant.Tenant, run, revision, lane.Name, grant.InvocationId, grant.WorkId, lease.LeaseId, attempts, delay,
-                cancellationToken) is { } due)
+                cancellationToken) is not { } due)
         {
-            lane.Kernel.RecordTimedWaitParked();
-            this.ArmLocalWakeTimer(due, notifyPeers: true, lane.Name);
-            this.workReleasedByWaitRegistration[grant.WorkId] = 0;
-            return true;
+            return false;
         }
 
-        return false;
+        lane.Kernel.RecordTimedWaitParked();
+        this.ArmLocalWakeTimer(due, notifyPeers: true, lane.Name);
+        this.workReleasedByWaitRegistration[grant.WorkId] = 0;
+        return true;
     }
 
     /// <summary>
@@ -406,14 +412,13 @@ public sealed partial class ServerWorkflowRuntime
                 (planned.SideRecords is { Count: > 0 } || !IsStagedDeadlinePassed(nextDispatch, this.clock.GetUtcNow())))
             {
                 var target = this.LaneOf(planned.Pool);
-                if (ReferenceEquals(target, lane))
+                bool sameLane = ReferenceEquals(target, lane);
+                if (sameLane && await lane.Kernel.EnqueueFusedStepHandoffAsync(currentGrant, currentLease, run, planned, cancellationToken) is { } next)
                 {
-                    if (await lane.Kernel.EnqueueFusedStepHandoffAsync(currentGrant, currentLease, run, planned, cancellationToken) is { } next)
-                    {
-                        return (outcome, next);
-                    }
+                    return (outcome, next);
                 }
-                else if (await this.HandOffToPoolAsync(lane, target, grant, currentGrant, currentLease, run, planned, fromDispatcherWorker, cancellationToken))
+
+                if (!sameLane && await this.HandOffToPoolAsync(lane, target, grant, currentGrant, currentLease, run, planned, fromDispatcherWorker, cancellationToken))
                 {
                     return (outcome, null);
                 }
@@ -450,11 +455,13 @@ public sealed partial class ServerWorkflowRuntime
                 decided = new AllocationOutcome(AllocationOutcomeKind.None, Reason: "StepCommitRefused");
             }
 
-            if (decided is { } settled)
+            if (decided is not { } settled)
             {
-                await this.LeaveSettledStepAsync(lane, grant, currentGrant, currentLease, settled, fromDispatcherWorker);
-                return (settled, null);
+                continue;
             }
+
+            await this.LeaveSettledStepAsync(lane, grant, currentGrant, currentLease, settled, fromDispatcherWorker);
+            return (settled, null);
         }
     }
 
@@ -556,8 +563,7 @@ public sealed partial class ServerWorkflowRuntime
                     return (null, true);
                 }
 
-                using var payloadDocument = JsonDocument.Parse(admitted);
-                planned = program.PlanSignal(identity, revision, nodeKey, state, loops, payloadDocument.RootElement.Clone(), inputIdentity ?? nodeKey, now);
+                planned = program.PlanSignal(identity, revision, nodeKey, state, loops, DetachedJson.ParseElement(admitted), inputIdentity ?? nodeKey, now);
                 break;
             }
 
@@ -673,12 +679,11 @@ public sealed partial class ServerWorkflowRuntime
     /// <summary>Turns a planned dispatch into the staged dispatch that the server stores and sends.</summary>
     private static StagedDispatchIntentV1 ToStagedDispatch(DispatchIntent intent)
     {
-        using var request = JsonDocument.Parse(intent.InputBytes.AsMemory());
         return new StagedDispatchIntentV1
         {
             JobName = intent.Job.Name,
             JobVersion = intent.Job.Version,
-            Request = request.RootElement.Clone(),
+            Request = DetachedJson.ParseElement(intent.InputBytes.AsSpan()),
             RequestSchemaId = intent.InputSchema,
             OperationKey = intent.OperationKey,
             DeadlineUtc = intent.AdmissionDeadline.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
