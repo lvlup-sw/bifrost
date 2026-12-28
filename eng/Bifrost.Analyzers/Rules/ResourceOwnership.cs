@@ -19,8 +19,8 @@ namespace Bifrost.Analyzers.Rules;
 /// Checks ownership at the acquisition, including the result of an await. Task implements IDisposable for its
 /// optional wait handle. Awaiting a task never transfers ownership of the task itself. Its result is checked
 /// independently, including after ConfigureAwait. A service resolved from a dependency injection container
-/// remains owned by the container. An argument transfers ownership, except the receiver of an extension method
-/// and the request of an HTTP send, which the callee only borrows.
+/// remains owned by the container. An argument transfers ownership, including the receiver of an extension method.
+/// The request of an HTTP send is the exception, because the client only borrows it.
 /// </summary>
 internal sealed class ResourceOwnership
 {
@@ -538,7 +538,7 @@ internal sealed class ResourceOwnership
             }
 
             if (current.Parent is not IArgumentOperation { Parameter.Ordinal: 0, Parent: IInvocationOperation call }
-                || !(this.IsOptionsReceiver(call.TargetMethod, context) || this.IsAsyncScope(call.TargetMethod)))
+                || !this.IsOptionsReceiver(call.TargetMethod, context))
             {
                 break;
             }
@@ -560,15 +560,9 @@ internal sealed class ResourceOwnership
         };
     }
 
-    /// <summary>The configured awaitable disposes its receiver, so the receiver is owned when the awaitable is.</summary>
-    private bool IsAsyncScope(IMethodSymbol method) =>
-        method.Name == "ConfigureAwait" && method.IsExtensionMethod
-        && BfiSymbolCache.IsOriginal(method.Parameters[0].Type, this.asyncDisposable)
-        && TypeNames.FullName(method.ContainingType) == "System.Threading.Tasks.TaskAsyncEnumerableExtensions";
-
     private static bool IsBorrowedArgument(IArgumentOperation argument) =>
         argument is { Parameter.Ordinal: 0, Parent: IInvocationOperation { TargetMethod: var callee } }
-        && (callee.IsExtensionMethod || IsHttpSend(callee));
+        && IsHttpSend(callee);
 
     private static bool IsHttpSend(IMethodSymbol method) =>
         method.Name is "Send" or "SendAsync"

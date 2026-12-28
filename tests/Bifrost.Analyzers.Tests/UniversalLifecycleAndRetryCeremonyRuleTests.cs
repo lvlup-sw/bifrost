@@ -65,24 +65,26 @@ public sealed class UniversalLifecycleAndRetryCeremonyRuleTests
         await Assert.That(result.Diagnostics.Single().GetMessage()).Contains("using var");
     }
 
-    /// <summary>An extension receiver and an HTTP request are borrowed, so the acquisition still needs an owner.</summary>
+    /// <summary>An HTTP client borrows its request, so the acquisition still needs an owner.</summary>
     [Test]
-    [Arguments("Lease.Open().Touch();")]
-    [Arguments("LeaseExtensions.Touch(Lease.Open());")]
-    [Arguments("_ = Lease.Open()?.Name();")]
-    [Arguments("using var scope = Lease.Open().Wrap();")]
     [Arguments("using var response = await client.SendAsync(new HttpRequestMessage(HttpMethod.Get, \"/\"), token);")]
     [Arguments("using var response = client.Send(new HttpRequestMessage(HttpMethod.Get, \"/\"), token);")]
     [Arguments("using var response = await invoker.SendAsync(new HttpRequestMessage(HttpMethod.Get, \"/\"), token);")]
-    public async Task ABorrowingCallDoesNotOwnItsArgument(string statement)
+    public async Task AnHttpSendDoesNotOwnItsRequest(string statement)
     {
         var result = await CheckArgumentAsync(statement);
 
         await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi011]);
     }
 
-    /// <summary>A constructor, a factory and another method take ownership of their argument.</summary>
+    /// <summary>
+    /// A constructor, a factory and another method take ownership of their argument. The receiver of an extension
+    /// method is an argument like any other: the rule accepts it, and does not check whether the callee disposes it.
+    /// </summary>
     [Test]
+    [Arguments("Lease.Open().Touch();")]
+    [Arguments("LeaseExtensions.Touch(Lease.Open());")]
+    [Arguments("using var scope = Lease.Open().Wrap();")]
     [Arguments("using var holder = new Holder(Lease.Open());")]
     [Arguments("using var holder = Holder.Create(Lease.Open());")]
     [Arguments("holders.Add(Lease.Open());")]
