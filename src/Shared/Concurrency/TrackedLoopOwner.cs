@@ -101,6 +101,19 @@ internal sealed class TrackedLoopOwner : IAsyncDisposable
         return signal.Task;
     }
 
+    /// <summary>Releases a cancellation source or other late resource when its last task finishes, on the default scheduler.</summary>
+    internal static void DisposeAfter(Task pending, IDisposable owner)
+    {
+        if (pending.IsCompleted)
+        {
+            owner.Dispose();
+            return;
+        }
+
+        _ = pending.ContinueWith(static (_, state) => ((IDisposable)state!).Dispose(),
+            owner, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
     /// <summary>Publishes the outcome of a run to its readers without tying their waits to the producer's lifetime.</summary>
     internal static void Publish<TResult>(TaskCompletionSource<TResult> target, Task<TResult> pending)
     {

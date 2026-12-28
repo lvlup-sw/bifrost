@@ -285,7 +285,7 @@ internal struct DeadlineScope : IDisposable
         {
             if (this.running is { IsCompleted: false } pending)
             {
-                pending.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(this.Release);
+                TrackedLoopOwner.DisposeAfter(pending, this);
                 return;
             }
 

@@ -388,13 +388,7 @@ public sealed class IsolatedWorkerStartTracker : IAsyncDisposable
         public void CancelAndDisposeWhenDone()
         {
             this.Cancel();
-            if (this.Task.IsCompleted)
-            {
-                this.Dispose();
-                return;
-            }
-
-            this.Task.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(this.Dispose);
+            TrackedLoopOwner.DisposeAfter(this.Task, this);
         }
 
         public void Dispose()
