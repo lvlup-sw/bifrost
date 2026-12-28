@@ -5,6 +5,7 @@ using System.Threading.Tasks.Sources;
 
 using Bifrost.Concurrency;
 using Bifrost.Conventions;
+using Bifrost.Transport;
 using Bifrost.Postgres;
 using Npgsql;
 
@@ -53,6 +54,8 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
         this.reconnectDelay = resolvedReconnect;
         this.disposeToken = this.disposeCts.Token;
     }
+
+    internal TimeProvider RetryClock { private get; init; } = TimeProvider.System;
 
     /// <summary>Total number of PostgreSQL <c>NOTIFY</c> payloads received by this multiplexer.</summary>
     public long NotificationCount => Interlocked.Read(ref this.notificationCount);
@@ -418,7 +421,6 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
         }
     }
 
-    [RetryPolicy]
     private async Task RunListenerLoopAsync(CancellationToken listenerCt)
     {
         var csBuilder = new NpgsqlConnectionStringBuilder(this.dataSource.ConnectionString);
@@ -432,6 +434,7 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
         bool hasDedicatedSource = DedicatedListenerSources.TryGetValue(this.dataSource, out var dedicatedSource);
         var listenerSource = hasDedicatedSource && dedicatedSource is not null ? dedicatedSource : this.dataSource;
 
+        var retry = BackoffRetry.Start(this.RetryClock, this.reconnectDelay);
         while (!listenerCt.IsCancellationRequested)
         {
             try
@@ -442,10 +445,10 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
             {
                 break;
             }
-            catch
+            catch (Exception error) when (retry.ShouldRetry(error))
             {
                 this.PulseAllPools();
-                if (!await this.DelayReconnectAsync(listenerCt))
+                if (!await retry.TryDelayNextAsync(listenerCt))
                 {
                     break;
                 }
@@ -501,19 +504,6 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
     {
         await using var unlisten = new NpgsqlCommand(UnlistenSql, connection);
         await unlisten.ExecuteNonQueryAsync(ct);
-    }
-
-    private async ValueTask<bool> DelayReconnectAsync(CancellationToken listenerCt)
-    {
-        try
-        {
-            await Task.Delay(this.reconnectDelay, listenerCt);
-            return true;
-        }
-        catch (OperationCanceledException)
-        {
-            return false;
-        }
     }
 
     [MustScopeResource]
