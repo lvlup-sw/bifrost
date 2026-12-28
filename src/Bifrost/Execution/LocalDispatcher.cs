@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
+using Bifrost.Concurrency;
 using Bifrost.Collections;
 using Bifrost.Execution.Scheduling;
 
@@ -542,36 +543,36 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
             ? route.PoolKey : null;
 
     /// <summary>Reads retained state counts across jobs for an authorized tenant in this process.</summary>
-    public LocalWorkCounts ReadWorkCounts(string pool, string tenant) => this.RequirePool(pool).TenantCounts(tenant);
+    public LocalWorkCounts ReadWorkCounts(string pool, string tenant) => this[pool].TenantCounts(tenant);
 
     /// <summary>Returns retained work in admission-time and work-ID order, or null if the cursor was evicted.</summary>
     public IReadOnlyList<LocalWorkSnapshot>? SearchAdmissions(string pool, string tenant, LocalWorkQuery query,
         string? scope, long generation, Guid? afterWorkId, int limit, bool newestFirst) =>
-        this.RequirePool(pool).SearchAdmissions(tenant, query, scope, generation, afterWorkId, limit, newestFirst);
+        this[pool].SearchAdmissions(tenant, query, scope, generation, afterWorkId, limit, newestFirst);
 
     /// <summary>Gets the effective relaxed priority topology for a compiled pool, if enabled.</summary>
-    public RelaxedDispatchTopology? GetRelaxedTopology(string pool) => this.RequirePool(pool).Topology;
+    public RelaxedDispatchTopology? GetRelaxedTopology(string pool) => this[pool].Topology;
 
     /// <summary>Gets the trusted in-process observer when configured for this pool.</summary>
-    public LocalPoolObserver? GetPoolObserver(string pool) => this.RequirePool(pool).Observer;
+    public LocalPoolObserver? GetPoolObserver(string pool) => this[pool].Observer;
 
     /// <summary>Reads current execution identities and retiring capacity for an observed pool in this trusted host.</summary>
-    public LocalWorkerSnapshot? ReadPoolWorkers(string pool) => this.RequirePool(pool).ReadWorkers();
+    public LocalWorkerSnapshot? ReadPoolWorkers(string pool) => this[pool].ReadWorkers();
 
     /// <summary>Retires the named observed slot after its current assignment and lowers the pool target once.</summary>
-    public bool TryRetirePoolWorker(string pool, Guid workerId) => this.RequirePool(pool).TryRetireWorker(workerId);
+    public bool TryRetirePoolWorker(string pool, Guid workerId) => this[pool].TryRetireWorker(workerId);
 
     /// <summary>Reads the target and current active worker slots for the exact compiled pool key.</summary>
-    public LocalPoolConcurrency ReadPoolConcurrency(string pool) => this.RequirePool(pool).ReadConcurrency();
+    public LocalPoolConcurrency ReadPoolConcurrency(string pool) => this[pool].ReadConcurrency();
 
     /// <summary>Reads the retained status and transitions for an authorized tenant and pool.</summary>
-    public LocalWorkSnapshot? FindWork(string pool, string tenant, Guid workId) => this.RequirePool(pool).FindWork(tenant, workId);
+    public LocalWorkSnapshot? FindWork(string pool, string tenant, Guid workId) => this[pool].FindWork(tenant, workId);
 
     /// <summary>Stops an exact queued work revision for a trusted operator, or replays its retained decision.</summary>
     public LocalWorkSnapshot? StopQueuedWork(string pool, string tenant, Guid workId, LocalWorkDecision decision)
     {
         ArgumentNullException.ThrowIfNull(decision);
-        return this.RequirePool(pool).StopQueuedWork(tenant, workId, decision);
+        return this[pool].StopQueuedWork(tenant, workId, decision);
     }
 
     /// <summary>Reissues a frozen command only when the original was cancelled before execution. Exact replay returns the same child.</summary>
@@ -582,18 +583,18 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
     public LocalWorkRerunResult TryRerunStoppedWork(string pool, string tenant, Guid workId, LocalWorkDecision decision)
     {
         ArgumentNullException.ThrowIfNull(decision);
-        return this.RequirePool(pool).RerunStoppedWork(tenant, workId, decision);
+        return this[pool].RerunStoppedWork(tenant, workId, decision);
     }
 
     /// <summary>Pages through retained local work in an authorized tenant and pool.</summary>
     public LocalWorkPage SearchWork(string pool, string tenant, LocalWorkQuery query, int limit = 50, LocalWorkCursor? cursor = null) =>
-        this.RequirePool(pool).SearchWork(tenant, query, limit, cursor);
+        this[pool].SearchWork(tenant, query, limit, cursor);
 
     /// <summary>Reads queued work across classes for a trusted tenant and compiled pool.</summary>
     public int ReadTenantPending(string pool, string tenant)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
-        return this.RequirePool(pool).ReadTenantPending(tenant);
+        return this[pool].ReadTenantPending(tenant);
     }
 
     /// <summary>Finds aggregate health for an exact compiled pool key.</summary>
@@ -611,7 +612,7 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
     /// <remarks>Only the trusted local host should call this method. Lowering the target lets active work finish and
     /// leaves pending work queued. A zero target holds queued attempts and suspends autoscaling until the target
     /// increases or the dispatcher drains.</remarks>
-    public void SetPoolConcurrencyTarget(string pool, int target) => this.RequirePool(pool).SetConcurrencyTarget(target);
+    public void SetPoolConcurrencyTarget(string pool, int target) => this[pool].SetConcurrencyTarget(target);
 
     /// <summary>Abandons queued admissions, signals active handlers and waits for those handlers to exit.</summary>
     /// <remarks>Cancelling the wait leaves the abort in progress. Repeated calls join the same termination.</remarks>
@@ -622,28 +623,39 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
     /// <returns>A task that completes when all pools have drained.</returns>
     public async ValueTask DisposeAsync()
     {
-        await this.DisposeBatchQueuesAsync();
-        await Task.WhenAll(this.pools.Values.Select(static pool => pool.DisposeAsync().AsTask()));
-        foreach (var resource in this.metered) resource.Dispose();
+        try
+        {
+            var batches = this.DisposeBatchQueuesAsync();
+            await batches.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            await Task.WhenAll(batches, TrackedLoopOwner.DisposeAllAsync(this.pools.Values));
+        }
+        finally
+        {
+            foreach (var resource in this.metered) resource.Dispose();
+        }
     }
 
     internal Task WaitForIdleAsync(CancellationToken cancellationToken) =>
         Task.WhenAll(this.pools.Values.Select(cancellationToken, static (cancellationToken, pool) => pool.WaitForIdleAsync(cancellationToken)));
 
-    internal int ReadRetainedTenantCount(string pool) => this.RequirePool(pool).ReadRetainedTenantCount();
+    internal int ReadRetainedTenantCount(string pool) => this[pool].ReadRetainedTenantCount();
 
-    internal void EvaluatePoolAutoscaling(string pool) => this.RequirePool(pool).EvaluateAutoscaling();
+    internal void EvaluatePoolAutoscaling(string pool) => this[pool].EvaluateAutoscaling();
 
-    internal int ReadLiveGrants(string pool) => this.RequirePool(pool).CurrentLiveGrants;
+    internal int ReadLiveGrants(string pool) => this[pool].CurrentLiveGrants;
 
-    internal LocalPool GetPoolForTest(string pool) => this.RequirePool(pool);
+    internal LocalPool GetPoolForTest(string pool) => this[pool];
 
-    private LocalPool RequirePool(string pool)
+    /// <summary>Borrows a compiled pool. Its lifetime belongs to this dispatcher.</summary>
+    private LocalPool this[string pool]
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(pool);
-        return this.pools.TryGetValue(pool, out var queue)
-            ? queue
-            : throw new ArgumentException("The dispatcher has no compiled pool with this key.", nameof(pool));
+        get
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(pool);
+            return this.pools.TryGetValue(pool, out var queue)
+                ? queue
+                : throw new ArgumentException("The dispatcher has no compiled pool with this key.", nameof(pool));
+        }
     }
 
     private LocalPoolLimits CheckLimits(PoolDefinition pool, IReadOnlyDictionary<string, LocalPoolLimits> limits)

@@ -88,7 +88,7 @@ public sealed partial class LocalDispatcher
             foreach (var job in this.batchQueues.Keys)
                 this.pools[this.jobs[job].Pool].PrepareBatchDrain();
             this.passes?.Dispose();
-            var queues = Task.WhenAll(this.batchQueues.Values.Select(static queue => queue.DisposeAsync().AsTask()));
+            var queues = TrackedLoopOwner.DisposeAllAsync(this.batchQueues.Values);
             return this.scheduleRuns is null ? queues : Task.WhenAll(queues, this.scheduleRuns.DisposeAsync().AsTask());
         }
     }

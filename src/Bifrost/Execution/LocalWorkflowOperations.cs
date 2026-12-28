@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
@@ -73,12 +74,18 @@ internal sealed class LocalWorkflowRegistry(
             : null;
     }
 
-    internal LocalWorkflowEntry? Find<TState>(WorkflowHandle<TState> handle, WorkflowRunId id)
+    internal bool TryFind<TState>(WorkflowHandle<TState> handle, WorkflowRunId id, [NotNullWhen(true)] out LocalWorkflowEntry? entry)
     {
         lock (this.gate)
         {
             ObjectDisposedException.ThrowIf(this.shutdown is not null, this);
-            return this.runs.TryGetValue(id, out var entry) && handle.Equals(entry.Handle) ? entry : null;
+            if (this.runs.TryGetValue(id, out entry) && handle.Equals(entry.Handle))
+            {
+                return true;
+            }
+
+            entry = null;
+            return false;
         }
     }
 
@@ -142,8 +149,7 @@ internal sealed class LocalWorkflowRegistry(
     {
         lock (this.gate)
         {
-            var drain = TrackedLoopOwner.StopOnceAsync(ref this.shutdown, this.runs.Values,
-                static runs => Task.WhenAll(runs.Select(static entry => entry.DisposeAsync().AsTask())));
+            var drain = TrackedLoopOwner.StopOnceAsync(ref this.shutdown, this.runs.Values, TrackedLoopOwner.DisposeAllAsync);
             return this.runs.Values.Any(static entry => entry.Lifetime.InOperation) ? Task.CompletedTask : drain;
         }
     }
@@ -206,7 +212,7 @@ internal sealed class LocalWorkflowClient(
         ArgumentNullException.ThrowIfNull(workflow);
         ArgumentNullException.ThrowIfNull(id);
         cancellationToken.ThrowIfCancellationRequested();
-        return registry.Find(workflow, id) is { } entry &&
+        return registry.TryFind(workflow, id, out var entry) &&
             await this.AllowsAsync(entry.Identity, WorkflowRunOperation.Connect, cancellationToken)
             ? registry.Bind<TState>(entry, this)
             : null;

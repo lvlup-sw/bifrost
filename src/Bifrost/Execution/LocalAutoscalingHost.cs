@@ -61,8 +61,7 @@ internal sealed partial class LocalAutoscalingHost(LocalDispatcher dispatcher, I
     {
         lock (this.gate)
         {
-            return TrackedLoopOwner.StopOnceAsync(ref this.stopped, this.timers,
-                static timers => Task.WhenAll(timers.Select(static timer => timer.DisposeAsync().AsTask())));
+            return TrackedLoopOwner.StopOnceAsync(ref this.stopped, this.timers, TrackedLoopOwner.DisposeAllAsync);
         }
     }
 }

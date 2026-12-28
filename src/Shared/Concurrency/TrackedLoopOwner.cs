@@ -6,6 +6,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -179,17 +180,31 @@ internal sealed class TrackedLoopOwner : IAsyncDisposable
     {
         while (true)
         {
-            await this.WhenAllAsync();
-            lock (this.gate)
+            await this.WhenAllAsync().ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            if (this.CompletedDrain() is not { } completed)
             {
-                this.loops.RemoveAll(static operation => operation.IsCompletedSuccessfully);
-                if (this.loops.Count == 0)
-                {
-                    return;
-                }
+                continue;
             }
+
+            await completed;
+            return;
         }
     }
+
+    /// <summary>Include finished retries as well as their parents when reporting faults.</summary>
+    private Task? CompletedDrain()
+    {
+        lock (this.gate)
+        {
+            this.loops.RemoveAll(static operation => operation.IsCompletedSuccessfully);
+            return this.loops.Exists(static operation => !operation.IsCompleted) ? null : this.WhenAllAsync();
+        }
+    }
+
+    /// <summary>Starts every disposal even if an earlier owner fails before returning its value task.</summary>
+    internal static Task DisposeAllAsync<T>(IEnumerable<T> owners)
+        where T : IAsyncDisposable =>
+        Task.WhenAll(owners.Select(static async owner => await owner.DisposeAsync()));
 
     /// <summary>
     /// Waits for a free slot before a single producer starts another operation. A completed fault
