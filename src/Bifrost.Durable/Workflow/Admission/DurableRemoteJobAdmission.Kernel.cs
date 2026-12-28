@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Collections;
 using Bifrost.Contracts;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Recovery;
@@ -307,12 +308,13 @@ internal sealed partial class DurableRemoteJobAdmission
             activations,
             dispatchRoutes,
             transactions.TerminalMessages,
-            () => transactions.Clock.GetUtcNow(),
-            (commit, token) => transactions.ExecuteScopedAsync(
+            transactions.Clock,
+            (transactions, intent.InvocationId, row.Tenant, row.Scope),
+            static (state, commit, token) => state.transactions.ExecuteScopedAsync(
                 ExecutionTransaction.Outcome,
-                intent.InvocationId,
+                state.InvocationId,
                 null,
-                new RecoveryScope(row.Tenant, row.Scope),
+                new RecoveryScope(state.Tenant, state.Scope),
                 commit, static async (commit, context, scopedToken) =>
                 {
                     var committed = await EmbeddedWorkflowKernelStore.CommitKernelWorkStopAsync(context.Transaction, commit, scopedToken);
@@ -420,7 +422,6 @@ internal sealed partial class DurableRemoteJobAdmission
         RemoteJobPrincipal principal,
         RetainedWorkSelection selection,
         Guid workId,
-        Func<JobKeyV1, ValueTask<bool>> allows,
         Dictionary<long, bool> granted,
         CancellationToken cancellationToken)
     {
@@ -430,13 +431,7 @@ internal sealed partial class DurableRemoteJobAdmission
             return null;
         }
 
-        long version = found.Intent.Job.Version;
-        if (!granted.TryGetValue(version, out bool allowed))
-        {
-            allowed = await allows(selection.Job with { Version = version });
-            granted[version] = allowed;
-        }
-
+        bool allowed = await this.AllowsVersionAsync(principal, selection, granted, found.Intent.Job.Version, cancellationToken);
         if (!allowed || found.Work.AdmittedAt < selection.AdmittedFrom || found.Work.AdmittedAt >= selection.AdmittedBefore)
         {
             return null;
@@ -451,7 +446,6 @@ internal sealed partial class DurableRemoteJobAdmission
         AllocationReceipt? afterCursor,
         List<JobStatusV1> existingVisible,
         bool hasMoreDocuments,
-        Func<JobKeyV1, ValueTask<bool>> allows,
         Dictionary<long, bool> granted,
         CancellationToken cancellationToken)
     {
@@ -491,7 +485,7 @@ internal sealed partial class DurableRemoteJobAdmission
                 }
 
                 long version = intent.Job.Version;
-                var allowed = await ProcessKWorkAsync(selection, allows, granted, version);
+                var allowed = await this.AllowsVersionAsync(principal, selection, granted, version, cancellationToken);
 
                 if (!allowed)
                 {
@@ -505,7 +499,8 @@ internal sealed partial class DurableRemoteJobAdmission
                     continue;
                 }
 
-                if (ProcessKWork(selection, kernelVisible, ref hasMoreKernel))
+                hasMoreKernel = kernelVisible.Count == selection.Limit;
+                if (hasMoreKernel)
                 {
                     break;
                 }
@@ -582,35 +577,6 @@ internal sealed partial class DurableRemoteJobAdmission
 
         Guid? nextAfter = hasMore && take > 0 ? combined[take - 1].WorkId : null;
         return new(pageItems, nextAfter);
-
-        static bool ProcessKWork(
-            RetainedWorkSelection selection,
-            List<(DateTimeOffset AdmittedAt, Guid WorkId, JobStatusV1 Status)> kernelVisible,
-            ref bool hasMoreKernel)
-        {
-            if (!(kernelVisible.Count == selection.Limit))
-            {
-                return false;
-            }
-
-            hasMoreKernel = true;
-            return true;
-        }
-
-        static async ValueTask<bool> ProcessKWorkAsync(
-            RetainedWorkSelection selection,
-            Func<JobKeyV1, ValueTask<bool>> allows,
-            Dictionary<long, bool> granted,
-            long version)
-        {
-            if (!granted.TryGetValue(version, out bool allowed))
-            {
-                allowed = await allows(selection.Job with { Version = version });
-                granted[version] = allowed;
-            }
-
-            return allowed;
-        }
     }
 
     private bool SelectionContainsKernelWork(RetainedWorkSelection selection, ResolvedKernelWork work, DispatchIntent intent)
@@ -689,40 +655,35 @@ internal sealed partial class DurableRemoteJobAdmission
             EdgeKind kind,
             string targetDispatchNode)
         {
-            var visited = new HashSet<string>(StringComparer.Ordinal);
-            var queue = new Queue<string>();
+            using var walk = BoundedGraphWalk<string>.Create(StringComparer.Ordinal, initialCapacity: Math.Max(8, table.Nodes.Count));
             foreach (var edge in dispatchNode.Edges)
             {
-                if (edge is not null &&
-                    edge.Kind == kind &&
-                    edge.Target is { } target &&
-                    visited.Add(target))
+                if (edge is not null && edge.Kind == kind && edge.Target is { } target)
                 {
-                    queue.Enqueue(target);
+                    walk.TryEnqueue(target);
                 }
             }
 
-            while (queue.TryDequeue(out string? current))
+            while (walk.TryDequeueBfs(out string? current))
             {
                 if (string.Equals(current, targetDispatchNode, StringComparison.Ordinal))
                 {
                     return true;
                 }
 
-                if (!table.Nodes.TryGetValue(current, out var node) ||
-                    node.Kind is NodeKind.Dispatch or NodeKind.End)
+                if (!table.Nodes.TryGetValue(current, out var node) || node.Kind is NodeKind.Dispatch or NodeKind.End)
                 {
                     continue;
                 }
 
                 foreach (var edge in node.Edges)
                 {
-                    if (!(edge?.Target is { } nextTarget && visited.Add(nextTarget)))
+                    if (edge?.Target is not { } nextTarget)
                     {
                         continue;
                     }
 
-                    queue.Enqueue(nextTarget);
+                    walk.TryEnqueue(nextTarget);
                 }
             }
 

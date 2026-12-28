@@ -2227,7 +2227,7 @@ internal static partial class EmbeddedWorkflowKernelStore
     /// A run that moved between the snapshot and the commit is planned again from a new snapshot.
     /// </summary>
     /// <returns>The status of the stop, and the plan and outcome of a stop that this call committed.</returns>
-    internal static async Task<KernelWorkStopResult> StopKernelWorkAsync(
+    internal static async Task<KernelWorkStopResult> StopKernelWorkAsync<TState>(
         NpgsqlDataSource dataSource,
         string serviceSchema,
         string tenant,
@@ -2243,8 +2243,9 @@ internal static partial class EmbeddedWorkflowKernelStore
         WorkflowActivationCatalog activations,
         DurableDispatchRoutes? routes,
         DurableTerminalMessages? terminalMessages,
-        Func<DateTimeOffset> now,
-        Func<KernelWorkStopPlan.Commit, CancellationToken, Task<(WorkflowKernel.WaitInputCode Code, DateTimeOffset RecordedAt, KernelAppliedTransitionOutcome? Applied)>> commitInTransaction,
+        TimeProvider clock,
+        TState state,
+        Func<TState, KernelWorkStopPlan.Commit, CancellationToken, Task<(WorkflowKernel.WaitInputCode Code, DateTimeOffset RecordedAt, KernelAppliedTransitionOutcome? Applied)>> commitInTransaction,
         CancellationToken cancellationToken,
         string? expectedEffectScope = null)
     {
@@ -2252,14 +2253,14 @@ internal static partial class EmbeddedWorkflowKernelStore
         {
             var snapshot = await ReadKernelWorkStopSnapshotAsync(dataSource, serviceSchema, tenant, workflowName, workflowVersion, scope, workId, cancellationToken);
             var plan = PlanKernelWorkStop(
-                snapshot, serviceSchema, tenant, workId, decisionId, expectedRevision, actor, reason, stoppedIntent, activations, routes, terminalMessages, now(), expectedEffectScope);
+                snapshot, serviceSchema, tenant, workId, decisionId, expectedRevision, actor, reason, stoppedIntent, activations, routes, terminalMessages, clock.GetUtcNow(), expectedEffectScope);
             if (plan is KernelWorkStopPlan.Answered answered)
             {
                 return new KernelWorkStopResult(answered.Status, answered.RecordedAt, answered.CommittedRevision, answered.Actor, answered.Reason);
             }
 
             var commit = (KernelWorkStopPlan.Commit)plan;
-            var (code, recordedAt, applied) = await commitInTransaction(commit, cancellationToken);
+            var (code, recordedAt, applied) = await commitInTransaction(state, commit, cancellationToken);
             switch (code)
             {
                 case WorkflowKernel.WaitInputCode.Applied:
