@@ -55,7 +55,7 @@ public sealed class WorkflowStoreUpgradeTests
 
         var refused = await Assert.ThrowsAsync<InvalidOperationException>(async () => await ServerWorkflowRuntime.InitializeStorageAsync(source));
         await Assert.That(refused).IsNotNull();
-        await Assert.That(refused.Message).Contains("A server start does not upgrade it");
+        await Assert.That(TestValue.Required(refused).Message).Contains("A server start does not upgrade it");
         await ApplyCurrentAsync(source, "workflow");
         await ServerWorkflowRuntime.InitializeStorageAsync(source);
         await ServerWorkflowRuntime.InitializeStorageAsync(source);
@@ -172,7 +172,7 @@ public sealed class WorkflowStoreUpgradeTests
                 }));
 
         await Assert.That(error).IsNotNull();
-        await Assert.That(error.Message).Contains("sent 2 exchanges");
+        await Assert.That(TestValue.Required(error).Message).Contains("sent 2 exchanges");
     }
 
     private static async Task InstallReleasedStoreAsync(NpgsqlDataSource source, string migration = LastReleasedMigration)

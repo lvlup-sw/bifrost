@@ -239,10 +239,11 @@ public sealed partial class ServerDeploymentRegistryTests
 
         var refusal = await Assert.ThrowsAsync<DeploymentPreflightException>(async () =>
             await registry.RegisterDeploymentAsync(PortableTenant, new ServerRegisterDeploymentRequest { DeploymentId = "dep-child-graph", BaseUri = refusedWorker.BaseUri }));
-        await Assert.That(refusal!.Message).Contains("is a subworkflow");
+        await Assert.That(TestValue.Required(refusal).Message).Contains("is a subworkflow");
         await Assert.That(() => runtime.RegisterCompiledService("dep-child-in-process", withChild)).Throws<DeploymentPreflightException>();
-        await Assert.That(() => registry.RegisterDeploymentAsync(
-            PortableTenant, new ServerRegisterDeploymentRequest { DeploymentId = "program:forged", BaseUri = refusedWorker.BaseUri }).AsTask()).Throws<DeploymentPreflightException>();
+        await Assert.ThrowsAsync<DeploymentPreflightException>(async () =>
+            await registry.RegisterDeploymentAsync(
+                PortableTenant, new ServerRegisterDeploymentRequest { DeploymentId = "program:forged", BaseUri = refusedWorker.BaseUri }));
 
         await using var acceptedWorker = await StartSdkWorkerAsync("plain-graph", builder => builder
             .AddPortableServiceJson(BuildRoutedServiceJson())
