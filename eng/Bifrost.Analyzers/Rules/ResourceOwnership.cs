@@ -80,10 +80,32 @@ internal sealed class ResourceOwnership
         }
 
         return IsBorrowedService(invocation)
+            || this.IsDictionaryRead(invocation.TargetMethod)
             || this.IsOptionsReceiver(invocation.TargetMethod, context)
             || ReturnsReceiver(invocation)
             || IsAtomicRead(invocation.TargetMethod)
             || this.IsBorrowingHelper(invocation.TargetMethod.OriginalDefinition, context);
+    }
+
+    // Only the two-argument BCL lookup is a pure dictionary read. The fallback overload can return
+    // a freshly acquired resource and an unrelated extension may create a value even on a missing key.
+    private bool IsDictionaryRead(IMethodSymbol method)
+    {
+        if (method.Name != "GetValueOrDefault" || !method.IsExtensionMethod || method.Arity != 2
+            || method.Parameters.Length != 2 || !method.DeclaringSyntaxReferences.IsEmpty
+            || !SymbolEqualityComparer.Default.Equals(method.ContainingAssembly, this.symbols.Dictionary?.ContainingAssembly)
+            || !BfiSymbolCache.IsOriginal(method.ContainingType, this.symbols.Type("System.Collections.Generic.CollectionExtensions")))
+        {
+            return false;
+        }
+
+        var signature = method.OriginalDefinition;
+        return signature.Parameters[0].Type is INamedTypeSymbol { Arity: 2 } dictionary
+            && BfiSymbolCache.IsOriginal(dictionary, this.symbols.Type("System.Collections.Generic.IReadOnlyDictionary`2"))
+            && SymbolEqualityComparer.Default.Equals(dictionary.TypeArguments[0], signature.TypeParameters[0])
+            && SymbolEqualityComparer.Default.Equals(dictionary.TypeArguments[1], signature.TypeParameters[1])
+            && SymbolEqualityComparer.Default.Equals(signature.Parameters[1].Type, signature.TypeParameters[0])
+            && SymbolEqualityComparer.Default.Equals(signature.ReturnType, signature.TypeParameters[1]);
     }
 
     // Quartz creates one scheduler per factory. The host shuts it down after all hosted jobs stop.
