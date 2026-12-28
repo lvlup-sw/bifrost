@@ -1,4 +1,4 @@
-using System.Buffers;
+using Bifrost.Buffers;
 
 using Microsoft.Extensions.Logging;
 
@@ -137,9 +137,7 @@ internal sealed class OntologyQueryService : IOntologyQuery
 
         if (implementsInterface is not null)
         {
-            result = result.Where(ot =>
-                ot.ImplementedInterfaces.Any(i =>
-                    i.Name == implementsInterface || i.InterfaceType.Name == implementsInterface));
+            result = result.Where(ot => ImplementsNamedInterface(ot, implementsInterface));
         }
 
         var matched = result.ToList();
@@ -155,6 +153,20 @@ internal sealed class OntologyQueryService : IOntologyQuery
         }
 
         return matched.AsReadOnly();
+    }
+
+    private static bool ImplementsNamedInterface(ObjectTypeDescriptor ot, string interfaceName)
+    {
+        for (var i = 0; i < ot.ImplementedInterfaces.Count; i++)
+        {
+            var candidate = ot.ImplementedInterfaces[i];
+            if (candidate.Name == interfaceName || candidate.InterfaceType.Name == interfaceName)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public IReadOnlyList<ActionDescriptor> GetActions(string objectType)
@@ -604,107 +616,200 @@ internal sealed class OntologyQueryService : IOntologyQuery
         var ot = graph.GetObjectType(current.Domain, current.ObjectTypeName);
         if (ot is not null)
         {
-            for (var i = 0; i < ot.Links.Count; i++)
-            {
-                var neighbor = new OntologyNodeRef { Domain = ot.DomainName, ObjectTypeName = ot.Links[i].TargetTypeName };
-                if (seen.Add(neighbor))
-                {
-                    (transitivelyAffected ??= new List<OntologyNodeRef>()).Add(neighbor);
-                    frontier.Enqueue((neighbor, nextDepth));
-                }
-            }
-
-            for (var i = 0; i < ot.Properties.Count; i++)
-            {
-                var prop = ot.Properties[i];
-                var sources = prop.TransitiveDerivedFrom.Count > 0
-                    ? prop.TransitiveDerivedFrom
-                    : prop.DerivedFrom;
-
-                for (var s = 0; s < sources.Count; s++)
-                {
-                    var src = sources[s];
-                    if (src.Kind != DerivationSourceKind.External
-                        || src.ExternalDomain is null
-                        || src.ExternalObjectType is null)
-                    {
-                        continue;
-                    }
-
-                    var derivedNeighbor = new OntologyNodeRef { Domain = src.ExternalDomain, ObjectTypeName = src.ExternalObjectType };
-                    if (seen.Add(derivedNeighbor))
-                    {
-                        (transitivelyAffected ??= new List<OntologyNodeRef>()).Add(derivedNeighbor);
-                        if (!string.Equals(src.ExternalDomain, current.Domain, StringComparison.Ordinal))
-                        {
-                            (crossHops ??= new List<CrossDomainHop>()).Add(new CrossDomainHop(
-                                FromDomain: current.Domain,
-                                ToDomain: src.ExternalDomain,
-                                SourceNode: new OntologyNodeRef { Domain = current.Domain, ObjectTypeName = current.ObjectTypeName },
-                                TargetNode: derivedNeighbor));
-                        }
-
-                        frontier.Enqueue((derivedNeighbor, nextDepth));
-                    }
-                }
-            }
-
-            for (var i = 0; i < ot.Actions.Count; i++)
-            {
-                var posts = ot.Actions[i].Postconditions;
-                for (var p = 0; p < posts.Count; p++)
-                {
-                    var targetTypeName = posts[p].TargetTypeName;
-                    if (string.IsNullOrEmpty(targetTypeName))
-                    {
-                        continue;
-                    }
-
-                    var neighbor = new OntologyNodeRef { Domain = ot.DomainName, ObjectTypeName = targetTypeName };
-                    if (seen.Add(neighbor))
-                    {
-                        (transitivelyAffected ??= new List<OntologyNodeRef>()).Add(neighbor);
-                        frontier.Enqueue((neighbor, nextDepth));
-                    }
-                }
-            }
+            ExpandSameDomainLinks(ot, nextDepth, seen, frontier, ref transitivelyAffected);
+            ExpandDerivedPropertyNeighbors(current, ot, nextDepth, seen, frontier, ref transitivelyAffected, ref crossHops);
+            ExpandPostconditionNeighbors(ot, nextDepth, seen, frontier, ref transitivelyAffected);
         }
 
+        ExpandCrossDomainLinkNeighbors(current, nextDepth, seen, frontier, ref transitivelyAffected, ref crossHops);
+    }
+
+    private static void ExpandSameDomainLinks(
+        ObjectTypeDescriptor ot,
+        int nextDepth,
+        HashSet<OntologyNodeRef> seen,
+        Queue<(OntologyNodeRef Node, int Depth)> frontier,
+        ref List<OntologyNodeRef>? transitivelyAffected)
+    {
+        for (var i = 0; i < ot.Links.Count; i++)
+        {
+            var neighbor = new OntologyNodeRef { Domain = ot.DomainName, ObjectTypeName = ot.Links[i].TargetTypeName };
+            TryEnqueueBlastNeighbor(neighbor, nextDepth, seen, frontier, ref transitivelyAffected);
+        }
+    }
+
+    private static void ExpandDerivedPropertyNeighbors(
+        OntologyNodeRef current,
+        ObjectTypeDescriptor ot,
+        int nextDepth,
+        HashSet<OntologyNodeRef> seen,
+        Queue<(OntologyNodeRef Node, int Depth)> frontier,
+        ref List<OntologyNodeRef>? transitivelyAffected,
+        ref List<CrossDomainHop>? crossHops)
+    {
+        for (var i = 0; i < ot.Properties.Count; i++)
+        {
+            var prop = ot.Properties[i];
+            var sources = prop.TransitiveDerivedFrom.Count > 0
+                ? prop.TransitiveDerivedFrom
+                : prop.DerivedFrom;
+            ExpandDerivationSources(current, sources, nextDepth, seen, frontier, ref transitivelyAffected, ref crossHops);
+        }
+    }
+
+    private static void ExpandDerivationSources(
+        OntologyNodeRef current,
+        IReadOnlyList<DerivationSource> sources,
+        int nextDepth,
+        HashSet<OntologyNodeRef> seen,
+        Queue<(OntologyNodeRef Node, int Depth)> frontier,
+        ref List<OntologyNodeRef>? transitivelyAffected,
+        ref List<CrossDomainHop>? crossHops)
+    {
+        for (var s = 0; s < sources.Count; s++)
+        {
+            var src = sources[s];
+            if (src.Kind != DerivationSourceKind.External
+                || src.ExternalDomain is null
+                || src.ExternalObjectType is null)
+            {
+                continue;
+            }
+
+            var derivedNeighbor = new OntologyNodeRef { Domain = src.ExternalDomain, ObjectTypeName = src.ExternalObjectType };
+            if (!TryEnqueueBlastNeighbor(derivedNeighbor, nextDepth, seen, frontier, ref transitivelyAffected))
+            {
+                continue;
+            }
+
+            if (!string.Equals(src.ExternalDomain, current.Domain, StringComparison.Ordinal))
+            {
+                (crossHops ??= new List<CrossDomainHop>()).Add(new CrossDomainHop(
+                    FromDomain: current.Domain,
+                    ToDomain: src.ExternalDomain,
+                    SourceNode: new OntologyNodeRef { Domain = current.Domain, ObjectTypeName = current.ObjectTypeName },
+                    TargetNode: derivedNeighbor));
+            }
+        }
+    }
+
+    private static void ExpandPostconditionNeighbors(
+        ObjectTypeDescriptor ot,
+        int nextDepth,
+        HashSet<OntologyNodeRef> seen,
+        Queue<(OntologyNodeRef Node, int Depth)> frontier,
+        ref List<OntologyNodeRef>? transitivelyAffected)
+    {
+        for (var i = 0; i < ot.Actions.Count; i++)
+        {
+            ExpandActionPostconditions(ot.DomainName, ot.Actions[i].Postconditions, nextDepth, seen, frontier, ref transitivelyAffected);
+        }
+    }
+
+    private static void ExpandActionPostconditions(
+        string domainName,
+        IReadOnlyList<ActionPostcondition> posts,
+        int nextDepth,
+        HashSet<OntologyNodeRef> seen,
+        Queue<(OntologyNodeRef Node, int Depth)> frontier,
+        ref List<OntologyNodeRef>? transitivelyAffected)
+    {
+        for (var p = 0; p < posts.Count; p++)
+        {
+            var targetTypeName = posts[p].TargetTypeName;
+            if (string.IsNullOrEmpty(targetTypeName))
+            {
+                continue;
+            }
+
+            var neighbor = new OntologyNodeRef { Domain = domainName, ObjectTypeName = targetTypeName };
+            TryEnqueueBlastNeighbor(neighbor, nextDepth, seen, frontier, ref transitivelyAffected);
+        }
+    }
+
+    private void ExpandCrossDomainLinkNeighbors(
+        OntologyNodeRef current,
+        int nextDepth,
+        HashSet<OntologyNodeRef> seen,
+        Queue<(OntologyNodeRef Node, int Depth)> frontier,
+        ref List<OntologyNodeRef>? transitivelyAffected,
+        ref List<CrossDomainHop>? crossHops)
+    {
         for (var i = 0; i < graph.CrossDomainLinks.Count; i++)
         {
             var link = graph.CrossDomainLinks[i];
-            if (link.SourceDomain == current.Domain
-                && link.SourceObjectType.Name == current.ObjectTypeName)
+            if (link.SourceDomain == current.Domain && link.SourceObjectType.Name == current.ObjectTypeName)
             {
                 var target = new OntologyNodeRef { Domain = link.TargetDomain, ObjectTypeName = link.TargetObjectType.Name };
-                if (seen.Add(target))
-                {
-                    (transitivelyAffected ??= new List<OntologyNodeRef>()).Add(target);
-                    (crossHops ??= new List<CrossDomainHop>()).Add(new CrossDomainHop(
-                        FromDomain: link.SourceDomain,
-                        ToDomain: link.TargetDomain,
-                        SourceNode: new OntologyNodeRef { Domain = link.SourceDomain, ObjectTypeName = link.SourceObjectType.Name },
-                        TargetNode: target));
-                    frontier.Enqueue((target, nextDepth));
-                }
+                EnqueueCrossDomainHop(
+                    link.SourceDomain,
+                    link.TargetDomain,
+                    new OntologyNodeRef { Domain = link.SourceDomain, ObjectTypeName = link.SourceObjectType.Name },
+                    target,
+                    nextDepth,
+                    seen,
+                    frontier,
+                    ref transitivelyAffected,
+                    ref crossHops);
             }
 
-            if (link.TargetDomain == current.Domain
-                && link.TargetObjectType.Name == current.ObjectTypeName)
+            if (link.TargetDomain != current.Domain || link.TargetObjectType.Name != current.ObjectTypeName)
             {
-                var source = new OntologyNodeRef { Domain = link.SourceDomain, ObjectTypeName = link.SourceObjectType.Name };
-                if (seen.Add(source))
-                {
-                    (transitivelyAffected ??= new List<OntologyNodeRef>()).Add(source);
-                    (crossHops ??= new List<CrossDomainHop>()).Add(new CrossDomainHop(
-                        FromDomain: link.TargetDomain,
-                        ToDomain: link.SourceDomain,
-                        SourceNode: new OntologyNodeRef { Domain = link.TargetDomain, ObjectTypeName = link.TargetObjectType.Name },
-                        TargetNode: source));
-                    frontier.Enqueue((source, nextDepth));
-                }
+                continue;
             }
+
+            var source = new OntologyNodeRef { Domain = link.SourceDomain, ObjectTypeName = link.SourceObjectType.Name };
+            EnqueueCrossDomainHop(
+                link.TargetDomain,
+                link.SourceDomain,
+                new OntologyNodeRef { Domain = link.TargetDomain, ObjectTypeName = link.TargetObjectType.Name },
+                source,
+                nextDepth,
+                seen,
+                frontier,
+                ref transitivelyAffected,
+                ref crossHops);
         }
+    }
+
+    private static bool TryEnqueueBlastNeighbor(
+        OntologyNodeRef neighbor,
+        int nextDepth,
+        HashSet<OntologyNodeRef> seen,
+        Queue<(OntologyNodeRef Node, int Depth)> frontier,
+        ref List<OntologyNodeRef>? transitivelyAffected)
+    {
+        if (!seen.Add(neighbor))
+        {
+            return false;
+        }
+
+        (transitivelyAffected ??= new List<OntologyNodeRef>()).Add(neighbor);
+        frontier.Enqueue((neighbor, nextDepth));
+        return true;
+    }
+
+    private static void EnqueueCrossDomainHop(
+        string fromDomain,
+        string toDomain,
+        OntologyNodeRef sourceNode,
+        OntologyNodeRef targetNode,
+        int nextDepth,
+        HashSet<OntologyNodeRef> seen,
+        Queue<(OntologyNodeRef Node, int Depth)> frontier,
+        ref List<OntologyNodeRef>? transitivelyAffected,
+        ref List<CrossDomainHop>? crossHops)
+    {
+        if (!TryEnqueueBlastNeighbor(targetNode, nextDepth, seen, frontier, ref transitivelyAffected))
+        {
+            return;
+        }
+
+        (crossHops ??= new List<CrossDomainHop>()).Add(new CrossDomainHop(
+            FromDomain: fromDomain,
+            ToDomain: toDomain,
+            SourceNode: sourceNode,
+            TargetNode: targetNode));
     }
 
     public IReadOnlyList<PatternViolation> DetectPatternViolations(
@@ -793,48 +898,39 @@ internal sealed class OntologyQueryService : IOntologyQuery
 
         if (items.Length <= 32)
         {
-            for (var i = 1; i < items.Length; i++)
-            {
-                var current = items[i];
-                var j = i;
-                while (j > 0 && comparer.Compare(current, items[j - 1]) < 0)
-                {
-                    items[j] = items[j - 1];
-                    j--;
-                }
-
-                items[j] = current;
-            }
-
+            InsertionSort(items, comparer);
             return;
         }
 
         var count = items.Length;
-        var rented = ArrayPool<(T Item, int Index)>.Shared.Rent(count);
-        var populated = 0;
-        try
+        using var lease = PooledArrayLease<(T Item, int Index)>.Rent(count);
+        var span = lease.Span;
+        for (var i = 0; i < count; i++)
         {
-            var span = rented.AsSpan(0, count);
-            for (var i = 0; i < count; i++)
-            {
-                span[i] = (items[i], i);
-                populated = i + 1;
-            }
-
-            span.Sort(new IndexedOrderComparer<T, TComparer>(comparer));
-            for (var i = 0; i < count; i++)
-            {
-                items[i] = span[i].Item;
-            }
+            span[i] = (items[i], i);
         }
-        finally
+
+        span.Sort(new IndexedOrderComparer<T, TComparer>(comparer));
+        for (var i = 0; i < count; i++)
         {
-            if (populated > 0)
+            items[i] = span[i].Item;
+        }
+    }
+
+    private static void InsertionSort<T, TComparer>(Span<T> items, TComparer comparer)
+        where TComparer : struct, IComparer<T>
+    {
+        for (var i = 1; i < items.Length; i++)
+        {
+            var current = items[i];
+            var j = i;
+            while (j > 0 && comparer.Compare(current, items[j - 1]) < 0)
             {
-                rented.AsSpan(0, populated).Clear();
+                items[j] = items[j - 1];
+                j--;
             }
 
-            ArrayPool<(T Item, int Index)>.Shared.Return(rented);
+            items[j] = current;
         }
     }
 
@@ -1160,19 +1256,37 @@ internal sealed class OntologyQueryService : IOntologyQuery
 
                 foreach (var argName in action.Arguments.Keys)
                 {
-                    var prop = ot.Properties.FirstOrDefault(p =>
-                        string.Equals(p.Name, argName, StringComparison.Ordinal));
-
-                    if (prop is { IsComputed: true })
+                    if (!IsComputedProperty(ot, argName, out var computedName))
                     {
-                        yield return new PatternViolation(
-                            PatternName: "Computed.Write",
-                            Description: $"Action '{action.ActionName}' on '{ot.Name}' attempts to write computed property '{prop.Name}'.",
-                            Subject: action.Subject,
-                            Severity: ViolationSeverity.Error);
+                        continue;
                     }
+
+                    yield return new PatternViolation(
+                        PatternName: "Computed.Write",
+                        Description: $"Action '{action.ActionName}' on '{ot.Name}' attempts to write computed property '{computedName}'.",
+                        Subject: action.Subject,
+                        Severity: ViolationSeverity.Error);
                 }
             }
+        }
+
+        private static bool IsComputedProperty(
+            ObjectTypeDescriptor ot,
+            string argumentName,
+            out string propertyName)
+        {
+            for (var i = 0; i < ot.Properties.Count; i++)
+            {
+                var prop = ot.Properties[i];
+                if (string.Equals(prop.Name, argumentName, StringComparison.Ordinal) && prop.IsComputed)
+                {
+                    propertyName = prop.Name;
+                    return true;
+                }
+            }
+
+            propertyName = string.Empty;
+            return false;
         }
     }
 
@@ -1200,9 +1314,7 @@ internal sealed class OntologyQueryService : IOntologyQuery
                     continue;
                 }
 
-                var descriptor = ot.Actions.FirstOrDefault(a =>
-                    string.Equals(a.Name, action.ActionName, StringComparison.Ordinal));
-
+                var descriptor = FindActionDescriptor(ot, action.ActionName);
                 if (descriptor is null)
                 {
                     continue;
@@ -1210,45 +1322,97 @@ internal sealed class OntologyQueryService : IOntologyQuery
 
                 foreach (var post in descriptor.Postconditions)
                 {
-                    if (post.Kind != PostconditionKind.CreatesLink || post.LinkName is null)
+                    if (CheckPostconditionExtensionPoint(graph, ot, action, post) is not { } violation)
                     {
                         continue;
                     }
 
-                    var link = ot.Links.FirstOrDefault(l =>
-                        string.Equals(l.Name, post.LinkName, StringComparison.Ordinal));
-
-                    var targetTypeName = link?.TargetTypeName ?? post.TargetTypeName;
-                    if (targetTypeName is null)
-                    {
-                        continue;
-                    }
-
-                    var target = graph.GetObjectType(ot.DomainName, targetTypeName);
-
-                    if (target is null || target.ExternalLinkExtensionPoints.Count == 0)
-                    {
-                        continue;
-                    }
-
-                    var sourceInterfaces = ot.ImplementedInterfaces
-                        .Select(i => i.Name)
-                        .ToHashSet(StringComparer.Ordinal);
-
-                    var matches = target.ExternalLinkExtensionPoints.Any(ep =>
-                        ep.RequiredSourceInterface is null
-                        || sourceInterfaces.Contains(ep.RequiredSourceInterface));
-
-                    if (!matches)
-                    {
-                        yield return new PatternViolation(
-                            PatternName: "Link.MissingExtensionPoint",
-                            Description: $"Action '{action.ActionName}' creates link '{post.LinkName}' to '{target.Name}' but source '{ot.Name}' does not satisfy any ExternalLinkExtensionPoint.",
-                            Subject: action.Subject,
-                            Severity: ViolationSeverity.Error);
-                    }
+                    yield return violation;
                 }
             }
+        }
+
+        private static ActionDescriptor? FindActionDescriptor(ObjectTypeDescriptor ot, string actionName)
+        {
+            for (var i = 0; i < ot.Actions.Count; i++)
+            {
+                if (string.Equals(ot.Actions[i].Name, actionName, StringComparison.Ordinal))
+                {
+                    return ot.Actions[i];
+                }
+            }
+
+            return null;
+        }
+
+        private static PatternViolation? CheckPostconditionExtensionPoint(
+            OntologyGraph graph,
+            ObjectTypeDescriptor ot,
+            ProposedAction action,
+            ActionPostcondition post)
+        {
+            if (post.Kind != PostconditionKind.CreatesLink || post.LinkName is null)
+            {
+                return null;
+            }
+
+            var targetTypeName = FindLinkTargetTypeName(ot, post.LinkName) ?? post.TargetTypeName;
+            if (targetTypeName is null)
+            {
+                return null;
+            }
+
+            var target = graph.GetObjectType(ot.DomainName, targetTypeName);
+            if (target is null || target.ExternalLinkExtensionPoints.Count == 0)
+            {
+                return null;
+            }
+
+            if (SatisfiesAnyExtensionPoint(ot, target.ExternalLinkExtensionPoints))
+            {
+                return null;
+            }
+
+            return new PatternViolation(
+                PatternName: "Link.MissingExtensionPoint",
+                Description: $"Action '{action.ActionName}' creates link '{post.LinkName}' to '{target.Name}' but source '{ot.Name}' does not satisfy any ExternalLinkExtensionPoint.",
+                Subject: action.Subject,
+                Severity: ViolationSeverity.Error);
+        }
+
+        private static string? FindLinkTargetTypeName(ObjectTypeDescriptor ot, string linkName)
+        {
+            for (var i = 0; i < ot.Links.Count; i++)
+            {
+                if (string.Equals(ot.Links[i].Name, linkName, StringComparison.Ordinal))
+                {
+                    return ot.Links[i].TargetTypeName;
+                }
+            }
+
+            return null;
+        }
+
+        private static bool SatisfiesAnyExtensionPoint(
+            ObjectTypeDescriptor source,
+            IReadOnlyList<ExternalLinkExtensionPoint> extensionPoints)
+        {
+            var sourceInterfaces = new HashSet<string>(source.ImplementedInterfaces.Count, StringComparer.Ordinal);
+            for (var i = 0; i < source.ImplementedInterfaces.Count; i++)
+            {
+                sourceInterfaces.Add(source.ImplementedInterfaces[i].Name);
+            }
+
+            for (var i = 0; i < extensionPoints.Count; i++)
+            {
+                var required = extensionPoints[i].RequiredSourceInterface;
+                if (required is null || sourceInterfaces.Contains(required))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
     }
 
@@ -1289,19 +1453,33 @@ internal sealed class OntologyQueryService : IOntologyQuery
                     .Select(p => p.Name)
                     .ToHashSet(StringComparer.Ordinal);
 
-                foreach (var pre in descriptor.Preconditions)
+                foreach (var violation in DetectMissingPropertiesForAction(action, descriptor, descriptor.AcceptsType.Name, acceptsProps))
                 {
-                    foreach (var propName in EnumeratePropertyNames(pre.Predicate))
+                    yield return violation;
+                }
+            }
+        }
+
+        private static IEnumerable<PatternViolation> DetectMissingPropertiesForAction(
+            ProposedAction action,
+            ActionDescriptor descriptor,
+            string acceptsTypeName,
+            HashSet<string> acceptsProps)
+        {
+            foreach (var pre in descriptor.Preconditions)
+            {
+                foreach (var propName in EnumeratePropertyNames(pre.Predicate))
+                {
+                    if (acceptsProps.Contains(propName))
                     {
-                        if (!acceptsProps.Contains(propName))
-                        {
-                            yield return new PatternViolation(
-                                PatternName: "Action.PreconditionPropertyMissing",
-                                Description: $"Action '{action.ActionName}' precondition references property '{propName}' which is not present on AcceptsType '{descriptor.AcceptsType.Name}'.",
-                                Subject: action.Subject,
-                                Severity: ViolationSeverity.Error);
-                        }
+                        continue;
                     }
+
+                    yield return new PatternViolation(
+                        PatternName: "Action.PreconditionPropertyMissing",
+                        Description: $"Action '{action.ActionName}' precondition references property '{propName}' which is not present on AcceptsType '{acceptsTypeName}'.",
+                        Subject: action.Subject,
+                        Severity: ViolationSeverity.Error);
                 }
             }
         }
@@ -1315,23 +1493,17 @@ internal sealed class OntologyQueryService : IOntologyQuery
                     break;
 
                 case AllPredicate all:
-                    foreach (var operand in all.Operands)
+                    foreach (var name in EnumerateOperandPropertyNames(all.Operands))
                     {
-                        foreach (var name in EnumeratePropertyNames(operand))
-                        {
-                            yield return name;
-                        }
+                        yield return name;
                     }
 
                     break;
 
                 case AnyPredicate any:
-                    foreach (var operand in any.Operands)
+                    foreach (var name in EnumerateOperandPropertyNames(any.Operands))
                     {
-                        foreach (var name in EnumeratePropertyNames(operand))
-                        {
-                            yield return name;
-                        }
+                        yield return name;
                     }
 
                     break;
@@ -1343,6 +1515,18 @@ internal sealed class OntologyQueryService : IOntologyQuery
                     }
 
                     break;
+            }
+        }
+
+        private static IEnumerable<string> EnumerateOperandPropertyNames(
+            System.Collections.Immutable.ImmutableArray<ActionPredicate> operands)
+        {
+            foreach (var operand in operands)
+            {
+                foreach (var name in EnumeratePropertyNames(operand))
+                {
+                    yield return name;
+                }
             }
         }
     }

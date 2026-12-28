@@ -82,31 +82,39 @@ public sealed class SentenceBoundaryChunker : ITextChunker
                 chunkIndex++;
             }
 
-            if (overlapWords > 0 && sentenceIndex < sentences.Count)
+            if (overlapWords <= 0 || sentenceIndex >= sentences.Count)
             {
-                var overlapWordCount = 0;
-                var overlapSentenceIndex = sentenceIndex - 1;
-
-                while (overlapSentenceIndex >= startSentenceIndex)
-                {
-                    overlapWordCount += sentences[overlapSentenceIndex].WordCount;
-
-                    if (overlapWordCount >= overlapWords)
-                    {
-                        break;
-                    }
-
-                    overlapSentenceIndex--;
-                }
-
-                if (overlapSentenceIndex > startSentenceIndex)
-                {
-                    sentenceIndex = overlapSentenceIndex;
-                }
+                continue;
             }
+
+            sentenceIndex = RewindSentenceIndexForOverlap(sentences, startSentenceIndex, sentenceIndex, overlapWords);
         }
 
         return chunks;
+    }
+
+    private static int RewindSentenceIndexForOverlap(
+        List<SentenceRange> sentences,
+        int startSentenceIndex,
+        int sentenceIndex,
+        int overlapWords)
+    {
+        var overlapWordCount = 0;
+        var overlapSentenceIndex = sentenceIndex - 1;
+
+        while (overlapSentenceIndex >= startSentenceIndex)
+        {
+            overlapWordCount += sentences[overlapSentenceIndex].WordCount;
+
+            if (overlapWordCount >= overlapWords)
+            {
+                break;
+            }
+
+            overlapSentenceIndex--;
+        }
+
+        return overlapSentenceIndex > startSentenceIndex ? overlapSentenceIndex : sentenceIndex;
     }
 
     private static List<SentenceRange> SplitSentenceRanges(string text, out int totalWords)
@@ -114,31 +122,22 @@ public sealed class SentenceBoundaryChunker : ITextChunker
         var ranges = new List<SentenceRange>();
         var span = text.AsSpan();
         var sumWords = 0;
-        var start = 0;
-
-        while (start < text.Length && char.IsWhiteSpace(text[start]))
-        {
-            start++;
-        }
+        var start = SkipWhitespace(text, 0);
 
         for (var i = start; i < text.Length; i++)
         {
-            if (IsSentenceTerminator(text[i]) &&
-                (i + 1 >= text.Length || char.IsWhiteSpace(text[i + 1])))
+            if (!IsSentenceTerminator(text[i]) || (i + 1 < text.Length && !char.IsWhiteSpace(text[i + 1])))
             {
-                var length = i + 1 - start;
-                var words = CountWords(span.Slice(start, length));
-                sumWords += words;
-                ranges.Add(new SentenceRange(start, length, words));
-
-                start = i + 1;
-                while (start < text.Length && char.IsWhiteSpace(text[start]))
-                {
-                    start++;
-                }
-
-                i = start - 1;
+                continue;
             }
+
+            var length = i + 1 - start;
+            var words = CountWords(span.Slice(start, length));
+            sumWords += words;
+            ranges.Add(new SentenceRange(start, length, words));
+
+            start = SkipWhitespace(text, i + 1);
+            i = start - 1;
         }
 
         if (start < text.Length)
@@ -151,6 +150,16 @@ public sealed class SentenceBoundaryChunker : ITextChunker
 
         totalWords = sumWords;
         return ranges;
+    }
+
+    private static int SkipWhitespace(string text, int index)
+    {
+        while (index < text.Length && char.IsWhiteSpace(text[index]))
+        {
+            index++;
+        }
+
+        return index;
     }
 
     // Skip leading whitespace

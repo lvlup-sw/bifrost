@@ -228,8 +228,7 @@ public static class OntologyServerToolFactory
         }
 
         var firstLink = linkPath is null ? traverseLink : linkPath[0];
-        ReadOnlyMemory<string> remainingLinks = linkPath is not null ? linkPath.AsMemory(1)
-            : thenTraverseLink is not null ? new[] { thenTraverseLink } : ReadOnlyMemory<string>.Empty;
+        ReadOnlyMemory<string> remainingLinks = ResolveRemainingLinks(linkPath, thenTraverseLink);
 
         ScopedInboundObjectSets? constrainedRead = null;
         if (context.Services?.GetService<KnowledgeScope>() is not null)
@@ -311,6 +310,16 @@ public static class OntologyServerToolFactory
         };
 
         ScopedQueryShape CreateQueryShape() => new(objectType, domain, filter, traverseLink, interfaceName, include, targetFilter, thenTraverseLink, linkPath);
+    }
+
+    private static ReadOnlyMemory<string> ResolveRemainingLinks(string[]? linkPath, string? thenTraverseLink)
+    {
+        if (linkPath is not null)
+        {
+            return linkPath.AsMemory(1);
+        }
+
+        return thenTraverseLink is not null ? new[] { thenTraverseLink } : ReadOnlyMemory<string>.Empty;
     }
 
     private static Delegate ActionHandler(OntologyGraph graph) =>

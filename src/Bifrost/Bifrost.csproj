@@ -45,6 +45,13 @@
     <InternalsVisibleTo Include="Bifrost.WorkerRunner.Testing" />
     <InternalsVisibleTo Include="BifrostBench" />
     <InternalsVisibleTo Include="BifrostServerBench" />
+    <InternalsVisibleTo Include="BifrostSubsystemsBench" />
+    <InternalsVisibleTo Include="BifrostWolverineBench" />
+    <InternalsVisibleTo Include="BifrostWorkflowBench" />
+    <InternalsVisibleTo Include="Bifrost.Benchmarks" />
+    <InternalsVisibleTo Include="AgentsAndHttpIngress.Benchmarks" />
+    <InternalsVisibleTo Include="CancellationDrain" />
+    <InternalsVisibleTo Include="DispatchPolicies" />
     <!-- Internal graph assembly helpers construct runtime test fixtures without a public fluent API. -->
     <InternalsVisibleTo Include="Bifrost.SampleCatalogs.Tests" />
     <InternalsVisibleTo Include="Bifrost.Agents.Tests" />

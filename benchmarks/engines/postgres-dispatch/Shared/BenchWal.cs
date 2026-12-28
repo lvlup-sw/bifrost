@@ -1,5 +1,7 @@
 using System.Globalization;
 
+using Bifrost.Postgres;
+
 using Npgsql;
 
 namespace PostgresDispatchBench;
@@ -57,8 +59,7 @@ internal static class BenchWal
             LEFT JOIN relations r USING (space, db, node)
             GROUP BY 1, 2, 3 ORDER BY 5 DESC
             """, conn) { CommandTimeout = 300 };
-        command.Parameters.AddWithValue(start);
-        command.Parameters.AddWithValue(end);
+        PgParamBuilder.For(command.Parameters).Text(start).Text(end);
         await using var reader = await command.ExecuteReaderAsync();
         long total = 0, unknown = 0, span = 0;
         while (await reader.ReadAsync())

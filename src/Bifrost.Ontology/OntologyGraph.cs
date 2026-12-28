@@ -252,17 +252,25 @@ public sealed class OntologyGraph
         {
             foreach (var implementedInterface in objectType.ImplementedInterfaces)
             {
-                if (!lookup.TryGetValue(implementedInterface.Name, out var list))
-                {
-                    list = [];
-                    lookup[implementedInterface.Name] = list;
-                }
-
-                list.Add(objectType);
+                AddImplementor(lookup, implementedInterface.Name, objectType);
             }
         }
 
         return lookup;
+    }
+
+    private static void AddImplementor(
+        Dictionary<string, List<ObjectTypeDescriptor>> lookup,
+        string interfaceName,
+        ObjectTypeDescriptor objectType)
+    {
+        if (!lookup.TryGetValue(interfaceName, out var list))
+        {
+            list = [];
+            lookup[interfaceName] = list;
+        }
+
+        list.Add(objectType);
     }
 
     private static Dictionary<string, List<WorkflowChain>> BuildWorkflowChainLookup(

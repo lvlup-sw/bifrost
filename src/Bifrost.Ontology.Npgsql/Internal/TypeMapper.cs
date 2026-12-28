@@ -25,26 +25,37 @@ internal static class TypeMapper
         for (var i = 0; i < typeName.Length; i++)
         {
             var c = typeName[i];
-            if (char.IsUpper(c))
-            {
-                if (i > 0)
-                {
-                    var prevIsLower = char.IsLower(typeName[i - 1]);
-                    var nextIsLower = i + 1 < typeName.Length && char.IsLower(typeName[i + 1]);
-                    if (prevIsLower || (char.IsUpper(typeName[i - 1]) && nextIsLower))
-                    {
-                        sb.Append('_');
-                    }
-                }
-
-                sb.Append(char.ToLowerInvariant(c));
-            }
-            else
+            if (!char.IsUpper(c))
             {
                 sb.Append(c);
+                continue;
             }
+
+            if (RequiresLeadingUnderscore(typeName, i))
+            {
+                sb.Append('_');
+            }
+
+            sb.Append(char.ToLowerInvariant(c));
         }
 
         return sb.ToString();
+    }
+
+    private static bool RequiresLeadingUnderscore(string typeName, int index)
+    {
+        if (index <= 0)
+        {
+            return false;
+        }
+
+        if (char.IsLower(typeName[index - 1]))
+        {
+            return true;
+        }
+
+        return char.IsUpper(typeName[index - 1])
+            && index + 1 < typeName.Length
+            && char.IsLower(typeName[index + 1]);
     }
 }

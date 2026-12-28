@@ -58,94 +58,158 @@ internal static class SuiteCrash
         await store.ExecuteAsync(EntriesTable);
         await SuiteDriver.CheckSettingsAsync(store);
         List<SuiteWorkerProcess> workers = [];
-        int firstWarm = FirstWarm;
-        load.Finished = async warmUp => (await store.FinishedAsync(warmUp ? SuiteDriver.Warm : SuiteDriver.Run)).Select(run => warmUp ? run - firstWarm : run);
         try
         {
-            for (int number = 0; number <= trials; number++)
-            {
-                workers.Add(await SuiteWorkerProcess.StartAsync(cell.Cell, number, database, checks));
-            }
-
-            int warmUps = load.WarmUpRuns;
-            for (int number = trials; number >= 0; number--)
-            {
-                (SuiteWorkerProcess worker, int first, int before) = (workers[number], FirstWarm + (number * warmUps), (trials - number) * warmUps);
-                firstWarm = first;
-                await StartAsync(worker);
-                await load.WarmUpAsync(run => worker.CallAsync(SuiteDriver.Warm + (first + run)), async () => await CountAsync(SuiteDriver.FinishedSql(work, SuiteDriver.Warm)) - before);
-                await SuiteDriver.CheckNothingIsOpenAsync(store, work, killed: false);
-                await (number > 0 ? worker.CallAsync("stop") : Task.CompletedTask);
-            }
-
-            await using var counters = new SuiteCounters(cell.Profile, [database], () => workers.Sum(worker => worker.CpuNs()));
-            await counters.BeforeAsync();
-            store.Counted = (counters, database);
-            long begin = Stopwatch.GetTimestamp();
-            long[] killedNs = new long[trials];
-            List<HandlerBody> holds = [];
-            for (int trial = 0; trial < trials; trial++)
-            {
-                await load.FixedAsync(depth, depth, run => workers[trial].CallAsync(SuiteDriver.Run + run));
-                await WaitAsync($"SELECT {depth} - count(*) FROM bench_entries WHERE step = '{held}' AND worker = {trial} AND run / {depth} = {trial}", load.Left);
-                await CheckHeldAsync(store, work, trial * depth, depth, held);
-                (int, Guid)[] leases = await LeasesAsync(store, trial * depth, depth);
-                await StartAsync(workers[trial + 1]);
-                SuiteCensus.Same("leases of the held runs just before the kill", leases, await LeasesAsync(store, trial * depth, depth));
-                killedNs[trial] = BenchLatency.NowUnixNs();
-                workers[trial].Kill();
-                workers[trial].CheckKilled();
-                await load.DrainAsync(() => CountAsync(SuiteDriver.FinishedSql(work, SuiteDriver.Run)));
-                await SuiteDriver.CheckNothingIsOpenAsync(store, work, killed: true);
-                holds.AddRange(JsonSerializer.Deserialize<HandlerBody[]>(await workers[trial + 1].CallAsync("holds"))!);
-            }
-
-            double windowS = Stopwatch.GetElapsedTime(begin).TotalSeconds;
-            SuiteCost cost = await counters.AfterAsync(load.Started, async () =>
-            {
-                workers.ForEach(worker => worker.Kill());
-                await store.DisposeAsync();
-            });
-            store.Counted = null;
-            await SuiteCounters.CheckCommitsAsync(database);
-
-            List<Entry> entries = await store.ReadAsync($"SELECT run, step, worker, effect, attempt, turns, elapsed_ms, {SuiteHost.Ns("at")} FROM bench_entries WHERE run < {FirstWarm}", row =>
-                new Entry(row.GetInt32(0), row.GetString(1), row.GetInt32(2), row.GetGuid(3), row.GetGuid(4), row.GetInt32(5), row.GetDouble(6), row.GetInt64(7)));
-            SuiteRow row = cell.Row("bifrost", work.Store).Set(cost with { Commits = cost.Commits - entries.Count });
-            Census(cell, work, entries, held);
-            if (!replay)
-            {
-                SuiteCensus.Same("holds that ended", Enumerable.Range(0, load.Started), holds.Select(hold => hold.Run));
-                SuiteCensus.Delayed(load.Started, cell.Cell.Int("hold_ms"), holds);
-            }
-
-            int repeated = entries.GroupBy(entry => entry.Effect).Count(effect => effect.Count() > 1);
-            await SuiteDriver.CensusAsync(store, work, row, entries.Select(entry => (entry.Run, entry.Step)), repeated);
-
-            double[] measuredMs = [.. (replay
-                ? entries.Where(entry => entry.Worker == 1).Select(entry => entry.ElapsedMs)
-                : killedNs.Select((killed, trial) => (entries.Where(entry => entry.Step == held && entry.Worker == trial + 1 && entry.Run / depth == trial).Min(entry => entry.AtNs) - killed) / 1e6)).Order()];
-
-            return row.Set("re_executions", replay ? 0 : repeated).Set(LoadResult.Fixed(windowS, measuredMs, cell.Cell.Int("min_samples")))
-                .Set(replay ? "overhead_ms" : "takeover_ms", SuiteRow.NearestRank(measuredMs, 50)).CensusPassed();
+            return await ExecuteCrashTrialsAsync(cell, work, database, store, workers, load, trials, depth, held, replay, checks);
         }
         finally
         {
             workers.ForEach(worker => worker.Dispose());
         }
+    }
 
-        Task<long> CountAsync(string sql) => workers.Exists(worker => worker.Failed) ? throw new InvalidOperationException("A worker process ended before the driver killed it.") : store.CountAsync(sql);
-
-        async Task StartAsync(SuiteWorkerProcess worker) => SuiteCensus.Equal(
-            "lease of the worker in ms", 1000L * cell.Cell.Int("lease_s"), long.Parse(await worker.CallAsync("start"), CultureInfo.InvariantCulture));
-
-        async Task WaitAsync(string sql, TimeSpan limit)
+    private static async Task<SuiteRow> ExecuteCrashTrialsAsync(
+        SuiteContext cell,
+        SuiteWork work,
+        SuiteDatabase database,
+        SuiteHost store,
+        List<SuiteWorkerProcess> workers,
+        SuiteLoad load,
+        int trials,
+        int depth,
+        string held,
+        bool replay,
+        bool checks)
+    {
+        int firstWarm = FirstWarm;
+        load.Finished = async warmUp => (await store.FinishedAsync(warmUp ? SuiteDriver.Warm : SuiteDriver.Run)).Select(run => warmUp ? run - firstWarm : run);
+        for (int number = 0; number <= trials; number++)
         {
-            long start = Stopwatch.GetTimestamp();
-            while (await CountAsync(sql) is not 0 and var left)
-            {
-                await (Stopwatch.GetElapsedTime(start) < limit ? Task.Delay(load.ClientPollMs) : throw await load.TimeoutAsync($"{left} are left after {limit}: {sql}"));
-            }
+            workers.Add(await SuiteWorkerProcess.StartAsync(cell.Cell, number, database, checks));
+        }
+
+        int warmUps = load.WarmUpRuns;
+        for (int number = trials; number >= 0; number--)
+        {
+            (SuiteWorkerProcess worker, int first, int before) = (workers[number], FirstWarm + (number * warmUps), (trials - number) * warmUps);
+            firstWarm = first;
+            await StartWorkerCheckedAsync(cell, worker);
+            await WarmWorkerTrialAsync(load, store, work, workers, worker, first, before);
+            await SuiteDriver.CheckNothingIsOpenAsync(store, work, killed: false);
+            await (number > 0 ? worker.CallAsync("stop") : Task.CompletedTask);
+        }
+
+        await using var counters = new SuiteCounters(cell.Profile, [database], () => workers.Sum(worker => worker.CpuNs()));
+        await counters.BeforeAsync();
+        store.Counted = (counters, database);
+        long begin = Stopwatch.GetTimestamp();
+        long[] killedNs = new long[trials];
+        List<HandlerBody> holds = [];
+        for (int trial = 0; trial < trials; trial++)
+        {
+            await RunSingleCrashTrialAsync(cell, work, store, workers, load, depth, held, trial, killedNs, holds);
+        }
+
+        double windowS = Stopwatch.GetElapsedTime(begin).TotalSeconds;
+        SuiteCost cost = await counters.AfterAsync(load.Started, async () =>
+        {
+            workers.ForEach(worker => worker.Kill());
+            await store.DisposeAsync();
+        });
+        store.Counted = null;
+        await SuiteCounters.CheckCommitsAsync(database);
+
+        List<Entry> entries = await store.ReadAsync($"SELECT run, step, worker, effect, attempt, turns, elapsed_ms, {SuiteHost.Ns("at")} FROM bench_entries WHERE run < {FirstWarm}", row =>
+            new Entry(row.GetInt32(0), row.GetString(1), row.GetInt32(2), row.GetGuid(3), row.GetGuid(4), row.GetInt32(5), row.GetDouble(6), row.GetInt64(7)));
+        SuiteRow row = cell.Row("bifrost", work.Store).Set(cost with { Commits = cost.Commits - entries.Count });
+        Census(cell, work, entries, held);
+        if (!replay)
+        {
+            SuiteCensus.Same("holds that ended", Enumerable.Range(0, load.Started), holds.Select(hold => hold.Run));
+            SuiteCensus.Delayed(load.Started, cell.Cell.Int("hold_ms"), holds);
+        }
+
+        int repeated = entries.GroupBy(entry => entry.Effect).Count(effect => effect.Count() > 1);
+        await SuiteDriver.CensusAsync(store, work, row, entries.Select(entry => (entry.Run, entry.Step)), repeated);
+
+        double[] measuredMs = replay
+            ? [.. entries.Where(entry => entry.Worker == 1).Select(entry => entry.ElapsedMs).Order()]
+            : ComputeTakeoverSamples(entries, killedNs, held, depth);
+
+        return row.Set("re_executions", replay ? 0 : repeated).Set(LoadResult.Fixed(windowS, measuredMs, cell.Cell.Int("min_samples")))
+            .Set(replay ? "overhead_ms" : "takeover_ms", SuiteRow.NearestRank(measuredMs, 50)).CensusPassed();
+    }
+
+    private static Task WarmWorkerTrialAsync(
+        SuiteLoad load,
+        SuiteHost store,
+        SuiteWork work,
+        List<SuiteWorkerProcess> workers,
+        SuiteWorkerProcess worker,
+        int first,
+        int before) =>
+        load.WarmUpAsync(
+            run => worker.CallAsync(SuiteDriver.Warm + (first + run)),
+            async () => await CountCheckedAsync(store, workers, SuiteDriver.FinishedSql(work, SuiteDriver.Warm)) - before);
+
+    private static async Task RunSingleCrashTrialAsync(
+        SuiteContext cell,
+        SuiteWork work,
+        SuiteHost store,
+        List<SuiteWorkerProcess> workers,
+        SuiteLoad load,
+        int depth,
+        string held,
+        int trial,
+        long[] killedNs,
+        List<HandlerBody> holds)
+    {
+        await load.FixedAsync(depth, depth, run => workers[trial].CallAsync(SuiteDriver.Run + run));
+        await WaitForZeroCountAsync(store, workers, load, $"SELECT {depth} - count(*) FROM bench_entries WHERE step = '{held}' AND worker = {trial} AND run / {depth} = {trial}", load.Left);
+        await CheckHeldAsync(store, work, trial * depth, depth, held);
+        (int, Guid)[] leases = await LeasesAsync(store, trial * depth, depth);
+        await StartWorkerCheckedAsync(cell, workers[trial + 1]);
+        SuiteCensus.Same("leases of the held runs just before the kill", leases, await LeasesAsync(store, trial * depth, depth));
+        killedNs[trial] = BenchLatency.NowUnixNs();
+        workers[trial].Kill();
+        workers[trial].CheckKilled();
+        await load.DrainAsync(() => CountCheckedAsync(store, workers, SuiteDriver.FinishedSql(work, SuiteDriver.Run)));
+        await SuiteDriver.CheckNothingIsOpenAsync(store, work, killed: true);
+        holds.AddRange(JsonSerializer.Deserialize<HandlerBody[]>(await workers[trial + 1].CallAsync("holds"))!);
+    }
+
+    private static double[] ComputeTakeoverSamples(List<Entry> entries, long[] killedNs, string held, int depth)
+    {
+        double[] samples = new double[killedNs.Length];
+        for (int trial = 0; trial < killedNs.Length; trial++)
+        {
+            long firstAtNs = FindFirstTakeoverAtNs(entries, held, depth, trial);
+            samples[trial] = (firstAtNs - killedNs[trial]) / 1e6;
+        }
+
+        Array.Sort(samples);
+        return samples;
+    }
+
+    private static long FindFirstTakeoverAtNs(List<Entry> entries, string held, int depth, int trial) =>
+        entries
+            .Where(entry => entry.Step == held && entry.Worker == trial + 1 && entry.Run / depth == trial)
+            .Min(entry => entry.AtNs);
+
+    private static Task<long> CountCheckedAsync(SuiteHost store, List<SuiteWorkerProcess> workers, string sql) =>
+        workers.Exists(worker => worker.Failed)
+            ? throw new InvalidOperationException("A worker process ended before the driver killed it.")
+            : store.CountAsync(sql);
+
+    private static async Task StartWorkerCheckedAsync(SuiteContext cell, SuiteWorkerProcess worker) =>
+        SuiteCensus.Equal("lease of the worker in ms", 1000L * cell.Cell.Int("lease_s"), long.Parse(await worker.CallAsync("start"), CultureInfo.InvariantCulture));
+
+    private static async Task WaitForZeroCountAsync(SuiteHost store, List<SuiteWorkerProcess> workers, SuiteLoad load, string sql, TimeSpan limit)
+    {
+        long start = Stopwatch.GetTimestamp();
+        while (await CountCheckedAsync(store, workers, sql) is not 0 and var left)
+        {
+            await (Stopwatch.GetElapsedTime(start) < limit ? Task.Delay(load.ClientPollMs) : throw await load.TimeoutAsync($"{left} are left after {limit}: {sql}"));
         }
     }
 
@@ -242,13 +306,15 @@ internal sealed class SuiteWorkerProcess : IDisposable
     /// <summary>Sends SIGKILL and waits for the end of the process.</summary>
     public void Kill()
     {
-        if (!_process.HasExited)
+        if (_process.HasExited)
         {
-            _killed = true;
-            _cpuNs = CpuNs();
-            _process.Kill();
-            _process.WaitForExit();
+            return;
         }
+
+        _killed = true;
+        _cpuNs = CpuNs();
+        _process.Kill();
+        _process.WaitForExit();
     }
 
     /// <summary>The signal ended the process, and not a fault or a normal end that came first.</summary>
@@ -300,9 +366,7 @@ internal sealed class SuiteWorker(int number, SuiteCell cell, NpgsqlDataSource e
         await using var host = new SuiteHost(cell, work, settings.Text("engine"), settings.Text("harness"));
         if (settings.Get("checks").GetBoolean())
         {
-            host.Barrier = (run, value, step) => run < SuiteCrash.FirstWarm
-                ? OrEndAsync($"{step} of run {run}", () => SuiteDriver.CheckBarrierAsync(host, work, run, value, step))
-                : Task.CompletedTask;
+            host.Barrier = (run, value, step) => CheckWorkerBarrierAsync(host, work, run, value, step);
         }
 
         Console.WriteLine(first + "\t");
@@ -314,22 +378,38 @@ internal sealed class SuiteWorker(int number, SuiteCell cell, NpgsqlDataSource e
         return 0;
     }
 
+    private static Task CheckWorkerBarrierAsync(SuiteHost host, SuiteWork work, int run, int value, string step) =>
+        run < SuiteCrash.FirstWarm
+            ? OrEndAsync($"{step} of run {run}", () => SuiteDriver.CheckBarrierAsync(host, work, run, value, step))
+            : Task.CompletedTask;
+
     /// <summary>Records one handler entry. <paramref name="turns"/> and <paramref name="elapsedMs"/> belong to the memoized turns.</summary>
     public async Task WriteAsync(int run, string step, JobAttemptContext context, int turns, double elapsedMs)
     {
         await using NpgsqlCommand insert = entries.CreateCommand("INSERT INTO bench_entries (run, step, worker, effect, attempt, turns, elapsed_ms) VALUES ($1, $2, $3, $4, $5, $6, $7)");
-        foreach (object value in (object[])[run, step, number, context.EffectId, context.AttemptId, turns, elapsedMs])
-        {
-            insert.Parameters.AddWithValue(value);
-        }
+        Bifrost.Postgres.PgParamBuilder.For(insert.Parameters)
+            .Int(run)
+            .Text(step)
+            .Int(number)
+            .Uuid(context.EffectId)
+            .Uuid(context.AttemptId)
+            .Int(turns)
+            .Double(elapsedMs);
 
         await insert.ExecuteNonQueryAsync();
     }
 
     /// <summary>Worker <c>n</c> is the victim of trial <c>n</c>, so it never finishes a held step of that trial.</summary>
-    public Task HoldAsync(int run, CancellationToken cancellationToken) => run < SuiteCrash.FirstWarm && run / cell.Depth == number
-        ? Task.Delay(Timeout.Infinite, cancellationToken)
-        : SuiteDelay.WaitAsync(cell.Entry == "crash-takeover" ? cell.Int("hold_ms") : 0, cancellationToken);
+    public Task HoldAsync(int run, CancellationToken cancellationToken)
+    {
+        if (run < SuiteCrash.FirstWarm && run / cell.Depth == number)
+        {
+            return Task.Delay(Timeout.Infinite, cancellationToken);
+        }
+
+        int holdMs = cell.Entry == "crash-takeover" ? cell.Int("hold_ms") : 0;
+        return SuiteDelay.WaitAsync(holdMs, cancellationToken);
+    }
 
     /// <summary>
     /// Starts the host and answers the lease that the engine applies, in milliseconds. Or stops the host, answers the measured bodies of

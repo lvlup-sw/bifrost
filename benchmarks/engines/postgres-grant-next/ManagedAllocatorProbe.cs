@@ -1148,97 +1148,148 @@ public class ManagedAllocatorProbe : IDisposable
                     continue;
                 }
 
-                if (msgType == (byte)'P')
-                {
-                    string stmtName = ReadNullTerminated(payload, 0, out int idx);
-                    string sql = ReadNullTerminated(payload, idx, out int oidIdx);
-                    int paramCount = oidIdx + 2 <= payload.Length
-                        ? BinaryPrimitives.ReadInt16BigEndian(payload.AsSpan(oidIdx, 2))
-                        : 0;
-                    int[] paramOids = paramCount > 0 ? new int[paramCount] : [];
-                    for (int k = 0; k < paramCount; k++)
-                    {
-                        int rawOid = BinaryPrimitives.ReadInt32BigEndian(payload.AsSpan(oidIdx + 2 + (k * 4), 4));
-                        paramOids[k] = rawOid == 0 ? OidText : rawOid;
-                    }
+                txState = await this.DispatchWireMessageAsync(msgType, payload, statements, portals, txState, outBuf, stream, ct);
+            }
+        }
 
-                    statements[stmtName] = new StatementSpec(sql, paramOids);
-                    WriteSimpleFrame(outBuf, (byte)'1');
-                }
-                else if (msgType == (byte)'B')
-                {
-                    string portalName = ReadNullTerminated(payload, 0, out int idx);
-                    string stmtName = ReadNullTerminated(payload, idx, out int fmtIdx);
-                    int numFmt = BinaryPrimitives.ReadInt16BigEndian(payload.AsSpan(fmtIdx, 2));
-                    int valIdx = fmtIdx + 2 + (numFmt * 2);
-                    int numParams = BinaryPrimitives.ReadInt16BigEndian(payload.AsSpan(valIdx, 2));
-                    var boundParams = numParams > 0 ? new byte[]?[numParams] : [];
-                    int cursor = valIdx + 2;
-                    for (int p = 0; p < numParams; p++)
-                    {
-                        int pLen = BinaryPrimitives.ReadInt32BigEndian(payload.AsSpan(cursor, 4));
-                        cursor += 4;
-                        if (pLen >= 0)
-                        {
-                            boundParams[p] = payload.AsSpan(cursor, pLen).ToArray();
-                            cursor += pLen;
-                        }
-                    }
-
-                    string sql = statements.TryGetValue(stmtName, out var stmt) ? stmt.Sql : string.Empty;
-                    portals[portalName] = new PortalSpec(sql, boundParams);
-                    WriteSimpleFrame(outBuf, (byte)'2');
-                }
-                else if (msgType == (byte)'D')
-                {
-                    byte target = payload[0];
-                    string name = ReadNullTerminated(payload, 1, out _);
-                    string sql;
-                    if (target == (byte)'S')
-                    {
-                        var stmt = statements.TryGetValue(name, out var s) ? s : new StatementSpec(string.Empty, []);
-                        WriteParamDescription(outBuf, stmt.ParamOids);
-                        sql = stmt.Sql;
-                    }
-                    else
-                    {
-                        sql = portals.TryGetValue(name, out var p) ? p.Sql : string.Empty;
-                    }
-
-                    var spec = this.ResolveQuery(sql, [], ref txState, executePhase: false);
-                    if (spec.Oids.Length == 0)
-                    {
-                        WriteSimpleFrame(outBuf, (byte)'n');
-                    }
-                    else
-                    {
-                        WriteRowDescription(outBuf, spec.Oids);
-                    }
-                }
-                else if (msgType == (byte)'E')
-                {
-                    string portalName = ReadNullTerminated(payload, 0, out _);
-                    var portal = portals.TryGetValue(portalName, out var p) ? p : new PortalSpec(string.Empty, []);
-                    var spec = this.ResolveQuery(portal.Sql, portal.Params, ref txState, executePhase: true);
-                    foreach (var row in spec.Rows)
-                    {
-                        WriteDataRow(outBuf, row);
-                    }
-
-                    WriteCommandComplete(outBuf, spec.Tag);
-                }
-                else if (msgType == (byte)'C')
-                {
+        private async Task<byte> DispatchWireMessageAsync(
+            byte msgType,
+            byte[] payload,
+            Dictionary<string, StatementSpec> statements,
+            Dictionary<string, PortalSpec> portals,
+            byte txState,
+            List<byte> outBuf,
+            NetworkStream stream,
+            CancellationToken ct)
+        {
+            switch (msgType)
+            {
+                case (byte)'P':
+                    HandleParseMessage(payload, statements, outBuf);
+                    return txState;
+                case (byte)'B':
+                    HandleBindMessage(payload, statements, portals, outBuf);
+                    return txState;
+                case (byte)'D':
+                    return this.HandleDescribeMessage(payload, statements, portals, txState, outBuf);
+                case (byte)'E':
+                    return this.HandleExecuteMessage(payload, portals, txState, outBuf);
+                case (byte)'C':
                     WriteSimpleFrame(outBuf, (byte)'3');
-                }
-                else if (msgType == (byte)'S')
-                {
+                    return txState;
+                case (byte)'S':
                     WriteReady(outBuf, txState);
                     Interlocked.Increment(ref this.queryRoundTrips);
                     await this.SendAsync(stream, outBuf, ct);
                     outBuf.Clear();
-                }
+                    return txState;
+                default:
+                    return txState;
             }
+        }
+
+        private static void HandleParseMessage(
+            byte[] payload,
+            Dictionary<string, StatementSpec> statements,
+            List<byte> outBuf)
+        {
+            string stmtName = ReadNullTerminated(payload, 0, out int idx);
+            string sql = ReadNullTerminated(payload, idx, out int oidIdx);
+            int paramCount = oidIdx + 2 <= payload.Length
+                ? BinaryPrimitives.ReadInt16BigEndian(payload.AsSpan(oidIdx, 2))
+                : 0;
+            int[] paramOids = paramCount > 0 ? new int[paramCount] : [];
+            for (int k = 0; k < paramCount; k++)
+            {
+                int rawOid = BinaryPrimitives.ReadInt32BigEndian(payload.AsSpan(oidIdx + 2 + (k * 4), 4));
+                paramOids[k] = rawOid == 0 ? OidText : rawOid;
+            }
+
+            statements[stmtName] = new StatementSpec(sql, paramOids);
+            WriteSimpleFrame(outBuf, (byte)'1');
+        }
+
+        private static void HandleBindMessage(
+            byte[] payload,
+            Dictionary<string, StatementSpec> statements,
+            Dictionary<string, PortalSpec> portals,
+            List<byte> outBuf)
+        {
+            string portalName = ReadNullTerminated(payload, 0, out int idx);
+            string stmtName = ReadNullTerminated(payload, idx, out int fmtIdx);
+            int numFmt = BinaryPrimitives.ReadInt16BigEndian(payload.AsSpan(fmtIdx, 2));
+            int valIdx = fmtIdx + 2 + (numFmt * 2);
+            int numParams = BinaryPrimitives.ReadInt16BigEndian(payload.AsSpan(valIdx, 2));
+            var boundParams = numParams > 0 ? new byte[]?[numParams] : [];
+            int cursor = valIdx + 2;
+            for (int p = 0; p < numParams; p++)
+            {
+                int pLen = BinaryPrimitives.ReadInt32BigEndian(payload.AsSpan(cursor, 4));
+                cursor += 4;
+                if (pLen < 0)
+                {
+                    continue;
+                }
+
+                boundParams[p] = payload.AsSpan(cursor, pLen).ToArray();
+                cursor += pLen;
+            }
+
+            string sql = statements.TryGetValue(stmtName, out var stmt) ? stmt.Sql : string.Empty;
+            portals[portalName] = new PortalSpec(sql, boundParams);
+            WriteSimpleFrame(outBuf, (byte)'2');
+        }
+
+        private byte HandleDescribeMessage(
+            byte[] payload,
+            Dictionary<string, StatementSpec> statements,
+            Dictionary<string, PortalSpec> portals,
+            byte txState,
+            List<byte> outBuf)
+        {
+            byte target = payload[0];
+            string name = ReadNullTerminated(payload, 1, out _);
+            string sql;
+            if (target == (byte)'S')
+            {
+                var stmt = statements.TryGetValue(name, out var s) ? s : new StatementSpec(string.Empty, []);
+                WriteParamDescription(outBuf, stmt.ParamOids);
+                sql = stmt.Sql;
+            }
+            else
+            {
+                sql = portals.TryGetValue(name, out var p) ? p.Sql : string.Empty;
+            }
+
+            var spec = this.ResolveQuery(sql, [], ref txState, executePhase: false);
+            if (spec.Oids.Length == 0)
+            {
+                WriteSimpleFrame(outBuf, (byte)'n');
+            }
+            else
+            {
+                WriteRowDescription(outBuf, spec.Oids);
+            }
+
+            return txState;
+        }
+
+        private byte HandleExecuteMessage(
+            byte[] payload,
+            Dictionary<string, PortalSpec> portals,
+            byte txState,
+            List<byte> outBuf)
+        {
+            string portalName = ReadNullTerminated(payload, 0, out _);
+            var portal = portals.TryGetValue(portalName, out var p) ? p : new PortalSpec(string.Empty, []);
+            var spec = this.ResolveQuery(portal.Sql, portal.Params, ref txState, executePhase: true);
+            foreach (var row in spec.Rows)
+            {
+                WriteDataRow(outBuf, row);
+            }
+
+            WriteCommandComplete(outBuf, spec.Tag);
+            return txState;
         }
 
         private async Task SendAsync(NetworkStream stream, List<byte> bytes, CancellationToken ct)

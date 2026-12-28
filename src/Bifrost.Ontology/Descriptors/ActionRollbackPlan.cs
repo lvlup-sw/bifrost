@@ -92,32 +92,46 @@ public sealed record ActionRollbackLeaf
         ActionDescriptor action,
         ICollection<ActionResource> resources)
     {
-        foreach (var precondition in action.Preconditions.Where(static item => item is not null))
+        foreach (var precondition in action.Preconditions)
         {
-            if (precondition.Strength == ConstraintStrength.Hard)
+            if (precondition is null || precondition.Strength != ConstraintStrength.Hard)
             {
-                foreach (var resource in precondition.Predicate.ReferencedResources)
-                {
-                    resources.Add(resource);
-                }
+                continue;
             }
+
+            AddReferencedResources(precondition.Predicate.ReferencedResources, resources);
         }
 
-        foreach (var guarantee in action.Ensures.Where(static item => item is not null))
+        foreach (var guarantee in action.Ensures)
         {
-            foreach (var resource in guarantee.Predicate.ReferencedResources)
+            if (guarantee is null)
             {
-                resources.Add(resource);
+                continue;
             }
+
+            AddReferencedResources(guarantee.Predicate.ReferencedResources, resources);
         }
 
-        foreach (var postcondition in action.Postconditions.Where(static item => item is not null))
+        foreach (var postcondition in action.Postconditions)
         {
-            if (postcondition.Kind == PostconditionKind.CreatesLink
-                && !string.IsNullOrWhiteSpace(postcondition.LinkName))
+            if (postcondition is null
+                || postcondition.Kind != PostconditionKind.CreatesLink
+                || string.IsNullOrWhiteSpace(postcondition.LinkName))
             {
-                resources.Add(ActionResource.Link(postcondition.LinkName));
+                continue;
             }
+
+            resources.Add(ActionResource.Link(postcondition.LinkName));
+        }
+    }
+
+    private static void AddReferencedResources(
+        ImmutableArray<ActionResource> referenced,
+        ICollection<ActionResource> resources)
+    {
+        foreach (var resource in referenced)
+        {
+            resources.Add(resource);
         }
     }
 }

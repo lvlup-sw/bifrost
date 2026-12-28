@@ -11,10 +11,12 @@ using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text.Unicode;
 
-using MemoryPack;
-
 using Bifrost.Abstractions;
+using Bifrost.Buffers;
+using Bifrost.Conventions;
 using Bifrost.Orchestration.Ledgers;
+
+using MemoryPack;
 
 namespace Bifrost.Infrastructure.Ledgers;
 
@@ -239,44 +241,42 @@ public sealed record TaskLedger : ITaskLedger
 
         if (readyCount <= 32)
         {
-            for (var i = 1; i < readyCount; i++)
-            {
-                var current = ready[i];
-                var currentPriority = current.Priority;
-                var j = i - 1;
-                while (j >= 0 && ready[j].Priority < currentPriority)
-                {
-                    ready[j + 1] = ready[j];
-                    j--;
-                }
-
-                ready[j + 1] = current;
-            }
-
+            InsertionSortReadyByPriority(ready, readyCount);
             return ready;
         }
 
-        var rented = ArrayPool<(TaskEntry Entry, int Order)>.Shared.Rent(readyCount);
-        try
+        using var lease = PooledArrayLease<(TaskEntry Entry, int Order)>.Rent(readyCount);
+        var rented = lease.RawArray;
+        for (var i = 0; i < readyCount; i++)
         {
-            for (var i = 0; i < readyCount; i++)
-            {
-                rented[i] = (ready[i], i);
-            }
-
-            Array.Sort(rented, 0, readyCount, s_readyPriorityOrderComparer);
-
-            for (var i = 0; i < readyCount; i++)
-            {
-                ready[i] = rented[i].Entry;
-            }
+            rented[i] = (ready[i], i);
         }
-        finally
+
+        Array.Sort(rented, 0, readyCount, s_readyPriorityOrderComparer);
+
+        for (var i = 0; i < readyCount; i++)
         {
-            ArrayPool<(TaskEntry Entry, int Order)>.Shared.Return(rented, clearArray: true);
+            ready[i] = rented[i].Entry;
         }
 
         return ready;
+    }
+
+    private static void InsertionSortReadyByPriority(List<TaskEntry> ready, int readyCount)
+    {
+        for (var i = 1; i < readyCount; i++)
+        {
+            var current = ready[i];
+            var currentPriority = current.Priority;
+            var j = i - 1;
+            while (j >= 0 && ready[j].Priority < currentPriority)
+            {
+                ready[j + 1] = ready[j];
+                j--;
+            }
+
+            ready[j + 1] = current;
+        }
     }
 
     private static readonly IComparer<(TaskEntry Entry, int Order)> s_readyPriorityOrderComparer =
@@ -332,8 +332,8 @@ public sealed record TaskLedger : ITaskLedger
             TaskIds = Tasks.Select(task => task.TaskId).ToList(),
             TaskDescriptions = Tasks.Select(task => task.Description).ToList(),
         };
-        var legacyHash = SHA256.HashData(MemoryPackSerializer.Serialize(legacyContent));
-        return string.Equals(ContentHash, Convert.ToHexStringLower(legacyHash), StringComparison.Ordinal);
+        string legacyHex = Utf8Sha256.HexLower(MemoryPackSerializer.Serialize(legacyContent));
+        return string.Equals(ContentHash, legacyHex, StringComparison.Ordinal);
     }
 
     /// <inheritdoc />
@@ -381,85 +381,58 @@ public sealed record TaskLedger : ITaskLedger
     /// <param name="originalRequest">The original request text.</param>
     /// <param name="tasks">The ordered task entries.</param>
     /// <param name="digest">Receives the 32-byte SHA-256 digest.</param>
-    internal static void ComputeContentDigest(string originalRequest, IReadOnlyList<TaskEntry> tasks, Span<byte> digest)
+    internal static void ComputeContentDigest(string originalRequest, IReadOnlyList<TaskEntry> tasks, Span<byte> digest) =>
+        PooledIncrementalSha256Scope.Compute(originalRequest, tasks, digest);
+
+    private static void AppendChunkedTasks(
+        ChunkedAppendList<TaskEntry> chunked,
+        Span<byte> scratch,
+        ref int pos,
+        ref PooledIncrementalSha256Scope hashScope)
     {
-        Span<byte> scratch = stackalloc byte[ScratchBufferSize];
-        var pos = 0;
-        IncrementalHash? hasher = null;
-        var hasherReset = false;
-
-        try
+        var chunks = chunked.FullChunks;
+        for (var c = 0; c < chunks.Length; c++)
         {
-            AppendLengthPrefixedUtf8(originalRequest, scratch, ref pos, ref hasher);
-            var taskCount = tasks.Count;
-            AppendInt32(taskCount, scratch, ref pos, ref hasher);
-
-            if (tasks is ChunkedAppendList<TaskEntry> chunked)
-            {
-                var chunks = chunked.FullChunks;
-                for (var c = 0; c < chunks.Length; c++)
-                {
-                    var block = chunks[c];
-                    for (var i = 0; i < block.Length; i++)
-                    {
-                        var entry = block[i];
-                        AppendLengthPrefixedUtf8(entry.TaskId, scratch, ref pos, ref hasher);
-                        AppendLengthPrefixedUtf8(entry.Description, scratch, ref pos, ref hasher);
-                    }
-                }
-
-                var tailSpan = chunked.TailSpan;
-                for (var i = 0; i < tailSpan.Length; i++)
-                {
-                    var entry = tailSpan[i];
-                    AppendLengthPrefixedUtf8(entry.TaskId, scratch, ref pos, ref hasher);
-                    AppendLengthPrefixedUtf8(entry.Description, scratch, ref pos, ref hasher);
-                }
-
-                if (chunked.OverflowItem is { } overflow)
-                {
-                    AppendLengthPrefixedUtf8(overflow.TaskId, scratch, ref pos, ref hasher);
-                    AppendLengthPrefixedUtf8(overflow.Description, scratch, ref pos, ref hasher);
-                }
-            }
-            else
-            {
-                for (var i = 0; i < taskCount; i++)
-                {
-                    var entry = tasks[i];
-                    AppendLengthPrefixedUtf8(entry.TaskId, scratch, ref pos, ref hasher);
-                    AppendLengthPrefixedUtf8(entry.Description, scratch, ref pos, ref hasher);
-                }
-            }
-
-            if (hasher is null)
-            {
-                SHA256.HashData(scratch[..pos], digest);
-            }
-            else
-            {
-                if (pos > 0)
-                {
-                    hasher.AppendData(scratch[..pos]);
-                }
-
-                hasher.GetHashAndReset(digest);
-                hasherReset = true;
-            }
+            AppendTaskSpan(chunks[c], scratch, ref pos, ref hashScope);
         }
-        finally
+
+        AppendTaskSpan(chunked.TailSpan, scratch, ref pos, ref hashScope);
+
+        if (chunked.OverflowItem is not { } overflow)
         {
-            if (hasher is not null)
-            {
-                if (hasherReset && t_incrementalSha256 is null)
-                {
-                    t_incrementalSha256 = hasher;
-                }
-                else
-                {
-                    hasher.Dispose();
-                }
-            }
+            return;
+        }
+
+        AppendLengthPrefixedUtf8(overflow.TaskId, scratch, ref pos, ref hashScope);
+        AppendLengthPrefixedUtf8(overflow.Description, scratch, ref pos, ref hashScope);
+    }
+
+    private static void AppendTaskSpan(
+        ReadOnlySpan<TaskEntry> block,
+        Span<byte> scratch,
+        ref int pos,
+        ref PooledIncrementalSha256Scope hashScope)
+    {
+        for (var i = 0; i < block.Length; i++)
+        {
+            var entry = block[i];
+            AppendLengthPrefixedUtf8(entry.TaskId, scratch, ref pos, ref hashScope);
+            AppendLengthPrefixedUtf8(entry.Description, scratch, ref pos, ref hashScope);
+        }
+    }
+
+    private static void AppendListTasks(
+        IReadOnlyList<TaskEntry> tasks,
+        int taskCount,
+        Span<byte> scratch,
+        ref int pos,
+        ref PooledIncrementalSha256Scope hashScope)
+    {
+        for (var i = 0; i < taskCount; i++)
+        {
+            var entry = tasks[i];
+            AppendLengthPrefixedUtf8(entry.TaskId, scratch, ref pos, ref hashScope);
+            AppendLengthPrefixedUtf8(entry.Description, scratch, ref pos, ref hashScope);
         }
     }
 
@@ -468,11 +441,11 @@ public sealed record TaskLedger : ITaskLedger
         int value,
         Span<byte> scratch,
         ref int pos,
-        ref IncrementalHash? hasher)
+        ref PooledIncrementalSha256Scope hashScope)
     {
         if (pos + sizeof(int) > scratch.Length)
         {
-            FlushScratch(scratch, ref pos, ref hasher);
+            FlushScratch(scratch, ref pos, ref hashScope);
         }
 
         BinaryPrimitives.WriteInt32LittleEndian(scratch[pos..], value);
@@ -483,9 +456,9 @@ public sealed record TaskLedger : ITaskLedger
         string value,
         Span<byte> scratch,
         ref int pos,
-        ref IncrementalHash? hasher)
+        ref PooledIncrementalSha256Scope hashScope)
     {
-        AppendInt32(value.Length, scratch, ref pos, ref hasher);
+        AppendInt32(value.Length, scratch, ref pos, ref hashScope);
         if (value.Length == 0)
         {
             return;
@@ -496,7 +469,7 @@ public sealed record TaskLedger : ITaskLedger
         {
             if (scratch.Length - pos < 4)
             {
-                FlushScratch(scratch, ref pos, ref hasher);
+                FlushScratch(scratch, ref pos, ref hashScope);
             }
 
             var status = Utf8.FromUtf16(
@@ -516,7 +489,7 @@ public sealed record TaskLedger : ITaskLedger
 
             if (status == OperationStatus.DestinationTooSmall)
             {
-                FlushScratch(scratch, ref pos, ref hasher);
+                FlushScratch(scratch, ref pos, ref hashScope);
             }
         }
     }
@@ -525,26 +498,106 @@ public sealed record TaskLedger : ITaskLedger
     private static void FlushScratch(
         Span<byte> scratch,
         ref int pos,
-        ref IncrementalHash? hasher)
+        ref PooledIncrementalSha256Scope hashScope)
     {
-        if (hasher is null)
+        var hasher = hashScope.EnsureHasher();
+        if (pos <= 0)
         {
+            return;
+        }
+
+        hasher.AppendData(scratch[..pos]);
+        pos = 0;
+    }
+
+    [MustScopeResource]
+    [ResourcePrimitive]
+    private struct PooledIncrementalSha256Scope : IDisposable
+    {
+        private IncrementalHash? hasher;
+        private bool hasherReset;
+
+        public static void Compute(string originalRequest, IReadOnlyList<TaskEntry> tasks, Span<byte> digest)
+        {
+            Span<byte> scratch = stackalloc byte[ScratchBufferSize];
+            var pos = 0;
+            var hashScope = default(PooledIncrementalSha256Scope);
+            try
+            {
+                AppendLengthPrefixedUtf8(originalRequest, scratch, ref pos, ref hashScope);
+                var taskCount = tasks.Count;
+                AppendInt32(taskCount, scratch, ref pos, ref hashScope);
+
+                if (tasks is ChunkedAppendList<TaskEntry> chunked)
+                {
+                    AppendChunkedTasks(chunked, scratch, ref pos, ref hashScope);
+                }
+                else
+                {
+                    AppendListTasks(tasks, taskCount, scratch, ref pos, ref hashScope);
+                }
+
+                hashScope.FinalizeDigest(scratch[..pos], digest);
+            }
+            finally
+            {
+                hashScope.Dispose();
+            }
+        }
+
+        public IncrementalHash EnsureHasher()
+        {
+            if (this.hasher is not null)
+            {
+                return this.hasher;
+            }
+
             var cached = t_incrementalSha256;
             if (cached is not null)
             {
                 t_incrementalSha256 = null;
-                hasher = cached;
+                this.hasher = cached;
+                return cached;
             }
-            else
-            {
-                hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            }
+
+            var created = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            this.hasher = created;
+            return created;
         }
 
-        if (pos > 0)
+        public void FinalizeDigest(ReadOnlySpan<byte> tailBytes, Span<byte> digest)
         {
-            hasher.AppendData(scratch[..pos]);
-            pos = 0;
+            if (this.hasher is null)
+            {
+                SHA256.HashData(tailBytes, digest);
+                return;
+            }
+
+            if (!tailBytes.IsEmpty)
+            {
+                this.hasher.AppendData(tailBytes);
+            }
+
+            this.hasher.GetHashAndReset(digest);
+            this.hasherReset = true;
+        }
+
+        public void Dispose()
+        {
+            var active = this.hasher;
+            this.hasher = null;
+            if (active is null)
+            {
+                return;
+            }
+
+            if (this.hasherReset && t_incrementalSha256 is null)
+            {
+                t_incrementalSha256 = active;
+                return;
+            }
+
+            active.Dispose();
         }
     }
 

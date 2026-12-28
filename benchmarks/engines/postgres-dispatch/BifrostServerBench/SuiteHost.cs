@@ -92,14 +92,16 @@ internal sealed class SuiteHost
                 Protect(options, settings.Worker, keys);
             }
 
-            if (settings.Peer is { } peer)
+            if (settings.Peer is not { } peer)
             {
-                options.R14RelayPollInterval = TimeSpan.FromMilliseconds(settings.RelayPollMs);
-                options.PeerCellEndpoints[peer.Name] = peer.Server;
-                if (peer.Domain != settings.Domain)
-                {
-                    options.PeerDomainEndpoints[peer.Domain] = peer.Server;
-                }
+                return;
+            }
+
+            options.R14RelayPollInterval = TimeSpan.FromMilliseconds(settings.RelayPollMs);
+            options.PeerCellEndpoints[peer.Name] = peer.Server;
+            if (peer.Domain != settings.Domain)
+            {
+                options.PeerDomainEndpoints[peer.Domain] = peer.Server;
             }
         });
         if (settings.PerTenant is { } perTenant)

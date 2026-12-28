@@ -6,10 +6,10 @@
 
 using System.Collections.Frozen;
 using System.Collections.Immutable;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using Bifrost.Buffers;
 
 namespace Bifrost.Agents.Workers;
 
@@ -104,15 +104,7 @@ public sealed class AgentWorker<TRequest, TEvidence, TResult>
         cancellationToken.ThrowIfCancellationRequested();
         var (evidence, references) = await this.ReadEvidenceAsync(input, attempt, cancellationToken);
         var session = new AgentToolSession(attempt, this.tools, this.sortedTools, this.limits, this.authorizer, this.audit, cancellationToken);
-        AgentInferenceResult<TResult> result;
-        try
-        {
-            result = await this.provider.InferAsync(new(input, evidence, session), cancellationToken);
-        }
-        finally
-        {
-            await session.CloseAsync();
-        }
+        var result = await this.InferUnderScopedSessionAsync(input, evidence, session, cancellationToken);
 
         cancellationToken.ThrowIfCancellationRequested();
         if (result is not AgentFinal<TResult> { Output: not null } final)
@@ -137,11 +129,16 @@ public sealed class AgentWorker<TRequest, TEvidence, TResult>
         return candidate is null ? null : await store.CommitFinalAsync(candidate, cancellationToken);
     }
 
-    private static string ComputeSha256HexLower(ReadOnlySpan<byte> encoded)
+    private static string ComputeSha256HexLower(ReadOnlySpan<byte> encoded) => Utf8Sha256.HexLower(encoded);
+
+    private async ValueTask<AgentInferenceResult<TResult>> InferUnderScopedSessionAsync(
+        TRequest input,
+        ImmutableArray<AgentEvidence<TEvidence>> evidence,
+        AgentToolSession session,
+        CancellationToken cancellationToken)
     {
-        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
-        SHA256.HashData(encoded, hash);
-        return Convert.ToHexStringLower(hash);
+        await using var sessionScope = session.ScopeClose();
+        return await this.provider.InferAsync(new(input, evidence, session), cancellationToken);
     }
 
     private async ValueTask<(ImmutableArray<AgentEvidence<TEvidence>> Evidence, ImmutableArray<AgentEvidenceReference> References)>

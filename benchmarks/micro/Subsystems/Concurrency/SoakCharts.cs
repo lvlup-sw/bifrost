@@ -17,7 +17,7 @@ internal static class SoakCharts
 
     internal static void Write(string directory, TextWriter output)
     {
-        var classes = new Dictionary<(string, string, string), Dictionary<string, string>>();
+        var classes = new Dictionary<(string Binding, string Workers, string Class), Dictionary<string, string>>();
         foreach (var row in BenchmarkCsv.Rows(Path.Combine(directory, "soak-classes.csv"), true))
         {
             foreach (var field in new[] { "Offered", "Rejected", "Dispatched", "OfferedSharePct", "DispatchSharePct", "WaitP50Ms", "WaitP95Ms", "WaitP99Ms", "WaitMaxMs" }) _ = Parse(row[field]);
@@ -41,11 +41,19 @@ internal static class SoakCharts
         Legend(fairness, 210, 66, ("offered %", Gray), ("LockingPriority dispatch %", Blue), ("MultiQueuePriority dispatch %", Orange));
         foreach (var (workers, left) in new[] { ("2", 76), ("8", 520) })
         {
-            double[] Values(string binding, string field, double scale = 1) => Classes.Select(c => Parse(classes[(binding, workers, c)][field]) / scale).ToArray();
-            var locked = Values(Locking, "WaitP95Ms", 1000);
-            var relaxed = Values(Relaxed, "WaitP95Ms", 1000);
+            var locked = ClassValues(classes, workers, Locking, "WaitP95Ms", 1000);
+            var relaxed = ClassValues(classes, workers, Relaxed, "WaitP95Ms", 1000);
             Panel(wait, left, workers, Ceiling(Math.Max(locked.Max(), relaxed.Max())), "p95 wait (s)", "F1", (Blue, locked), (Orange, relaxed));
-            Panel(fairness, left, workers, 100, "share (%)", "F0", (Gray, Values(Locking, "OfferedSharePct")), (Blue, Values(Locking, "DispatchSharePct")), (Orange, Values(Relaxed, "DispatchSharePct")));
+            Panel(
+                fairness,
+                left,
+                workers,
+                100,
+                "share (%)",
+                "F0",
+                (Gray, ClassValues(classes, workers, Locking, "OfferedSharePct")),
+                (Blue, ClassValues(classes, workers, Locking, "DispatchSharePct")),
+                (Orange, ClassValues(classes, workers, Relaxed, "DispatchSharePct")));
         }
 
         var starvation = Starvation(runs);
@@ -53,6 +61,14 @@ internal static class SoakCharts
         Save(directory, "chart-soak-fairness.svg", fairness, output);
         Save(directory, "chart-soak-starvation.svg", starvation, output);
     }
+
+    private static double[] ClassValues(
+        Dictionary<(string Binding, string Workers, string Class), Dictionary<string, string>> classes,
+        string workers,
+        string binding,
+        string field,
+        double scale = 1) =>
+        Classes.Select(c => Parse(classes[(binding, workers, c)][field]) / scale).ToArray();
 
     private static double Ceiling(double value)
     {

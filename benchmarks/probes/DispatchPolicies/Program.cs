@@ -24,12 +24,76 @@ ArgumentOutOfRangeException.ThrowIfLessThan(rounds, 1);
 using var output = new StreamWriter(args[1]);
 if (contended)
 {
+    await RunContendedModeAsync(output, block, rounds);
+    return;
+}
+
+if (multitenant)
+{
+    await RunMultitenantModeAsync(output, block, rounds);
+    return;
+}
+
+if (saturation)
+{
+    await RunSaturationModeAsync(output, block, rounds);
+    return;
+}
+
+int depth = shallow && args.Length == 4 ? int.Parse(args[3], CultureInfo.InvariantCulture) : 4;
+ArgumentOutOfRangeException.ThrowIfLessThan(depth, 4);
+int count = ResolveTrialCount(shallow, matched, depth);
+output.WriteLine("block,round,workers,keys,policy,count,drain_ms,total_ms,entry_p95_ms,interactive_entry_p95_ms,submit_ms,join_setup_ms,submit_bytes,submit_gc_pause_ms,gen0,gen1,gen2,capacity,completion_p95_ms,drain_bytes,completed_work_items");
+var cells = (from workers in new[] { 4, 16 }
+             from policy in Enum.GetValues<Policy>()
+             where !shallow || policy == Policy.KeyedRelaxed
+             from keys in KeysForPolicy(shallow, policy)
+             where mode != "hot" || (policy == Policy.KeyedRelaxed && keys == 1)
+             where !coordination || (policy == Policy.Keyed && keys == 8)
+             select (workers, policy, keys)).ToArray();
+for (int round = 0; round < rounds; ++round)
+{
+    var orderedCells = Shuffle(cells, new Random(block * 1009 + round * 997));
+    foreach (var (workers, policy, keys) in orderedCells)
+    {
+        var r = await Trial.Run(count, matched ? 4 : workers, keys, policy, (11 * block + round * 7) & 63, shallow, matched ? workers : 0, coordination);
+        output.WriteLine($"{block},{round},{workers},{keys},{policy},{count},{r.Drain:F6},{r.Total:F6},{r.Entry:F6},{r.InteractiveEntry:F6},{r.Submit:F6},{r.JoinSetup:F6},{r.SubmitBytes},{r.Pause:F6},{r.Gen0},{r.Gen1},{r.Gen2},{(matched ? 4 : workers)},{r.CompletionP95:F6},{r.DrainBytes},{r.CompletedWorkItems}");
+    }
+
+    output.Flush();
+}
+
+static T[] Shuffle<T>(IEnumerable<T> items, Random random) =>
+    items.OrderBy(_ => random.Next()).ToArray();
+
+static int ResolveTrialCount(bool shallow, bool matched, int depth)
+{
+    if (shallow)
+    {
+        return checked(128 * depth);
+    }
+
+    return matched ? 64 : 65_536;
+}
+
+static int[] KeysForPolicy(bool shallow, Policy policy)
+{
+    if (shallow)
+    {
+        return [128];
+    }
+
+    return policy is Policy.Keyed or Policy.KeyedExact or Policy.KeyedRelaxed ? [1, 8] : [0];
+}
+
+static async Task RunContendedModeAsync(StreamWriter output, int block, int rounds)
+{
     output.WriteLine("block,round,scenario,api,ordering,threads,workers,tenants,ops,elapsed_ms,ops_per_sec,allocated_bytes,bytes_per_op,completed_work_items");
     var scenarios = ContendedTrial.Scenarios;
     for (int round = 0; round < rounds; ++round)
     {
-        var random = new Random(block * 1009 + round * 997);
-        foreach (var scenario in scenarios.OrderBy(_ => random.Next()))
+        var ordered = Shuffle(scenarios, new Random(block * 1009 + round * 997));
+        foreach (var scenario in ordered)
         {
             var c = await ContendedTrial.Run(scenario);
             output.WriteLine($"{block},{round},{c.Scenario},{c.Api},{c.Ordering},{c.Threads},{c.Workers},{c.Tenants},{c.Ops},{c.ElapsedMs:F6},{c.OpsPerSec:F2},{c.AllocatedBytes},{c.BytesPerOp:F2},{c.CompletedWorkItems}");
@@ -37,23 +101,21 @@ if (contended)
 
         output.Flush();
     }
-
-    return;
 }
 
-if (multitenant)
+static async Task RunMultitenantModeAsync(StreamWriter output, int block, int rounds)
 {
     const int mtCount = 65_536;
     output.WriteLine("block,round,workers,tenants,keys,policy,count,drain_ms,total_ms,submit_ms,submit_bytes,drain_bytes,completed_work_items,gc_pause_ms,gen0,gen1,gen2");
-    var mtCells = from workers in new[] { 4, 16 }
-                  from tenants in new[] { 1, 2, 8 }
-                  from policy in new[] { Policy.Relaxed, Policy.KeyedRelaxed }
-                  let keys = policy == Policy.KeyedRelaxed ? 8 : 0
-                  select (workers, tenants, policy, keys);
+    var mtCells = (from workers in new[] { 4, 16 }
+                   from tenants in new[] { 1, 2, 8 }
+                   from policy in new[] { Policy.Relaxed, Policy.KeyedRelaxed }
+                   let keys = policy == Policy.KeyedRelaxed ? 8 : 0
+                   select (workers, tenants, policy, keys)).ToArray();
     for (int round = 0; round < rounds; ++round)
     {
-        var random = new Random(block * 1009 + round * 997);
-        foreach (var (workers, tenants, policy, keys) in mtCells.OrderBy(_ => random.Next()))
+        var ordered = Shuffle(mtCells, new Random(block * 1009 + round * 997));
+        foreach (var (workers, tenants, policy, keys) in ordered)
         {
             var r = await Trial.Run(mtCount, workers, keys, policy, (11 * block + round * 7) & 63, false, 0, true, tenants);
             output.WriteLine($"{block},{round},{workers},{tenants},{keys},{policy},{mtCount},{r.Drain:F6},{r.Total:F6},{r.Submit:F6},{r.SubmitBytes},{r.DrainBytes},{r.CompletedWorkItems},{r.Pause:F6},{r.Gen0},{r.Gen1},{r.Gen2}");
@@ -61,11 +123,9 @@ if (multitenant)
 
         output.Flush();
     }
-
-    return;
 }
 
-if (saturation)
+static async Task RunSaturationModeAsync(StreamWriter output, int block, int rounds)
 {
     output.WriteLine("block,round,scenario,threads,ops,elapsed_ms,ops_per_sec,allocated_bytes,bytes_per_op,completed_work_items");
     var scenarios = new[]
@@ -81,8 +141,8 @@ if (saturation)
     };
     for (int round = 0; round < rounds; ++round)
     {
-        var random = new Random(block * 1009 + round * 997);
-        foreach (var scenario in scenarios.OrderBy(_ => random.Next()))
+        var ordered = Shuffle(scenarios, new Random(block * 1009 + round * 997));
+        foreach (var scenario in ordered)
         {
             var s = await SaturationTrial.Run(scenario);
             output.WriteLine($"{block},{round},{scenario},{s.Threads},{s.Ops},{s.ElapsedMs:F6},{s.OpsPerSec:F2},{s.AllocatedBytes},{s.BytesPerOp:F2},{s.CompletedWorkItems}");
@@ -90,31 +150,6 @@ if (saturation)
 
         output.Flush();
     }
-
-    return;
-}
-
-int depth = shallow && args.Length == 4 ? int.Parse(args[3], CultureInfo.InvariantCulture) : 4;
-ArgumentOutOfRangeException.ThrowIfLessThan(depth, 4);
-int count = shallow ? checked(128 * depth) : matched ? 64 : 65_536;
-output.WriteLine("block,round,workers,keys,policy,count,drain_ms,total_ms,entry_p95_ms,interactive_entry_p95_ms,submit_ms,join_setup_ms,submit_bytes,submit_gc_pause_ms,gen0,gen1,gen2,capacity,completion_p95_ms,drain_bytes,completed_work_items");
-var cells = from workers in new[] { 4, 16 }
-            from policy in Enum.GetValues<Policy>()
-            where !shallow || policy == Policy.KeyedRelaxed
-            from keys in shallow ? new[] { 128 } : policy is Policy.Keyed or Policy.KeyedExact or Policy.KeyedRelaxed ? new[] { 1, 8 } : [0]
-            where mode != "hot" || (policy == Policy.KeyedRelaxed && keys == 1)
-            where !coordination || (policy == Policy.Keyed && keys == 8)
-            select (workers, policy, keys);
-for (int round = 0; round < rounds; ++round)
-{
-    var random = new Random(block * 1009 + round * 997);
-    foreach (var (workers, policy, keys) in cells.OrderBy(_ => random.Next()))
-    {
-        var r = await Trial.Run(count, matched ? 4 : workers, keys, policy, (11 * block + round * 7) & 63, shallow, matched ? workers : 0, coordination);
-        output.WriteLine($"{block},{round},{workers},{keys},{policy},{count},{r.Drain:F6},{r.Total:F6},{r.Entry:F6},{r.InteractiveEntry:F6},{r.Submit:F6},{r.JoinSetup:F6},{r.SubmitBytes},{r.Pause:F6},{r.Gen0},{r.Gen1},{r.Gen2},{(matched ? 4 : workers)},{r.CompletionP95:F6},{r.DrainBytes},{r.CompletedWorkItems}");
-    }
-
-    output.Flush();
 }
 
 enum Policy
@@ -134,6 +169,16 @@ sealed record SaturationTiming(int Threads, int Ops, double ElapsedMs, double Op
 sealed record ContendedTiming(string Scenario, string Api, PoolOrdering Ordering, int Threads, int Workers, int Tenants, int Ops, double ElapsedMs, double OpsPerSec, long AllocatedBytes, double BytesPerOp, long CompletedWorkItems);
 static class Trial
 {
+    private static int? ResolveRelaxedStripeCount(bool shallow, int clients, Policy policy)
+    {
+        if (shallow)
+        {
+            return 256;
+        }
+
+        return clients != 0 && policy is (Policy.Relaxed or Policy.KeyedRelaxed) ? 16 : null;
+    }
+
     public static async Task<Timing> Run(int count, int workers, int keys, Policy policy, int offset, bool shallow, int clients, bool coordination, int tenants = 1)
     {
         var tenantNames = tenants == 1 ? ["tenant"] : Enumerable.Range(0, tenants).Select(i => $"tenant-{i}").ToArray();
@@ -178,7 +223,7 @@ static class Trial
             [pool.Key] = new(count, count, workers, policy == Policy.Keyed ? TimeSpan.Zero : TimeSpan.FromMinutes(1))
             {
                 FairnessKey = keys > 0 ? new(count, workers) : null,
-                RelaxedStripeCount = shallow ? 256 : clients != 0 && policy is (Policy.Relaxed or Policy.KeyedRelaxed) ? 16 : null,
+                RelaxedStripeCount = ResolveRelaxedStripeCount(shallow, clients, policy),
             }
         };
         await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, binding, compiled.Digest, limits, null, null, null,
@@ -381,14 +426,12 @@ static class SaturationTrial
         int totalOps = perThread * threads;
         using var ready = new CountdownEvent(threads);
         using var go = new ManualResetEventSlim();
-        var workers = Enumerable.Range(0, threads).Select(_ => Task.Factory.StartNew(() =>
+        var workers = new Task<long>[threads];
+        for (int t = 0; t < threads; t++)
         {
-            ready.Signal();
-            go.Wait();
-            long threadAllocBefore = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < perThread; ++i) invoke();
-            return GC.GetAllocatedBytesForCurrentThread() - threadAllocBefore;
-        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
+            workers[t] = StartRejectionWorker(ready, go, perThread, invoke);
+        }
+
         ready.Wait();
         long mtWorkBefore = ThreadPool.CompletedWorkItemCount;
         long mtStart = Stopwatch.GetTimestamp();
@@ -399,6 +442,16 @@ static class SaturationTrial
         long mtWorkItems = ThreadPool.CompletedWorkItemCount - mtWorkBefore;
         return new(threads, totalOps, mtElapsedMs, totalOps / (mtElapsedMs / 1000.0), totalAlloc, (double)totalAlloc / totalOps, mtWorkItems);
     }
+
+    private static Task<long> StartRejectionWorker(CountdownEvent ready, ManualResetEventSlim go, int perThread, Action invoke) =>
+        Task.Factory.StartNew(() =>
+        {
+            ready.Signal();
+            go.Wait();
+            long threadAllocBefore = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < perThread; ++i) invoke();
+            return GC.GetAllocatedBytesForCurrentThread() - threadAllocBefore;
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
     private static async Task<SaturationTiming> MeasureWaitOnFull(int waiters)
     {
@@ -513,6 +566,45 @@ static class ContendedTrial
         _ => throw new ArgumentOutOfRangeException(nameof(entry)),
     };
 
+    private static void SubmitSlabBatch(
+        LocalDispatcher dispatcher,
+        TypedJob<int, int> job,
+        LocalDispatchRequest<int>[] requests,
+        bool useValue,
+        ValueTask<int>[] valBuf,
+        Task<int>[] taskBuf)
+    {
+        if (useValue)
+        {
+            for (int i = 0; i < requests.Length; i++)
+            {
+                valBuf[i] = dispatcher.TryDispatchValue(job, requests[i]).Ticket.Completion;
+            }
+
+            return;
+        }
+
+        for (int i = 0; i < requests.Length; i++)
+        {
+            taskBuf[i] = dispatcher.TryDispatch(job, requests[i]).Ticket!.Completion;
+        }
+    }
+
+    private static async Task DrainSlabBatchAsync(
+        bool useValue,
+        ValueTask<int>[] valBuf,
+        Task<int>[] taskBuf,
+        string mismatchMessage)
+    {
+        for (int i = 0; i < valBuf.Length; i++)
+        {
+#pragma warning disable VSTHRD003
+            int res = useValue ? await valBuf[i] : await taskBuf[i];
+#pragma warning restore VSTHRD003
+            if (res != i + 17) throw new InvalidOperationException(mismatchMessage);
+        }
+    }
+
     private static async Task<ContendedTiming> MeasureProducerSlabSubmitAsync(string scenario, bool useValue, PoolOrdering ordering)
     {
         const int batch = 16;
@@ -543,20 +635,9 @@ static class ContendedTrial
         for (int w = 0; w < 16; w++)
         {
             dispatcher.SetPoolConcurrencyTarget(pool.Key, 0);
-            for (int i = 0; i < batch; i++)
-            {
-                if (useValue) valBuf[i] = dispatcher.TryDispatchValue(job, requests[i]).Ticket.Completion;
-                else taskBuf[i] = dispatcher.TryDispatch(job, requests[i]).Ticket!.Completion;
-            }
-
+            SubmitSlabBatch(dispatcher, job, requests, useValue, valBuf, taskBuf);
             dispatcher.SetPoolConcurrencyTarget(pool.Key, 4);
-            for (int i = 0; i < batch; i++)
-            {
-#pragma warning disable VSTHRD003
-                int res = useValue ? await valBuf[i] : await taskBuf[i];
-#pragma warning restore VSTHRD003
-                if (res != i + 17) throw new InvalidOperationException("Warmup mismatch.");
-            }
+            await DrainSlabBatchAsync(useValue, valBuf, taskBuf, "Warmup mismatch.");
         }
 
         long totalSubmitBytes = 0;
@@ -573,36 +654,251 @@ static class ContendedTrial
 
             long beforeThread = GC.GetAllocatedBytesForCurrentThread();
             long t0 = Stopwatch.GetTimestamp();
-            if (useValue)
-            {
-                for (int i = 0; i < batch; i++)
-                {
-                    valBuf[i] = dispatcher.TryDispatchValue(job, requests[i]).Ticket.Completion;
-                }
-            }
-            else
-            {
-                for (int i = 0; i < batch; i++)
-                {
-                    taskBuf[i] = dispatcher.TryDispatch(job, requests[i]).Ticket!.Completion;
-                }
-            }
-
+            SubmitSlabBatch(dispatcher, job, requests, useValue, valBuf, taskBuf);
             totalSubmitTicks += Stopwatch.GetTimestamp() - t0;
             totalSubmitBytes += GC.GetAllocatedBytesForCurrentThread() - beforeThread;
             dispatcher.SetPoolConcurrencyTarget(pool.Key, 4);
-            for (int i = 0; i < batch; i++)
-            {
-#pragma warning disable VSTHRD003
-                int res = useValue ? await valBuf[i] : await taskBuf[i];
-#pragma warning restore VSTHRD003
-                if (res != i + 17) throw new InvalidOperationException("Batch mismatch.");
-            }
+            await DrainSlabBatchAsync(useValue, valBuf, taskBuf, "Batch mismatch.");
         }
 
         double submitMs = totalSubmitTicks * 1000.0 / Stopwatch.Frequency;
         long workItems = ThreadPool.CompletedWorkItemCount - workBefore;
         return new(scenario, api, ordering, 1, 4, 1, ops, submitMs, ops / (submitMs / 1000.0), totalSubmitBytes, (double)totalSubmitBytes / ops, workItems);
+    }
+
+    private static async Task RunWarmupRangeAsync(
+        LocalDispatcher dispatcher,
+        TypedJob<int, int> job,
+        LocalDispatchRequest<int>[] requests,
+        bool useValue,
+        int warmupCount)
+    {
+        for (int w = 0; w < warmupCount; w++)
+        {
+            if (useValue)
+            {
+                var warm = dispatcher.TryDispatchValue(job, requests[w]);
+                if (await warm.Ticket.Completion != w + 17)
+                    throw new InvalidOperationException("Warmup value mismatch.");
+                continue;
+            }
+
+            var warmTask = dispatcher.TryDispatch(job, requests[w]);
+#pragma warning disable VSTHRD003
+            if (await warmTask.Ticket!.Completion != w + 17)
+#pragma warning restore VSTHRD003
+                throw new InvalidOperationException("Warmup mismatch.");
+        }
+    }
+
+    private static async Task RunDirectRangeAsync(
+        LocalDispatcher dispatcher,
+        TypedJob<int, int> job,
+        LocalDispatchRequest<int>[] requests,
+        bool useValue,
+        int startIdx,
+        int endIdx)
+    {
+        if (useValue)
+        {
+            for (int i = startIdx; i < endIdx; i++)
+            {
+                var a = dispatcher.TryDispatchValue(job, requests[i]);
+                if (a.Outcome != LocalAdmissionOutcome.Accepted) throw new InvalidOperationException($"Rejected: {a.Outcome}");
+                if (await a.Ticket.Completion != i + 17) throw new InvalidOperationException("Result mismatch.");
+            }
+
+            return;
+        }
+
+        for (int i = startIdx; i < endIdx; i++)
+        {
+            var a = dispatcher.TryDispatch(job, requests[i]);
+            if (a.Outcome != LocalAdmissionOutcome.Accepted) throw new InvalidOperationException($"Rejected: {a.Outcome}");
+#pragma warning disable VSTHRD003
+            if (await a.Ticket!.Completion != i + 17) throw new InvalidOperationException("Result mismatch.");
+#pragma warning restore VSTHRD003
+        }
+    }
+
+    private static void RunBurstRange(
+        LocalDispatcher dispatcher,
+        TypedJob<int, int> job,
+        LocalDispatchRequest<int>[] requests,
+        bool useValue,
+        ValueTask<int>[]? valueTickets,
+        Task<int>[]? tickets,
+        int startIdx,
+        int endIdx)
+    {
+        if (useValue)
+        {
+            var target = valueTickets ?? throw new InvalidOperationException("Missing value tickets.");
+            for (int i = startIdx; i < endIdx; i++)
+            {
+                var a = dispatcher.TryDispatchValue(job, requests[i]);
+                if (a.Outcome != LocalAdmissionOutcome.Accepted) throw new InvalidOperationException($"Rejected: {a.Outcome}");
+                target[i] = a.Ticket.Completion;
+            }
+
+            return;
+        }
+
+        var taskTarget = tickets ?? throw new InvalidOperationException("Missing task tickets.");
+        for (int i = startIdx; i < endIdx; i++)
+        {
+            var a = dispatcher.TryDispatch(job, requests[i]);
+            if (a.Outcome != LocalAdmissionOutcome.Accepted) throw new InvalidOperationException($"Rejected: {a.Outcome}");
+            taskTarget[i] = a.Ticket!.Completion;
+        }
+    }
+
+    private static async Task RunWindowRangeValueAsync(
+        LocalDispatcher dispatcher,
+        TypedJob<int, int> job,
+        LocalDispatchRequest<int>[] requests,
+        (int Expected, ValueTask<int> Task)[] valueWindow,
+        int windowSize,
+        int startIdx,
+        int endIdx)
+    {
+        int wMask = windowSize - 1;
+        int countInWindow = 0;
+        int head = 0;
+        for (int i = startIdx; i < endIdx; i++)
+        {
+            if (countInWindow == windowSize)
+            {
+                var oldest = valueWindow[head];
+                if (await oldest.Task != oldest.Expected)
+                    throw new InvalidOperationException("Window value mismatch.");
+                head = (head + 1) & wMask;
+                --countInWindow;
+            }
+
+            var a = dispatcher.TryDispatchValue(job, requests[i]);
+            if (a.Outcome != LocalAdmissionOutcome.Accepted) throw new InvalidOperationException($"Rejected: {a.Outcome}");
+            valueWindow[(head + countInWindow) & wMask] = (i + 17, a.Ticket.Completion);
+            ++countInWindow;
+        }
+
+        for (int k = 0; k < countInWindow; k++)
+        {
+            var item = valueWindow[(head + k) & wMask];
+            if (await item.Task != item.Expected)
+                throw new InvalidOperationException("Window drain mismatch.");
+        }
+    }
+
+    private static async Task RunWindowRangeTaskAsync(
+        LocalDispatcher dispatcher,
+        TypedJob<int, int> job,
+        LocalDispatchRequest<int>[] requests,
+        (int Expected, Task<int> Task)[] taskWindow,
+        int windowSize,
+        int startIdx,
+        int endIdx)
+    {
+        int wMask = windowSize - 1;
+        int countInWindow = 0;
+        int head = 0;
+        for (int i = startIdx; i < endIdx; i++)
+        {
+            if (countInWindow == windowSize)
+            {
+                var oldest = taskWindow[head];
+#pragma warning disable VSTHRD003
+                if (await oldest.Task != oldest.Expected)
+#pragma warning restore VSTHRD003
+                    throw new InvalidOperationException("Window task mismatch.");
+                head = (head + 1) & wMask;
+                --countInWindow;
+            }
+
+            var a = dispatcher.TryDispatch(job, requests[i]);
+            if (a.Outcome != LocalAdmissionOutcome.Accepted) throw new InvalidOperationException($"Rejected: {a.Outcome}");
+            taskWindow[(head + countInWindow) & wMask] = (i + 17, a.Ticket!.Completion);
+            ++countInWindow;
+        }
+
+        for (int k = 0; k < countInWindow; k++)
+        {
+            var item = taskWindow[(head + k) & wMask];
+#pragma warning disable VSTHRD003
+            if (await item.Task != item.Expected)
+#pragma warning restore VSTHRD003
+                throw new InvalidOperationException("Window drain mismatch.");
+        }
+    }
+
+    private static Task StartLiveProducer(
+        LocalDispatcher dispatcher,
+        TypedJob<int, int> job,
+        LocalDispatchRequest<int>[] requests,
+        bool useValue,
+        bool burstQueue,
+        int windowSize,
+        ValueTask<int>[]? valueTickets,
+        Task<int>[]? tickets,
+        CountdownEvent ready,
+        ManualResetEventSlim go,
+        int threadIndex,
+        int perThread) =>
+        Task.Factory.StartNew(async () =>
+        {
+            int startIdx = threadIndex * perThread;
+            int endIdx = startIdx + perThread;
+            var valueWindow = windowSize > 0 && useValue ? new (int Expected, ValueTask<int> Task)[windowSize] : null;
+            var taskWindow = windowSize > 0 && !useValue ? new (int Expected, Task<int> Task)[windowSize] : null;
+            ready.Signal();
+            go.Wait();
+            if (burstQueue)
+            {
+                RunBurstRange(dispatcher, job, requests, useValue, valueTickets, tickets, startIdx, endIdx);
+                return;
+            }
+
+            if (windowSize > 0)
+            {
+                if (useValue)
+                {
+                    await RunWindowRangeValueAsync(dispatcher, job, requests, valueWindow!, windowSize, startIdx, endIdx);
+                    return;
+                }
+
+                await RunWindowRangeTaskAsync(dispatcher, job, requests, taskWindow!, windowSize, startIdx, endIdx);
+                return;
+            }
+
+            await RunDirectRangeAsync(dispatcher, job, requests, useValue, startIdx, endIdx);
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
+
+    private static async Task AwaitBurstCompletionAsync(
+        bool useValue,
+        int ops,
+        ValueTask<int>[]? valueTickets,
+        Task<int>[]? tickets)
+    {
+        if (useValue)
+        {
+            var target = valueTickets ?? throw new InvalidOperationException("Missing value tickets.");
+            for (int i = 0; i < ops; i++)
+            {
+                if (await target[i] != i + 17)
+                    throw new InvalidOperationException("Burst value result mismatch.");
+            }
+
+            return;
+        }
+
+        var taskTarget = tickets ?? throw new InvalidOperationException("Missing task tickets.");
+        for (int i = 0; i < ops; i++)
+        {
+#pragma warning disable VSTHRD003
+            if (await taskTarget[i] != i + 17)
+#pragma warning restore VSTHRD003
+                throw new InvalidOperationException("Burst result mismatch.");
+        }
     }
 
     private static async Task<ContendedTiming> MeasureLiveAsync(string scenario, bool useValue, PoolOrdering ordering, int threads, int workers, int tenants, bool burstQueue, int windowSize)
@@ -634,24 +930,7 @@ static class ContendedTrial
         };
         await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, binding, compiled.Digest, limits, null, null, null, []);
 
-        int warmupCount = Math.Min(1024, ops);
-        for (int w = 0; w < warmupCount; w++)
-        {
-            if (useValue)
-            {
-                var warm = dispatcher.TryDispatchValue(job, requests[w]);
-                if (await warm.Ticket.Completion != w + 17)
-                    throw new InvalidOperationException("Warmup value mismatch.");
-            }
-            else
-            {
-                var warm = dispatcher.TryDispatch(job, requests[w]);
-#pragma warning disable VSTHRD003
-                if (await warm.Ticket!.Completion != w + 17)
-#pragma warning restore VSTHRD003
-                    throw new InvalidOperationException("Warmup mismatch.");
-            }
-        }
+        await RunWarmupRangeAsync(dispatcher, job, requests, useValue, Math.Min(1024, ops));
 
         GC.Collect();
         GC.WaitForPendingFinalizers();
@@ -662,27 +941,7 @@ static class ContendedTrial
             long allocBefore = GC.GetTotalAllocatedBytes(precise: true);
             long workBefore = ThreadPool.CompletedWorkItemCount;
             long start = Stopwatch.GetTimestamp();
-            if (useValue)
-            {
-                for (int i = 0; i < ops; i++)
-                {
-                    var a = dispatcher.TryDispatchValue(job, requests[i]);
-                    if (a.Outcome != LocalAdmissionOutcome.Accepted) throw new InvalidOperationException($"Rejected: {a.Outcome}");
-                    if (await a.Ticket.Completion != i + 17) throw new InvalidOperationException("Result mismatch.");
-                }
-            }
-            else
-            {
-                for (int i = 0; i < ops; i++)
-                {
-                    var a = dispatcher.TryDispatch(job, requests[i]);
-                    if (a.Outcome != LocalAdmissionOutcome.Accepted) throw new InvalidOperationException($"Rejected: {a.Outcome}");
-#pragma warning disable VSTHRD003
-                    if (await a.Ticket!.Completion != i + 17) throw new InvalidOperationException("Result mismatch.");
-#pragma warning restore VSTHRD003
-                }
-            }
-
+            await RunDirectRangeAsync(dispatcher, job, requests, useValue, 0, ops);
             double elapsedMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             long alloc = GC.GetTotalAllocatedBytes(precise: true) - allocBefore;
             long workItems = ThreadPool.CompletedWorkItemCount - workBefore;
@@ -693,118 +952,11 @@ static class ContendedTrial
         using var go = new ManualResetEventSlim();
         var tickets = burstQueue && !useValue ? new Task<int>[ops] : null;
         var valueTickets = burstQueue && useValue ? new ValueTask<int>[ops] : null;
-        var producerTasks = Enumerable.Range(0, threads).Select(t => Task.Factory.StartNew(async () =>
+        var producerTasks = new Task[threads];
+        for (int t = 0; t < threads; t++)
         {
-            int startIdx = t * perThread;
-            int endIdx = startIdx + perThread;
-            var valueWindow = windowSize > 0 && useValue ? new (int Expected, ValueTask<int> Task)[windowSize] : null;
-            var taskWindow = windowSize > 0 && !useValue ? new (int Expected, Task<int> Task)[windowSize] : null;
-            ready.Signal();
-            go.Wait();
-            if (burstQueue)
-            {
-                if (useValue)
-                {
-                    for (int i = startIdx; i < endIdx; i++)
-                    {
-                        var a = dispatcher.TryDispatchValue(job, requests[i]);
-                        if (a.Outcome != LocalAdmissionOutcome.Accepted) throw new InvalidOperationException($"Rejected: {a.Outcome}");
-                        valueTickets![i] = a.Ticket.Completion;
-                    }
-                }
-                else
-                {
-                    for (int i = startIdx; i < endIdx; i++)
-                    {
-                        var a = dispatcher.TryDispatch(job, requests[i]);
-                        if (a.Outcome != LocalAdmissionOutcome.Accepted) throw new InvalidOperationException($"Rejected: {a.Outcome}");
-                        tickets![i] = a.Ticket!.Completion;
-                    }
-                }
-            }
-            else if (windowSize > 0)
-            {
-                int wMask = windowSize - 1;
-                int countInWindow = 0;
-                int head = 0;
-                if (useValue)
-                {
-                    for (int i = startIdx; i < endIdx; i++)
-                    {
-                        if (countInWindow == windowSize)
-                        {
-                            var oldest = valueWindow![head];
-                            if (await oldest.Task != oldest.Expected)
-                                throw new InvalidOperationException("Window value mismatch.");
-                            head = (head + 1) & wMask;
-                            --countInWindow;
-                        }
-
-                        var a = dispatcher.TryDispatchValue(job, requests[i]);
-                        if (a.Outcome != LocalAdmissionOutcome.Accepted) throw new InvalidOperationException($"Rejected: {a.Outcome}");
-                        valueWindow![(head + countInWindow) & wMask] = (i + 17, a.Ticket.Completion);
-                        ++countInWindow;
-                    }
-
-                    for (int k = 0; k < countInWindow; k++)
-                    {
-                        var item = valueWindow![(head + k) & wMask];
-                        if (await item.Task != item.Expected)
-                            throw new InvalidOperationException("Window drain mismatch.");
-                    }
-                }
-                else
-                {
-                    for (int i = startIdx; i < endIdx; i++)
-                    {
-                        if (countInWindow == windowSize)
-                        {
-                            var oldest = taskWindow![head];
-#pragma warning disable VSTHRD003
-                            if (await oldest.Task != oldest.Expected)
-#pragma warning restore VSTHRD003
-                                throw new InvalidOperationException("Window task mismatch.");
-                            head = (head + 1) & wMask;
-                            --countInWindow;
-                        }
-
-                        var a = dispatcher.TryDispatch(job, requests[i]);
-                        if (a.Outcome != LocalAdmissionOutcome.Accepted) throw new InvalidOperationException($"Rejected: {a.Outcome}");
-                        taskWindow![(head + countInWindow) & wMask] = (i + 17, a.Ticket!.Completion);
-                        ++countInWindow;
-                    }
-
-                    for (int k = 0; k < countInWindow; k++)
-                    {
-                        var item = taskWindow![(head + k) & wMask];
-#pragma warning disable VSTHRD003
-                        if (await item.Task != item.Expected)
-#pragma warning restore VSTHRD003
-                            throw new InvalidOperationException("Window drain mismatch.");
-                    }
-                }
-            }
-            else if (useValue)
-            {
-                for (int i = startIdx; i < endIdx; i++)
-                {
-                    var a = dispatcher.TryDispatchValue(job, requests[i]);
-                    if (a.Outcome != LocalAdmissionOutcome.Accepted) throw new InvalidOperationException($"Rejected: {a.Outcome}");
-                    if (await a.Ticket.Completion != i + 17) throw new InvalidOperationException("Result mismatch.");
-                }
-            }
-            else
-            {
-                for (int i = startIdx; i < endIdx; i++)
-                {
-                    var a = dispatcher.TryDispatch(job, requests[i]);
-                    if (a.Outcome != LocalAdmissionOutcome.Accepted) throw new InvalidOperationException($"Rejected: {a.Outcome}");
-#pragma warning disable VSTHRD003
-                    if (await a.Ticket!.Completion != i + 17) throw new InvalidOperationException("Result mismatch.");
-#pragma warning restore VSTHRD003
-                }
-            }
-        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap()).ToArray();
+            producerTasks[t] = StartLiveProducer(dispatcher, job, requests, useValue, burstQueue, windowSize, valueTickets, tickets, ready, go, t, perThread);
+        }
 
         ready.Wait();
         long mtAllocBefore = GC.GetTotalAllocatedBytes(precise: true);
@@ -814,24 +966,7 @@ static class ContendedTrial
         await Task.WhenAll(producerTasks);
         if (burstQueue)
         {
-            if (useValue)
-            {
-                for (int i = 0; i < ops; i++)
-                {
-                    if (await valueTickets![i] != i + 17)
-                        throw new InvalidOperationException("Burst value result mismatch.");
-                }
-            }
-            else
-            {
-                for (int i = 0; i < ops; i++)
-                {
-#pragma warning disable VSTHRD003
-                    if (await tickets![i] != i + 17)
-#pragma warning restore VSTHRD003
-                        throw new InvalidOperationException("Burst result mismatch.");
-                }
-            }
+            await AwaitBurstCompletionAsync(useValue, ops, valueTickets, tickets);
         }
 
         double mtElapsedMs = Stopwatch.GetElapsedTime(mtStart).TotalMilliseconds;

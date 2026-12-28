@@ -41,22 +41,24 @@ public static class BifrostMcpServerExtensions
         FrozenDictionary<string, McpCapability> catalog,
         CancellationToken cancellationToken)
     {
-        var tools = new List<Tool>();
-        if (request.Services is { } services && Resolve(request, services) is { } authority)
+        if (request.Services is not { } services || Resolve(request, services) is not { } authority)
         {
-            foreach (var capability in catalog.Values.OrderBy(capability => capability.Name, StringComparer.Ordinal))
+            return new ListToolsResult { Tools = [] };
+        }
+
+        var tools = new List<Tool>();
+        foreach (var capability in catalog.Values.OrderBy(capability => capability.Name, StringComparer.Ordinal))
+        {
+            var access = new McpCapabilityRequest(authority, capability.Name, capability.RequiredGrant,
+                McpDirection.Inbound, McpOperation.List, McpAuthorization.FreezeArguments(null), services);
+            if (await McpAuthorization.IsAuthorizedAsync(access, cancellationToken))
             {
-                var access = new McpCapabilityRequest(authority, capability.Name, capability.RequiredGrant,
-                    McpDirection.Inbound, McpOperation.List, McpAuthorization.FreezeArguments(null), services);
-                if (await McpAuthorization.IsAuthorizedAsync(access, cancellationToken))
+                tools.Add(new Tool
                 {
-                    tools.Add(new Tool
-                    {
-                        Name = capability.Name,
-                        Description = capability.Description,
-                        InputSchema = capability.InputSchema,
-                    });
-                }
+                    Name = capability.Name,
+                    Description = capability.Description,
+                    InputSchema = capability.InputSchema,
+                });
             }
         }
 

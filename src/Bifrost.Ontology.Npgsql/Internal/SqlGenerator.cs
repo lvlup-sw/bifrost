@@ -85,6 +85,7 @@ internal static class SqlGenerator
     //    only when supplied, so an unset knob leaves the session default.
 
     // Apply scope and content filters before the top-K limit.
+
     /// <summary>
     /// Builds a similarity query with pgvector ITERATIVE-SCAN knobs (DR-13/R8): the
     /// supplied <see cref="IterativeScanOptions"/> are emitted as transaction-scoped
@@ -1094,20 +1095,28 @@ internal static class SqlGenerator
 
         if (scoped is null)
         {
-            sb.Append($" WHERE s.data->>'{srcKey}' = @srcId");
-            foreach (var step in plan.Steps)
-            {
-                if (step.TargetPredicate is not null)
-                {
-                    sb.Append($" AND {step.TargetPredicate}");
-                }
-            }
+            AppendUnscopedJoinWhereClause(sb, srcKey, plan.Steps);
         }
 
         return sb.ToString();
 
         static string FilteredVertex(string schemaName, string tableName, string filter) =>
             $"(SELECT id, data FROM {schemaName}.{tableName} WHERE {filter})";
+    }
+
+    private static void AppendUnscopedJoinWhereClause(
+        StringBuilder sb,
+        string srcKey,
+        IReadOnlyList<PgVectorObjectSetProvider.TraversalStep> steps)
+    {
+        sb.Append($" WHERE s.data->>'{srcKey}' = @srcId");
+        foreach (var step in steps)
+        {
+            if (step.TargetPredicate is not null)
+            {
+                sb.Append($" AND {step.TargetPredicate}");
+            }
+        }
     }
 
     /// <summary>
@@ -1163,6 +1172,7 @@ internal static class SqlGenerator
 
     // A filtered step admits only the target vertices its predicate
     // accepts, so the frontier at the next depth is already constrained.
+
     /// <summary>
     /// Lowers a beyond-budget OR polymorphic plan to a RECURSIVE CTE (DR-12, T7).
     /// The CTE walks the junction edges level by level from the anchor, so a deep
@@ -1189,22 +1199,7 @@ internal static class SqlGenerator
             var step = plan.Steps[i];
             foreach (var hop in step.Hops)
             {
-                var qJunction = QuoteIdentifier(hop.JunctionTable);
-                var leg =
-                    $"SELECT {qJunction}.target_id, tr.depth + 1 "
-                    + $"FROM traversal tr JOIN {qSchema}.{qJunction} {qJunction} "
-                    + $"ON {qJunction}.source_id = tr.node_id AND tr.depth = {i}";
-
-                if (step.TargetPredicate is not null)
-                {
-                    var vertexAlias = PgVectorObjectSetProvider.TraversalStep.VertexAlias(i);
-                    leg +=
-                        $" JOIN {qSchema}.{QuoteIdentifier(hop.TargetTable)} {vertexAlias} "
-                        + $"ON {vertexAlias}.id = {qJunction}.target_id "
-                        + $"WHERE {step.TargetPredicate}";
-                }
-
-                stepLegs.Add(leg);
+                stepLegs.Add(BuildRecursiveStepLeg(qSchema, i, step, hop));
             }
         }
 
@@ -1223,6 +1218,30 @@ internal static class SqlGenerator
 
         sb.Append(string.Join(" UNION ALL ", projections));
         return sb.ToString();
+    }
+
+    private static string BuildRecursiveStepLeg(
+        string qSchema,
+        int stepIndex,
+        PgVectorObjectSetProvider.TraversalStep step,
+        PgVectorObjectSetProvider.TraversalHop hop)
+    {
+        var qJunction = QuoteIdentifier(hop.JunctionTable);
+        var leg =
+            $"SELECT {qJunction}.target_id, tr.depth + 1 "
+            + $"FROM traversal tr JOIN {qSchema}.{qJunction} {qJunction} "
+            + $"ON {qJunction}.source_id = tr.node_id AND tr.depth = {stepIndex}";
+
+        if (step.TargetPredicate is null)
+        {
+            return leg;
+        }
+
+        var vertexAlias = PgVectorObjectSetProvider.TraversalStep.VertexAlias(stepIndex);
+        return leg
+            + $" JOIN {qSchema}.{QuoteIdentifier(hop.TargetTable)} {vertexAlias} "
+            + $"ON {vertexAlias}.id = {qJunction}.target_id "
+            + $"WHERE {step.TargetPredicate}";
     }
 
     // Two endpoint roles that normalize to the SAME {role}_id column would emit

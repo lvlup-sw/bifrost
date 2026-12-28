@@ -225,8 +225,9 @@ internal sealed class SuiteRun(SuiteContext context, SuiteProbe? probe) : ISuite
     {
         var outboxPool = _workerOrders ?? throw new InvalidOperationException("Worker outbox pool is not initialized.");
         await using NpgsqlCommand insert = outboxPool.CreateCommand(SuiteOutbox.InsertOutbox);
-        insert.Parameters.AddWithValue(step.State.Index);
-        insert.Parameters.AddWithValue((int)step.State.Value);
+        Bifrost.Postgres.PgParamBuilder.For(insert.Parameters)
+            .Int(step.State.Index)
+            .Int((int)step.State.Value);
         await insert.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -273,6 +274,32 @@ internal sealed class SuiteRun(SuiteContext context, SuiteProbe? probe) : ISuite
         return result;
     }
 
+    private async Task RunQuietWindowAsync(double rate, double rampS, double windowS, Func<int, Task> start, Func<Task<long>> finished)
+    {
+        try
+        {
+            await _load.OpenAsync(rate, rampS, windowS, start);
+            await (probe is null ? Task.CompletedTask : _load.DrainAsync(finished));
+        }
+        finally
+        {
+            _quietDone.SetResult();
+        }
+    }
+
+    private static async Task VerifyOrderAndOutboxTablesAsync(string store, int[] runs)
+    {
+        foreach (string table in (string[])["bench_order", "bench_outbox"])
+        {
+            await SuiteStore.SameAsync(
+                store,
+                table,
+                runs.Select(run => (run, SuiteOutbox.Amount(run))),
+                $"SELECT order_id, amount FROM {table} WHERE order_id < {SuiteWorkload.WarmBase}",
+                static order => (order.GetInt32(0), order.GetInt32(1)));
+        }
+    }
+
     /// <summary>
     /// Runs the load shape of the cell. In <c>noisy-neighbor</c> each of the two loads has half of the producers. Its probe holds the
     /// noisy handlers while the backlog fills, so the backlog is small there: a handler must not hold its run longer than the lease. A probe of
@@ -295,18 +322,10 @@ internal sealed class SuiteRun(SuiteContext context, SuiteProbe? probe) : ISuite
                 (double rampS, double windowS) = probe is null ? (_cell.Number("ramp_s"), _cell.Number("window_s")) : (0, probe.Runs / rate);
                 (int backlog, int lowWater) = probe is null ? (depth, _cell.Int("noisy_low_water")) : (Math.Min(depth, 3 * _cell.Int("per_tenant_cap")), 0);
                 await _noisyLoad.BacklogAsync(
-                    backlog, lowWater, run => StartAsync(Noisy, SuiteStore.Measured, run, 0), async () =>
-                    {
-                        try
-                        {
-                            await _load.OpenAsync(rate, rampS, windowS, start);
-                            await (probe is null ? Task.CompletedTask : _load.DrainAsync(finished));
-                        }
-                        finally
-                        {
-                            _quietDone.SetResult();
-                        }
-                    });
+                    backlog,
+                    lowWater,
+                    run => StartAsync(Noisy, SuiteStore.Measured, run, 0),
+                    () => RunQuietWindowAsync(rate, rampS, windowS, start, finished));
                 await _noisyLoad.DrainAsync(() => counters.PollAsync(SuiteStore.Finished(SuiteStore.Measured, Noisy)));
                 long total = _noisyLoad.Started;
                 finished = async () => await counters.PollAsync(SuiteStore.Finished(SuiteStore.Measured)) - total;
@@ -393,8 +412,9 @@ internal sealed class SuiteRun(SuiteContext context, SuiteProbe? probe) : ISuite
             await using NpgsqlConnection connection = await ordersPool.OpenConnectionAsync();
             await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync();
             await using var insert = new NpgsqlCommand(SuiteOutbox.InsertOrder, connection, transaction);
-            insert.Parameters.AddWithValue(state.Index);
-            insert.Parameters.AddWithValue((int)state.Value);
+            Bifrost.Postgres.PgParamBuilder.For(insert.Parameters)
+                .Int(state.Index)
+                .Int((int)state.Value);
             await insert.ExecuteNonQueryAsync();
             await _admission.AdmitWorkflowStartAsync(transaction, SuiteClient.Tenant, SuiteClient.StartRequest(Workload.Program, scope, state));
             await (commits ? transaction.CommitAsync() : transaction.RollbackAsync());
@@ -465,16 +485,7 @@ internal sealed class SuiteRun(SuiteContext context, SuiteProbe? probe) : ISuite
                 row.SetLatency("timer_lag_", fired.Select(timer => (timer.AtNs - _load.DueNs(timer.Run)) / 1e6));
                 break;
             case "tx-admit-emit":
-                foreach (string table in (string[])["bench_order", "bench_outbox"])
-                {
-                    await SuiteStore.SameAsync(
-                        store,
-                        table,
-                        runs.Select(run => (run, SuiteOutbox.Amount(run))),
-                        $"SELECT order_id, amount FROM {table} WHERE order_id < {SuiteWorkload.WarmBase}",
-                        order => (order.GetInt32(0), order.GetInt32(1)));
-                }
-
+                await VerifyOrderAndOutboxTablesAsync(store, runs);
                 _writtenNs = (await SuiteStore.ReadAsync(
                     store,
                     $"SELECT order_id, (extract(epoch FROM written_at) * 1000000000)::bigint FROM bench_outbox WHERE order_id < {SuiteWorkload.WarmBase}",

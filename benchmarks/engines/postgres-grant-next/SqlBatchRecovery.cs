@@ -43,19 +43,7 @@ public sealed partial class PostgresAllocatorTests
         var seen = new HashSet<Guid>();
         while (seen.Count != requests.Count)
         {
-            var expected = new List<Guid>();
-            await using (var reference = await scheduling.BeginTransactionAsync())
-            {
-                for (int i = 0; i < 4; i++)
-                {
-                    var next = await this.allocator.GrantNextWorkflowAsync(reference, template.Pool, limits, AuthorizeNative, ct);
-                    if (next.Result.Receipt is not { } grant) break;
-                    expected.Add(grant.InvocationId);
-                }
-
-                await reference.RollbackAsync();
-            }
-
+            var expected = await this.PreviewExpectedGrantsAsync(scheduling, template.Pool, limits, ct);
             await Assert.That(expected.Count).IsGreaterThan(0);
             if (seen.Count == 0)
             {
@@ -87,19 +75,47 @@ public sealed partial class PostgresAllocatorTests
                 await Assert.That(await CompleteBatchAsync(competing, null, [last], ct, group.Key)).IsEqualTo(0);
             }
 
-            if (seen.Count == 4)
+            if (seen.Count != 4)
             {
-                var cold = template with { Tenant = "tenant-cold", FairnessKey = "cold", InvocationId = Guid.NewGuid() };
-                await InTransactionAsync(competing, async tx =>
-                {
-                    await this.allocator.SetGenerationAsync(tx, cold.Tenant, cold.Scope, 1);
-                    return await this.allocator.RecordWorkflowIntentAsync(tx, cold, new(48, 32), 0, limits, ct);
-                });
-                requests.Add(cold);
-                byId.Add(cold.InvocationId, cold);
+                continue;
             }
+
+            var cold = template with { Tenant = "tenant-cold", FairnessKey = "cold", InvocationId = Guid.NewGuid() };
+            await this.RecordColdIntentAsync(competing, cold, limits, ct);
+            requests.Add(cold);
+            byId.Add(cold.InvocationId, cold);
         }
     }
+
+    private async Task<List<Guid>> PreviewExpectedGrantsAsync(
+        NpgsqlConnection scheduling,
+        string pool,
+        AllocationLimits limits,
+        CancellationToken ct)
+    {
+        var expected = new List<Guid>();
+        await using var reference = await scheduling.BeginTransactionAsync();
+        for (int i = 0; i < 4; i++)
+        {
+            var next = await this.allocator.GrantNextWorkflowAsync(reference, pool, limits, AuthorizeNative, ct);
+            if (next.Result.Receipt is not { } grant) break;
+            expected.Add(grant.InvocationId);
+        }
+
+        await reference.RollbackAsync();
+        return expected;
+    }
+
+    private Task RecordColdIntentAsync(
+        NpgsqlConnection competing,
+        AllocationRequest cold,
+        AllocationLimits limits,
+        CancellationToken ct) =>
+        InTransactionAsync(competing, async tx =>
+        {
+            await this.allocator.SetGenerationAsync(tx, cold.Tenant, cold.Scope, 1);
+            return await this.allocator.RecordWorkflowIntentAsync(tx, cold, new(48, 32), 0, limits, ct);
+        });
 
     [Test]
     [PostgresDispatchBenchmark.DispatchBenchmarkRequested]

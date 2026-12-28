@@ -50,6 +50,7 @@ public sealed class OpenAiCompatibleEmbeddingProvider : IEmbeddingProvider
 
     // Every text is checked before the first batch is posted, so an oversized text late in
     // the list cannot let earlier batches reach the endpoint.
+
     /// <inheritdoc />
     public async Task<IReadOnlyList<float[]>> EmbedBatchAsync(
         IReadOnlyList<string> texts,

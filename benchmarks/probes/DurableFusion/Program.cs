@@ -816,12 +816,13 @@ public static class Program
                 {
                     throw new InvalidOperationException($"Expected 1 completion, got {completed}.");
                 }
-
-                if (i >= 0)
+                if (i < 0)
                 {
-                    samples[i] = wakeUs;
-                    allocTotal += allocDelta;
+                    continue;
                 }
+
+                samples[i] = wakeUs;
+                allocTotal += allocDelta;
             }
 
             Array.Sort(samples);
@@ -1197,23 +1198,25 @@ public static class Program
 
             foreach (var (stream, writeGate) in this.listeningClients)
             {
-                _ = Task.Run(async () =>
-                {
-                    await writeGate.WaitAsync();
-                    try
-                    {
-                        await stream.WriteAsync(frame);
-                        await stream.FlushAsync();
-                    }
-                    catch
-                    {
-                        this.listeningClients.TryRemove(stream, out _);
-                    }
-                    finally
-                    {
-                        writeGate.Release();
-                    }
-                });
+                _ = Task.Run(() => this.PushNotificationFrameAsync(stream, writeGate, frame));
+            }
+        }
+
+        private async Task PushNotificationFrameAsync(NetworkStream stream, SemaphoreSlim writeGate, byte[] frame)
+        {
+            await writeGate.WaitAsync();
+            try
+            {
+                await stream.WriteAsync(frame);
+                await stream.FlushAsync();
+            }
+            catch
+            {
+                this.listeningClients.TryRemove(stream, out _);
+            }
+            finally
+            {
+                writeGate.Release();
             }
         }
 
@@ -1245,180 +1248,254 @@ public static class Program
             using var writeGate = new SemaphoreSlim(1, 1);
             try
             {
-                byte[] header = new byte[8];
-                await stream.ReadExactlyAsync(header.AsMemory(0, 8), ct);
-                int startupLen = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(0, 4));
-                int code = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(4, 4));
-                if (code == 80877103)
-                {
-                    await stream.WriteAsync(new byte[] { (byte)'N' }, ct);
-                    await stream.ReadExactlyAsync(header.AsMemory(0, 8), ct);
-                    startupLen = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(0, 4));
-                }
-
-                if (startupLen > 8)
-                {
-                    byte[] rest = new byte[startupLen - 8];
-                    await stream.ReadExactlyAsync(rest, ct);
-                }
-
-                var init = new List<byte>(256);
-                init.Add((byte)'R');
-                AddInt32(init, 8);
-                AddInt32(init, 0);
-                WriteParamStatus(init, "server_version", "16.16");
-                WriteParamStatus(init, "client_encoding", "UTF8");
-                WriteParamStatus(init, "DateStyle", "ISO, MDY");
-                WriteParamStatus(init, "integer_datetimes", "on");
-                WriteParamStatus(init, "TimeZone", "UTC");
-                init.Add((byte)'K');
-                AddInt32(init, 12);
-                AddInt32(init, 1);
-                AddInt32(init, 2);
-                WriteReady(init, (byte)'I');
-                await stream.WriteAsync(init.ToArray(), ct);
-
-                var statements = new Dictionary<string, (string Sql, int[] ParamOids)>(StringComparer.Ordinal);
-                var portals = new Dictionary<string, (string Sql, byte[]?[] Params)>(StringComparer.Ordinal);
-                byte txState = (byte)'I';
-                var outBuf = new List<byte>(4096);
-                byte[] msgHeader = new byte[5];
-
-                while (!ct.IsCancellationRequested)
-                {
-                    int read = await ReadHeaderOrEofAsync(stream, msgHeader, ct);
-                    if (read == 0)
-                    {
-                        break;
-                    }
-
-                    byte msgType = msgHeader[0];
-                    int len = BinaryPrimitives.ReadInt32BigEndian(msgHeader.AsSpan(1, 4)) - 4;
-                    byte[] payload = len > 0 ? new byte[len] : [];
-                    if (len > 0)
-                    {
-                        await stream.ReadExactlyAsync(payload, ct);
-                    }
-
-                    if (msgType == (byte)'X')
-                    {
-                        break;
-                    }
-
-                    if (msgType == (byte)'Q')
-                    {
-                        string q = ReadNullTerminated(payload, 0, out _);
-                        UpdateTxState(q, ref txState);
-                        if (q.Contains("LISTEN", StringComparison.OrdinalIgnoreCase))
-                        {
-                            this.listeningClients[stream] = writeGate;
-                        }
-
-                        outBuf.Clear();
-                        WriteCommandComplete(outBuf, q.Contains("LISTEN", StringComparison.OrdinalIgnoreCase) ? "LISTEN" : "OK");
-                        WriteReady(outBuf, txState);
-                        Interlocked.Increment(ref this.queryRoundTrips);
-                        await SendSynchronizedAsync(stream, writeGate, outBuf, ct);
-                        outBuf.Clear();
-                        continue;
-                    }
-
-                    if (msgType == (byte)'P')
-                    {
-                        string stmtName = ReadNullTerminated(payload, 0, out int idx);
-                        string sql = ReadNullTerminated(payload, idx, out int oidIdx);
-                        int paramCount = oidIdx + 2 <= payload.Length
-                            ? BinaryPrimitives.ReadInt16BigEndian(payload.AsSpan(oidIdx, 2))
-                            : 0;
-                        int[] paramOids = paramCount > 0 ? new int[paramCount] : [];
-                        for (int k = 0; k < paramCount; k++)
-                        {
-                            int rawOid = BinaryPrimitives.ReadInt32BigEndian(payload.AsSpan(oidIdx + 2 + (k * 4), 4));
-                            paramOids[k] = rawOid == 0 ? OidText : rawOid;
-                        }
-
-                        statements[stmtName] = (sql, paramOids);
-                        WriteSimpleFrame(outBuf, (byte)'1');
-                    }
-                    else if (msgType == (byte)'B')
-                    {
-                        string portalName = ReadNullTerminated(payload, 0, out int idx);
-                        string stmtName = ReadNullTerminated(payload, idx, out int fmtIdx);
-                        int numFmt = BinaryPrimitives.ReadInt16BigEndian(payload.AsSpan(fmtIdx, 2));
-                        int valIdx = fmtIdx + 2 + (numFmt * 2);
-                        int numParams = BinaryPrimitives.ReadInt16BigEndian(payload.AsSpan(valIdx, 2));
-                        var boundParams = numParams > 0 ? new byte[]?[numParams] : [];
-                        int cursor = valIdx + 2;
-                        for (int p = 0; p < numParams; p++)
-                        {
-                            int pLen = BinaryPrimitives.ReadInt32BigEndian(payload.AsSpan(cursor, 4));
-                            cursor += 4;
-                            if (pLen >= 0)
-                            {
-                                boundParams[p] = payload.AsSpan(cursor, pLen).ToArray();
-                                cursor += pLen;
-                            }
-                        }
-
-                        string sql = statements.TryGetValue(stmtName, out var stmt) ? stmt.Sql : string.Empty;
-                        portals[portalName] = (sql, boundParams);
-                        WriteSimpleFrame(outBuf, (byte)'2');
-                    }
-                    else if (msgType == (byte)'D')
-                    {
-                        byte target = payload[0];
-                        string name = ReadNullTerminated(payload, 1, out _);
-                        string sql;
-                        if (target == (byte)'S')
-                        {
-                            var stmt = statements.TryGetValue(name, out var s) ? s : (string.Empty, Array.Empty<int>());
-                            WriteParamDescription(outBuf, stmt.Item2);
-                            sql = stmt.Item1;
-                        }
-                        else
-                        {
-                            sql = portals.TryGetValue(name, out var p) ? p.Sql : string.Empty;
-                        }
-
-                        var spec = this.ResolveQuery(sql, [], ref txState, executePhase: false, stream, writeGate);
-                        if (spec.Oids.Length == 0)
-                        {
-                            WriteSimpleFrame(outBuf, (byte)'n');
-                        }
-                        else
-                        {
-                            WriteRowDescription(outBuf, spec.Oids);
-                        }
-                    }
-                    else if (msgType == (byte)'E')
-                    {
-                        string portalName = ReadNullTerminated(payload, 0, out _);
-                        var portal = portals.TryGetValue(portalName, out var p) ? p : (string.Empty, Array.Empty<byte[]?>());
-                        var spec = this.ResolveQuery(portal.Item1, portal.Item2, ref txState, executePhase: true, stream, writeGate);
-                        foreach (var row in spec.Rows)
-                        {
-                            WriteDataRow(outBuf, row);
-                        }
-
-                        WriteCommandComplete(outBuf, spec.Tag);
-                    }
-                    else if (msgType == (byte)'C')
-                    {
-                        WriteSimpleFrame(outBuf, (byte)'3');
-                    }
-                    else if (msgType == (byte)'S')
-                    {
-                        WriteReady(outBuf, txState);
-                        Interlocked.Increment(ref this.queryRoundTrips);
-                        await SendSynchronizedAsync(stream, writeGate, outBuf, ct);
-                        outBuf.Clear();
-                    }
-                }
+                await SendStartupHandshakeAsync(stream, ct);
+                await this.ProcessClientMessagesAsync(stream, writeGate, ct);
             }
             finally
             {
                 this.listeningClients.TryRemove(stream, out _);
             }
+        }
+
+        private static async Task SendStartupHandshakeAsync(NetworkStream stream, CancellationToken ct)
+        {
+            byte[] header = new byte[8];
+            await stream.ReadExactlyAsync(header.AsMemory(0, 8), ct);
+            int startupLen = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(0, 4));
+            int code = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(4, 4));
+            if (code == 80877103)
+            {
+                await stream.WriteAsync(new byte[] { (byte)'N' }, ct);
+                await stream.ReadExactlyAsync(header.AsMemory(0, 8), ct);
+                startupLen = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(0, 4));
+            }
+
+            if (startupLen > 8)
+            {
+                byte[] rest = new byte[startupLen - 8];
+                await stream.ReadExactlyAsync(rest, ct);
+            }
+
+            var init = new List<byte>(256);
+            init.Add((byte)'R');
+            AddInt32(init, 8);
+            AddInt32(init, 0);
+            WriteParamStatus(init, "server_version", "16.16");
+            WriteParamStatus(init, "client_encoding", "UTF8");
+            WriteParamStatus(init, "DateStyle", "ISO, MDY");
+            WriteParamStatus(init, "integer_datetimes", "on");
+            WriteParamStatus(init, "TimeZone", "UTC");
+            init.Add((byte)'K');
+            AddInt32(init, 12);
+            AddInt32(init, 1);
+            AddInt32(init, 2);
+            WriteReady(init, (byte)'I');
+            await stream.WriteAsync(init.ToArray(), ct);
+        }
+
+        private async Task ProcessClientMessagesAsync(NetworkStream stream, SemaphoreSlim writeGate, CancellationToken ct)
+        {
+            var statements = new Dictionary<string, (string Sql, int[] ParamOids)>(StringComparer.Ordinal);
+            var portals = new Dictionary<string, (string Sql, byte[]?[] Params)>(StringComparer.Ordinal);
+            byte txState = (byte)'I';
+            var outBuf = new List<byte>(4096);
+            byte[] msgHeader = new byte[5];
+
+            while (!ct.IsCancellationRequested)
+            {
+                int read = await ReadHeaderOrEofAsync(stream, msgHeader, ct);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                byte msgType = msgHeader[0];
+                int len = BinaryPrimitives.ReadInt32BigEndian(msgHeader.AsSpan(1, 4)) - 4;
+                byte[] payload = len > 0 ? new byte[len] : [];
+                if (len > 0)
+                {
+                    await stream.ReadExactlyAsync(payload, ct);
+                }
+
+                if (msgType == (byte)'X')
+                {
+                    break;
+                }
+
+                txState = await this.DispatchWireMessageAsync(msgType, payload, statements, portals, txState, outBuf, stream, writeGate, ct);
+            }
+        }
+
+        private async Task<byte> DispatchWireMessageAsync(
+            byte msgType,
+            byte[] payload,
+            Dictionary<string, (string Sql, int[] ParamOids)> statements,
+            Dictionary<string, (string Sql, byte[]?[] Params)> portals,
+            byte txState,
+            List<byte> outBuf,
+            NetworkStream stream,
+            SemaphoreSlim writeGate,
+            CancellationToken ct)
+        {
+            switch (msgType)
+            {
+                case (byte)'Q':
+                    return await this.HandleSimpleQueryAsync(payload, txState, outBuf, stream, writeGate, ct);
+                case (byte)'P':
+                    HandleParseMessage(payload, statements, outBuf);
+                    return txState;
+                case (byte)'B':
+                    HandleBindMessage(payload, statements, portals, outBuf);
+                    return txState;
+                case (byte)'D':
+                    return this.HandleDescribeMessage(payload, statements, portals, txState, outBuf, stream, writeGate);
+                case (byte)'E':
+                    return this.HandleExecuteMessage(payload, portals, txState, outBuf, stream, writeGate);
+                case (byte)'C':
+                    WriteSimpleFrame(outBuf, (byte)'3');
+                    return txState;
+                case (byte)'S':
+                    WriteReady(outBuf, txState);
+                    Interlocked.Increment(ref this.queryRoundTrips);
+                    await SendSynchronizedAsync(stream, writeGate, outBuf, ct);
+                    outBuf.Clear();
+                    return txState;
+                default:
+                    return txState;
+            }
+        }
+
+        private async Task<byte> HandleSimpleQueryAsync(
+            byte[] payload,
+            byte txState,
+            List<byte> outBuf,
+            NetworkStream stream,
+            SemaphoreSlim writeGate,
+            CancellationToken ct)
+        {
+            string q = ReadNullTerminated(payload, 0, out _);
+            UpdateTxState(q, ref txState);
+            bool isListen = q.Contains("LISTEN", StringComparison.OrdinalIgnoreCase);
+            if (isListen)
+            {
+                this.listeningClients[stream] = writeGate;
+            }
+
+            outBuf.Clear();
+            WriteCommandComplete(outBuf, isListen ? "LISTEN" : "OK");
+            WriteReady(outBuf, txState);
+            Interlocked.Increment(ref this.queryRoundTrips);
+            await SendSynchronizedAsync(stream, writeGate, outBuf, ct);
+            outBuf.Clear();
+            return txState;
+        }
+
+        private static void HandleParseMessage(
+            byte[] payload,
+            Dictionary<string, (string Sql, int[] ParamOids)> statements,
+            List<byte> outBuf)
+        {
+            string stmtName = ReadNullTerminated(payload, 0, out int idx);
+            string sql = ReadNullTerminated(payload, idx, out int oidIdx);
+            int paramCount = oidIdx + 2 <= payload.Length
+                ? BinaryPrimitives.ReadInt16BigEndian(payload.AsSpan(oidIdx, 2))
+                : 0;
+            int[] paramOids = paramCount > 0 ? new int[paramCount] : [];
+            for (int k = 0; k < paramCount; k++)
+            {
+                int rawOid = BinaryPrimitives.ReadInt32BigEndian(payload.AsSpan(oidIdx + 2 + (k * 4), 4));
+                paramOids[k] = rawOid == 0 ? OidText : rawOid;
+            }
+
+            statements[stmtName] = (sql, paramOids);
+            WriteSimpleFrame(outBuf, (byte)'1');
+        }
+
+        private static void HandleBindMessage(
+            byte[] payload,
+            Dictionary<string, (string Sql, int[] ParamOids)> statements,
+            Dictionary<string, (string Sql, byte[]?[] Params)> portals,
+            List<byte> outBuf)
+        {
+            string portalName = ReadNullTerminated(payload, 0, out int idx);
+            string stmtName = ReadNullTerminated(payload, idx, out int fmtIdx);
+            int numFmt = BinaryPrimitives.ReadInt16BigEndian(payload.AsSpan(fmtIdx, 2));
+            int valIdx = fmtIdx + 2 + (numFmt * 2);
+            int numParams = BinaryPrimitives.ReadInt16BigEndian(payload.AsSpan(valIdx, 2));
+            var boundParams = numParams > 0 ? new byte[]?[numParams] : [];
+            int cursor = valIdx + 2;
+            for (int p = 0; p < numParams; p++)
+            {
+                int pLen = BinaryPrimitives.ReadInt32BigEndian(payload.AsSpan(cursor, 4));
+                cursor += 4;
+                if (pLen < 0)
+                {
+                    continue;
+                }
+
+                boundParams[p] = payload.AsSpan(cursor, pLen).ToArray();
+                cursor += pLen;
+            }
+
+            string sql = statements.TryGetValue(stmtName, out var stmt) ? stmt.Sql : string.Empty;
+            portals[portalName] = (sql, boundParams);
+            WriteSimpleFrame(outBuf, (byte)'2');
+        }
+
+        private byte HandleDescribeMessage(
+            byte[] payload,
+            Dictionary<string, (string Sql, int[] ParamOids)> statements,
+            Dictionary<string, (string Sql, byte[]?[] Params)> portals,
+            byte txState,
+            List<byte> outBuf,
+            NetworkStream stream,
+            SemaphoreSlim writeGate)
+        {
+            byte target = payload[0];
+            string name = ReadNullTerminated(payload, 1, out _);
+            string sql;
+            if (target == (byte)'S')
+            {
+                var stmt = statements.TryGetValue(name, out var s) ? s : (string.Empty, Array.Empty<int>());
+                WriteParamDescription(outBuf, stmt.Item2);
+                sql = stmt.Item1;
+            }
+            else
+            {
+                sql = portals.TryGetValue(name, out var p) ? p.Sql : string.Empty;
+            }
+
+            var spec = this.ResolveQuery(sql, [], ref txState, executePhase: false, stream, writeGate);
+            if (spec.Oids.Length == 0)
+            {
+                WriteSimpleFrame(outBuf, (byte)'n');
+            }
+            else
+            {
+                WriteRowDescription(outBuf, spec.Oids);
+            }
+
+            return txState;
+        }
+
+        private byte HandleExecuteMessage(
+            byte[] payload,
+            Dictionary<string, (string Sql, byte[]?[] Params)> portals,
+            byte txState,
+            List<byte> outBuf,
+            NetworkStream stream,
+            SemaphoreSlim writeGate)
+        {
+            string portalName = ReadNullTerminated(payload, 0, out _);
+            var portal = portals.TryGetValue(portalName, out var p) ? p : (string.Empty, Array.Empty<byte[]?>());
+            var spec = this.ResolveQuery(portal.Item1, portal.Item2, ref txState, executePhase: true, stream, writeGate);
+            foreach (var row in spec.Rows)
+            {
+                WriteDataRow(outBuf, row);
+            }
+
+            WriteCommandComplete(outBuf, spec.Tag);
+            return txState;
         }
 
         private RowSpec ResolveQuery(
@@ -1610,13 +1687,12 @@ public static class Program
 
             if (sql.Contains("INSERT INTO bifrost_allocation.workflow_pending", StringComparison.Ordinal))
             {
-                if (executePhase && boundParams.Length >= 2 && boundParams[1] is { Length: 16 } invBytes)
+                if (executePhase &&
+                    boundParams.Length >= 2 &&
+                    boundParams[1] is { Length: 16 } invBytes &&
+                    this.intents.TryGetValue(new Guid(invBytes, bigEndian: true), out var row))
                 {
-                    Guid invId = new Guid(invBytes, bigEndian: true);
-                    if (this.intents.TryGetValue(invId, out var row))
-                    {
-                        row.Pending = true;
-                    }
+                    row.Pending = true;
                 }
 
                 return new RowSpec([], [], "INSERT 0 1");

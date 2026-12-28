@@ -397,11 +397,13 @@ internal sealed class SuiteHost(SuiteContext cell, SuiteWork work, string engine
         }
 
         _clientScopes.Clear();
-        if (Interlocked.Exchange(ref _app, null) is { } app)
+        if (Interlocked.Exchange(ref _app, null) is not { } app)
         {
-            await app.StopAsync();
-            await ((IAsyncDisposable)app).DisposeAsync();
+            return;
         }
+
+        await app.StopAsync();
+        await ((IAsyncDisposable)app).DisposeAsync();
     }
 
     public async ValueTask DisposeAsync()
@@ -593,16 +595,18 @@ internal static class SuiteDriver
     {
         string scope = Warm + run;
         await work.StartAsync(host, scope, run, DateTimeOffset.UtcNow.AddSeconds(1));
-        if (host.Cell.Cell.Load == "parked" && !host.Cell.Cell.Has("lead_s"))
+        if (host.Cell.Cell.Load != "parked" || host.Cell.Cell.Has("lead_s"))
         {
-            while ((await host.ReadAsync(SuiteBifrost.Parked(scope, work.WaitTable), SuiteBifrost.Proof)).Single().Parked == 0)
-            {
-                await Task.Delay(host.Cell.Load.ClientPollMs);
-            }
-
-            await work.ParkedAsync(host, scope);
-            await work.ReleaseAsync(host, scope, run);
+            return;
         }
+
+        while ((await host.ReadAsync(SuiteBifrost.Parked(scope, work.WaitTable), SuiteBifrost.Proof)).Single().Parked == 0)
+        {
+            await Task.Delay(host.Cell.Load.ClientPollMs);
+        }
+
+        await work.ParkedAsync(host, scope);
+        await work.ReleaseAsync(host, scope, run);
     }
 
     /// <summary>The finished runs with this scope prefix, without fork arms and children.</summary>
@@ -663,24 +667,30 @@ internal static class SuiteDriver
         StoredRun root = stored.Single(run => run.Branch.Length == 0);
         string[] passed = root.Path.Split(' ');
         IEnumerable<(string, string, bool, int)> expected = [(current.Branch, string.Join(' ', path), true, value)];
-        IEnumerable<(string, string, bool, int)> observed = stored.Where(run => run.Branch == current.Branch).Select(Fact);
+        IEnumerable<(string, string, bool, int)> observed = BranchFacts(stored, current.Branch);
         foreach (WantRun other in wants.Where(want => want.Branch.Length > 0 && want != current))
         {
             string call = other.Branch.Split(':')[0];
-            if (passed[^1] != call)
+            if (passed[^1] == call)
             {
-                expected = expected.Concat(passed.Contains(call) ? [(other.Branch, other.Path, false, other.Value)] : []);
-                observed = observed.Concat(stored.Where(run => run.Branch == other.Branch).Select(Fact));
+                continue;
             }
+
+            expected = expected.Concat(passed.Contains(call) ? [(other.Branch, other.Path, false, other.Value)] : []);
+            observed = observed.Concat(BranchFacts(stored, other.Branch));
         }
 
         SuiteCensus.Same($"the store when {step} of run {index} runs", expected, observed);
         if (current.Branch.Length > 0)
         {
-            SuiteCensus.Same($"the parent when {step} of run {index} runs", [(current.Branch.Split(':')[0], true)], [(passed[^1], Open(root))]);
+            SuiteCensus.Same($"the parent when {step} of run {index} runs", [(current.Branch.Split(':')[0], true)], [(passed[^1], IsRunOpen(root))]);
         }
-
-        static bool Open(StoredRun run) => run.Status is "Running" or "Waiting";
-        static (string, string, bool, int) Fact(StoredRun run) => (run.Branch, run.Path, Open(run), run.Value);
     }
+
+    private static bool IsRunOpen(StoredRun run) => run.Status is "Running" or "Waiting";
+
+    private static (string, string, bool, int) RunFact(StoredRun run) => (run.Branch, run.Path, IsRunOpen(run), run.Value);
+
+    private static IEnumerable<(string, string, bool, int)> BranchFacts(List<StoredRun> stored, string branch) =>
+        stored.Where(run => run.Branch == branch).Select(RunFact);
 }

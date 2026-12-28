@@ -248,30 +248,8 @@ public sealed record ProgressLedger : IProgressLedger
                 totalDurationTicks += duration.GetValueOrDefault().Ticks;
             }
 
-            var signal = entry.Signal;
-            if (signal is not null)
-            {
-                var type = signal.Type;
-                if (type == SignalType.Success)
-                {
-                    successCount++;
-                }
-                else if (type == SignalType.Failure)
-                {
-                    failureCount++;
-                }
-            }
-
-            var artifacts = entry.Artifacts;
-            var artifactCount = artifacts.Count;
-            if (artifactCount > 0)
-            {
-                artifactBuilder ??= (uniqueArtifacts ?? s_emptyArtifacts).ToBuilder();
-                for (var a = 0; a < artifactCount; a++)
-                {
-                    artifactBuilder.Add(artifacts[a]);
-                }
-            }
+            AccumulateSignalCounts(entry.Signal, ref successCount, ref failureCount);
+            AddBuilderArtifacts(entry.Artifacts, uniqueArtifacts, ref artifactBuilder);
         }
 
         if (artifactBuilder is not null)
@@ -543,6 +521,43 @@ public sealed record ProgressLedger : IProgressLedger
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void AccumulateSignalCounts(ExecutorSignal? signal, ref int successCount, ref int failureCount)
+    {
+        if (signal is null)
+        {
+            return;
+        }
+
+        var type = signal.Type;
+        if (type == SignalType.Success)
+        {
+            successCount++;
+        }
+        else if (type == SignalType.Failure)
+        {
+            failureCount++;
+        }
+    }
+
+    private static void AddBuilderArtifacts(
+        IReadOnlyList<string> artifacts,
+        ImmutableHashSet<string>? uniqueArtifacts,
+        ref ImmutableHashSet<string>.Builder? artifactBuilder)
+    {
+        var artifactCount = artifacts.Count;
+        if (artifactCount == 0)
+        {
+            return;
+        }
+
+        artifactBuilder ??= (uniqueArtifacts ?? s_emptyArtifacts).ToBuilder();
+        for (var a = 0; a < artifactCount; a++)
+        {
+            artifactBuilder.Add(artifacts[a]);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void AccumulateImmutableEntry(
         ProgressEntry entry,
         ref long totalTokens,
@@ -559,32 +574,22 @@ public sealed record ProgressLedger : IProgressLedger
             totalDurationTicks += duration.GetValueOrDefault().Ticks;
         }
 
-        var signal = entry.Signal;
-        if (signal is not null)
-        {
-            var type = signal.Type;
-            if (type == SignalType.Success)
-            {
-                successCount++;
-            }
-            else if (type == SignalType.Failure)
-            {
-                failureCount++;
-            }
-        }
+        AccumulateSignalCounts(entry.Signal, ref successCount, ref failureCount);
 
         var artifacts = entry.Artifacts;
         var artifactCount = artifacts.Count;
-        if (artifactCount > 0)
+        if (artifactCount == 0)
         {
-            var currentSet = uniqueArtifacts ?? s_emptyArtifacts;
-            for (var a = 0; a < artifactCount; a++)
-            {
-                currentSet = currentSet.Add(artifacts[a]);
-            }
-
-            uniqueArtifacts = currentSet;
+            return;
         }
+
+        var currentSet = uniqueArtifacts ?? s_emptyArtifacts;
+        for (var a = 0; a < artifactCount; a++)
+        {
+            currentSet = currentSet.Add(artifacts[a]);
+        }
+
+        uniqueArtifacts = currentSet;
     }
 
     private sealed record CachedUntrackedMetrics(
@@ -658,29 +663,19 @@ public sealed record ProgressLedger : IProgressLedger
             totalDurationTicks += duration.GetValueOrDefault().Ticks;
         }
 
-        var signal = entry.Signal;
-        if (signal is not null)
-        {
-            var type = signal.Type;
-            if (type == SignalType.Success)
-            {
-                successCount++;
-            }
-            else if (type == SignalType.Failure)
-            {
-                failureCount++;
-            }
-        }
+        AccumulateSignalCounts(entry.Signal, ref successCount, ref failureCount);
 
         var artifacts = entry.Artifacts;
         var artifactCount = artifacts.Count;
-        if (artifactCount > 0)
+        if (artifactCount == 0)
         {
-            uniqueArtifacts ??= new HashSet<string>(StringComparer.Ordinal);
-            for (var a = 0; a < artifactCount; a++)
-            {
-                uniqueArtifacts.Add(artifacts[a]);
-            }
+            return;
+        }
+
+        uniqueArtifacts ??= new HashSet<string>(StringComparer.Ordinal);
+        for (var a = 0; a < artifactCount; a++)
+        {
+            uniqueArtifacts.Add(artifacts[a]);
         }
     }
 }

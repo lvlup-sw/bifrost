@@ -8,6 +8,8 @@ using System.Collections.Immutable;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
+using Bifrost.Buffers;
+
 namespace Bifrost.Agents.AgentFramework;
 
 /// <summary>
@@ -103,12 +105,9 @@ public sealed record AgentTurnEnvelope
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         ArgumentNullException.ThrowIfNull(prompt);
-        JsonElement? parsed = null;
-        if (!string.IsNullOrWhiteSpace(serializedSessionJson))
-        {
-            using var document = JsonDocument.Parse(serializedSessionJson);
-            parsed = document.RootElement.Clone();
-        }
+        JsonElement? parsed = !string.IsNullOrWhiteSpace(serializedSessionJson)
+            ? DetachedJson.ParseElement(serializedSessionJson)
+            : null;
 
         return new AgentTurnEnvelope(sessionId, prompt, parsed, actor, grants);
     }

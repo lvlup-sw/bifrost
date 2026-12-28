@@ -8,6 +8,7 @@ using ModelContextProtocol.Server;
 
 using Microsoft.Extensions.DependencyInjection;
 
+using Bifrost.Conventions;
 using Bifrost.Ontology;
 using Bifrost.Ontology.Actions;
 using Bifrost.Ontology.Knowledge;
@@ -174,18 +175,10 @@ public static class OntologyMcpServerBuilderExtensions
                 throw new McpProtocolException("Tool unavailable.", McpErrorCode.InvalidParams);
             }
 
-            var originalServices = request.Services;
-            request.Services = binding.ForTool(grants[parameters.Name], cursorKey);
-            try
-            {
-                var result = await tool.InvokeAsync(request, cancellationToken);
-                result.ResultType ??= OntologyServerToolFactory.CompletedResultType;
-                return result;
-            }
-            finally
-            {
-                request.Services = originalServices;
-            }
+            using var servicesScope = new RequestServicesScope(request, binding.ForTool(grants[parameters.Name], cursorKey));
+            var result = await tool.InvokeAsync(request, cancellationToken);
+            result.ResultType ??= OntologyServerToolFactory.CompletedResultType;
+            return result;
         };
 
         ScopedToolBinding? ResolveBinding(MessageContext request)
@@ -235,6 +228,23 @@ public static class OntologyMcpServerBuilderExtensions
         return resolver.Resolve(new ClaimsPrincipal(identities[0])) is { } actor
             ? new CallerScope(services, tenants[0].Value, actor)
             : null;
+    }
+
+    [MustScopeResource]
+    [ResourcePrimitive]
+    private readonly struct RequestServicesScope : IDisposable
+    {
+        private readonly MessageContext request;
+        private readonly IServiceProvider? originalServices;
+
+        public RequestServicesScope(MessageContext request, IServiceProvider replacementServices)
+        {
+            this.request = request;
+            this.originalServices = request.Services;
+            request.Services = replacementServices;
+        }
+
+        public void Dispose() => this.request.Services = this.originalServices;
     }
 
     private sealed record CallerScope(IServiceProvider Services, string Tenant, ActionPrincipal Principal);

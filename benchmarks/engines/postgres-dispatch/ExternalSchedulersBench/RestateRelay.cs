@@ -67,7 +67,7 @@ internal sealed class RestateRelay : IAsyncDisposable
             while (!this.cts.IsCancellationRequested)
             {
                 var inbound = await this.listener.AcceptTcpClientAsync(this.cts.Token);
-                _ = Task.Run(() => this.PumpConnectionAsync(inbound));
+                this.SpawnPump(inbound);
             }
         }
         catch (Exception fault) when (fault is OperationCanceledException or ObjectDisposedException)
@@ -75,30 +75,31 @@ internal sealed class RestateRelay : IAsyncDisposable
         }
     }
 
+    private void SpawnPump(TcpClient inbound) =>
+        _ = Task.Run(() => this.PumpConnectionAsync(inbound));
+
     /// <summary>When one end closes the connection, the server opens a new one.</summary>
     private async Task PumpConnectionAsync(TcpClient inbound)
     {
-        using (inbound)
-        using (var outbound = new TcpClient())
+        using var ownedInbound = inbound;
+        using var outbound = new TcpClient();
+        this.open.TryAdd(ownedInbound, true);
+        try
         {
-            this.open.TryAdd(inbound, true);
-            try
-            {
-                await outbound.ConnectAsync(IPAddress.Loopback, Volatile.Read(ref this.targetPort), this.cts.Token);
-                inbound.NoDelay = outbound.NoDelay = true;
-                var inStream = inbound.GetStream();
-                var outStream = outbound.GetStream();
-                var serverToSdk = this.CopyAsync(inStream, outStream, applyDelay: true);
-                var sdkToServer = this.CopyAsync(outStream, inStream, applyDelay: false);
-                await await Task.WhenAny(serverToSdk, sdkToServer);
-            }
-            catch (Exception fault) when (fault is IOException or SocketException or ObjectDisposedException or InvalidOperationException or OperationCanceledException)
-            {
-            }
-            finally
-            {
-                this.open.TryRemove(inbound, out _);
-            }
+            await outbound.ConnectAsync(IPAddress.Loopback, Volatile.Read(ref this.targetPort), this.cts.Token);
+            ownedInbound.NoDelay = outbound.NoDelay = true;
+            var inStream = ownedInbound.GetStream();
+            var outStream = outbound.GetStream();
+            var serverToSdk = this.CopyAsync(inStream, outStream, applyDelay: true);
+            var sdkToServer = this.CopyAsync(outStream, inStream, applyDelay: false);
+            await await Task.WhenAny(serverToSdk, sdkToServer);
+        }
+        catch (Exception fault) when (fault is IOException or SocketException or ObjectDisposedException or InvalidOperationException or OperationCanceledException)
+        {
+        }
+        finally
+        {
+            this.open.TryRemove(ownedInbound, out _);
         }
     }
 
@@ -113,13 +114,9 @@ internal sealed class RestateRelay : IAsyncDisposable
                 break;
             }
 
-            if (applyDelay)
+            if (applyDelay && this.DelayServerToSdkMs is > 0 and int delay)
             {
-                int delay = this.DelayServerToSdkMs;
-                if (delay > 0)
-                {
-                    await Task.Delay(delay, this.cts.Token);
-                }
+                await Task.Delay(delay, this.cts.Token);
             }
 
             await dst.WriteAsync(buf.AsMemory(0, n), this.cts.Token);

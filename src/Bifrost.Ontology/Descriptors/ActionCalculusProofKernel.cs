@@ -1,11 +1,9 @@
-using System.Buffers;
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Numerics;
-#if NET11_0_OR_GREATER
 using System.Runtime.CompilerServices;
-#endif
-
+using Bifrost.Buffers;
+using Bifrost.Collections;
 using Bifrost.Ontology.ActionLogic;
 
 namespace Bifrost.Ontology.Descriptors;
@@ -732,12 +730,14 @@ internal static partial class ActionCalculusProofKernel
             }
 
             var budget = new SolverBudget(MaxSearchCost);
-            var domains = CollectDomainsForFormula(formulaId, cancellationToken, out var rentedSlotByResource);
+            using var slotByResourceLease = PooledArrayLease<int>.Rent(Math.Max(1, resources.Count));
+            var slotByResource = slotByResourceLease.RawArray;
+            var domains = CollectDomainsForFormula(formulaId, slotByResource, cancellationToken);
             try
             {
                 if (domains.Length == 0)
                 {
-                    var constVal = EvaluateArenaKleene(formulaId, domains, rentedSlotByResource, ReadOnlySpan<int>.Empty, ref budget, cancellationToken);
+                    var constVal = EvaluateArenaKleene(formulaId, domains, slotByResource, ReadOnlySpan<int>.Empty, ref budget, cancellationToken);
                     return constVal == LogicTruthValue.True
                         ? new KernelDecision(LogicDecisionKind.Satisfiable, ImmutableArray<KeyValuePair<string, string>>.Empty)
                         : new KernelDecision(LogicDecisionKind.Unsatisfiable);
@@ -745,34 +745,26 @@ internal static partial class ActionCalculusProofKernel
 
                 if (domains.Length == 1)
                 {
-                    return SolveSingleDomain(formulaId, domains, rentedSlotByResource, minimizeWitness, ref budget, cancellationToken);
+                    return SolveSingleDomain(formulaId, domains, slotByResource, minimizeWitness, ref budget, cancellationToken);
                 }
 
                 if (IsSeparableConjunction(formulaId))
                 {
-                    return SolveSeparableConjunction(formulaId, domains, rentedSlotByResource, minimizeWitness, ref budget, cancellationToken);
+                    return SolveSeparableConjunction(formulaId, domains, slotByResource, minimizeWitness, ref budget, cancellationToken);
                 }
 
-                int[]? witnessCells;
-                try
+                var solver = new CdclSolver(
+                    nodes,
+                    operandPool,
+                    literals,
+                    domains,
+                    slotByResource,
+                    formulaId,
+                    ref budget,
+                    cancellationToken);
+                if (!solver.Solve(ref budget, cancellationToken, out var witnessCells))
                 {
-                    var solver = new CdclSolver(
-                        nodes,
-                        operandPool,
-                        literals,
-                        domains,
-                        rentedSlotByResource,
-                        formulaId,
-                        ref budget,
-                        cancellationToken);
-                    if (!solver.Solve(ref budget, cancellationToken, out witnessCells))
-                    {
-                        return new KernelDecision(LogicDecisionKind.Unsatisfiable);
-                    }
-                }
-                catch (SolverBudgetExceededException)
-                {
-                    return new KernelDecision(LogicDecisionKind.Invalid, reason: SearchBudgetExceededReason);
+                    return new KernelDecision(LogicDecisionKind.Unsatisfiable);
                 }
 
                 if (!minimizeWitness)
@@ -781,16 +773,12 @@ internal static partial class ActionCalculusProofKernel
                 }
 
                 var cells = witnessCells ?? throw new InvalidOperationException("Witness minimization requires allocated witness cells.");
-                MinimizeWitnessArena(formulaId, domains, rentedSlotByResource, cells, ref budget, cancellationToken);
+                MinimizeWitnessArena(formulaId, domains, slotByResource, cells, ref budget, cancellationToken);
                 return new KernelDecision(LogicDecisionKind.Satisfiable, BuildWitnessArray(domains, cells));
             }
             catch (SolverBudgetExceededException)
             {
                 return new KernelDecision(LogicDecisionKind.Invalid, reason: SearchBudgetExceededReason);
-            }
-            finally
-            {
-                ArrayPool<int>.Shared.Return(rentedSlotByResource);
             }
         }
 
@@ -904,49 +892,62 @@ internal static partial class ActionCalculusProofKernel
                 }
             }
 
-            if (postconditions.Count > 0)
+            if (postconditions.Count > 0
+                && !ValidatePostconditionsInFrame(postconditions, touched, cancellationToken, out failureReason))
             {
-                HashSet<ActionResource>? largeFrame = touched.Count > 8 ? new HashSet<ActionResource>(touched) : null;
-                for (var i = 0; i < postconditions.Count; i++)
+                return false;
+            }
+
+            failureReason = null;
+            return true;
+        }
+
+        private static bool ValidatePostconditionsInFrame(
+            IReadOnlyList<ActionPostcondition> postconditions,
+            IReadOnlyList<ActionResource> touched,
+            CancellationToken cancellationToken,
+            out string? failureReason)
+        {
+            HashSet<ActionResource>? largeFrame = touched.Count > 8 ? new HashSet<ActionResource>(touched) : null;
+            for (var i = 0; i < postconditions.Count; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var postcondition = postconditions[i];
+                if (!Enum.IsDefined(postcondition.Kind))
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var postcondition = postconditions[i];
-                    if (!Enum.IsDefined(postcondition.Kind))
-                    {
-                        failureReason = $"The action declares unknown postcondition kind '{(int)postcondition.Kind}'.";
-                        return false;
-                    }
+                    failureReason = $"The action declares unknown postcondition kind '{(int)postcondition.Kind}'.";
+                    return false;
+                }
 
-                    var mutated = postcondition.Kind switch
+                var mutated = postcondition.Kind switch
+                {
+                    PostconditionKind.ModifiesProperty when !string.IsNullOrWhiteSpace(postcondition.PropertyName) =>
+                        ActionResource.Property(postcondition.PropertyName),
+                    PostconditionKind.CreatesLink when !string.IsNullOrWhiteSpace(postcondition.LinkName) =>
+                        ActionResource.Link(postcondition.LinkName),
+                    PostconditionKind.EmitsEvent when !string.IsNullOrWhiteSpace(postcondition.EventTypeName) =>
+                        ActionResource.Event(postcondition.EventTypeName),
+                    _ => null,
+                };
+                if (mutated is null)
+                {
+                    failureReason = postcondition.Kind switch
                     {
-                        PostconditionKind.ModifiesProperty when !string.IsNullOrWhiteSpace(postcondition.PropertyName) =>
-                            ActionResource.Property(postcondition.PropertyName),
-                        PostconditionKind.CreatesLink when !string.IsNullOrWhiteSpace(postcondition.LinkName) =>
-                            ActionResource.Link(postcondition.LinkName),
-                        PostconditionKind.EmitsEvent when !string.IsNullOrWhiteSpace(postcondition.EventTypeName) =>
-                            ActionResource.Event(postcondition.EventTypeName),
-                        _ => null,
+                        PostconditionKind.ModifiesProperty => "A ModifiesProperty postcondition must name the property.",
+                        PostconditionKind.CreatesLink => "A CreatesLink postcondition must name the created link.",
+                        PostconditionKind.EmitsEvent => "An EmitsEvent postcondition must name the event type.",
+                        _ => "The postcondition is invalid.",
                     };
-                    if (mutated is null)
-                    {
-                        failureReason = postcondition.Kind switch
-                        {
-                            PostconditionKind.ModifiesProperty => "A ModifiesProperty postcondition must name the property.",
-                            PostconditionKind.CreatesLink => "A CreatesLink postcondition must name the created link.",
-                            PostconditionKind.EmitsEvent => "An EmitsEvent postcondition must name the event type.",
-                            _ => "The postcondition is invalid.",
-                        };
-                        return false;
-                    }
+                    return false;
+                }
 
-                    var inFrame = largeFrame is not null
-                        ? largeFrame.Contains(mutated)
-                        : ContainsResourceLinear(touched, mutated);
-                    if (!inFrame)
-                    {
-                        failureReason = $"Postcondition mutates '{mutated.Kind}:{mutated.Name}' outside the declared frame.";
-                        return false;
-                    }
+                var inFrame = largeFrame is not null
+                    ? largeFrame.Contains(mutated)
+                    : ContainsResourceLinear(touched, mutated);
+                if (!inFrame)
+                {
+                    failureReason = $"Postcondition mutates '{mutated.Kind}:{mutated.Name}' outside the declared frame.";
+                    return false;
                 }
             }
 
@@ -989,13 +990,15 @@ internal static partial class ActionCalculusProofKernel
             for (var d = 0; d < domains.Length; d++)
             {
                 var cellIndex = witnessCells[d];
-                if (cellIndex >= 0)
+                if (cellIndex < 0)
                 {
-                    var domain = domains[d];
-                    witnessBuilder.Add(new KeyValuePair<string, string>(
-                        domain.ResourceKey,
-                        domain.FormatCellDisplay(cellIndex)));
+                    continue;
                 }
+
+                var domain = domains[d];
+                witnessBuilder.Add(new KeyValuePair<string, string>(
+                    domain.ResourceKey,
+                    domain.FormatCellDisplay(cellIndex)));
             }
 
             return witnessBuilder.MoveToImmutable();
@@ -1021,29 +1024,30 @@ internal static partial class ActionCalculusProofKernel
                 budget.Charge(domain.GetCellKeyWeight(c) + SearchKeyOverhead);
                 singleCell[0] = c;
                 var val = EvaluateArenaKleene(formulaId, domains, slotByResource, singleCell, ref budget, cancellationToken);
-                if (val == LogicTruthValue.True)
-                {
-                    if (!minimizeWitness)
-                    {
-                        return new KernelDecision(LogicDecisionKind.Satisfiable);
-                    }
-
-                    if (firstSatCell < 0)
-                    {
-                        firstSatCell = c;
-                        if (sawFalse)
-                        {
-                            break;
-                        }
-                    }
-                }
-                else
+                if (val != LogicTruthValue.True)
                 {
                     sawFalse = true;
                     if (firstSatCell >= 0)
                     {
                         break;
                     }
+
+                    continue;
+                }
+
+                if (!minimizeWitness)
+                {
+                    return new KernelDecision(LogicDecisionKind.Satisfiable);
+                }
+
+                if (firstSatCell < 0)
+                {
+                    firstSatCell = c;
+                }
+
+                if (sawFalse)
+                {
+                    break;
                 }
             }
 
@@ -1100,123 +1104,165 @@ internal static partial class ActionCalculusProofKernel
             var opStart = root.OperandStart;
             var domainCount = domains.Length;
 
-            var rentedBuf = ArrayPool<int>.Shared.Rent((domainCount * 2) + opCount);
-            try
+            using var rentedBufLease = PooledArrayLease<int>.Rent((domainCount * 2) + opCount);
+            var rentedBuf = rentedBufLease.Span;
+            var heads = rentedBuf.Slice(0, domainCount);
+            var witnessCells = rentedBuf.Slice(domainCount, domainCount);
+            var nexts = rentedBuf.Slice(domainCount * 2, opCount);
+            heads.Fill(-1);
+            witnessCells.Fill(-1);
+
+            for (var i = opCount - 1; i >= 0; i--)
             {
-                var heads = rentedBuf.AsSpan(0, domainCount);
-                var witnessCells = rentedBuf.AsSpan(domainCount, domainCount);
-                var nexts = rentedBuf.AsSpan(domainCount * 2, opCount);
-                heads.Fill(-1);
-                witnessCells.Fill(-1);
-
-                for (var i = opCount - 1; i >= 0; i--)
+                var childId = operandPool[opStart + i];
+                if (childId == FalseId)
                 {
-                    var childId = operandPool[opStart + i];
-                    if (childId == FalseId)
-                    {
-                        return new KernelDecision(LogicDecisionKind.Unsatisfiable);
-                    }
-
-                    if (childId == TrueId)
-                    {
-                        continue;
-                    }
-
-                    var child = nodes[childId];
-                    var resId = child.ResourceMask64 != 0
-                        ? BitOperations.TrailingZeroCount(child.ResourceMask64)
-                        : child.OverflowResources![0];
-                    var slot = slotByResource[resId];
-                    nexts[i] = heads[slot];
-                    heads[slot] = i;
+                    return new KernelDecision(LogicDecisionKind.Unsatisfiable);
                 }
 
-                var assignment = ArrayPool<int>.Shared.Rent(domainCount);
-                try
+                if (childId == TrueId)
                 {
-                    assignment.AsSpan(0, domainCount).Fill(-1);
-                    for (var d = 0; d < domainCount; d++)
-                    {
-                        var domain = domains[d];
-                        var cellCount = domain.CellCount;
-                        var firstSat = -1;
-                        var sawFalse = false;
-
-                        for (var c = 0; c < cellCount; c++)
-                        {
-                            cancellationToken.ThrowIfCancellationRequested();
-                            budget.Charge(domain.GetCellKeyWeight(c) + SearchKeyOverhead);
-                            assignment[d] = c;
-                            var allTrue = true;
-                            for (var edge = heads[d]; edge >= 0; edge = nexts[edge])
-                            {
-                                var conjunctId = operandPool[opStart + edge];
-                                var truth = EvaluateArenaKleene(
-                                    conjunctId,
-                                    domains,
-                                    slotByResource,
-                                    assignment.AsSpan(0, domainCount),
-                                    ref budget,
-                                    cancellationToken);
-                                if (truth != LogicTruthValue.True)
-                                {
-                                    allTrue = false;
-                                    break;
-                                }
-                            }
-
-                            if (allTrue)
-                            {
-                                if (!minimizeWitness)
-                                {
-                                    firstSat = c;
-                                    break;
-                                }
-
-                                if (firstSat < 0)
-                                {
-                                    firstSat = c;
-                                    if (sawFalse)
-                                    {
-                                        break;
-                                    }
-                                }
-                            }
-                            else
-                            {
-                                sawFalse = true;
-                                if (firstSat >= 0)
-                                {
-                                    break;
-                                }
-                            }
-                        }
-
-                        assignment[d] = -1;
-                        if (firstSat < 0)
-                        {
-                            return new KernelDecision(LogicDecisionKind.Unsatisfiable);
-                        }
-
-                        if (!minimizeWitness || sawFalse)
-                        {
-                            witnessCells[d] = firstSat;
-                        }
-                    }
-                }
-                finally
-                {
-                    ArrayPool<int>.Shared.Return(assignment);
+                    continue;
                 }
 
-                return minimizeWitness
-                    ? new KernelDecision(LogicDecisionKind.Satisfiable, BuildWitnessArray(domains, witnessCells))
-                    : new KernelDecision(LogicDecisionKind.Satisfiable);
+                var child = nodes[childId];
+                var resId = child.ResourceMask64 != 0
+                    ? BitOperations.TrailingZeroCount(child.ResourceMask64)
+                    : child.OverflowResources![0];
+                var slot = slotByResource[resId];
+                nexts[i] = heads[slot];
+                heads[slot] = i;
             }
-            finally
+
+            using var assignmentLease = PooledArrayLease<int>.Rent(domainCount);
+            var assignment = assignmentLease.Span;
+            assignment.Fill(-1);
+            for (var d = 0; d < domainCount; d++)
             {
-                ArrayPool<int>.Shared.Return(rentedBuf);
+                if (!EvaluateSeparableDomain(
+                        d,
+                        opStart,
+                        domains[d],
+                        domains,
+                        slotByResource,
+                        heads[d],
+                        nexts,
+                        assignment,
+                        minimizeWitness,
+                        ref budget,
+                        cancellationToken,
+                        out var selectedCell))
+                {
+                    return new KernelDecision(LogicDecisionKind.Unsatisfiable);
+                }
+
+                witnessCells[d] = selectedCell;
             }
+
+            return minimizeWitness
+                ? new KernelDecision(LogicDecisionKind.Satisfiable, BuildWitnessArray(domains, witnessCells))
+                : new KernelDecision(LogicDecisionKind.Satisfiable);
+        }
+
+        private bool EvaluateSeparableDomain(
+            int d,
+            int opStart,
+            CompiledDomain domain,
+            CompiledDomain[] domains,
+            int[] slotByResource,
+            int headEdge,
+            ReadOnlySpan<int> nexts,
+            Span<int> assignment,
+            bool minimizeWitness,
+            ref SolverBudget budget,
+            CancellationToken cancellationToken,
+            out int selectedWitnessCell)
+        {
+            var cellCount = domain.CellCount;
+            var firstSat = -1;
+            var sawFalse = false;
+
+            for (var c = 0; c < cellCount; c++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                budget.Charge(domain.GetCellKeyWeight(c) + SearchKeyOverhead);
+                assignment[d] = c;
+                var allTrue = AreAllSeparableConjunctsTrue(
+                    headEdge,
+                    opStart,
+                    domains,
+                    slotByResource,
+                    nexts,
+                    assignment,
+                    ref budget,
+                    cancellationToken);
+                if (!allTrue)
+                {
+                    sawFalse = true;
+                    if (firstSat >= 0)
+                    {
+                        break;
+                    }
+
+                    continue;
+                }
+
+                if (!minimizeWitness)
+                {
+                    firstSat = c;
+                    break;
+                }
+
+                if (firstSat < 0)
+                {
+                    firstSat = c;
+                }
+
+                if (sawFalse)
+                {
+                    break;
+                }
+            }
+
+            assignment[d] = -1;
+            if (firstSat < 0)
+            {
+                selectedWitnessCell = -1;
+                return false;
+            }
+
+            selectedWitnessCell = (!minimizeWitness || sawFalse) ? firstSat : -1;
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool AreAllSeparableConjunctsTrue(
+            int headEdge,
+            int opStart,
+            CompiledDomain[] domains,
+            int[] slotByResource,
+            ReadOnlySpan<int> nexts,
+            ReadOnlySpan<int> assignment,
+            ref SolverBudget budget,
+            CancellationToken cancellationToken)
+        {
+            for (var edge = headEdge; edge >= 0; edge = nexts[edge])
+            {
+                var conjunctId = operandPool[opStart + edge];
+                var truth = EvaluateArenaKleene(
+                    conjunctId,
+                    domains,
+                    slotByResource,
+                    assignment,
+                    ref budget,
+                    cancellationToken);
+                if (truth != LogicTruthValue.True)
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         private void MinimizeWitnessArena(
@@ -1241,62 +1287,16 @@ internal static partial class ActionCalculusProofKernel
                 bool removable;
                 try
                 {
-                    var kleene = EvaluateArenaKleene(
+                    removable = IsArenaDomainAssignmentRemovable(
                         formulaId,
                         domains,
                         slotByResource,
                         witnessCells,
+                        d,
+                        saved,
+                        ref negSolver,
                         ref budget,
                         cancellationToken);
-                    if (kleene == LogicTruthValue.True)
-                    {
-                        removable = true;
-                    }
-                    else if (kleene == LogicTruthValue.False)
-                    {
-                        removable = false;
-                    }
-                    else
-                    {
-                        var domainCellCount = domains[d].CellCount;
-                        var refutedByBoundary = false;
-                        if (saved != 0)
-                        {
-                            witnessCells[d] = 0;
-                            if (EvaluateArenaKleene(formulaId, domains, slotByResource, witnessCells, ref budget, cancellationToken) == LogicTruthValue.False)
-                            {
-                                refutedByBoundary = true;
-                            }
-                        }
-
-                        if (!refutedByBoundary && domainCellCount > 1 && saved != domainCellCount - 1)
-                        {
-                            witnessCells[d] = domainCellCount - 1;
-                            if (EvaluateArenaKleene(formulaId, domains, slotByResource, witnessCells, ref budget, cancellationToken) == LogicTruthValue.False)
-                            {
-                                refutedByBoundary = true;
-                            }
-                        }
-
-                        witnessCells[d] = -1;
-                        if (refutedByBoundary)
-                        {
-                            removable = false;
-                        }
-                        else
-                        {
-                            negSolver ??= new CdclSolver(
-                                nodes,
-                                operandPool,
-                                literals,
-                                domains,
-                                slotByResource,
-                                MakeNot(formulaId),
-                                ref budget,
-                                cancellationToken);
-                            removable = !negSolver.SolveWithDomainAssumptions(witnessCells, ref budget, cancellationToken);
-                        }
-                    }
                 }
                 catch (SolverBudgetExceededException)
                 {
@@ -1309,6 +1309,76 @@ internal static partial class ActionCalculusProofKernel
                     witnessCells[d] = saved;
                 }
             }
+        }
+
+        private bool IsArenaDomainAssignmentRemovable(
+            int formulaId,
+            CompiledDomain[] domains,
+            int[] slotByResource,
+            int[] witnessCells,
+            int d,
+            int saved,
+            ref CdclSolver? negSolver,
+            ref SolverBudget budget,
+            CancellationToken cancellationToken)
+        {
+            var kleene = EvaluateArenaKleene(
+                formulaId,
+                domains,
+                slotByResource,
+                witnessCells,
+                ref budget,
+                cancellationToken);
+            if (kleene == LogicTruthValue.True)
+            {
+                return true;
+            }
+
+            if (kleene == LogicTruthValue.False)
+            {
+                return false;
+            }
+
+            var domainCellCount = domains[d].CellCount;
+            if (saved != 0 && IsArenaBoundaryCellRefuted(formulaId, domains, slotByResource, witnessCells, d, 0, ref budget, cancellationToken))
+            {
+                witnessCells[d] = -1;
+                return false;
+            }
+
+            if (domainCellCount > 1
+                && saved != domainCellCount - 1
+                && IsArenaBoundaryCellRefuted(formulaId, domains, slotByResource, witnessCells, d, domainCellCount - 1, ref budget, cancellationToken))
+            {
+                witnessCells[d] = -1;
+                return false;
+            }
+
+            witnessCells[d] = -1;
+            negSolver ??= new CdclSolver(
+                nodes,
+                operandPool,
+                literals,
+                domains,
+                slotByResource,
+                MakeNot(formulaId),
+                ref budget,
+                cancellationToken);
+            return !negSolver.SolveWithDomainAssumptions(witnessCells, ref budget, cancellationToken);
+        }
+
+        private bool IsArenaBoundaryCellRefuted(
+            int formulaId,
+            CompiledDomain[] domains,
+            int[] slotByResource,
+            int[] witnessCells,
+            int d,
+            int candidateCell,
+            ref SolverBudget budget,
+            CancellationToken cancellationToken)
+        {
+            witnessCells[d] = candidateCell;
+            return EvaluateArenaKleene(formulaId, domains, slotByResource, witnessCells, ref budget, cancellationToken) == LogicTruthValue.False;
         }
 
         private LogicTruthValue EvaluateArenaKleene(
@@ -1401,54 +1471,58 @@ internal static partial class ActionCalculusProofKernel
             cancellationToken.ThrowIfCancellationRequested();
             budget.Charge(SearchKeyOverhead + (node.OperandCount * 4L));
 
-            LogicTruthValue result;
-            if (node.Kind == NodeKind.All)
-            {
-                var sawUnknown = false;
-                result = LogicTruthValue.True;
-                for (var i = 0; i < node.OperandCount; i++)
-                {
-                    var v = EvaluateArenaNode(operandPool[node.OperandStart + i], domains, slotByResource, assignment, ref budget, cancellationToken);
-                    if (v == LogicTruthValue.False)
-                    {
-                        result = LogicTruthValue.False;
-                        sawUnknown = false;
-                        break;
-                    }
-
-                    sawUnknown |= v == LogicTruthValue.Unknown;
-                }
-
-                if (sawUnknown)
-                {
-                    result = LogicTruthValue.Unknown;
-                }
-            }
-            else
-            {
-                var sawUnknown = false;
-                result = LogicTruthValue.False;
-                for (var i = 0; i < node.OperandCount; i++)
-                {
-                    var v = EvaluateArenaNode(operandPool[node.OperandStart + i], domains, slotByResource, assignment, ref budget, cancellationToken);
-                    if (v == LogicTruthValue.True)
-                    {
-                        result = LogicTruthValue.True;
-                        sawUnknown = false;
-                        break;
-                    }
-
-                    sawUnknown |= v == LogicTruthValue.Unknown;
-                }
-
-                if (sawUnknown)
-                {
-                    result = LogicTruthValue.Unknown;
-                }
-            }
+            var result = node.Kind == NodeKind.All
+                ? EvaluateArenaAll(node, domains, slotByResource, assignment, ref budget, cancellationToken)
+                : EvaluateArenaAny(node, domains, slotByResource, assignment, ref budget, cancellationToken);
 
             evalCache[nodeId] = (currentEvalStamp << 2) | (int)result;
             return result;
+        }
+
+        private LogicTruthValue EvaluateArenaAll(
+            FormulaNode node,
+            CompiledDomain[] domains,
+            int[] slotByResource,
+            ReadOnlySpan<int> assignment,
+            ref SolverBudget budget,
+            CancellationToken cancellationToken)
+        {
+            var sawUnknown = false;
+            for (var i = 0; i < node.OperandCount; i++)
+            {
+                var v = EvaluateArenaNode(operandPool[node.OperandStart + i], domains, slotByResource, assignment, ref budget, cancellationToken);
+                if (v == LogicTruthValue.False)
+                {
+                    return LogicTruthValue.False;
+                }
+
+                sawUnknown |= v == LogicTruthValue.Unknown;
+            }
+
+            return sawUnknown ? LogicTruthValue.Unknown : LogicTruthValue.True;
+        }
+
+        private LogicTruthValue EvaluateArenaAny(
+            FormulaNode node,
+            CompiledDomain[] domains,
+            int[] slotByResource,
+            ReadOnlySpan<int> assignment,
+            ref SolverBudget budget,
+            CancellationToken cancellationToken)
+        {
+            var sawUnknown = false;
+            for (var i = 0; i < node.OperandCount; i++)
+            {
+                var v = EvaluateArenaNode(operandPool[node.OperandStart + i], domains, slotByResource, assignment, ref budget, cancellationToken);
+                if (v == LogicTruthValue.True)
+                {
+                    return LogicTruthValue.True;
+                }
+
+                sawUnknown |= v == LogicTruthValue.Unknown;
+            }
+
+            return sawUnknown ? LogicTruthValue.Unknown : LogicTruthValue.False;
         }
 
         private int BuildRequirementFormula(
@@ -1500,20 +1574,14 @@ internal static partial class ActionCalculusProofKernel
             }
 
             requirementPredicate = materializePredicate ? ActionPredicate.All(multipleHard!) : null;
-            var ids = ArrayPool<int>.Shared.Rent(multipleHard!.Count);
-            try
+            using var idsLease = PooledArrayLease<int>.Rent(multipleHard!.Count);
+            var ids = idsLease.Span;
+            for (var i = 0; i < multipleHard.Count; i++)
             {
-                for (var i = 0; i < multipleHard.Count; i++)
-                {
-                    ids[i] = ImportPredicate(multipleHard[i], cancellationToken);
-                }
+                ids[i] = ImportPredicate(multipleHard[i], cancellationToken);
+            }
 
-                return MakeJunctionFromSpan(NodeKind.All, ids.AsSpan(0, multipleHard.Count));
-            }
-            finally
-            {
-                ArrayPool<int>.Shared.Return(ids);
-            }
+            return MakeJunctionFromSpan(NodeKind.All, ids);
         }
 
         private bool TryBuildGuaranteeFormula(
@@ -1529,17 +1597,19 @@ internal static partial class ActionCalculusProofKernel
             var createdLinkCount = 0;
             for (var i = 0; i < postconditions.Count; i++)
             {
-                if (postconditions[i].Kind == PostconditionKind.CreatesLink)
+                if (postconditions[i].Kind != PostconditionKind.CreatesLink)
                 {
-                    if (string.IsNullOrWhiteSpace(postconditions[i].LinkName))
-                    {
-                        declaredGuaranteeId = TrueId;
-                        failureReason = "A CreatesLink postcondition must name the created link.";
-                        return false;
-                    }
-
-                    createdLinkCount++;
+                    continue;
                 }
+
+                if (string.IsNullOrWhiteSpace(postconditions[i].LinkName))
+                {
+                    declaredGuaranteeId = TrueId;
+                    failureReason = "A CreatesLink postcondition must name the created link.";
+                    return false;
+                }
+
+                createdLinkCount++;
             }
 
             var totalTerms = ensures.Count + createdLinkCount;
@@ -1555,31 +1625,27 @@ internal static partial class ActionCalculusProofKernel
                 return true;
             }
 
-            var ids = ArrayPool<int>.Shared.Rent(totalTerms);
-            try
+            using var idsLease = PooledArrayLease<int>.Rent(totalTerms);
+            var ids = idsLease.Span;
+            var pos = 0;
+            for (var i = 0; i < ensures.Count; i++)
             {
-                var pos = 0;
-                for (var i = 0; i < ensures.Count; i++)
+                ids[pos++] = ImportPredicate(ensures[i].Predicate, cancellationToken);
+            }
+
+            for (var i = 0; i < postconditions.Count; i++)
+            {
+                if (postconditions[i].Kind != PostconditionKind.CreatesLink)
                 {
-                    ids[pos++] = ImportPredicate(ensures[i].Predicate, cancellationToken);
+                    continue;
                 }
 
-                for (var i = 0; i < postconditions.Count; i++)
-                {
-                    if (postconditions[i].Kind == PostconditionKind.CreatesLink)
-                    {
-                        var linkPred = ActionPredicate.LinkExists(postconditions[i].LinkName!);
-                        ids[pos++] = InternLinkAtom((LinkExistsPredicate)linkPred);
-                    }
-                }
+                var linkPred = ActionPredicate.LinkExists(postconditions[i].LinkName!);
+                ids[pos++] = InternLinkAtom((LinkExistsPredicate)linkPred);
+            }
 
-                declaredGuaranteeId = MakeJunctionFromSpan(NodeKind.All, ids.AsSpan(0, pos));
-                return true;
-            }
-            finally
-            {
-                ArrayPool<int>.Shared.Return(ids);
-            }
+            declaredGuaranteeId = MakeJunctionFromSpan(NodeKind.All, ids.Slice(0, pos));
+            return true;
         }
 
         private ActionPredicate RebuildJunctionPredicate(FormulaNode node, bool isAll)
@@ -1600,31 +1666,25 @@ internal static partial class ActionCalculusProofKernel
                 return isAll ? TrueId : FalseId;
             }
 
-            var ids = ArrayPool<int>.Shared.Rent(operands.Length);
-            try
+            using var idsLease = PooledArrayLease<int>.Rent(operands.Length);
+            var ids = idsLease.Span;
+            for (var i = 0; i < operands.Length; i++)
             {
-                for (var i = 0; i < operands.Length; i++)
+                var childId = ImportPredicate(operands[i], cancellationToken);
+                if (isAll && childId == FalseId)
                 {
-                    var childId = ImportPredicate(operands[i], cancellationToken);
-                    if (isAll && childId == FalseId)
-                    {
-                        return FalseId;
-                    }
-
-                    if (!isAll && childId == TrueId)
-                    {
-                        return TrueId;
-                    }
-
-                    ids[i] = childId;
+                    return FalseId;
                 }
 
-                return MakeJunctionFromSpan(isAll ? NodeKind.All : NodeKind.Any, ids.AsSpan(0, operands.Length));
+                if (!isAll && childId == TrueId)
+                {
+                    return TrueId;
+                }
+
+                ids[i] = childId;
             }
-            finally
-            {
-                ArrayPool<int>.Shared.Return(ids);
-            }
+
+            return MakeJunctionFromSpan(isAll ? NodeKind.All : NodeKind.Any, ids);
         }
 
         private int InternComparison(PropertyComparisonPredicate predicate)
@@ -1881,98 +1941,104 @@ internal static partial class ActionCalculusProofKernel
                 return identity;
             }
 
-            var rented = ArrayPool<int>.Shared.Rent(flatCapacity);
-            try
+            using var rentedLease = PooledArrayLease<int>.Rent(flatCapacity);
+            var rented = rentedLease.Span;
+            var count = 0;
+            for (var i = 0; i < rawOperands.Length; i++)
             {
-                var count = 0;
-                for (var i = 0; i < rawOperands.Length; i++)
+                var id = rawOperands[i];
+                if (id == identity)
                 {
-                    var id = rawOperands[i];
-                    if (id == identity)
-                    {
-                        continue;
-                    }
-
-                    var child = nodes[id];
-                    if (child.Kind == kind)
-                    {
-                        for (var j = 0; j < child.OperandCount; j++)
-                        {
-                            rented[count++] = operandPool[child.OperandStart + j];
-                        }
-                    }
-                    else
-                    {
-                        rented[count++] = id;
-                    }
+                    continue;
                 }
 
-                var span = rented.AsSpan(0, count);
-                span.Sort();
-                var write = 1;
-                for (var read = 1; read < span.Length; read++)
-                {
-                    if (span[read] != span[write - 1])
-                    {
-                        span[write++] = span[read];
-                    }
-                }
-
-                if (write == 1)
-                {
-                    return span[0];
-                }
-
-                var hash = ComputeOperandHash(kind, span.Slice(0, write));
-                var start = operandPool.Count;
-                for (var i = 0; i < write; i++)
-                {
-                    operandPool.Add(span[i]);
-                }
-
-                var key = new JunctionKey(kind, operandPool, start, write, hash);
-                if (junctionIntern.TryGetValue(key, out var existingId))
-                {
-                    operandPool.RemoveRange(start, write);
-                    return existingId;
-                }
-
-                ulong mask64 = 0;
-                HashSet<int>? overflowSet = null;
-                var weight = 8L;
-                for (var i = 0; i < write; i++)
-                {
-                    var childId = span[i];
-                    var child = nodes[childId];
-                    mask64 |= child.ResourceMask64;
-                    weight += child.Weight + 4L;
-                    if (child.OverflowResources is not null)
-                    {
-                        overflowSet ??= new HashSet<int>();
-                        foreach (var r in child.OverflowResources)
-                        {
-                            overflowSet.Add(r);
-                        }
-                    }
-                }
-
-                int[]? overflowArray = null;
-                if (overflowSet is { Count: > 0 })
-                {
-                    overflowArray = new int[overflowSet.Count];
-                    overflowSet.CopyTo(overflowArray);
-                    Array.Sort(overflowArray);
-                }
-
-                var newNode = FormulaNode.CreateJunction(kind, start, write, mask64, overflowArray, weight);
-                var newId = nodes.Count;
-                nodes.Add(newNode);
-                junctionIntern.Add(key, newId);
-                return newId;
+                AppendJunctionOperand(kind, id, rented, ref count);
             }
-            finally
+
+            var span = rented.Slice(0, count);
+            span.Sort();
+            var write = 1;
+            for (var read = 1; read < span.Length; read++)
             {
-                ArrayPool<int>.Shared.Return(rented);
+                if (span[read] != span[write - 1])
+                {
+                    span[write++] = span[read];
+                }
+            }
+
+            if (write == 1)
+            {
+                return span[0];
+            }
+
+            var hash = ComputeOperandHash(kind, span.Slice(0, write));
+            var start = operandPool.Count;
+            for (var i = 0; i < write; i++)
+            {
+                operandPool.Add(span[i]);
+            }
+
+            var key = new JunctionKey(kind, operandPool, start, write, hash);
+            if (junctionIntern.TryGetValue(key, out var existingId))
+            {
+                operandPool.RemoveRange(start, write);
+                return existingId;
+            }
+
+            ulong mask64 = 0;
+            HashSet<int>? overflowSet = null;
+            var weight = 8L;
+            for (var i = 0; i < write; i++)
+            {
+                var child = nodes[span[i]];
+                mask64 |= child.ResourceMask64;
+                weight += child.Weight + 4L;
+                if (child.OverflowResources is not { } overflow)
+                {
+                    continue;
+                }
+
+                overflowSet ??= new HashSet<int>();
+                AddOverflowToSet(overflowSet, overflow);
+            }
+
+            int[]? overflowArray = null;
+            if (overflowSet is { Count: > 0 })
+            {
+                overflowArray = new int[overflowSet.Count];
+                overflowSet.CopyTo(overflowArray);
+                Array.Sort(overflowArray);
+            }
+
+            var newNode = FormulaNode.CreateJunction(kind, start, write, mask64, overflowArray, weight);
+            var newId = nodes.Count;
+            nodes.Add(newNode);
+            junctionIntern.Add(key, newId);
+            return newId;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void AppendJunctionOperand(NodeKind kind, int id, Span<int> destination, ref int count)
+        {
+            var child = nodes[id];
+            if (child.Kind == kind)
+            {
+                for (var j = 0; j < child.OperandCount; j++)
+                {
+                    destination[count++] = operandPool[child.OperandStart + j];
+                }
+            }
+            else
+            {
+                destination[count++] = id;
+            }
+        }
+
+        private static void AddOverflowToSet(HashSet<int> overflowSet, int[] overflow)
+        {
+            foreach (var r in overflow)
+            {
+                overflowSet.Add(r);
             }
         }
 
@@ -2033,20 +2099,23 @@ internal static partial class ActionCalculusProofKernel
 
         private bool CheckOverflowConflict(int[]? overflow, Dictionary<string, int> seenByKey, out string? failureReason)
         {
-            if (overflow is not null)
+            if (overflow is null)
             {
-                for (var i = 0; i < overflow.Length; i++)
-                {
-                    var r = overflow[i];
-                    var key = resources[r].Key;
-                    if (seenByKey.TryGetValue(key, out var prev) && prev != r)
-                    {
-                        failureReason = $"Resource '{key}' is used with inconsistent scalar metadata.";
-                        return true;
-                    }
+                failureReason = null;
+                return false;
+            }
 
-                    seenByKey[key] = r;
+            for (var i = 0; i < overflow.Length; i++)
+            {
+                var r = overflow[i];
+                var key = resources[r].Key;
+                if (seenByKey.TryGetValue(key, out var prev) && prev != r)
+                {
+                    failureReason = $"Resource '{key}' is used with inconsistent scalar metadata.";
+                    return true;
                 }
+
+                seenByKey[key] = r;
             }
 
             failureReason = null;
@@ -2080,18 +2149,26 @@ internal static partial class ActionCalculusProofKernel
                     continue;
                 }
 
-                for (var m = 0; m < matching.Count; m++)
+                MarkMatchingWrittenResources(matching, ref writtenMask64, ref writtenOverflow);
+            }
+        }
+
+        private static void MarkMatchingWrittenResources(
+            List<int> matching,
+            ref ulong writtenMask64,
+            ref HashSet<int>? writtenOverflow)
+        {
+            for (var m = 0; m < matching.Count; m++)
+            {
+                var r = matching[m];
+                if (r < 64)
                 {
-                    var r = matching[m];
-                    if (r < 64)
-                    {
-                        writtenMask64 |= 1UL << r;
-                    }
-                    else
-                    {
-                        writtenOverflow ??= new HashSet<int>();
-                        writtenOverflow.Add(r);
-                    }
+                    writtenMask64 |= 1UL << r;
+                }
+                else
+                {
+                    writtenOverflow ??= new HashSet<int>();
+                    writtenOverflow.Add(r);
                 }
             }
         }
@@ -2104,19 +2181,21 @@ internal static partial class ActionCalculusProofKernel
                 return false;
             }
 
-            if (node.OverflowResources is not null)
+            if (node.OverflowResources is not { } overflow)
             {
-                if (writtenOverflow is null)
+                return true;
+            }
+
+            if (writtenOverflow is null)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < overflow.Length; i++)
+            {
+                if (!writtenOverflow.Contains(overflow[i]))
                 {
                     return false;
-                }
-
-                for (var i = 0; i < node.OverflowResources.Length; i++)
-                {
-                    if (!writtenOverflow.Contains(node.OverflowResources[i]))
-                    {
-                        return false;
-                    }
                 }
             }
 
@@ -2206,18 +2285,7 @@ internal static partial class ActionCalculusProofKernel
                 }
 
                 conjunctsByResource.Remove(resourceId);
-                dependentBuffer.Clear();
-                for (var i = 0; i < indexes.Count; i++)
-                {
-                    var idx = indexes[i];
-                    var c = conjuncts[idx];
-                    if (c >= 0)
-                    {
-                        dependentBuffer.Add(c);
-                        conjuncts[idx] = -1;
-                    }
-                }
-
+                CollectDependentConjuncts(conjuncts, indexes, dependentBuffer);
                 if (dependentBuffer.Count == 0)
                 {
                     continue;
@@ -2233,46 +2301,11 @@ internal static partial class ActionCalculusProofKernel
                 }
 
                 var domain = BuildSingleDomain(scopeId, resourceId, cancellationToken);
-                altBuffer.Clear();
-                var hitTrue = false;
-                for (var cellIndex = 0; cellIndex < domain.CellCount; cellIndex++)
+                if (!TryProjectSingleResourceScope(scopeId, resourceId, domain, altBuffer, ref budget, cancellationToken, out var projectedScopeId))
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var altId = SubstituteSingleResource(scopeId, resourceId, domain, cellIndex, ref budget, cancellationToken);
-                    if (altId < 0)
-                    {
-                        projectedId = formulaId;
-                        failureReason = ProjectionBudgetExceededReason;
-                        return false;
-                    }
-
-                    if (altId == TrueId)
-                    {
-                        hitTrue = true;
-                        break;
-                    }
-
-                    if (altId != FalseId)
-                    {
-                        altBuffer.Add(altId);
-                    }
-                }
-
-                int projectedScopeId;
-                if (hitTrue)
-                {
-                    projectedScopeId = TrueId;
-                }
-                else if (altBuffer.Count == 0)
-                {
-                    projectedScopeId = FalseId;
-                }
-                else
-                {
-                    projectedScopeId = SimplifyLocally(
-                        MakeJunctionFromList(NodeKind.Any, altBuffer),
-                        ref budget,
-                        cancellationToken);
+                    projectedId = formulaId;
+                    failureReason = ProjectionBudgetExceededReason;
+                    return false;
                 }
 
                 AddProjectionConjuncts(projectedScopeId, conjuncts, conjunctsByResource, pendingMask64, pendingOverflow, cancellationToken);
@@ -2293,22 +2326,69 @@ internal static partial class ActionCalculusProofKernel
             return true;
         }
 
-        private int MakeJunctionFromList(NodeKind kind, List<int> items)
+        private static void CollectDependentConjuncts(
+            List<int> conjuncts,
+            List<int> indexes,
+            List<int> dependentBuffer)
         {
-            var rented = ArrayPool<int>.Shared.Rent(items.Count);
-            try
+            dependentBuffer.Clear();
+            for (var i = 0; i < indexes.Count; i++)
             {
-                for (var i = 0; i < items.Count; i++)
+                var idx = indexes[i];
+                var c = conjuncts[idx];
+                if (c < 0)
                 {
-                    rented[i] = items[i];
+                    continue;
                 }
 
-                return MakeJunctionFromSpan(kind, rented.AsSpan(0, items.Count));
+                dependentBuffer.Add(c);
+                conjuncts[idx] = -1;
             }
-            finally
+        }
+
+        private bool TryProjectSingleResourceScope(
+            int scopeId,
+            int resourceId,
+            CompiledDomain domain,
+            List<int> altBuffer,
+            ref SolverBudget budget,
+            CancellationToken cancellationToken,
+            out int projectedScopeId)
+        {
+            altBuffer.Clear();
+            for (var cellIndex = 0; cellIndex < domain.CellCount; cellIndex++)
             {
-                ArrayPool<int>.Shared.Return(rented);
+                cancellationToken.ThrowIfCancellationRequested();
+                var altId = SubstituteSingleResource(scopeId, resourceId, domain, cellIndex, ref budget, cancellationToken);
+                if (altId < 0)
+                {
+                    projectedScopeId = -1;
+                    return false;
+                }
+
+                if (altId == TrueId)
+                {
+                    projectedScopeId = TrueId;
+                    return true;
+                }
+
+                if (altId != FalseId)
+                {
+                    altBuffer.Add(altId);
+                }
             }
+
+            projectedScopeId = altBuffer.Count == 0
+                ? FalseId
+                : SimplifyLocally(MakeJunctionFromList(NodeKind.Any, altBuffer), ref budget, cancellationToken);
+            return true;
+        }
+
+        private int MakeJunctionFromList(NodeKind kind, List<int> items)
+        {
+            using var rentedLease = PooledArrayLease<int>.Rent(items.Count);
+            items.CopyTo(rentedLease.RawArray);
+            return MakeJunctionFromSpan(kind, rentedLease.Span);
         }
 
         private int SimplifyLocally(
@@ -2321,69 +2401,63 @@ internal static partial class ActionCalculusProofKernel
                 return formulaId;
             }
 
-            var domains = CollectDomainsForFormula(formulaId, cancellationToken, out var rentedSlotByResource);
-            try
-            {
-                long totalAssignments = 1;
-                for (var d = 0; d < domains.Length; d++)
-                {
-                    totalAssignments *= domains[d].CellCount;
-                    if (totalAssignments > MaxLocalSimplificationAssignments)
-                    {
-                        return formulaId;
-                    }
-                }
+            using var slotByResourceLease = PooledArrayLease<int>.Rent(Math.Max(1, resources.Count));
+            var slotByResource = slotByResourceLease.RawArray;
+            var domains = CollectDomainsForFormula(formulaId, slotByResource, cancellationToken);
 
-                if (!budget.TryCharge(totalAssignments * Math.Max(1, domains.Length) * nodes[formulaId].Weight))
+            long totalAssignments = 1;
+            for (var d = 0; d < domains.Length; d++)
+            {
+                totalAssignments *= domains[d].CellCount;
+                if (totalAssignments > MaxLocalSimplificationAssignments)
+                {
+                    return formulaId;
+                }
+            }
+
+            if (!budget.TryCharge(totalAssignments * Math.Max(1, domains.Length) * nodes[formulaId].Weight))
+            {
+                return formulaId;
+            }
+
+            using var cellIndexesLease = PooledArrayLease<int>.RentCleared(domains.Length);
+            var span = cellIndexesLease.Span;
+            var sawTrue = false;
+            var sawFalse = false;
+            var evalBudget = new SolverBudget(long.MaxValue);
+            for (var a = 0L; a < totalAssignments; a++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var truth = EvaluateArenaKleene(formulaId, domains, slotByResource, span, ref evalBudget, cancellationToken);
+                if (truth == LogicTruthValue.Unknown)
                 {
                     return formulaId;
                 }
 
-                var cellIndexes = ArrayPool<int>.Shared.Rent(Math.Max(1, domains.Length));
-                try
+                sawTrue |= truth == LogicTruthValue.True;
+                sawFalse |= truth == LogicTruthValue.False;
+                if (sawTrue && sawFalse)
                 {
-                    var span = cellIndexes.AsSpan(0, domains.Length);
-                    span.Clear();
-                    var sawTrue = false;
-                    var sawFalse = false;
-                    var evalBudget = new SolverBudget(long.MaxValue);
-                    for (var a = 0L; a < totalAssignments; a++)
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        var truth = EvaluateArenaKleene(formulaId, domains, rentedSlotByResource, span, ref evalBudget, cancellationToken);
-                        if (truth == LogicTruthValue.Unknown)
-                        {
-                            return formulaId;
-                        }
-
-                        sawTrue |= truth == LogicTruthValue.True;
-                        sawFalse |= truth == LogicTruthValue.False;
-                        if (sawTrue && sawFalse)
-                        {
-                            return formulaId;
-                        }
-
-                        for (var i = domains.Length - 1; i >= 0; i--)
-                        {
-                            if (++span[i] < domains[i].CellCount)
-                            {
-                                break;
-                            }
-
-                            span[i] = 0;
-                        }
-                    }
-
-                    return sawTrue ? TrueId : FalseId;
+                    return formulaId;
                 }
-                finally
-                {
-                    ArrayPool<int>.Shared.Return(cellIndexes);
-                }
+
+                AdvanceDomainCellTuple(span, domains);
             }
-            finally
+
+            return sawTrue ? TrueId : FalseId;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void AdvanceDomainCellTuple(Span<int> cellIndexes, CompiledDomain[] domains)
+        {
+            for (var i = domains.Length - 1; i >= 0; i--)
             {
-                ArrayPool<int>.Shared.Return(rentedSlotByResource);
+                if (++cellIndexes[i] < domains[i].CellCount)
+                {
+                    return;
+                }
+
+                cellIndexes[i] = 0;
             }
         }
 
@@ -2427,46 +2501,49 @@ internal static partial class ActionCalculusProofKernel
 
                 case NodeKind.All:
                 case NodeKind.Any:
-                {
-                    var isAll = node.Kind == NodeKind.All;
-                    var count = node.OperandCount;
-                    var start = node.OperandStart;
-                    var buffer = ArrayPool<int>.Shared.Rent(count);
-                    try
-                    {
-                        for (var i = 0; i < count; i++)
-                        {
-                            var childId = operandPool[start + i];
-                            var sub = SubstituteSingleResource(childId, resourceId, domain, cellIndex, ref budget, cancellationToken);
-                            if (sub < 0)
-                            {
-                                return -1;
-                            }
-
-                            if (isAll && sub == FalseId)
-                            {
-                                return FalseId;
-                            }
-
-                            if (!isAll && sub == TrueId)
-                            {
-                                return TrueId;
-                            }
-
-                            buffer[i] = sub;
-                        }
-
-                        return MakeJunctionFromSpan(node.Kind, buffer.AsSpan(0, count));
-                    }
-                    finally
-                    {
-                        ArrayPool<int>.Shared.Return(buffer);
-                    }
-                }
+                    return SubstituteJunctionSingleResource(node, resourceId, domain, cellIndex, ref budget, cancellationToken);
 
                 default:
                     return formulaId;
             }
+        }
+
+        private int SubstituteJunctionSingleResource(
+            FormulaNode node,
+            int resourceId,
+            CompiledDomain domain,
+            int cellIndex,
+            ref SolverBudget budget,
+            CancellationToken cancellationToken)
+        {
+            var isAll = node.Kind == NodeKind.All;
+            var count = node.OperandCount;
+            var start = node.OperandStart;
+            using var bufferLease = PooledArrayLease<int>.Rent(count);
+            var buffer = bufferLease.Span;
+            for (var i = 0; i < count; i++)
+            {
+                var childId = operandPool[start + i];
+                var sub = SubstituteSingleResource(childId, resourceId, domain, cellIndex, ref budget, cancellationToken);
+                if (sub < 0)
+                {
+                    return -1;
+                }
+
+                if (isAll && sub == FalseId)
+                {
+                    return FalseId;
+                }
+
+                if (!isAll && sub == TrueId)
+                {
+                    return TrueId;
+                }
+
+                buffer[i] = sub;
+            }
+
+            return MakeJunctionFromSpan(node.Kind, buffer);
         }
 
         private bool DependsOnResource(int formulaId, int resourceId)
@@ -2520,38 +2597,39 @@ internal static partial class ActionCalculusProofKernel
             conjuncts.Add(conjunctId);
             var node = nodes[conjunctId];
             var active64 = node.ResourceMask64 & pendingMask64;
-            while (active64 != 0)
+            foreach (var bit in BitMask64.SetBits(active64))
             {
-                var bit = BitOperations.TrailingZeroCount(active64);
-                active64 &= active64 - 1;
-                if (!conjunctsByResource.TryGetValue(bit, out var list))
-                {
-                    list = new List<int>(2);
-                    conjunctsByResource.Add(bit, list);
-                }
-
-                list.Add(index);
+                RegisterResourceConjunct(conjunctsByResource, bit, index);
             }
 
-            if (node.OverflowResources is not null && pendingOverflow is not null)
+            if (node.OverflowResources is not { } overflow || pendingOverflow is null)
             {
-                for (var i = 0; i < node.OverflowResources.Length; i++)
+                return;
+            }
+
+            for (var i = 0; i < overflow.Length; i++)
+            {
+                var r = overflow[i];
+                if (pendingOverflow.Contains(r))
                 {
-                    var r = node.OverflowResources[i];
-                    if (!pendingOverflow.Contains(r))
-                    {
-                        continue;
-                    }
-
-                    if (!conjunctsByResource.TryGetValue(r, out var list))
-                    {
-                        list = new List<int>(2);
-                        conjunctsByResource.Add(r, list);
-                    }
-
-                    list.Add(index);
+                    RegisterResourceConjunct(conjunctsByResource, r, index);
                 }
             }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void RegisterResourceConjunct(
+            Dictionary<int, List<int>> conjunctsByResource,
+            int resourceId,
+            int conjunctIndex)
+        {
+            if (!conjunctsByResource.TryGetValue(resourceId, out var list))
+            {
+                list = new List<int>(2);
+                conjunctsByResource.Add(resourceId, list);
+            }
+
+            list.Add(conjunctIndex);
         }
 
         private int[] CollectReferencedWrittenResources(
@@ -2561,18 +2639,7 @@ internal static partial class ActionCalculusProofKernel
         {
             var node = nodes[formulaId];
             var active64 = node.ResourceMask64 & writtenMask64;
-            var count = BitOperations.PopCount(active64);
-            if (node.OverflowResources is not null && writtenOverflow is not null)
-            {
-                for (var i = 0; i < node.OverflowResources.Length; i++)
-                {
-                    if (writtenOverflow.Contains(node.OverflowResources[i]))
-                    {
-                        count++;
-                    }
-                }
-            }
-
+            var count = BitOperations.PopCount(active64) + CountWrittenOverflow(node.OverflowResources, writtenOverflow);
             if (count == 0)
             {
                 return [];
@@ -2580,27 +2647,54 @@ internal static partial class ActionCalculusProofKernel
 
             var result = new int[count];
             var pos = 0;
-            while (active64 != 0)
+            foreach (var bit in BitMask64.SetBits(active64))
             {
-                var bit = BitOperations.TrailingZeroCount(active64);
-                active64 &= active64 - 1;
                 result[pos++] = bit;
             }
 
-            if (node.OverflowResources is not null && writtenOverflow is not null)
+            AppendWrittenOverflow(node.OverflowResources, writtenOverflow, result, ref pos);
+            Array.Sort(result, resourceKeyComparer);
+            return result;
+        }
+
+        private static int CountWrittenOverflow(int[]? overflow, HashSet<int>? writtenOverflow)
+        {
+            if (overflow is null || writtenOverflow is null)
             {
-                for (var i = 0; i < node.OverflowResources.Length; i++)
+                return 0;
+            }
+
+            var count = 0;
+            for (var i = 0; i < overflow.Length; i++)
+            {
+                if (writtenOverflow.Contains(overflow[i]))
                 {
-                    var r = node.OverflowResources[i];
-                    if (writtenOverflow.Contains(r))
-                    {
-                        result[pos++] = r;
-                    }
+                    count++;
                 }
             }
 
-            Array.Sort(result, resourceKeyComparer);
-            return result;
+            return count;
+        }
+
+        private static void AppendWrittenOverflow(
+            int[]? overflow,
+            HashSet<int>? writtenOverflow,
+            int[] destination,
+            ref int pos)
+        {
+            if (overflow is null || writtenOverflow is null)
+            {
+                return;
+            }
+
+            for (var i = 0; i < overflow.Length; i++)
+            {
+                var r = overflow[i];
+                if (writtenOverflow.Contains(r))
+                {
+                    destination[pos++] = r;
+                }
+            }
         }
 
         private CompiledDomain BuildSingleDomain(int formulaId, int resourceId, CancellationToken cancellationToken)
@@ -2650,75 +2744,57 @@ internal static partial class ActionCalculusProofKernel
 
         private CompiledDomain[] CollectDomainsForFormula(
             int rootFormulaId,
-            CancellationToken cancellationToken,
-            out int[] rentedSlotByResource)
+            int[] slotByResource,
+            CancellationToken cancellationToken)
         {
             var rootNode = nodes[rootFormulaId];
             var active64 = rootNode.ResourceMask64;
             var domainCount = BitOperations.PopCount(active64) + (rootNode.OverflowResources?.Length ?? 0);
-            rentedSlotByResource = ArrayPool<int>.Shared.Rent(Math.Max(1, resources.Count));
-
             if (domainCount == 0)
             {
                 return [];
             }
 
-            var domainResourceIds = ArrayPool<int>.Shared.Rent(domainCount);
-            try
+            using var domainResourceIdsLease = PooledArrayLease<int>.Rent(domainCount);
+            var domainResourceIds = domainResourceIdsLease.RawArray;
+            var pos = 0;
+            foreach (var bit in BitMask64.SetBits(active64))
             {
-                var pos = 0;
-                while (active64 != 0)
-                {
-                    var bit = BitOperations.TrailingZeroCount(active64);
-                    active64 &= active64 - 1;
-                    domainResourceIds[pos++] = bit;
-                }
+                domainResourceIds[pos++] = bit;
+            }
 
-                if (rootNode.OverflowResources is not null)
+            if (rootNode.OverflowResources is { } overflow)
+            {
+                for (var i = 0; i < overflow.Length; i++)
                 {
-                    for (var i = 0; i < rootNode.OverflowResources.Length; i++)
-                    {
-                        domainResourceIds[pos++] = rootNode.OverflowResources[i];
-                    }
-                }
-
-                if (domainCount > 1)
-                {
-                    Array.Sort(domainResourceIds, 0, domainCount, resourceKeyComparer);
-                }
-
-                for (var d = 0; d < domainCount; d++)
-                {
-                    rentedSlotByResource[domainResourceIds[d]] = d;
-                }
-
-                var slotLiterals = ArrayPool<IntList>.Shared.Rent(domainCount);
-                slotLiterals.AsSpan(0, domainCount).Clear();
-                try
-                {
-                    var stamp = NextVisitStamp();
-                    GatherFormulaLiteralIndices(rootFormulaId, rentedSlotByResource, slotLiterals, stamp, cancellationToken);
-
-                    var compiledDomains = new CompiledDomain[domainCount];
-                    for (var d = 0; d < domainCount; d++)
-                    {
-                        var count = slotLiterals[d].Count;
-                        var span = count == 0 ? Span<int>.Empty : slotLiterals[d].Items!.AsSpan(0, count);
-                        compiledDomains[d] = GetOrBuildDomain(domainResourceIds[d], span);
-                    }
-
-                    return compiledDomains;
-                }
-                finally
-                {
-                    slotLiterals.AsSpan(0, domainCount).Clear();
-                    ArrayPool<IntList>.Shared.Return(slotLiterals);
+                    domainResourceIds[pos++] = overflow[i];
                 }
             }
-            finally
+
+            if (domainCount > 1)
             {
-                ArrayPool<int>.Shared.Return(domainResourceIds);
+                Array.Sort(domainResourceIds, 0, domainCount, resourceKeyComparer);
             }
+
+            for (var d = 0; d < domainCount; d++)
+            {
+                slotByResource[domainResourceIds[d]] = d;
+            }
+
+            using var slotLiteralsLease = PooledArrayLease<IntList>.RentCleared(domainCount);
+            var slotLiterals = slotLiteralsLease.RawArray;
+            var stamp = NextVisitStamp();
+            GatherFormulaLiteralIndices(rootFormulaId, slotByResource, slotLiterals, stamp, cancellationToken);
+
+            var compiledDomains = new CompiledDomain[domainCount];
+            for (var d = 0; d < domainCount; d++)
+            {
+                var count = slotLiterals[d].Count;
+                var span = count == 0 ? Span<int>.Empty : slotLiterals[d].Items!.AsSpan(0, count);
+                compiledDomains[d] = GetOrBuildDomain(domainResourceIds[d], span);
+            }
+
+            return compiledDomains;
         }
 
         private void GatherFormulaLiteralIndices(
@@ -2757,21 +2833,7 @@ internal static partial class ActionCalculusProofKernel
 
         private CompiledDomain GetOrBuildDomain(int resourceId, Span<int> rawLiteralIndices)
         {
-            var uniqueCount = rawLiteralIndices.Length;
-            if (uniqueCount > 1)
-            {
-                rawLiteralIndices.Sort();
-                var write = 1;
-                for (var i = 1; i < uniqueCount; i++)
-                {
-                    if (rawLiteralIndices[i] != rawLiteralIndices[write - 1])
-                    {
-                        rawLiteralIndices[write++] = rawLiteralIndices[i];
-                    }
-                }
-
-                uniqueCount = write;
-            }
+            var uniqueCount = DeduplicateSortedLiterals(rawLiteralIndices);
 
             var poolStart = domainLiteralPool.Count;
             var hash = unchecked((resourceId * 397) ^ uniqueCount);
@@ -2802,6 +2864,28 @@ internal static partial class ActionCalculusProofKernel
             var built = CompiledDomain.Build(resources[resourceId], rawList);
             domainCache.Add(key, built);
             return built;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int DeduplicateSortedLiterals(Span<int> rawLiteralIndices)
+        {
+            var count = rawLiteralIndices.Length;
+            if (count <= 1)
+            {
+                return count;
+            }
+
+            rawLiteralIndices.Sort();
+            var write = 1;
+            for (var i = 1; i < count; i++)
+            {
+                if (rawLiteralIndices[i] != rawLiteralIndices[write - 1])
+                {
+                    rawLiteralIndices[write++] = rawLiteralIndices[i];
+                }
+            }
+
+            return write;
         }
 
         private int NextVisitStamp()
@@ -3280,22 +3364,66 @@ internal static partial class ActionCalculusProofKernel
                 CellDisplayKind.AboveMax => resource.ScalarKind == PredicateScalarKind.Integer
                     ? ">" + integerConstants![^1].ToString(CultureInfo.InvariantCulture)
                     : ">" + decimalConstants![^1].ToString(),
-                CellDisplayKind.DiscreteConstant => resource.ScalarKind switch
-                {
-                    PredicateScalarKind.String => PredicateLiteral.Quote(discreteConstants![desc.ConstIndex]),
-                    PredicateScalarKind.Symbol => $"symbol({PredicateLiteral.Quote(discreteConstants![desc.ConstIndex])})",
-                    PredicateScalarKind.Enum => $"{resource.EnumTypeName}.{discreteConstants![desc.ConstIndex]}",
-                    _ => discreteConstants![desc.ConstIndex],
-                },
-                CellDisplayKind.DiscreteOther => resource.ScalarKind switch
-                {
-                    PredicateScalarKind.String => "<other-string>",
-                    PredicateScalarKind.Enum => "<other-enum>",
-                    PredicateScalarKind.Symbol => "<other-symbol>",
-                    _ => "<other>",
-                },
+                CellDisplayKind.DiscreteConstant => FormatDiscreteConstantDisplay(discreteConstants![desc.ConstIndex]),
+                CellDisplayKind.DiscreteOther => FormatDiscreteOtherDisplay(),
                 _ => string.Empty,
             };
+        }
+
+        private string FormatDiscreteConstantDisplay(string constant) =>
+            resource.ScalarKind switch
+            {
+                PredicateScalarKind.String => PredicateLiteral.Quote(constant),
+                PredicateScalarKind.Symbol => $"symbol({PredicateLiteral.Quote(constant)})",
+                PredicateScalarKind.Enum => $"{resource.EnumTypeName}.{constant}",
+                _ => constant,
+            };
+
+        private string FormatDiscreteOtherDisplay() =>
+            resource.ScalarKind switch
+            {
+                PredicateScalarKind.String => "<other-string>",
+                PredicateScalarKind.Enum => "<other-enum>",
+                PredicateScalarKind.Symbol => "<other-symbol>",
+                _ => "<other>",
+            };
+
+        private static int CountLiteralsOfKind(List<PredicateLiteral>? rawLiterals, PredicateLiteralKind kind)
+        {
+            if (rawLiterals is null)
+            {
+                return 0;
+            }
+
+            var count = 0;
+            for (var i = 0; i < rawLiterals.Count; i++)
+            {
+                if (rawLiterals[i].Kind == kind)
+                {
+                    count++;
+                }
+            }
+
+            return count;
+        }
+
+        private static int CountNonNullLiterals(List<PredicateLiteral>? rawLiterals)
+        {
+            if (rawLiterals is null)
+            {
+                return 0;
+            }
+
+            var count = 0;
+            for (var i = 0; i < rawLiterals.Count; i++)
+            {
+                if (rawLiterals[i].Kind != PredicateLiteralKind.Null)
+                {
+                    count++;
+                }
+            }
+
+            return count;
         }
 
         private static CompiledDomain BuildIntegerDomain(
@@ -3304,18 +3432,7 @@ internal static partial class ActionCalculusProofKernel
             int nullOffset,
             int nullCellIndex)
         {
-            var rawCount = 0;
-            if (rawLiterals is not null)
-            {
-                for (var i = 0; i < rawLiterals.Count; i++)
-                {
-                    if (rawLiterals[i].Kind == PredicateLiteralKind.Integer)
-                    {
-                        rawCount++;
-                    }
-                }
-            }
-
+            var rawCount = CountLiteralsOfKind(rawLiterals, PredicateLiteralKind.Integer);
             if (rawCount == 0)
             {
                 var emptyCells = new CellDescriptor[nullOffset + 1];
@@ -3391,18 +3508,7 @@ internal static partial class ActionCalculusProofKernel
             int nullOffset,
             int nullCellIndex)
         {
-            var rawCount = 0;
-            if (rawLiterals is not null)
-            {
-                for (var i = 0; i < rawLiterals.Count; i++)
-                {
-                    if (rawLiterals[i].Kind == PredicateLiteralKind.Decimal)
-                    {
-                        rawCount++;
-                    }
-                }
-            }
-
+            var rawCount = CountLiteralsOfKind(rawLiterals, PredicateLiteralKind.Decimal);
             if (rawCount == 0)
             {
                 var emptyCells = new CellDescriptor[nullOffset + 1];
@@ -3470,50 +3576,10 @@ internal static partial class ActionCalculusProofKernel
             int nullOffset,
             int nullCellIndex)
         {
-            var rawCount = 0;
-            if (rawLiterals is not null)
-            {
-                for (var i = 0; i < rawLiterals.Count; i++)
-                {
-                    if (rawLiterals[i].Kind != PredicateLiteralKind.Null)
-                    {
-                        rawCount++;
-                    }
-                }
-            }
-
-            string[] values;
-            if (rawCount == 0)
-            {
-                values = [];
-            }
-            else
-            {
-                values = new string[rawCount];
-                var vPos = 0;
-                for (var i = 0; i < rawLiterals!.Count; i++)
-                {
-                    if (rawLiterals[i].Kind != PredicateLiteralKind.Null)
-                    {
-                        values[vPos++] = rawLiterals[i].CanonicalValue;
-                    }
-                }
-
-                Array.Sort(values, StringComparer.Ordinal);
-                var uniqueCount = 1;
-                for (var i = 1; i < values.Length; i++)
-                {
-                    if (!string.Equals(values[i], values[uniqueCount - 1], StringComparison.Ordinal))
-                    {
-                        values[uniqueCount++] = values[i];
-                    }
-                }
-
-                if (uniqueCount < values.Length)
-                {
-                    Array.Resize(ref values, uniqueCount);
-                }
-            }
+            var rawCount = CountNonNullLiterals(rawLiterals);
+            var values = rawCount == 0
+                ? []
+                : ExtractUniqueDiscreteValues(rawLiterals!, rawCount);
 
             var cells = new CellDescriptor[nullOffset + values.Length + 1];
             var cPos = 0;
@@ -3529,6 +3595,36 @@ internal static partial class ActionCalculusProofKernel
 
             cells[cPos] = new CellDescriptor(CellDisplayKind.DiscreteOther, -1);
             return new CompiledDomain(resource, cells, nullCellIndex, -1, discreteConstants: values);
+        }
+
+        private static string[] ExtractUniqueDiscreteValues(List<PredicateLiteral> rawLiterals, int rawCount)
+        {
+            var values = new string[rawCount];
+            var vPos = 0;
+            for (var i = 0; i < rawLiterals.Count; i++)
+            {
+                if (rawLiterals[i].Kind != PredicateLiteralKind.Null)
+                {
+                    values[vPos++] = rawLiterals[i].CanonicalValue;
+                }
+            }
+
+            Array.Sort(values, StringComparer.Ordinal);
+            var uniqueCount = 1;
+            for (var i = 1; i < values.Length; i++)
+            {
+                if (!string.Equals(values[i], values[uniqueCount - 1], StringComparison.Ordinal))
+                {
+                    values[uniqueCount++] = values[i];
+                }
+            }
+
+            if (uniqueCount < values.Length)
+            {
+                Array.Resize(ref values, uniqueCount);
+            }
+
+            return values;
         }
 
         private static int[] BuildCellKeyWeights(

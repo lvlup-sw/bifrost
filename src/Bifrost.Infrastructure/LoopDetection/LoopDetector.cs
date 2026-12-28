@@ -4,20 +4,20 @@
 // </copyright>
 // =============================================================================
 
-using System.Buffers;
 using System.Collections;
 using System.Runtime.CompilerServices;
+
+using Bifrost.Abstractions;
+using Bifrost.Buffers;
+using Bifrost.Configuration;
+using Bifrost.Infrastructure.Ledgers;
+using Bifrost.Orchestration.Ledgers;
+using Bifrost.Orchestration.LoopDetection;
 
 using CommunityToolkit.HighPerformance.Buffers;
 
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
-
-using Bifrost.Abstractions;
-using Bifrost.Configuration;
-using Bifrost.Infrastructure.Ledgers;
-using Bifrost.Orchestration.Ledgers;
-using Bifrost.Orchestration.LoopDetection;
 
 namespace Bifrost.Infrastructure.LoopDetection;
 
@@ -193,73 +193,66 @@ public sealed class LoopDetector : ILoopDetector
         out double frustrationScore,
         out bool allNoProgress)
     {
-        var rentedActions = ArrayPool<string>.Shared.Rent(windowSize);
-        try
-        {
-            var actions = rentedActions.AsSpan(0, windowSize);
-            var noProgressCount = 0;
-            var frustrationCount = 0;
+        using var actionLease = PooledArrayLease<string>.Rent(windowSize);
+        var actions = actionLease.Span;
+        var noProgressCount = 0;
+        var frustrationCount = 0;
 
+        for (var i = 0; i < windowSize; i++)
+        {
+            var entry = entries[startOffset + i];
+            actions[i] = entry.Action;
+
+            if (!entry.ProgressMade)
+            {
+                noProgressCount++;
+            }
+
+            var signal = entry.Signal;
+            if (signal is not null
+                && (signal.Type == SignalType.HelpNeeded || signal.Type == SignalType.Failure))
+            {
+                frustrationCount++;
+            }
+        }
+
+        if (noProgressCount == windowSize)
+        {
+            repetitionScore = 0.0;
+            noProgressScore = 1.0;
+            oscillationScore = 0.0;
+            frustrationScore = 0.0;
+            allNoProgress = true;
+            return;
+        }
+
+        allNoProgress = false;
+        var invWindow = 1.0 / windowSize;
+        noProgressScore = noProgressCount * invWindow;
+        frustrationScore = frustrationCount * invWindow;
+
+        if (windowSize <= 64)
+        {
+            Span<int> hashes = stackalloc int[windowSize];
             for (var i = 0; i < windowSize; i++)
             {
-                var entry = entries[startOffset + i];
-                actions[i] = entry.Action;
-
-                if (!entry.ProgressMade)
-                {
-                    noProgressCount++;
-                }
-
-                var signal = entry.Signal;
-                if (signal is not null
-                    && (signal.Type == SignalType.HelpNeeded || signal.Type == SignalType.Failure))
-                {
-                    frustrationCount++;
-                }
+                hashes[i] = actions[i].GetHashCode(StringComparison.Ordinal);
             }
 
-            if (noProgressCount == windowSize)
-            {
-                repetitionScore = 0.0;
-                noProgressScore = 1.0;
-                oscillationScore = 0.0;
-                frustrationScore = 0.0;
-                allNoProgress = true;
-                return;
-            }
-
-            allNoProgress = false;
-            var invWindow = 1.0 / windowSize;
-            noProgressScore = noProgressCount * invWindow;
-            frustrationScore = frustrationCount * invWindow;
-
-            if (windowSize <= 64)
-            {
-                Span<int> hashes = stackalloc int[windowSize];
-                for (var i = 0; i < windowSize; i++)
-                {
-                    hashes[i] = actions[i].GetHashCode(StringComparison.Ordinal);
-                }
-
-                repetitionScore = CalculateMaxActionFrequencySmall(actions, hashes) * invWindow;
-                oscillationScore = CalculateOscillationScore(actions, hashes);
-                return;
-            }
-
-            using var hashesOwner = SpanOwner<int>.Allocate(windowSize);
-            var largeHashes = hashesOwner.Span;
-            for (var i = 0; i < windowSize; i++)
-            {
-                largeHashes[i] = actions[i].GetHashCode(StringComparison.Ordinal);
-            }
-
-            repetitionScore = CalculateMaxActionFrequencyLarge(actions, largeHashes) * invWindow;
-            oscillationScore = CalculateOscillationScore(actions, largeHashes);
+            repetitionScore = CalculateMaxActionFrequencySmall(actions, hashes) * invWindow;
+            oscillationScore = CalculateOscillationScore(actions, hashes);
+            return;
         }
-        finally
+
+        using var hashesOwner = SpanOwner<int>.Allocate(windowSize);
+        var largeHashes = hashesOwner.Span;
+        for (var i = 0; i < windowSize; i++)
         {
-            ArrayPool<string>.Shared.Return(rentedActions, clearArray: true);
+            largeHashes[i] = actions[i].GetHashCode(StringComparison.Ordinal);
         }
+
+        repetitionScore = CalculateMaxActionFrequencyLarge(actions, largeHashes) * invWindow;
+        oscillationScore = CalculateOscillationScore(actions, largeHashes);
     }
 
     private static int CalculateMaxActionFrequencySmall(ReadOnlySpan<string> actions, ReadOnlySpan<int> hashes)
@@ -290,13 +283,15 @@ public sealed class LoopDetector : ILoopDetector
             var count = 1;
             for (var j = i + 1; j < length; j++)
             {
-                if (hashes[j] == candidateHash
-                    && (visitedMask & (1UL << j)) == 0
-                    && string.Equals(candidate, actions[j], StringComparison.Ordinal))
+                if (hashes[j] != candidateHash
+                    || (visitedMask & (1UL << j)) != 0
+                    || !string.Equals(candidate, actions[j], StringComparison.Ordinal))
                 {
-                    visitedMask |= 1UL << j;
-                    count++;
+                    continue;
                 }
+
+                visitedMask |= 1UL << j;
+                count++;
             }
 
             if (count > maxCount)
@@ -333,13 +328,15 @@ public sealed class LoopDetector : ILoopDetector
             var count = 1;
             for (var j = i + 1; j < length; j++)
             {
-                if (hashes[j] == candidateHash
-                    && visited[j] == 0
-                    && string.Equals(candidate, actions[j], StringComparison.Ordinal))
+                if (hashes[j] != candidateHash
+                    || visited[j] != 0
+                    || !string.Equals(candidate, actions[j], StringComparison.Ordinal))
                 {
-                    visited[j] = 1;
-                    count++;
+                    continue;
                 }
+
+                visited[j] = 1;
+                count++;
             }
 
             if (count > maxCount)
@@ -364,13 +361,15 @@ public sealed class LoopDetector : ILoopDetector
         for (var period = 2; period <= maxPeriod; period++)
         {
             var score = CalculatePeriodScore(actions, hashes, period);
-            if (score > maxScore)
+            if (score <= maxScore)
             {
-                maxScore = score;
-                if (maxScore >= 1.0 - double.Epsilon)
-                {
-                    return 1.0;
-                }
+                continue;
+            }
+
+            maxScore = score;
+            if (maxScore >= 1.0 - double.Epsilon)
+            {
+                return 1.0;
             }
         }
 

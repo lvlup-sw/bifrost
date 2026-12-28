@@ -148,23 +148,9 @@ public sealed class OntologyTraverseTool
             return Error(meta, $"object type '{request.ObjectType}' has no key accessor; cannot anchor a traversal by instance id.");
         }
 
-        if (request.EdgeFilter is { Count: > 0 })
+        if (ValidateEdgeFilter(meta, association, request.EdgeFilter) is { } edgeFilterError)
         {
-            var propSet = _cache.GetPropertyNames(association);
-            List<string>? unknown = null;
-            foreach (var key in request.EdgeFilter.Keys)
-            {
-                if (!propSet.Contains(key))
-                {
-                    (unknown ??= new List<string>()).Add(key);
-                }
-            }
-
-            if (unknown is { Count: > 0 })
-            {
-                var available = string.Join(", ", association.Properties.Select(p => p.Name));
-                return Error(meta, $"edge attribute(s) [{string.Join(", ", unknown)}] are not defined on association '{association.Name}'. Available: [{available}].");
-            }
+            return edgeFilterError;
         }
 
         var farDescriptor = ResolveDescriptor(association.DomainName, farRole.DescriptorName)
@@ -227,6 +213,35 @@ public sealed class OntologyTraverseTool
 
         return ShapePage(meta, paged, hasMore,
             () => EncodeCursor(request, legacyNextOffset));
+    }
+
+    private TraversalResult? ValidateEdgeFilter(
+        ResponseMeta meta,
+        ObjectTypeDescriptor association,
+        IReadOnlyDictionary<string, string>? edgeFilter)
+    {
+        if (edgeFilter is not { Count: > 0 })
+        {
+            return null;
+        }
+
+        var propSet = _cache.GetPropertyNames(association);
+        List<string>? unknown = null;
+        foreach (var key in edgeFilter.Keys)
+        {
+            if (!propSet.Contains(key))
+            {
+                (unknown ??= new List<string>()).Add(key);
+            }
+        }
+
+        if (unknown is not { Count: > 0 })
+        {
+            return null;
+        }
+
+        var available = string.Join(", ", association.Properties.Select(static p => p.Name));
+        return Error(meta, $"edge attribute(s) [{string.Join(", ", unknown)}] are not defined on association '{association.Name}'. Available: [{available}].");
     }
 
     private static TraversalResult ShapePage(
@@ -609,13 +624,9 @@ public sealed class OntologyTraverseTool
             for (var i = 0; i < _associations.Count; i++)
             {
                 var assoc = _associations[i];
-                for (var e = 0; e < assoc.AssociationEndpoints.Count; e++)
+                if (HasEndpointTarget(assoc, link.TargetTypeName))
                 {
-                    if (string.Equals(assoc.AssociationEndpoints[e].DescriptorName, link.TargetTypeName, StringComparison.Ordinal))
-                    {
-                        (candidates ??= new List<ObjectTypeDescriptor>(2)).Add(assoc);
-                        break;
-                    }
+                    (candidates ??= new List<ObjectTypeDescriptor>(2)).Add(assoc);
                 }
             }
 
@@ -633,15 +644,9 @@ public sealed class OntologyTraverseTool
             for (var i = 0; i < candidates.Count; i++)
             {
                 var assoc = candidates[i];
-                for (var e = 0; e < assoc.AssociationEndpoints.Count; e++)
+                if (HasEndpointTargetAndRole(assoc, link.TargetTypeName, link.Name))
                 {
-                    var ep = assoc.AssociationEndpoints[e];
-                    if (string.Equals(ep.DescriptorName, link.TargetTypeName, StringComparison.Ordinal)
-                        && string.Equals(ep.Role, link.Name, StringComparison.Ordinal))
-                    {
-                        (byRole ??= new List<ObjectTypeDescriptor>(2)).Add(assoc);
-                        break;
-                    }
+                    (byRole ??= new List<ObjectTypeDescriptor>(2)).Add(assoc);
                 }
             }
 
@@ -657,6 +662,34 @@ public sealed class OntologyTraverseTool
                 + $"reified associations [{names}] and cannot be disambiguated by link name. Traverse via a "
                 + "link whose name matches the intended association endpoint role.";
             return (null, error);
+        }
+
+        private static bool HasEndpointTarget(ObjectTypeDescriptor assoc, string targetTypeName)
+        {
+            for (var e = 0; e < assoc.AssociationEndpoints.Count; e++)
+            {
+                if (string.Equals(assoc.AssociationEndpoints[e].DescriptorName, targetTypeName, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool HasEndpointTargetAndRole(ObjectTypeDescriptor assoc, string targetTypeName, string roleName)
+        {
+            for (var e = 0; e < assoc.AssociationEndpoints.Count; e++)
+            {
+                var ep = assoc.AssociationEndpoints[e];
+                if (string.Equals(ep.DescriptorName, targetTypeName, StringComparison.Ordinal)
+                    && string.Equals(ep.Role, roleName, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
     }
 

@@ -189,11 +189,12 @@ internal static class SearchClients
             await using NpgsqlConnection connection = await source.OpenConnectionAsync();
             await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync();
             await using var command = new NpgsqlCommand(sql, connection, transaction);
-            command.Parameters.AddWithValue("query", new Vector(query));
-            command.Parameters.AddWithValue("topK", store.Settings.TopK);
+            var p = Bifrost.Postgres.PgParamBuilder.For(command.Parameters);
+            p.Custom("query", new Vector(query))
+                .Int("topK", store.Settings.TopK);
             if (category is not null)
             {
-                command.Parameters.AddWithValue("p0", category);
+                p.Text("p0", category);
             }
 
             List<Document> documents = [];

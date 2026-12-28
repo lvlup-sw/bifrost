@@ -76,19 +76,7 @@ public sealed class ParagraphChunker : ITextChunker
 
             if (paragraphIndex == startParagraphIndex + 1 && currentWords > maxWords)
             {
-                var para = paragraphs[startParagraphIndex];
-                var paraContent = text.Substring(para.Offset, para.Length);
-                var subChunks = _sentenceChunker.Chunk(paraContent, options);
-
-                foreach (var subChunk in subChunks)
-                {
-                    chunks.Add(new TextChunk(
-                        subChunk.Content,
-                        chunkIndex,
-                        para.Offset + subChunk.StartOffset,
-                        para.Offset + subChunk.EndOffset));
-                    chunkIndex++;
-                }
+                AppendOversizedParagraphChunks(text, paragraphs[startParagraphIndex], options, chunks, ref chunkIndex);
             }
             else
             {
@@ -103,6 +91,27 @@ public sealed class ParagraphChunker : ITextChunker
         }
 
         return chunks;
+    }
+
+    private void AppendOversizedParagraphChunks(
+        string text,
+        ParagraphSpan para,
+        ChunkOptions options,
+        List<TextChunk> chunks,
+        ref int chunkIndex)
+    {
+        var paraContent = text.Substring(para.Offset, para.Length);
+        var subChunks = _sentenceChunker.Chunk(paraContent, options);
+
+        foreach (var subChunk in subChunks)
+        {
+            chunks.Add(new TextChunk(
+                subChunk.Content,
+                chunkIndex,
+                para.Offset + subChunk.StartOffset,
+                para.Offset + subChunk.EndOffset));
+            chunkIndex++;
+        }
     }
 
     // Find the start of the paragraph (skip leading paragraph separators)
