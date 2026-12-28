@@ -635,27 +635,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         try
         {
-            await using var host = await StartCarrierHostAsync(CompileThreeStepWorkflow(), schema, async (input, _, token) =>
-            {
-                if (input == 15)
-                {
-                    entered.TrySetResult(true);
-                    try
-                    {
-                        await release.Task.WaitAsync(token);
-                    }
-                    finally
-                    {
-                        step2Done.TrySetResult(true);
-                    }
-                }
-                else if (input == 25)
-                {
-                    Interlocked.Increment(ref step3Runs);
-                }
-
-                return input + 10;
-            }, useWorkflowKernel: useWorkflowKernel);
+            await using var host = await StartCarrierHostAsync(
+                CompileThreeStepWorkflow(), schema, HoldSecondStepAsync, useWorkflowKernel: useWorkflowKernel);
             var run = host.NewRun();
             await host.Coordinator.StartAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);
             await entered.Task.WaitAsync(ct);
@@ -672,7 +653,7 @@ public sealed partial class WorkflowCoordinatorTests
             await step2Done.Task.WaitAsync(ct);
             if (useWorkflowKernel)
             {
-                await HandleWaitForAsync(baseConn, host, run);
+                await WaitForFencedSlotReleaseAsync(baseConn, host, run);
             }
             else
             {
@@ -696,7 +677,29 @@ public sealed partial class WorkflowCoordinatorTests
             await DropCarrierSchemasAsync(schema);
         }
 
-        static async ValueTask HandleWaitForAsync(string baseConn, Fixture host, WorkflowRunIdentity run)
+        async ValueTask<int> HoldSecondStepAsync(int input, JobAttemptContext _, CancellationToken token)
+        {
+            if (input == 15)
+            {
+                entered.TrySetResult(true);
+                try
+                {
+                    await release.Task.WaitAsync(token);
+                }
+                finally
+                {
+                    step2Done.TrySetResult(true);
+                }
+            }
+            else if (input == 25)
+            {
+                Interlocked.Increment(ref step3Runs);
+            }
+
+            return input + 10;
+        }
+
+        static async ValueTask WaitForFencedSlotReleaseAsync(string baseConn, Fixture host, WorkflowRunIdentity run)
         {
             await host.WaitForAsync(
                 "fenced kernel slot release",
@@ -725,45 +728,82 @@ public sealed partial class WorkflowCoordinatorTests
             await using var host = await StartCarrierHostAsync(
                 CompileThreeStepWorkflow(),
                 schema,
-                async (input, _, token) =>
-                {
-                    if (input % 1000 == 5)
-                    {
-                        int now = Interlocked.Increment(ref inFlightRuns);
-                        InterlockedMax(ref maxInFlightRuns, now);
-                    }
-
-                    await Task.Delay(10, token);
-                    if (input % 1000 == 25)
-                    {
-                        Interlocked.Decrement(ref inFlightRuns);
-                    }
-
-                    return input + 10;
-                },
+                TrackInFlightAsync,
                 new AllocationLimits { Pool = capacity, PerTenant = capacity },
                 new WorkflowPendingLimits { Pool = runs, PerTenant = runs },
                 useWorkflowKernel: useWorkflowKernel);
 
+            await RunWithSamplingAsync(host);
+
+
+            await Assert.That(Volatile.Read(ref maxInFlightRuns)).IsLessThanOrEqualTo(capacity);
+            await Assert.That(Volatile.Read(ref maxInFlightRuns)).IsGreaterThanOrEqualTo(2).Because("runs must overlap for the cap to be tested");
+            await Assert.That(Interlocked.Read(ref maxLeased)).IsLessThanOrEqualTo(capacity);
+            await Assert.That(Interlocked.Read(ref maxLeased)).IsGreaterThan(0L).Because("the sampler must have observed leased rows");
+        }
+        finally
+        {
+            await DropCarrierSchemasAsync(schema);
+        }
+
+        async ValueTask<int> TrackInFlightAsync(int input, JobAttemptContext _, CancellationToken token)
+        {
+            if (input % 1000 == 5)
+            {
+                int now = Interlocked.Increment(ref inFlightRuns);
+                InterlockedMax(ref maxInFlightRuns, now);
+            }
+
+            await Task.Delay(10, token);
+            if (input % 1000 == 25)
+            {
+                Interlocked.Decrement(ref inFlightRuns);
+            }
+
+            return input + 10;
+        }
+
+        async Task RunWithSamplingAsync(Fixture host)
+        {
             using var sampling = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var sampler = Task.Run(() => SampleLeasesAsync(host, sampling.Token), sampling.Token);
+            try
+            {
+                await RunAndVerifyStartsAsync(host);
+            }
+            finally
+            {
+                await sampling.CancelAsync();
+                try
+                {
+                    await sampler;
+                }
+                catch (OperationCanceledException) when (sampling.IsCancellationRequested)
+                {
+                }
+            }
+        }
+
+        async Task SampleLeasesAsync(Fixture host, CancellationToken token)
+        {
             const string leasedQuery = """
                 SELECT (SELECT count(*) FROM bifrost_allocation.intent WHERE pool = $1 AND outcome_kind IS NULL AND lease_id IS NOT NULL)
                      + (SELECT count(*) FROM bifrost_server.workflow_slot WHERE pool = $1)
                 """;
-            var sampler = Task.Run(async () =>
+            await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConn, token);
+            var connection = connectionScope.Connection;
+            await using var cmd = new NpgsqlCommand(leasedQuery, connection);
+            PgParamBuilder.For(cmd.Parameters).Text(host.PhysicalPool);
+            while (!token.IsCancellationRequested)
             {
-                await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConn, sampling.Token);
-                var connection = connectionScope.Connection;
-                await using var cmd = new NpgsqlCommand(leasedQuery, connection);
-                PgParamBuilder.For(cmd.Parameters).Text(host.PhysicalPool);
-                while (!sampling.IsCancellationRequested)
-                {
-                    long leased = (long)(await cmd.ExecuteScalarAsync(sampling.Token))!;
-                    InterlockedMax(ref maxLeased, leased);
-                    await Task.Delay(2, sampling.Token);
-                }
-            }, sampling.Token);
+                long leased = (long)(await cmd.ExecuteScalarAsync(token))!;
+                InterlockedMax(ref maxLeased, leased);
+                await Task.Delay(2, token);
+            }
+        }
 
+        async Task RunAndVerifyStartsAsync(Fixture host)
+        {
             var identities = Enumerable.Range(1, runs).Select(_ => host.NewRun()).ToArray();
             var starts = await Task.WhenAll(identities.Select((run, i) =>
                 host.Coordinator.StartAsync(run, Json((i + 1) * 1000 + 5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct)));
@@ -772,31 +812,7 @@ public sealed partial class WorkflowCoordinatorTests
             int settledCount = 0;
             while (DateTime.UtcNow < deadline)
             {
-                settledCount = 0;
-                foreach (var run in identities)
-                {
-                    WorkflowRunDocument? doc;
-                    if (useWorkflowKernel)
-                    {
-                        var kernelRow = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
-                            host.Database,
-                            run.Tenant,
-                            run.Workflow.Name,
-                            run.Workflow.Version,
-                            run.Scope,
-                            ct);
-                        doc = kernelRow is null ? null : EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow);
-                    }
-                    else
-                    {
-                        doc = await host.ReadRunAsync(run);
-                    }
-
-                    if (doc?.TerminalOutcome == EdgeKind.Success)
-                    {
-                        settledCount++;
-                    }
-                }
+                settledCount = await CountSettledAsync(host, identities);
 
                 if (settledCount == runs)
                 {
@@ -814,24 +830,37 @@ public sealed partial class WorkflowCoordinatorTests
                 "SELECT coalesce((SELECT active_count FROM bifrost_allocation.pool WHERE pool = $1), -1)", host.PhysicalPool));
             await Assert.That(settledCount).IsEqualTo(runs)
                 .Because($"all runs settle (open intents {openIntents}, pending {pending}, pool active_count {activeCount}, in flight {Volatile.Read(ref inFlightRuns)})");
-
-            await sampling.CancelAsync();
-            try
-            {
-                await sampler;
-            }
-            catch (OperationCanceledException)
-            {
-            }
-
-            await Assert.That(Volatile.Read(ref maxInFlightRuns)).IsLessThanOrEqualTo(capacity);
-            await Assert.That(Volatile.Read(ref maxInFlightRuns)).IsGreaterThanOrEqualTo(2).Because("runs must overlap for the cap to be tested");
-            await Assert.That(Interlocked.Read(ref maxLeased)).IsLessThanOrEqualTo(capacity);
-            await Assert.That(Interlocked.Read(ref maxLeased)).IsGreaterThan(0L).Because("the sampler must have observed leased rows");
         }
-        finally
+
+        async Task<int> CountSettledAsync(Fixture host, WorkflowRunIdentity[] identities)
         {
-            await DropCarrierSchemasAsync(schema);
+            int settledCount = 0;
+            foreach (var run in identities)
+            {
+                WorkflowRunDocument? doc;
+                if (useWorkflowKernel)
+                {
+                    var kernelRow = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
+                        host.Database,
+                        run.Tenant,
+                        run.Workflow.Name,
+                        run.Workflow.Version,
+                        run.Scope,
+                        ct);
+                    doc = kernelRow is null ? null : EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow);
+                }
+                else
+                {
+                    doc = await host.ReadRunAsync(run);
+                }
+
+                if (doc?.TerminalOutcome == EdgeKind.Success)
+                {
+                    settledCount++;
+                }
+            }
+
+            return settledCount;
         }
     }
 

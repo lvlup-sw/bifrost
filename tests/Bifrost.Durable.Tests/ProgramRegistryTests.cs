@@ -103,7 +103,7 @@ public sealed class ProgramRegistryTests
             outcomes = await Task.WhenAll(
                 bench.TextAsync("SELECT o_code::text FROM kt.activate_without_compare('t', '', 'orders', $1, 'act-2', $2, 'amy', ARRAY['parent'])", second.Value, first.Value),
                 bench.TextAsync("SELECT o_code::text FROM kt.activate_without_compare('t', '', 'orders', $1, 'act-3', $2, 'amy', ARRAY['parent'])", third.Value, first.Value));
-            outcomes = [.. outcomes.Select(static code => code == "1" ? "Activated" : code == "3" ? "Conflict" : code)];
+            outcomes = [.. outcomes.Select(static code => code switch { "1" => "Activated", "3" => "Conflict", _ => code })];
         }
         else
         {
@@ -221,8 +221,11 @@ public sealed class ProgramRegistryTests
         string? digest = null;
         string? activation = null;
         ResolvedProgram? program = null;
-        await using (var read = counted.DataSource.CreateCommand(ReadSnapshotsCallSql))
+        await ReadSnapshotAsync();
+
+        async Task ReadSnapshotAsync()
         {
+            await using var read = counted.DataSource.CreateCommand(ReadSnapshotsCallSql);
             PgParamBuilder.For(read.Parameters)
                 .TextArray(new[] { "t" })
                 .TextArray(new[] { "flow" });

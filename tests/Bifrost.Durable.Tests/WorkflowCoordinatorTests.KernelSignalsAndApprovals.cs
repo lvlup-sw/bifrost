@@ -811,22 +811,14 @@ public sealed partial class WorkflowCoordinatorTests
                 var pending = await WaitForPendingApprovalAsync(inspection, tenant, started.Receipt.Scope, ct);
                 pendingObserved = pending.NodeKey == "manager-review";
                 cursorId = pending.CursorId;
-                try
-                {
-                    _ = await inspection.DecideApprovalAsync(
-                        pending.CursorId,
-                        Guid.NewGuid(),
-                        "viewer-user",
-                        approved: true,
-                        new HashSet<string>(StringComparer.Ordinal) { "orders.viewer" },
-                        ct);
-                }
-                catch (UnauthorizedAccessException)
-                {
-                    unauthorizedRejected = true;
-                }
-
-                await CheckEqualsAsync(mode, ct, inspection, pending);
+                unauthorizedRejected = await IsViewerRejectedAsync(inspection, pending);
+                _ = await inspection.DecideApprovalAsync(
+                    pending.CursorId,
+                    Guid.NewGuid(),
+                    "manager-user",
+                    approved: string.Equals(mode, "approve", StringComparison.Ordinal),
+                    new HashSet<string>(StringComparer.Ordinal) { "orders.approve" },
+                    ct);
             }
 
             var completion = await started.Run.WaitForCompletionAsync(ct);
@@ -840,7 +832,7 @@ public sealed partial class WorkflowCoordinatorTests
             else
             {
                 var allForTenant = await inspection.ReadApprovalsForTenantAsync(tenant, includeResolved: true, maxApprovals: 16, ct);
-                ProcessAllForTenant(started, allForTenant, ref resolvedStatus);
+                FindStatusByScope(started, allForTenant, ref resolvedStatus);
             }
 
             var (terminalOutcome, revision, _, martenDocs, _) =
@@ -865,7 +857,7 @@ public sealed partial class WorkflowCoordinatorTests
             await DropMultiPoolRowsAndSchemasAsync(baseConn, prefix, [poolName]);
         }
 
-        static void ProcessAllForTenant(
+        static void FindStatusByScope(
             WorkflowStartResult<KernelSignalApprovalOrder>.Accepted started,
             IReadOnlyList<WorkflowInspectedApproval> allForTenant,
             ref string? resolvedStatus)
@@ -882,31 +874,22 @@ public sealed partial class WorkflowCoordinatorTests
             }
         }
 
-        static async ValueTask CheckEqualsAsync(
-            string mode,
-            CancellationToken ct,
-            IWorkflowInspectionSource inspection,
-            WorkflowInspectedApproval pending)
+        async Task<bool> IsViewerRejectedAsync(IWorkflowInspectionSource inspection, WorkflowInspectedApproval pending)
         {
-            if (string.Equals(mode, "approve", StringComparison.Ordinal))
+            try
             {
                 _ = await inspection.DecideApprovalAsync(
                     pending.CursorId,
                     Guid.NewGuid(),
-                    "manager-user",
+                    "viewer-user",
                     approved: true,
-                    new HashSet<string>(StringComparer.Ordinal) { "orders.approve" },
+                    new HashSet<string>(StringComparer.Ordinal) { "orders.viewer" },
                     ct);
+                return false;
             }
-            else
+            catch (UnauthorizedAccessException)
             {
-                _ = await inspection.DecideApprovalAsync(
-                    pending.CursorId,
-                    Guid.NewGuid(),
-                    "manager-user",
-                    approved: false,
-                    new HashSet<string>(StringComparer.Ordinal) { "orders.approve" },
-                    ct);
+                return true;
             }
         }
     }

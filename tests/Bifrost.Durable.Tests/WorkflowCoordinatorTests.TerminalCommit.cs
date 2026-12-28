@@ -143,17 +143,18 @@ public sealed partial class WorkflowCoordinatorTests
                     while ((count = await server.ReadAsync(bytes, ct)) != 0)
                     {
                         bool hasReadyForQueryIdle = readyMatcher.Advance(bytes.AsSpan(0, count));
-                        if (Volatile.Read(ref querySentAfterArm) == 1 && this.committedCommandPending)
+                        bool awaitingCommit = Volatile.Read(ref querySentAfterArm) == 1 && this.committedCommandPending;
+                        if (awaitingCommit && hasReadyForQueryIdle)
                         {
-                            if (hasReadyForQueryIdle)
-                            {
-                                return true;
-                            }
+                            return true;
+                        }
 
+                        if (awaitingCommit)
+                        {
                             continue;
                         }
 
-                        HandleWrite(ref startupReady, hasReadyForQueryIdle);
+                        MarkStartupReady(ref startupReady, hasReadyForQueryIdle);
 
                         await client.WriteAsync(bytes.AsMemory(0, count), ct);
                     }
@@ -175,7 +176,7 @@ public sealed partial class WorkflowCoordinatorTests
 
                 return false;
 
-                static void HandleWrite(ref int startupReady, bool hasReadyForQueryIdle)
+                static void MarkStartupReady(ref int startupReady, bool hasReadyForQueryIdle)
                 {
                     if (hasReadyForQueryIdle)
                     {

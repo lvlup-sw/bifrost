@@ -591,6 +591,16 @@ public sealed partial class PostgresAllocatorTests
         using var releaseHeldK0 = new SemaphoreSlim(0, collapsedK0Wave);
         int signaledFullK0 = 0;
 
+        async Task HoldUntilReleasedAsync(int nowActive, CancellationToken ct)
+        {
+            if (nowActive == 32 && Interlocked.Exchange(ref signaledFullK0, 1) == 0)
+            {
+                k0AtFullConcurrency.Release();
+            }
+
+            await releaseHeldK0.WaitAsync(ct);
+        }
+
         await using var dispatcher = new PostgresWorkDispatcher(
             dataSource,
             pool,
@@ -604,12 +614,7 @@ public sealed partial class PostgresAllocatorTests
                 {
                     if ((grant.Lease ?? throw new InvalidOperationException("Expected non-null value.")).Payload.Contains("\"hold\":true", StringComparison.Ordinal))
                     {
-                        if (nowActive == 32 && Interlocked.Exchange(ref signaledFullK0, 1) == 0)
-                        {
-                            k0AtFullConcurrency.Release();
-                        }
-
-                        await releaseHeldK0.WaitAsync(ct);
+                        await HoldUntilReleasedAsync(nowActive, ct);
                     }
 
                     handled.AddOrUpdate(grant.InvocationId, 1, static (_, n) => n + 1);

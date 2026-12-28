@@ -139,9 +139,15 @@ public sealed partial class PostgresAllocatorTests
         var limits = Policy(1, 2);
         foreach (var next in new[] { Policy(2, 1), Policy(3, 3) })
         {
+            await ResizeAndVerifyAsync(next);
+            limits = next;
+        }
+
+        async Task ResizeAndVerifyAsync(AllocationLimits next)
+        {
             await InTransactionAsync(connection, async tx =>
             {
-                return await ProcessNextAsync(pool, limits, tx);
+                return await SeedBeforeResizeAsync(pool, limits, tx);
             });
 
             Task<bool> ResizeAsync() => InTransactionAsync(connection,
@@ -152,12 +158,11 @@ public sealed partial class PostgresAllocatorTests
 
             await Assert.That(await ResizeAsync()).IsTrue();
             await ObserveAsync();
-            limits = next;
         }
 
         RuntimeObservations.Save("resize", frames);
 
-        async ValueTask<bool> ProcessNextAsync(string pool, AllocationLimits limits, NpgsqlTransaction tx)
+        async ValueTask<bool> SeedBeforeResizeAsync(string pool, AllocationLimits limits, NpgsqlTransaction tx)
         {
             for (int i = 0; i < 3; i++)
             {

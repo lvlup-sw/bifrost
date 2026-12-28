@@ -64,15 +64,8 @@ public sealed partial class WorkflowCoordinatorTests
             var caller = callerScope.Connection;
             await using (var callerTx = await caller.BeginTransactionAsync(IsolationLevel.ReadCommitted))
             {
-                await using (var first = await RestingFixtureAsync(service, schema, policy))
-                {
-                    var client = new DurableWorkflowClient(first.Coordinator, policy, principal, JsonSerializerOptions.Web);
-                    await Assert.That(await client.StageStartAsync(handle, 4, "live", callerTx) is StagedWorkflowStart<int>.Accepted).IsTrue();
-                    await Assert.That(await client.StageStartAsync(handle, 4, "control", callerTx) is StagedWorkflowStart<int>.Accepted).IsTrue();
-                    documentSchema = first.Documents.Options.DatabaseSchemaName;
-                    pool = first.PhysicalPool;
-                }
-
+                documentSchema = await StageRestingPairAsync(
+                    service, schema, policy, principal, handle, callerTx, 4, "live", "control");
                 await FencedCommit.CommitOnceAsync(callerTx);
             }
 
@@ -251,14 +244,8 @@ public sealed partial class WorkflowCoordinatorTests
             var caller = callerScope.Connection;
             await using (var callerTx = await caller.BeginTransactionAsync(IsolationLevel.ReadCommitted))
             {
-                await using (var first = await RestingFixtureAsync(service, schema, policy))
-                {
-                    var client = new DurableWorkflowClient(first.Coordinator, policy, principal, JsonSerializerOptions.Web);
-                    await Assert.That(await client.StageStartAsync(handle, 3, "lost", callerTx) is StagedWorkflowStart<int>.Accepted).IsTrue();
-                    await Assert.That(await client.StageStartAsync(handle, 3, "held", callerTx) is StagedWorkflowStart<int>.Accepted).IsTrue();
-                    documentSchema = first.Documents.Options.DatabaseSchemaName;
-                }
-
+                documentSchema = await StageRestingPairAsync(
+                    service, schema, policy, principal, handle, callerTx, 3, "lost", "held");
                 await FencedCommit.CommitOnceAsync(callerTx);
             }
 
@@ -504,6 +491,25 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         throw new InvalidOperationException("No repository root above " + start);
+    }
+
+    // Stop the first host before the caller commits so no worker can take either queued start.
+    private static async Task<string> StageRestingPairAsync(
+        CompiledService service,
+        string schema,
+        PerDeliveryTransactionPolicy policy,
+        RemoteJobPrincipal principal,
+        WorkflowHandle<int> handle,
+        NpgsqlTransaction callerTx,
+        int input,
+        string liveKey,
+        string controlKey)
+    {
+        await using var first = await RestingFixtureAsync(service, schema, policy);
+        var client = new DurableWorkflowClient(first.Coordinator, policy, principal, JsonSerializerOptions.Web);
+        await Assert.That(await client.StageStartAsync(handle, input, liveKey, callerTx) is StagedWorkflowStart<int>.Accepted).IsTrue();
+        await Assert.That(await client.StageStartAsync(handle, input, controlKey, callerTx) is StagedWorkflowStart<int>.Accepted).IsTrue();
+        return first.Documents.Options.DatabaseSchemaName;
     }
 
     private static Task<Fixture> RestingFixtureAsync(

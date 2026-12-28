@@ -236,72 +236,14 @@ public sealed partial class WorkflowCoordinatorTests
         {
             using var failed = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             var queue = Channel.CreateUnbounded<SupervisedClaim>(new UnboundedChannelOptions { SingleReader = false, SingleWriter = true });
-            var released = new SemaphoreSlim(0);
+            using var released = new SemaphoreSlim(0);
             int outstanding = 0;
             var notifier = fixture.Services.GetRequiredService<IPoolWakeNotifier>();
-            var completers = Enumerable.Range(0, workers).Select(async _ =>
-            {
-                await using var scope = fixture.OpenEffectScope();
-                var writer = scope.ServiceProvider.GetRequiredService<DurableOutcomeWriter>();
-                try
-                {
-                    await foreach (var claim in queue.Reader.ReadAllAsync(failed.Token))
-                    {
-                        try
-                        {
-                            var result = await writer.CompleteAsync(claim.Address, claim.WorkId, claim.LeaseId,
-                                new(AllocationOutcomeKind.Succeeded), new(Schema, Json(1)), failed.Token);
-                            if (result.Status == OutcomeStatus.Applied)
-                            {
-                                Interlocked.Increment(ref this.applied);
-                            }
-                        }
-                        finally
-                        {
-                            Interlocked.Decrement(ref outstanding);
-                            released.Release();
-                        }
-                    }
-                }
-                catch
-                {
-                    await failed.CancelAsync();
-                    throw;
-                }
-            }).ToArray();
+            var completers = Enumerable.Range(0, workers).Select(_ => CompleteClaimsAsync()).ToArray();
 
             try
             {
-                await using (var scope = fixture.OpenEffectScope())
-                {
-                    var dispatcher = scope.ServiceProvider.GetRequiredService<DurableDispatcher>();
-                    while (Interlocked.Read(ref this.applied) < expected)
-                    {
-                        int room = slots - Volatile.Read(ref outstanding);
-                        if (room <= 0)
-                        {
-                            await released.WaitAsync(TimeSpan.FromMilliseconds(5), failed.Token);
-                            continue;
-                        }
-
-                        long epoch = notifier.ReadEpoch(fixture.PhysicalPool);
-                        var claims = await dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, this.roles, Lease, Math.Min(room, maxGrant), failed.Token)
-                            ?? throw new InvalidOperationException("The batch grant fell back to per-visit grants.");
-                        foreach (var claim in claims)
-                        {
-                            Interlocked.Increment(ref outstanding);
-                            queue.Writer.TryWrite(claim);
-                        }
-
-                        if (claims.Count != 0)
-                        {
-                            continue;
-                        }
-
-                        Interlocked.Increment(ref this.idlePolls);
-                        await notifier.WaitForWakeAsync(fixture.PhysicalPool, epoch, TimeSpan.FromMilliseconds(5), failed.Token);
-                    }
-                }
+                await DispatchBatchesAsync();
             }
             catch
             {
@@ -312,6 +254,74 @@ public sealed partial class WorkflowCoordinatorTests
             {
                 queue.Writer.TryComplete();
                 await Task.WhenAll(completers);
+            }
+
+            async Task CompleteClaimsAsync()
+            {
+                await using var scope = fixture.OpenEffectScope();
+                var writer = scope.ServiceProvider.GetRequiredService<DurableOutcomeWriter>();
+                try
+                {
+                    await foreach (var claim in queue.Reader.ReadAllAsync(failed.Token))
+                    {
+                        await CompleteOneAsync(writer, claim);
+                    }
+                }
+                catch
+                {
+                    await failed.CancelAsync();
+                    throw;
+                }
+            }
+
+            async Task CompleteOneAsync(DurableOutcomeWriter writer, SupervisedClaim claim)
+            {
+                try
+                {
+                    var result = await writer.CompleteAsync(claim.Address, claim.WorkId, claim.LeaseId,
+                        new(AllocationOutcomeKind.Succeeded), new(Schema, Json(1)), failed.Token);
+                    if (result.Status == OutcomeStatus.Applied)
+                    {
+                        Interlocked.Increment(ref this.applied);
+                    }
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref outstanding);
+                    released.Release();
+                }
+            }
+
+            async Task DispatchBatchesAsync()
+            {
+                await using var scope = fixture.OpenEffectScope();
+                var dispatcher = scope.ServiceProvider.GetRequiredService<DurableDispatcher>();
+                while (Interlocked.Read(ref this.applied) < expected)
+                {
+                    int room = slots - Volatile.Read(ref outstanding);
+                    if (room <= 0)
+                    {
+                        await released.WaitAsync(TimeSpan.FromMilliseconds(5), failed.Token);
+                        continue;
+                    }
+
+                    long epoch = notifier.ReadEpoch(fixture.PhysicalPool);
+                    var claims = await dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, this.roles, Lease, Math.Min(room, maxGrant), failed.Token)
+                        ?? throw new InvalidOperationException("The batch grant fell back to per-visit grants.");
+                    foreach (var claim in claims)
+                    {
+                        Interlocked.Increment(ref outstanding);
+                        queue.Writer.TryWrite(claim);
+                    }
+
+                    if (claims.Count != 0)
+                    {
+                        continue;
+                    }
+
+                    Interlocked.Increment(ref this.idlePolls);
+                    await notifier.WaitForWakeAsync(fixture.PhysicalPool, epoch, TimeSpan.FromMilliseconds(5), failed.Token);
+                }
             }
         }
 

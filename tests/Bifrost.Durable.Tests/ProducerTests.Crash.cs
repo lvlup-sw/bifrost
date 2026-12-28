@@ -245,15 +245,7 @@ public sealed partial class ProducerTests
             var builder = WebApplication.CreateBuilder();
             builder.WebHost.UseUrls("http://127.0.0.1:0");
             await using var app = builder.Build();
-            app.MapPost("/orders", async () => await Store(source).ExecuteAsync("red", Guid.NewGuid(), async session =>
-            {
-                await using var orders = new Orders(session.Connection);
-                await session.EnlistAsync(orders, token);
-                var entity = new Entry { Value = 7 };
-                orders.Add(entity);
-                await orders.SaveChangesAsync(token);
-                await session.PublishAsync(orders, new ProducerEvent(child.Queue, "order", "api", entity.Id.ToString(CultureInfo.InvariantCulture)), token);
-            }, token));
+            app.MapPost("/orders", async () => await Store(source).ExecuteAsync("red", Guid.NewGuid(), PublishOrderAsync, token));
             await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app, token);
             using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
             using var response = await client.PostAsync(new Uri("/orders", UriKind.Relative), null, token);
@@ -272,6 +264,16 @@ public sealed partial class ProducerTests
         }
 
         await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
+
+        async Task PublishOrderAsync(ProducerSession session)
+        {
+            await using var orders = new Orders(session.Connection);
+            await session.EnlistAsync(orders, token);
+            var entity = new Entry { Value = 7 };
+            orders.Add(entity);
+            await orders.SaveChangesAsync(token);
+            await session.PublishAsync(orders, new ProducerEvent(child.Queue, "order", "api", entity.Id.ToString(CultureInfo.InvariantCulture)), token);
+        }
     }
 
     private sealed record ProducerChild(string Role, string Connection, string Queue);

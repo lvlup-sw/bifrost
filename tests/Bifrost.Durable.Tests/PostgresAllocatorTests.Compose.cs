@@ -117,11 +117,7 @@ public sealed partial class PostgresAllocatorTests
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         int count = 0;
         var writes = Enumerable.Range(0, 2).Select(_ =>
-            store.ExecuteBoundedAsync(admission, "red", Guid.NewGuid(), async session =>
-            {
-                if (Interlocked.Increment(ref count) == 2) ready.SetResult();
-                await release.Task.WaitAsync(ct);
-            }, ct)).ToArray();
+            store.ExecuteBoundedAsync(admission, "red", Guid.NewGuid(), WaitForReleaseAsync, ct)).ToArray();
         await ready.Task.WaitAsync(ct);
         await Assert.That(await store.ExecuteBoundedAsync(admission, "red", Guid.NewGuid(), _ => Task.CompletedTask, ct))
             .IsEqualTo(ProducerAdmissionResult.Overloaded);
@@ -130,6 +126,12 @@ public sealed partial class PostgresAllocatorTests
         while (await poll.ExecuteScalarAsync(ct) is not true) await Task.Delay(100, ct);
         release.SetResult();
         await Assert.That((await Task.WhenAll(writes)).All(r => r == ProducerAdmissionResult.Committed)).IsTrue();
+
+        async Task WaitForReleaseAsync(ProducerSession _)
+        {
+            if (Interlocked.Increment(ref count) == 2) ready.SetResult();
+            await release.Task.WaitAsync(ct);
+        }
     }
 
     private sealed class ReplicaContext : DbContext;

@@ -32,6 +32,11 @@ public sealed partial class WorkflowCoordinatorTests
         var cells = new List<PairedStudy.Cell<ResultCost>>();
         foreach (int size in new[] { 1024, 65536, 1048576 })
         {
+            await MeasurePayloadAsync(size);
+        }
+
+        async Task MeasurePayloadAsync(int size)
+        {
             var bytes = new byte[size];
             new Random(422).NextBytes(bytes);
             const string prefix = "{\"secret\":\"trace-private-";

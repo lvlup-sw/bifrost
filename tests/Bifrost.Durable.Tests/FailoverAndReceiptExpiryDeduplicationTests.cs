@@ -258,25 +258,7 @@ public sealed partial class WorkflowCoordinatorTests
         try
         {
             WorkflowRunIdentity run;
-            await using (var host1 = await StartCarrierHostAsync(compiled, schema, async (input, context, token) =>
-            {
-                if (input == 15)
-                {
-                    outageEffectId = context.EffectId;
-                    enteredOutage.TrySetResult();
-                    try
-                    {
-                        await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        cancelledOutage.TrySetResult();
-                        throw;
-                    }
-                }
-
-                return input + 10;
-            }, useWorkflowKernel: true))
+            await using (var host1 = await StartCarrierHostAsync(compiled, schema, SimulateOutageAsync, useWorkflowKernel: true))
             {
                 run = host1.NewRun();
                 await Assert.That(await host1.Coordinator.StartAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct)).IsNotNull();
@@ -287,19 +269,11 @@ public sealed partial class WorkflowCoordinatorTests
 
             if (keepFaultPermanent)
             {
-                await HandleStartCarrierHostAsync(ct, schema, compiled, run);
+                await AssertOutagePersistsAsync(ct, schema, compiled, run);
                 return;
             }
 
-            await using var host2 = await StartCarrierHostAsync(compiled, schema, (input, context, _) =>
-            {
-                if (input == 15)
-                {
-                    recoveredEffectId = context.EffectId;
-                }
-
-                return ValueTask.FromResult(input + 10);
-            }, useWorkflowKernel: true);
+            await using var host2 = await StartCarrierHostAsync(compiled, schema, RecoverAsync, useWorkflowKernel: true);
 
             var finished = await WaitForSettledRunAsync(host2, run, useWorkflowKernel: true, ct);
             await Assert.That(finished.TerminalOutcome).IsEqualTo(EdgeKind.Success);
@@ -317,7 +291,39 @@ public sealed partial class WorkflowCoordinatorTests
             await DropCarrierSchemasAsync(schema);
         }
 
-        static async ValueTask HandleStartCarrierHostAsync(
+        async ValueTask<int> SimulateOutageAsync(int input, JobAttemptContext context, CancellationToken token)
+        {
+            if (input != 15)
+            {
+                return input + 10;
+            }
+
+            outageEffectId = context.EffectId;
+            enteredOutage.TrySetResult();
+            try
+            {
+                await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
+            }
+            catch (OperationCanceledException)
+            {
+                cancelledOutage.TrySetResult();
+                throw;
+            }
+
+            return input + 10;
+        }
+
+        ValueTask<int> RecoverAsync(int input, JobAttemptContext context, CancellationToken _)
+        {
+            if (input == 15)
+            {
+                recoveredEffectId = context.EffectId;
+            }
+
+            return ValueTask.FromResult(input + 10);
+        }
+
+        static async ValueTask AssertOutagePersistsAsync(
             CancellationToken ct,
             string schema,
             CompiledService compiled,

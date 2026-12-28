@@ -739,14 +739,8 @@ public sealed partial class PostgresAllocatorTests
         {
             if (line.StartsWith("COPY ", StringComparison.Ordinal) && line.EndsWith(" FROM stdin;", StringComparison.Ordinal))
             {
-                await ExecutePreCmdAsync(connection, sqlBatch);
-
-                await using var importer = await connection.BeginTextImportAsync(line);
-                while ((line = await reader.ReadLineAsync()) is not null && !string.Equals(line, "\\.", StringComparison.Ordinal))
-                {
-                    await importer.WriteLineAsync(line);
-                }
-
+                await FlushBatchAsync();
+                await ImportRowsAsync(line);
                 continue;
             }
 
@@ -758,23 +752,27 @@ public sealed partial class PostgresAllocatorTests
             sqlBatch.AppendLine(line);
         }
 
-        if (!(sqlBatch.Length > 0))
+        await FlushBatchAsync();
+
+        async Task ImportRowsAsync(string copy)
         {
-            return;
+            await using var importer = await connection.BeginTextImportAsync(copy);
+            string? row;
+            while ((row = await reader.ReadLineAsync()) is not null && !string.Equals(row, "\\.", StringComparison.Ordinal))
+            {
+                await importer.WriteLineAsync(row);
+            }
         }
 
-        await using var postCmd = new NpgsqlCommand(sqlBatch.ToString(), connection);
-        await postCmd.ExecuteNonQueryAsync();
-
-        static async ValueTask ExecutePreCmdAsync(NpgsqlConnection connection, System.Text.StringBuilder sqlBatch)
+        async Task FlushBatchAsync()
         {
-            if (!(sqlBatch.Length > 0))
+            if (sqlBatch.Length == 0)
             {
                 return;
             }
 
-            await using var preCmd = new NpgsqlCommand(sqlBatch.ToString(), connection);
-            await preCmd.ExecuteNonQueryAsync();
+            await using var command = new NpgsqlCommand(sqlBatch.ToString(), connection);
+            await command.ExecuteNonQueryAsync();
             sqlBatch.Clear();
         }
     }

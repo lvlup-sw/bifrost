@@ -93,7 +93,7 @@ public sealed partial class WorkflowCoordinatorTests
                 configureProducer: s => s.AddSingleton<IDurableWorkflowStartPolicy>(policy),
                 inProcessWorker: async (value, _, token) =>
                 {
-                    return await ResolveWaitAsync(pauseCrashOnOriginalHost, value, token);
+                    return await PauseBeforeUnnotifiedStartAsync(pauseCrashOnOriginalHost, value, token);
                 }))
             {
                 var ledgerTable = PgIdentifier.Qualify(schema + "doc", "order_ledger");
@@ -106,44 +106,24 @@ public sealed partial class WorkflowCoordinatorTests
 
                 await AssertCallerRollbackAsync(handle, fixture, ledgerTable, client, runs, conn);
 
-                StagedWorkflowStart<int>.Accepted stagedCommit;
-                await using (var commitTx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted))
-                {
-                    stagedCommit = (StagedWorkflowStart<int>.Accepted)await client.StageStartAsync(handle, 32, "ord-ok", commitTx);
-                    await Assert.That(policy.Seen).IsSameReferenceAs(commitTx);
-                    await using (var ins = new NpgsqlCommand($"INSERT INTO {ledgerTable}(order_key, run_id) VALUES ('ord-ok', $1)", conn, commitTx))
-                    {
-                        PgParamBuilder.For(ins.Parameters).Text(stagedCommit.Id.Value);
-                        await ins.ExecuteNonQueryAsync();
-                    }
-
-                    await Assert.That(await runs.GetRunAsync(handle, stagedCommit.Id)).IsNull();
-                    await FencedCommit.CommitOnceAsync(commitTx);
-                    await Assert.That(await runs.GetRunAsync(handle, stagedCommit.Id)).IsNotNull();
-                    await stagedCommit.AfterCommitAsync();
-                }
+                var stagedCommit = await CommitWithLedgerAsync(client, runs, conn, ledgerTable);
 
                 var committedRunIdentity = IdentityFromReceipt(stagedCommit.Receipt);
-                await HandleWaitForAsync(fixture, committedRunIdentity);
+                await WaitForCommittedRunAsync(fixture, committedRunIdentity);
 
                 var finalSnap = TestValue.Required(await fixture.ReadRunOrKernelAsync(committedRunIdentity));
                 await Assert.That(finalSnap.State.GetInt32()).IsEqualTo(52);
 
-                await ProcessConnAsync(handle, client, conn, stagedCommit);
+                await AssertTransactionReplayAsync(handle, client, conn, stagedCommit);
 
-                await ProcessDocumentsAsync(fixture);
+                await AssertNoVisitDocumentsAsync(fixture);
 
                 long intentCount = (long)((await fixture.ExecuteEffectFixtureSqlAsync(
                     "SELECT count(*) FROM bifrost_allocation.intent WHERE pool = $1",
                     fixture.PhysicalPool)) ?? throw new InvalidOperationException("Expected non-null value."));
                 await Assert.That(intentCount).IsEqualTo(0L);
 
-                await using (var unnotifiedTx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted))
-                {
-                    var stagedUnnotified = (StagedWorkflowStart<int>.Accepted)await client.StageStartAsync(handle, 50, "ord-crash", unnotifiedTx);
-                    await FencedCommit.CommitOnceAsync(unnotifiedTx);
-                    unnotifiedReceipt = stagedUnnotified.Receipt;
-                }
+                unnotifiedReceipt = await CommitWithoutNotificationAsync(client, conn);
             }
 
             await using (var restarted = await Fixture.StartAsync(
@@ -160,7 +140,7 @@ public sealed partial class WorkflowCoordinatorTests
                 inProcessWorker: static (value, _, _) => ValueTask.FromResult(value + 10)))
             {
                 var crashRunIdentity = IdentityFromReceipt(unnotifiedReceipt);
-                await HandleWaitFor2Async(restarted, crashRunIdentity);
+                await WaitForRecoveredRunAsync(restarted, crashRunIdentity);
                 var recoveredSnap = TestValue.Required(await restarted.ReadRunOrKernelAsync(crashRunIdentity));
                 await Assert.That(recoveredSnap.State.GetInt32()).IsEqualTo(70);
 
@@ -175,7 +155,37 @@ public sealed partial class WorkflowCoordinatorTests
             await DropCarrierSchemasAsync(schema);
         }
 
-        static async ValueTask<int> ResolveWaitAsync(
+        async Task<StagedWorkflowStart<int>.Accepted> CommitWithLedgerAsync(
+            DurableWorkflowClient client,
+            DurableWorkflowRuns runs,
+            NpgsqlConnection conn,
+            QualifiedPgObject ledgerTable)
+        {
+            await using var commitTx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+            var stagedCommit = (StagedWorkflowStart<int>.Accepted)await client.StageStartAsync(handle, 32, "ord-ok", commitTx);
+            await Assert.That(policy.Seen).IsSameReferenceAs(commitTx);
+            await using (var ins = new NpgsqlCommand($"INSERT INTO {ledgerTable}(order_key, run_id) VALUES ('ord-ok', $1)", conn, commitTx))
+            {
+                PgParamBuilder.For(ins.Parameters).Text(stagedCommit.Id.Value);
+                await ins.ExecuteNonQueryAsync();
+            }
+
+            await Assert.That(await runs.GetRunAsync(handle, stagedCommit.Id)).IsNull();
+            await FencedCommit.CommitOnceAsync(commitTx);
+            await Assert.That(await runs.GetRunAsync(handle, stagedCommit.Id)).IsNotNull();
+            await stagedCommit.AfterCommitAsync();
+            return stagedCommit;
+        }
+
+        async Task<WorkflowStartReceipt> CommitWithoutNotificationAsync(DurableWorkflowClient client, NpgsqlConnection conn)
+        {
+            await using var unnotifiedTx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+            var stagedUnnotified = (StagedWorkflowStart<int>.Accepted)await client.StageStartAsync(handle, 50, "ord-crash", unnotifiedTx);
+            await FencedCommit.CommitOnceAsync(unnotifiedTx);
+            return stagedUnnotified.Receipt;
+        }
+
+        static async ValueTask<int> PauseBeforeUnnotifiedStartAsync(
             TaskCompletionSource pauseCrashOnOriginalHost,
             int value,
             CancellationToken token)
@@ -188,7 +198,7 @@ public sealed partial class WorkflowCoordinatorTests
             return value + 10;
         }
 
-        static async ValueTask ProcessDocumentsAsync(Fixture fixture)
+        static async ValueTask AssertNoVisitDocumentsAsync(Fixture fixture)
         {
             await using (var query = fixture.Documents.QuerySession())
             {
@@ -196,7 +206,7 @@ public sealed partial class WorkflowCoordinatorTests
             }
         }
 
-        static async ValueTask HandleWaitForAsync(Fixture fixture, WorkflowRunIdentity committedRunIdentity)
+        static async ValueTask WaitForCommittedRunAsync(Fixture fixture, WorkflowRunIdentity committedRunIdentity)
         {
             await fixture.WaitForAsync("kernel caller-tx completion", async () =>
             {
@@ -205,7 +215,7 @@ public sealed partial class WorkflowCoordinatorTests
             });
         }
 
-        static async ValueTask HandleWaitFor2Async(Fixture restarted, WorkflowRunIdentity crashRunIdentity)
+        static async ValueTask WaitForRecoveredRunAsync(Fixture restarted, WorkflowRunIdentity crashRunIdentity)
         {
             await restarted.WaitForAsync("recovered unnotified caller-tx start before replay", async () =>
             {
@@ -214,7 +224,7 @@ public sealed partial class WorkflowCoordinatorTests
             });
         }
 
-        static async ValueTask ProcessConnAsync(
+        static async ValueTask AssertTransactionReplayAsync(
             WorkflowHandle<int> handle,
             DurableWorkflowClient client,
             NpgsqlConnection conn,
