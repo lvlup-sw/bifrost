@@ -9,6 +9,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using Bifrost.Analyzers.Shared;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Operations;
 
@@ -27,6 +28,7 @@ internal sealed class ResourceOwnership
     private readonly HashSet<string> required;
     private readonly INamedTypeSymbol? asyncDisposable;
     private readonly ConcurrentDictionary<ITypeSymbol, bool> scoped = new(SymbolEqualityComparer.Default);
+    private readonly ConcurrentDictionary<IMethodSymbol, bool> borrowed = new(SymbolEqualityComparer.Default);
     private readonly RuleReporter reporter;
     private readonly string entryPoint;
 
@@ -50,7 +52,7 @@ internal sealed class ResourceOwnership
     {
         var operation = context.Operation;
         if (operation.IsImplicit || operation.Type is not { } type || !this.NeedsScope(type)
-            || IsBorrowed(operation) || this.Transferred(operation)
+            || this.Transferred(operation) || this.IsBorrowed(operation, context)
             || ResourceTransfer.TryProve(operation, context.ContainingSymbol))
         {
             return;
@@ -65,7 +67,7 @@ internal sealed class ResourceOwnership
             this.entryPoint);
     }
 
-    private static bool IsBorrowed(IOperation operation)
+    private bool IsBorrowed(IOperation operation, OperationAnalysisContext context)
     {
         if (operation is not IInvocationOperation invocation)
         {
@@ -74,8 +76,75 @@ internal sealed class ResourceOwnership
 
         return IsBorrowedService(invocation)
             || ReturnsReceiver(invocation)
-            || IsAtomicRead(invocation.TargetMethod);
+            || IsAtomicRead(invocation.TargetMethod)
+            || this.IsBorrowingHelper(invocation.TargetMethod.OriginalDefinition, context);
     }
+
+    // A helper forwarding its caller's DI lookup or transaction connection never creates a second owner.
+    // Require the defining source and the actual receiver: a name, convention or return type is insufficient.
+    private bool IsBorrowingHelper(IMethodSymbol method, OperationAnalysisContext context)
+    {
+        if (!method.IsStatic || method.IsAsync || method.Parameters.IsEmpty ||
+            !SymbolEqualityComparer.Default.Equals(method.ContainingAssembly, context.Compilation.Assembly))
+        {
+            return false;
+        }
+
+        if (this.borrowed.TryGetValue(method, out var known))
+        {
+            return known;
+        }
+
+        return this.borrowed.GetOrAdd(method, ForwardsBorrowedValue(method, context));
+    }
+
+    private static bool ForwardsBorrowedValue(IMethodSymbol method, OperationAnalysisContext context)
+    {
+        var token = context.CancellationToken;
+        if (RoslynSymbols.SingleDeclaration(method, token) is not MethodDeclarationSyntax declaration)
+        {
+            return false;
+        }
+
+        var model = context.Compilation.GetSemanticModel(declaration.SyntaxTree);
+        ExpressionSyntax? expression = declaration.ExpressionBody?.Expression;
+        if (declaration.Body is { } block)
+        {
+            var statements = block.Statements;
+            expression = statements.Count switch
+            {
+                1 when statements[0] is ReturnStatementSyntax result => result.Expression,
+                2 when statements[0] is ExpressionStatementSyntax guard && statements[1] is ReturnStatementSyntax result
+                    && model.GetOperation(guard.Expression, token) is IInvocationOperation { TargetMethod.Name: "ThrowIfNull" } call
+                    && TypeNames.FullName(call.TargetMethod.ContainingType) == "System.ArgumentNullException" => result.Expression,
+                _ => null,
+            };
+        }
+
+        if (expression is null || model.GetOperation(expression, token) is not { } operation)
+        {
+            return false;
+        }
+
+        var value = RoslynUnwrap.BuiltInConversions(operation);
+        if (value is ICoalesceOperation coalesce && RoslynUnwrap.BuiltInConversions(coalesce.WhenNull) is IThrowOperation)
+        {
+            value = RoslynUnwrap.BuiltInConversions(coalesce.Value);
+        }
+
+        return value switch
+        {
+            IInvocationOperation service when IsBorrowedService(service) =>
+                IsParameter(service.Instance ?? (service.Arguments.IsEmpty ? null : service.Arguments[0].Value)),
+            IPropertyReferenceOperation { Property.Name: "Connection" } property =>
+                IsParameter(property.Instance) && TypeNames.FullName(property.Property.ContainingType) is
+                    "Npgsql.NpgsqlTransaction" or "System.Data.Common.DbTransaction",
+            _ => false,
+        };
+    }
+
+    private static bool IsParameter(IOperation? operation) =>
+        operation is not null && RoslynUnwrap.BuiltInConversions(operation) is IParameterReferenceOperation;
 
     private static bool IsAtomicRead(IMethodSymbol method) =>
         method.Name switch

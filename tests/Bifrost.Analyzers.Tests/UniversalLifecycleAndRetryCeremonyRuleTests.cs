@@ -174,6 +174,61 @@ public sealed class UniversalLifecycleAndRetryCeremonyRuleTests
     }
 
     [Test]
+    public async Task AServiceOrTransactionAccessorBorrowsOnlyFromItsCaller()
+    {
+        var result = await AnalyzerHarness.RunAsync(
+            """
+            using System;
+            using Microsoft.Extensions.DependencyInjection;
+            public sealed class Client
+            {
+                public static void Run(IServiceProvider provider, Npgsql.NpgsqlTransaction tx)
+                {
+                    var borrowed = FromServices(provider);
+                    var other = FromTransaction(tx);
+                    var leaked = NewConnection(tx);
+                    var unsafeFallback = Fallback(tx);
+                }
+
+                private static IDisposable FromServices(IServiceProvider provider) =>
+                    provider.GetRequiredKeyedService<IDisposable>("shared");
+
+                private static IDisposable FromTransaction(Npgsql.NpgsqlTransaction tx)
+                {
+                    ArgumentNullException.ThrowIfNull(tx);
+                    return tx.Connection ?? throw new InvalidOperationException();
+                }
+
+                private static IDisposable NewConnection(Npgsql.NpgsqlTransaction tx) => new System.IO.MemoryStream();
+                private static IDisposable Fallback(Npgsql.NpgsqlTransaction tx) =>
+                    tx.Connection ?? new System.IO.MemoryStream();
+            }
+            """,
+            AnalyzerHarness.Scope(BfiCatalog.Bfi011, string.Empty),
+            others: [("src/Fixture.Product/Borrowed.cs", """
+                namespace Npgsql
+                {
+                    public sealed class NpgsqlTransaction
+                    {
+                        public System.IDisposable? Connection => null;
+                    }
+                }
+
+                namespace Microsoft.Extensions.DependencyInjection
+                {
+                    public static class ServiceProviderKeyedServiceExtensions
+                    {
+                        public static T GetRequiredKeyedService<T>(this System.IServiceProvider provider, object key) =>
+                            (T)provider.GetService(typeof(T))!;
+                    }
+                }
+                """)]);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi011, BfiCatalog.Bfi011]);
+    }
+
+    [Test]
     public async Task BatchSlotsMustBelongToTheDisposableOwner()
     {
         var result = await CheckAsync(BfiCatalog.Bfi011, """

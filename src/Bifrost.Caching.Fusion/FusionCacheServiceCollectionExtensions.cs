@@ -119,7 +119,7 @@ public static class FusionCacheServiceCollectionExtensions
         {
             services.AddFusionCacheRedisDistributedLocker(_ => { });
             services.AddOptions<RedisDistributedLockerOptions>().Configure<IServiceProvider>((locker, sp) =>
-                locker.ConnectionMultiplexerFactory = ResolveConnection(sp, CacheConnectionKey).GetSharedAsync);
+                locker.ConnectionMultiplexerFactory = ResolveConnectionFactory(sp, CacheConnectionKey));
         }
 
         var builder = services.AddFusionCache();
@@ -215,7 +215,7 @@ public static class FusionCacheServiceCollectionExtensions
         }
 
         services.AddOptions<RedisCacheOptions>().Configure<IServiceProvider>((redis, sp) =>
-            redis.ConnectionMultiplexerFactory = ResolveConnection(sp, CacheConnectionKey).GetSharedAsync);
+            redis.ConnectionMultiplexerFactory = ResolveConnectionFactory(sp, CacheConnectionKey));
     }
 
     private static void ConfigureNonOwningReconnectFactory(
@@ -246,7 +246,7 @@ public static class FusionCacheServiceCollectionExtensions
             ?? throw new InvalidOperationException("Backplane connection key must be resolved.");
         services.AddFusionCacheStackExchangeRedisBackplane(_ => { });
         services.AddOptions<RedisBackplaneOptions>().Configure<IServiceProvider>((backplane, sp) =>
-            backplane.ConnectionMultiplexerFactory = ResolveConnection(sp, resolvedKey).GetSharedAsync);
+            backplane.ConnectionMultiplexerFactory = ResolveConnectionFactory(sp, resolvedKey));
     }
 
     private static void RegisterSeparateBackplaneConnection(
@@ -282,6 +282,6 @@ public static class FusionCacheServiceCollectionExtensions
             SharedRedisConnection.BuildConfiguration(connectionString, options, "backplane"));
     }
 
-    private static SharedRedisConnection ResolveConnection(IServiceProvider services, object key) =>
-        services.GetRequiredKeyedService<SharedRedisConnection>(key);
+    private static Func<Task<IConnectionMultiplexer>> ResolveConnectionFactory(IServiceProvider services, object key) =>
+        services.GetRequiredKeyedService<SharedRedisConnection>(key).GetSharedAsync;
 }
