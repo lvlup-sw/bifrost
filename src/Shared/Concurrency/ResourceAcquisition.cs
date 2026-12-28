@@ -93,8 +93,8 @@ internal static class ResourceAcquisition
         }
 
         internal T Value => this.slot is { } state
-            && Volatile.Read(ref state.Generation) == this.generation
             && state.Resource is { } resource
+            && Volatile.Read(ref state.Generation) == this.generation
                 ? resource
                 : throw new ObjectDisposedException(nameof(ResourceAcquisition));
 
