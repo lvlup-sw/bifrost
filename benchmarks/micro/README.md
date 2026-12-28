@@ -3,7 +3,7 @@
 Use the SDK pinned by [global.json](../../global.json). Run from the repository root in Release mode. List the available BenchmarkDotNet cases, then select the class or method you want to measure.
 
 ```sh
-dotnet run -c Release --project src/Bifrost.Benchmarks -- --list flat
+dotnet run -c Release --project benchmarks/micro -- --list flat
 ```
 
 Running without arguments opens the interactive picker. Use the same runtime, machine and configuration for both sides of a comparison. Save the BenchmarkDotNet environment header with the results.
@@ -17,7 +17,7 @@ Running without arguments opens the interactive picker. Use the same runtime, ma
 
 ## In-process subsystem cases
 
-These cases use no store and no other engine. The [PostgreSQL dispatch harness](../../verification/benchmarks/postgres-dispatch/README.md) measures the subsystems that need a store: agent streams and vector search.
+These cases use no store and no other engine. The [PostgreSQL dispatch harness](../../benchmarks/engines/postgres-dispatch/README.md) measures the subsystems that need a store: agent streams and vector search.
 
 | Cases | Sizes | Filter |
 | --- | --- | --- |
@@ -26,7 +26,7 @@ These cases use no store and no other engine. The [PostgreSQL dispatch harness](
 | Intent validation against the ontology (the guardrail of the MCP tools), traversal and graph build | One graph | `*OntologyMcpAndTraversalBenchmarks*` |
 
 ```sh
-dotnet run -c Release --project src/Bifrost.Benchmarks -- --filter '*.Ledgers.*' '*CandidateSelectionBenchmarks*' '*OntologyMcpAndTraversalBenchmarks*'
+dotnet run -c Release --project benchmarks/micro -- --filter '*.Ledgers.*' '*CandidateSelectionBenchmarks*' '*OntologyMcpAndTraversalBenchmarks*'
 ```
 
 ## Summarize a paired queue benchmark
@@ -34,7 +34,7 @@ dotnet run -c Release --project src/Bifrost.Benchmarks -- --filter '*.Ledgers.*'
 Run the summary against a finished run directory containing `host.txt`, `order.csv` and each process's measurement CSV. The command writes one summary row per configuration and variant. Each process contributes its median, so processes with more repetitions receive the same weight as other processes.
 
 ```sh
-dotnet run -c Release --project src/Bifrost.Benchmarks -- --summarize-cpq-paired /tmp/cpq-paired
+dotnet run -c Release --project benchmarks/micro -- --summarize-cpq-paired /tmp/cpq-paired
 ```
 
 The queue invariant controls run on a temporary copy of the committed source. The verifier checks six passing baselines, applies one reviewed source mutation at a time, and requires the matching named test to fail. It saves logs and TRX results for each case.
@@ -50,15 +50,15 @@ The latency, profile, residual, targeted and unbuffered investigations tested sp
 For the historical latency, profile and unbuffered confirmation measurements, use the text-log summary. It reads the process files from the selected directory, prints each case and variant, and writes `summary.json` there.
 
 ```sh
-dotnet run -c Release --project src/Bifrost.Benchmarks -- --summarize-queue-confirmation /tmp/queue-confirmation
+dotnet run -c Release --project benchmarks/micro -- --summarize-queue-confirmation /tmp/queue-confirmation
 ```
 
 The targeted and residual queue reports read the original per-process text format and write
 the mean, median, range, observations and relative throughput to the corresponding report.
 
 ```sh
-dotnet run -c Release --project src/Bifrost.Benchmarks -- --summarize-queue-targeted /tmp/queue-targeted
-dotnet run -c Release --project src/Bifrost.Benchmarks -- --summarize-queue-residual /tmp/queue-residual
+dotnet run -c Release --project benchmarks/micro -- --summarize-queue-targeted /tmp/queue-targeted
+dotnet run -c Release --project benchmarks/micro -- --summarize-queue-residual /tmp/queue-residual
 ```
 
 To repeat an isolated variant comparison, build each original `Validation.dll` with the
@@ -69,7 +69,7 @@ variant in a separate process and records stdout and stderr together. Select `la
 campaign defaults to throughput and batch. Pass trailing mode names to select other blocks.
 
 ```sh
-dotnet run -c Release --project src/Bifrost.Benchmarks -- --run-queue-campaign residual /tmp/queue-residual batch-sparse buffered-single
+dotnet run -c Release --project benchmarks/micro -- --run-queue-campaign residual /tmp/queue-residual batch-sparse buffered-single
 ```
 
 For recorded macOS `sample` call graphs and matching .NET address maps, run
@@ -103,7 +103,7 @@ benchmark directory for each capture.
 To regenerate the three SVGs used by the Bifrost concurrency background report, pass an existing output directory to the benchmark executable.
 
 ```sh
-dotnet run --project src/Bifrost.Benchmarks -c Release -- --render-concurrency-background /path/to/diagrams
+dotnet run --project benchmarks/micro -c Release -- --render-concurrency-background /path/to/diagrams
 ```
 
 The figures use the original June 2026 queue port throughput, interactive soak p95 and DR-7 measurements. Each chart cites its original benchmark report.

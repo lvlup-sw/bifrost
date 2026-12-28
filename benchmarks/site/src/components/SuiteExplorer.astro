@@ -1,8 +1,8 @@
 ---
 import { cellLabel, hasSession, metricLabel, suites, type Comparison, type Summary } from '../lib/suites';
 
-const harness = 'https://github.com/lvlup-sw/bifrost/tree/main/verification/benchmarks/postgres-dispatch';
-const contract = 'https://github.com/lvlup-sw/bifrost/blob/main/verification/benchmarks/postgres-dispatch/CONTRACT.md';
+const harness = 'https://github.com/lvlup-sw/bifrost/tree/main/benchmarks/engines/postgres-dispatch';
+const contract = 'https://github.com/lvlup-sw/bifrost/blob/main/benchmarks/engines/postgres-dispatch/CONTRACT.md';
 const withdrawn = 'https://github.com/lvlup-sw/bifrost/blob/main/docs/architecture/benchmarks/2026-12-24-suite-a-nonlinear-baseline.md';
 const number = (value: number | undefined, digits = 1) =>
   value === undefined ? '—' : value.toLocaleString('en-US', { maximumFractionDigits: digits });

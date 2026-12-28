@@ -30,7 +30,7 @@ if [[ "$mode" == plan ]]; then
   if [[ "$BUILDKITE_SOURCE" == webhook ]]; then
     git rev-parse -q --verify 'HEAD^' >/dev/null || git fetch --quiet --no-tags --deepen=1 origin
     if git rev-parse -q --verify 'HEAD^' >/dev/null &&
-      git diff --quiet 'HEAD^' HEAD -- benchmarks/site src/Bifrost.Benchmarks scripts/normalize-benchmarks.mjs \
+      git diff --quiet 'HEAD^' HEAD -- benchmarks/site benchmarks/micro scripts/normalize-benchmarks.mjs \
         scripts/normalize-benchmarks.test.mjs scripts/ci/benchmarks-deploy.sh .buildkite/benchmarks-deploy.yml; then
       echo 'This commit does not change benchmarks or the dashboard; nothing to run.'
       exit 0
@@ -66,9 +66,9 @@ if [[ "$mode" == benchmark ]]; then
     filters=('*')
   fi
 
-  isolated dotnet run -c Release --project src/Bifrost.Benchmarks -- \
+  isolated dotnet run -c Release --project benchmarks/micro -- \
     --filter "${filters[@]}" --exporters json markdown --artifacts "$root/ci-out/benchmark-results"
-  isolated dotnet run -c Release --no-build --project src/Bifrost.Benchmarks -- \
+  isolated dotnet run -c Release --no-build --project benchmarks/micro -- \
     --schedule-overhead > "$root/ci-out/benchmark-results/scheduling-overhead.json"
 
   isolated node scripts/normalize-benchmarks.mjs \

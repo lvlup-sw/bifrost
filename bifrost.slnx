@@ -5,6 +5,7 @@
     <Platform Name="x86" />
   </Configurations>
   <Folder Name="/eng/">
+    <Project Path="benchmarks/micro/Bifrost.Benchmarks.csproj" />
     <Project Path="eng/Bifrost.Analyzers/Bifrost.Analyzers.csproj" />
     <Project Path="eng/Bifrost.Recovery/Bifrost.Recovery.csproj" />
   </Folder>
@@ -31,7 +32,6 @@
     <Project Path="src/Bifrost.Agents/Bifrost.Agents.csproj" />
     <Project Path="src/Bifrost.Aspire/Bifrost.Aspire.csproj" />
     <Project Path="src/Bifrost.AspNetCore/Bifrost.AspNetCore.csproj" />
-    <Project Path="src/Bifrost.Benchmarks/Bifrost.Benchmarks.csproj" />
     <Project Path="src/Bifrost.Caching.Fusion/Bifrost.Caching.Fusion.csproj" />
     <Project Path="src/Bifrost.Client/Bifrost.Client.csproj" />
     <Project Path="src/Bifrost.Contracts.Codegen/Bifrost.Contracts.Codegen.csproj" />

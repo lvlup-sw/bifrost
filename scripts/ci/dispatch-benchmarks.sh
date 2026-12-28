@@ -16,7 +16,7 @@ go_sha256_arm64=f9d17b1a3568a74cf5ff519f43de64dd6b90460fb0fc875324b3df8aba991428
 python_tests() {
   local directory
   python3 --version
-  for directory in "$bench" scripts/bench scripts/benchmarks; do
+  for directory in "$bench" benchmarks/probes; do
     python3 -B -m unittest discover -s "$directory" -p 'test_*.py'
   done
 }

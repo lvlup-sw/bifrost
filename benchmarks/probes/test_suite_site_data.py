@@ -19,7 +19,7 @@ import qualify  # noqa: E402
 import suite_schema  # noqa: E402
 from test_suites import Harness  # noqa: E402
 
-SCRIPT = ROOT / "scripts/benchmarks/suite-site-data.py"
+SCRIPT = ROOT / "benchmarks/probes/suite-site-data.py"
 site = runpy.run_path(str(SCRIPT))
 
 
@@ -52,7 +52,7 @@ class SuiteSiteData(unittest.TestCase):
 
     def test_the_committed_file_has_the_current_plan(self):
         committed = json.loads((ROOT / "benchmarks/site/src/data/suites.json").read_text())
-        self.assertEqual(committed["plan"], self.published()["plan"], "Run scripts/benchmarks/suite-site-data.py --plan")
+        self.assertEqual(committed["plan"], self.published()["plan"], "Run benchmarks/probes/suite-site-data.py --plan")
 
     def test_the_plan_names_each_cell_and_each_exclusion(self):
         entries = self.published()["plan"]["entries"]

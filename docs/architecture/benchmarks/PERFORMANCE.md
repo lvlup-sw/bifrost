@@ -24,7 +24,7 @@ This document defines performance targets for Bifrost subsystems, documents curr
 
 ## PostgreSQL dispatch and completed workflows
 
-The [December local results](2026-12-17-p1-dispatch/README.md) cover five rounds including paced load. The [full source qualification](../../../verification/benchmarks/postgres-dispatch/README.md#full-seven-engine-qualification) includes Inngest alongside Bifrost, Restate, DBOS, Warp, TickerQ and Hangfire. Compare live submissions, parked backlogs and three-step workflows separately. Report saturated arrival rates and keep historical measurements tied to their original hardware and engine versions.
+The [December local results](2026-12-17-p1-dispatch/README.md) cover five rounds including paced load. The [full source qualification](../../../benchmarks/engines/postgres-dispatch/README.md#full-seven-engine-qualification) includes Inngest alongside Bifrost, Restate, DBOS, Warp, TickerQ and Hangfire. Compare live submissions, parked backlogs and three-step workflows separately. Report saturated arrival rates and keep historical measurements tied to their original hardware and engine versions.
 
 The [optimization plan](../../plans/2026-12-11-postgres-dispatch-optimization.md) tracks two independent throughput targets on two PostgreSQL cores and two worker cores. Report five-round medians and ranges for each row. Keep these results separate from the concurrent-workflows microbenchmark and earlier dispatch baselines above.
 
@@ -37,11 +37,11 @@ The [optimization plan](../../plans/2026-12-11-postgres-dispatch-optimization.md
 
 **Completed workflows/s** equals the number of distinct measured runs with durable terminal success divided by elapsed seconds from the first submission through confirmation of the last success. Exclude warm-up runs, retries and intermediate steps from the numerator. Require every submitted run to succeed. Report both transports separately at 2,048 and 20,000 runs with 128 slots. The historical workflow references cover 2,048 runs only. Neither transport has qualified at both depths.
 
-For this three-step graph, multiply completed workflows/s by three to report logical steps/s. Use store CPU, statements and WAL per completed workflow to explain throughput. Require <7,500 WAL bytes/workflow and aim for ≤5,000. See the [benchmark protocol](../../../verification/benchmarks/postgres-dispatch/README.md#workloads) for timing and CSV fields.
+For this three-step graph, multiply completed workflows/s by three to report logical steps/s. Use store CPU, statements and WAL per completed workflow to explain throughput. Require <7,500 WAL bytes/workflow and aim for ≤5,000. See the [benchmark protocol](../../../benchmarks/engines/postgres-dispatch/README.md#workloads) for timing and CSV fields.
 
 ### Interleaved A/B screening cells and CI SQL/WAL regression guards
 
-`verification/benchmarks/postgres-dispatch/ab.py` runs interleaved A/B screening and certification across low-depth (`64`), medium-depth (`2,048`), and full-backlog (`20,000`) selectors without changing existing `2,048` and `20,000` cell definitions:
+`benchmarks/engines/postgres-dispatch/ab.py` runs interleaved A/B screening and certification across low-depth (`64`), medium-depth (`2,048`), and full-backlog (`20,000`) selectors without changing existing `2,048` and `20,000` cell definitions:
 
 | Selector | Driver invocation | Purpose |
 |---|---|---|
@@ -76,7 +76,7 @@ After migration 0038, [five matched rounds](2026-12-11-post-sync-controls.md) co
 
 The [fixed-window comparison](2026-12-11-fixed-windows.md) separates hosted defaults from short-handler tuning. The [workflow diagnostics](2026-12-11-workflow-screen.md) include a missing terminal event. Keep the public defaults unchanged until both measures qualify in phase 7 on the combined stack.
 
-For the v4.2.0 control at `e9d5dd90f9150188a48677b206b167391c530c72`, five rounds covered 156 [drain and workflow cells](2026-12-11-reference-summary.csv) and 24 [paced cells](2026-12-11-reference-latency-summary.csv). The [raw throughput](2026-12-11-reference-unified.csv) and [paced rounds](2026-12-11-reference-latency.csv) exclude HTTP/2 keyed dispatch, which this version cannot select. See the [driver instructions](../../../verification/benchmarks/postgres-dispatch/README.md) for that version.
+For the v4.2.0 control at `e9d5dd90f9150188a48677b206b167391c530c72`, five rounds covered 156 [drain and workflow cells](2026-12-11-reference-summary.csv) and 24 [paced cells](2026-12-11-reference-latency-summary.csv). The [raw throughput](2026-12-11-reference-unified.csv) and [paced rounds](2026-12-11-reference-latency.csv) exclude HTTP/2 keyed dispatch, which this version cannot select. See the [driver instructions](../../../benchmarks/engines/postgres-dispatch/README.md) for that version.
 
 The Lane A Standard_D8ads_v6 in West US 2 ran from 2026-12-11 22:04:38 UTC to the deletion request at 05:44:10 UTC the next day. It was gone by 05:45:10 UTC, at most 7.68 VM hours. At the shared planning rate of $0.452/hour this is about $3.47 for compute, excluding ancillary charges. Reserve the tagged $10 limit in the shared budget until reconciled. The verified pre-sync archive SHA-256 is `09c23b2cc4bc13775e1073779c1630a25cdb6aed75723c8de70f420e6d572b49`. The experimental build used `f38aacb8` plus patch SHA-256 `132851adced534741be2cfc1fac58307e900b796852055046b0c9811b72477a2`.
 
@@ -219,7 +219,7 @@ Append allocation per operation (`LedgerAllocationBenchmarks`, BenchmarkDotNet `
 | **TickerQ 10.3.0** | `default` (out-of-the-box 32w) | 312.9 | 6.5321 | 6.00 | 1.41 | 3.110 |
 | **Hangfire 1.8.25** | `strict4` (preloaded DB drain, 4w) | 68.0 | 23.2617 | 42.03 | 4.57 | 2.166 |
 
-See [Durable Dispatch Comparison](./postgres-dispatch-comparison.md) for `64` / `2,048` / `20,000` depth curves, Migration 22 WAL reductions (`-40%` to `-42%`), Restate 1.8.1 analysis, and the reproducible harness under `verification/benchmarks/postgres-dispatch/`.
+See [Durable Dispatch Comparison](./postgres-dispatch-comparison.md) for `64` / `2,048` / `20,000` depth curves, Migration 22 WAL reductions (`-40%` to `-42%`), Restate 1.8.1 analysis, and the reproducible harness under `benchmarks/engines/postgres-dispatch/`.
 
 ## Optimization Triggers
 
@@ -324,6 +324,6 @@ AddExporter(JsonExporter.Full);
 - [Baseline Details](./BASELINE.md)
 - [PostgreSQL Dispatch Comparison (Warp, TickerQ, Hangfire)](./postgres-dispatch-comparison.md)
 - [Dispatch Policy Benchmarks](./dispatch-policies.md)
-- [Benchmark README](../../../src/Bifrost.Benchmarks/README.md)
+- [Benchmark README](../../../benchmarks/micro/README.md)
 - [Performance optimization design](../../designs/2026-01-07-performance-optimizations.md)
 - [BenchmarkDotNet Documentation](https://benchmarkdotnet.org/)

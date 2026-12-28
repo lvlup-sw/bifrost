@@ -258,12 +258,12 @@ Use a host that runs nothing else, with at least four physical cores, 32 GB of m
 6. **Publish the site data.** Do this after the last session, because the script changes a tracked file. It runs the same qualification and refuses a session that fails it. It replaces the published results of the suites in the session and keeps the others.
 
    ```bash
-   python3 scripts/benchmarks/suite-site-data.py "$sessions/suite-a" "$revision"
+   python3 benchmarks/probes/suite-site-data.py "$sessions/suite-a" "$revision"
    ```
 
    Commit `benchmarks/site/src/data/suites.json` with a dated report in `docs/architecture/benchmarks/`. Take each statement about a difference from `suite-comparisons.csv`, name the revision and the host, and repeat the notes and exclusions of the workload. State the number of verdicts and how many would be wrong by chance.
 
-After a change of `profile.json` or `matrix.json`, run `python3 scripts/benchmarks/suite-site-data.py --plan`. The site then shows the new list of planned workloads. A test fails if the list is old.
+After a change of `profile.json` or `matrix.json`, run `python3 benchmarks/probes/suite-site-data.py --plan`. The site then shows the new list of planned workloads. A test fails if the list is old.
 
 ### Limits of the suites
 
@@ -352,29 +352,29 @@ Skip an engine with `--bifrost-modes none`, `--external-modes none`, `--restate-
 
 A block that fails is logged under its round in `host.json` (`failed_blocks`), its files move to `failed/` and the session continues. The exit code is then 3. To continue an interrupted session, see [Resume a session](#resume-a-session).
 
-To publish a baseline session, copy `summary.csv`, `unified.csv` and `host.json` to `docs/architecture/benchmarks/` and refresh the benchmarks site with `scripts/benchmarks/postgres-dispatch-site-data.py <session dir>`.
+To publish a baseline session, copy `summary.csv`, `unified.csv` and `host.json` to `docs/architecture/benchmarks/` and refresh the benchmarks site with `benchmarks/probes/postgres-dispatch-site-data.py <session dir>`.
 
 Results and analysis: [docs/architecture/benchmarks/postgres-dispatch-comparison.md](../../../docs/architecture/benchmarks/postgres-dispatch-comparison.md).
 
 ## Run on an Azure VM
 
-[`scripts/bench/azure-gate.sh`](../../../scripts/bench/azure-gate.sh) creates one VM, ships the current clean commit and runs `compare.py` there. `prepare` puts Docker and the stores on the local NVMe disk. `compare` starts the run on the VM with `nohup` in its own session, so it needs no `tmux` and survives a lost connection. `wait` returns its exit code, and you can repeat it if your own terminal closed.
+[`benchmarks/probes/azure-gate.sh`](../../../benchmarks/probes/azure-gate.sh) creates one VM, ships the current clean commit and runs `compare.py` there. `prepare` puts Docker and the stores on the local NVMe disk. `compare` starts the run on the VM with `nohup` in its own session, so it needs no `tmux` and survives a lost connection. `wait` returns its exit code, and you can repeat it if your own terminal closed.
 
 ```bash
-scripts/bench/azure-gate.sh create Standard_FX8mds_v2
-scripts/bench/azure-gate.sh prepare
-scripts/bench/azure-gate.sh source
-scripts/bench/azure-gate.sh run lscpu -e=CPU,SOCKET,CORE     # choose CPU sets that share no core
+benchmarks/probes/azure-gate.sh create Standard_FX8mds_v2
+benchmarks/probes/azure-gate.sh prepare
+benchmarks/probes/azure-gate.sh source
+benchmarks/probes/azure-gate.sh run lscpu -e=CPU,SOCKET,CORE     # choose CPU sets that share no core
 cpus=(--store-cpus 0,2 --worker-cpus 4,6 --block-cooldown-seconds 10)
-scripts/bench/azure-gate.sh compare smoke --suites suite-a,suite-b,suite-c,suite-d --profile smoke --repeats 1 "${cpus[@]}"
-scripts/bench/azure-gate.sh wait smoke
-scripts/bench/azure-gate.sh compare risk --suites suite-a,suite-b,suite-c --repeats 1 \
+benchmarks/probes/azure-gate.sh compare smoke --suites suite-a,suite-b,suite-c,suite-d --profile smoke --repeats 1 "${cpus[@]}"
+benchmarks/probes/azure-gate.sh wait smoke
+benchmarks/probes/azure-gate.sh compare risk --suites suite-a,suite-b,suite-c --repeats 1 \
   --workloads sleep-timers,noisy-neighbor,fork8,tx-admit-emit,payload-io-matrix,crash-takeover,run-search "${cpus[@]}"
-scripts/bench/azure-gate.sh wait risk
-scripts/bench/azure-gate.sh compare suite-a --suites suite-a --repeats 5 "${cpus[@]}"
-scripts/bench/azure-gate.sh wait suite-a
-scripts/bench/azure-gate.sh run python3 bench/source/benchmarks/engines/postgres-dispatch/qualify.py --suites bench/results/suite-a "$(git rev-parse HEAD)"
-scripts/bench/azure-gate.sh collect suite-a ~/bifrost-sessions
+benchmarks/probes/azure-gate.sh wait risk
+benchmarks/probes/azure-gate.sh compare suite-a --suites suite-a --repeats 5 "${cpus[@]}"
+benchmarks/probes/azure-gate.sh wait suite-a
+benchmarks/probes/azure-gate.sh run python3 bench/source/benchmarks/engines/postgres-dispatch/qualify.py --suites bench/results/suite-a "$(git rev-parse HEAD)"
+benchmarks/probes/azure-gate.sh collect suite-a ~/bifrost-sessions
 ```
 
 These are steps 1 to 5 of [Suite session on a dedicated host](#suite-session-on-a-dedicated-host). `compare` sets `--engine docker` and `--store-data-dir`. Repeat the last four commands for `suite-b`, `suite-c` and `suite-d`. In Suite C an arm of `noisy-neighbor` can show as `did not sustain`, as step 4 says.
@@ -382,7 +382,7 @@ These are steps 1 to 5 of [Suite session on a dedicated host](#suite-session-on-
 Collect a session after `qualify.py` accepted it on the VM. If it refuses the session, resume it there: `collect` leaves out `drivers/`, so the copy on your workstation can never continue. Delete the VM only after `qualify.py` exited with code 0 for each session and you collected them all, because `delete` removes the results:
 
 ```bash
-scripts/bench/azure-gate.sh delete
+benchmarks/probes/azure-gate.sh delete
 ```
 
 Run step 6 on your workstation with `~/bifrost-sessions/suite-a`. It repeats the qualification. Without a directory, `collect` writes to `./bench-results`. Use `--suites baseline` for the baseline.
@@ -392,9 +392,9 @@ The VM shuts down each day at the time that is `AZ_GATE_HOURS` (1 to 23, default
 A shutdown stops the session and empties the local disk with the stores and images. The results are on the OS disk and stay. To continue a session after a shutdown:
 
 ```bash
-scripts/bench/azure-gate.sh start          # a new address and a new shutdown time
-scripts/bench/azure-gate.sh prepare        # the local disk is empty again
-scripts/bench/azure-gate.sh compare suite-a --suites suite-a --repeats 5 "${cpus[@]}" --resume-from-round 3
+benchmarks/probes/azure-gate.sh start          # a new address and a new shutdown time
+benchmarks/probes/azure-gate.sh prepare        # the local disk is empty again
+benchmarks/probes/azure-gate.sh compare suite-a --suites suite-a --repeats 5 "${cpus[@]}" --resume-from-round 3
 ```
 
 The resume pulls the images by the digests in `host.json`, so a tag that moved in the meantime changes nothing. A second `prepare` upgrades no installed package, and the first one turns off the automatic updates of Ubuntu, because a resume needs the same .NET runtime, kernel and Docker.
@@ -438,4 +438,4 @@ The reserve check starts at the current WAL insert position and requires full-si
 
 For short screens use 20 seconds, omit `--burst`, and compare `--rates 4000` with `--rates 1000,4000`. Omit the reserve flags for fresh WAL. Use `--segments 24 --min-mb 512` to reproduce `--warm-wal`. Use `--segment-mb 256` only for a fresh diagnostic cluster. The burst is three seconds at twice the offered rate, followed by drain. Its timestamps and interval summaries are separate from the 90-minute window. A completion timestamp comes from the durable outcome after the run has committed. It can precede the time a client learns of commit.
 
-Run the harness tests with `scripts/ci/dispatch-benchmarks.sh python`, and the tests of the drivers too without the last word. Refresh the baseline data of the site only from a complete session, with `python3 scripts/benchmarks/postgres-dispatch-site-data.py results/candidate`.
+Run the harness tests with `scripts/ci/dispatch-benchmarks.sh python`, and the tests of the drivers too without the last word. Refresh the baseline data of the site only from a complete session, with `python3 benchmarks/probes/postgres-dispatch-site-data.py results/candidate`.

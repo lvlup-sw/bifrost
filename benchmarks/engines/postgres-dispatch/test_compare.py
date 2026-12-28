@@ -190,7 +190,7 @@ class Reports(unittest.TestCase):
         self.assertEqual("50.0", workflow["completed_workflows_per_s_median"])
         self.assertEqual("150.0", workflow["steps_per_s_median"])
 
-        validate = runpy.run_path(str(compare.ROOT / "scripts/benchmarks/postgres-dispatch-site-data.py"))["validate_cells"]
+        validate = runpy.run_path(str(compare.ROOT / "benchmarks/probes/postgres-dispatch-site-data.py"))["validate_cells"]
         with patch.dict(validate.__globals__, DRAINS=set(), WORKFLOWS=set(), DEPTHS=("100",)):
             validate(self.out, list(rows.values()), 3, paced=False, inngest_modes=",".join(modes))
             with self.assertRaisesRegex(ValueError, "Unexpected matrix"):
@@ -215,7 +215,7 @@ class Reports(unittest.TestCase):
             compare.verify_prebuilt(self.out)
 
     def test_site_checks_individual_rounds_and_terminal_counts(self):
-        validate = runpy.run_path(str(compare.ROOT / "scripts/benchmarks/postgres-dispatch-site-data.py"))["validate_cells"]
+        validate = runpy.run_path(str(compare.ROOT / "benchmarks/probes/postgres-dispatch-site-data.py"))["validate_cells"]
         row = self.summary([100] * 5)
         with patch.dict(validate.__globals__, DRAINS=set(), WORKFLOWS={"bifrost-workflow"}, DEPTHS=("100",)):
             validate(self.out, [row], 5, paced=False)
@@ -240,7 +240,7 @@ class Reports(unittest.TestCase):
                     validate(self.out, [row], 5, paced=False)
 
     def test_inngest_latency_is_required_only_when_selected(self):
-        validate = runpy.run_path(str(compare.ROOT / "scripts/benchmarks/postgres-dispatch-site-data.py"))["validate_cells"]
+        validate = runpy.run_path(str(compare.ROOT / "benchmarks/probes/postgres-dispatch-site-data.py"))["validate_cells"]
         rows = []
         with (self.out / "latency.csv").open("w") as stream:
             stream.write("arm,offered_per_s,run,jobs,completed,saturated,complete_p50_ms,complete_p99_ms\n")
@@ -256,7 +256,7 @@ class Reports(unittest.TestCase):
                 validate(self.out, rows[:-1], 1, paced=True, inngest_modes="inngest-latency")
 
     def test_site_requires_all_paced_rates_and_preserves_saturation(self):
-        validate = runpy.run_path(str(compare.ROOT / "scripts/benchmarks/postgres-dispatch-site-data.py"))["validate_cells"]
+        validate = runpy.run_path(str(compare.ROOT / "benchmarks/probes/postgres-dispatch-site-data.py"))["validate_cells"]
         summaries = []
         with (self.out / "latency.csv").open("w") as stream:
             stream.write("arm,offered_per_s,run,jobs,completed,saturated,complete_p50_ms,complete_p99_ms\n")
@@ -344,7 +344,7 @@ class ParityInvariants(unittest.TestCase):
         default_modes = {m.strip() for m in compare.DEFAULT_RESTATE_MODES.split(",") if m.strip()}
         self.assertNotIn("restate-workflow", default_modes)
         self.assertIn("restate-go-workflow", default_modes)
-        site_globals = runpy.run_path(str(compare.ROOT / "scripts/benchmarks/postgres-dispatch-site-data.py"))
+        site_globals = runpy.run_path(str(compare.ROOT / "benchmarks/probes/postgres-dispatch-site-data.py"))
         self.assertNotIn("restate-workflow", site_globals["WORKFLOWS"])
         self.assertIn("restate-go-workflow", site_globals["WORKFLOWS"])
         report_ts = (compare.ROOT / "benchmarks/site/src/lib/report.ts").read_text(encoding="utf-8")
@@ -366,7 +366,7 @@ class ParityInvariants(unittest.TestCase):
             compare.verify_cross_sdk_work_equivalence(divergent)
 
     def test_publication_gate_requires_passing_parity_preflight_and_step_barriers(self):
-        site_globals = runpy.run_path(str(compare.ROOT / "scripts/benchmarks/postgres-dispatch-site-data.py"))
+        site_globals = runpy.run_path(str(compare.ROOT / "benchmarks/probes/postgres-dispatch-site-data.py"))
         validate_parity = site_globals["validate_parity_preflight"]
         with TemporaryDirectory() as tmp:
             session = Path(tmp)

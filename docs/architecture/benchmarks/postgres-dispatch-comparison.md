@@ -60,7 +60,7 @@ Every number in the sections from here up to [Previous session](#previous-sessio
 
 **Host.** Intel Xeon @ 2.10 GHz, 4 vCPUs (KVM), 16 GiB, Linux 6.18, Docker 29.9, .NET 10.0.405, Go 1.26.0. The store (PostgreSQL 16 or `restate-server`) is pinned to CPUs 0–1 with 4 GiB; every worker, driver and SDK endpoint is pinned to CPUs 2–3 with `DOTNET_PROCESSOR_COUNT=2` / `GOMAXPROCS=2`. The full host record, with each round's engine order and seed, is [postgres-dispatch-2026-12-09-host.json](postgres-dispatch-2026-12-09-host.json).
 
-**Contract.** The drain workload is unchanged from 2026-12-08 (below). Each engine is warm, in the same process, and has drained a 200-job warm-up. For TickerQ, Hangfire, DBOS and the Bifrost `hosted` arm, the backlog is written in a state the engine cannot run and made eligible by one committed transaction, and the clock starts just before that commit. The other Bifrost arms preload the backlog and start the clock at `DrainAsync()`, and Restate starts it when the hold rule is released. Every clock stops when the last completion is durable. PostgreSQL runs with `fsync=on`, `synchronous_commit=on`, `full_page_writes=on`, and a `CHECKPOINT` before every cell. Restate runs the replicated loglet with log-server WAL fsync on. This session adds three measurements, all described in the [suite README](../../../verification/benchmarks/postgres-dispatch/README.md):
+**Contract.** The drain workload is unchanged from 2026-12-08 (below). Each engine is warm, in the same process, and has drained a 200-job warm-up. For TickerQ, Hangfire, DBOS and the Bifrost `hosted` arm, the backlog is written in a state the engine cannot run and made eligible by one committed transaction, and the clock starts just before that commit. The other Bifrost arms preload the backlog and start the clock at `DrainAsync()`, and Restate starts it when the hold rule is released. Every clock stops when the last completion is durable. PostgreSQL runs with `fsync=on`, `synchronous_commit=on`, `full_page_writes=on`, and a `CHECKPOINT` before every cell. Restate runs the replicated loglet with log-server WAL fsync on. This session adds three measurements, all described in the [suite README](../../../benchmarks/engines/postgres-dispatch/README.md):
 
 - **CPU per job.** The store's CPU comes from its container's cgroup counter, read through SQL, and the worker's from the process's own CPU time. It replaces `db_ms` (statement time, which counts lock waits and misses background work) as the store-cost figure.
 - **Durable three-step workflows.** Each run is a workflow of three sequential durable steps, each recorded before the next starts. Restate and DBOS start from a parked backlog. Bifrost's supervisor runs from host start, so its runs are started live through `IWorkflowClient` from 16 producers inside the clock; acceptance takes under 3% of the cell.
@@ -519,7 +519,7 @@ The deadlock did not occur in this session with either build, so these rows show
 On a Linux host with at least 4 CPUs, Docker or Podman, .NET 10, Go 1.26+, Python 3 and Git:
 
 ```bash
-python3 verification/benchmarks/postgres-dispatch/compare.py /tmp/postgres-dispatch-results \
+python3 benchmarks/engines/postgres-dispatch/compare.py /tmp/postgres-dispatch-results \
   --engine docker --repeats 5 --store-cpus 0,1 --worker-cpus 2,3
 ```
 
@@ -527,4 +527,4 @@ The 2026-12-09 session's files: [summary](postgres-dispatch-2026-12-09-summary.c
 
 The 2026-12-08 session's files: [summary](postgres-dispatch-2026-12-08-summary.csv) · [every run](postgres-dispatch-2026-12-08-unified.csv) · [Bifrost](postgres-dispatch-2026-12-08-bifrost.csv) · [TickerQ and Hangfire](postgres-dispatch-2026-12-08-external.csv) · [Restate](postgres-dispatch-2026-12-08-restate.csv) · [DBOS](postgres-dispatch-2026-12-08-dbos.csv) · [host](postgres-dispatch-2026-12-08-host.json).
 
-[Benchmark harness source](../../../verification/benchmarks/postgres-dispatch/)
+[Benchmark harness source](../../../benchmarks/engines/postgres-dispatch/)

@@ -25,6 +25,7 @@
     <InternalsVisibleTo Include="Bifrost.Durable.EntityFrameworkCore" />
     <InternalsVisibleTo Include="Bifrost.Server" />
     <InternalsVisibleTo Include="Bifrost.Server.Tests" />
+    <InternalsVisibleTo Include="Bifrost.Benchmarks" />
     <InternalsVisibleTo Include="BifrostBench" />
     <InternalsVisibleTo Include="BifrostServerBench" />
     <ProjectReference Include="..\Bifrost.Contracts\Bifrost.Contracts.csproj" />

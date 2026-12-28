@@ -84,7 +84,7 @@ Two separate rounds logged statement completion on the server. Each interval beg
 
 The largest saving came from taking fewer locks. At 16 clients the pool lock lasted 6.40 ms per grant-next attempt, against 4.60 ms for a named poll. Across all attempts for a completed job the cost fell from 78.20 to 15.30 ms. The physical pool still serializes each grant. A busy winning generation causes a retry so the allocator preserves turn order. Claim and completion still take the generation lock and commit. These measurements cover a short, single-scope drain. [Lock counts, means, p95s and totals](postgres-grant-locks.csv)
 
-Run `scripts/benchmarks/compare-postgresql-grants.sh /tmp/bifrost-grants` with a new output directory. Run `BIFROST_PG_GRANT_MODE=next scripts/benchmarks/verify-postgresql-grant-recovery.sh` for crash recovery.
+Run `benchmarks/probes/compare-postgresql-grants.sh /tmp/bifrost-grants` with a new output directory. Run `BIFROST_PG_GRANT_MODE=next benchmarks/probes/verify-postgresql-grant-recovery.sh` for crash recovery.
 
 ## Deep in-memory drains
 
@@ -151,12 +151,12 @@ The i9-13900K ran .NET SDK 10.0.404, runtime 10.0.15, normal workstation GC, and
 
 ```sh
 export DOTNET_PROCESSOR_COUNT=16
-dotnet run -c Release --project scripts/benchmarks/DispatchPolicies -- 71 deep.csv
-dotnet run -c Release --project scripts/benchmarks/DispatchPolicies -- 71 local.csv matched
-dotnet run -c Release --project scripts/benchmarks/DispatchPolicies -- 71 coordination.csv coordination
-BIFROST_BENCH_ROUNDS=19 taskset -c 0-15 dotnet run -c Release --project scripts/benchmarks/DispatchPolicies -- 81 hot.csv hot
-dotnet run -c Release --project scripts/benchmarks/DispatchPolicies -- 71 allocation.csv shallow 257
-dotnet run -c Release --project scripts/benchmarks/CancellationDrain -- 71 7 current --profile-gc
+dotnet run -c Release --project benchmarks/probes/DispatchPolicies -- 71 deep.csv
+dotnet run -c Release --project benchmarks/probes/DispatchPolicies -- 71 local.csv matched
+dotnet run -c Release --project benchmarks/probes/DispatchPolicies -- 71 coordination.csv coordination
+BIFROST_BENCH_ROUNDS=19 taskset -c 0-15 dotnet run -c Release --project benchmarks/probes/DispatchPolicies -- 81 hot.csv hot
+dotnet run -c Release --project benchmarks/probes/DispatchPolicies -- 71 allocation.csv shallow 257
+dotnet run -c Release --project benchmarks/probes/CancellationDrain -- 71 7 current --profile-gc
 
 # Set BIFROST_ALLOCATION_TEST_CONN to a fresh disposable PostgreSQL database.
 # Preload pg_stat_statements, enable pg_stat_statements.track_planning, and create the extension.

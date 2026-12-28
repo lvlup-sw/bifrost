@@ -3,7 +3,7 @@
 set -euo pipefail
 base=$(realpath "${1:?Pass the baseline checkout}")
 candidate=$(git rev-parse --show-toplevel)
-probe="$candidate/scripts/benchmarks/WorkloadControls/Program.cs"
+probe="$candidate/benchmarks/probes/WorkloadControls/Program.cs"
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 export DOTNET_PROCESSOR_COUNT=4

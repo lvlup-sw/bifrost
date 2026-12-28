@@ -78,7 +78,7 @@ src/                              # product projects only
 ├── Bifrost.Platform.Contracts/   # TypeSpec for the workflow IR, SDLC events and AGWF catalog; bundled into LevelUp.Bifrost.Contracts
 ├── Bifrost.Contracts.Codegen/    # TypeSpec -> C# / JSON Schema / docs emitter
 ├── Bifrost.Ontology*/            # descriptor model, analyzers (never a generator), MCP, Npgsql, embeddings
-├── Bifrost.Agents*/, .Infrastructure/, .Benchmarks/
+├── Bifrost.Agents*/, .Infrastructure/
 └── Shared/                       # source-shared helpers
 contracts/                        # wire TypeSpec, JSON Schema and the npm package; no C#
 └── sdk/                          # @lvlup-sw/bifrost, the TypeScript SDK (private)
@@ -87,9 +87,11 @@ samples/, templates/              # runnable examples; dotnet new templates
 eng/                              # internal analyzer, release and recovery tools, packaging, conventions, licenses
 scripts/                          # codegen, schema diff, packed-artifact probes; scripts/ci/ holds the CI steps
 tools/conventions/                # TypeScript convention rules
-verification/                     # cross-engine benchmarks, distributed-workflow and consumer evidence, policy
+verification/                     # distributed-workflow and consumer evidence, policy
 benchmarks/
 ├── engines/                      # cross-engine PostgreSQL comparisons and their operations scripts
+├── micro/                        # Bifrost.Benchmarks, the BenchmarkDotNet suite
+├── probes/                       # one-off and campaign probes
 └── site/                         # the benchmark website (Astro)
 docs/                             # Starlight site (src/content/docs/) and the repository documents indexed below
 .exarchos/invariants.md           # machine-readable invariants catalog, registered in .exarchos.yml
@@ -102,7 +104,7 @@ Layout rules:
 - Dated documents are `YYYY-MM-DD-slug.md`. Superseded material goes into an `archive/` subfolder of its own category, never a top-level `docs/archive/`.
 - `docs/diagnostics/` is generated from the AGWF catalog and is a CI-guarded path. Never move or hand-edit it.
 
-The planned changes to this layout are in `docs/plans/2026-12-27-repository-structure.md`.
+The reasons for this layout are in `docs/plans/2026-12-27-repository-structure.md`.
 
 ## Essential Commands
 

@@ -55,7 +55,7 @@ jobs:
           node-version: '24'
 
       - name: Restore dependencies
-        run: dotnet restore src/Bifrost.Benchmarks/Bifrost.Benchmarks.csproj
+        run: dotnet restore benchmarks/micro/Bifrost.Benchmarks.csproj
 
       - name: Run full benchmark suite
         run: |
@@ -64,12 +64,12 @@ jobs:
             FILTER_ARGS+=(--filter "${{ inputs.filter }}")
           fi
 
-          dotnet run -c Release --project src/Bifrost.Benchmarks -- \
+          dotnet run -c Release --project benchmarks/micro -- \
             "${FILTER_ARGS[@]}" \
             --exporters json markdown \
             --artifacts ./benchmark-results
 
-          dotnet run -c Release --no-build --project src/Bifrost.Benchmarks -- \
+          dotnet run -c Release --no-build --project benchmarks/micro -- \
             --schedule-overhead > ./benchmark-results/scheduling-overhead.json
 
       - name: Normalize benchmark results
@@ -175,8 +175,13 @@ jobs:
         with:
           node-version: '24'
 
+      # A comparison ref older than the move to benchmarks/micro has the project under src/.
       - name: Restore dependencies
-        run: dotnet restore src/Bifrost.Benchmarks/Bifrost.Benchmarks.csproj
+        run: |
+          project=benchmarks/micro
+          [ -d "$project" ] || project=src/Bifrost.Benchmarks
+          echo "BENCHMARK_PROJECT=$project" >> "$GITHUB_ENV"
+          dotnet restore "$project/Bifrost.Benchmarks.csproj"
 
       - name: Run baseline benchmarks
         run: |
@@ -185,7 +190,7 @@ jobs:
             FILTER_ARGS+=(--filter "${{ inputs.filter }}")
           fi
 
-          dotnet run -c Release --project src/Bifrost.Benchmarks -- \
+          dotnet run -c Release --project "$BENCHMARK_PROJECT" -- \
             "${FILTER_ARGS[@]}" \
             --exporters json \
             --artifacts ./baseline-results
