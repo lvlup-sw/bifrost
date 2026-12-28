@@ -36,6 +36,7 @@ public sealed class ManagedRecoveryFailoverTests
 
             async Task SendAsync(int effect, RecoveryEpoch? prepared)
             {
+                var retry = PostgresTransientRetry.Start(50, initialBackoff: TimeSpan.FromMilliseconds(40), maxBackoff: TimeSpan.FromMilliseconds(40));
                 for (int attempt = 0; attempt < 50; attempt++)
                 {
                     var epoch = prepared ?? session.Epoch;
@@ -50,9 +51,9 @@ public sealed class ManagedRecoveryFailoverTests
                     {
                         Interlocked.Increment(ref refused);
                     }
-                    catch (NpgsqlException)
+                    catch (NpgsqlException error) when (retry.ShouldRetry(error))
                     {
-                        await Task.Delay(TimeSpan.FromMilliseconds(20));
+                        await retry.DelayNextAsync();
                     }
                 }
 
@@ -114,6 +115,7 @@ public sealed class ManagedRecoveryFailoverTests
 
             var renewal = Task.Run(async () =>
             {
+                var retry = PostgresTransientRetry.Start(200, initialBackoff: TimeSpan.FromMilliseconds(40), maxBackoff: TimeSpan.FromMilliseconds(40));
                 for (int attempt = 0; attempt < 200; attempt++)
                 {
                     try
@@ -124,9 +126,9 @@ public sealed class ManagedRecoveryFailoverTests
                     {
                         return;
                     }
-                    catch (NpgsqlException)
+                    catch (NpgsqlException error) when (retry.ShouldRetry(error))
                     {
-                        await Task.Delay(TimeSpan.FromMilliseconds(20));
+                        await retry.DelayNextAsync();
                     }
                 }
 

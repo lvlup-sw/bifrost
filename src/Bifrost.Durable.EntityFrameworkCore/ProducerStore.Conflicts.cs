@@ -58,18 +58,21 @@ public sealed partial class ProducerStore
             throw new InvalidOperationException("The outer owner must retry the whole transaction.");
 
         using var operation = ProducerAdmission.Trace.StartActivity("producer.transaction");
-        for (var attempt = 1; ; attempt++)
+        var retry = PostgresTransientRetry.Start(maxAttempts, initialBackoff: TimeSpan.FromMilliseconds(10), maxBackoff: TimeSpan.FromSeconds(1));
+        while (true)
         {
             using var span = ProducerAdmission.Trace.StartActivity("producer.attempt");
-            span?.SetTag("db.attempt", attempt);
+            span?.SetTag("db.attempt", retry.Attempt);
             ProducerSession session;
             bool inserted;
-            bool committed = false;
+            ScopedPgTransaction? active = null;
             try
             {
                 await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.source, cancellationToken);
                 var connection = connectionScope.Connection;
-                await using var transaction = await connection.BeginTransactionAsync(isolation, cancellationToken);
+                await using var attempt = await connectionScope.BeginRepeatableAttemptAsync(isolation, cancellationToken);
+                active = attempt;
+                var transaction = attempt.Transaction;
                 if (span is { IsAllDataRequested: true })
                 {
                     await using var read = new NpgsqlCommand("SELECT pg_current_xact_id()::xid::text", connection, transaction);
@@ -79,23 +82,23 @@ public sealed partial class ProducerStore
 
                 session = new ProducerSession(this.tenant, commandId, this.owner, connection, transaction);
                 inserted = await session.StageAsync(write, cancellationToken);
-                await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
-                committed = true;
+                await FencedCommit.CommitAsync(attempt, cancellationToken);
             }
-            catch (Exception error) when (!committed && error.GetBaseException() is PostgresException pg &&
-                (pg.SqlState == PostgresErrorCodes.DeadlockDetected ||
-                 (isolation == System.Data.IsolationLevel.Serializable && pg.SqlState == PostgresErrorCodes.SerializationFailure)))
+            catch (Exception error) when (error.GetBaseException() is PostgresException pg &&
+                PostgresTransientRetry.IsDefiniteServerRollbackSqlState(pg.SqlState) && retry.ShouldRetry(pg, active))
             {
                 RecordFailure(span, error);
-                span?.SetTag("db.outcome", attempt < maxAttempts ? "retry" : "exhausted");
-                if (attempt >= maxAttempts)
-                {
-                    operation?.SetStatus(ActivityStatusCode.Error, "exhausted");
-                    throw;
-                }
-
-                await Task.Delay(Random.Shared.Next(1, Math.Min(attempt, 100) * 10 + 1), cancellationToken);
+                span?.SetTag("db.outcome", "retry");
+                await retry.DelayNextAsync(cancellationToken);
                 continue;
+            }
+            catch (Exception error) when (error.GetBaseException() is PostgresException pg &&
+                PostgresTransientRetry.IsDefiniteServerRollbackSqlState(pg.SqlState))
+            {
+                RecordFailure(span, error);
+                span?.SetTag("db.outcome", "exhausted");
+                operation?.SetStatus(ActivityStatusCode.Error, "exhausted");
+                throw;
             }
 
             span?.SetTag("db.outcome", inserted ? "committed" : "duplicate");

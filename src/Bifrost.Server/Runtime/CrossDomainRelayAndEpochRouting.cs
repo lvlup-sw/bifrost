@@ -1665,25 +1665,7 @@ internal sealed class CrossDomainRelayHostedService(
     {
         while (!stoppingToken.IsCancellationRequested)
         {
-            if (options.PeerDomainEndpoints.Count > 0)
-            {
-                try
-                {
-                    await this.PumpOnceAsync(stoppingToken);
-                }
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-                {
-                    break;
-                }
-                catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.UndefinedTable or PostgresErrorCodes.InvalidSchemaName)
-                {
-                }
-                catch (Exception ex)
-                {
-                    logger?.LogWarning(ex, "Cross-domain relay pump failed on domain {DomainId}.", options.DomainId);
-                }
-            }
-
+            await this.PumpConfiguredPeersAsync(stoppingToken);
             try
             {
                 _ = await this.wakeSignal.WaitAsync(options.R14RelayPollInterval, stoppingToken);
@@ -1692,6 +1674,26 @@ internal sealed class CrossDomainRelayHostedService(
             {
                 break;
             }
+        }
+    }
+
+    private async Task PumpConfiguredPeersAsync(CancellationToken stoppingToken)
+    {
+        if (options.PeerDomainEndpoints.Count == 0) return;
+        try
+        {
+            await this.PumpOnceAsync(stoppingToken);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.UndefinedTable or PostgresErrorCodes.InvalidSchemaName)
+        {
+        }
+        catch (Exception ex)
+        {
+            logger?.LogWarning(ex, "Cross-domain relay pump failed on domain {DomainId}.", options.DomainId);
         }
     }
 
@@ -1836,25 +1838,7 @@ internal sealed class CapacityEscrowOutboxHostedService(
     {
         while (!stoppingToken.IsCancellationRequested)
         {
-            if (options.PeerCellEndpoints.Count > 0)
-            {
-                try
-                {
-                    await this.PumpOnceAsync(stoppingToken);
-                }
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-                {
-                    break;
-                }
-                catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.UndefinedTable or PostgresErrorCodes.InvalidSchemaName)
-                {
-                }
-                catch (Exception ex)
-                {
-                    logger?.LogWarning(ex, "Capacity escrow relay pump failed on cell {CellId}.", options.CellId);
-                }
-            }
-
+            await this.PumpConfiguredPeersAsync(stoppingToken);
             try
             {
                 await Task.Delay(options.R14RelayPollInterval, stoppingToken);
@@ -1863,6 +1847,26 @@ internal sealed class CapacityEscrowOutboxHostedService(
             {
                 break;
             }
+        }
+    }
+
+    private async Task PumpConfiguredPeersAsync(CancellationToken stoppingToken)
+    {
+        if (options.PeerCellEndpoints.Count == 0) return;
+        try
+        {
+            await this.PumpOnceAsync(stoppingToken);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.UndefinedTable or PostgresErrorCodes.InvalidSchemaName)
+        {
+        }
+        catch (Exception ex)
+        {
+            logger?.LogWarning(ex, "Capacity escrow relay pump failed on cell {CellId}.", options.CellId);
         }
     }
 

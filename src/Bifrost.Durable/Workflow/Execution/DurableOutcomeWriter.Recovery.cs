@@ -5,6 +5,7 @@ using Bifrost.Durable.Allocation;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.Workflow;
@@ -27,7 +28,8 @@ public sealed partial class DurableOutcomeWriter
     {
         ArgumentNullException.ThrowIfNull(address);
         ArgumentNullException.ThrowIfNull(outcome);
-        for (int attempt = 0; ; attempt++)
+        var retry = PostgresTransientRetry.Start(maxAttempts: 3, initialBackoff: TimeSpan.FromMilliseconds(50));
+        while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
             try
@@ -40,11 +42,14 @@ public sealed partial class DurableOutcomeWriter
                 return await this.CompleteWithRecoveryAsync(address, workId, leaseId,
                     new(AllocationOutcomeKind.ReviewRequired, Reason: "Corrupt transition"), null, cancellationToken);
             }
-            catch (Exception error) when (attempt < 2 && (error is NpgsqlException { IsTransient: true } ||
-                (error is WorkflowCommitUncertainException { Step: ExecutionTransaction.Outcome } uncertain &&
-                    uncertain.InvocationId == address.InvocationId)))
+            catch (NpgsqlException error) when (retry.ShouldRetry(error))
             {
-                await Task.Delay(Random.Shared.Next(25, 51) << attempt, cancellationToken);
+                await retry.DelayNextAsync(cancellationToken);
+            }
+            catch (WorkflowCommitUncertainException error) when (error.Step == ExecutionTransaction.Outcome &&
+                error.InvocationId == address.InvocationId && retry.Attempt < retry.MaxAttempts)
+            {
+                await retry.DelayNextAsync(cancellationToken);
             }
         }
     }

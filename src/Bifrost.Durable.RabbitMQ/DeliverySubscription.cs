@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Threading.Channels;
 
 using Bifrost.Durable.Hosting;
+using Bifrost.Postgres;
 using Npgsql;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
@@ -51,6 +52,9 @@ public sealed class DeliverySubscription
     internal Func<IChannel, string, Task>? OnSubscribed { get; init; }
     internal Func<ProducerDelivery, Task>? BeforeAck { get; init; }
 
+    private PostgresTransientRetry ReconnectPolicy() =>
+        PostgresTransientRetry.Start(int.MaxValue, this.clock, TimeSpan.FromMilliseconds(100), TimeSpan.FromSeconds(5));
+
     /// <summary>Runs until cancellation or drain. Return false from the admission callback while paused or throttled.</summary>
     public async Task RunAsync(Func<ProducerDelivery, NpgsqlTransaction, CancellationToken, Task> apply,
         Func<bool> accepting, CancellationToken cancellationToken = default)
@@ -60,7 +64,7 @@ public sealed class DeliverySubscription
         if (Interlocked.Exchange(ref this.running, 1) != 0) throw new InvalidOperationException("Subscription already running.");
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, this.drain?.Stopping ?? default);
         var token = lifetime.Token;
-        int failures = 0;
+        var reconnect = this.ReconnectPolicy();
         int stalls = 0;
         try
         {
@@ -69,7 +73,7 @@ public sealed class DeliverySubscription
                 if (this.drain is { IsAccepting: false } || !accepting())
                 {
                     this.health = this.health with { Paused = true, Ready = false, Pending = null };
-                    failures = 0;
+                    reconnect = this.ReconnectPolicy();
                     await Task.Delay(this.interval, this.clock, token);
                     continue;
                 }
@@ -80,8 +84,12 @@ public sealed class DeliverySubscription
                 {
                     await this.ConsumeAsync(apply, accepting, token);
                 }
-                catch (Exception error) when (error is RabbitMQClientException or IOException or TimeoutException
-                    or NpgsqlException { IsTransient: true } || (error is OperationCanceledException && !token.IsCancellationRequested))
+                catch (NpgsqlException error) when (reconnect.ShouldRetry(error))
+                {
+                    this.health = this.health with { Reconnects = this.health.Reconnects + 1 };
+                }
+                catch (Exception error) when (error is RabbitMQClientException or IOException or TimeoutException ||
+                    (error is OperationCanceledException && !token.IsCancellationRequested))
                 {
                     this.health = this.health with { Reconnects = this.health.Reconnects + 1 };
                 }
@@ -90,15 +98,18 @@ public sealed class DeliverySubscription
                     this.health = this.health with { Ready = false, Processing = false, Pending = null };
                 }
 
-                if (before.LastDelivery != this.health.LastDelivery) failures = stalls = 0;
+                if (before.LastDelivery != this.health.LastDelivery)
+                {
+                    reconnect = this.ReconnectPolicy();
+                    stalls = 0;
+                }
                 if (before.Stalls != this.health.Stalls && ++stalls >= 3)
                 {
                     this.drain?.BeginDrain();
                     throw new InvalidOperationException("Repeated demand without delivery. Replace this receiver.");
                 }
 
-                var cap = Math.Min(5000, 100 << Math.Min(6, failures++));
-                await Task.Delay(TimeSpan.FromMilliseconds(Random.Shared.Next(cap / 2, cap + 1)), this.clock, token);
+                await reconnect.DelayNextAsync(token);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
