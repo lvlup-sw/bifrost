@@ -348,23 +348,25 @@ public class StrictMinInspectTests
 
         long remaining = n;
         int[] popCounts = new int[n];
+
+        void Drain()
+        {
+            while (Volatile.Read(ref remaining) > 0)
+            {
+                if (!queue.TryDequeueBestObserved(out _, out int priority))
+                {
+                    continue;
+                }
+
+                Interlocked.Increment(ref popCounts[priority]);
+                Interlocked.Decrement(ref remaining);
+            }
+        }
+
         var consumers = new Thread[consumerCount];
         for (int c = 0; c < consumerCount; c++)
         {
-            consumers[c] = new Thread(() =>
-            {
-                while (Volatile.Read(ref remaining) > 0)
-                {
-                    if (!queue.TryDequeueBestObserved(out _, out int priority))
-                    {
-                        continue;
-                    }
-
-                    Interlocked.Increment(ref popCounts[priority]);
-                    Interlocked.Decrement(ref remaining);
-                }
-            })
-            { IsBackground = true, Name = $"strict-drain-consumer-{c}" };
+            consumers[c] = new Thread(Drain) { IsBackground = true, Name = $"strict-drain-consumer-{c}" };
         }
 
         foreach (var t in consumers)

@@ -360,49 +360,57 @@ public sealed class ElasticHorizonTests
             int workerId = p;
             producers[p] = Task.Run(() =>
             {
-                HandleWait(q, startGate, workerId);
+                Produce(q, startGate, workerId);
             });
+        }
+
+        void Consume(int consumerId)
+        {
+            startGate.Wait();
+            var session = q.CreateSession();
+            var batch = new (int Element, int Priority)[8];
+            while (Volatile.Read(ref consumed) < totalItems && !watchdog.IsCancellationRequested)
+            {
+                if ((consumerId & 1) == 0)
+                {
+                    RecordBatch(batch, session.TryDequeueRange(batch));
+                    continue;
+                }
+
+                if (q.TryDequeue(out int elem, out _))
+                {
+                    Interlocked.Increment(ref seen[elem]);
+                    Interlocked.Increment(ref consumed);
+                }
+                else
+                {
+                    Thread.Yield();
+                }
+            }
+        }
+
+        void RecordBatch((int Element, int Priority)[] batch, int got)
+        {
+            for (int i = 0; i < got; i++)
+            {
+                Interlocked.Increment(ref seen[batch[i].Element]);
+            }
+
+            if (got > 0)
+            {
+                Interlocked.Add(ref consumed, got);
+            }
+            else
+            {
+                Thread.Yield();
+            }
         }
 
         Task[] consumers = new Task[consumerCount];
         for (int c = 0; c < consumerCount; c++)
         {
             int consumerId = c;
-            consumers[c] = Task.Run(() =>
-            {
-                startGate.Wait();
-                var session = q.CreateSession();
-                var batch = new (int Element, int Priority)[8];
-                while (Volatile.Read(ref consumed) < totalItems && !watchdog.IsCancellationRequested)
-                {
-                    if ((consumerId & 1) == 0)
-                    {
-                        int got = session.TryDequeueRange(batch);
-                        for (int i = 0; i < got; i++)
-                        {
-                            Interlocked.Increment(ref seen[batch[i].Element]);
-                        }
-
-                        if (got > 0)
-                        {
-                            Interlocked.Add(ref consumed, got);
-                        }
-                        else
-                        {
-                            Thread.Yield();
-                        }
-                    }
-                    else if (q.TryDequeue(out int elem, out _))
-                    {
-                        Interlocked.Increment(ref seen[elem]);
-                        Interlocked.Increment(ref consumed);
-                    }
-                    else
-                    {
-                        Thread.Yield();
-                    }
-                }
-            });
+            consumers[c] = Task.Run(() => Consume(consumerId));
         }
 
         startGate.Set();
@@ -417,13 +425,13 @@ public sealed class ElasticHorizonTests
             await Assert.That(seen[i]).IsEqualTo(1);
         }
 
-        static void HandleWait(ConcurrentPriorityQueue<int, int> q, ManualResetEventSlim startGate, int workerId)
+        static void Produce(ConcurrentPriorityQueue<int, int> q, ManualResetEventSlim startGate, int workerId)
         {
             startGate.Wait();
             int baseId = workerId * itemsPerProducer;
             if ((workerId & 1) == 0)
             {
-                HandleCreateSession(q, baseId);
+                ProduceViaSession(q, baseId);
             }
             else
             {
@@ -433,42 +441,42 @@ public sealed class ElasticHorizonTests
                     q.Enqueue(id, id ^ 0x5A5);
                 }
             }
+        }
 
-            static void HandleCreateSession(ConcurrentPriorityQueue<int, int> q, int baseId)
+        static void ProduceViaSession(ConcurrentPriorityQueue<int, int> q, int baseId)
+        {
+            var session = q.CreateSession();
+            var batch = new (int Element, int Priority)[8];
+            int offset = 0;
+            while (offset < itemsPerProducer)
             {
-                var session = q.CreateSession();
-                var batch = new (int Element, int Priority)[8];
-                int offset = 0;
-                while (offset < itemsPerProducer)
+                if ((offset & 31) == 0 && offset + batch.Length <= itemsPerProducer)
                 {
-                    if ((offset & 31) == 0 && offset + batch.Length <= itemsPerProducer)
-                    {
-                        ProcessSession(baseId, ref session, batch, ref offset);
-                    }
-                    else
-                    {
-                        int id = baseId + offset;
-                        session.Enqueue(id, id ^ 0x5A5);
-                        offset++;
-                    }
+                    EnqueueBatch(baseId, ref session, batch, ref offset);
                 }
-
-                static void ProcessSession(
-                    int baseId,
-                    ref ConcurrentPriorityQueue<int, int>.WorkerSession session,
-                    (int Element, int Priority)[] batch,
-                    ref int offset)
+                else
                 {
-                    for (int b = 0; b < batch.Length; b++)
-                    {
-                        int id = baseId + offset + b;
-                        batch[b] = (id, id ^ 0x5A5);
-                    }
-
-                    session.EnqueueRange(batch);
-                    offset += batch.Length;
+                    int id = baseId + offset;
+                    session.Enqueue(id, id ^ 0x5A5);
+                    offset++;
                 }
             }
+        }
+
+        static void EnqueueBatch(
+            int baseId,
+            ref ConcurrentPriorityQueue<int, int>.WorkerSession session,
+            (int Element, int Priority)[] batch,
+            ref int offset)
+        {
+            for (int b = 0; b < batch.Length; b++)
+            {
+                int id = baseId + offset + b;
+                batch[b] = (id, id ^ 0x5A5);
+            }
+
+            session.EnqueueRange(batch);
+            offset += batch.Length;
         }
     }
 
