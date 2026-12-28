@@ -1199,6 +1199,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         int maxDirectLeaseCount,
         string[]? originJsons)
     {
+        using var origins = PooledUnnestColumn<string>.WrapBorrowed(originJsons ?? []);
         PgParamBuilder.For(parameters)
             .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(ords))
             .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(tenants))
@@ -1228,7 +1229,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             .Int(maxDirectLeaseCount)
             .Bool(this.QueueDeniedStarts)
             .Text(this.ServiceSchema)
-            .TextArray(originJsons)
+            .OptionalArray(NpgsqlDbType.Text, origins, originJsons is not null)
             .Text(this.VirtualPolicy)
             .Bool(this.PrefixGenerationScope);
     }

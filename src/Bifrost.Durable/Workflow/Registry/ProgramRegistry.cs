@@ -12,6 +12,7 @@ using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Npgsql;
+using NpgsqlTypes;
 
 namespace Bifrost.Durable.Workflow.Registry;
 
@@ -536,6 +537,8 @@ internal sealed class ProgramRegistry
             return new ProgramActivationOutcome.Forbidden();
         }
 
+        using var names = PooledUnnestColumn<string>.Rent(activation.WorkflowNames.Length);
+        activation.WorkflowNames.AsSpan().CopyTo(names.Span);
         await using var command = this.dataSource.CreateCommand(ActivateSql);
         PgParamBuilder.For(command.Parameters)
             .Text(principal.TenantId)
@@ -545,7 +548,7 @@ internal sealed class ProgramRegistry
             .Text(activation.ActivationId)
             .Text(activation.ExpectedDigest?.Value)
             .Text(principal.ActorId)
-            .TextArray([.. activation.WorkflowNames])
+            .Array(NpgsqlDbType.Text, names)
             .Text(activation.ExpectedActivationId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
@@ -585,12 +588,13 @@ internal sealed class ProgramRegistry
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
         ArgumentNullException.ThrowIfNull(workflowNames);
+        using var names = PooledUnnestColumn<string>.CopyFrom(workflowNames);
         await using var command = this.dataSource.CreateCommand(ClaimNamesSql);
         PgParamBuilder.For(command.Parameters)
             .Text(tenant)
             .Text(service.Schema)
             .Text(service.Key)
-            .TextArray([.. workflowNames]);
+            .Array(NpgsqlDbType.Text, names);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         ProgramActivationOutcome.NameOwner? owned = null;
         while (await reader.ReadAsync(cancellationToken))
