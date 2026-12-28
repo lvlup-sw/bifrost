@@ -8,6 +8,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 
+using Bifrost.Buffers;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
@@ -216,6 +217,46 @@ public sealed partial class BifrostServerTests
         await Assert.That(probe.Disposals).IsEqualTo(1);
     }
 
+    [Test]
+    public async Task UnterminatedResponsesStopAtTheFirstExcessByteInBindingsAndBothStepTransports()
+    {
+        using var transport = new OversizedTransport();
+        using var client = new HttpClient(transport, disposeHandler: false);
+        await using var bindings = new HttpRemoteContinuationBindings(client, new ServerHandlerEndpointRegistry(SessionTarget));
+        var item = new BindingEvaluateItemV1
+        {
+            ItemId = "input",
+            EvaluateKind = BindingEvaluateKindV1.StandaloneSubmission,
+            BindingId = "operation",
+            Arguments = [JsonSerializer.SerializeToElement(7)],
+            EvaluatedAtUtc = "2026-12-13T05:00:00Z",
+        };
+        await Assert.That(async () => await bindings.EvaluateItemAsync("tenant", "deployment", ServerWorkflowRuntime.EmptyGraphDigest, item))
+            .Throws<InvalidDataException>();
+        await Assert.That(transport.BytesRead).IsEqualTo(BoundedStreamReader.DefaultMaxBytes + 1);
+        await Assert.That(transport.Closed).IsTrue();
+
+        await using var database = await PrivateDatabase.CreateAsync(ConnectionOrSkip());
+        await using var host = await StartServerHostAsync(database.ConnectionString, SessionTarget);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
+        await VerifyStepLimitAsync(source, duplex: false);
+        await VerifyStepLimitAsync(source, duplex: true);
+    }
+
+    private static async Task VerifyStepLimitAsync(NpgsqlDataSource source, bool duplex)
+    {
+        using var transport = new OversizedTransport();
+        using var client = new HttpClient(transport, disposeHandler: false);
+        using var executor = SessionExecutor(client, source);
+        var request = SessionRequest();
+        var result = duplex
+            ? (await OpenSessionAsync(executor, request)).Outcome
+            : await executor.ExecuteAsync(request);
+        await Assert.That(result.Outcome.Reason).IsEqualTo(nameof(InvalidDataException));
+        await Assert.That(transport.BytesRead).IsEqualTo(BoundedStreamReader.DefaultMaxBytes + 1);
+        await Assert.That(transport.Closed).IsTrue();
+    }
+
     private static ValueTask<(StepExecutionOutcome Outcome, HttpStepExecutor.StepSession? Session)> OpenSessionAsync(
         HttpStepExecutor executor,
         StepExecutionRequest request,
@@ -253,6 +294,42 @@ public sealed partial class BifrostServerTests
         ResultSchema = "bifrost.json",
         ExecutionDeadline = DateTimeOffset.UtcNow.AddMinutes(5),
     };
+
+    /// <summary>A non-seekable response has no Content-Length. Only the consumer limits its reads.</summary>
+    private sealed class OversizedTransport : HttpMessageHandler
+    {
+        internal int BytesRead { get; private set; }
+
+        internal bool Closed { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new Body(this)) });
+
+        private sealed class Body(OversizedTransport owner) : MemoryStream
+        {
+            public override bool CanSeek => false;
+
+            public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                int count = Math.Min(8192, buffer.Length);
+                owner.BytesRead += count;
+                if (owner.BytesRead > BoundedStreamReader.DefaultMaxBytes + 1)
+                {
+                    throw new InvalidOperationException("The consumer kept reading an oversized response.");
+                }
+
+                buffer.Span[..count].Fill((byte)'x');
+                return ValueTask.FromResult(count);
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                owner.Closed = true;
+                base.Dispose(disposing);
+            }
+        }
+    }
 
     private sealed class VanishingEndpoint : IServerHandlerEndpointResolver
     {

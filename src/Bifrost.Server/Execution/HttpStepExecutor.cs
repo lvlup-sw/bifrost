@@ -1815,6 +1815,11 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                     return (false, Superseded(), false);
                 }
 
+                if (error is InvalidDataException or JsonException)
+                {
+                    this.AbortFromStreamCancel();
+                }
+
                 var failed = await this.owner.QuarantineOrFailAsync(request, error.GetType().Name, CancellationToken.None, attempt);
                 return (false, failed, false);
             }
