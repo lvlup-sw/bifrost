@@ -68,8 +68,6 @@ public sealed class ServerRecoveryAndSoakTests
     {
         Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
         await using var db = await PrivateDatabase.CreateAsync(GetBaseConnectionString()!);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        var token = timeout.Token;
         var entered = new TaskCompletionSource<CapturedLeaseCredentials>(TaskCreationOptions.RunContinuationsAsynchronously);
         var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         int nextCalls = 0;
@@ -104,6 +102,8 @@ public sealed class ServerRecoveryAndSoakTests
         runtime.AdmitThroughAllocatorOnly = carrier;
         runtime.RegisterWorkflowRoute("dep-race", ServerWorkflowRuntime.EmptyGraphDigest, "race", 1);
         using var client = CreateHttp2Client(server.BaseUri, "race-tenant");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var token = timeout.Token;
         using var start = await client.PostAsync("/bifrost/v1/workflows:start", JsonContent(new ServerWorkflowStartRequest
         {
             WorkflowName = "race",
@@ -151,7 +151,7 @@ public sealed class ServerRecoveryAndSoakTests
             }
             else
             {
-                await ApplyPermitCommittingDuringSuccessQuaranAsync(token, runtime);
+                await WaitForKernelLaneRetryAsync(token, runtime);
             }
         }
 
@@ -193,7 +193,7 @@ public sealed class ServerRecoveryAndSoakTests
             }
         }
 
-        static async ValueTask ApplyPermitCommittingDuringSuccessQuaranAsync(
+        static async ValueTask WaitForKernelLaneRetryAsync(
             CancellationToken token,
             ServerWorkflowRuntime runtime)
         {
@@ -1592,7 +1592,7 @@ public sealed class ServerRecoveryAndSoakTests
 
             for (int i = 0; i < jobIds.Count; i++)
             {
-                await ProcessJobIdsAsync(runtime, jobIds, i);
+                await WaitForJobSuccessAsync(runtime, jobIds[i]);
             }
 
             using var client = CreateHttp2Client(serverApp.BaseUri, "tenant-zow");
@@ -1681,12 +1681,12 @@ public sealed class ServerRecoveryAndSoakTests
             releaseCancelStep.TrySetResult(true);
         }
 
-        static async ValueTask ProcessJobIdsAsync(ServerWorkflowRuntime runtime, IReadOnlyList<Guid> jobIds, int i)
+        static async ValueTask WaitForJobSuccessAsync(ServerWorkflowRuntime runtime, Guid jobId)
         {
             ServerJobStatusReceipt? receipt = null;
             for (int spin = 0; spin < 100; spin++)
             {
-                receipt = await runtime.GetJobStatusAsync("tenant-zow", jobIds[i]);
+                receipt = await runtime.GetJobStatusAsync("tenant-zow", jobId);
                 if (receipt?.Status == "Succeeded")
                 {
                     break;
@@ -2584,7 +2584,7 @@ public sealed class ServerRecoveryAndSoakTests
             {
                 await using (var reader = await cmd.ExecuteReaderAsync())
                 {
-                    await HandleReadAsync(capViolations, reader);
+                    await RecordCapViolationsAsync(capViolations, reader);
                 }
 
                 await Task.Delay(2);
@@ -2717,14 +2717,15 @@ public sealed class ServerRecoveryAndSoakTests
             await stepOneHold.Task.WaitAsync(cancellationToken);
         }
 
-        static async ValueTask HandleReadAsync(List<string> capViolations, NpgsqlDataReader reader)
+        static async ValueTask RecordCapViolationsAsync(List<string> capViolations, NpgsqlDataReader reader)
         {
             await reader.ReadAsync();
-            int active = reader.GetInt32(0);
-            int maxTenant = reader.GetInt32(1);
-            int carriers = reader.GetInt32(2);
-            int slots = reader.GetInt32(3);
-            int openWork = reader.GetInt32(4);
+            var row = PgRowReader.Over(reader);
+            int active = row.Int32(0);
+            int maxTenant = row.Int32(1);
+            int carriers = row.Int32(2);
+            int slots = row.Int32(3);
+            int openWork = row.Int32(4);
             if (active != carriers + slots || active + openWork > poolCap || maxTenant > tenantCap)
             {
                 capViolations.Add($"active={active} maxTenant={maxTenant} carriers={carriers} slots={slots} openWork={openWork}");
