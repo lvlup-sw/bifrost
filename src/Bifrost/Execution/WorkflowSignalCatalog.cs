@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
+using Bifrost.Collections;
 using Bifrost.Contracts;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
@@ -74,7 +75,7 @@ internal sealed class WorkflowSignalCatalog
             .ThenBy(w => w.Workflow.Version).ThenBy(w => w.Name, StringComparer.Ordinal).ThenBy(w => w.Schema, StringComparer.Ordinal))
         {
             var entry = this.Entries[name];
-            var component = components.SingleOrDefault(item => item.Name == schema)
+            var component = components.SingleOrDefault(schema, static (schema, item) => item.Name == schema)
                 ?? throw new InvalidOperationException($"Missing activated signal reader for '{schema}'.");
             writer.WriteStartObject();
             writer.WriteString("workflow", workflow.Name);
@@ -438,7 +439,7 @@ internal sealed class WorkflowSignalCatalog
             return false;
         }
 
-        return coordinatorReaders.Any(pin => pin.Name == entry.Schema);
+        return coordinatorReaders.Any(entry, static (entry, pin) => pin.Name == entry.Schema);
     }
 
     internal bool TryResolve<TPayload>(VersionedKey workflow, WorkflowSignal<TPayload> signal,
@@ -465,7 +466,7 @@ internal sealed class WorkflowSignalCatalog
             throw new InvalidOperationException("A validated signal catalog cannot change and versions must be positive.");
         }
 
-        if (this.readers.Values.Any(entry => entry.Schema == schema && (entry.Reader.Type != reader.Type || entry.Version != version))
+        if (this.readers.Values.Any((schema, version, reader), static (state, entry) => entry.Schema == state.schema && (entry.Reader.Type != state.reader.Type || entry.Version != state.version))
             || !this.readers.TryAdd(name, (schema, version, reader)))
         {
             throw new InvalidOperationException($"Ambiguous payload reader for signal '{name}' and schema '{schema}'.");

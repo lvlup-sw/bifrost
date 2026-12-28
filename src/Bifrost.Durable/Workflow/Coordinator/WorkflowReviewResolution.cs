@@ -8,6 +8,7 @@ using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Bifrost.Collections;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Durable.Workflow.Registry;
 using Bifrost.Execution;
@@ -200,7 +201,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                 transactions.DataSource, key, ReviewResolution.MigrateAction, run.Generation, request.Actor, request.TargetDigest, early, cancellationToken);
         }
 
-        var target = activations.Activations.FirstOrDefault(activation => string.Equals(activation.Manifest.GraphDigest, request.TargetDigest, StringComparison.Ordinal));
+        var target = activations.Activations.FirstOrDefault(request, static (request, activation) => string.Equals(activation.Manifest.GraphDigest, request.TargetDigest, StringComparison.Ordinal));
         if (target is null)
         {
             return ReviewResolution.Refuse(DurableReviewRefusalKind.NotFound, $"The host holds no program '{request.TargetDigest}'.");
@@ -482,11 +483,10 @@ internal static class ReviewResolution
         ArgumentNullException.ThrowIfNull(catalog);
         ArgumentNullException.ThrowIfNull(target);
         ArgumentNullException.ThrowIfNull(targetRun);
-        var definition = target.PortableService?.Graph.Workflows.FirstOrDefault(workflow => workflow.Key == targetRun.Workflow);
+        var definition = target.PortableService?.Graph.Workflows.FirstOrDefault(targetRun, static (targetRun, workflow) => workflow.Key == targetRun.Workflow);
         var migration = definition is null || definition.Migrations.IsDefault
             ? null
-            : definition.Migrations.FirstOrDefault(entry =>
-                string.Equals(entry.SourceGraphDigest, sourceDigest, StringComparison.Ordinal) && entry.SourceWorkflow == sourceWorkflow);
+            : definition.Migrations.FirstOrDefault((sourceDigest, sourceWorkflow), static (stateArg, entry) => string.Equals(entry.SourceGraphDigest, stateArg.sourceDigest, StringComparison.Ordinal) && entry.SourceWorkflow == stateArg.sourceWorkflow);
         if (migration is null || target.FindWorkflow(targetRun.Workflow) is not { } table)
         {
             return MigrationPlan.Refused(

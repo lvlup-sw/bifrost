@@ -1,5 +1,6 @@
 using System.Reflection;
 
+using Bifrost.Collections;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -44,7 +45,7 @@ public static class SupervisorRegistration
         ArgumentNullException.ThrowIfNull(services);
         ArgumentException.ThrowIfNullOrWhiteSpace(job);
         ArgumentNullException.ThrowIfNull(factory);
-        if (services.Any(service => service.ImplementationInstance is IsolatedWorkerLauncherRoute route && route.Job == job))
+        if (services.Any(job, static (job, service) => service.ImplementationInstance is IsolatedWorkerLauncherRoute route && route.Job == job))
         {
             throw new InvalidOperationException($"Register one isolated worker launcher for job {job}.");
         }
@@ -93,7 +94,7 @@ public static class SupervisorRegistration
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(tenantConcurrency);
         ArgumentNullException.ThrowIfNull(policy);
         policy.Validated();
-        if (services.Any(registration => registration.ServiceType == typeof(IWorkerTarget) && Equals(registration.ServiceKey, pool)))
+        if (services.Any(pool, static (pool, registration) => registration.ServiceType == typeof(IWorkerTarget) && Equals(registration.ServiceKey, pool)))
         {
             throw new InvalidOperationException("Register one scaling controller per physical pool.");
         }
@@ -170,7 +171,7 @@ public static class SupervisorRegistration
                     services.GetRequiredService<IIsolatedWorkerLauncher>();
                 if (launcher is not InProcessWorkerLauncher || services.GetService<IWorkerEffectPlan>() is not IWorkerHandlerReentryPlan ||
                     !services.GetRequiredService<DurableWorkerHandlers>().SupportsOperations(route) ||
-                    route.OperationBindings.Values.Any(binding => binding.Resources.ContainsKey(limits.Budget)))
+                    route.OperationBindings.Values.Any(limits, static (limits, binding) => binding.Resources.ContainsKey(limits.Budget)))
                 {
                     throw new InvalidOperationException("Metered routes require a replay-safe in-process worker and distinct supervisor budget.");
                 }

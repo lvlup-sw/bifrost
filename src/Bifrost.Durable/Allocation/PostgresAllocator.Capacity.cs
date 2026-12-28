@@ -1,5 +1,6 @@
 using System.Text.Json;
 
+using Bifrost.Collections;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
@@ -151,7 +152,7 @@ public sealed partial class PostgresAllocator
             if (rank == 1 && item.Work != id && own == 0) return false;
         }
 
-        return own == 1 || (own == 0 && !waiting.Any(item => snapshot.Rank(item.Tenant, item.Key) == 1));
+        return own == 1 || (own == 0 && !waiting.Any(snapshot, static (snapshot, item) => snapshot.Rank(item.Tenant, item.Key) == 1));
     }
 
     // Re-enter the same locked selector after each grant. A fused batch must see the new

@@ -9,6 +9,7 @@ using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Bifrost.Collections;
 using Bifrost.Execution.Portable;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -193,7 +194,7 @@ public sealed class WorkflowActivationCatalog
         ArgumentNullException.ThrowIfNull(current);
         Current = current;
         var registrations = (retained ?? []).Append(current).ToArray();
-        if (registrations.Any(entry => entry.Manifest.Service != current.Manifest.Service) ||
+        if (registrations.Any(current, static (current, entry) => entry.Manifest.Service != current.Manifest.Service) ||
             registrations.Select(entry => entry.Manifest.Identity).Distinct(StringComparer.Ordinal).Count() != registrations.Length)
         {
             throw new ArgumentException("The coordinator activation catalog requires unique identities for the same service.", nameof(retained));

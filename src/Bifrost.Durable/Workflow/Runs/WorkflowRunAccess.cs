@@ -1,6 +1,7 @@
 using System.Data;
 using System.Text.Json;
 
+using Bifrost.Collections;
 using Bifrost.Contracts;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
@@ -73,7 +74,7 @@ internal sealed class WorkflowRunAccess(VisitAndResultStore documents, WorkflowT
     internal ValueTask<bool> CanConnectAsync(WorkflowRunIdentity run, string service, string schema, CancellationToken cancellationToken)
     {
         if (catalog.FindPinned(run.ActivationId, run.GraphDigest) is not { } activation || activation.Manifest.Service != service ||
-            !activation.Coordinator.Workflows.Any(w => w.Key == run.Workflow && w.StateSchema == schema))
+            !activation.Coordinator.Workflows.Any((run, schema), static (state, w) => w.Key == state.run.Workflow && w.StateSchema == state.schema))
         {
             return ValueTask.FromResult(false);
         }

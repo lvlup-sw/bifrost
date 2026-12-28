@@ -11,6 +11,7 @@ using Microsoft.Extensions.Logging;
 
 using Npgsql;
 
+using Bifrost.Collections;
 using Bifrost.Conventions;
 using Bifrost.Durable.Hosting;
 using Bifrost.Durable.Workflow;
@@ -81,7 +82,7 @@ public static partial class PostgresWorkDispatcherRegistration
         var resolved = new PostgresWorkDispatcherOptions();
         configure?.Invoke(resolved);
         PostgresAllocator.ValidateBatchGrantInputs(pool, 1, limits, resolved.LeaseDuration, out _);
-        if (services.Any(descriptor => descriptor.ServiceType == typeof(PostgresWorkDispatcher) && Equals(descriptor.ServiceKey, pool)))
+        if (services.Any(pool, static (pool, descriptor) => descriptor.ServiceType == typeof(PostgresWorkDispatcher) && Equals(descriptor.ServiceKey, pool)))
         {
             throw new InvalidOperationException($"Register one PostgresWorkDispatcher per physical pool ('{pool}').");
         }

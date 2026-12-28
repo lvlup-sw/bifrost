@@ -1,3 +1,4 @@
+using Bifrost.Collections;
 using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 using Bifrost.Durable.Workflow.Scheduling;
@@ -43,7 +44,7 @@ public sealed class DurableProducerCatalog(CompiledJobCatalog catalog)
             return null;
         }
 
-        var job = catalog.Jobs.FirstOrDefault(entry => entry.Identity.Service == key.Service && entry.Identity.Job == key.Job &&
+        var job = catalog.Jobs.FirstOrDefault(key, static (key, entry) => entry.Identity.Service == key.Service && entry.Identity.Job == key.Job &&
             entry.Identity.Version == key.Version);
         return job?.ResultSchema is { } result ? new(new VersionedKey(key.Job, job.Identity.Version), job.InputSchema, result) : null;
     }
@@ -63,7 +64,7 @@ internal sealed class DurableJobCapabilities(
 
         var active = activations.Current;
         var declared = catalog.Find(active, job);
-        if (declared is null || job.Service != active.Manifest.Service || !inputs.Any(input => input.Job == job && input.Schema == declared.InputSchema) ||
+        if (declared is null || job.Service != active.Manifest.Service || !inputs.Any((job, declared), static (state, input) => input.Job == state.job && input.Schema == state.declared.InputSchema) ||
             routes.Find(active.Manifest.GraphDigest, declared.Key) is not { } route)
         {
             return null;

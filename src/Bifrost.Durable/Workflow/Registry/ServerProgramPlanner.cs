@@ -9,6 +9,7 @@ using System.Collections.Immutable;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using Bifrost.Collections;
 using Bifrost.Buffers;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Kernel;
@@ -238,7 +239,7 @@ internal sealed class ServerProgram
     /// <returns>The digest.</returns>
     internal string? SchemaDigest(string schemaId) =>
         this.Service.Graph.Schemas is { IsDefault: false } schemas
-            ? schemas.FirstOrDefault(entry => string.Equals(entry.Id, schemaId, StringComparison.Ordinal))?.Digest
+            ? schemas.FirstOrDefault(schemaId, static (schemaId, entry) => string.Equals(entry.Id, schemaId, StringComparison.Ordinal))?.Digest
             : null;
 
     /// <summary>
@@ -250,7 +251,7 @@ internal sealed class ServerProgram
     /// <returns>The contract, or null when the program has no such job.</returns>
     internal (string RequestSchemaId, string RequestSchemaDigest, string ResultSchemaId, string ResultSchemaDigest)? JobContract(string jobName, int jobVersion)
     {
-        var job = this.Activation.Coordinator.Jobs.FirstOrDefault(entry => entry.Key.Name == jobName && entry.Key.Version == jobVersion);
+        var job = this.Activation.Coordinator.Jobs.FirstOrDefault((jobName, jobVersion), static (state, entry) => entry.Key.Name == state.jobName && entry.Key.Version == state.jobVersion);
         return job is not null && this.SchemaDigest(job.InputSchema) is { } request && this.SchemaDigest(job.ResultSchema) is { } result
             ? (job.InputSchema, request, job.ResultSchema, result)
             : null;
@@ -415,7 +416,7 @@ internal sealed class ServerProgram
         if (this.Activation.FindWorkflow(run.Workflow) is not { } table
             || !table.Nodes.TryGetValue(node, out var definition)
             || definition.Dispatch is not { } dispatch
-            || this.Activation.Coordinator.Jobs.FirstOrDefault(entry => entry.Key == dispatch.Job) is not { } job)
+            || this.Activation.Coordinator.Jobs.FirstOrDefault(dispatch, static (dispatch, entry) => entry.Key == dispatch.Job) is not { } job)
         {
             return null;
         }
@@ -477,7 +478,7 @@ internal sealed class ServerProgram
         if (this.Activation.FindWorkflow(run.Workflow) is not { } table
             || !table.Nodes.TryGetValue(node, out var definition)
             || definition.Compensation?.Dispatch is not { } dispatch
-            || this.Activation.Coordinator.Jobs.FirstOrDefault(entry => entry.Key == dispatch.Job) is not { } job)
+            || this.Activation.Coordinator.Jobs.FirstOrDefault(dispatch, static (dispatch, entry) => entry.Key == dispatch.Job) is not { } job)
         {
             return null;
         }

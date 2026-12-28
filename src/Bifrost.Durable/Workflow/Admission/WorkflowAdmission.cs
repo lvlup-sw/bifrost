@@ -1,5 +1,6 @@
 using System.Text.Json;
 
+using Bifrost.Collections;
 using Bifrost.Contracts;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
@@ -186,7 +187,7 @@ public sealed partial class DurableCoordinator
 
         string scope = request.Proposed.Scope;
         var activation = activations.Current.Manifest;
-        if (job.Service != activation.Service || !activations.Current.Coordinator.Workflows.Any(flow => flow.Key == key && flow.StateSchema == stateSchema))
+        if (job.Service != activation.Service || !activations.Current.Coordinator.Workflows.Any((key, stateSchema), static (stateArg, flow) => flow.Key == stateArg.key && flow.StateSchema == stateArg.stateSchema))
         {
             return new WorkflowStartResult.Rejected(JobStartFailure.InvalidRequest);
         }

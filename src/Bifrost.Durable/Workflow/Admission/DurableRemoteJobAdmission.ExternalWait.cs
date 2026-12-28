@@ -1,3 +1,4 @@
+using Bifrost.Collections;
 using Bifrost.Contracts;
 
 using Bifrost.Durable.Workflow.Supervisor;
@@ -57,7 +58,7 @@ internal sealed partial class DurableRemoteJobAdmission : IDurableExternalWaitHi
         var launches = await SqlSupervisorAndBatchStore.ListLaunchesByWorkAsync(
             connection, tx, documents.Options.DatabaseSchemaName, workId, after, limit + 1, requireWaitUntil: true, cancellationToken);
         var intent = visit.Document.Visit.Intent;
-        if (launches.Any(entry => entry.Request.Address != intent.Address || entry.Request.LaunchId != entry.Id))
+        if (launches.Any(intent, static (intent, entry) => entry.Request.Address != intent.Address || entry.Request.LaunchId != entry.Id))
         {
             throw new InvalidOperationException("A retained external wait belongs to another workflow visit.");
         }

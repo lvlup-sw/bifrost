@@ -9,6 +9,7 @@ using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
+using Bifrost.Collections;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Effects;
 using Bifrost.Durable.Workflow.Recovery;
@@ -141,7 +142,7 @@ internal sealed record InferenceCompletion(
             intent.Run.ActivationId != this.Admission.ActivationId ||
             intent.Executable != this.Admission.Executable || intent.ResultSchema != this.Admission.ResultSchema ||
             this.Activations.Find(this.Admission.ActivationId) is not { } activation ||
-            activation.Manifest.Workers.SingleOrDefault(worker => worker.Job == intent.Job) != intent.Executable ||
+            activation.Manifest.Workers.SingleOrDefault(intent, static (intent, worker) => worker.Job == intent.Job) != intent.Executable ||
             this.Candidate.Job != new CompiledJobIdentity(activation.Manifest.Service, intent.Job.Name, intent.Job.Version) ||
             !Fits(this.Candidate.Actor, 256) ||
             !this.MatchesPinnedSettings(activation.Manifest.EffectiveSettings, intent, out var retrieval) ||
@@ -184,9 +185,9 @@ internal sealed record InferenceCompletion(
             retrieval = new(index, profile, model);
         }
 
-        return this.Candidate.Evidence.All(item => item is not null && Fits(item.Source, 512) && Fits(item.Revision, 512) &&
+        return this.Candidate.Evidence.All((profile, index, model), static (state, item) => item is not null && Fits(item.Source, 512) && Fits(item.Revision, 512) &&
             item.Sha256 is { Length: 64 } && item.Sha256.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f') &&
-            item.RetrievalProfile == profile && item.IndexVersion == index && item.RetrievalModel == model);
+            item.RetrievalProfile == state.profile && item.IndexVersion == state.index && item.RetrievalModel == state.model);
     }
 
     private const int MaxCachedManifestSets = 256;

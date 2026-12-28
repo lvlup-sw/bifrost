@@ -4,6 +4,7 @@ using System.Text.Json.Serialization;
 #if BIFROST_ANALYZER
 namespace Bifrost.Generators.ServiceModel;
 #else
+using Bifrost.Collections;
 using Bifrost.Models;
 
 namespace Bifrost.Services.Routes;
@@ -74,6 +75,6 @@ public sealed class ApprovalReviewContract
     public ApprovalDecision DecisionFor(string optionId) => Resolve(Options, optionId);
 
     internal static ApprovalDecision Resolve(ImmutableArray<ApprovalReviewOption> options, string optionId) =>
-        options.SingleOrDefault(option => option.OptionId == optionId)?.Decision
+        options.SingleOrDefault(optionId, static (optionId, option) => option.OptionId == optionId)?.Decision
         ?? throw new ArgumentException("Unknown approval option ID.", nameof(optionId));
 }

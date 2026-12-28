@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Text;
 using System.Text.Json.Serialization.Metadata;
 
+using Bifrost.Collections;
 using Bifrost.Services;
 
 namespace Bifrost.Execution;
@@ -113,7 +114,7 @@ internal static class BatchRules
     {
         if (results.IsDefault) return false;
         var missing = expected.ToHashSet();
-        return results.Length == missing.Count && results.All(item => item is not null && missing.Remove(item.Id) &&
+        return results.Length == missing.Count && results.All(missing, static (missing, item) => item is not null && missing.Remove(item.Id) &&
             item.Disposition is >= BatchDisposition.Succeeded and <= BatchDisposition.ReviewRequired && item.Reason is not { Length: > 512 } && item.Reason?.Contains('\0') != true);
     }
 }

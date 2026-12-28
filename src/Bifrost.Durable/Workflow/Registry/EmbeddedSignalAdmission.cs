@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.Text;
+using Bifrost.Collections;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Execution.Continuation;
 using Bifrost.Execution.Portable;
@@ -86,6 +87,6 @@ internal static class EmbeddedSignalAdmission
     /// <summary>Gives the digest of a schema that the program of an activation pins, or null.</summary>
     private static string? SchemaDigest(WorkflowActivation activation, string schema) =>
         activation.PortableService?.Graph.Schemas is { IsDefault: false } schemas
-            ? schemas.FirstOrDefault(entry => string.Equals(entry.Id, schema, StringComparison.Ordinal))?.Digest
+            ? schemas.FirstOrDefault(schema, static (schema, entry) => string.Equals(entry.Id, schema, StringComparison.Ordinal))?.Digest
             : null;
 }

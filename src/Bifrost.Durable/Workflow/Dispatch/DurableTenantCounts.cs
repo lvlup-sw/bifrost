@@ -1,5 +1,6 @@
 using System.Data;
 
+using Bifrost.Collections;
 using Bifrost.Contracts;
 
 using Bifrost.Postgres;
@@ -61,7 +62,7 @@ internal sealed class DurableTenantCounts(NpgsqlDataSource dataSource, PostgresA
         ArgumentNullException.ThrowIfNull(job);
         _ = new OperationKey(physicalPool);
         if (job.Service != catalog.Current.Manifest.Service ||
-            !catalog.Activations.Any(activation => activation.Manifest.Workers.Any(worker => worker.Job.Name == job.Job && worker.Job.Version == job.Version)) ||
+            !catalog.Activations.Any(job, static (job, activation) => activation.Manifest.Workers.Any(job, static (job, worker) => worker.Job.Name == job.Job && worker.Job.Version == job.Version)) ||
             !await access.AllowsAsync(principal, job, physicalPool, cancellationToken))
         {
             return null;
