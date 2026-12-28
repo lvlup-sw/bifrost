@@ -49,7 +49,7 @@ Use an in-memory pool for work you can afford to lose on exit. For work that mus
 
 ## Choose a durable host
 
-Both hosts store progress in PostgreSQL. Choose based on where you want your code to run.
+Both hosts use the same PostgreSQL workflow engine. Choose based on where you want your code to run.
 
 - **[Embed Bifrost in your application](docs/src/content/docs/reference/configuration.md)** to run handlers in process. You can [commit an invoice and start its workflow in one transaction](docs/src/content/docs/guide/workflow-consumption.md#commit-with-an-invoice).
 - **[Deploy Bifrost.Server](docs/src/content/docs/guide/server.md)** to let one service own the database. Teams can deploy stateless HTTP/2 workers independently, without giving them database credentials.
@@ -59,9 +59,7 @@ Both hosts store progress in PostgreSQL. Choose based on where you want your cod
   <img src="docs/images/execution-ownership.svg" alt="Embedded Bifrost admits on-demand and scheduled jobs to a bounded pool. A leased handler commits state and outbox messages together. The workflow can wait for approval or dispatch another job." width="960">
 </picture>
 
-**What's coming in [4.2.0](CHANGELOG.md#unreleased)**
-
-Both hosts use the same PostgreSQL workflow engine on `main`. You can [define a portable workflow](docs/src/content/docs/guide/server.md#publish-and-run-a-portable-workflow) in C# or with the [TypeScript SDK in this checkout](contracts/sdk/README.md). A running workflow keeps its original definition when you publish a new version.
+You can [define a portable workflow](docs/src/content/docs/guide/server.md#publish-and-run-a-portable-workflow) in C# or [TypeScript](contracts/sdk/README.md) and run it on either host. When you update the workflow, new runs use the new definition. Runs already in progress keep the definition they started with.
 
 Hosts stay running by default. With [on-demand hosting](docs/operations/on-demand-hosting.md), an external controller can stop an idle host and wake it when work is due.
 
@@ -90,7 +88,7 @@ Add packages as the service grows.
 
 The [package reference](docs/src/content/docs/reference/packages.md) covers Aspire, the Inspector, knowledge and MCP tools, contracts, and the schema and recovery tools.
 
-**Planning an upgrade from 4.1.0 to 4.2.0?** Finish or cancel runs stored in Marten documents before the [database migration](docs/operations/service-release.md#cut-over-from-410-to-420). The two host versions cannot share a database. Pair `LevelUp.Bifrost` 4.2.0 with `LevelUp.Bifrost.Contracts` 0.32.0. The [upgrade notes](docs/handoffs/2026-12-27-package-contents-consumer-upgrade.md) cover the priority queue move and the removal of `Bifrost.Rag`.
+If you store workflow runs in Marten documents, finish or cancel them before [migrating to the PostgreSQL workflow engine](docs/handoffs/2026-12-19-portable-workflows-consumer-upgrade.md). Check the [package compatibility notes](docs/handoffs/2026-12-27-package-contents-consumer-upgrade.md) before updating the runtime and contracts together.
 
 ## Choose a dispatch policy
 
