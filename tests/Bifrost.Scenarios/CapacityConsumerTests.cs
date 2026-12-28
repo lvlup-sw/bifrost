@@ -54,7 +54,7 @@ public sealed class CapacityConsumerTests
             await Assert.That(host.ReadPoolConcurrency("render").Active).IsEqualTo(10);
             for (int i = 0; i < 2; ++i)
             {
-                if (mode == CapacityMode.Elastic) gates[i].SetResult();
+                ProcessGates(mode, gates, i);
                 await starts[13 + i].Task.WaitAsync(Timeout);
                 await Assert.That(starts[12].Task.IsCompleted).IsFalse();
             }
@@ -66,6 +66,11 @@ public sealed class CapacityConsumerTests
         {
             foreach (var gate in gates) gate.TrySetResult();
             await Task.WhenAll(all).WaitAsync(Timeout);
+        }
+
+        static void ProcessGates(CapacityMode mode, TaskCompletionSource[] gates, int i)
+        {
+            if (mode == CapacityMode.Elastic) gates[i].SetResult();
         }
     }
 }

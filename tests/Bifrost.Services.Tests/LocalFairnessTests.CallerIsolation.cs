@@ -50,6 +50,27 @@ public sealed partial class LocalFairnessTests
 
         try
         {
+            await ProcessDispatcherAsync(repeatCallerGroup, deadline, cancelledCaller, saturated, release, starts, dispatcher, tickets);
+        }
+        finally
+        {
+            release.TrySetResult();
+            dispatcher.SetPoolConcurrencyTarget("documents", workers);
+            await dispatcher.DisposeAsync().AsTask().WaitAsync(Timeout);
+        }
+
+        int CallerKind(int index) => (repeatCallerGroup ? index % 16 : index) % 3;
+
+        async ValueTask ProcessDispatcherAsync(
+            bool repeatCallerGroup,
+            CancellationTokenSource deadline,
+            CancellationTokenSource cancelledCaller,
+            TaskCompletionSource saturated,
+            TaskCompletionSource release,
+            int[] starts,
+            LocalDispatcher dispatcher,
+            Task<int>[] tickets)
+        {
             dispatcher.SetPoolConcurrencyTarget("documents", workers);
             await saturated.Task.WaitAsync(deadline.Token);
             dispatcher.SetPoolConcurrencyTarget("documents", 0);
@@ -61,9 +82,7 @@ public sealed partial class LocalFairnessTests
             {
                 if (CallerKind(i) == 0)
                 {
-                    var error = await Assert.ThrowsAsync<OperationCanceledException>(() => tickets[i].WaitAsync(deadline.Token));
-                    await Assert.That(error!.CancellationToken).IsEqualTo(cancelledCaller.Token);
-                    await Assert.That(starts[i]).IsEqualTo(atCancellation[i]);
+                    await VerifyProcessDispatcherAsync(deadline, cancelledCaller, starts, tickets, atCancellation, i);
                 }
                 else
                 {
@@ -73,14 +92,19 @@ public sealed partial class LocalFairnessTests
             }
 
             await Assert.That(dispatcher.ReadTenantPending("documents", "tenant")).IsEqualTo(0);
-        }
-        finally
-        {
-            release.TrySetResult();
-            dispatcher.SetPoolConcurrencyTarget("documents", workers);
-            await dispatcher.DisposeAsync().AsTask().WaitAsync(Timeout);
-        }
 
-        int CallerKind(int index) => (repeatCallerGroup ? index % 16 : index) % 3;
+            static async ValueTask VerifyProcessDispatcherAsync(
+                CancellationTokenSource deadline,
+                CancellationTokenSource cancelledCaller,
+                int[] starts,
+                Task<int>[] tickets,
+                int[] atCancellation,
+                int i)
+            {
+                var error = await Assert.ThrowsAsync<OperationCanceledException>(() => tickets[i].WaitAsync(deadline.Token));
+                await Assert.That(error!.CancellationToken).IsEqualTo(cancelledCaller.Token);
+                await Assert.That(starts[i]).IsEqualTo(atCancellation[i]);
+            }
+        }
     }
 }

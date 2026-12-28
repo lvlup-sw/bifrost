@@ -1,4 +1,5 @@
 using Bifrost.Contracts;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Npgsql;
@@ -56,8 +57,8 @@ internal static class PerItemResourceProof
         release();
         await Succeeded(held);
         await Succeeded(waiting);
-        await using var read = new NpgsqlConnection(database);
-        await read.OpenAsync(ct);
+        await using var readScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(database, ct);
+        var read = readScope.Connection;
         await using var check = new NpgsqlCommand($"""
             SELECT (SELECT count(*)=2 AND count(DISTINCT encode(convert_to(dependency_key,'UTF8'),'hex'))=2
                 FROM bifrost_allocation.dependency_bucket WHERE service_schema=$7 AND dependency_key IN ($1,$2))
@@ -68,7 +69,8 @@ internal static class PerItemResourceProof
                 FROM bifrost_allocation.intent i JOIN bifrost_allocation.visit_record v ON v.service_schema=$7 AND v.invocation_id=i.invocation_id
                 JOIN bifrost_allocation.supervisor_launch l ON l.service_schema=$7 AND l.work_id=i.work_id WHERE i.pool=$6)
             """, read);
-        foreach (var value in new object[]{first, second, held, waiting, independent, pool, pool + "doc"}) check.Parameters.AddWithValue(value);
+        PgParamBuilder.For(check.Parameters)
+            .Text(first).Text(second).Uuid(held).Uuid(waiting).Uuid(independent).Text(pool).Text(pool + "doc");
         if (await check.ExecuteScalarAsync(ct) is not true) throw new InvalidOperationException("Stored resource bytes, launch or logical declaration changed.");
         await after.StopAsync(ct);
         await producer.StopAsync(ct);

@@ -42,18 +42,24 @@ public sealed class OperationConsumerTests
             {
                 input = await context.RunAsync($"page-{i}", dependency, SyncApiJson.Default.String, async ct =>
                 {
-                    if (Interlocked.Increment(ref sends) == 1)
-                    {
-                        firstSend.SetResult();
-                        await duplicate.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
-                    }
-
+                    await SynchronizeFirstSendAsync(ct);
                     return input + ".";
                 }, "supplier.page.v1", token);
             }
 
             return input;
         }).Build();
+        async Task SynchronizeFirstSendAsync(CancellationToken token)
+        {
+            if (Interlocked.Increment(ref sends) != 1)
+            {
+                return;
+            }
+
+            firstSend.SetResult();
+            await duplicate.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+        }
+
         var limits = new Dictionary<string, LocalPoolLimits>
         {
             ["work"] = new()

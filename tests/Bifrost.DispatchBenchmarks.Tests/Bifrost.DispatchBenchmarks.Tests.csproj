@@ -10,9 +10,11 @@
   <Import Project="../../benchmarks/engines/postgres-dispatch/Shared/Suite.props" />
 
   <ItemGroup>
+    <Compile Include="../../src/Shared/Buffers/PooledArrayLease.cs" Link="Shared/PooledArrayLease.cs" />
     <PackageReference Include="Npgsql" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
     <PackageReference Include="TUnit" />
   </ItemGroup>
-
+  <Import Project="../../src/Shared/Buffers/Utf8Sha256.props" />
+  <Import Project="../../src/Shared/Postgres/Consumer.props" />
 </Project>

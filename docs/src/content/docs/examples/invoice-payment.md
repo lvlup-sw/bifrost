@@ -90,16 +90,13 @@ internal static async Task<WorkflowRunId> SaveAndStartAsync(
         throw new InvalidOperationException("Invoice admission failed.");
     }
 
-    await using var insert = new NpgsqlCommand(
-        "INSERT INTO invoices (id, run_id) VALUES ($1, $2)", connection, transaction);
-    insert.Parameters.AddWithValue(invoice.Id);
-    insert.Parameters.AddWithValue(accepted.Id.Value);
-    await insert.ExecuteNonQueryAsync(ct);
-    await transaction.CommitAsync(ct);
+    await InsertAndCommitAsync(connection, transaction, invoice.Id, accepted.Id.Value, ct);
     await accepted.AfterCommitAsync();
     return accepted.Id;
 }
 ```
+
+The application helper `InsertAndCommitAsync` runs `INSERT INTO invoices (id, run_id) VALUES ($1, $2)` in the supplied transaction. It binds both IDs as PostgreSQL `text` and then awaits `transaction.CommitAsync(ct)`.
 
 Call `AfterCommitAsync()` only after confirmed commit. If the connection drops during commit, check the invoice row before retrying. Reuse the original input and delivery key to recover an authorized start.
 

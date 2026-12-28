@@ -1,5 +1,6 @@
 using Bifrost.Contracts;
 using Bifrost.Durable;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Bifrost.Durable.Workflow.Supervisor;
@@ -27,14 +28,14 @@ internal static class DurableScalingBacklog
             new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct },
             async (i, _) => { await SubmitAsync("alice", i); });
 
-        await using var connection = new NpgsqlConnection(database);
-        await connection.OpenAsync(ct);
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(database, ct);
+        var connection = connectionScope.Connection;
         await using var scope = services.CreateAsyncScope();
         var supervisor = scope.ServiceProvider.GetRequiredService<AttemptSupervisor>();
         foreach (var id in claims)
         {
             await using var lookup = new NpgsqlCommand("SELECT tenant,scope,generation,invocation_id FROM bifrost_allocation.intent WHERE work_id=$1", connection);
-            lookup.Parameters.AddWithValue(id);
+            PgParamBuilder.For(lookup.Parameters).Uuid(id);
             DispatchAddress address;
             await using (var row = await lookup.ExecuteReaderAsync(ct))
             {

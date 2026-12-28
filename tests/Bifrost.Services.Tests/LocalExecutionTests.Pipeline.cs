@@ -482,11 +482,13 @@ public sealed partial class LocalExecutionTests
         {
             InstrumentPublished = (instrument, owner) =>
             {
-                if (instrument.Meter.Name == "Bifrost.Execution")
+                if (instrument.Meter.Name != "Bifrost.Execution")
                 {
-                    units[instrument.Name] = instrument.Unit;
-                    owner.EnableMeasurementEvents(instrument);
+                    return;
                 }
+
+                units[instrument.Name] = instrument.Unit;
+                owner.EnableMeasurementEvents(instrument);
             },
         };
         listener.SetMeasurementEventCallback<long>((instrument, value, tags, _) =>

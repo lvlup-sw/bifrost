@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using Bifrost.Contracts;
 using Bifrost.Durable;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -271,19 +272,20 @@ internal static class NamedDependencies
         }
 
         provider.BeforeLookup = null;
-        await using var inspection = new NpgsqlConnection(database);
-        await inspection.OpenAsync(ct);
+        await using var inspectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(database, ct);
+        var inspection = inspectionScope.Connection;
         await using var interrupted = new NpgsqlCommand("""
             SELECT payload->>'DependencyWakeLease', dependency_wake_until
             FROM bifrost_allocation.supervisor_launch
             WHERE service_schema = $1 AND launch_id = $2 AND dependency_held
             """, inspection);
-        interrupted.Parameters.AddWithValue(partition + "doc");
-        interrupted.Parameters.AddWithValue(interruptedLaunch);
+        PgParamBuilder.For(interrupted.Parameters)
+            .Text(partition + "doc")
+            .Uuid(interruptedLaunch);
         string previousLease;
         await using (var reader = await interrupted.ExecuteReaderAsync(ct))
         {
-            if (!await reader.ReadAsync(ct) || reader.IsDBNull(0) || reader.IsDBNull(1))
+            if (!await reader.ReadAsync(ct) || PgRowReader.Over(reader).IsNull(0) || PgRowReader.Over(reader).IsNull(1))
             {
                 throw new InvalidOperationException("Shutdown did not interrupt a committed claim-only wake.");
             }
@@ -323,8 +325,9 @@ internal static class NamedDependencies
         await using var takeover = new NpgsqlCommand(
             "SELECT payload->>'DependencyWakeLease' FROM bifrost_allocation.supervisor_launch WHERE service_schema = $1 AND launch_id = $2",
             inspection);
-        takeover.Parameters.AddWithValue(partition + "doc");
-        takeover.Parameters.AddWithValue(interruptedLaunch);
+        PgParamBuilder.For(takeover.Parameters)
+            .Text(partition + "doc")
+            .Uuid(interruptedLaunch);
         while (await takeover.ExecuteScalarAsync(ct) as string == previousLease)
         {
             await Task.Delay(40, ct);
@@ -337,7 +340,7 @@ internal static class NamedDependencies
             await gate.ExecuteNonQueryAsync(ct);
             await SubmitAsync(recovered, retained, 8);
             await using var claimed = new NpgsqlCommand("SELECT EXISTS(SELECT 1 FROM bifrost_allocation.intent WHERE work_id=$1 AND lease_id IS NOT NULL)", inspection, locked);
-            claimed.Parameters.AddWithValue(submitted[^1].Work);
+            PgParamBuilder.For(claimed.Parameters).Uuid(submitted[^1].Work);
             while (await claimed.ExecuteScalarAsync(ct) is not true) await Task.Delay(30, ct);
             await SubmitAsync(recovered, claimOnly, 9);
             await StartedAsync(9);
@@ -363,8 +366,9 @@ internal static class NamedDependencies
               ON l.service_schema = b.service_schema AND l.work_id = $2
             WHERE b.service_schema = $1 AND b.dependency_key = 'renderer'
             """, inspection);
-        debit.Parameters.AddWithValue(partition + "doc");
-        debit.Parameters.AddWithValue(submitted.Single(row => row.Input == 8).Work);
+        PgParamBuilder.For(debit.Parameters)
+            .Text(partition + "doc")
+            .Uuid(submitted.Single(row => row.Input == 8).Work);
         if (await debit.ExecuteScalarAsync(ct) is not true)
         {
             throw new InvalidOperationException("Dependency debit and launch reservation used different database timestamps.");
@@ -537,8 +541,8 @@ internal static class NamedDependencies
             await history.ExecuteNonQueryAsync(ct);
         }
 
-        await using var shared = new NpgsqlConnection(database);
-        await shared.OpenAsync(ct);
+        await using var sharedScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(database, ct);
+        var shared = sharedScope.Connection;
         var scratch = "u" + Guid.NewGuid().ToString("N");
         await using (var create = new NpgsqlCommand($"CREATE DATABASE {scratch}", shared))
         {
@@ -548,13 +552,13 @@ internal static class NamedDependencies
         var ownerConnection = new NpgsqlConnectionStringBuilder(database) { Database = scratch }.ConnectionString;
         var runtimeConnection = new NpgsqlConnectionStringBuilder(restricted) { Database = scratch }.ConnectionString;
         var tables = new[] { "dependency_bucket", "dependency_transition" };
-        await using (var admin = new NpgsqlConnection(ownerConnection))
+        await using (var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(ownerConnection, ct))
         {
-            await admin.OpenAsync(ct);
+            var admin = adminScope.Connection;
             await using (var install = await admin.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, ct))
             {
                 await Bifrost.Schema.SchemaMigrator.ApplyAsync("allocator", PreQuotaStore, install, ct);
-                await install.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(install, ct);
             }
 
             foreach (var table in tables)
@@ -572,9 +576,9 @@ internal static class NamedDependencies
             }
 
             await GrantAsync(admin);
-            await using (var runtime = new NpgsqlConnection(runtimeConnection))
+            await using (var runtimeScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(runtimeConnection, ct))
             {
-                await runtime.OpenAsync(ct);
+                var runtime = runtimeScope.Connection;
                 foreach (var table in tables)
                 {
                     await using var check = new NpgsqlCommand($"SELECT has_table_privilege(current_user, 'bifrost_allocation.{table}', 'INSERT') AND NOT has_schema_privilege(current_user, '{partition}doc', 'CREATE')", runtime);
