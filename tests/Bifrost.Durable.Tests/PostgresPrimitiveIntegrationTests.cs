@@ -101,6 +101,35 @@ public sealed class PostgresPrimitiveIntegrationTests
     }
 
     [Test]
+    public async Task PreparedArraySlotsDetachTheirRentalAndAcceptShorterExecutions()
+    {
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
+        await using var source = CreatePool(database.ConnectionString);
+        await using var session = await WorkflowConnectionScope.OpenAsync(source);
+        await using var command = new NpgsqlCommand("SELECT cardinality($1) * $2 + ($1)[1]", session.Connection);
+        var argument = PgParamBuilder.For(command.Parameters).AddReusableColumn<int>(NpgsqlDbType.Integer);
+        var multiplier = PgParamBuilder.For(command.Parameters).AddReusable(NpgsqlDbType.Integer, 10);
+        await command.PrepareAsync();
+        using (var initial = PgParamBuilder.For(command.Parameters).BindColumn<int>(0, 3))
+        {
+            initial[0] = 1;
+            initial[1] = 2;
+            initial[2] = 3;
+            await Assert.That(await command.ExecuteScalarAsync()).IsEqualTo(31);
+        }
+
+        await Assert.That(argument.TypedValue.Count).IsZero();
+        multiplier.TypedValue = 20;
+        using (var shorter = PgParamBuilder.For(command.Parameters).BindColumn<int>(0, 1))
+        {
+            shorter[0] = 7;
+            await Assert.That(await command.ExecuteScalarAsync()).IsEqualTo(27);
+        }
+
+        await Assert.That(argument.TypedValue.Count).IsZero();
+    }
+
+    [Test]
     public async Task BatchParametersKeepSeparateColumnsAfterTheBorrowedViewsEnd()
     {
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
