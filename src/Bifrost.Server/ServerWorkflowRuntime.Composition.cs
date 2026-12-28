@@ -398,19 +398,20 @@ public sealed partial class ServerWorkflowRuntime
     /// <returns>True when the row is for a parent that waits for children or for a join.</returns>
     private async ValueTask<bool> TryWakeParentAsync(WorkflowKernel.DueSleepCursor due, CancellationToken cancellationToken)
     {
-        if (await this.ResolveProgramAsync(due.Tenant, due.Run.DeploymentId, due.Run.GraphDigest, cancellationToken) is not { } program)
+        if (!ServerProgramPlanner.IsProgramDeployment(due.Run.DeploymentId))
         {
             return false;
         }
 
         var stored = await this.kernel.ReadRunSnapshotAsync(
             KeyOf(due.Tenant, due.Run.WorkflowName, due.Run.WorkflowVersion, due.Run.Scope), callerTransaction: null, cancellationToken);
-        if (stored is null || !IsWaitingParent(stored))
+        if (stored is null || !IsWaitingParent(stored) ||
+            await this.ResolveProgramAsync(due.Tenant, stored.DeploymentId, stored.GraphDigest, cancellationToken) is not { } program)
         {
             return false;
         }
 
-        var run = due.Run with { Generation = stored.Generation.Value };
+        var run = due.Run.PinnedAs(stored);
         var identity = program.Run(run.Scope, run.Generation, run.WorkflowName, run.WorkflowVersion);
         var (wake, transition, refill, rollback) = this.PlanParentWake(program, run, identity, stored, DeserializeStoredStateEnvelope(stored.StateJson!)!);
         if (transition is not null)
@@ -479,12 +480,12 @@ public sealed partial class ServerWorkflowRuntime
         WorkflowKernel.DueSleepCursor due, WorkflowKernel.RunSnapshot stored, CancellationToken cancellationToken)
     {
         if (!IsWaitingParent(stored) ||
-            await this.ResolveProgramAsync(due.Tenant, due.Run.DeploymentId, due.Run.GraphDigest, cancellationToken) is not { } program)
+            await this.ResolveProgramAsync(due.Tenant, stored.DeploymentId, stored.GraphDigest, cancellationToken) is not { } program)
         {
             return null;
         }
 
-        var run = due.Run with { Generation = stored.Generation.Value };
+        var run = due.Run.PinnedAs(stored);
         var identity = program.Run(run.Scope, run.Generation, run.WorkflowName, run.WorkflowVersion);
         var (wake, transition, _, _) = this.PlanParentWake(program, run, identity, stored, DeserializeStoredStateEnvelope(stored.StateJson!)!);
         if (wake is null || transition is not { EndsFailed: false, FollowsInput: false })

@@ -7,6 +7,7 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using Bifrost.Server.Sdk;
+using Bifrost.Tests.Shared;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
@@ -33,7 +34,8 @@ public sealed partial class ServerDeploymentRegistryTests
     {
         await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
         var attempts = new ConcurrentQueue<int>();
-        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelled = new DeterministicLatch();
+        var release = new DeterministicLatch();
         await using var worker = await StartRetryWorkerAsync(async (context, ct) =>
         {
             attempts.Enqueue(context.Attempt);
@@ -42,8 +44,8 @@ public sealed partial class ServerDeploymentRegistryTests
                 return;
             }
 
-            using var registration = ct.Register(() => cancelled.TrySetResult());
-            await Task.Delay(TimeSpan.FromSeconds(6), ignoresItsToken ? CancellationToken.None : ct);
+            _ = ct.Register(cancelled.Release);
+            await release.WaitAsync(TimeSpan.FromSeconds(60), ignoresItsToken ? CancellationToken.None : ct);
         });
         await using var server = await StartRetryHostAsync(db.ConnectionString, worker, Flow(
             "timed-flow",
@@ -56,14 +58,22 @@ public sealed partial class ServerDeploymentRegistryTests
                 string.Create(CultureInfo.InvariantCulture, $"\"timeout\":\"PT1S\",\"retry\":{{\"maxAttempts\":{maxAttempts},\"delay\":\"PT0S\"}}"))));
         var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
 
-        await runtime.StartWorkflowAsync(PortableTenant, PortableStart("timed-flow", "late", count: 5));
-        var finished = await AttachAsync(runtime, "timed-flow", "late");
+        ServerWorkflowSnapshot finished;
+        try
+        {
+            await runtime.StartWorkflowAsync(PortableTenant, PortableStart("timed-flow", "late", count: 5));
+            finished = await AttachAsync(runtime, "timed-flow", "late");
+            await cancelled.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        finally
+        {
+            release.Release();
+        }
 
         await Assert.That(finished.Status).IsEqualTo(maxAttempts == 1 ? ServerWorkflowRunStatus.Failed : ServerWorkflowRunStatus.Succeeded)
             .Because(await DecisionFailuresAsync(db.ConnectionString));
         await Assert.That(StateCount(finished)).IsEqualTo(maxAttempts == 1 ? 0 : 6);
         await Assert.That(attempts.ToArray()).IsEquivalentTo(Enumerable.Range(1, maxAttempts));
-        await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(10));
         await AssertNothingIsHeldAsync(db.ConnectionString);
     }
 

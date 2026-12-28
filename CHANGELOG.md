@@ -72,6 +72,9 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 - `Bifrost.Server` runs the step after a step with an external effect. Before, that step had attempt 0, the worker was not called, and the run stayed `Running`.
 - An undo of a rollback runs one time when the plan of the next undo fails. The review keeps the finished undo in the compensation ledger, and a run whose rollback started cannot migrate to another definition. Before, a migration ran the finished undo again. (#657)
 - A due wait that fails each evaluation does not stop the recovery sweep of `Bifrost.Server`. The sweep ends its pass and then reports the wait. The stop of the host waits for the detached work of its kernels. (#657)
+- `Bifrost.Server` does not begin a step whose deadline passes while the step before it commits. The step fails with the reason `DeadlineElapsed`, and the rollback undoes the step that just succeeded. Before, the late step ran. (#657)
+- A parent that an operator moves to another definition just before it wakes goes on with the new definition, on both hosts. Before, its next step could come from the old definition. (#657)
+- When the shared commit of a page of due waits fails and its items commit one at a time, or when a page takes more than one commit, each granted step starts directly after its own commit, on both hosts. Before, it started after the last commit of the page, when its lease could be over. (#657)
 - Seven alert rules for portable workflows are in `docs/operations/portable-alerts.json`: queue age, overdue timers, missing programs, open reviews, relay lag, stale results and cache evictions.
 - The original portable benchmark controls are `portable`, `approval`, `signal`, `crosspool`, `tsworker` and `mtls`.
 

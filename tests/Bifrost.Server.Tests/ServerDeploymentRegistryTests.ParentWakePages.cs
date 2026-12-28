@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.Text.Json;
+using Bifrost.Durable.Workflow.Registry;
 using Bifrost.Tests.Shared;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
@@ -59,6 +60,58 @@ public sealed partial class ServerDeploymentRegistryTests
 
         await Assert.That(counter.Count("read_workflow_snapshots_v1(") - reads).IsEqualTo(1L);
         await Assert.That(counter.Count("apply_wait_inputs_v1(") - applies).IsEqualTo(1L);
+        await AssertNothingIsHeldAsync(db.ConnectionString);
+    }
+
+    /// <summary>
+    /// Parents move to another program after the claim of their run-ready rows and before the server reads them. Each parent
+    /// goes on with the program that it has now, in a page of two and alone.
+    /// </summary>
+    /// <remarks>The trigger moves the runs in the claim, which returns the program that each run had before it.</remarks>
+    [Test]
+    [Arguments(1)]
+    [Arguments(2)]
+    public async Task AParentThatMovesAfterItsClaimGoesOnWithItsNewProgram(int parents)
+    {
+        await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
+        await using var worker = await StartCompositionWorkerAsync(static (_, _) => ValueTask.CompletedTask);
+        string flow = SubworkflowFlow(asEntry: true);
+        string after = Dispatch("after", "finish", "finish", Result());
+        var target = PortableProgram(flow.Replace(after, Dispatch("after", "finish", "finish", SetCount(Integer(99))), StringComparison.Ordinal));
+        await using var server = await StartRetryHostAsync(db.ConnectionString, worker, flow);
+        await PublishAsync(server.BaseUri, target);
+        var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        await HoldReadyParentsAsync(db.ConnectionString);
+        string[] scopes = [.. Enumerable.Range(0, parents).Select(static index => $"moved-{index}")];
+        foreach (string scope in scopes)
+        {
+            await runtime.StartWorkflowAsync(PortableTenant, PortableStart("parent-flow", scope, count: 5));
+        }
+
+        await WaitForCountAsync(db.ConnectionString, ReadyParents, parents);
+        await DropReadyHoldAsync(db.ConnectionString);
+        await ExecuteCommandAsync(db.ConnectionString, $$"""
+            CREATE FUNCTION public.move_claimed_parent() RETURNS trigger LANGUAGE plpgsql AS $move$
+            BEGIN
+                UPDATE bifrost_server.workflow_run
+                SET deployment_id = '{{ServerProgramPlanner.DeploymentOf(target.Digest)}}', graph_digest = '{{target.Digest}}'
+                WHERE tenant = NEW.tenant AND workflow_name = NEW.workflow_name AND scope = NEW.scope;
+                RETURN NULL;
+            END $move$;
+            UPDATE bifrost_server.workflow_queue SET not_before = clock_timestamp() - interval '1 second' WHERE queue_kind = 6;
+            CREATE TRIGGER move_claimed_parent AFTER UPDATE ON bifrost_server.workflow_queue FOR EACH ROW
+                WHEN (NEW.queue_kind = 6 AND NEW.not_before > OLD.not_before) EXECUTE FUNCTION public.move_claimed_parent();
+            """);
+        await runtime.DrainDueTimedWaitsAsync(CancellationToken.None);
+
+        foreach (string scope in scopes)
+        {
+            var finished = await AttachAsync(runtime, "parent-flow", scope);
+            await Assert.That(finished.GraphDigest).IsEqualTo(target.Digest).Because("the claim moved the run");
+            await Assert.That(finished.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded).Because(await DecisionFailuresAsync(db.ConnectionString));
+            await Assert.That(StateCount(finished)).IsEqualTo(99).Because(scope);
+        }
+
         await AssertNothingIsHeldAsync(db.ConnectionString);
     }
 

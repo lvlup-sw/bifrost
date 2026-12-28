@@ -59,6 +59,31 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     /// <summary>
+    /// The claims of a page name a deployment and a generation that the parents do not have now, as when an operator moved
+    /// them after the claim. Each parent goes on with the pins of its snapshot, also a parent that is served alone.
+    /// </summary>
+    /// <returns>A task that completes when the test ends.</returns>
+    [Test]
+    public async Task ParentsThatMovedAfterTheirClaimGoOnWithTheirStoredPins()
+    {
+        await using var page = await TimedPage.StartAsync();
+        var parents = await page.ParkParentsAsync(1, "join-then-work", "child-then-work", "join-then-child");
+        var ready = await page.EndChildrenAndClaimParentsAsync(parents);
+        var stale = ready.ConvertAll(static due => due with
+        {
+            Run = due.Run with { DeploymentId = "earlier-deployment", GraphDigest = "earlier-graph", Generation = due.Run.Generation + 5 },
+        });
+        var failures = new ConcurrentQueue<Exception>();
+
+        await page.ApplyAsync(stale, failures.Enqueue, CancellationToken.None);
+
+        await page.WaitForEndAsync([.. parents.Where(static run => run.Workflow.Name != "join-then-child")]);
+        await page.EndTimersUntilEndAsync([parents.Single(static run => run.Workflow.Name == "join-then-child")]);
+        await Assert.That(failures).IsEmpty();
+        await page.AssertNoPlaceIsHeldAsync();
+    }
+
+    /// <summary>
     /// A join that throws moves its own parent to review, a parent that another session holds waits alone, and a parent whose
     /// successor starts a child, one whose child set refills and one that rolls back keep their own paths. The parents that go
     /// on share one commit before the held parent is free, and no local place is lost.

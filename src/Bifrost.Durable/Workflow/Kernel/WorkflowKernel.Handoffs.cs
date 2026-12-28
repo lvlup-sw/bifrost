@@ -146,7 +146,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 slot.Tenants[i],
                 entry.CurrentGrant.InvocationId,
                 slot.CarrierWorkIds[i],
-                entry.CurrentGrant.AdmittedAt,
+                rotatedAt,
                 nextLease)
             {
                 DirectSingleSlotRunToken = entry.CurrentGrant.DirectSingleSlotRunToken,
@@ -541,7 +541,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         tenants[i],
                         entry.CurrentGrant.InvocationId,
                         carrierWorkIds[i],
-                        entry.CurrentGrant.AdmittedAt,
+                        rotatedAt,
                         nextLease)
                     {
                         DirectSingleSlotRunToken = entry.CurrentGrant.DirectSingleSlotRunToken,

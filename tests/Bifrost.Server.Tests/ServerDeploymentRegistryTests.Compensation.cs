@@ -625,6 +625,58 @@ public sealed partial class ServerDeploymentRegistryTests
     }
 
     /// <summary>
+    /// The deadline of the next step passes after its plan and before the commit of the step that just succeeded. The commit
+    /// keeps the ledger entry of that step and gives the lease on. The next step then does not begin, and the rollback
+    /// undoes the step that succeeded.
+    /// </summary>
+    [Test]
+    public async Task ANextStepWhoseDeadlinePassesDuringTheCommitDoesNotBegin()
+    {
+        await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
+        var calls = new ConcurrentQueue<(string Operation, int Attempt)>();
+        await using var worker = await StartUndoWorkerAsync(calls);
+        DateTimeOffset deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(8);
+        string authored = deadline.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
+        await using var server = await StartRetryHostAsync(db.ConnectionString, worker, Flow(
+            "late-flow",
+            "s0",
+            Dispatch("s0", "late", "finish", Result(), Undo("s0")),
+            Dispatch("late", "finish", "finish", Result()).Replace(FarDeadline, authored, StringComparison.Ordinal)));
+        var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        await using var holder = new NpgsqlConnection(db.ConnectionString);
+        await holder.OpenAsync();
+        await using var hold = await holder.BeginTransactionAsync();
+        var held = new DeterministicLatch();
+        runtime.BeforeStepCommitProbe = async ct =>
+        {
+            if (!held.IsReleased)
+            {
+                await using var lockRuns = new NpgsqlCommand("LOCK TABLE bifrost_server.workflow_run IN ACCESS EXCLUSIVE MODE", holder, hold);
+                await lockRuns.ExecuteNonQueryAsync(ct);
+                held.Release();
+            }
+        };
+
+        await runtime.StartWorkflowAsync(PortableTenant, PortableStart("late-flow", "passed", count: 5));
+        await held.WaitAsync(TimeSpan.FromSeconds(30));
+        await WaitForCountAsync(
+            db.ConnectionString, "SELECT least(count(*), 1) FROM pg_stat_activity WHERE cardinality(pg_blocking_pids(pid)) > 0 AND $1 <> ''", 1);
+        await Assert.That(DateTimeOffset.UtcNow).IsLessThan(deadline).Because("the plan must see a deadline that did not pass");
+        await DeterministicLatch.PollUntilAsync(
+            _ => Task.FromResult(DateTimeOffset.UtcNow > deadline + TimeSpan.FromMilliseconds(200)), TimeSpan.FromSeconds(20));
+        await hold.RollbackAsync();
+        var finished = await AttachAsync(runtime, "late-flow", "passed");
+
+        await Assert.That(calls.Any(static call => call.Operation.StartsWith("late", StringComparison.Ordinal))).IsFalse()
+            .Because(string.Join(' ', calls));
+        await Assert.That(finished.Status).IsEqualTo(ServerWorkflowRunStatus.Failed).Because(await DecisionFailuresAsync(db.ConnectionString));
+        await Assert.That(string.Join(' ', UndoCalls(calls))).IsEqualTo("undo-s0");
+        await Assert.That(await CountAsync(db.ConnectionString, UndoneEntries, PortableTenant)).IsEqualTo(1L);
+        await Assert.That(await CountAsync(db.ConnectionString, PendingEntries, PortableTenant)).IsEqualTo(0L);
+        await AssertNothingIsHeldAsync(db.ConnectionString);
+    }
+
+    /// <summary>
     /// A rollback after an operator restart undoes each effect that the program applied one time. The step at the restart
     /// point keeps its effect identity, so its memo answers and it has one ledger entry. A later step runs again as a new
     /// step with an effect of its own, so its first effect stays in the ledger and the rollback undoes both, newest first.

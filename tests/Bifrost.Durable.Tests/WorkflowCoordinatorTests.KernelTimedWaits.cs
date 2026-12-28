@@ -598,8 +598,11 @@ public sealed partial class WorkflowCoordinatorTests
         await page.InstallTimerFaultAsync("IF fired = 2 THEN RAISE SQLSTATE '40P01'; END IF;");
 
         var failures = new List<Exception>();
-        var answers = await kernel.ApplyWaitInputPageAsync(inputs, options, failures.Add, CancellationToken.None);
+        var published = new List<(int Index, long Fired)>();
+        var answers = await kernel.ApplyWaitInputPageAsync(inputs, options, failures.Add, CancellationToken.None, Publish);
 
+        await Assert.That(published).IsEquivalentTo([(0, 1L), (1, 2L), (2, 3L)], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+            .Because("the host gets each answer after its own commit and before the next call, so a granted step starts in its lease");
         await Assert.That(failures.Count).IsEqualTo(1);
         await Assert.That(answers.Select(static answer => answer!.Code).ToArray()).IsEquivalentTo(
             [WorkflowKernel.WaitInputCode.Duplicate, WorkflowKernel.WaitInputCode.Applied, WorkflowKernel.WaitInputCode.Applied],
@@ -610,6 +613,15 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((long)(await page.Host.ExecuteEffectFixtureSqlAsync(
             "SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1 AND status = 'Running' AND lease_expires_at > clock_timestamp()",
             page.Tenant))!).IsEqualTo(2L);
+
+        void Publish(int index, WorkflowKernel.WaitInputResult answer)
+        {
+            using var connection = page.Host.Database.OpenConnection();
+            using var count = new NpgsqlCommand(
+                "SELECT count(*) FROM bifrost_server.workflow_timer WHERE tenant = $1 AND status = 'Fired'", connection);
+            count.Parameters.AddWithValue(page.Tenant);
+            published.Add((index, (long)count.ExecuteScalar()!));
+        }
     }
 
     /// <summary>A host with timed runs of one tenant, whose timers become due only when the test says so.</summary>

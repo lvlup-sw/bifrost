@@ -995,7 +995,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                     {
                         if (views[index] is { } view && PlanPageableParentWake(host, due, view) is { } plan)
                         {
-                            wakes.Add((due with { RunOriginJson = view.OriginJson }, plan));
+                            wakes.Add((due with { RunOriginJson = view.OriginJson, Run = due.Run.PinnedAs(view) }, plan));
                             continue;
                         }
                     }
@@ -1026,28 +1026,12 @@ internal static partial class EmbeddedWorkflowKernelStore
 
         async Task<IEnumerable<WorkflowKernel.DueSleepCursor>> ApplyGroupAsync(List<(WorkflowKernel.DueSleepCursor Due, KernelInputPlan Plan)> group, string pool)
         {
-            var results = await host.Kernel.ApplyWaitInputPageAsync(
-                group.ConvertAll(static timer => timer.Plan.Input), host.Options(pool, waitForLock: false), reportFailure, cancellationToken);
-
             var applied = new List<(WorkflowKernel.DueSleepCursor Due, KernelInputPlan Plan, KernelInputOutcome Outcome)>(group.Count);
-            for (int index = 0; index < group.Count; index++)
+            var results = await host.Kernel.ApplyWaitInputPageAsync(
+                group.ConvertAll(static timer => timer.Plan.Input), host.Options(pool, waitForLock: false), reportFailure, cancellationToken, StartGranted);
+            foreach (var (_, plan) in group)
             {
-                var (due, plan) = group[index];
-                try
-                {
-                    if (results[index] is { } result && StartGrantedKernelStep(plan, result) is { Applied: true } outcome)
-                    {
-                        applied.Add((due, plan, outcome));
-                    }
-                }
-                catch (Exception error)
-                {
-                    reportFailure(error);
-                }
-                finally
-                {
-                    plan.ReleaseSlot();
-                }
+                plan.ReleaseSlot();
             }
 
             foreach (var (due, plan, outcome) in applied)
@@ -1065,6 +1049,22 @@ internal static partial class EmbeddedWorkflowKernelStore
             }
 
             return group.Where((_, index) => results[index] is { Code: WorkflowKernel.WaitInputCode.Busy }).Select(static item => item.Due);
+
+            void StartGranted(int index, WorkflowKernel.WaitInputResult result)
+            {
+                var (due, plan) = group[index];
+                try
+                {
+                    if (StartGrantedKernelStep(plan, result) is { Applied: true } outcome)
+                    {
+                        applied.Add((due, plan, outcome));
+                    }
+                }
+                catch (Exception error)
+                {
+                    reportFailure(error);
+                }
+            }
         }
 
         Task ConsumeAfterTimerAsync(WorkflowKernel.DueSleepCursor due, KernelInputOutcome outcome) =>
@@ -1083,6 +1083,7 @@ internal static partial class EmbeddedWorkflowKernelStore
     /// <returns>The plan, or null for a row that <see cref="ApplyKernelRunReadyAsync"/> must serve alone.</returns>
     private static KernelInputPlan? PlanPageableParentWake(KernelWaitHost host, WorkflowKernel.DueSleepCursor due, WorkflowKernel.RunSnapshot view)
     {
+        due = due with { Run = due.Run.PinnedAs(view) };
         if (view is not { Status: "Waiting", Node: not null, StateJson: not null, VisitKind: WorkflowKernel.WaitKindChildren or WorkflowKernel.WaitKindFork }
             || PlanKernelParentWakeOrReview(host, IdentityOf(due), view) is not KernelParentWake.Input wake
             || wake.Transition is { Failure: null, NextNode: null, Status: "Failed" }
@@ -1153,12 +1154,14 @@ internal static partial class EmbeddedWorkflowKernelStore
     /// </summary>
     private static async Task ApplyKernelRunReadyAsync(KernelWaitHost host, WorkflowKernel.DueSleepCursor due, CancellationToken cancellationToken)
     {
-        var runIdentity = IdentityOf(due);
         var view = await host.Kernel.ReadRunSnapshotAsync(KeyOf(due.Tenant, due.Run), null, cancellationToken);
         if (view is null || view.Status != "Waiting" || view.Node is null || view.StateJson is null)
         {
             return;
         }
+
+        due = due with { Run = due.Run.PinnedAs(view) };
+        var runIdentity = IdentityOf(due);
 
         if (view.VisitKind == WorkflowKernel.WaitKindSignal && view.NextSignal is { } buffered)
         {

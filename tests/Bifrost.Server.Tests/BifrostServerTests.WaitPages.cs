@@ -7,6 +7,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using Bifrost.Contracts.Generated;
+using Bifrost.Tests.Shared;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
@@ -31,11 +32,17 @@ public sealed partial class BifrostServerTests
         await using var page = await ServerWaitPage.StartAsync(places: 4);
         int running = 0;
         int most = 0;
+        var together = new DeterministicLatch();
         page.Runtime.BeforeWaitEvaluationProbe = async (_, token) =>
         {
             int now = Interlocked.Increment(ref running);
             InterlockedMax(ref most, now);
-            await Task.Delay(20, token);
+            if (now >= 2)
+            {
+                together.Release();
+            }
+
+            await together.WaitAsync(TimeSpan.FromSeconds(30), token);
             Interlocked.Decrement(ref running);
         };
         await page.ParkAsync(Enumerable.Range(0, 24).Select(static index => $"run-{index}"));
@@ -148,10 +155,10 @@ public sealed partial class BifrostServerTests
             lockTimer.Parameters.AddWithValue(ServerWaitPage.Tenant);
             int pid = (int)(await lockTimer.ExecuteScalarAsync(page.Limit))!;
             var sweep = page.Runtime.DrainDueTimedWaitsAsync(stop.Token);
-            while (await page.CountAsync($"SELECT count(*) FROM pg_stat_activity WHERE {pid} = ANY (pg_blocking_pids(pid)) AND $1 <> ''") == 0)
-            {
-                await Task.Delay(10, page.Limit);
-            }
+            await DeterministicLatch.PollUntilAsync(
+                async _ => await page.CountAsync($"SELECT count(*) FROM pg_stat_activity WHERE {pid} = ANY (pg_blocking_pids(pid)) AND $1 <> ''") > 0,
+                TimeSpan.FromSeconds(30),
+                page.Limit);
 
             await stop.CancelAsync();
             await sweep;

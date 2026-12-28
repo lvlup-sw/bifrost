@@ -673,7 +673,7 @@ internal static partial class EmbeddedWorkflowKernelStore
     /// <summary>
     /// Reads the result of one planned input. For a granted lease it starts the step on the reserved place, and in each
     /// other case it gives the place back. A started step owns its place, so the plan forgets it. It awaits nothing, so the
-    /// steps of a page start before the work after the commit.
+    /// steps of a call start before the next call of the page and before the work after the commit.
     /// </summary>
     private static KernelInputOutcome StartGrantedKernelStep(KernelInputPlan plan, WorkflowKernel.WaitInputResult result)
     {

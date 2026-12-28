@@ -73,7 +73,7 @@ The server enforces the two time limits of a dispatch:
 
 A resume and a restart dispatch the step again. The attempts of that dispatch count from one, and the step gets all the attempts of its policy. A step that is resumed after its deadline does not begin, and fails with the reason `DeadlineElapsed`.
 
-A restart from an earlier step does not undo the steps that ran before it. The step at the restart point keeps its effects, so a confirmed effect does not run again. Each later step runs again with an effect of its own, and its first effect stays applied. A rollback after that undoes each applied effect one time, newest first. So the undo of a later step runs two times: one time for each effect. Make the undo of a step act on the result of that step, not on the current state.
+A restart from an earlier step does not undo the steps that ran before it. When `clearMemos` is `false`, which is the default, the step at the restart point keeps its effects, so a confirmed effect does not run again. When `clearMemos` is `true`, that step starts with no effects, so a confirmed effect can run again. Each later step runs again with an effect of its own, and its first effect stays applied. A rollback after that undoes each applied effect one time, newest first. So the undo of a later step runs two times: one time for each effect. Make the undo of a step act on the result of that step, not on the current state.
 
 A fork arm that ended cannot be restarted, and the verb gives 409. The join already has its outcome. Restart the parent from a step before the fork, or start a new run when the parent rolled back.
 

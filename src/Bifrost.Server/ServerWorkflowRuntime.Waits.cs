@@ -1183,7 +1183,7 @@ public sealed partial class ServerWorkflowRuntime
     /// pool then commit in one call, each with the successor of its run.
     /// </summary>
     /// <remarks>
-    /// The granted steps of a call start first, and a busy run gets its next call after the other runs of the call. A timer
+    /// The granted steps of a call start when that call commits, and a busy run gets its next call after the other runs of the call. A timer
     /// that starts children, arms or a rollback needs its own transaction for the input and the start, so it commits alone,
     /// after the calls of the pools. The run-ready rows come last, in pages: one read gives the snapshots of a page, and the
     /// parents that go on after their children or their join share one commit. Each other row is served alone, and so is a
@@ -1326,11 +1326,12 @@ public sealed partial class ServerWorkflowRuntime
             List<(WorkflowKernel.WaitInput Input, DecidedSuccessor Decided)> group, ServerPoolLane lane, Action<int>? leaveBusy = null)
         {
             Exception? fault = null;
+            var started = new Task<bool>?[group.Count];
             var results = await this.kernel.ApplyWaitInputPageAsync(
-                group.ConvertAll(static decision => decision.Input), lane.WaitInputOptions(), error => fault = error, cancellationToken);
+                group.ConvertAll(static decision => decision.Input), lane.WaitInputOptions(), error => fault = error, cancellationToken, StartGranted);
 
             foreach (int index in Enumerable.Range(0, group.Count).OrderBy(index =>
-                results[index] is not { } result || result.Code == WorkflowKernel.WaitInputCode.Busy ? 2 : AppliedOrNull(result)?.Lease is null ? 1 : 0))
+                results[index] is not { } result || result.Code == WorkflowKernel.WaitInputCode.Busy ? 2 : started[index] is null ? 1 : 0))
             {
                 var (input, decided) = group[index];
                 if (results[index] is not { } answer)
@@ -1353,12 +1354,20 @@ public sealed partial class ServerWorkflowRuntime
                 {
                     bool nextWaitsForSignal = busy && leaveBusy is null
                         ? (await this.ApplyDecidedInputAsync(decided, input, cancellationToken)).NextWaitsForSignal
-                        : await this.CompleteDecisionAsync(decided, AppliedOrNull(answer), cancellationToken);
+                        : await (started[index] ?? this.CompleteDecisionAsync(decided, AppliedOrNull(answer), cancellationToken).AsTask());
                     if (nextWaitsForSignal)
                     {
                         offers.Add(decided);
                     }
                 });
+            }
+
+            void StartGranted(int index, WorkflowKernel.WaitInputResult result)
+            {
+                if (AppliedOrNull(result) is { Lease: not null } granted)
+                {
+                    started[index] = this.CompleteDecisionAsync(group[index].Decided, granted, cancellationToken).AsTask();
+                }
             }
         }
 

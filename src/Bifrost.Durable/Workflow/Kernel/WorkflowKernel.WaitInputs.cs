@@ -293,6 +293,10 @@ internal abstract partial class WorkflowKernel
     /// <param name="options">The pool, its limits and the mode of the calls. A part keeps within the byte limit.</param>
     /// <param name="reportFailure">The report of a call that failed. It gets each failure.</param>
     /// <param name="cancellationToken">A token that stops the page.</param>
+    /// <param name="onAnswer">
+    /// Gets the position and the result of each item as soon as its call is committed. A granted lease runs from that commit,
+    /// so a caller starts the step here and not after the last call of the page. It must not throw.
+    /// </param>
     /// <returns>
     /// One result for each item, in the order of <paramref name="inputs"/>. An item with no answer has a null result.
     /// </returns>
@@ -317,7 +321,8 @@ internal abstract partial class WorkflowKernel
         IReadOnlyList<WaitInput> inputs,
         WaitInputBatchOptions options,
         Action<Exception>? reportFailure,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action<int, WaitInputResult>? onAnswer = null)
     {
         ArgumentNullException.ThrowIfNull(inputs);
         ArgumentNullException.ThrowIfNull(options);
@@ -341,18 +346,28 @@ internal abstract partial class WorkflowKernel
             }
 
             var answers = new WaitInputResult?[part.Count];
-            if (!await TrySendAsync(part, answers))
-            {
-                await SendOneByOneAsync(part, answers);
-            }
-
+            bool sent = await TrySendAsync(part, answers);
             for (int index = 0; index < answers.Length; index++)
             {
-                results[order[start + index]] = answers[index];
+                Publish(start + index, answers[index]);
+            }
+
+            if (!sent)
+            {
+                await SendOneByOneAsync(part, answers, start);
             }
         }
 
         return results;
+
+        void Publish(int position, WaitInputResult? answer)
+        {
+            if (answer is not null)
+            {
+                results[order[position]] = answer;
+                onAnswer?.Invoke(order[position], answer);
+            }
+        }
 
         async Task<bool> TrySendAsync(IReadOnlyList<WaitInput> items, WaitInputResult?[] answers)
         {
@@ -372,7 +387,7 @@ internal abstract partial class WorkflowKernel
             }
         }
 
-        async Task SendOneByOneAsync(List<WaitInput> items, WaitInputResult?[] answers)
+        async Task SendOneByOneAsync(List<WaitInput> items, WaitInputResult?[] answers, int start)
         {
             var unowned = new List<WaitInput>();
             var answer = new WaitInputResult?[1];
@@ -383,6 +398,7 @@ internal abstract partial class WorkflowKernel
                     answer[0] = null;
                     _ = await TrySendAsync([items[index]], answer);
                     answers[index] = answer[0];
+                    Publish(start + index, answer[0]);
                 }
 
                 if (answers[index]?.Code != WaitInputCode.Applied && items[index].Proposal?.Successor.ReservedSlot is not null)

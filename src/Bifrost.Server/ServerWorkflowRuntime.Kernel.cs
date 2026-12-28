@@ -494,6 +494,7 @@ public sealed partial class ServerWorkflowRuntime
                 EffectScope = effectScope,
                 ParsedEffectId = effectId,
                 HydratePriorMemos = false,
+                AdmissionDeadlineUtc = AuthoredDeadlineOf(deploymentId, staged),
                 Input = UnwrapOrSerializeJsonElement(staged.Request),
                 ContinuationContext = new StepContinuationContextV1
                 {
