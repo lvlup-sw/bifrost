@@ -9,9 +9,23 @@
 [![Publish NuGet](https://img.shields.io/github/actions/workflow/status/lvlup-sw/bifrost/publish.yml?label=publish)](https://github.com/lvlup-sw/bifrost/actions/workflows/publish.yml)
 [![License: BSL 1.1 / Apache-2.0](https://img.shields.io/badge/License-BSL%201.1%20%2F%20Apache--2.0-007ec6)](LICENSE)
 
-**Run durable jobs and workflows in .NET 10 or .NET 11 with PostgreSQL.** Limit how much work each tenant can run, pause for a decision, and reconnect after a restart using the saved run ID.
+**Bifrost lets you run durable jobs and workflows with just your .NET app and PostgreSQL.** You write the steps in C#. Bifrost queues the work, handles retries, and saves progress so a workflow can pick up where it left off after a crash or a deployment.
 
-[Run the invoice example](docs/src/content/docs/guide/first-workflow.md) · [Read the docs](https://lvlup-sw.github.io/bifrost/) · [Explore the benchmarks](https://bifrost.lvlup.software/)
+- **[Queue background jobs](#cap-concurrent-work-with-a-bounded-pool)** and limit how many each customer can run at once.
+- **[Pause a workflow](docs/src/content/docs/guide/workflow-routes.md)** for a payment, a deadline, or a human decision without tying up a worker.
+- **[Run AI agents](samples/Bifrost.AgentFramework/README.md)** across many conversations in parallel while keeping each session's messages in order.
+
+For example, the [order export workflow](samples/OrderExport/ExportWorkflows.cs) gives a reviewer 24 hours to approve a preview. If the reviewer declines or time runs out, the workflow closes without writing the CSV.
+
+```csharp
+flow.From(Preview).Then(PreviewApproval);
+flow.From(PreviewApproval).IfRejectedOrTimedOut(Closed).Then(Write);
+flow.From(Write).FinishWith(Closed);
+```
+
+Bifrost [checks these routes at build time](docs/src/content/docs/reference/diagnostics/agwf-agsr.md) and saves the [pending approval](docs/src/content/docs/guide/approvals.md) in PostgreSQL. Restart the app 23 hours later and the reviewer still has one hour left.
+
+[Install Bifrost](#install) | [Try it without a database](#example) | [Documentation](https://lvlup-sw.github.io/bifrost/) | [Benchmarks](https://bifrost.lvlup.software/)
 
 <a href="https://bifrost.lvlup.software/">
 <picture>
@@ -20,35 +34,38 @@
 </picture>
 </a>
 
-[How we measured throughput and latency](#benchmarks)
+[How we measured throughput and latency in v4.1.0](#benchmarks)
 
 ## Cap concurrent work with a bounded pool
 
-Say 100 users request a PDF as the nightly batch starts, and your renderer handles **10 jobs at a time**. If every request calls `await RenderAsync()`, all 100 hit it at once.
+Suppose 100 users request a PDF just as the nightly batch starts. Your renderer handles **10 jobs at a time**. Put both kinds of work in the same pool and set two limits.
 
-Send both kinds of work to one bounded pool:
-- Run up to **10 jobs**, queue **50 more**, and ask later callers to retry.
-- With **keyed priority**, tenants take turns, and a PDF someone is waiting for goes ahead of the batch.
+- **Concurrency** limits the renderer to 10 active jobs across all tenants.
+- **Queue capacity** lets another 50 jobs wait. Once the queue fills, callers can retry later.
 
-Start in memory, then switch to PostgreSQL when accepted work must survive a restart, without Redis, RabbitMQ, or an orchestrator cluster. If the connection drops after acceptance, the caller resubmits with the same delivery key to recover the original receipt. [Receipt recovery example](tests/bifrost-one-job-smoke/Program.cs)
+With [keyed priority](#choose-a-dispatch-policy), tenants take turns. On each tenant's turn, a PDF someone is waiting for can go ahead of that tenant's queued batch work.
+
+Use an in-memory pool for work you can afford to lose on exit. For work that must survive a restart, use PostgreSQL. If the connection drops after acceptance, retry with the same delivery key to [recover the original receipt](tests/bifrost-one-job-smoke/Program.cs).
 
 ## Choose a durable host
 
-Run handlers in your application with [embedded PostgreSQL](docs/src/content/docs/reference/configuration.md), or deploy [Bifrost.Server and stateless SDK workers](docs/src/content/docs/guide/server.md) separately. Both keep durable state in PostgreSQL.
+Both hosts use the same PostgreSQL workflow engine. Choose based on where you want your code to run.
+
+- **[Embed Bifrost in your application](docs/src/content/docs/reference/configuration.md)** to run handlers in process. You can [commit an invoice and start its workflow in one transaction](docs/src/content/docs/guide/workflow-consumption.md#commit-with-an-invoice).
+- **[Deploy Bifrost.Server](docs/src/content/docs/guide/server.md)** to let one service own the database. Teams can deploy stateless HTTP/2 workers independently, without giving them database credentials.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/execution-ownership-dark.svg">
   <img src="docs/images/execution-ownership.svg" alt="Embedded Bifrost admits on-demand and scheduled jobs to a bounded pool. A leased handler commits state and outbox messages together. The workflow can wait for approval or dispatch another job." width="960">
 </picture>
 
-When a single job grows into a multi-step business process, keep the same runtime:
-- **Durable workflows & human approvals.** A workflow can pause for reviewer sign-off and resume from PostgreSQL after a restart. [Export approval walkthrough](docs/src/content/docs/guide/approvals.md)
-- **Compile-time verified C# declarations.** Declare job pools, approval gates, and routes as a typed `Workflow<TState>`, checked at build time by the service generator ([diagnostics](docs/src/content/docs/reference/diagnostics/agwf-agsr.md)). [Workflow routes](docs/src/content/docs/guide/workflow-routes.md)
-- **Governed AI agents.** Confidence routing, Thompson Sampling selection, event-sourced decision audits, typed ontologies (`AONT*`), and Model Context Protocol tools. [Agents guide](docs/src/content/docs/guide/agents.md)
+You can [define a portable workflow](docs/src/content/docs/guide/server.md#publish-and-run-a-portable-workflow) in C# or [TypeScript](contracts/sdk/README.md) and run it on either host. When you update the workflow, new runs use the new definition. Runs already in progress keep the definition they started with.
+
+Hosts stay running by default. With [on-demand hosting](docs/operations/on-demand-hosting.md), an external controller can stop an idle host and wake it when work is due.
 
 ## Install
 
-Start with `LevelUp.Bifrost` in a single process:
+For a single process on .NET 10 or .NET 11, start with `LevelUp.Bifrost`.
 
 ```sh
 dotnet add package LevelUp.Bifrost
@@ -56,7 +73,7 @@ dotnet add package LevelUp.Bifrost
 
 [Declare, bind and submit a job](eng/packaging/Bifrost/README.md#declare-bind-and-submit) or [start a workflow and reconnect after a restart](docs/src/content/docs/examples/invoice-payment.md).
 
-Add packages as the service grows:
+Add packages as the service grows.
 
 | Package | Use it when… |
 | --- | --- |
@@ -69,27 +86,49 @@ Add packages as the service grows:
 | `LevelUp.Bifrost.Client` | Your app calls a Bifrost service in another process. |
 | `LevelUp.Bifrost.Agents` | Workflows call LLMs and need reproducible audit trails. |
 
-The [package reference](docs/src/content/docs/reference/packages.md) lists every package, including Aspire, the Inspector, the knowledge ontology, MCP, contracts, and the schema and recovery tools.
+The [package reference](docs/src/content/docs/reference/packages.md) covers Aspire, the Inspector, knowledge and MCP tools, contracts, and the schema and recovery tools.
+
+If you store workflow runs in Marten documents, finish or cancel them before [migrating to the PostgreSQL workflow engine](docs/handoffs/2026-12-19-portable-workflows-consumer-upgrade.md). Check the [package compatibility notes](docs/handoffs/2026-12-27-package-contents-consumer-upgrade.md) before updating the runtime and contracts together.
 
 ## Choose a dispatch policy
 
-Each pool has one policy. **FIFO** starts the oldest eligible job. **Exact priority** ranks ready jobs across the pool, and **relaxed priority** samples striped queue heads for throughput. **Keyed** gives tenants or chat sessions fair turns and per-key caps, and **keyed priority** puts interactive work ahead of batch work within each key. [Dispatch policy guide](docs/src/content/docs/guide/dispatch-policy.md)
+When a worker becomes available, the pool's [dispatch policy](docs/src/content/docs/guide/dispatch-policy.md) decides which job runs next.
+
+| If you want to… | Choose |
+| --- | --- |
+| Start the oldest eligible job first | FIFO |
+| Pick the highest-ranked job across the whole pool | Exact priority |
+| Trade precise ordering for throughput by sampling a few queues | Relaxed priority |
+| Give tenants or chat sessions fair turns and limit concurrency for each | Keyed |
+| Give each tenant a turn and prioritize interactive requests within that turn | Keyed priority |
 
 ## Schedules
 
-Quartz wakes cron, interval, and one-shot schedules, and due occurrences enter the same bounded pools as on-demand jobs. You choose how missed fires and full queues behave. The [Quartz README](src/Bifrost.Quartz/README.md#schedule-behavior) covers schedule behavior, and the [scheduling sample](samples/Bifrost.RuntimeParity/README.md) runs one end to end.
+Use [Quartz](src/Bifrost.Quartz/README.md#schedule-behavior) to run a job once, at regular intervals, or on a cron schedule. Scheduled jobs share the same pool limits as work your users submit. You decide what happens if a run is missed or the queue is full. [Try the scheduling sample](samples/Bifrost.RuntimeParity/README.md).
 
 ## Example
 
-The [Agent Framework sample](samples/Bifrost.AgentFramework/README.md) runs one turn per chat session at a time while other sessions keep moving. It runs offline from a source checkout:
+Run the [invoice example](samples/Bifrost.SleepAndSignals/README.md) from a source checkout. It uses a simulated clock and an in-memory test harness, so you need neither a database nor a mail account.
+
+```sh
+dotnet run --project samples/Bifrost.SleepAndSignals
+```
+
+The first invoice shows why it helps to save progress. The reminder email goes out, then the ledger write fails. On retry, the [handler](samples/Bifrost.SleepAndSignals/SendReminder.cs) reads the email receipt it saved with `context.RunAsync` and retries the write. Look for `1 e-mail, 2 ledger attempts` and a final `PASS`.
+
+The [walkthrough](docs/src/content/docs/guide/first-workflow.md) covers a duplicate payment and an overdue invoice. To test recovery across processes, [reopen a saved run with PostgreSQL](docs/src/content/docs/examples/invoice-payment.md).
+
+The [Agent Framework sample](samples/Bifrost.AgentFramework/README.md) runs one turn per chat session at a time while other sessions keep moving. It also runs offline.
 
 ```sh
 dotnet run -c Release --project samples/Bifrost.AgentFramework
 ```
 
-Switch the pool to keyed priority to put interactive turns ahead of background summarization.
+See the [agents guide](docs/src/content/docs/guide/agents.md) for model selection and session management.
 
 ## Benchmarks
+
+These charts show the **v4.1.0 baseline**. The workflow test timed Bifrost from submission through completion. Restate and DBOS started with queued work. The [current benchmark harness](benchmarks/engines/postgres-dispatch/) adds [checks for comparable test conditions](docs/architecture/invariants/U-20-benchmark-parity.md), including a durable checkpoint after each workflow step.
 
 ### Workflow throughput
 
@@ -117,25 +156,27 @@ At [1,000 jobs/s](docs/architecture/benchmarks/postgres-dispatch-2026-12-16-v4.1
 
 ### Test conditions
 
-All three comparisons use five-round medians from December 16, 2026. The harness randomized engine order on one Azure `Standard_FX8mds_v2` host with two CPUs for storage and two for workers. Bifrost v4.1.0 (`09885fca`) and DBOS Go 1.10.0 used PostgreSQL 16. Restate 1.8.1 used RocksDB. [Baseline report](docs/architecture/benchmarks/2026-12-16-v4.1.0-t2-baseline.md) · [Throughput rounds](docs/architecture/benchmarks/postgres-dispatch-2026-12-16-v4.1.0-unified.csv) · [Latency rounds](docs/architecture/benchmarks/postgres-dispatch-2026-12-16-v4.1.0-latency.csv)
+The [baseline report](docs/architecture/benchmarks/2026-12-16-v4.1.0-t2-baseline.md) gives the median of five rounds on December 16, 2026. The harness randomized engine order on one Azure `Standard_FX8mds_v2` host with two CPUs for storage and two for workers. Bifrost v4.1.0 (`09885fca`) and DBOS Go 1.10.0 used PostgreSQL 16. Restate 1.8.1 used RocksDB.
+
+Download the individual [throughput](docs/architecture/benchmarks/postgres-dispatch-2026-12-16-v4.1.0-unified.csv) and [latency](docs/architecture/benchmarks/postgres-dispatch-2026-12-16-v4.1.0-latency.csv) results as CSV files.
 
 ## Licensing
 
-Application teams never face runtime license keys or execution gates:
+You can run Bifrost in your own internal or customer-facing applications at any scale without a license key or fee.
 
-- **[Apache-2.0](LICENSE-APACHE):** the wire contracts, `LevelUp.Bifrost.Client`, `LevelUp.Bifrost.Server.Sdk`, and `LevelUp.Bifrost.Aspire`.
-- **[BSL 1.1](LICENSE):** every other `LevelUp.Bifrost` package, including the core runtime, `LevelUp.Bifrost.Server`, and the Inspector, free in production inside your own internal or customer-facing applications at any scale (including self-hosting `LevelUp.Bifrost.Server` on your own PostgreSQL infrastructure), converting to Apache-2.0 four years after each release. A commercial license is needed only to redistribute Bifrost as a framework, or to offer it to third parties as a hosted or managed workflow, job scheduling or agent orchestration service, or as a multi-tenant platform where third parties register or run deployments.
-- **Third-party components:** the few that packages redistribute keep their own licenses, listed in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt). New dependencies must pass `scripts/check-licenses.py`.
+- **[Apache-2.0](LICENSE-APACHE)** covers the wire contracts, the TypeScript SDK, `LevelUp.Bifrost.Client`, `LevelUp.Bifrost.Server.Sdk`, `LevelUp.Bifrost.Templates`, and `LevelUp.Bifrost.Aspire`.
+- **[BSL 1.1](LICENSE)** covers the core runtime, `LevelUp.Bifrost.Server`, the Inspector, and the other packages listed in the license. You can self-host the server. The license restricts redistribution as a framework and offering Bifrost to third parties as a managed service or deployment platform. Each version converts to Apache-2.0 four years after publication.
+- **Third-party components** keep their own licenses, listed in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt). New dependencies must pass `scripts/check-licenses.py`.
 
 See [NOTICE](NOTICE), [TRADEMARKS.md](TRADEMARKS.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Build and contribute
 
-Install the .NET SDK pinned in [global.json](global.json), then:
+Install a .NET SDK that matches [global.json](global.json). From the repository root, build and test the solution.
 
 ```sh
 dotnet build bifrost.slnx -c Release
 dotnet test --solution bifrost.slnx -c Release
 ```
 
-See the [framework comparison](docs/src/content/docs/learn/comparison.md) and [releases](https://github.com/lvlup-sw/bifrost/releases).
+See the [execution mode comparison](docs/src/content/docs/learn/comparison.md), [local CI guide](docs/operations/local-ci.md), and [releases](https://github.com/lvlup-sw/bifrost/releases).
