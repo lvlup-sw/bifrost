@@ -78,7 +78,7 @@ public static class DurableImportedWorkStopRegistration
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(loadApproved);
-        services.AddSingleton(provider => new Manifest(Validate(loadApproved(provider))));
+        services.AddSingleton(ServiceFactory.Bind(loadApproved, static (provider, loadApproved) => new Manifest(Validate(loadApproved(provider)))));
         services.TryAddScoped<IImportedWorkStopAccess, TAccess>();
         services.AddScoped(provider => new DurableImportedWorkStop(provider.GetRequiredService<Manifest>().Bindings,
             provider.GetRequiredService<RetainedBifrostJournal>(), provider.GetRequiredService<IImportedWorkStopAccess>(),

@@ -1,3 +1,4 @@
+using Bifrost.Execution;
 using Bifrost.Durable.Workflow;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -24,8 +25,8 @@ public static class RuntimeRecoveryRegistration
                 "The host already has a recovery profile. Register either the managed or the protected recovery profile, not both.");
         }
 
-        services.AddSingleton(provider => new PostgresRecoveryRuntimeGate(control, DurableWorkflowRegistration.DataSource(provider), authority));
-        services.AddSingleton(provider => new RecoveryRuntimeSession(provider.GetRequiredService<PostgresRecoveryRuntimeGate>(), issuedEpoch));
+        services.AddSingleton(ServiceFactory.Bind((control, authority), static (provider, state) => new PostgresRecoveryRuntimeGate(state.control, DurableWorkflowRegistration.DataSource(provider), state.authority)));
+        services.AddSingleton(ServiceFactory.Bind(issuedEpoch, static (provider, issuedEpoch) => new RecoveryRuntimeSession(provider.GetRequiredService<PostgresRecoveryRuntimeGate>(), issuedEpoch)));
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, RecoveryRuntimeStartup>());
         return services;
     }
