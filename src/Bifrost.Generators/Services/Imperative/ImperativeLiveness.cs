@@ -33,41 +33,7 @@ internal static class ImperativeLiveness
             changed = false;
             for (var index = graph.Blocks.Length - 1; index >= 0; index--)
             {
-                var block = graph.Blocks[index];
-                var nextOut = new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
-                AddSuccessor(block.FallThroughSuccessor);
-                AddSuccessor(block.ConditionalSuccessor);
-
-                void AddSuccessor(ControlFlowBranch? branch)
-                {
-                    if (branch?.Destination is { } dest)
-                    {
-                        nextOut.UnionWith(liveIn[dest.Ordinal]);
-                    }
-                }
-
-                var current = new HashSet<ILocalSymbol>(nextOut, SymbolEqualityComparer.Default);
-                if (block.BranchValue is { } branchValue)
-                {
-                    Step(branchValue, current);
-                }
-
-                for (var opIndex = block.Operations.Length - 1; opIndex >= 0; opIndex--)
-                {
-                    Step(block.Operations[opIndex], current);
-                }
-
-                if (!liveOut[block.Ordinal].SetEquals(nextOut))
-                {
-                    liveOut[block.Ordinal] = nextOut;
-                    changed = true;
-                }
-
-                if (!liveIn[block.Ordinal].SetEquals(current))
-                {
-                    liveIn[block.Ordinal] = current;
-                    changed = true;
-                }
+                changed |= StepBlockLiveness(graph.Blocks[index], liveIn, liveOut);
             }
         }
 
@@ -89,24 +55,89 @@ internal static class ImperativeLiveness
             }
         }
 
+        AnalyzeNestedAnonymousFunctions(graph, result, ct);
+        return result;
+    }
+
+    private static bool StepBlockLiveness(
+        BasicBlock block,
+        Dictionary<int, HashSet<ILocalSymbol>> liveIn,
+        Dictionary<int, HashSet<ILocalSymbol>> liveOut)
+    {
+        var nextOut = new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
+        AddBranchLiveIn(block.FallThroughSuccessor, liveIn, nextOut);
+        AddBranchLiveIn(block.ConditionalSuccessor, liveIn, nextOut);
+
+        var current = new HashSet<ILocalSymbol>(nextOut, SymbolEqualityComparer.Default);
+        if (block.BranchValue is { } branchValue)
+        {
+            Step(branchValue, current);
+        }
+
+        for (var opIndex = block.Operations.Length - 1; opIndex >= 0; opIndex--)
+        {
+            Step(block.Operations[opIndex], current);
+        }
+
+        var changed = false;
+        if (!liveOut[block.Ordinal].SetEquals(nextOut))
+        {
+            liveOut[block.Ordinal] = nextOut;
+            changed = true;
+        }
+
+        if (!liveIn[block.Ordinal].SetEquals(current))
+        {
+            liveIn[block.Ordinal] = current;
+            changed = true;
+        }
+
+        return changed;
+    }
+
+    private static void AddBranchLiveIn(
+        ControlFlowBranch? branch,
+        Dictionary<int, HashSet<ILocalSymbol>> liveIn,
+        HashSet<ILocalSymbol> nextOut)
+    {
+        if (branch?.Destination is { } dest)
+        {
+            nextOut.UnionWith(liveIn[dest.Ordinal]);
+        }
+    }
+
+    private static void AnalyzeNestedAnonymousFunctions(
+        ControlFlowGraph graph,
+        Dictionary<TextSpan, ImmutableArray<ILocalSymbol>> result,
+        CancellationToken ct)
+    {
         foreach (var block in graph.Blocks)
         {
             foreach (var operation in block.Operations)
             {
-                foreach (var arm in operation.DescendantsAndSelf().OfType<IFlowAnonymousFunctionOperation>())
-                {
-                    if (arm.Symbol.IsAsync)
-                    {
-                        foreach (var entry in Analyze(graph.GetAnonymousFunctionControlFlowGraph(arm, ct), ct))
-                        {
-                            result[entry.Key] = entry.Value;
-                        }
-                    }
-                }
+                AnalyzeOperationAnonymousFunctions(graph, operation, result, ct);
             }
         }
+    }
 
-        return result;
+    private static void AnalyzeOperationAnonymousFunctions(
+        ControlFlowGraph graph,
+        IOperation operation,
+        Dictionary<TextSpan, ImmutableArray<ILocalSymbol>> result,
+        CancellationToken ct)
+    {
+        foreach (var arm in operation.DescendantsAndSelf().OfType<IFlowAnonymousFunctionOperation>())
+        {
+            if (!arm.Symbol.IsAsync)
+            {
+                continue;
+            }
+
+            foreach (var entry in Analyze(graph.GetAnonymousFunctionControlFlowGraph(arm, ct), ct))
+            {
+                result[entry.Key] = entry.Value;
+            }
+        }
     }
 
     private static void RecordSuspensions(
@@ -146,20 +177,24 @@ internal static class ImperativeLiveness
                 break;
 
             case IVariableDeclarationGroupOperation group:
-                for (var i = group.Declarations.Length - 1; i >= 0; i--)
-                {
-                    var decl = group.Declarations[i];
-                    for (var j = decl.Declarators.Length - 1; j >= 0; j--)
-                    {
-                        Step(decl.Declarators[j], live);
-                    }
-                }
-
+                StepDeclarationGroup(group, live);
                 break;
 
             default:
                 CollectReads(operation, live);
                 break;
+        }
+    }
+
+    private static void StepDeclarationGroup(IVariableDeclarationGroupOperation group, HashSet<ILocalSymbol> live)
+    {
+        for (var i = group.Declarations.Length - 1; i >= 0; i--)
+        {
+            var decl = group.Declarations[i];
+            for (var j = decl.Declarators.Length - 1; j >= 0; j--)
+            {
+                Step(decl.Declarators[j], live);
+            }
         }
     }
 

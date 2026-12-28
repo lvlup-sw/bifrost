@@ -4,6 +4,9 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Analyzers.Shared;
+using Bifrost.Collections;
+using Bifrost.Generators.Conventions;
 using Microsoft.CodeAnalysis.Operations;
 
 namespace Bifrost.Generators.Services;
@@ -22,6 +25,11 @@ internal sealed partial class DeclarationInterpreter
     private static DeclarationException FragmentError(Location at, string message, Location? related) =>
         new(new("BF116", "fragment", message) { Source = Source(at) }, at) { RelatedLocation = related };
 
+    private static Location? SourceLocationOrNull(ISymbol? symbol) =>
+        RoslynSymbols.SourceLocationOrNone(symbol) is { } location && location != Location.None
+            ? location
+            : null;
+
     /// <summary>A dispatch may route failures to an item declared after the normal terminal.</summary>
     private static void CheckTerminalTails(ServiceFlowContext ctx, string entry)
     {
@@ -31,27 +39,29 @@ internal sealed partial class DeclarationInterpreter
         }
 
         var nodes = ctx.Nodes.ToDictionary(node => node.Key, StringComparer.Ordinal);
-        var reached = new HashSet<string>(StringComparer.Ordinal);
-        var pending = new Stack<string>();
-        pending.Push(entry);
-        while (pending.Count != 0)
+        using var pending = BoundedGraphWalk<string>.Create(StringComparer.Ordinal);
+        pending.TryEnqueue(entry);
+        while (pending.TryPopDfs(out var key))
         {
-            var key = pending.Pop();
-            if (reached.Add(key) && nodes.TryGetValue(key, out var node))
+            if (!nodes.TryGetValue(key, out var node))
             {
-                foreach (var edge in node.Edges)
+                continue;
+            }
+
+            foreach (var edge in node.Edges)
+            {
+                if (edge.Target is not { } target)
                 {
-                    if (edge.Target is { } target)
-                    {
-                        pending.Push(target);
-                    }
+                    continue;
                 }
+
+                pending.TryEnqueue(target);
             }
         }
 
         foreach (var tail in ctx.Tails)
         {
-            if (!reached.Contains(tail.Key))
+            if (!pending.HasVisited(tail.Key))
             {
                 throw FragmentError(tail.Use, "Unreachable item after Finish or Emit. Move the terminal or declare an explicit route.", tail.Terminal);
             }
@@ -82,18 +92,7 @@ internal sealed partial class DeclarationInterpreter
             var key = this.ResolveServiceItemEntryKey(value, ctx);
             if (element.Scope is { } scope)
             {
-                if (value is not IInvocationOperation { TargetMethod.Name: "Step" or "Delay" or "Call" or "Dispatch" } call ||
-                    call.Arguments.Any(a => a.Parameter?.Name is "ifFailed" or "ifCancelled" or "ifSuperseded" or "ifReviewRequired" &&
-                        a.ArgumentKind != ArgumentKind.DefaultValue && !IsServiceArgAbsent(a.Value)))
-                {
-                    throw FragmentError(element.Trace?.Use ?? element.Operation.Syntax.GetLocation(), "Scope requires linear Step, Delay, Call or Dispatch items without redirects.", value.Syntax.GetLocation());
-                }
-
-                key = scope + ":" + key;
-                if (key.Length > 128)
-                {
-                    throw FragmentError(element.Trace?.Use ?? element.Operation.Syntax.GetLocation(), "Shorten the scope or item key to fit 128 characters.", value.Syntax.GetLocation());
-                }
+                key = ApplyElementScope(element, value, scope, key);
             }
 
             keys[i] = key;
@@ -104,6 +103,7 @@ internal sealed partial class DeclarationInterpreter
             }
         }
 
+        using var restore = new FragmentScope(ctx, parent);
         try
         {
             for (var i = 0; i < elements.Count; i++)
@@ -119,12 +119,32 @@ internal sealed partial class DeclarationInterpreter
             error.RelatedLocation ??= ctx.Fragment.Use;
             throw;
         }
-        finally
-        {
-            ctx.Fragment = parent;
-        }
 
         return keys[0];
+    }
+
+    [ResourcePrimitive]
+    private readonly struct FragmentScope(ServiceFlowContext context, FragmentTrace? parent) : IDisposable
+    {
+        public void Dispose() => context.Fragment = parent;
+    }
+
+    private static string ApplyElementScope(FlowElement element, IOperation value, string scope, string key)
+    {
+        if (value is not IInvocationOperation { TargetMethod.Name: "Step" or "Delay" or "Call" or "Dispatch" } call ||
+            call.Arguments.Any(static a => a.Parameter?.Name is "ifFailed" or "ifCancelled" or "ifSuperseded" or "ifReviewRequired" &&
+                a.ArgumentKind != ArgumentKind.DefaultValue && !IsServiceArgAbsent(a.Value)))
+        {
+            throw FragmentError(element.Trace?.Use ?? element.Operation.Syntax.GetLocation(), "Scope requires linear Step, Delay, Call or Dispatch items without redirects.", value.Syntax.GetLocation());
+        }
+
+        var scopedKey = scope + ":" + key;
+        if (scopedKey.Length > 128)
+        {
+            throw FragmentError(element.Trace?.Use ?? element.Operation.Syntax.GetLocation(), "Shorten the scope or item key to fit 128 characters.", value.Syntax.GetLocation());
+        }
+
+        return scopedKey;
     }
 
     private void ExpandFragments(ImmutableArray<IOperation> items, ServiceFlowContext ctx, FragmentTrace? trace,
@@ -154,15 +174,16 @@ internal sealed partial class DeclarationInterpreter
                 !this.HasServiceType(property.Type, "WorkflowPlan`1"))
             {
                 throw FragmentError(use, "Spread a get-only WorkflowPlan property declared on this workflow. Runtime enumeration is not portable.",
-                    trace?.Property.Locations[0]);
+                    SourceLocationOrNull(trace?.Property));
             }
 
+            var propertyLocation = SourceLocationOrNull(property);
             var depth = 0;
             for (var ancestor = trace; ancestor is not null; ancestor = ancestor.Parent)
             {
                 if (AuthoringSymbols.Is(ancestor.Property, property) || ++depth > 128)
                 {
-                    throw FragmentError(use, "Remove the recursive or excessively nested fragment spread.", property.Locations[0]);
+                    throw FragmentError(use, "Remove the recursive or excessively nested fragment spread.", propertyLocation);
                 }
             }
 
@@ -171,18 +192,10 @@ internal sealed partial class DeclarationInterpreter
                 var nested = this.ServicePlanElements(this.ServicePropertyOperation(property, allowStatic: true));
                 if (nested.Length == 0)
                 {
-                    throw FragmentError(use, "Remove the empty fragment spread.", property.Locations[0]);
+                    throw FragmentError(use, "Remove the empty fragment spread.", propertyLocation);
                 }
 
-                this.expandedEntries.TryGetValue(ctx.WorkflowType, out var count);
-                if (nested.Length > MaxFragmentEntries - count)
-                {
-                    throw FragmentError(use,
-                        $"Fragment expansion exceeds {MaxFragmentEntries} entries per workflow, including nested spreads. Reduce repeated spreads.",
-                        property.Locations[0]);
-                }
-
-                this.expandedEntries[ctx.WorkflowType] = count + nested.Length;
+                this.ChargeFragment(ctx.WorkflowType, nested.Length, use, propertyLocation);
                 this.ExpandFragments(nested, ctx, new(property, use, trace), prefix, output);
             }
             catch (DeclarationException error)
@@ -191,6 +204,19 @@ internal sealed partial class DeclarationInterpreter
                 throw;
             }
         }
+    }
+
+    private void ChargeFragment(INamedTypeSymbol workflow, int length, Location use, Location? propertyLocation)
+    {
+        this.expandedEntries.TryGetValue(workflow, out var count);
+        if (length > MaxFragmentEntries - count)
+        {
+            throw FragmentError(use,
+                $"Fragment expansion exceeds {MaxFragmentEntries} entries per workflow, including nested spreads. Reduce repeated spreads.",
+                propertyLocation);
+        }
+
+        this.expandedEntries[workflow] = count + length;
     }
 
     private static void PortableScope(string name, Location use)

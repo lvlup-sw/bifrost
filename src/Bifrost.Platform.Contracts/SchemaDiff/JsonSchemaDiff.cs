@@ -209,17 +209,19 @@ public static class JsonSchemaDiff
 
         foreach (var name in nextProperties.Keys)
         {
-            if (!previousProperties.ContainsKey(name))
+            if (previousProperties.ContainsKey(name))
             {
-                var nowRequired = nextRequired.Contains(name);
-                AddChange(
-                    changes,
-                    nowRequired ? ChangeSeverity.Breaking : ChangeSeverity.NonBreaking,
-                    path,
-                    nowRequired
-                        ? $"property '{name}' was added as required"
-                        : $"optional property '{name}' was added");
+                continue;
             }
+
+            var nowRequired = nextRequired.Contains(name);
+            AddChange(
+                changes,
+                nowRequired ? ChangeSeverity.Breaking : ChangeSeverity.NonBreaking,
+                path,
+                nowRequired
+                    ? $"property '{name}' was added as required"
+                    : $"optional property '{name}' was added");
         }
 
         foreach (var (name, previousProperty) in previousProperties)
@@ -689,15 +691,17 @@ public static class JsonSchemaDiff
     private static IReadOnlySet<string> ReadRequired(JsonElement schema)
     {
         var result = new HashSet<string>(StringComparer.Ordinal);
-        if (TryGetKeyword(schema, "required", out var required)
-            && required.ValueKind == JsonValueKind.Array)
+        if (!TryGetKeyword(schema, "required", out var required)
+            || required.ValueKind != JsonValueKind.Array)
         {
-            foreach (var item in required.EnumerateArray())
+            return result;
+        }
+
+        foreach (var item in required.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.String && item.GetString() is { } name)
             {
-                if (item.ValueKind == JsonValueKind.String)
-                {
-                    result.Add(item.GetString()!);
-                }
+                result.Add(name);
             }
         }
 

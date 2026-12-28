@@ -42,6 +42,37 @@ public sealed partial class ServiceDeclarationTests
     }
 
     [Test]
+    public async Task PoolCapacityCannotBeInferredThroughAUserDefinedConversion()
+    {
+        const string source = """
+            using Bifrost.Services;
+            using Bifrost.Services.Routes;
+
+            internal sealed class CapacityAlias
+            {
+                public int Default { get; init; }
+                public int Minimum { get; init; }
+                public int Maximum { get; init; }
+
+                public static implicit operator PendingCapacity(CapacityAlias value) =>
+                    new() { Default = 20, Minimum = 5, Maximum = 50 };
+            }
+
+            [Service("custom-capacity")]
+            internal static partial class Catalog
+            {
+                public static Pool Work { get; } = new("queue")
+                {
+                    PendingCapacity = new CapacityAlias { Default = 12, Minimum = 2, Maximum = 32 },
+                };
+            }
+            """;
+        var result = Run(source);
+        await Assert.That(result.Diagnostics.Any(d => d.Id == "BF002")).IsTrue();
+        await Assert.That(result.GeneratedTrees).IsEmpty();
+    }
+
+    [Test]
     public async Task ExplicitlyAbsentCatalogOptionsMatchOmittedOptions()
     {
         const string source = """

@@ -6,6 +6,7 @@
 
 #nullable enable
 
+using System.Threading;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -37,13 +38,18 @@ internal static class RoslynUnwrap
     /// Strips transparent syntax wrappers (<c>(x)</c>, <c>x!</c>, <c>(T)x</c>, <c>checked(x)</c>, <c>unchecked(x)</c>).
     /// </summary>
     /// <param name="expression">The expression syntax node.</param>
+    /// <param name="semanticModel">When receiver identity matters, supply the model to preserve user-defined casts.</param>
+    /// <param name="cancellationToken">Cancellation for conversion binding.</param>
     /// <returns>The unwrapped inner expression, or <see langword="null"/>.</returns>
-    public static ExpressionSyntax? TransparentSyntax(ExpressionSyntax? expression)
+    public static ExpressionSyntax? TransparentSyntax(
+        ExpressionSyntax? expression,
+        SemanticModel? semanticModel = null,
+        CancellationToken cancellationToken = default)
     {
         var current = expression;
         while (current is not null)
         {
-            var next = StepTransparentChild(current);
+            var next = StepTransparentChild(current, semanticModel, cancellationToken);
             if (ReferenceEquals(next, current))
             {
                 return current;
@@ -72,6 +78,19 @@ internal static class RoslynUnwrap
 
         cast = current as CastExpressionSyntax;
         return current;
+    }
+
+    /// <summary>Removes only implicit conversions that do not call a user-defined operator.</summary>
+    /// <param name="operation">The catalog expression to inspect.</param>
+    /// <returns>The original value beneath implicit built-in conversions.</returns>
+    public static IOperation ImplicitBuiltInConversions(IOperation operation)
+    {
+        while (operation is IConversionOperation { IsImplicit: true, OperatorMethod: null } conversion)
+        {
+            operation = conversion.Operand;
+        }
+
+        return operation;
     }
 
     /// <summary>Strips non-constant built-in conversions without discarding constant folding or user-defined operators.</summary>
@@ -171,12 +190,17 @@ internal static class RoslynUnwrap
         return current;
     }
 
-    private static ExpressionSyntax StepTransparentChild(ExpressionSyntax expression) =>
+    private static ExpressionSyntax StepTransparentChild(
+        ExpressionSyntax expression,
+        SemanticModel? semanticModel,
+        CancellationToken cancellationToken) =>
         expression switch
         {
             ParenthesizedExpressionSyntax p => p.Expression,
             PostfixUnaryExpressionSyntax u when u.IsKind(SyntaxKind.SuppressNullableWarningExpression) => u.Operand,
-            CastExpressionSyntax c => c.Expression,
+            CastExpressionSyntax c when semanticModel is null ||
+                semanticModel.GetOperation(c, cancellationToken) is IConversionOperation { OperatorMethod: null, Conversion.IsUserDefined: false }
+                => c.Expression,
             CheckedExpressionSyntax ch => ch.Expression,
             _ => expression,
         };

@@ -10,6 +10,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
 
+using Bifrost.Analyzers.Shared;
 using Bifrost.Ontology.ActionLogic;
 
 namespace Bifrost.Ontology.Generators.Analyzers;
@@ -235,209 +236,19 @@ internal static partial class ActionCompositionAnalyzer
                 continue;
             }
 
-            var operation = semanticModel.GetOperation(invocation, cancellationToken) as IInvocationOperation;
-            switch (method.Name)
-            {
-                case "BoundToWorkflow":
-                    hasWorkflowBinding = true;
-                    if (!TryParseWorkflowBindingArgument(
-                        invocation.ArgumentList.Arguments.FirstOrDefault()?.Expression,
-                        semanticModel,
-                        cancellationToken,
-                        out boundWorkflow,
-                        out var bindingReason))
-                    {
-                        invalidReason ??= bindingReason ?? "the bound workflow identity is dynamic";
-                    }
-
-                    break;
-                case "BoundToTool":
-                    hasWorkflowBinding = false;
-                    boundWorkflow = null;
-                    break;
-                case "Requires":
-                case "Ensures":
-                    var predicateExpression = FindArgumentExpression(invocation, operation, "predicate");
-                    if (predicateExpression is null
-                        || !TryParseWorkflowPredicate(
-                            predicateExpression,
-                            semanticModel,
-                            cancellationToken,
-                            out var predicate))
-                    {
-                        predicate = WorkflowPredicateSyntax.Dynamic;
-                    }
-
-                    (method.Name == "Requires" ? requirements : guarantees).Add(predicate);
-                    break;
-                case "RequiresSoft":
-                    var softPredicateExpression = FindArgumentExpression(invocation, operation, "predicate");
-                    if (softPredicateExpression is null
-                        || !TryParseWorkflowPredicate(
-                            softPredicateExpression,
-                            semanticModel,
-                            cancellationToken,
-                            out var softPredicate))
-                    {
-                        softPredicate = WorkflowPredicateSyntax.Dynamic;
-                    }
-
-                    if (softPredicate.InvalidReason is not null
-                        && softPredicate.OpaqueKeys.IsEmpty)
-                    {
-                        invalidReason ??= softPredicate.InvalidReason;
-                    }
-
-                    break;
-                case "RequiresLink":
-                case "EnsuresLink":
-                    if (TryParseFluentRequiredString(
-                        invocation,
-                        semanticModel,
-                        cancellationToken,
-                        out var linkName,
-                        out var linkReason))
-                    {
-                        var link = WorkflowPredicateSyntax.BooleanAtom("link|" + linkName, "link|" + linkName);
-                        (method.Name == "RequiresLink" ? requirements : guarantees).Add(link);
-                    }
-                    else
-                    {
-                        invalidReason ??= linkReason;
-                    }
-
-                    break;
-                case "RequiresLinkSoft":
-                    if (!TryParseFluentRequiredString(
-                        invocation,
-                        semanticModel,
-                        cancellationToken,
-                        out _,
-                        out var softLinkReason))
-                    {
-                        invalidReason ??= softLinkReason;
-                    }
-
-                    break;
-                case "RequiresRelation":
-                case "EnsuresRelation":
-                    if (TryParseFluentRelation(
-                        invocation,
-                        semanticModel,
-                        cancellationToken,
-                        out var relation,
-                        out var relationReason))
-                    {
-                        (method.Name == "RequiresRelation" ? requirements : guarantees).Add(relation);
-                    }
-                    else
-                    {
-                        invalidReason ??= relationReason;
-                    }
-
-                    break;
-                case "Touches":
-                    var resourceExpression = FindArgumentExpression(invocation, operation, "resource");
-                    string? resourceReason = null;
-                    if (resourceExpression is null
-                        || TryParseActionResource(
-                            resourceExpression,
-                            semanticModel,
-                            cancellationToken,
-                            new HashSet<ISymbol>(SymbolEqualityComparer.Default),
-                            out var resourceKind,
-                            out var resourceName,
-                            out resourceReason) != StaticParseKind.Success)
-                    {
-                        invalidReason ??= resourceReason ?? "an action frame resource is dynamic";
-                    }
-                    else
-                    {
-                        frame.Add(ResourceKey(resourceKind, resourceName));
-                    }
-
-                    break;
-                case "Modifies":
-                    var selectorExpression = FindArgumentExpression(invocation, operation, "propertySelector");
-                    if (!TryParseFluentPropertySelector(
-                        selectorExpression,
-                        semanticModel,
-                        cancellationToken,
-                        out var propertyName))
-                    {
-                        invalidReason ??= "a modified property selector is dynamic or indirect";
-                    }
-                    else
-                    {
-                        frame.Add("property|" + propertyName);
-                    }
-
-                    break;
-                case "CreatesLinked":
-                    if (TryParseFluentRequiredString(
-                        invocation,
-                        semanticModel,
-                        cancellationToken,
-                        out var createdLink,
-                        out var createdLinkReason))
-                    {
-                        var resource = "link|" + createdLink;
-                        frame.Add(resource);
-                        guarantees.Add(WorkflowPredicateSyntax.BooleanAtom(resource, resource));
-                    }
-                    else
-                    {
-                        invalidReason ??= createdLinkReason;
-                    }
-
-                    break;
-                case "EmitsEvent":
-                    var eventType = method.TypeArguments.FirstOrDefault();
-                    if (eventType is null || string.IsNullOrWhiteSpace(eventType.MetadataName))
-                    {
-                        invalidReason ??= "an emitted event type could not be resolved";
-                    }
-                    else
-                    {
-                        frame.Add("event|" + eventType.MetadataName);
-                    }
-
-                    break;
-                case "RequiresAuthority":
-                    if (!TryParseFluentRequiredString(
-                        invocation,
-                        semanticModel,
-                        cancellationToken,
-                        out requiredAuthority,
-                        out var authorityReason))
-                    {
-                        invalidReason ??= authorityReason;
-                    }
-
-                    break;
-                case "CompensatedBy":
-                    if (!TryParseFluentRequiredString(
-                        invocation,
-                        semanticModel,
-                        cancellationToken,
-                        out compensatingActionName,
-                        out var compensationReason))
-                    {
-                        invalidReason ??= compensationReason;
-                    }
-
-                    break;
-                case "Description":
-                case "Accepts":
-                case "Returns":
-                case "ReadOnly":
-                case "Idempotent":
-                case "ValidFromState":
-                    break;
-                default:
-                    invalidReason ??= $"action-builder member '{method.Name}' has no closed workflow-proof interpretation";
-                    break;
-            }
+            ApplyWorkflowFluentBuilderCall(
+                invocation,
+                method!,
+                semanticModel,
+                cancellationToken,
+                requirements,
+                guarantees,
+                frame,
+                ref hasWorkflowBinding,
+                ref boundWorkflow,
+                ref requiredAuthority,
+                ref compensatingActionName,
+                ref invalidReason);
         }
 
         var requirement = WorkflowPredicateSyntax.All(requirements);
@@ -456,6 +267,225 @@ internal static partial class ActionCompositionAnalyzer
             invalidReason ?? requirement.InvalidReason ?? guarantee.InvalidReason,
             actionInvocation.GetLocation());
         return true;
+    }
+
+    private static void ApplyWorkflowFluentBuilderCall(
+        InvocationExpressionSyntax invocation,
+        IMethodSymbol method,
+        SemanticModel semanticModel,
+        System.Threading.CancellationToken cancellationToken,
+        List<WorkflowPredicateSyntax> requirements,
+        List<WorkflowPredicateSyntax> guarantees,
+        HashSet<string> frame,
+        ref bool hasWorkflowBinding,
+        ref string? boundWorkflow,
+        ref string? requiredAuthority,
+        ref string? compensatingActionName,
+        ref string? invalidReason)
+    {
+        var operation = semanticModel.GetOperation(invocation, cancellationToken) as IInvocationOperation;
+        switch (method.Name)
+        {
+            case "BoundToWorkflow":
+                hasWorkflowBinding = true;
+                if (!TryParseWorkflowBindingArgument(
+                    invocation.ArgumentList.Arguments.FirstOrDefault()?.Expression,
+                    semanticModel,
+                    cancellationToken,
+                    out boundWorkflow,
+                    out var bindingReason))
+                {
+                    invalidReason ??= bindingReason ?? "the bound workflow identity is dynamic";
+                }
+
+                break;
+            case "BoundToTool":
+                hasWorkflowBinding = false;
+                boundWorkflow = null;
+                break;
+            case "Requires":
+            case "Ensures":
+                var predicateExpression = FindArgumentExpression(invocation, operation, "predicate");
+                if (predicateExpression is null
+                    || !TryParseWorkflowPredicate(
+                        predicateExpression,
+                        semanticModel,
+                        cancellationToken,
+                        out var predicate))
+                {
+                    predicate = WorkflowPredicateSyntax.Dynamic;
+                }
+
+                (method.Name == "Requires" ? requirements : guarantees).Add(predicate);
+                break;
+            case "RequiresSoft":
+                var softPredicateExpression = FindArgumentExpression(invocation, operation, "predicate");
+                if (softPredicateExpression is null
+                    || !TryParseWorkflowPredicate(
+                        softPredicateExpression,
+                        semanticModel,
+                        cancellationToken,
+                        out var softPredicate))
+                {
+                    softPredicate = WorkflowPredicateSyntax.Dynamic;
+                }
+
+                if (softPredicate.InvalidReason is not null
+                    && softPredicate.OpaqueKeys.IsEmpty)
+                {
+                    invalidReason ??= softPredicate.InvalidReason;
+                }
+
+                break;
+            case "RequiresLink":
+            case "EnsuresLink":
+                if (TryParseFluentRequiredString(
+                    invocation,
+                    semanticModel,
+                    cancellationToken,
+                    out var linkName,
+                    out var linkReason))
+                {
+                    var link = WorkflowPredicateSyntax.BooleanAtom("link|" + linkName, "link|" + linkName);
+                    (method.Name == "RequiresLink" ? requirements : guarantees).Add(link);
+                }
+                else
+                {
+                    invalidReason ??= linkReason;
+                }
+
+                break;
+            case "RequiresLinkSoft":
+                if (!TryParseFluentRequiredString(
+                    invocation,
+                    semanticModel,
+                    cancellationToken,
+                    out _,
+                    out var softLinkReason))
+                {
+                    invalidReason ??= softLinkReason;
+                }
+
+                break;
+            case "RequiresRelation":
+            case "EnsuresRelation":
+                if (TryParseFluentRelation(
+                    invocation,
+                    semanticModel,
+                    cancellationToken,
+                    out var relation,
+                    out var relationReason))
+                {
+                    (method.Name == "RequiresRelation" ? requirements : guarantees).Add(relation);
+                }
+                else
+                {
+                    invalidReason ??= relationReason;
+                }
+
+                break;
+            case "Touches":
+                var resourceExpression = FindArgumentExpression(invocation, operation, "resource");
+                string? resourceReason = null;
+                if (resourceExpression is null
+                    || TryParseActionResource(
+                        resourceExpression,
+                        semanticModel,
+                        cancellationToken,
+                        new HashSet<ISymbol>(SymbolEqualityComparer.Default),
+                        out var resourceKind,
+                        out var resourceName,
+                        out resourceReason) != StaticParseKind.Success)
+                {
+                    invalidReason ??= resourceReason ?? "an action frame resource is dynamic";
+                }
+                else
+                {
+                    frame.Add(ResourceKey(resourceKind, resourceName));
+                }
+
+                break;
+            case "Modifies":
+                var selectorExpression = FindArgumentExpression(invocation, operation, "propertySelector");
+                if (!TryParseFluentPropertySelector(
+                    selectorExpression,
+                    semanticModel,
+                    cancellationToken,
+                    out var propertyName))
+                {
+                    invalidReason ??= "a modified property selector is dynamic or indirect";
+                }
+                else
+                {
+                    frame.Add("property|" + propertyName);
+                }
+
+                break;
+            case "CreatesLinked":
+                if (TryParseFluentRequiredString(
+                    invocation,
+                    semanticModel,
+                    cancellationToken,
+                    out var createdLink,
+                    out var createdLinkReason))
+                {
+                    var resource = "link|" + createdLink;
+                    frame.Add(resource);
+                    guarantees.Add(WorkflowPredicateSyntax.BooleanAtom(resource, resource));
+                }
+                else
+                {
+                    invalidReason ??= createdLinkReason;
+                }
+
+                break;
+            case "EmitsEvent":
+                var eventType = method.TypeArguments.FirstOrDefault();
+                if (eventType is null || string.IsNullOrWhiteSpace(eventType.MetadataName))
+                {
+                    invalidReason ??= "an emitted event type could not be resolved";
+                }
+                else
+                {
+                    frame.Add("event|" + eventType.MetadataName);
+                }
+
+                break;
+            case "RequiresAuthority":
+                if (!TryParseFluentRequiredString(
+                    invocation,
+                    semanticModel,
+                    cancellationToken,
+                    out requiredAuthority,
+                    out var authorityReason))
+                {
+                    invalidReason ??= authorityReason;
+                }
+
+                break;
+            case "CompensatedBy":
+                if (!TryParseFluentRequiredString(
+                    invocation,
+                    semanticModel,
+                    cancellationToken,
+                    out compensatingActionName,
+                    out var compensationReason))
+                {
+                    invalidReason ??= compensationReason;
+                }
+
+                break;
+            case "Description":
+            case "Accepts":
+            case "Returns":
+            case "ReadOnly":
+            case "Idempotent":
+            case "ValidFromState":
+                break;
+            default:
+                invalidReason ??= $"action-builder member '{method.Name}' has no closed workflow-proof interpretation";
+                break;
+        }
     }
 
     /// <summary>
@@ -503,21 +533,14 @@ internal static partial class ActionCompositionAnalyzer
         return true;
     }
 
-    internal static string? GetInvokedIdentifierName(ExpressionSyntax expression)
-    {
-        while (expression is ParenthesizedExpressionSyntax parenthesized)
-        {
-            expression = parenthesized.Expression;
-        }
-
-        return expression switch
+    internal static string? GetInvokedIdentifierName(ExpressionSyntax expression) =>
+        RoslynUnwrap.Parens(expression) switch
         {
             MemberAccessExpressionSyntax member => member.Name.Identifier.ValueText,
             MemberBindingExpressionSyntax binding => binding.Name.Identifier.ValueText,
             SimpleNameSyntax simple => simple.Identifier.ValueText,
             _ => null,
         };
-    }
 
     internal static IEnumerable<InvocationExpressionSyntax> EnumerateWorkflowFluentChain(
         InvocationExpressionSyntax root)
@@ -539,34 +562,8 @@ internal static partial class ActionCompositionAnalyzer
         }
     }
 
-    private static ExpressionSyntax SkipTransparentFluentWrappers(ExpressionSyntax expression)
-    {
-        var current = expression;
-        while (true)
-        {
-            switch (current.Parent)
-            {
-                case ParenthesizedExpressionSyntax parenthesized
-                    when parenthesized.Expression == current:
-                    current = parenthesized;
-                    continue;
-                case CastExpressionSyntax cast when cast.Expression == current:
-                    current = cast;
-                    continue;
-                case PostfixUnaryExpressionSyntax suppress
-                    when suppress.IsKind(SyntaxKind.SuppressNullableWarningExpression)
-                        && suppress.Operand == current:
-                    current = suppress;
-                    continue;
-                case CheckedExpressionSyntax checkedExpression
-                    when checkedExpression.Expression == current:
-                    current = checkedExpression;
-                    continue;
-                default:
-                    return current;
-            }
-        }
-    }
+    private static ExpressionSyntax SkipTransparentFluentWrappers(ExpressionSyntax expression) =>
+        (ExpressionSyntax)RoslynUnwrap.OutwardTransparentRoot(expression);
 
     private static bool IsWorkflowActionBuilderMethod(IMethodSymbol? method)
     {
@@ -897,48 +894,18 @@ internal static partial class ActionCompositionAnalyzer
         foreach (var operationArgument in operation!.Arguments.Where(argument =>
             argument.Parameter?.Name == "linkPath"))
         {
-            if (operationArgument.Syntax is not ArgumentSyntax argument)
-            {
-                predicate = null!;
-                failureReason = "a relation path must contain only static non-empty link names";
-                return false;
-            }
-
-            var resolving = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
-            if (TryResolveItems(
-                argument.Expression,
+            if (TryAppendRelationPathArgument(
+                operationArgument,
                 semanticModel,
                 cancellationToken,
-                resolving,
-                out var items))
+                pathNames))
             {
-                foreach (var item in items)
-                {
-                    if (TryParseRequiredString(item, semanticModel, cancellationToken, out var itemName)
-                        != StaticParseKind.Success)
-                    {
-                        predicate = null!;
-                        failureReason = "a relation path must contain only static non-empty link names";
-                        return false;
-                    }
+                continue;
+            }
 
-                    pathNames.Add(itemName);
-                }
-            }
-            else if (TryParseRequiredString(
-                argument.Expression,
-                semanticModel,
-                cancellationToken,
-                out var pathName) == StaticParseKind.Success)
-            {
-                pathNames.Add(pathName);
-            }
-            else
-            {
-                predicate = null!;
-                failureReason = "a relation path must contain only static non-empty link names";
-                return false;
-            }
+            predicate = null!;
+            failureReason = "a relation path must contain only static non-empty link names";
+            return false;
         }
 
         var token = "relation|relation:" + Segment(relationName) + ":"
@@ -947,6 +914,52 @@ internal static partial class ActionCompositionAnalyzer
             token,
             "link|" + (pathNames.Count == 0 ? relationName : pathNames[0]));
         failureReason = null;
+        return true;
+    }
+
+    private static bool TryAppendRelationPathArgument(
+        IArgumentOperation operationArgument,
+        SemanticModel semanticModel,
+        System.Threading.CancellationToken cancellationToken,
+        List<string> pathNames)
+    {
+        if (operationArgument.Syntax is not ArgumentSyntax argument)
+        {
+            return false;
+        }
+
+        var resolving = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        if (TryResolveItems(
+            argument.Expression,
+            semanticModel,
+            cancellationToken,
+            resolving,
+            out var items))
+        {
+            foreach (var item in items)
+            {
+                if (TryParseRequiredString(item, semanticModel, cancellationToken, out var itemName)
+                    != StaticParseKind.Success)
+                {
+                    return false;
+                }
+
+                pathNames.Add(itemName);
+            }
+
+            return true;
+        }
+
+        if (TryParseRequiredString(
+            argument.Expression,
+            semanticModel,
+            cancellationToken,
+            out var pathName) != StaticParseKind.Success)
+        {
+            return false;
+        }
+
+        pathNames.Add(pathName);
         return true;
     }
 
@@ -1342,16 +1355,7 @@ internal static partial class ActionCompositionAnalyzer
             var reads = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
             foreach (var predicate in array)
             {
-                foreach (var pair in predicate.AtomReads)
-                {
-                    if (!reads.TryGetValue(pair.Key, out var values))
-                    {
-                        values = new HashSet<string>(StringComparer.Ordinal);
-                        reads.Add(pair.Key, values);
-                    }
-
-                    values.UnionWith(pair.Value);
-                }
+                MergePredicateReads(reads, predicate.AtomReads);
             }
 
             return new WorkflowPredicateSyntax(
@@ -1365,6 +1369,22 @@ internal static partial class ActionCompositionAnalyzer
                     .OrderBy(value => value, StringComparer.Ordinal)
                     .ToImmutableArray(),
                 array.Select(item => item.InvalidReason).FirstOrDefault(reason => reason is not null));
+        }
+
+        private static void MergePredicateReads(
+            Dictionary<string, HashSet<string>> reads,
+            ImmutableDictionary<string, ImmutableArray<string>> atomReads)
+        {
+            foreach (var pair in atomReads)
+            {
+                if (!reads.TryGetValue(pair.Key, out var values))
+                {
+                    values = new HashSet<string>(StringComparer.Ordinal);
+                    reads.Add(pair.Key, values);
+                }
+
+                values.UnionWith(pair.Value);
+            }
         }
     }
 

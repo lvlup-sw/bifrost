@@ -1,3 +1,4 @@
+using Bifrost.Analyzers.Shared;
 using Bifrost.Generators.Models;
 using Bifrost.Generators.ServiceModel;
 using Microsoft.CodeAnalysis.Operations;
@@ -153,9 +154,10 @@ internal sealed partial class DeclarationInterpreter
                     inverseIdentity));
         }
 
+        var retryJob = node.Kind == NodeKind.Dispatch ? Reference(settings["Job"], this.routeJobs) : null;
         return definition with
         {
-            Retry = Optional("Retry") is { } retry ? this.RouteRetry(retry, node.Kind == NodeKind.Dispatch ? Reference(settings["Job"], this.routeJobs) : null) : null,
+            Retry = Optional("Retry") is { } retry ? this.RouteRetry(retry, retryJob) : null,
             Timeout = Optional("Timeout") is { } timeout ? this.Value<TimeSpan>(timeout) : definition.Timeout,
             Context = Optional("Context") is { } context ? this.Value<string>(context) : null,
             Diagnostic = Optional("Diagnostic") is { } diagnostic ? this.Value<string>(diagnostic) : null,
@@ -306,7 +308,7 @@ internal sealed partial class DeclarationInterpreter
         if (TryGetWorkflowProperty(current, workflowType, out var workflowProp))
         {
             if (workflowProp.SetMethod is not null
-                || workflowProp.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax(this.cancellationToken) is not PropertyDeclarationSyntax wfSyntax)
+                || RoslynSymbols.SingleDeclaration(workflowProp, this.cancellationToken) is not PropertyDeclarationSyntax wfSyntax)
             {
                 model = null;
                 resolution = WorkflowActionReferenceResolution.DynamicOrInvalid;
@@ -327,7 +329,7 @@ internal sealed partial class DeclarationInterpreter
         {
             if (staticProp.Property.SetMethod is not null
                 || staticProp.Property.ContainingType.StaticConstructors.Any(ctor => !ctor.IsImplicitlyDeclared)
-                || staticProp.Property.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax(this.cancellationToken) is not PropertyDeclarationSyntax stSyntax)
+                || RoslynSymbols.SingleDeclaration(staticProp.Property, this.cancellationToken) is not PropertyDeclarationSyntax stSyntax)
             {
                 model = null;
                 resolution = WorkflowActionReferenceResolution.DynamicOrInvalid;
@@ -407,18 +409,7 @@ internal sealed partial class DeclarationInterpreter
 
             if (creation.Initializer is { } initializer)
             {
-                foreach (var init in initializer.Initializers)
-                {
-                    if (init is ISimpleAssignmentOperation { Target: IPropertyReferenceOperation { Property.Name: "InverseAction" } } assign &&
-                        !IsServiceArgAbsent(assign.Value))
-                    {
-                        inverseOp = Unwrap(assign.Value);
-                    }
-                    else
-                    {
-                        throw Unsupported(init, "Only InverseAction may be assigned in a Compensation<TState> object initializer.");
-                    }
-                }
+                inverseOp = ReadCompensationInitializerInverse(initializer, inverseOp);
             }
 
             var key = this.Value<string>(keyArg);
@@ -486,6 +477,25 @@ internal sealed partial class DeclarationInterpreter
         }
 
         throw Unsupported(value, "Declare compensation with new Compensation<TState>(...), Compensation<TState>.FromJob(...), Compensate(...), or CompensateJob(...).");
+    }
+
+    private static IOperation? ReadCompensationInitializerInverse(
+        IObjectOrCollectionInitializerOperation initializer,
+        IOperation? currentInverse)
+    {
+        var inverseOp = currentInverse;
+        foreach (var init in initializer.Initializers)
+        {
+            if (init is not ISimpleAssignmentOperation { Target: IPropertyReferenceOperation { Property.Name: "InverseAction" } } assign
+                || IsServiceArgAbsent(assign.Value))
+            {
+                throw Unsupported(init, "Only InverseAction may be assigned in a Compensation<TState> object initializer.");
+            }
+
+            inverseOp = Unwrap(assign.Value);
+        }
+
+        return inverseOp;
     }
 
     private static NodeDefinition WithDefault(NodeDefinition node, EdgeKind kind, string label) =>

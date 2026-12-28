@@ -56,18 +56,16 @@ function rewriteRefs(node) {
   if (Array.isArray(node)) {
     return node.map(rewriteRefs);
   }
-  if (node && typeof node === "object") {
-    const out = {};
-    for (const [k, v] of Object.entries(node)) {
-      if (k === "$ref" && typeof v === "string" && v.endsWith(".json")) {
-        out.$ref = `#/${DEFS_KEY}/${path.basename(v, ".json")}`;
-      } else {
-        out[k] = rewriteRefs(v);
-      }
+  if (!node || typeof node !== "object") return node;
+  const out = {};
+  for (const [k, v] of Object.entries(node)) {
+    if (k === "$ref" && typeof v === "string" && v.endsWith(".json")) {
+      out.$ref = `#/${DEFS_KEY}/${path.basename(v, ".json")}`;
+    } else {
+      out[k] = rewriteRefs(v);
     }
-    return out;
   }
-  return node;
+  return out;
 }
 
 /**
@@ -78,18 +76,20 @@ function rewriteRefs(node) {
 function collectRefs(node, acc, owner) {
   if (Array.isArray(node)) {
     node.forEach((n) => collectRefs(n, acc, owner));
-  } else if (node && typeof node === "object") {
-    for (const [k, v] of Object.entries(node)) {
-      if (k !== "$ref") {
-        collectRefs(v, acc, owner);
-      } else if (typeof v !== "string" || !PLAIN_REF.test(v)) {
-        throw new BundleError(
-          `${owner}.json refers to ${JSON.stringify(v)}. The workflow bundle inlines only whole documents, ` +
-            "and a contract family or a fragment is not one.");
-      } else {
-        acc.add(path.basename(v, ".json"));
-      }
+    return;
+  }
+  if (!node || typeof node !== "object") return;
+  for (const [k, v] of Object.entries(node)) {
+    if (k !== "$ref") {
+      collectRefs(v, acc, owner);
+      continue;
     }
+    if (typeof v !== "string" || !PLAIN_REF.test(v)) {
+      throw new BundleError(
+        `${owner}.json refers to ${JSON.stringify(v)}. The workflow bundle inlines only whole documents, ` +
+          "and a contract family or a fragment is not one.");
+    }
+    acc.add(path.basename(v, ".json"));
   }
 }
 
@@ -134,10 +134,9 @@ async function main() {
     const refs = new Set();
     collectRefs(doc, refs, name);
     for (const ref of refs) {
-      if (!reachable.has(ref)) {
-        reachable.add(ref);
-        queue.push(ref);
-      }
+      if (reachable.has(ref)) continue;
+      reachable.add(ref);
+      queue.push(ref);
     }
   }
 

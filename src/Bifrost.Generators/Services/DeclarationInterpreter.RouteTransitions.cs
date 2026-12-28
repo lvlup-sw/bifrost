@@ -12,18 +12,7 @@ internal sealed partial class DeclarationInterpreter
         {
             foreach (var element in RouteArray(Arg(call, 0)))
             {
-                if (Unwrap(element) is IObjectCreationOperation arm && arm.Type is { } type && this.HasType(type, "ForkArm"))
-                {
-                    var label = this.ConstructorArg<string>(arm, 0);
-                    RequirePositional(arm);
-                    var target = NodeReference(arm.Arguments.Single(a => a.Parameter?.Ordinal == 1).Value, nodes);
-                    node.Edges.Add(new(EdgeKind.Next, label, target.Key));
-                }
-                else
-                {
-                    var target = NodeReference(element, nodes);
-                    node.Edges.Add(new(EdgeKind.Next, target.Key, target.Key));
-                }
+                this.AddForkToArm(node, element, nodes);
             }
 
             return null;
@@ -59,14 +48,7 @@ internal sealed partial class DeclarationInterpreter
             "Iterate" when node.Kind == NodeKind.Loop => (EdgeKind.Iterate, "iterate"),
             "ExitTo" when node.Kind == NodeKind.Loop => (EdgeKind.Exit, "exit"),
             "Otherwise" when node.Kind == NodeKind.Branch => (EdgeKind.Otherwise, "otherwise"),
-            "Then" or "Complete" or "FinishWith" => node.Kind switch
-            {
-                NodeKind.Approval => (EdgeKind.Approved, "approved"),
-                NodeKind.Signal => (EdgeKind.Signaled, "signaled"),
-                NodeKind.Dispatch => (EdgeKind.Success, "success"),
-                NodeKind.Join or NodeKind.Step or NodeKind.Subworkflow or NodeKind.Sleep => (EdgeKind.Next, "next"),
-                _ => throw Unsupported(call, "This node kind does not have a success or next destination."),
-            },
+            "Then" or "Complete" or "FinishWith" => ResolveSuccessOrNextTransition(node.Kind, call),
             _ => throw Unsupported(call, "This transition does not apply to the source node."),
         };
 
@@ -85,6 +67,33 @@ internal sealed partial class DeclarationInterpreter
         node.Edges.Add(new(kind, edgeLabel, destination?.Key));
         return name is "Then" or "FinishWith" ? destination : null;
     }
+
+    private void AddForkToArm(RouteNode node, IOperation element, Dictionary<ISymbol, RouteNode> nodes)
+    {
+        if (Unwrap(element) is IObjectCreationOperation arm && arm.Type is { } type && this.HasType(type, "ForkArm"))
+        {
+            var label = this.ConstructorArg<string>(arm, 0);
+            RequirePositional(arm);
+            var target = NodeReference(arm.Arguments.Single(a => a.Parameter?.Ordinal == 1).Value, nodes);
+            node.Edges.Add(new(EdgeKind.Next, label, target.Key));
+            return;
+        }
+
+        var directTarget = NodeReference(element, nodes);
+        node.Edges.Add(new(EdgeKind.Next, directTarget.Key, directTarget.Key));
+    }
+
+    private static (EdgeKind Kind, string DefaultLabel) ResolveSuccessOrNextTransition(
+        NodeKind nodeKind,
+        IInvocationOperation call) =>
+        nodeKind switch
+        {
+            NodeKind.Approval => (EdgeKind.Approved, "approved"),
+            NodeKind.Signal => (EdgeKind.Signaled, "signaled"),
+            NodeKind.Dispatch => (EdgeKind.Success, "success"),
+            NodeKind.Join or NodeKind.Step or NodeKind.Subworkflow or NodeKind.Sleep => (EdgeKind.Next, "next"),
+            _ => throw Unsupported(call, "This node kind does not have a success or next destination."),
+        };
 
     private static IEnumerable<IOperation> RouteArray(IOperation argument) => Unwrap(argument) switch
     {

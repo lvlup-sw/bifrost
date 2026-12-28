@@ -148,14 +148,7 @@ public sealed partial class ServiceDeclarationTests
                 var expected = adapter.Invoke(bindings[id], arguments);
                 var frame = PortableFrame.Rent(new PortableCounters(), arguments[0], inputs.Length > 1 ? arguments[1] : default);
                 string actual;
-                try
-                {
-                    actual = PortableDifferential.Decoded(result, frame.Evaluate(program), portable: true);
-                }
-                finally
-                {
-                    frame.Return();
-                }
+                ProcessSample(result, program, frame, out actual);
 
                 await Assert.That(actual).IsEqualTo(PortableDifferential.Decoded(result, expected, portable: false)).Because(id + " over " + sample + " lowered to " + text);
                 compared++;
@@ -163,6 +156,18 @@ public sealed partial class ServiceDeclarationTests
         }
 
         await Assert.That(compared).IsEqualTo(expressions.Count * PortableStates.Length);
+
+        static void ProcessSample(PortableShape? result, PortableProgram program, PortableFrame frame, out string actual)
+        {
+            try
+            {
+                actual = PortableDifferential.Decoded(result, frame.Evaluate(program), portable: true);
+            }
+            finally
+            {
+                frame.Return();
+            }
+        }
     }
 
     /// <summary>

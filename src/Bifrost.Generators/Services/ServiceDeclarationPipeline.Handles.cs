@@ -1,7 +1,7 @@
+using System.Text.Json;
 using Bifrost.Generators.Helpers;
 using Bifrost.Generators.ServiceModel;
 using Bifrost.Generators.ServiceModel.Compilation;
-using System.Text.Json;
 
 namespace Bifrost.Generators.Services;
 
@@ -75,35 +75,7 @@ internal static partial class ServiceDeclarationPipeline
                 .Where(names => names.Count() > 1).Select(names => names.Key).ToImmutableHashSet(StringComparer.Ordinal);
             foreach (var entry in group.OrderBy(entry => entry.Key.Key.Name, StringComparer.Ordinal).ThenBy(entry => entry.Key.Key.Version))
             {
-                var key = entry.Key.Key;
-                var args = string.Join(", ", entry.Value.Select(symbol => symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)));
-                var job = group.Key == "Job";
-                var member = HandleMember(key);
-                if (collisions.Contains(member))
-                {
-                    member += "_" + PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(key.Name));
-                }
-
-                var prefix = job ? "new(" : string.Empty;
-                var suffix = job ? ")" : string.Empty;
-                contract.Append("        public static global::Bifrost.Contracts.").Append(job ? "JobHandle" : "WorkflowHandle")
-                    .Append('<').Append(args).Append("> ").Append(member).Append(" { get; } = new(").Append(prefix)
-                    .Append(Quoted(service.Graph.ServiceKey)).Append(", ").Append(Quoted(key.Name)).Append(", ").Append(key.Version)
-                    .Append(suffix).Append(", ");
-                if (job)
-                {
-                    var definition = service.Graph.Jobs.Single(candidate => candidate.Key == key);
-                    contract.Append(Quoted(definition.InputSchema)).Append(", ").Append(Quoted(definition.ResultSchema));
-                }
-                else
-                {
-                    contract.Append(Quoted(service.Graph.Workflows.Single(candidate => candidate.Key == key).StateSchema));
-                }
-
-                contract.Append(");\n");
-                source.Append("        public static global::Bifrost.Contracts.").Append(job ? "JobHandle" : "WorkflowHandle")
-                    .Append('<').Append(args).Append("> ").Append(member).Append(" => @").Append(type.Name)
-                    .Append("Contract.").Append(groupName).Append('.').Append(member).Append(";\n");
+                EmitSingleHandleMember(source, contract, type.Name, group.Key, groupName, service, collisions, entry.Key.Key, entry.Value);
             }
 
             source.Append("    }\n");
@@ -113,9 +85,51 @@ internal static partial class ServiceDeclarationPipeline
         AppendApprovalReviews(source, reviews);
         source.Append("}\n");
         contract.Append("}\n");
-        var id = PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(service.Graph.ServiceKey));
+        var id = Bifrost.Buffers.Utf8Sha256.HexLower(service.Graph.ServiceKey);
         sources.Add(($"BifrostProducerContract_{id}.g.cs", contract.ToString()));
         sources.Add(($"BifrostHandles_{id}.g.cs", source.ToString()));
+    }
+
+    private static void EmitSingleHandleMember(
+        StringBuilder source,
+        StringBuilder contract,
+        string catalogName,
+        string groupKey,
+        string groupName,
+        CompiledService service,
+        ImmutableHashSet<string> collisions,
+        VersionedKey key,
+        ImmutableArray<ITypeSymbol> typeArguments)
+    {
+        var args = string.Join(", ", typeArguments.Select(static symbol => symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)));
+        var job = groupKey == "Job";
+        var member = HandleMember(key);
+        if (collisions.Contains(member))
+        {
+            member += "_" + Bifrost.Buffers.Utf8Sha256.HexLower(key.Name);
+        }
+
+        var prefix = job ? "new(" : string.Empty;
+        var suffix = job ? ")" : string.Empty;
+        contract.Append("        public static global::Bifrost.Contracts.").Append(job ? "JobHandle" : "WorkflowHandle")
+            .Append('<').Append(args).Append("> ").Append(member).Append(" { get; } = new(").Append(prefix)
+            .Append(Quoted(service.Graph.ServiceKey)).Append(", ").Append(Quoted(key.Name)).Append(", ").Append(key.Version)
+            .Append(suffix).Append(", ");
+        if (job)
+        {
+            var definition = service.Graph.Jobs.Single(candidate => candidate.Key == key);
+            contract.Append(Quoted(definition.InputSchema)).Append(", ").Append(Quoted(definition.ResultSchema));
+        }
+        else
+        {
+            var workflow = service.Graph.Workflows.Single(candidate => candidate.Key == key);
+            contract.Append(Quoted(workflow.StateSchema));
+        }
+
+        contract.Append(");\n");
+        source.Append("        public static global::Bifrost.Contracts.").Append(job ? "JobHandle" : "WorkflowHandle")
+            .Append('<').Append(args).Append("> ").Append(member).Append(" => @").Append(catalogName)
+            .Append("Contract.").Append(groupName).Append('.').Append(member).Append(";\n");
     }
 
     private static string HandleMember(VersionedKey key)

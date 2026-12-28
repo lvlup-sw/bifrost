@@ -11,7 +11,7 @@
   <ItemGroup>
     <None Include="../../eng/packaging/Bifrost.Knowledge/README.md" Pack="true" PackagePath="\" />
     <Compile Include="../Shared/Buffers/*.cs" Link="Shared/Buffers/%(Filename)%(Extension)" />
-    <Compile Include="../Shared/Collections/*.cs" Link="Shared/Collections/%(Filename)%(Extension)" />
+    <Compile Include="../Shared/Collections/*.cs" Exclude="../Shared/Collections/WorkflowGraphWalk.cs" Link="Shared/Collections/%(Filename)%(Extension)" />
     <Compile Include="../Shared/Concurrency/*.cs" Link="Shared/Concurrency/%(Filename)%(Extension)" />
     <Compile Include="../Shared/Numerics/*.cs" Link="Shared/Numerics/%(Filename)%(Extension)" />
   </ItemGroup>
