@@ -794,7 +794,11 @@ public sealed class OntologyGraphBuilder
                     $"Authority '{authority.Name}' is not required by any action.",
                     authority.Name));
             }
+        }
 
+        // The first diagnostic also supplies the composition exception message.
+        foreach (var authority in domain.Authorities)
+        {
             ValidateExplicitAuthorityImplications(domain.DomainName, authority, authorityNames, lattice, fatal);
         }
     }
