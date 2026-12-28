@@ -32,6 +32,12 @@ internal sealed class NdjsonPipeReader : IAsyncDisposable
     private bool checkedBom;
     private bool completed;
 
+    /// <summary>Owns the supplied stream until the record reader is completed.</summary>
+    internal NdjsonPipeReader(Stream stream, int maxLineBytes)
+        : this(PipeReader.Create(stream), maxLineBytes)
+    {
+    }
+
     /// <summary>Initializes a new instance of the <see cref="NdjsonPipeReader"/> class.</summary>
     /// <param name="reader">The underlying pipe reader.</param>
     /// <param name="maxLineBytes">The maximum permitted byte length of a single line.</param>

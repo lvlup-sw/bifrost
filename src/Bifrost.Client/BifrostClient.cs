@@ -466,14 +466,15 @@ public sealed partial class BifrostClient
         InjectTraceHeaders(request, activity ?? Activity.Current);
         try
         {
-            var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            using var pending = ResourceAcquisition.Own(await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken));
+            var response = pending.Value;
             activity?.SetTag("http.response.status_code", (int)response.StatusCode);
             if ((int)response.StatusCode >= 500)
             {
                 activity?.SetStatus(ActivityStatusCode.Error, ((int)response.StatusCode).ToString(CultureInfo.InvariantCulture));
             }
 
-            return response;
+            return pending.Transfer();
         }
         catch (Exception error)
         {
@@ -494,13 +495,15 @@ public sealed partial class BifrostClient
             return;
         }
 
-        if (!request.Headers.Contains("traceparent"))
+        if (request.Headers.Contains("traceparent"))
         {
-            request.Headers.TryAddWithoutValidation("traceparent", traceParent);
-            if (!string.IsNullOrWhiteSpace(activity.TraceStateString))
-            {
-                request.Headers.TryAddWithoutValidation("tracestate", activity.TraceStateString);
-            }
+            return;
+        }
+
+        request.Headers.TryAddWithoutValidation("traceparent", traceParent);
+        if (!string.IsNullOrWhiteSpace(activity.TraceStateString))
+        {
+            request.Headers.TryAddWithoutValidation("tracestate", activity.TraceStateString);
         }
     }
 

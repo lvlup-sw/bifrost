@@ -126,27 +126,12 @@ public sealed partial class BifrostClient
                     return null;
                 }
 
-                if (!retry || response.StatusCode is not (HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests
-                    or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout))
+                if (!retry || !CanRetryWorkflow(response.StatusCode))
                 {
-                    response.EnsureSuccessStatusCode();
-                    await using var stream = await BoundedStreamReader.OpenContentAsync(response.Content, token);
-                    var snapshot = await JsonSerializer.DeserializeAsync<ClientWorkflowSnapshot>(stream, ServerWireDefaults.Options, token);
-                    token.ThrowIfCancellationRequested();
-                    return snapshot ?? throw new HttpRequestException("Server returned an empty workflow snapshot.");
+                    return await ReadSnapshotAsync(response, token);
                 }
 
-                var header = response.Headers.RetryAfter;
-                var minimum = header?.Date is { } date ? date - policy.Clock.GetUtcNow() : header?.Delta;
-                if (minimum > delay)
-                {
-                    delay = minimum.Value;
-                }
-
-                if (response.StatusCode != HttpStatusCode.RequestTimeout && delay >= policy.Remaining())
-                {
-                    response.EnsureSuccessStatusCode();
-                }
+                delay = WorkflowRetryDelay(response, policy, delay);
             }
             catch (HttpRequestException ex) when (retry && ex.HttpRequestError is
                 HttpRequestError.ConnectionError or HttpRequestError.ResponseEnded or HttpRequestError.NameResolutionError)
@@ -163,5 +148,35 @@ public sealed partial class BifrostClient
 
             await Task.Delay(TimeSpan.FromMilliseconds(Math.Ceiling(delay.TotalMilliseconds)), policy.Clock, token);
         }
+    }
+
+    private static bool CanRetryWorkflow(HttpStatusCode status) =>
+        status is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests or HttpStatusCode.BadGateway
+            or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout;
+
+    private static TimeSpan WorkflowRetryDelay(HttpResponseMessage response, WorkflowCallPolicy policy, TimeSpan delay)
+    {
+        var header = response.Headers.RetryAfter;
+        var minimum = header?.Date is { } date ? date - policy.Clock.GetUtcNow() : header?.Delta;
+        if (minimum > delay)
+        {
+            delay = minimum.Value;
+        }
+
+        if (response.StatusCode != HttpStatusCode.RequestTimeout && delay >= policy.Remaining())
+        {
+            response.EnsureSuccessStatusCode();
+        }
+
+        return delay;
+    }
+
+    private static async ValueTask<ClientWorkflowSnapshot> ReadSnapshotAsync(HttpResponseMessage response, CancellationToken token)
+    {
+        response.EnsureSuccessStatusCode();
+        await using var stream = await BoundedStreamReader.OpenContentAsync(response.Content, token);
+        var snapshot = await JsonSerializer.DeserializeAsync<ClientWorkflowSnapshot>(stream, ServerWireDefaults.Options, token);
+        token.ThrowIfCancellationRequested();
+        return snapshot ?? throw new HttpRequestException("Server returned an empty workflow snapshot.");
     }
 }
