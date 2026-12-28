@@ -227,10 +227,11 @@ public sealed partial class PostgresAllocatorTests
     {
         await using var tx = await connection.BeginTransactionAsync();
         await using var claim = new NpgsqlCommand(PostgresAllocator.LockWakeFifoSql, connection, tx);
-        claim.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
-        claim.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = wanted });
-        claim.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = FifoClaimLimits.Pool });
-        claim.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = TimeSpan.FromMinutes(5) });
+        PgParamBuilder.For(claim.Parameters)
+            .Text(pool)
+            .Int(wanted)
+            .Int(FifoClaimLimits.Pool)
+            .Interval(TimeSpan.FromMinutes(5));
         var granted = new List<Guid>();
         await using (var reader = await claim.ExecuteReaderAsync())
         {
@@ -261,7 +262,7 @@ public sealed partial class PostgresAllocatorTests
             """,
             connection))
         {
-            find.Parameters.Add(new NpgsqlParameter<string> { TypedValue = function });
+            PgParamBuilder.For(find.Parameters).Text(function);
             await using var found = await find.ExecuteReaderAsync();
             await Assert.That(await found.ReadAsync()).IsTrue();
             source = found.GetString(0);

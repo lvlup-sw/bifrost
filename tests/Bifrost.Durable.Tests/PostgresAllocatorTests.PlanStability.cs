@@ -60,10 +60,11 @@ public sealed partial class PostgresAllocatorTests
         await using (var handoff = new NpgsqlCommand(PostgresAllocator.HandoffRelaxedShardSql, fresh, tx))
         {
             AddCompletions(handoff, granted.GetRange(0, 8));
-            handoff.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
-            handoff.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = 0 });
-            handoff.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = 8 });
-            handoff.Parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = false });
+            PgParamBuilder.For(handoff.Parameters)
+                .Text(pool)
+                .Int(0)
+                .Int(8)
+                .Bool(false);
             AddRelaxedPolicy(handoff, keyCap);
             int finished = 0;
             await using var reader = await handoff.ExecuteReaderAsync();
@@ -78,7 +79,7 @@ public sealed partial class PostgresAllocatorTests
         await using (var complete = new NpgsqlCommand(PostgresAllocator.CompleteRelaxedShardSql, fresh, tx))
         {
             AddCompletions(complete, granted.GetRange(8, 8));
-            complete.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
+            PgParamBuilder.For(complete.Parameters).Text(pool);
             int finished = 0;
             await using var reader = await complete.ExecuteReaderAsync();
             while (await reader.ReadAsync())
@@ -159,9 +160,10 @@ public sealed partial class PostgresAllocatorTests
         int keyCap)
     {
         await using var grant = new NpgsqlCommand(PostgresAllocator.GrantRelaxedShardSql, connection, tx);
-        grant.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
-        grant.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = 0 });
-        grant.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = wanted });
+        PgParamBuilder.For(grant.Parameters)
+            .Text(pool)
+            .Int(0)
+            .Int(wanted);
         AddRelaxedPolicy(grant, keyCap);
         var granted = new List<(string, Guid, Guid)>();
         await using var reader = await grant.ExecuteReaderAsync();
@@ -175,11 +177,12 @@ public sealed partial class PostgresAllocatorTests
 
     private static void AddRelaxedPolicy(NpgsqlCommand command, int keyCap)
     {
-        command.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = keyCap });
-        command.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = TimeSpan.Zero });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = DBNull.Value });
-        command.Parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = true });
-        command.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = TimeSpan.FromMinutes(5) });
+        PgParamBuilder.For(command.Parameters)
+            .Int(keyCap)
+            .Interval(TimeSpan.Zero)
+            .Interval(null)
+            .Bool(true)
+            .Interval(TimeSpan.FromMinutes(5));
     }
 
     private static void AddCompletions(NpgsqlCommand command, List<(string Tenant, Guid WorkId, Guid LeaseId)> completions)

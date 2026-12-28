@@ -7,7 +7,6 @@
 using Bifrost.Conventions;
 using Bifrost.Postgres;
 using Npgsql;
-using NpgsqlTypes;
 
 namespace Bifrost.Durable.Workflow.Kernel;
 
@@ -45,46 +44,48 @@ internal abstract partial class WorkflowKernel
         sides.Add(0, commit.SideRecords);
         using var columns = PooledUnnestBatch.Open();
         await using var cmd = new NpgsqlCommand(CommitTransitionCallSql);
-        AddScalar(cmd, NpgsqlDbType.Text, this.ServiceSchema);
-        AddScalar(cmd, NpgsqlDbType.Text, commit.Run.Tenant);
-        AddScalar(cmd, NpgsqlDbType.Text, commit.Run.WorkflowName);
-        AddScalar(cmd, NpgsqlDbType.Integer, commit.Run.WorkflowVersion);
-        AddScalar(cmd, NpgsqlDbType.Text, commit.Run.Scope);
-        AddScalar(cmd, NpgsqlDbType.Bigint, commit.Generation.Value);
-        AddScalar(cmd, NpgsqlDbType.Integer, commit.Revision.Value);
-        AddScalar(cmd, NpgsqlDbType.Uuid, commit.Claim?.Work.Value ?? commit.CarrierSource?.Work.Value);
-        AddScalar(cmd, NpgsqlDbType.Uuid, commit.Claim?.Lease.Value ?? commit.CarrierSource?.Lease.Value);
-        AddScalar(cmd, NpgsqlDbType.Boolean, commit.FromSucceeded);
-        AddScalar(cmd, NpgsqlDbType.Smallint, commit.Close?.Kind ?? (short)0);
-        AddScalar(cmd, NpgsqlDbType.Uuid, commit.Close?.Visit.Value);
-        AddScalar(cmd, NpgsqlDbType.Text, commit.Status);
-        AddScalar(cmd, NpgsqlDbType.Text, commit.Node);
-        AddScalar(cmd, NpgsqlDbType.Text, commit.EffectScope);
-        AddScalar(cmd, NpgsqlDbType.Text, commit.StateJson);
-        AddScalar(cmd, NpgsqlDbType.Text, commit.LoopsJson);
-        AddScalar(cmd, NpgsqlDbType.Text, commit.StagedJson ?? string.Empty);
-        AddScalar(cmd, NpgsqlDbType.Text, commit.Node is null ? null : commit.Pool ?? this.DefaultPool);
-        AddScalar(cmd, NpgsqlDbType.Uuid, commit.Invocation?.Value);
-        AddScalar(cmd, NpgsqlDbType.Interval, commit.RetryDelay);
-        AddScalar(cmd, NpgsqlDbType.Uuid, commit.Rollback?.Rollback);
-        AddScalar(cmd, NpgsqlDbType.Text, commit.Rollback?.Actor);
-        AddScalar(cmd, NpgsqlDbType.Text, commit.Rollback?.Reason);
-        AddScalar(cmd, NpgsqlDbType.Text, commit.Rollback?.FinalOutcome);
-        AddScalar(cmd, NpgsqlDbType.Bigint, commit.Rollback?.ActiveStep);
-        AddScalar(cmd, NpgsqlDbType.Uuid, commit.Rollback?.ActiveInvocation?.Value);
-        AddScalar(cmd, NpgsqlDbType.Integer, commit.Rollback?.ActiveAttempt);
-        AddScalar(cmd, NpgsqlDbType.Boolean, commit.Rollback?.Completed);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(this.ServiceSchema)
+            .Text(commit.Run.Tenant)
+            .Text(commit.Run.WorkflowName)
+            .Int(commit.Run.WorkflowVersion)
+            .Text(commit.Run.Scope)
+            .BigInt(commit.Generation.Value)
+            .Int(commit.Revision.Value)
+            .Uuid(commit.Claim?.Work.Value ?? commit.CarrierSource?.Work.Value)
+            .Uuid(commit.Claim?.Lease.Value ?? commit.CarrierSource?.Lease.Value)
+            .Bool(commit.FromSucceeded)
+            .SmallInt(commit.Close?.Kind ?? (short)0)
+            .Uuid(commit.Close?.Visit.Value)
+            .Text(commit.Status)
+            .Text(commit.Node)
+            .Text(commit.EffectScope)
+            .Text(commit.StateJson)
+            .Text(commit.LoopsJson)
+            .Text(commit.StagedJson ?? string.Empty)
+            .Text(commit.Node is null ? null : commit.Pool ?? this.DefaultPool)
+            .Uuid(commit.Invocation?.Value)
+            .Interval(commit.RetryDelay)
+            .Uuid(commit.Rollback?.Rollback)
+            .Text(commit.Rollback?.Actor)
+            .Text(commit.Rollback?.Reason)
+            .Text(commit.Rollback?.FinalOutcome)
+            .BigInt(commit.Rollback?.ActiveStep)
+            .Uuid(commit.Rollback?.ActiveInvocation?.Value)
+            .Int(commit.Rollback?.ActiveAttempt)
+            .Bool(commit.Rollback?.Completed);
         sides.AddTo(cmd, columns);
         AddRecoveryEpoch(cmd, commit.RecoveryEpoch);
-        AddScalar(cmd, NpgsqlDbType.Uuid, commit.Stop?.Work.Value);
-        AddScalar(cmd, NpgsqlDbType.Uuid, commit.Stop?.Decision.Value);
-        AddScalar(cmd, NpgsqlDbType.Text, commit.Stop?.Actor);
-        AddScalar(cmd, NpgsqlDbType.Text, commit.Stop?.Reason);
-        AddScalar(cmd, NpgsqlDbType.Text, commit.Stop?.Audit);
-        AddScalar(cmd, NpgsqlDbType.Integer, commit.Stop?.StoppedAttempt);
-        AddScalar(cmd, NpgsqlDbType.Uuid, commit.LapsedCarrier?.Value);
-        AddScalar(cmd, NpgsqlDbType.Boolean, commit.CarrierSource is not null);
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Jsonb, Value = (object?)commit.Carrier?.Json ?? DBNull.Value });
+        PgParamBuilder.For(cmd.Parameters)
+            .Uuid(commit.Stop?.Work.Value)
+            .Uuid(commit.Stop?.Decision.Value)
+            .Text(commit.Stop?.Actor)
+            .Text(commit.Stop?.Reason)
+            .Text(commit.Stop?.Audit)
+            .Int(commit.Stop?.StoppedAttempt)
+            .Uuid(commit.LapsedCarrier?.Value)
+            .Bool(commit.CarrierSource is not null)
+            .Jsonb(commit.Carrier?.Json);
 
         try
         {

@@ -3217,17 +3217,18 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(PostgresAllocator.EnsurePoolShardsSql, connection);
-        command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = this.pool });
-        command.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = desiredShards });
-        command.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = this.limits.Pool });
-        command.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = this.limits.PerTenant });
-        command.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = this.limits.FairnessKey?.Concurrency ?? 0 });
-        command.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = this.limits.FairnessKey?.Pending ?? 0 });
-        command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = this.limits.OrderingIdentity });
-        command.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = RelaxedDispatchTopology.AlgorithmVersion });
-        command.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = this.topology!.SizingInput });
-        command.Parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = this.topology.ExplicitSizing });
-        command.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = this.topology.StripeCount });
+        PgParamBuilder.For(command.Parameters)
+            .Text(this.pool)
+            .Int(desiredShards)
+            .Int(this.limits.Pool)
+            .Int(this.limits.PerTenant)
+            .Int(this.limits.FairnessKey?.Concurrency ?? 0)
+            .Int(this.limits.FairnessKey?.Pending ?? 0)
+            .Text(this.limits.OrderingIdentity)
+            .Int(RelaxedDispatchTopology.AlgorithmVersion)
+            .Int(this.topology!.SizingInput)
+            .Bool(this.topology.ExplicitSizing)
+            .Int(this.topology.StripeCount);
         try
         {
             return (int)(await command.ExecuteScalarAsync(cancellationToken))!;
@@ -5150,32 +5151,31 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             commands.Add(new NpgsqlCommand(
                 asynchronousGrantCommit ? PostgresAllocator.WithAsynchronousCommit(PostgresAllocator.GrantRelaxedShardSql) : PostgresAllocator.GrantRelaxedShardSql,
                 connection), out var grant);
-            grant.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
-            grant.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = shardIndex });
-            var grantWanted = new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = 1 };
-            grant.Parameters.Add(grantWanted);
+            PgParamBuilder.For(grant.Parameters)
+                .Text(pool)
+                .Int(shardIndex);
+            var grantWanted = PgParamBuilder.For(grant.Parameters).AddReusable(NpgsqlDbType.Integer, 1);
             var grantKeyCap = AddShardPolicyParameters(grant, expandedKeyCap, retention, limits.MaximumAdmissionWindow, leaseDuration);
 
             commands.Add(new NpgsqlCommand(PostgresAllocator.CompleteRelaxedShardSql, connection), out var complete);
             var completeSegments = AddCompletionSegmentParameters(complete);
-            complete.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
+            PgParamBuilder.For(complete.Parameters).Text(pool);
 
             commands.Add(new NpgsqlCommand(PostgresAllocator.HandoffRelaxedShardSql, connection), out var handoff);
             var handoffSegments = AddCompletionSegmentParameters(handoff);
-            handoff.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
-            handoff.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = shardIndex });
-            var handoffMaxGrants = new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = 1 };
-            handoff.Parameters.Add(handoffMaxGrants);
-            handoff.Parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = false });
+            PgParamBuilder.For(handoff.Parameters)
+                .Text(pool)
+                .Int(shardIndex);
+            var handoffMaxGrants = PgParamBuilder.For(handoff.Parameters).AddReusable(NpgsqlDbType.Integer, 1);
+            PgParamBuilder.For(handoff.Parameters).Bool(false);
             var handoffKeyCap = AddShardPolicyParameters(handoff, expandedKeyCap, retention, limits.MaximumAdmissionWindow, leaseDuration);
 
             commands.Add(new NpgsqlCommand(PostgresAllocator.PoolHasPendingSql, connection), out var pending);
-            pending.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
+            PgParamBuilder.For(pending.Parameters).Text(pool);
 
             commands.Add(new NpgsqlCommand(PostgresAllocator.SetRelaxedCollapseSql, connection), out var collapse);
-            collapse.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
-            var collapseParam = new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = false };
-            collapse.Parameters.Add(collapseParam);
+            PgParamBuilder.For(collapse.Parameters).Text(pool);
+            var collapseParam = PgParamBuilder.For(collapse.Parameters).AddReusable(NpgsqlDbType.Boolean, false);
 
             await grant.PrepareAsync(cancellationToken);
             await complete.PrepareAsync(cancellationToken);
@@ -5353,7 +5353,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         public async Task SweepIdleTurnsAsync(string pool, CancellationToken cancellationToken)
         {
             await using var cmd = new NpgsqlCommand(PostgresAllocator.SweepIdleTurnsSql, this.pendingCommand.Connection!);
-            cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
+            PgParamBuilder.For(cmd.Parameters).Text(pool);
             await cmd.ExecuteNonQueryAsync(cancellationToken);
         }
 
@@ -5400,20 +5400,12 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             TimeSpan? maximumAdmissionWindow,
             TimeSpan leaseDuration)
         {
-            var keyCapParam = new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = keyCap };
-            command.Parameters.Add(keyCapParam);
-            command.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = retention });
-            if (maximumAdmissionWindow is { } maxWindow)
-            {
-                command.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = maxWindow });
-            }
-            else
-            {
-                command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = DBNull.Value });
-            }
-
-            command.Parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = true });
-            command.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = leaseDuration });
+            var keyCapParam = PgParamBuilder.For(command.Parameters).AddReusable(NpgsqlDbType.Integer, keyCap);
+            PgParamBuilder.For(command.Parameters)
+                .Interval(retention)
+                .Interval(maximumAdmissionWindow)
+                .Bool(true)
+                .Interval(leaseDuration);
             return keyCapParam;
         }
     }
@@ -5724,9 +5716,8 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             commands.Add(new PlannerPinnedCommand(
                 asynchronousGrantCommit ? PostgresAllocator.WithAsynchronousCommit(PostgresAllocator.GrantBatchSql) : PostgresAllocator.GrantBatchSql,
                 connection), out var grant);
-            grant.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
-            var grantWanted = new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = 1 };
-            grant.Parameters.Add(grantWanted);
+            PgParamBuilder.For(grant.Parameters).Text(pool);
+            var grantWanted = PgParamBuilder.For(grant.Parameters).AddReusable(NpgsqlDbType.Integer, 1);
             AddConstantPolicyParameters(grant, limits, topology, leaseDuration);
 
             PlannerPinnedCommand? fastWakeLock = null;
@@ -5741,29 +5732,17 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
                 topology is null)
             {
                 commands.Add(new PlannerPinnedCommand(PostgresAllocator.LockWakeFifoSql, connection, alreadyPinnedInFunction: true), out fastWakeLock);
-                fastWakeLock.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
-                fastWakeWanted = new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = 1 };
-                fastWakeLock.Parameters.Add(fastWakeWanted);
-                fastWakeLock.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = limits.Pool });
-                fastWakeLock.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = leaseDuration });
+                PgParamBuilder.For(fastWakeLock.Parameters).Text(pool);
+                fastWakeWanted = PgParamBuilder.For(fastWakeLock.Parameters).AddReusable(NpgsqlDbType.Integer, 1);
+                PgParamBuilder.For(fastWakeLock.Parameters)
+                    .Int(limits.Pool)
+                    .Interval(leaseDuration);
 
                 commands.Add(new PlannerPinnedCommand(PostgresAllocator.FinalizeWakeFifoSucceededSql, connection, alreadyPinnedInFunction: true), out fastWakeSucceeded);
-                fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = PgParamBuilder.ArrayType(NpgsqlDbType.Text), TypedValue = [] });
-                fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = PgParamBuilder.ArrayType(NpgsqlDbType.Uuid), TypedValue = [] });
-                fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = PgParamBuilder.ArrayType(NpgsqlDbType.Uuid), TypedValue = [] });
-                fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = PgParamBuilder.ArrayType(NpgsqlDbType.Uuid), TypedValue = [] });
-                fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<DateTimeOffset[]> { NpgsqlDbType = PgParamBuilder.ArrayType(NpgsqlDbType.TimestampTz), TypedValue = [] });
-                fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = PgParamBuilder.ArrayType(NpgsqlDbType.Text), TypedValue = [] });
-                fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = retention });
+                AddFastWakeParameters<string>(fastWakeSucceeded, NpgsqlDbType.Text, retention);
 
                 commands.Add(new PlannerPinnedCommand(PostgresAllocator.FinalizeWakeFifoLeaseSql, connection), out fastWakeLease);
-                fastWakeLease.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = PgParamBuilder.ArrayType(NpgsqlDbType.Text), TypedValue = [] });
-                fastWakeLease.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = PgParamBuilder.ArrayType(NpgsqlDbType.Uuid), TypedValue = [] });
-                fastWakeLease.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = PgParamBuilder.ArrayType(NpgsqlDbType.Uuid), TypedValue = [] });
-                fastWakeLease.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = PgParamBuilder.ArrayType(NpgsqlDbType.Uuid), TypedValue = [] });
-                fastWakeLease.Parameters.Add(new NpgsqlParameter<DateTimeOffset[]> { NpgsqlDbType = PgParamBuilder.ArrayType(NpgsqlDbType.TimestampTz), TypedValue = [] });
-                fastWakeLease.Parameters.Add(new NpgsqlParameter<DateTimeOffset[]> { NpgsqlDbType = PgParamBuilder.ArrayType(NpgsqlDbType.TimestampTz), TypedValue = [] });
-                fastWakeLease.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = retention });
+                AddFastWakeParameters<DateTimeOffset>(fastWakeLease, NpgsqlDbType.TimestampTz, retention);
             }
 
             bool hasPermitFence;
@@ -5786,16 +5765,15 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
                 connection,
                 alreadyPinnedInFunction: isFastFifoHandoff), out var handoff);
             var handoffSegments = AddCompletionSegmentParameters(handoff);
-            handoff.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
-            var handoffMaxGrants = new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = 1 };
-            var handoffReplaceOnly = new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = false };
-            handoff.Parameters.Add(handoffMaxGrants);
-            handoff.Parameters.Add(handoffReplaceOnly);
+            PgParamBuilder.For(handoff.Parameters).Text(pool);
+            var handoffMaxGrants = PgParamBuilder.For(handoff.Parameters).AddReusable(NpgsqlDbType.Integer, 1);
+            var handoffReplaceOnly = PgParamBuilder.For(handoff.Parameters).AddReusable(NpgsqlDbType.Boolean, false);
             if (isFastFifoHandoff)
             {
-                handoff.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = limits.Pool });
-                handoff.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = retention });
-                handoff.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = leaseDuration });
+                PgParamBuilder.For(handoff.Parameters)
+                    .Int(limits.Pool)
+                    .Interval(retention)
+                    .Interval(leaseDuration);
             }
             else
             {
@@ -5858,6 +5836,18 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             });
         }
 
+        private static void AddFastWakeParameters<T>(PlannerPinnedCommand command, NpgsqlDbType finalColumn, TimeSpan retention)
+        {
+            var parameters = PgParamBuilder.For(command.Parameters);
+            parameters.AddReusableColumn<string>(NpgsqlDbType.Text);
+            parameters.AddReusableColumn<Guid>(NpgsqlDbType.Uuid);
+            parameters.AddReusableColumn<Guid>(NpgsqlDbType.Uuid);
+            parameters.AddReusableColumn<Guid>(NpgsqlDbType.Uuid);
+            parameters.AddReusableColumn<DateTimeOffset>(NpgsqlDbType.TimestampTz);
+            parameters.AddReusableColumn<T>(finalColumn);
+            parameters.Interval(retention);
+        }
+
         public async ValueTask<bool> HasPendingRecoveryWorkAsync(CancellationToken cancellationToken)
         {
             if (this.recoverySelectionFloor <= 0 || this.Capacity is not null)
@@ -5885,7 +5875,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         public async Task SweepIdleTurnsAsync(string pool, CancellationToken cancellationToken)
         {
             await using var cmd = new NpgsqlCommand(PostgresAllocator.SweepIdleTurnsSql, this.connection);
-            cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
+            PgParamBuilder.For(cmd.Parameters).Text(pool);
             await cmd.ExecuteNonQueryAsync(cancellationToken);
         }
 
@@ -6127,12 +6117,13 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         {
             int claimed = destination.Count;
             var finalizeCmd = this.fastWakeFinalizeSucceededCommand!;
-            string[] tenants = new string[claimed];
-            Guid[] invocations = new Guid[claimed];
-            Guid[] workIds = new Guid[claimed];
-            Guid[] leaseIds = new Guid[claimed];
-            DateTimeOffset[] admittedAts = new DateTimeOffset[claimed];
-            string[] results = new string[claimed];
+            var parameters = PgParamBuilder.For(finalizeCmd.Parameters);
+            using var tenants = parameters.BindColumn<string>(0, claimed);
+            using var invocations = parameters.BindColumn<Guid>(1, claimed);
+            using var workIds = parameters.BindColumn<Guid>(2, claimed);
+            using var leaseIds = parameters.BindColumn<Guid>(3, claimed);
+            using var admittedAts = parameters.BindColumn<DateTimeOffset>(4, claimed);
+            using var results = parameters.BindColumn<string>(5, claimed);
             for (int i = 0; i < claimed; i++)
             {
                 var g = destination[i];
@@ -6144,12 +6135,6 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
                 results[i] = inlineCompletions[i].Outcome.ResultReference ?? string.Empty;
             }
 
-            ((NpgsqlParameter<string[]>)finalizeCmd.Parameters[0]).TypedValue = tenants;
-            ((NpgsqlParameter<Guid[]>)finalizeCmd.Parameters[1]).TypedValue = invocations;
-            ((NpgsqlParameter<Guid[]>)finalizeCmd.Parameters[2]).TypedValue = workIds;
-            ((NpgsqlParameter<Guid[]>)finalizeCmd.Parameters[3]).TypedValue = leaseIds;
-            ((NpgsqlParameter<DateTimeOffset[]>)finalizeCmd.Parameters[4]).TypedValue = admittedAts;
-            ((NpgsqlParameter<string[]>)finalizeCmd.Parameters[5]).TypedValue = results;
             using var txScope = new PinnedCommandTransactionScope(finalizeCmd, tx, inlineCompletions);
             return (int)(await finalizeCmd.ExecuteScalarAsync(CancellationToken.None))!;
         }
@@ -6274,12 +6259,14 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         private async Task MaterializeLockedFifoLeasesAsync(NpgsqlTransaction tx, List<AllocatedWorkGrant> grants)
         {
             int count = grants.Count;
-            string[] tenants = new string[count];
-            Guid[] invocations = new Guid[count];
-            Guid[] workIds = new Guid[count];
-            Guid[] leaseIds = new Guid[count];
-            DateTimeOffset[] admittedAts = new DateTimeOffset[count];
-            DateTimeOffset[] expiresAts = new DateTimeOffset[count];
+            var leaseCmd = this.fastWakeFinalizeLeaseCommand!;
+            var parameters = PgParamBuilder.For(leaseCmd.Parameters);
+            using var tenants = parameters.BindColumn<string>(0, count);
+            using var invocations = parameters.BindColumn<Guid>(1, count);
+            using var workIds = parameters.BindColumn<Guid>(2, count);
+            using var leaseIds = parameters.BindColumn<Guid>(3, count);
+            using var admittedAts = parameters.BindColumn<DateTimeOffset>(4, count);
+            using var expiresAts = parameters.BindColumn<DateTimeOffset>(5, count);
             for (int i = 0; i < count; i++)
             {
                 var g = grants[i];
@@ -6291,13 +6278,6 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
                 expiresAts[i] = g.Lease.ExpiresAt;
             }
 
-            var leaseCmd = this.fastWakeFinalizeLeaseCommand!;
-            ((NpgsqlParameter<string[]>)leaseCmd.Parameters[0]).TypedValue = tenants;
-            ((NpgsqlParameter<Guid[]>)leaseCmd.Parameters[1]).TypedValue = invocations;
-            ((NpgsqlParameter<Guid[]>)leaseCmd.Parameters[2]).TypedValue = workIds;
-            ((NpgsqlParameter<Guid[]>)leaseCmd.Parameters[3]).TypedValue = leaseIds;
-            ((NpgsqlParameter<DateTimeOffset[]>)leaseCmd.Parameters[4]).TypedValue = admittedAts;
-            ((NpgsqlParameter<DateTimeOffset[]>)leaseCmd.Parameters[5]).TypedValue = expiresAts;
             using var txScope = new PinnedCommandTransactionScope(leaseCmd, tx);
             await leaseCmd.ExecuteNonQueryAsync(CancellationToken.None);
         }
@@ -6566,27 +6546,20 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             RelaxedDispatchTopology? topology,
             TimeSpan leaseDuration)
         {
-            command.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = limits.Pool });
-            command.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = limits.PerTenant });
-            command.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = limits.FairnessKey?.Concurrency ?? 0 });
-            command.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = limits.FairnessKey?.Pending ?? 0 });
-            command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = limits.OrderingIdentity });
-            command.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = topology is null ? 0 : RelaxedDispatchTopology.AlgorithmVersion });
-            command.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = topology?.SizingInput ?? 0 });
-            command.Parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = topology?.ExplicitSizing ?? false });
-            command.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = topology?.StripeCount ?? 0 });
-            command.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = limits.ReceiptRetention ?? TimeSpan.Zero });
-            if (limits.MaximumAdmissionWindow is { } maxWindow)
-            {
-                command.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = maxWindow });
-            }
-            else
-            {
-                command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = DBNull.Value });
-            }
-
-            command.Parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = true });
-            command.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = leaseDuration });
+            PgParamBuilder.For(command.Parameters)
+                .Int(limits.Pool)
+                .Int(limits.PerTenant)
+                .Int(limits.FairnessKey?.Concurrency ?? 0)
+                .Int(limits.FairnessKey?.Pending ?? 0)
+                .Text(limits.OrderingIdentity)
+                .Int(topology is null ? 0 : RelaxedDispatchTopology.AlgorithmVersion)
+                .Int(topology?.SizingInput ?? 0)
+                .Bool(topology?.ExplicitSizing ?? false)
+                .Int(topology?.StripeCount ?? 0)
+                .Interval(limits.ReceiptRetention ?? TimeSpan.Zero)
+                .Interval(limits.MaximumAdmissionWindow)
+                .Bool(true)
+                .Interval(leaseDuration);
         }
     }
 }

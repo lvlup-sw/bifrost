@@ -1218,19 +1218,19 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             .Array(NpgsqlDbType.Boolean, PooledUnnestColumn<bool>.WrapBorrowed(canDirect))
             .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(step1InvIds))
             .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(step1WorkIds))
-            .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(step1LeaseIds));
-        parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = this.DefaultPool });
-        parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = this.PendingLimits.Pool });
-        parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = this.PendingLimits.PerTenant });
-        parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = this.AllocationLimits.Pool });
-        parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = this.AllocationLimits.PerTenant });
-        parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = this.StepLeaseDuration });
-        parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = maxDirectLeaseCount });
-        parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = this.QueueDeniedStarts });
-        parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = this.ServiceSchema });
-        PgParamBuilder.For(parameters).TextArray(originJsons);
-        parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = this.VirtualPolicy });
-        parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = this.PrefixGenerationScope });
+            .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(step1LeaseIds))
+            .Text(this.DefaultPool)
+            .Int(this.PendingLimits.Pool)
+            .Int(this.PendingLimits.PerTenant)
+            .Int(this.AllocationLimits.Pool)
+            .Int(this.AllocationLimits.PerTenant)
+            .Interval(this.StepLeaseDuration)
+            .Int(maxDirectLeaseCount)
+            .Bool(this.QueueDeniedStarts)
+            .Text(this.ServiceSchema)
+            .TextArray(originJsons)
+            .Text(this.VirtualPolicy)
+            .Bool(this.PrefixGenerationScope);
     }
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<(string WorkflowName, int WorkflowVersion), string> cachedCarrierStubs = new();

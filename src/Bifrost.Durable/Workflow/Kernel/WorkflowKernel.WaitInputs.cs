@@ -90,34 +90,35 @@ internal abstract partial class WorkflowKernel
 
         using var columns = PooledUnnestBatch.Open();
         await using var cmd = new NpgsqlCommand(RegisterWaitCallSql);
-        AddScalar(cmd, NpgsqlDbType.Text, this.ServiceSchema);
-        AddScalar(cmd, NpgsqlDbType.Text, registration.Run.Tenant);
-        AddScalar(cmd, NpgsqlDbType.Text, registration.Run.WorkflowName);
-        AddScalar(cmd, NpgsqlDbType.Integer, registration.Run.WorkflowVersion);
-        AddScalar(cmd, NpgsqlDbType.Text, registration.Run.Scope);
-        AddScalar(cmd, NpgsqlDbType.Bigint, registration.Generation.Value);
-        AddScalar(cmd, NpgsqlDbType.Integer, registration.Revision.Value);
-        AddScalar(cmd, NpgsqlDbType.Uuid, registration.Claim?.Work.Value ?? registration.CarrierClaim?.Work.Value);
-        AddScalar(cmd, NpgsqlDbType.Uuid, registration.Claim?.Lease.Value ?? registration.CarrierClaim?.Lease.Value);
-        AddScalar(cmd, NpgsqlDbType.Smallint, wait.Kind);
-        AddScalar(cmd, NpgsqlDbType.Uuid, wait.Visit.Value);
-        AddScalar(cmd, NpgsqlDbType.Text, registration.Node);
-        AddScalar(cmd, NpgsqlDbType.Text, registration.StateJson);
-        AddScalar(cmd, NpgsqlDbType.Text, registration.LoopsJson);
-        AddScalar(cmd, NpgsqlDbType.Text, registration.StagedJson ?? string.Empty);
-        AddScalar(cmd, NpgsqlDbType.Text, pool);
-        AddScalar(cmd, NpgsqlDbType.Interval, wait.Deadline?.Delay);
-        AddScalar(cmd, NpgsqlDbType.TimestampTz, wait.Deadline?.Instant?.ToUniversalTime());
-        AddScalar(cmd, NpgsqlDbType.Uuid, wait.WakeToken?.Value);
-        AddScalar(cmd, NpgsqlDbType.Text, wait.SignalName);
-        AddScalar(cmd, NpgsqlDbType.Text, wait.PayloadSchema);
-        AddScalar(cmd, NpgsqlDbType.Text, wait.RequiredGrant);
-        AddScalar(cmd, NpgsqlDbType.Text, wait.Prompt);
-        AddScalar(cmd, NpgsqlDbType.Boolean, true);
-        AddScalar(cmd, NpgsqlDbType.Boolean, registration.WaitForLock);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(this.ServiceSchema)
+            .Text(registration.Run.Tenant)
+            .Text(registration.Run.WorkflowName)
+            .Int(registration.Run.WorkflowVersion)
+            .Text(registration.Run.Scope)
+            .BigInt(registration.Generation.Value)
+            .Int(registration.Revision.Value)
+            .Uuid(registration.Claim?.Work.Value ?? registration.CarrierClaim?.Work.Value)
+            .Uuid(registration.Claim?.Lease.Value ?? registration.CarrierClaim?.Lease.Value)
+            .SmallInt(wait.Kind)
+            .Uuid(wait.Visit.Value)
+            .Text(registration.Node)
+            .Text(registration.StateJson)
+            .Text(registration.LoopsJson)
+            .Text(registration.StagedJson ?? string.Empty)
+            .Text(pool)
+            .Interval(wait.Deadline?.Delay)
+            .TimestampTz(wait.Deadline?.Instant?.ToUniversalTime())
+            .Uuid(wait.WakeToken?.Value)
+            .Text(wait.SignalName)
+            .Text(wait.PayloadSchema)
+            .Text(wait.RequiredGrant)
+            .Text(wait.Prompt)
+            .Bool(true)
+            .Bool(registration.WaitForLock);
         sides.AddTo(cmd, columns);
         AddRecoveryEpoch(cmd, registration.RecoveryEpoch);
-        AddScalar(cmd, NpgsqlDbType.Uuid, registration.LapsedCarrier?.Value);
+        PgParamBuilder.For(cmd.Parameters).Uuid(registration.LapsedCarrier?.Value);
 
         try
         {
@@ -187,16 +188,7 @@ internal abstract partial class WorkflowKernel
             prefixCount++;
         }
 
-        var body = new NpgsqlBatchCommand(call.CommandText);
-        var parameters = new NpgsqlParameter[call.Parameters.Count];
-        call.Parameters.CopyTo(parameters, 0);
-        call.Parameters.Clear();
-        foreach (NpgsqlParameter parameter in parameters)
-        {
-            body.Parameters.Add(parameter);
-        }
-
-        batch.BatchCommands.Add(body);
+        batch.BatchCommands.Add(FencedCall.MoveToBatch(call));
         batch.BatchCommands.Add(new NpgsqlBatchCommand("RELEASE SAVEPOINT " + CallerSavepoint));
         try
         {
@@ -876,17 +868,10 @@ internal abstract partial class WorkflowKernel
     /// </summary>
     private static void AddRecoveryEpoch(NpgsqlCommand cmd, RecoveryEpochClaim? epoch)
     {
-        cmd.Parameters.Add(new NpgsqlParameter
-        {
-            NpgsqlDbType = NpgsqlDbType.Text,
-            Value = (object?)epoch?.Installation ?? DBNull.Value,
-            SourceColumn = RecoveryEpochArgumentTag,
-        });
-        AddScalar(cmd, NpgsqlDbType.Bigint, epoch?.Epoch);
+        PgParamBuilder.For(cmd.Parameters).Text(epoch?.Installation);
+        cmd.Parameters[cmd.Parameters.Count - 1].SourceColumn = RecoveryEpochArgumentTag;
+        PgParamBuilder.For(cmd.Parameters).BigInt(epoch?.Epoch);
     }
-
-    private static void AddScalar(NpgsqlCommand cmd, NpgsqlDbType type, object? value) =>
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = type, Value = value ?? DBNull.Value });
 
     private static Guid RequireId(Guid value, string name) =>
         value == Guid.Empty ? throw new ArgumentException("An identity is not the empty id.", name) : value;

@@ -160,9 +160,9 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(slot.LoopsJsons, count))
             .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(slot.NextEffectScopes, count))
             .Array(NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(slot.StagedJsons, count))
-            .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(slot.NextLeaseIds, count));
-        parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = this.StepLeaseDuration });
-        parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = !this.PrefixGenerationScope });
+            .Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(slot.NextLeaseIds, count))
+            .Interval(this.StepLeaseDuration)
+            .Bool(!this.PrefixGenerationScope);
     }
 
     private void CompleteCompactHandoffBatch(
@@ -808,10 +808,10 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             PgParamBuilder.For(cmd.Parameters).Array(NpgsqlDbType.TimestampTz, PooledUnnestColumn<DateTimeOffset?>.WrapBorrowed(rows is null ? deadlines : Pick(deadlines, rows)));
         }
 
-        cmd.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = this.StepLeaseDuration });
+        PgParamBuilder.For(cmd.Parameters).Interval(this.StepLeaseDuration);
         if (kernel)
         {
-            cmd.Parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = !this.PrefixGenerationScope });
+            PgParamBuilder.For(cmd.Parameters).Bool(!this.PrefixGenerationScope);
         }
         else
         {
@@ -1334,9 +1334,9 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(state.WorkflowCapacities))
             .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(state.TenantCapacities))
             .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(state.PoolLimits))
-            .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(state.TenantLimits));
-        cmd.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = this.StepLeaseDuration });
-        cmd.Parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = true });
+            .Array(NpgsqlDbType.Integer, PooledUnnestColumn<int>.WrapBorrowed(state.TenantLimits))
+            .Interval(this.StepLeaseDuration)
+            .Bool(true);
         bool withSideRecords = state.SideRecords is not null && state.SideRecords.TryAddParameters(cmd.Parameters, columns, included: null);
         if (state.AnyCarrier)
         {

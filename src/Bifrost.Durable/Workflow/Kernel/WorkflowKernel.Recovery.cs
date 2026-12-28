@@ -2152,20 +2152,17 @@ internal abstract partial class WorkflowKernel
     {
         ArgumentNullException.ThrowIfNull(carrier);
         await using var cmd = new NpgsqlCommand(AdmitQueuedCarrierCallSql);
-        AddScalar(cmd, NpgsqlDbType.Text, this.ServiceSchema);
-        AddScalar(cmd, NpgsqlDbType.Text, pool);
-        AddScalar(cmd, NpgsqlDbType.Text, tenant);
-        AddScalar(cmd, NpgsqlDbType.Text, run.WorkflowName);
-        AddScalar(cmd, NpgsqlDbType.Integer, run.WorkflowVersion);
-        AddScalar(cmd, NpgsqlDbType.Text, run.Scope);
-        AddScalar(cmd, NpgsqlDbType.Bigint, run.Generation);
-        AddScalar(cmd, NpgsqlDbType.Integer, expectedRevision);
-        AddScalar(cmd, NpgsqlDbType.Uuid, invocationId);
-        cmd.Parameters.Add(new NpgsqlParameter
-        {
-            NpgsqlDbType = NpgsqlDbType.Jsonb,
-            Value = carrier.Json,
-        });
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(this.ServiceSchema)
+            .Text(pool)
+            .Text(tenant)
+            .Text(run.WorkflowName)
+            .Int(run.WorkflowVersion)
+            .Text(run.Scope)
+            .BigInt(run.Generation)
+            .Int(expectedRevision)
+            .Uuid(invocationId)
+            .Jsonb(carrier.Json);
         AddRecoveryEpoch(cmd, null);
         return await this.CallAsync(
             cmd,

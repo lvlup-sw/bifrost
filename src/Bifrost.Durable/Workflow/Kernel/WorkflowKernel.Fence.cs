@@ -4,6 +4,7 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
+using Bifrost.Buffers;
 using Bifrost.Concurrency;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Recovery;
@@ -747,8 +748,9 @@ internal abstract partial class WorkflowKernel
                 string.Create(
                     System.Globalization.CultureInfo.InvariantCulture,
                     $", p_recovery_installation => ${installation}, p_recovery_epoch => ${installation + 1})"));
-            command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = claim.Installation });
-            command.Parameters.Add(new NpgsqlParameter<long> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint, TypedValue = claim.Epoch });
+            PgParamBuilder.For(command.Parameters)
+                .Text(claim.Installation)
+                .BigInt(claim.Epoch);
         }
 
         private NpgsqlBatchCommand StagedCommand()
@@ -766,16 +768,17 @@ internal abstract partial class WorkflowKernel
         private static NpgsqlBatchCommand EpochCommand(RecoveryEpochClaim claim)
         {
             var check = new NpgsqlBatchCommand(RequireRecoveryEpochSql);
-            check.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = claim.Installation });
-            check.Parameters.Add(new NpgsqlParameter<long> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint, TypedValue = claim.Epoch });
+            PgParamBuilder.For(check.Parameters)
+                .Text(claim.Installation)
+                .BigInt(claim.Epoch);
             return check;
         }
 
         internal static NpgsqlBatchCommand BucketEpochCommand(BucketEpochFenceClaim claim)
         {
             var check = new NpgsqlBatchCommand(RequireBucketEpochSql);
-            check.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = claim.CellId });
             PgParamBuilder.For(check.Parameters)
+                .Text(claim.CellId)
                 .Array(NpgsqlTypes.NpgsqlDbType.Text, PooledUnnestColumn<string>.WrapBorrowed(claim.BucketIds))
                 .Array(NpgsqlTypes.NpgsqlDbType.Bigint, PooledUnnestColumn<long>.WrapBorrowed(claim.ExpectedEpochs));
             return check;
@@ -784,10 +787,10 @@ internal abstract partial class WorkflowKernel
         internal static NpgsqlBatchCommand MoveToBatch(NpgsqlCommand command)
         {
             var body = new NpgsqlBatchCommand(command.CommandText);
-            var parameters = new NpgsqlParameter[command.Parameters.Count];
-            command.Parameters.CopyTo(parameters, 0);
+            using var parameters = PooledArrayLease<NpgsqlParameter>.Rent(command.Parameters.Count);
+            command.Parameters.CopyTo(parameters.RawArray, 0);
             command.Parameters.Clear();
-            foreach (NpgsqlParameter parameter in parameters)
+            foreach (NpgsqlParameter parameter in parameters.Span)
             {
                 body.Parameters.Add(parameter);
             }

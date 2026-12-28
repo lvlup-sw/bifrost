@@ -327,7 +327,7 @@ public sealed partial class PostgresAllocator
         await using var command = new NpgsqlCommand(sql, connection);
         for (int i = 0; i < parameterTypes.Length; i++)
         {
-            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = parameterTypes[i], Value = DBNull.Value });
+            PgParamBuilder.For(command.Parameters).Null(parameterTypes[i]);
         }
 
         await command.PrepareAsync(cancellationToken);

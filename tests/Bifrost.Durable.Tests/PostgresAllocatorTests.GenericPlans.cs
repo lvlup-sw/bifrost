@@ -30,7 +30,7 @@ public sealed partial class PostgresAllocatorTests
             WHERE p.pronamespace = 'bifrost_allocation'::regnamespace AND p.proname = $1
             """,
             connection);
-        read.Parameters.Add(new NpgsqlParameter<string> { TypedValue = function });
+        PgParamBuilder.For(read.Parameters).Text(function);
 
         var config = (string[]?)await read.ExecuteScalarAsync();
 

@@ -241,15 +241,60 @@ internal readonly ref struct PgParamBuilder
     public PgParamBuilder NullArray(NpgsqlDbType elementDbType) => this.AddTypedDbNull(null, ArrayType(elementDbType));
 
     /// <summary>Appends a reusable array parameter for a prepared command that owns its buffers.</summary>
-    public NpgsqlParameter<ArraySegment<T>> AddReusableColumn<T>(NpgsqlDbType elementDbType)
+    public NpgsqlParameter<ArraySegment<T>> AddReusableColumn<T>(NpgsqlDbType elementDbType) =>
+        this.AddTyped(null, ArrayType(elementDbType), ArraySegment<T>.Empty);
+
+    /// <summary>Adds a scalar to a prepared statement and returns its handle for subsequent executions.</summary>
+    public NpgsqlParameter<T> AddReusable<T>(NpgsqlDbType dbType, T initial)
     {
-        var parameter = new NpgsqlParameter<ArraySegment<T>>
+        if ((dbType & NpgsqlDbType.Array) != 0)
         {
-            NpgsqlDbType = ArrayType(elementDbType),
-            TypedValue = ArraySegment<T>.Empty,
-        };
-        this.parameters.Add(parameter);
-        return parameter;
+            throw new ArgumentException("Use AddReusableColumn for prepared arrays.", nameof(dbType));
+        }
+
+        return this.AddTyped(null, dbType, initial);
+    }
+
+    /// <summary>Adds a typed null while preparing a command from a server-provided signature.</summary>
+    public PgParamBuilder Null(NpgsqlDbType dbType) => this.AddTypedDbNull(null, dbType);
+
+    /// <summary>Copies an existing argument without moving its collection membership or recovery tag.</summary>
+    public PgParamBuilder CopyArgument(NpgsqlParameter source)
+    {
+        this.parameters.Add(new NpgsqlParameter
+        {
+            NpgsqlDbType = source.NpgsqlDbType,
+            Value = source.Value ?? DBNull.Value,
+        });
+        return this;
+    }
+
+    /// <summary>Binds a rental to a prepared array slot for exactly one execution.</summary>
+    public PreparedColumn<T> BindColumn<T>(int ordinal, int count) =>
+        new((NpgsqlParameter<ArraySegment<T>>)this.parameters[ordinal], count);
+
+    /// <summary>Detaches a prepared command's view before returning the backing column to the pool.</summary>
+    [ResourcePrimitive]
+    [MustScopeResource]
+    internal struct PreparedColumn<T> : IDisposable
+    {
+        private readonly NpgsqlParameter<ArraySegment<T>> parameter;
+        private PooledUnnestColumn<T> column;
+
+        internal PreparedColumn(NpgsqlParameter<ArraySegment<T>> parameter, int count)
+        {
+            this.parameter = parameter;
+            this.column = PooledUnnestColumn<T>.Rent(count);
+            this.parameter.TypedValue = this.column.Segment;
+        }
+
+        public readonly ref T this[int index] => ref this.column.Span[index];
+
+        public void Dispose()
+        {
+            this.parameter.TypedValue = ArraySegment<T>.Empty;
+            this.column.Dispose();
+        }
     }
 
     /// <summary>Appends a positional <c>text[]</c> scalar array parameter (for array-typed table columns or predicates).</summary>
@@ -351,6 +396,12 @@ internal readonly ref struct PgParamBuilder
 
     private PgParamBuilder AddStruct<T>(string? name, NpgsqlDbType dbType, T value)
     {
+        this.AddTyped(name, dbType, value);
+        return this;
+    }
+
+    private NpgsqlParameter<T> AddTyped<T>(string? name, NpgsqlDbType dbType, T value)
+    {
         var param = new NpgsqlParameter<T>
         {
             NpgsqlDbType = dbType,
@@ -362,7 +413,7 @@ internal readonly ref struct PgParamBuilder
         }
 
         this.parameters.Add(param);
-        return this;
+        return param;
     }
 
     private PgParamBuilder AddNullableStruct<T>(string? name, NpgsqlDbType dbType, T? value)

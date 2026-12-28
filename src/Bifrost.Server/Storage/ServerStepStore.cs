@@ -15,7 +15,6 @@ using Bifrost.Buffers;
 using Bifrost.Contracts.Generated;
 using Bifrost.Postgres;
 using Npgsql;
-using NpgsqlTypes;
 
 namespace Bifrost.Server;
 
@@ -310,8 +309,9 @@ public sealed partial class ServerStepStore
         await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
         var connection = connectionScope.Connection;
         await using var command = new NpgsqlCommand(LoadMemosSql, connection);
-        command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = tenant });
-        command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = effectScope });
+        PgParamBuilder.For(command.Parameters)
+            .Text(tenant)
+            .Text(effectScope);
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -368,15 +368,16 @@ public sealed partial class ServerStepStore
         await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
         var connection = connectionScope.Connection;
         await using var command = new NpgsqlCommand(FencedWriteMemoSql, connection);
-        command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = claims.Tenant });
-        command.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = claims.InvocationId });
-        command.Parameters.Add(new NpgsqlParameter<long> { NpgsqlDbType = NpgsqlDbType.Bigint, TypedValue = claims.Generation });
-        command.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = claims.WorkId });
-        command.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = claims.LeaseId });
-        command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = claims.EffectScope });
-        command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = request.StepKey });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)request.SchemaId ?? DBNull.Value });
-        command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = rawValueJson });
+        PgParamBuilder.For(command.Parameters)
+            .Text(claims.Tenant)
+            .Uuid(claims.InvocationId)
+            .BigInt(claims.Generation)
+            .Uuid(claims.WorkId)
+            .Uuid(claims.LeaseId)
+            .Text(claims.EffectScope)
+            .Text(request.StepKey)
+            .Text(request.SchemaId)
+            .Text(rawValueJson);
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken) || !reader.GetBoolean(0))
@@ -832,9 +833,9 @@ public sealed partial class ServerStepStore
             .Text(resource)
             .Text(payloadDigest)
             .BigInt(DefaultReplayTicks)
-            .Text(claims.LeaseId.ToString("N"));
-        insertCase.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Smallint, Value = (object?)observation ?? DBNull.Value });
-        insertCase.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)evidence ?? DBNull.Value });
+            .Text(claims.LeaseId.ToString("N"))
+            .SmallInt((short?)observation)
+            .Text(evidence);
         await insertCase.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -939,10 +940,10 @@ public sealed partial class ServerStepStore
             .Text(tenant)
             .Uuid(caseId)
             .BigInt(revision)
-            .Uuid(leaseId);
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Smallint, Value = (object?)observation ?? DBNull.Value });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = (object?)proofRevision ?? DBNull.Value });
-        PgParamBuilder.For(cmd.Parameters).Text(evidence);
+            .Uuid(leaseId)
+            .SmallInt((short?)observation)
+            .BigInt(proofRevision)
+            .Text(evidence);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 

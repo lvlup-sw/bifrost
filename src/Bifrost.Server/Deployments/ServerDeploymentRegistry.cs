@@ -1364,7 +1364,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
             """,
             conn))
         {
-            headCmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = tenant });
+            PgParamBuilder.For(headCmd.Parameters).Text(tenant);
             await using var reader = await headCmd.ExecuteReaderAsync(CancellationToken.None);
             while (await reader.ReadAsync(CancellationToken.None))
             {
@@ -1389,8 +1389,9 @@ public sealed class ServerDeploymentRegistry : IDisposable
                 ORDER BY registered_at ASC
                 """,
                 conn);
-            loadCmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = tenant });
-            PgParamBuilder.For(loadCmd.Parameters).TextArray(missingIds.ToArray());
+            PgParamBuilder.For(loadCmd.Parameters)
+                .Text(tenant)
+                .TextArray(missingIds.ToArray());
             await using var reader = await loadCmd.ExecuteReaderAsync(CancellationToken.None);
             while (await reader.ReadAsync(CancellationToken.None))
             {
@@ -2739,7 +2740,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
                 await using var ephemeralConnScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, CancellationToken.None);
                 var ephemeralConn = ephemeralConnScope.Connection;
                 await using var ephemeralCmd = new NpgsqlCommand(TenantFingerprintSql, ephemeralConn);
-                ephemeralCmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = tenant });
+                PgParamBuilder.For(ephemeralCmd.Parameters).Text(tenant);
                 object? ephemeralScalar = await ephemeralCmd.ExecuteScalarAsync(CancellationToken.None);
                 return ephemeralScalar is long ephemeralPacked && ephemeralPacked == expectedFingerprint;
             }
@@ -2784,8 +2785,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
         try
         {
             this.retainedFingerprintCmd = new NpgsqlCommand(TenantFingerprintSql, this.retainedSyncConn);
-            this.retainedTenantParam = new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = string.Empty };
-            this.retainedFingerprintCmd.Parameters.Add(this.retainedTenantParam);
+            this.retainedTenantParam = PgParamBuilder.For(this.retainedFingerprintCmd.Parameters).AddReusable<string>(NpgsqlTypes.NpgsqlDbType.Text, string.Empty);
             await this.retainedFingerprintCmd.PrepareAsync(CancellationToken.None);
         }
         catch
