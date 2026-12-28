@@ -652,7 +652,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                 streamToken,
                 requireTrailingNewline: fetch is not null,
                 maxTotalBytes: fetch is null ? long.MaxValue : FetchHandlerBinding.MaxBytes);
-            using var cancellationRegistration = streamToken.Register(static s => ((BoundedNdjsonFrameReader)s!).Abort(), frames);
+            using var cancellationRegistration = streamToken.UnsafeRegister(AbortResponse, frames);
             var step = new FrameContext(request, effectScope, leaseToken, checkSuccessInBatch, continuationContext is not null, deploymentId, attempt);
             var result = await this.ReadStepFramesAsync(step, frames, streamHandle, cancellationToken, fetch is not null, callbackScope);
             return result.Outcome;
@@ -679,6 +679,19 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 
             activity?.SetStatus(ActivityStatusCode.Error, error.Message);
             return await this.QuarantineOrFailAsync(request, error.GetType().Name, CancellationToken.None, attempt, callbacks: callbackScope);
+        }
+    }
+
+    /// <summary>Cancellation may race a peer reset or a completed response, including on a deadline timer.</summary>
+    [ExpectedTransientException(Reason = "A closed or reset stream already satisfies cancellation.")]
+    private static void AbortResponse(object? state)
+    {
+        try
+        {
+            ((BoundedNdjsonFrameReader)state!).Abort();
+        }
+        catch (Exception error) when (error is IOException or ObjectDisposedException or HttpRequestException)
+        {
         }
     }
 
@@ -850,7 +863,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         }
 
         var completed = (StepCompletedFrameV1)frame;
-        bool keepOpen = succeeded && step.AllowContinuation && !frames.EndOfStream &&
+        bool keepOpen = succeeded && step.AllowContinuation && !frames.EndOfStream && !frames.HasBufferedBytes &&
             completed.SpeculativeContinuation is { NextNode: { Length: > 0 }, NextDispatch: not null };
         return (this.CompletionOutcome(step, completed), succeeded, keepOpen);
     }
@@ -1156,6 +1169,11 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         try
         {
             using var response = ResourceAcquisition.Own(await send);
+            if (!response.Value.IsSuccessStatusCode && !flush.IsCompleted)
+            {
+                writer.CancelPendingFlush();
+            }
+
             _ = await flush;
             return response.Transfer();
         }
@@ -1836,7 +1854,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             Volatile.Write(ref this.aborted, 1);
             this.requestPipe.Writer.CancelPendingFlush();
             this.requestPipe.Reader.CancelPendingRead();
-            this.frames.Abort();
+            AbortResponse(this.frames);
         }
 
         /// <summary>Retire a session exclusively held by the pool, with no user read in flight.</summary>
@@ -1894,6 +1912,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             using var deadline = DeadlineScope.Start(CancellationToken.None, TimeSpan.FromSeconds(2));
             try
             {
+                using var interrupt = deadline.Token.UnsafeRegister(AbortResponse, this.frames);
                 await this.frames.DrainAsync(deadline.Token);
             }
             catch (OperationCanceledException error)
@@ -1914,9 +1933,9 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             /// <inheritdoc/>
             public void Dispose()
             {
+                using var request = session.httpRequest;
+                using var response = session.response;
                 session.frames.Dispose();
-                session.response.Dispose();
-                session.httpRequest.Dispose();
             }
         }
     }
