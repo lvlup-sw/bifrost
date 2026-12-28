@@ -787,7 +787,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         public bool LoseResponse { get; init; } = true;
 
-        public TimeSpan? CallTimeout { get; init; }
+        public TimeSpan? CallTimeout { get; set; }
 
         public TimeSpan? KnownJobUnknownRecheckInterval { get; init; }
 
