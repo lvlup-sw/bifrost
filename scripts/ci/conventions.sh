@@ -27,6 +27,8 @@ if git diff --name-only "$base" "$subject" | grep -E '(\.(ts|tsx|mts|cts|js|jsx|
     | tee artifacts/conventions-typescript-wire.log
   npm --prefix contracts/sdk run --silent conventions:check \
     | tee artifacts/conventions-typescript-sdk.log
+  npm --prefix contracts run --silent conventions:scripts \
+    | tee artifacts/conventions-typescript-scripts.log
   npm --prefix contracts run --silent conventions:comments:all \
     | tee artifacts/comment-placement-typescript.log
 else

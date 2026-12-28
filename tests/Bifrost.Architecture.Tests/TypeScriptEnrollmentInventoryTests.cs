@@ -9,75 +9,95 @@ using System.Text.Json;
 namespace Bifrost.Architecture.Tests;
 
 /// <summary>
-/// DR-20: closed-world inventory over every tracked JS/TS file in the repository with
-/// bidirectional exact set equality (<c>missing == 0 &amp;&amp; stale == 0</c>) and broken controls.
+/// DR-20: the closed world of the tracked JS/TS files. Each file belongs to exactly one of three sets: the sources
+/// of a typed project (<c>tools/conventions/enrollment.json</c>, all BFT rules), the enrolled scripts and the
+/// generated or vendored exclusions (both in <c>tools/conventions/script-enrollment.json</c>; BFT000 and BFT005
+/// apply to the scripts). The equality is exact in both directions: no file outside the sets, no file in two sets,
+/// and no entry without a file. <c>tools/conventions/bifrost-ts-rules.mjs --scripts</c> reports the same breaks as
+/// BFT000 findings, and this suite pins what that tool cannot: the exclusions and the wiring of the CI step.
 /// </summary>
 public sealed class TypeScriptEnrollmentInventoryTests
 {
+    private const string ProjectEnrollmentPath = "tools/conventions/enrollment.json";
+
+    private const string ScriptEnrollmentPath = "tools/conventions/script-enrollment.json";
+
     private static readonly string[] Extensions = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
 
-    private static readonly string[] ExactGeneratedOrExternalPrefixes =
+    /// <summary>The only paths that no BFT rule reads: generated output and the vendored convention snapshot.</summary>
+    private static readonly string[] PinnedGeneratedOrVendored =
     [
         "contracts/typescript/generated.ts",
         "src/Bifrost.Platform.Contracts/Generated/zod/",
         "tools/conventions/typescript/",
-        "benchmarks/engines/postgres-dispatch/InngestBench/",
     ];
 
-    private static readonly string[] ExactAuthoredScriptPrefixes =
-    [
-        "benchmarks/site/",
-        "contracts/scripts/",
-        "contracts/sdk/test/",
-        "contracts/tests/",
-        "docs/",
-        "eng/release/",
-        "samples/Bifrost.PrAssurance/Viewer/",
-        "scripts/",
-        "src/Bifrost.Inspector/Assets/",
-        "src/Bifrost.Platform.Contracts/Ontology/",
-        "src/Bifrost.Platform.Contracts/scripts/",
-        "src/Bifrost.Platform.Contracts/typecheck/",
-        "tools/conventions/bifrost-ts-rules",
-        "benchmarks/engines/postgres-dispatch/BifrostServerBench/",
-        "benchmarks/engines/postgres-dispatch/wake-workload.mjs",
-    ];
+    /// <summary>The projects that the typed BFT rules check with a compiler program.</summary>
+    private static readonly string[] PinnedTypedProjects = ["bifrost-wire", "bifrost-sdk"];
 
-    /// <summary>Every tracked JS/TS file is either enrolled in enrollment.json, comment-enrolled authored code, or an exact-pinned exclusion.</summary>
+    /// <summary>Every tracked JS/TS file is in exactly one enrollment set, and every enrollment entry matches a file.</summary>
     [Test]
-    public async Task EveryTrackedJsTsFile_IsAccountedForWithExactBidirectionalParity()
+    public async Task EveryTrackedJsTsFile_BelongsToExactlyOneEnrollmentSet()
     {
-        var tracked = RepoTree.TrackedFiles
-            .Where(path => Extensions.Any(ext => path.EndsWith(ext, StringComparison.OrdinalIgnoreCase)))
-            .Order(StringComparer.Ordinal)
-            .ToList();
-        var enrolledPrefixes = LoadEnrolledSourcePrefixes();
+        var tracked = TrackedSources();
 
-        var result = Evaluate(tracked, enrolledPrefixes, ExactAuthoredScriptPrefixes, ExactGeneratedOrExternalPrefixes);
+        var result = Evaluate(tracked, LoadWorld());
 
         await Assert.That(tracked).IsNotEmpty();
-        await Assert.That(result.Uncovered).IsEmpty()
-            .Because("every tracked JS/TS file must be enrolled or explicitly classified:\n" + string.Join("\n", result.Uncovered));
-        await Assert.That(result.StalePrefixes).IsEmpty()
-            .Because("stale JS/TS enrollment or exclusion prefixes must be removed:\n" + string.Join("\n", result.StalePrefixes));
+        await Assert.That(result.Unenrolled).IsEmpty()
+            .Because("every tracked JS/TS file must be a typed-project source, an enrolled script or a pinned exclusion:\n" + string.Join("\n", result.Unenrolled));
+        await Assert.That(result.Overlapping).IsEmpty()
+            .Because("a JS/TS file must be in one enrollment set only:\n" + string.Join("\n", result.Overlapping));
+        await Assert.That(result.Stale).IsEmpty()
+            .Because("an enrollment entry that matches no tracked file, or that is listed twice, must be removed:\n" + string.Join("\n", result.Stale));
     }
 
-    /// <summary>Broken controls: an unclassified tracked TS file and a stale exclusion prefix both fail.</summary>
+    /// <summary>The exclusions and the typed projects are the pinned ones, so a new exemption changes this test.</summary>
     [Test]
-    public async Task BrokenControls_UnclassifiedFileAndStalePrefix_BothFail()
+    public async Task ScriptEnrollment_ExcludesOnlyThePinnedPaths_AndTypesOnlyThePinnedProjects()
     {
-        var tracked = RepoTree.TrackedFiles
-            .Where(path => Extensions.Any(ext => path.EndsWith(ext, StringComparison.OrdinalIgnoreCase)))
-            .ToList();
-        var enrolledPrefixes = LoadEnrolledSourcePrefixes();
+        var world = LoadWorld();
 
-        var withRogue = tracked.Append("unclassified/rogue.ts").ToList();
-        var missingResult = Evaluate(withRogue, enrolledPrefixes, ExactAuthoredScriptPrefixes, ExactGeneratedOrExternalPrefixes);
-        await Assert.That(missingResult.Uncovered).IsEquivalentTo(["unclassified/rogue.ts"]);
+        await Assert.That(world.Excluded).IsEquivalentTo(PinnedGeneratedOrVendored);
+        await Assert.That(world.Projects.Select(project => project.Id).ToList()).IsEquivalentTo(PinnedTypedProjects);
+        await Assert.That(world.Scripts).IsNotEmpty();
+    }
 
-        var withStale = ExactGeneratedOrExternalPrefixes.Append("does-not-exist/generated/").ToArray();
-        var staleResult = Evaluate(tracked, enrolledPrefixes, ExactAuthoredScriptPrefixes, withStale);
-        await Assert.That(staleResult.StalePrefixes).IsEquivalentTo(["does-not-exist/generated/"]);
+    /// <summary>Broken controls: a file in no set, a file in two sets, a stale script and a stale exclusion each fail.</summary>
+    [Test]
+    public async Task BrokenControls_EachBreakOfTheClosedWorldFails()
+    {
+        var tracked = TrackedSources();
+        var world = LoadWorld();
+
+        var rogue = Evaluate([.. tracked, "unclassified/rogue.ts"], world);
+        await Assert.That(rogue.Unenrolled).IsEquivalentTo(["unclassified/rogue.ts"]);
+
+        var twice = Evaluate(tracked, world with { Scripts = [.. world.Scripts, "contracts/typescript/index.ts"] });
+        await Assert.That(twice.Overlapping).IsEquivalentTo(["contracts/typescript/index.ts"]);
+
+        var staleScript = Evaluate(tracked, world with { Scripts = [.. world.Scripts, "scripts/does-not-exist.mjs"] });
+        await Assert.That(staleScript.Stale).IsEquivalentTo(["scripts/does-not-exist.mjs"]);
+
+        var staleExclusion = Evaluate(tracked, world with { Excluded = [.. world.Excluded, "does-not-exist/generated/"] });
+        await Assert.That(staleExclusion.Stale).IsEquivalentTo(["does-not-exist/generated/"]);
+    }
+
+    /// <summary>The conventions step runs the BFT rules over both typed projects and over the enrolled scripts.</summary>
+    [Test]
+    public async Task ConventionsStep_RunsTheTypeScriptRulesOverEachEnrollmentSet()
+    {
+        var wire = PackageScript("contracts/package.json", "conventions:check");
+        var scripts = PackageScript("contracts/package.json", "conventions:scripts");
+        var sdk = PackageScript("contracts/sdk/package.json", "conventions:check");
+        var step = File.ReadAllText(RepoTree.RequireFile("scripts/ci/conventions.sh"));
+
+        await Assert.That(wire).Contains("bifrost-ts-rules.mjs --project bifrost-wire");
+        await Assert.That(sdk).Contains("bifrost-ts-rules.mjs --project bifrost-sdk");
+        await Assert.That(scripts).Contains("bifrost-ts-rules.mjs --scripts");
+        await Assert.That(step).Contains("npm --prefix contracts run --silent conventions:check");
+        await Assert.That(step).Contains("npm --prefix contracts/sdk run --silent conventions:check");
+        await Assert.That(step).Contains("npm --prefix contracts run --silent conventions:scripts");
     }
 
     /// <summary>Verifies verification/policy/repository.json enables typescript alongside csharp.</summary>
@@ -90,61 +110,103 @@ public sealed class TypeScriptEnrollmentInventoryTests
         await Assert.That(languages).Contains("csharp").And.Contains("typescript");
     }
 
-    private static string[] LoadEnrolledSourcePrefixes()
-    {
-        using var doc = JsonDocument.Parse(File.ReadAllText(RepoTree.RequireFile("tools/conventions/enrollment.json")));
-        var prefixes = new List<string>();
-        foreach (var project in doc.RootElement.GetProperty("projects").EnumerateArray())
-        {
-            foreach (var source in project.GetProperty("sources").EnumerateArray())
-            {
-                if (source.GetString() is { Length: > 0 } text)
-                {
-                    prefixes.Add(text);
-                }
-            }
-        }
+    /// <summary>Lists the tracked JS/TS files in ordinal order.</summary>
+    private static List<string> TrackedSources() =>
+        RepoTree.TrackedFiles
+            .Where(path => Extensions.Any(extension => path.EndsWith(extension, StringComparison.OrdinalIgnoreCase)))
+            .Order(StringComparer.Ordinal)
+            .ToList();
 
-        return prefixes.ToArray();
+    /// <summary>Reads both enrollment files.</summary>
+    private static EnrollmentWorld LoadWorld()
+    {
+        using var projects = JsonDocument.Parse(File.ReadAllText(RepoTree.RequireFile(ProjectEnrollmentPath)));
+        using var scripts = JsonDocument.Parse(File.ReadAllText(RepoTree.RequireFile(ScriptEnrollmentPath)));
+        var typed = projects.RootElement.GetProperty("projects").EnumerateArray()
+            .Select(project => new TypedProject(
+                Text(project.GetProperty("id")),
+                Texts(project.GetProperty("sources")),
+                Texts(project.GetProperty("excluded"))))
+            .ToList();
+        var excluded = scripts.RootElement.GetProperty("excluded").EnumerateArray()
+            .Select(entry => Text(entry.GetProperty("path")))
+            .ToList();
+
+        return new EnrollmentWorld(typed, Texts(scripts.RootElement.GetProperty("scripts")), excluded);
     }
 
-    private static Evaluation Evaluate(
-        IReadOnlyList<string> files,
-        IReadOnlyList<string> enrolled,
-        IReadOnlyList<string> authored,
-        IReadOnlyList<string> excluded)
+    /// <summary>Reads one script of a package manifest.</summary>
+    private static string PackageScript(string manifestPath, string name)
     {
-        var allPrefixes = enrolled.Concat(authored).Concat(excluded).ToList();
-        var matchedPrefixes = new HashSet<string>(StringComparer.Ordinal);
-        var uncovered = new List<string>();
+        using var manifest = JsonDocument.Parse(File.ReadAllText(RepoTree.RequireFile(manifestPath)));
 
-        foreach (var file in files)
-        {
-            var matched = false;
-            foreach (var prefix in allPrefixes)
-            {
-                if (Matches(file, prefix))
-                {
-                    matched = true;
-                    matchedPrefixes.Add(prefix);
-                }
-            }
-
-            if (!matched)
-            {
-                uncovered.Add(file);
-            }
-        }
-
-        var stale = allPrefixes.Where(p => !matchedPrefixes.Contains(p)).Order(StringComparer.Ordinal).ToList();
-        return new Evaluation(uncovered, stale);
+        return Text(manifest.RootElement.GetProperty("scripts").GetProperty(name));
     }
 
-    private static bool Matches(string file, string prefix) =>
-        file == prefix
-        || (prefix.EndsWith('/') && file.StartsWith(prefix, StringComparison.Ordinal))
-        || file.StartsWith(prefix + "/", StringComparison.Ordinal)
-        || (!prefix.EndsWith('/') && file.StartsWith(prefix, StringComparison.Ordinal) && prefix == "tools/conventions/bifrost-ts-rules");
+    /// <summary>Reads a JSON string that must be present.</summary>
+    private static string Text(JsonElement element) =>
+        element.GetString() ?? throw new InvalidDataException("An enrollment or manifest value is not a string.");
 
-    private sealed record Evaluation(List<string> Uncovered, List<string> StalePrefixes);
+    /// <summary>Reads a JSON array of strings.</summary>
+    private static List<string> Texts(JsonElement array) => array.EnumerateArray().Select(Text).ToList();
+
+    /// <summary>True when the file is the entry, or lies below an entry that names a directory.</summary>
+    private static bool Covers(string entry, string file) =>
+        file == entry || file.StartsWith(entry.EndsWith('/') ? entry : entry + "/", StringComparison.Ordinal);
+
+    /// <summary>Names the enrollment sets that hold one file.</summary>
+    private static List<string> SetsOf(string file, EnrollmentWorld world, HashSet<string> scripts)
+    {
+        var sets = world.Projects.Where(project => project.Holds(file)).Select(project => project.Id).ToList();
+        if (scripts.Contains(file))
+        {
+            sets.Add("scripts");
+        }
+
+        if (world.Excluded.Any(entry => Covers(entry, file)))
+        {
+            sets.Add("excluded");
+        }
+
+        return sets;
+    }
+
+    /// <summary>Sorts the files into their sets and collects each break of the closed world.</summary>
+    private static Evaluation Evaluate(IReadOnlyList<string> files, EnrollmentWorld world)
+    {
+        var scripts = new HashSet<string>(world.Scripts, StringComparer.Ordinal);
+        var tracked = new HashSet<string>(files, StringComparer.Ordinal);
+        var memberships = files.Select(file => (Name: file, Sets: SetsOf(file, world, scripts))).ToList();
+        var repeated = world.Scripts.GroupBy(entry => entry, StringComparer.Ordinal)
+            .Where(entries => entries.Count() > 1)
+            .Select(entries => entries.Key);
+        var prefixes = world.Excluded.Concat(world.Projects.SelectMany(project => project.Sources));
+        var stale = world.Scripts.Where(entry => !tracked.Contains(entry))
+            .Concat(repeated)
+            .Concat(prefixes.Where(entry => !files.Any(file => Covers(entry, file))))
+            .Order(StringComparer.Ordinal)
+            .ToList();
+
+        return new Evaluation(
+            memberships.Where(membership => membership.Sets.Count == 0).Select(membership => membership.Name).ToList(),
+            memberships.Where(membership => membership.Sets.Count > 1).Select(membership => membership.Name).ToList(),
+            stale);
+    }
+
+    /// <summary>One typed project of <c>enrollment.json</c>.</summary>
+    private sealed record TypedProject(string Id, IReadOnlyList<string> Sources, IReadOnlyList<string> Excluded)
+    {
+        /// <summary>True when the file is a source of the project and not one of its exclusions.</summary>
+        public bool Holds(string file) =>
+            Sources.Any(entry => Covers(entry, file)) && !Excluded.Any(entry => Covers(entry, file));
+    }
+
+    /// <summary>The three enrollment sets.</summary>
+    private sealed record EnrollmentWorld(
+        IReadOnlyList<TypedProject> Projects,
+        IReadOnlyList<string> Scripts,
+        IReadOnlyList<string> Excluded);
+
+    /// <summary>The breaks of the closed world.</summary>
+    private sealed record Evaluation(List<string> Unenrolled, List<string> Overlapping, List<string> Stale);
 }
