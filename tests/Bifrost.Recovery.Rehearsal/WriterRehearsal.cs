@@ -75,10 +75,12 @@ internal static class WriterRehearsal
         {
             foreach (var node in new[] { "repair", "standby", "writer" })
             {
-                if (File.Exists(Path.Combine(node, "postmaster.pid")))
+                if (!File.Exists(Path.Combine(node, "postmaster.pid")))
                 {
-                    StopNode(node, "immediate");
+                    continue;
                 }
+
+                StopNode(node, "immediate");
             }
 
             Directory.SetCurrentDirectory("/tmp");
@@ -120,12 +122,7 @@ internal static class WriterRehearsal
             case "repair":
                 using (var pending = Start("psql", "-XqAtw", "-h", "/tmp", "-p", "5542", "-d", "postgres", "-c", "INSERT INTO receipts VALUES ('repair-probe')"))
                 {
-                    await WaitAsync(() => Query(5542, "SELECT count(*) FROM pg_stat_activity WHERE wait_event='SyncRep'") == "1");
-                    Require(!pending.HasExited, "Promoted writer acknowledged before repair.");
-                    await CreateReplicaAsync("repair", 5543, 5542, null);
-                    await SynchronousAsync(5542, "repair");
-                    await pending.WaitForExitAsync();
-                    Require(pending.ExitCode == 0, "Pending write failed after repair.");
+                    await HandleWaitAsync(pending);
                 }
 
                 break;
@@ -149,6 +146,16 @@ internal static class WriterRehearsal
 
         state["evidence"] = "disposable-postgres/" + verb;
         Console.WriteLine(state.ToJsonString());
+
+        static async ValueTask HandleWaitAsync(System.Diagnostics.Process pending)
+        {
+            await WaitAsync(() => Query(5542, "SELECT count(*) FROM pg_stat_activity WHERE wait_event='SyncRep'") == "1");
+            Require(!pending.HasExited, "Promoted writer acknowledged before repair.");
+            await CreateReplicaAsync("repair", 5543, 5542, null);
+            await SynchronousAsync(5542, "repair");
+            await pending.WaitForExitAsync();
+            Require(pending.ExitCode == 0, "Pending write failed after repair.");
+        }
     }
 
     private static void Configure(string node, int port, int? sourcePort, string? peer)

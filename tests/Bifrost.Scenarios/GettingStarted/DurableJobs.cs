@@ -8,6 +8,7 @@ using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services.Compilation;
 using Microsoft.Extensions.Hosting;
 using Npgsql;
@@ -51,7 +52,7 @@ internal static class DurableJobs
         T payload, NpgsqlTransaction transaction, CancellationToken cancellationToken)
     {
         var (result, commit) = await client.SendSignalAsync(run, signal, payload, transaction, cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
         await commit.AfterCommitAsync();
         return result;
     }

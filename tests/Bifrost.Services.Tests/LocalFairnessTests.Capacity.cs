@@ -46,22 +46,38 @@ public sealed partial class LocalFairnessTests
             var eligible = new List<(string Tenant, string Key)>();
             foreach (var lane in lanes)
             {
-                int before = Missing();
-                int actual = snapshot.Rank(lane.Tenant, lane.Key);
-                live.Add(lane);
-                bool legal = live.Count <= 8 && Count("A") <= 6 && Count("B") <= 6 && Count("C") <= 2 &&
-                    Count("A", "X") <= 4 && Count("A", "Y") <= 3 && Count("A", "Z") <= 2 && Count(lane.Tenant, lane.Key) <= 4;
-                if (mode == CapacityMode.Protected)
-                    legal &= live.Count + Missing() <= 8 && Count("A") + Unmet("A") <= 6;
-                int expected = !legal ? -1 : Missing() < before ? 1 : 0;
-                live.RemoveAt(live.Count - 1);
-                if (actual != expected) throw new InvalidOperationException($"Capacity mismatch at seed 4345 step {step} for {lane}.");
-                if (legal) eligible.Add(lane);
+                ProcessLane(mode, live, step, snapshot, eligible, lane);
             }
 
             if (eligible.Count > 0) live.Add(eligible[random.Next(eligible.Count)]);
         }
 
         await Assert.That(live.Count).IsLessThanOrEqualTo(8);
+
+        void ProcessLane(
+            CapacityMode mode,
+            List<(string Tenant, string Key)> live,
+            int step,
+            CapacityPlan.Snapshot snapshot,
+            List<(string Tenant, string Key)> eligible,
+            (string Tenant, string Key) lane)
+        {
+            int before = Missing();
+            int actual = snapshot.Rank(lane.Tenant, lane.Key);
+            live.Add(lane);
+            bool legal = live.Count <= 8 && Count("A") <= 6 && Count("B") <= 6 && Count("C") <= 2 &&
+                Count("A", "X") <= 4 && Count("A", "Y") <= 3 && Count("A", "Z") <= 2 && Count(lane.Tenant, lane.Key) <= 4;
+            if (mode == CapacityMode.Protected)
+                legal &= live.Count + Missing() <= 8 && Count("A") + Unmet("A") <= 6;
+            int expected = !legal ? -1 : Missing() < before ? 1 : 0;
+            live.RemoveAt(live.Count - 1);
+            if (actual != expected) throw new InvalidOperationException($"Capacity mismatch at seed 4345 step {step} for {lane}.");
+            if (!legal)
+            {
+                return;
+            }
+
+            eligible.Add(lane);
+        }
     }
 }

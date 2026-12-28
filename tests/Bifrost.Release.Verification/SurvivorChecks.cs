@@ -233,7 +233,7 @@ internal static class SurvivorChecks
         internal override byte[]? Fetch(Uri uri, int limit, string? bearer = null, bool post = false, bool redirect = false, bool allowMissing = false)
         {
             Requests++;
-            byte[] Json(JsonNode node) => Encoding.UTF8.GetBytes(node.ToJsonString());
+            static byte[] Json(JsonNode node) => Encoding.UTF8.GetBytes(node.ToJsonString());
             if (uri.Host == "issuer.actions.githubusercontent.com" && bearer == "runner" && !post && !redirect
                 && Uri.UnescapeDataString(uri.Query).Contains("audience=npm:registry.npmjs.org", StringComparison.Ordinal)) return "{\"value\":\"issued\"}"u8.ToArray();
             if (uri.Host == "registry.npmjs.org" && bearer == "issued" && post && !redirect
@@ -243,18 +243,7 @@ internal static class SurvivorChecks
                 var path = uri.Segments.Select(s => s.Trim('/')).ToArray();
                 if (uri.Query.StartsWith("?include", StringComparison.Ordinal))
                 {
-                    var jobs = Steps.Select((s, i) => (JsonNode)new JsonObject { ["id"] = Id(i), ["step_key"] = s, ["type"] = "script", ["state"] = "passed", ["exit_status"] = 0, ["soft_failed"] = SoftFail && i == 2 }).ToArray();
-                    return Json(new JsonObject
-                    {
-                        ["id"] = Id(8),
-                        ["number"] = 1,
-                        ["commit"] = Commit,
-                        ["branch"] = tag,
-                        ["source"] = "webhook",
-                        ["state"] = "passed",
-                        ["pipeline"] = new JsonObject { ["id"] = Id(9), ["slug"] = Release.ReleaseContract.Pipeline },
-                        ["jobs"] = new JsonArray(jobs)
-                    });
+                    return BuildkiteRun(tag);
                 }
 
                 var job = path[Array.IndexOf(path, "jobs") + 1];
@@ -267,13 +256,12 @@ internal static class SurvivorChecks
 
                 for (var i = 0; i < names.Length; i++)
                 {
-                    if (Id(100 + i) == path[^2])
-                {
-                    var name = names[i];
-                    var data = name == Manifest ? ManifestBytes() : File.ReadAllBytes(Path.Combine(source.FullName, name));
-                    if (Corrupt && name.EndsWith(".nupkg", StringComparison.Ordinal)) data = [1, 2, 3];
-                    return data;
-                }
+                    if (Id(100 + i) != path[^2])
+                    {
+                        continue;
+                    }
+
+                    return ReadArtifact(names[i]);
                 }
             }
 
@@ -285,34 +273,62 @@ internal static class SurvivorChecks
                 var bytes = File.ReadAllBytes(Path.Combine(source.FullName, name));
                 if (Unlisted && Pushed.Contains(name) && path.Contains(id, StringComparison.Ordinal))
                     throw new InvalidDataException("Publish polled the registry for " + name + " after an accepted push.");
-                if ((string?)row["kind"] == "npm" && uri.Host == "registry.npmjs.org")
+                var npm = (string?)row["kind"] == "npm" && uri.Host == "registry.npmjs.org";
+                if (npm && path == "/" + name)
                 {
-                    if (path == "/" + name) return bytes;
-                    if (path.StartsWith("/" + id + "/", StringComparison.Ordinal))
-                    {
-                        if (!Pushed.Contains(name)) return null;
-                        return Json(new JsonObject
-                    {
-                        ["dist"] = new JsonObject
-                        {
-                            ["integrity"] = "sha512-" + Convert.ToBase64String(SHA512.HashData(bytes)),
-                            ["tarball"] = "https://registry.npmjs.org/" + name,
-                            ["attestations"] = new JsonObject { ["provenance"] = new JsonObject { ["predicateType"] = "fixture" } }
-                        }
-                    });
-                    }
+                    return bytes;
                 }
-                else if (uri.Host == "api.nuget.org" && path.EndsWith("/" + name.ToLowerInvariant(), StringComparison.Ordinal))
+
+                if (npm && path.StartsWith("/" + id + "/", StringComparison.Ordinal))
+                {
+                    return Pushed.Contains(name) ? NpmMetadata(name, bytes) : null;
+                }
+
+                if (uri.Host == "api.nuget.org" && path.EndsWith("/" + name.ToLowerInvariant(), StringComparison.Ordinal))
                 {
                     return Pushed.Contains(name) ? bytes : null;
                 }
-                else if (uri.Host == "www.nuget.org" && (string?)row["kind"] == "symbols" && path.Contains("/" + id + "/", StringComparison.Ordinal))
+
+                if (uri.Host == "www.nuget.org" && (string?)row["kind"] == "symbols" && path.Contains("/" + id + "/", StringComparison.Ordinal))
                 {
                     return Pushed.Contains(name) ? bytes : null;
                 }
             }
 
             throw new InvalidDataException("Unexpected fixture URI " + uri.AbsolutePath);
+
+            static byte[] NpmMetadata(string name, byte[] bytes) =>
+                Json(new JsonObject
+                {
+                    ["dist"] = new JsonObject
+                    {
+                        ["integrity"] = "sha512-" + Convert.ToBase64String(SHA512.HashData(bytes)),
+                        ["tarball"] = "https://registry.npmjs.org/" + name,
+                        ["attestations"] = new JsonObject { ["provenance"] = new JsonObject { ["predicateType"] = "fixture" } }
+                    }
+                });
+
+            byte[] BuildkiteRun(string tag)
+            {
+                var jobs = Steps.Select((s, i) => (JsonNode)new JsonObject { ["id"] = Id(i), ["step_key"] = s, ["type"] = "script", ["state"] = "passed", ["exit_status"] = 0, ["soft_failed"] = SoftFail && i == 2 }).ToArray();
+                return Json(new JsonObject
+                {
+                    ["id"] = Id(8),
+                    ["number"] = 1,
+                    ["commit"] = Commit,
+                    ["branch"] = tag,
+                    ["source"] = "webhook",
+                    ["state"] = "passed",
+                    ["pipeline"] = new JsonObject { ["id"] = Id(9), ["slug"] = Release.ReleaseContract.Pipeline },
+                    ["jobs"] = new JsonArray(jobs)
+                });
+            }
+
+            byte[] ReadArtifact(string name)
+            {
+                var data = name == Manifest ? ManifestBytes() : File.ReadAllBytes(Path.Combine(source.FullName, name));
+                return Corrupt && name.EndsWith(".nupkg", StringComparison.Ordinal) ? [1, 2, 3] : data;
+            }
         }
     }
 }

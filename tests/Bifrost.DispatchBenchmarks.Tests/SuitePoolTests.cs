@@ -36,10 +36,7 @@ public sealed partial class SuitePoolTests
         {
             int now = Interlocked.Increment(ref running);
             InterlockedMax(ref peak, now);
-            if (now == SuitePool.CheckConnections)
-            {
-                full.TrySetResult();
-            }
+            HandleTrySetResult(full, now);
 
             await release.Task.WaitAsync(TimeSpan.FromSeconds(30));
             return Interlocked.Decrement(ref running);
@@ -48,6 +45,14 @@ public sealed partial class SuitePoolTests
         release.TrySetResult();
         await Task.WhenAll(calls);
         await Assert.That(peak).IsEqualTo(SuitePool.CheckConnections);
+
+        static void HandleTrySetResult(TaskCompletionSource full, int now)
+        {
+            if (now == SuitePool.CheckConnections)
+            {
+                full.TrySetResult();
+            }
+        }
     }
 
     private static void InterlockedMax(ref int target, int value)
