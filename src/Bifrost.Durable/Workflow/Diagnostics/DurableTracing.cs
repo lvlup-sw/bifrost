@@ -1,6 +1,7 @@
 using System.Diagnostics;
 
 using Bifrost.Concurrency;
+using Bifrost.Conventions;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Effects;
 using Bifrost.Durable.Workflow.Supervisor;
@@ -67,159 +68,115 @@ internal static class DurableTracing
 
     internal static readonly ActivitySource Source = ProcessLifetime.Own(new ActivitySource(BifrostDurableTelemetry.ActivitySourceName, "1.0.0")).Value;
 
-    internal static Activity? StartTransaction(ExecutionTransaction step, Guid invocationId, DurableMessageEnvelope? incoming)
+    internal static QuietScope StartTransaction(ExecutionTransaction step, Guid invocationId, DurableMessageEnvelope? incoming) =>
+        new(step, invocationId, incoming);
+
+    internal static IReadOnlyDictionary<string, string?>? CaptureOutboxHeaders()
     {
-        Activity? activity;
-        try
-        {
-            if (TryExtractEnvelopeContext(incoming, out var parentContext))
-            {
-                activity = Source.StartActivity(Transaction, ActivityKind.Consumer, parentContext);
-            }
-            else
-            {
-                activity = Source.StartActivity(Transaction, ActivityKind.Internal);
-            }
-        }
-        catch (Exception)
+        if (Activity.Current is not { IdFormat: ActivityIdFormat.W3C, Id: { Length: > 0 } traceParent } current)
         {
             return null;
         }
 
-        SafeTag(activity, TransactionStepTag, step.ToString());
-        SafeTag(activity, InvocationIdTag, invocationId);
-        return activity;
-    }
-
-    internal static IReadOnlyDictionary<string, string?>? CaptureOutboxHeaders()
-    {
-        if (Activity.Current is { IdFormat: ActivityIdFormat.W3C, Id: { Length: > 0 } traceParent } current)
+        var headers = new Dictionary<string, string?>(StringComparer.Ordinal)
         {
-            var headers = new Dictionary<string, string?>(StringComparer.Ordinal)
-            {
-                [TraceParentHeader] = traceParent,
-            };
-            if (!string.IsNullOrWhiteSpace(current.TraceStateString))
-            {
-                headers[TraceStateHeader] = current.TraceStateString;
-            }
-
-            return headers;
+            [TraceParentHeader] = traceParent,
+        };
+        if (!string.IsNullOrWhiteSpace(current.TraceStateString))
+        {
+            headers[TraceStateHeader] = current.TraceStateString;
         }
 
-        return null;
+        return headers;
     }
 
     // Storage exceptions may quote payload bytes. Do not attach exception messages to this span.
-    internal static async Task<T> TraceResultAsync<T>(Guid id, int bytes, Func<Task<T>> commit)
+    internal static Task<T> TraceResultAsync<T>(Guid id, int bytes, Func<Task<T>> commit) =>
+        TraceResultAsync(id, bytes, commit, static callback => callback());
+
+    internal static async Task<T> TraceResultAsync<TState, T>(
+        Guid id, int bytes, TState state, Func<TState, Task<T>> commit)
     {
-        Activity? activity = null;
+        using var scope = new QuietScope("bifrost.durable.effect.result");
+        SafeTag(scope.Activity, "bifrost.command.id", id);
+        SafeTag(scope.Activity, "bifrost.result.bytes", bytes);
         try
         {
-            activity = Source.StartActivity("bifrost.durable.effect.result", ActivityKind.Internal);
+            return await commit(state);
         }
         catch (Exception)
         {
-        }
-
-        using (new QuietScope(activity))
-        {
-            SafeTag(activity, "bifrost.command.id", id);
-            SafeTag(activity, "bifrost.result.bytes", bytes);
-            try
-            {
-                return await commit();
-            }
-            catch (Exception)
-            {
-                activity?.SetStatus(ActivityStatusCode.Error);
-                throw;
-            }
+            scope.Activity?.SetStatus(ActivityStatusCode.Error);
+            throw;
         }
     }
 
-    internal static async Task<T> TraceWorkflowStartAsync<T>(string workflowName, int workflowVersion, long generation, Guid runOrDeliveryId, Func<Task<T>> work)
+    internal static Task<T> TraceWorkflowStartAsync<T>(
+        string workflowName, int workflowVersion, long generation, Guid runOrDeliveryId, Func<Task<T>> work) =>
+        TraceWorkflowStartAsync(workflowName, workflowVersion, generation, runOrDeliveryId, work, static callback => callback());
+
+    internal static async Task<T> TraceWorkflowStartAsync<TState, T>(
+        string workflowName, int workflowVersion, long generation, Guid runOrDeliveryId, TState state, Func<TState, Task<T>> work)
     {
-        Activity? activity = null;
+        using var scope = new QuietScope(WorkflowStart);
+        if (scope.Activity is { } activity)
+        {
+            SafeTag(activity, WorkflowTag, $"{workflowName}@{workflowVersion}");
+            SafeTag(activity, GenerationTag, generation);
+            SafeTag(activity, InvocationIdTag, runOrDeliveryId);
+        }
+
         try
         {
-            activity = Source.StartActivity(WorkflowStart, ActivityKind.Internal);
+            return await work(state);
         }
-        catch (Exception)
+        catch (Exception error)
         {
-        }
-
-        using (new QuietScope(activity))
-        {
-            if (activity is not null)
-            {
-                SafeTag(activity, WorkflowTag, $"{workflowName}@{workflowVersion}");
-                SafeTag(activity, GenerationTag, generation);
-                SafeTag(activity, InvocationIdTag, runOrDeliveryId);
-            }
-
-            try
-            {
-                return await work();
-            }
-            catch (Exception error)
-            {
-                Fail(activity, error);
-                throw;
-            }
+            Fail(scope.Activity, error);
+            throw;
         }
     }
 
-    internal static async Task<ContinuationDecision> TraceWorkflowResumeAsync(OutcomeNotification notice, DurableMessageEnvelope? incoming, Func<Task<ContinuationDecision>> work)
+    internal static async Task<ContinuationDecision> TraceWorkflowResumeAsync(
+        OutcomeNotification notice, DurableMessageEnvelope? incoming, Func<Task<ContinuationDecision>> work)
     {
-        Activity? activity = null;
+        using var scope = new QuietScope(WorkflowResume, incoming);
+        var activity = scope.Activity;
+        if (notice.Address is { } address)
+        {
+            SafeTag(activity, InvocationIdTag, address.InvocationId);
+            SafeTag(activity, GenerationTag, address.Generation);
+        }
+
+        SafeTag(activity, WorkIdTag, notice.WorkId);
         try
         {
-            if (TryExtractEnvelopeContext(incoming, out var parentContext))
-            {
-                activity = Source.StartActivity(WorkflowResume, ActivityKind.Consumer, parentContext);
-            }
-            else
-            {
-                activity = Source.StartActivity(WorkflowResume, ActivityKind.Internal);
-            }
+            var decision = await work();
+            SafeTag(activity, ContinuationTag, decision.Disposition.ToString());
+            return decision;
         }
-        catch (Exception)
+        catch (Exception error)
         {
-        }
-
-        using (new QuietScope(activity))
-        {
-            if (notice.Address is { } address)
-            {
-                SafeTag(activity, InvocationIdTag, address.InvocationId);
-                SafeTag(activity, GenerationTag, address.Generation);
-            }
-
-            SafeTag(activity, WorkIdTag, notice.WorkId);
-            try
-            {
-                var decision = await work();
-                SafeTag(activity, ContinuationTag, decision.Disposition.ToString());
-                return decision;
-            }
-            catch (Exception error)
-            {
-                Fail(activity, error);
-                throw;
-            }
+            Fail(activity, error);
+            throw;
         }
     }
 
-    internal static async Task<WorkflowEffectResult> TraceEffectAsync(string spanName, WorkflowEffectClaim claim, Func<Task<WorkflowEffectResult>> work)
+    internal static Task<WorkflowEffectResult> TraceEffectAsync(
+        string spanName, WorkflowEffectClaim claim, Func<Task<WorkflowEffectResult>> work) =>
+        TraceEffectAsync(spanName, claim, work, static action => action());
+
+    internal static async Task<WorkflowEffectResult> TraceEffectAsync<TState>(
+        string spanName, WorkflowEffectClaim claim,
+        TState state, Func<TState, Task<WorkflowEffectResult>> work)
     {
-        var activity = Start(spanName, claim.Address);
-        using var scope = new QuietScope(activity);
+        using var scope = new QuietScope(spanName, claim.Address);
+        var activity = scope.Activity;
         SafeTag(activity, WorkIdTag, claim.WorkId);
         SafeTag(activity, LeaseIdTag, claim.LeaseId);
         try
         {
-            var result = await work();
+            var result = await work(state);
             SafeTag(activity, EffectDispositionTag, result.Disposition.ToString());
             SafeTag(activity, EffectCaseIdTag, result.Case?.Id);
             return result;
@@ -275,16 +232,27 @@ internal static class DurableTracing
         return ActivityContext.TryParse(traceParent, traceState, isRemote: true, out parentContext);
     }
 
-    internal static async Task<AdmissionResult> TraceAdmissionAsync(DispatchAddress address, Func<Task<AdmissionResult>> work)
+    internal static Task<AdmissionResult> TraceAdmissionAsync(
+        DispatchAddress address, Func<Task<AdmissionResult>> work) =>
+        TraceAdmissionAsync(address, work, static action => action());
+
+    internal static Task<AdmissionResult> TraceAdmissionAsync<TState>(
+        DispatchAddress address, TState state, Func<TState, Task<AdmissionResult>> work) =>
+        TraceAdmissionAsync(address, state, work, static result => result);
+
+    internal static async Task<TResult> TraceAdmissionAsync<TState, TResult>(
+        DispatchAddress address, TState state, Func<TState, Task<TResult>> work, Func<TResult, AdmissionResult> admission)
     {
-        using var activity = Start(Admit, address);
+        using var scope = new QuietScope(Admit, address);
+        var activity = scope.Activity;
         try
         {
-            var result = await work();
+            var result = await work(state);
             if (activity is not null)
             {
-                SafeTag(activity, AdmissionTag, result.Status.ToString());
-                SafeTag(activity, WorkIdTag, result.Receipt?.WorkId);
+                var outcome = admission(result);
+                SafeTag(activity, AdmissionTag, outcome.Status.ToString());
+                SafeTag(activity, WorkIdTag, outcome.Receipt?.WorkId);
             }
 
             return result;
@@ -296,13 +264,20 @@ internal static class DurableTracing
         }
     }
 
-    internal static async Task<SupervisedClaim?> TraceClaimAsync(DispatchAddress address, Guid workId, Func<Task<SupervisedClaim?>> work)
+    internal static Task<SupervisedClaim?> TraceClaimAsync(
+        DispatchAddress address, Guid workId, Func<Task<SupervisedClaim?>> work) =>
+        TraceClaimAsync(address, workId, work, static action => action());
+
+    internal static async Task<SupervisedClaim?> TraceClaimAsync<TState>(
+        DispatchAddress address, Guid workId,
+        TState state, Func<TState, Task<SupervisedClaim?>> work)
     {
-        using var activity = Start(Claim, address);
+        using var scope = new QuietScope(Claim, address);
+        var activity = scope.Activity;
         SafeTag(activity, WorkIdTag, workId);
         try
         {
-            var claim = await work();
+            var claim = await work(state);
             SafeTag(activity, ClaimedTag, claim is not null);
             SafeTag(activity, LeaseIdTag, claim?.LeaseId);
             return claim;
@@ -314,10 +289,16 @@ internal static class DurableTracing
         }
     }
 
-    internal static async Task<SupervisorResult> TraceSupervisionAsync(
-        string name, SupervisedClaim claim, WorkflowSupervisorLaunch? launch, Func<Task<SupervisorResult>> work)
+    internal static Task<SupervisorResult> TraceSupervisionAsync(
+        string name, SupervisedClaim claim, WorkflowSupervisorLaunch? launch, Func<Task<SupervisorResult>> work) =>
+        TraceSupervisionAsync(name, claim, launch, work, static action => action());
+
+    internal static async Task<SupervisorResult> TraceSupervisionAsync<TState>(
+        string name, SupervisedClaim claim, WorkflowSupervisorLaunch? launch,
+        TState state, Func<TState, Task<SupervisorResult>> work)
     {
-        using var activity = Start(name, claim.Address);
+        using var scope = new QuietScope(name, claim.Address);
+        var activity = scope.Activity;
         if (activity is not null)
         {
             SafeTag(activity, WorkIdTag, claim.WorkId);
@@ -327,7 +308,7 @@ internal static class DurableTracing
 
         try
         {
-            var result = await work();
+            var result = await work(state);
             SafeTag(activity, DispositionTag, result.Disposition.ToString());
             SafeTag(activity, LaunchIdTag, result.LaunchId);
             return result;
@@ -339,10 +320,16 @@ internal static class DurableTracing
         }
     }
 
-    internal static async ValueTask<IsolatedWorkerObservation> TraceRunnerAsync(string name, WorkflowSupervisorLaunch launch,
-        Func<ValueTask<IsolatedWorkerObservation>> call, bool retired = false)
+    internal static ValueTask<IsolatedWorkerObservation> TraceRunnerAsync(
+        string name, WorkflowSupervisorLaunch launch, Func<ValueTask<IsolatedWorkerObservation>> call, bool retired = false) =>
+        TraceRunnerAsync(name, launch, call, static action => action(), retired);
+
+    internal static async ValueTask<IsolatedWorkerObservation> TraceRunnerAsync<TState>(
+        string name, WorkflowSupervisorLaunch launch,
+        TState state, Func<TState, ValueTask<IsolatedWorkerObservation>> call, bool retired = false)
     {
-        using var activity = Start(name, launch.Request.Address);
+        using var scope = new QuietScope(name, launch.Request.Address);
+        var activity = scope.Activity;
         if (activity is not null)
         {
             SafeTag(activity, WorkIdTag, launch.WorkId);
@@ -355,7 +342,7 @@ internal static class DurableTracing
 
         try
         {
-            var seen = await call();
+            var seen = await call(state);
             SafeTag(activity, WorkerStateTag, seen.State.ToString());
             return seen;
         }
@@ -367,24 +354,18 @@ internal static class DurableTracing
     }
 
     /// <summary>Traces one in-process handler execution as a child of the launch that started it, recording a fault on the span.</summary>
-    internal static async Task TraceInProcessAsync(ActivityContext parent, IsolatedWorkerRequest request, Func<Task> execute)
+    internal static async ValueTask<TResult> TraceInProcessAsync<TState, TResult>(
+        ActivityContext parent, IsolatedWorkerRequest request, TState state, Func<TState, ValueTask<TResult>> execute)
     {
-        Activity? activity = null;
-        try
-        {
-            activity = Source.StartActivity(InProcessExecute, ActivityKind.Internal, parent);
-        }
-        catch (Exception)
-        {
-        }
-
+        using var scope = new QuietScope(InProcessExecute, ActivityKind.Internal, parent);
+        var activity = scope.Activity;
         SafeTag(activity, InvocationIdTag, request.Address.InvocationId);
         SafeTag(activity, LaunchIdTag, request.LaunchId);
         SafeTag(activity, EffectIdTag, request.EffectId);
         SafeTag(activity, JobTag, request.Executable.Job.Name);
         try
         {
-            await execute();
+            return await execute(state);
         }
         catch (Exception error)
         {
@@ -396,27 +377,6 @@ internal static class DurableTracing
             Fail(activity, error);
             throw;
         }
-        finally
-        {
-            DisposeQuietly(activity);
-        }
-    }
-
-    private static Activity? Start(string name, DispatchAddress address)
-    {
-        Activity? activity;
-        try
-        {
-            activity = Source.StartActivity(name, ActivityKind.Internal);
-        }
-        catch (Exception)
-        {
-            return null;
-        }
-
-        SafeTag(activity, InvocationIdTag, address.InvocationId);
-        SafeTag(activity, GenerationTag, address.Generation);
-        return activity;
     }
 
     private static void TagLaunch(Activity activity, WorkflowSupervisorLaunch? launch)
@@ -465,8 +425,54 @@ internal static class DurableTracing
         }
     }
 
-    internal readonly struct QuietScope(Activity? activity) : IDisposable
+    [MustScopeResource]
+    [ResourcePrimitive]
+    internal readonly struct QuietScope : IDisposable
     {
-        public void Dispose() => DisposeQuietly(activity);
+        internal Activity? Activity { get; }
+
+        internal QuietScope(string name, ActivityKind kind = ActivityKind.Internal, ActivityContext? parent = null)
+        {
+            try
+            {
+                this.Activity = parent is { } context
+                    ? Source.StartActivity(name, kind, context)
+                    : Source.StartActivity(name, kind);
+            }
+            catch (Exception)
+            {
+                this.Activity = null;
+            }
+        }
+
+        internal QuietScope(string name, DurableMessageEnvelope? incoming)
+        {
+            try
+            {
+                this.Activity = TryExtractEnvelopeContext(incoming, out var parent)
+                    ? Source.StartActivity(name, ActivityKind.Consumer, parent)
+                    : Source.StartActivity(name, ActivityKind.Internal);
+            }
+            catch (Exception)
+            {
+                this.Activity = null;
+            }
+        }
+
+        internal QuietScope(ExecutionTransaction step, Guid invocationId, DurableMessageEnvelope? incoming)
+            : this(Transaction, incoming)
+        {
+            SafeTag(this.Activity, TransactionStepTag, step.ToString());
+            SafeTag(this.Activity, InvocationIdTag, invocationId);
+        }
+
+        internal QuietScope(string name, DispatchAddress address)
+            : this(name)
+        {
+            SafeTag(this.Activity, InvocationIdTag, address.InvocationId);
+            SafeTag(this.Activity, GenerationTag, address.Generation);
+        }
+
+        public void Dispose() => DisposeQuietly(this.Activity);
     }
 }
