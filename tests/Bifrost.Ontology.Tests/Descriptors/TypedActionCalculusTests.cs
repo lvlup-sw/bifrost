@@ -991,7 +991,7 @@ public sealed class TypedActionCalculusTests
                 });
         }
 
-        bool MatchesWitnessEntry(OracleState s, KeyValuePair<string, string> entry) => entry.Key switch
+        static bool MatchesWitnessEntry(OracleState s, KeyValuePair<string, string> entry) => entry.Key switch
         {
             "count" => entry.Value switch
             {
@@ -1037,7 +1037,7 @@ public sealed class TypedActionCalculusTests
             PredicateDecimal p02,
             (LogicFormula Formula, Func<OracleState, bool> Eval)[]? atoms,
             OracleState[] states,
-            Random? rng)
+            Random rng)
         {
             var (formula, eval) = BuildRandom(rng, depth: 3);
             var expectedSat = false;

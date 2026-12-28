@@ -45,13 +45,10 @@ public sealed class RankFusionDistributionBasedPropertyTests
             var lists = RandomLists(seed);
             var baseline = RankFusion.DistributionBased(lists, weights: null, topK: 1000);
 
-            const double offset0 = 12.5;
-            const double offset1 = -7.25;
-            const double offset2 = 100.0;
             var translated = new List<IReadOnlyList<ScoredCandidate>>(lists.Count);
             for (int li = 0; li < lists.Count; li++)
             {
-                ProcessLists(lists, translated, li);
+                AppendTranslatedList(lists, translated, li);
             }
 
             var actual = RankFusion.DistributionBased(translated, weights: null, topK: 1000);
@@ -66,11 +63,14 @@ public sealed class RankFusionDistributionBasedPropertyTests
             }
         }
 
-        static void ProcessLists(
+        static void AppendTranslatedList(
             IReadOnlyList<IReadOnlyList<ScoredCandidate>> lists,
             List<IReadOnlyList<ScoredCandidate>> translated,
             int li)
         {
+            const double offset0 = 12.5;
+            const double offset1 = -7.25;
+            const double offset2 = 100.0;
             double off = li == 0 ? offset0 : (li == 1 ? offset1 : offset2);
             translated.Add(lists[li].Select(c => new ScoredCandidate(c.DocumentId, c.Score + off)).ToList());
         }
@@ -84,13 +84,10 @@ public sealed class RankFusionDistributionBasedPropertyTests
             var lists = RandomLists(seed);
             var baseline = RankFusion.DistributionBased(lists, weights: null, topK: 1000);
 
-            const double scale0 = 17.0;
-            const double scale1 = 0.25;
-            const double scale2 = 3.5;
             var scaled = new List<IReadOnlyList<ScoredCandidate>>(lists.Count);
             for (int li = 0; li < lists.Count; li++)
             {
-                ProcessLists(lists, scaled, li);
+                AppendScaledList(lists, scaled, li);
             }
 
             var actual = RankFusion.DistributionBased(scaled, weights: null, topK: 1000);
@@ -104,11 +101,14 @@ public sealed class RankFusionDistributionBasedPropertyTests
             }
         }
 
-        static void ProcessLists(
+        static void AppendScaledList(
             IReadOnlyList<IReadOnlyList<ScoredCandidate>> lists,
             List<IReadOnlyList<ScoredCandidate>> scaled,
             int li)
         {
+            const double scale0 = 17.0;
+            const double scale1 = 0.25;
+            const double scale2 = 3.5;
             double s = li == 0 ? scale0 : (li == 1 ? scale1 : scale2);
             scaled.Add(lists[li].Select(c => new ScoredCandidate(c.DocumentId, c.Score * s)).ToList());
         }

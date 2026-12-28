@@ -64,12 +64,14 @@ public static class ExtractedTerminalEventHandler
             return verified is not null;
         }, ct);
 
-        if (recorded)
+        if (!recorded)
         {
-            collector.FirstEnvelope ??= envelope;
-            collector.Received.Add(message);
-            collector.FirstCommitted.TrySetResult(message);
+            return;
         }
+
+        collector.FirstEnvelope ??= envelope;
+        collector.Received.Add(message);
+        collector.FirstCommitted.TrySetResult(message);
     }
 }
 
@@ -95,6 +97,15 @@ public sealed class WolverineDurableMessagingTests
 
         string serviceSchema = "drs_" + Guid.NewGuid().ToString("N")[..16];
         try
+        {
+            await HandleDigestAsync(dataSource, serviceSchema);
+        }
+        finally
+        {
+            await CleanupServiceSchemaRowsAsync(dataSource, serviceSchema);
+        }
+
+        static async ValueTask HandleDigestAsync(NpgsqlDataSource dataSource, string serviceSchema)
         {
             var store = new VisitAndResultStore(dataSource, serviceSchema);
             var run = new WorkflowRunIdentity("tenant-a", "scope-1", 1, new VersionedKey("flow", 1), Digest("graph"))
@@ -187,6 +198,15 @@ public sealed class WolverineDurableMessagingTests
 
             await using (var c1Scope = await WorkflowConnectionScope.OpenAsync(dataSource))
             {
+                await ProcessC1Async(intent, dispatched, transport, c1Scope);
+            }
+
+            static async ValueTask ProcessC1Async(
+                DispatchIntent intent,
+                ConcurrentQueue<string> dispatched,
+                PostgresDurableMessageTransport transport,
+                WorkflowConnectionScope c1Scope)
+            {
                 var c1 = c1Scope.Connection;
                 await using (var rbTx = await c1.BeginTransactionAsync(IsolationLevel.ReadCommitted))
                 {
@@ -222,10 +242,6 @@ public sealed class WolverineDurableMessagingTests
                     await hTx2.RollbackAsync();
                 }
             }
-        }
-        finally
-        {
-            await CleanupServiceSchemaRowsAsync(dataSource, serviceSchema);
         }
     }
 
@@ -288,11 +304,7 @@ public sealed class WolverineDurableMessagingTests
                 {
                     opts.Durability.Mode = DurabilityMode.Solo;
                     opts.Durability.MessageIdentity = MessageIdentity.IdAndDestination;
-                    opts.UseSystemTextJsonForSerialization(stj =>
-                    {
-                        stj.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
-                        stj.DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.Never;
-                    });
+                    ProcessOpts(opts);
                     opts.Services.AddSingleton(catalog);
                     opts.Services.AddSingleton(routes);
                     opts.Services.AddSingleton<IDurableResultReader>(bindings);
@@ -316,8 +328,7 @@ public sealed class WolverineDurableMessagingTests
                         (JsonTypeInfo<ExtractedTerminalEvent>)JsonSerializerOptions.Web.GetTypeInfo(typeof(ExtractedTerminalEvent)));
 
                     var workerHandle = new JobHandle<int, int>(new("wolverine-pkg-proof", "compute", 1), IntSchema, IntSchema);
-                    opts.Services.AddBifrostDurableWorker(compiled.Worker, manifest, manifest.Workers, JsonSerializerOptions.Web)
-                        .Bind(workerHandle, static (IServiceProvider _, int input, JobAttemptContext _, CancellationToken _) => ValueTask.FromResult(input * 3));
+                    ProcessAddBifrostDurableWorker(compiled, manifest, opts, workerHandle);
                     opts.Services.AddBifrostInProcessWorker();
 
                     HostActivationCheck[] checks =
@@ -387,52 +398,12 @@ public sealed class WolverineDurableMessagingTests
 
             await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connStr))
             {
-                var conn = connScope.Connection;
-                await using var tx = await conn.BeginTransactionAsync();
-                var original = collector.FirstEnvelope!;
-                await using var duplicate = new NpgsqlCommand(
-                    $"""
-                    UPDATE {PgIdentifier.Quote(schemas.Messages)}.wolverine_incoming_envelopes
-                    SET received_at = 'local://other-listener' WHERE id = $1
-                    """,
-                    conn,
-                    tx);
-                PgParamBuilder.For(duplicate.Parameters).Uuid(original.Id);
-                await Assert.That(await duplicate.ExecuteNonQueryAsync()).IsEqualTo(1);
-                duplicate.CommandText = $"""
-                    INSERT INTO {PgIdentifier.Quote(schemas.Messages)}.wolverine_incoming_envelopes
-                    SELECT (jsonb_populate_record(i, jsonb_build_object('received_at', $2::text, 'status', 'Incoming'))).*
-                    FROM {PgIdentifier.Quote(schemas.Messages)}.wolverine_incoming_envelopes i WHERE id = $1
-                    """;
-                PgParamBuilder.For(duplicate.Parameters).Text((original.Destination ?? throw new InvalidOperationException("Expected non-null value.")).ToString());
-                await Assert.That(await duplicate.ExecuteNonQueryAsync()).IsEqualTo(1);
-                var delivery = new DurableMessageEnvelope(original.Id, original.Destination, NativeEnvelope: original);
-                await inbox.MarkHandledAsync(conn, tx, delivery, DateTimeOffset.UtcNow.AddMinutes(5));
-                await Assert.ThrowsAsync<DuplicateDurableMessageException>(() =>
-                    inbox.MarkHandledAsync(conn, tx, delivery, DateTimeOffset.UtcNow.AddMinutes(5)));
-
-                var outbox = host.Services.GetRequiredService<IDurableTransactionOutbox>();
-                using var cancelled = new CancellationTokenSource();
-                await cancelled.CancelAsync();
-                await Assert.ThrowsAsync<OperationCanceledException>(() => outbox.EnlistAsync(tx, cancelled.Token).AsTask());
-                var session = await outbox.EnlistAsync(tx);
-                await Assert.ThrowsAsync<OperationCanceledException>(() =>
-                    session.SendAsync(received, cancellationToken: cancelled.Token).AsTask());
-                await Assert.ThrowsAsync<OperationCanceledException>(() => session.FlushOutgoingMessagesAsync(cancelled.Token));
-                await Assert.ThrowsAsync<InvalidOperationException>(() => session.SendAsync(new BufferedProbe()).AsTask());
-                await tx.RollbackAsync();
+                await VerifyInboxAndOutboxAsync(schemas, collector, host, received, inbox, connScope);
             }
 
             await using (var dupScope = host.Services.CreateAsyncScope())
             {
-                var dupTransactions = dupScope.ServiceProvider.GetRequiredService<WorkflowTransactions>();
-                await Assert.ThrowsAsync<DuplicateDurableMessageException>(() =>
-                    ExtractedTerminalEventHandler.Handle(
-                        received,
-                        collector.FirstEnvelope!,
-                        dupTransactions,
-                        collector,
-                        CancellationToken.None));
+                await AssertDuplicateDeliveryRejectedAsync(collector, received, dupScope);
             }
 
             await Assert.That(collector.Received.Count).IsEqualTo(1);
@@ -442,6 +413,84 @@ public sealed class WolverineDurableMessagingTests
         finally
         {
             await DropSchemasAsync(connStr, schemas);
+        }
+
+        static void ProcessOpts(WolverineOptions opts)
+        {
+            opts.UseSystemTextJsonForSerialization(stj =>
+            {
+                stj.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
+                stj.DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.Never;
+            });
+        }
+
+        static void ProcessAddBifrostDurableWorker(
+            CompiledService compiled,
+            ActivationManifest manifest,
+            WolverineOptions opts,
+            JobHandle<int, int> workerHandle)
+        {
+            opts.Services.AddBifrostDurableWorker(compiled.Worker, manifest, manifest.Workers, JsonSerializerOptions.Web)
+                .Bind(workerHandle, static (IServiceProvider _, int input, JobAttemptContext _, CancellationToken _) => ValueTask.FromResult(input * 3));
+        }
+
+        static async ValueTask VerifyInboxAndOutboxAsync(
+            DurableWorkflowSchemas schemas,
+            ExtractedTerminalInboxCollector collector,
+            IHost host,
+            ExtractedTerminalEvent received,
+            IDurableInboxTransaction inbox,
+            WorkflowConnectionScope connScope)
+        {
+            var conn = connScope.Connection;
+            await using var tx = await conn.BeginTransactionAsync();
+            var original = collector.FirstEnvelope!;
+            await using var duplicate = new NpgsqlCommand(
+                $"""
+                UPDATE {PgIdentifier.Quote(schemas.Messages)}.wolverine_incoming_envelopes
+                SET received_at = 'local://other-listener' WHERE id = $1
+                """,
+                conn,
+                tx);
+            PgParamBuilder.For(duplicate.Parameters).Uuid(original.Id);
+            await Assert.That(await duplicate.ExecuteNonQueryAsync()).IsEqualTo(1);
+            duplicate.CommandText = $"""
+                INSERT INTO {PgIdentifier.Quote(schemas.Messages)}.wolverine_incoming_envelopes
+                SELECT (jsonb_populate_record(i, jsonb_build_object('received_at', $2::text, 'status', 'Incoming'))).*
+                FROM {PgIdentifier.Quote(schemas.Messages)}.wolverine_incoming_envelopes i WHERE id = $1
+                """;
+            PgParamBuilder.For(duplicate.Parameters).Text((original.Destination ?? throw new InvalidOperationException("Expected non-null value.")).ToString());
+            await Assert.That(await duplicate.ExecuteNonQueryAsync()).IsEqualTo(1);
+            var delivery = new DurableMessageEnvelope(original.Id, original.Destination, NativeEnvelope: original);
+            await inbox.MarkHandledAsync(conn, tx, delivery, DateTimeOffset.UtcNow.AddMinutes(5));
+            await Assert.ThrowsAsync<DuplicateDurableMessageException>(() =>
+                inbox.MarkHandledAsync(conn, tx, delivery, DateTimeOffset.UtcNow.AddMinutes(5)));
+
+            var outbox = host.Services.GetRequiredService<IDurableTransactionOutbox>();
+            using var cancelled = new CancellationTokenSource();
+            await cancelled.CancelAsync();
+            await Assert.ThrowsAsync<OperationCanceledException>(() => outbox.EnlistAsync(tx, cancelled.Token).AsTask());
+            var session = await outbox.EnlistAsync(tx);
+            await Assert.ThrowsAsync<OperationCanceledException>(() =>
+                session.SendAsync(received, cancellationToken: cancelled.Token).AsTask());
+            await Assert.ThrowsAsync<OperationCanceledException>(() => session.FlushOutgoingMessagesAsync(cancelled.Token));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => session.SendAsync(new BufferedProbe()).AsTask());
+            await tx.RollbackAsync();
+        }
+
+        static async ValueTask AssertDuplicateDeliveryRejectedAsync(
+            ExtractedTerminalInboxCollector collector,
+            ExtractedTerminalEvent received,
+            AsyncServiceScope dupScope)
+        {
+            var dupTransactions = dupScope.ServiceProvider.GetRequiredService<WorkflowTransactions>();
+            await Assert.ThrowsAsync<DuplicateDurableMessageException>(() =>
+                ExtractedTerminalEventHandler.Handle(
+                    received,
+                    collector.FirstEnvelope!,
+                    dupTransactions,
+                    collector,
+                    CancellationToken.None));
         }
     }
 
@@ -523,12 +572,14 @@ public sealed class WolverineDurableMessagingTests
         {
             await using var reg = new NpgsqlCommand("SELECT to_regclass($1) IS NOT NULL", conn);
             PgParamBuilder.For(reg.Parameters).Text(table.Sql);
-            if (await reg.ExecuteScalarAsync() is true)
+            if (await reg.ExecuteScalarAsync() is not true)
             {
-                await using var del = new NpgsqlCommand($"DELETE FROM {table} WHERE service_schema = $1", conn);
-                PgParamBuilder.For(del.Parameters).Text(schemas.Documents);
-                await del.ExecuteNonQueryAsync();
+                continue;
             }
+
+            await using var del = new NpgsqlCommand($"DELETE FROM {table} WHERE service_schema = $1", conn);
+            PgParamBuilder.For(del.Parameters).Text(schemas.Documents);
+            await del.ExecuteNonQueryAsync();
         }
     }
 

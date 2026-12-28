@@ -319,12 +319,12 @@ public static class ScopedKnowledgeFixture
 
             if (subject == FolderSubject && typeof(T) == typeof(Folder))
             {
-                Expression<Func<Folder, bool>> visible =
+                Expression<Func<Folder, bool>> folderFilter =
                     folder => folder.TenantId == scope.TenantId && folder.ActorId == scope.Actor.PrincipalId;
-                return (Expression<Func<T, bool>>)(object)visible;
+                return (Expression<Func<T, bool>>)(object)folderFilter;
             }
 
-            if (!(subject == Subject && typeof(T) == typeof(Document)))
+            if (subject != Subject || typeof(T) != typeof(Document))
             {
                 return null;
             }

@@ -276,7 +276,7 @@ public sealed partial class ServiceDeclarationTests
                     "--no-restore", "-f", "net11.0", "-p:BifrostServiceRole=" + role);
                 await Assert.That(rejected.Exit).IsNotEqualTo(0);
                 await Assert.That(rejected.Text).Contains("BF119").Because(rejected.Text);
-                var diagnostics = ProcessRole(rejected);
+                var diagnostics = RejectedDiagnostics(rejected);
                 var messages = string.Join("\n", diagnostics);
                 await Assert.That(messages).Contains("'Unversioned'").And.Contains("'InheritedDecision'");
                 await Assert.That(messages).Contains("'InvalidConverter'").And.Contains("'WrongTarget'");
@@ -291,7 +291,7 @@ public sealed partial class ServiceDeclarationTests
             temp.Delete(true);
         }
 
-        static IEnumerable<string>? ProcessRole((int Exit, string Text) rejected)
+        static IEnumerable<string> RejectedDiagnostics((int Exit, string Text) rejected)
         {
             var diagnostics = rejected.Text.Split('\n').Where(line => line.Contains("BF119", StringComparison.Ordinal));
 

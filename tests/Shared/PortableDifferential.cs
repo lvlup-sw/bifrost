@@ -182,7 +182,7 @@ internal static class PortableDifferential
                 continue;
             }
 
-            if (was is null)
+            if (was is null || now is null)
             {
                 continue;
             }
@@ -193,16 +193,16 @@ internal static class PortableDifferential
                 continue;
             }
 
-            ProcessSelect(label, adapter, functions, shapes, ref compared, differences, was, now);
+            CompareFunctionSamples(label, adapter, functions, shapes, ref compared, differences, was, now);
         }
 
         return new(compared, skipped, differences);
 
-        static void ProcessSelect(
+        static void CompareFunctionSamples(
             string label,
             IContinuationBindings adapter,
             PortableFunctions functions,
-            Dictionary<string, JsonElement>? shapes,
+            Dictionary<string, JsonElement> shapes,
             ref int compared,
             List<string> differences,
             BindingReference was,
@@ -293,7 +293,7 @@ internal static class PortableDifferential
 
         static void ProcessPosition(
             PortableFunctions functions,
-            Dictionary<string, JsonElement>? shapes,
+            Dictionary<string, JsonElement> shapes,
             BindingReference position)
         {
             functions.Invoke(position, [.. position.InputSchemas.Select(id => JsonSerializer.SerializeToElement(SampleOf(shapes[id], 1)))]);
