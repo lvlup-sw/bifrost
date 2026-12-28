@@ -103,6 +103,73 @@ describe("BFT000 SuppressionAndEnrollmentGuard", () => {
     assert.deepEqual(typedIds(legal), []);
   });
 
+  it("rejects a supertype or structural annotation and cast, which hides the value as `any` does", () => {
+    const broken = `
+      import type { ClientHttp2Session, ServerHttp2Stream } from "node:http2";
+      import type { EventEmitter } from "node:events";
+      import type { Duplex } from "node:stream";
+      export function hide(stream: ServerHttp2Stream, session: ClientHttp2Session, signal: AbortSignal) {
+        const target: EventTarget = signal;
+        const emitter: EventEmitter = stream;
+        const peer = session as EventEmitter;
+        const shaped: { on(name: string, listener: () => void): unknown; end(): void } = stream;
+        const duplex: Duplex = stream;
+        const blank: object = session;
+        const lines: AsyncIterable<unknown> = stream;
+        class Held {
+          readonly target: EventTarget = signal;
+        }
+        return [target, emitter, peer, shaped, duplex, blank, lines, Held];
+      }
+    `;
+    assert.deepEqual(typedIds(broken), Array(8).fill("BFT000"));
+    const legal = `
+      import type { ServerHttp2Stream } from "node:http2";
+      import type { Readable } from "node:stream";
+      import type { EventEmitter } from "node:events";
+      export function keep(stream: ServerHttp2Stream, signal: AbortSignal | undefined, emitter: EventEmitter) {
+        const source: Readable = stream;
+        const state: { readonly aborted: boolean } | undefined = signal;
+        const chunks: AsyncIterable<Buffer> = stream;
+        const same: EventEmitter = emitter;
+        const maybe: AbortSignal | null = signal ?? null;
+        return [source, state, chunks, same, maybe];
+      }
+    `;
+    assert.deepEqual(typedIds(legal), []);
+  });
+
+  it("rejects a guarded value passed to a wider parameter of a repository function", () => {
+    const broken = `
+      import type { ServerHttp2Stream } from "node:http2";
+      import type { EventEmitter } from "node:events";
+      function untyped(value: any) { return value; }
+      function listen(target: EventTarget) { return target; }
+      function many(...values: unknown[]) { return values; }
+      function bounded<T extends EventEmitter>(value: T) { return value; }
+      class Holder { constructor(readonly value: unknown) {} }
+      export function hide(stream: ServerHttp2Stream, signal: AbortSignal) {
+        return [untyped(stream), listen(signal), many(1, signal), bounded(stream), new Holder(signal)];
+      }
+    `;
+    assert.deepEqual(typedIds(broken), Array(5).fill("BFT000"));
+    const legal = `
+      import type { ServerHttp2Stream } from "node:http2";
+      import type { Readable } from "node:stream";
+      import { bindAbort } from "./wire.js";
+      function read(source: Readable) { return source; }
+      function same<T>(value: T) { return value; }
+      function cancel(signal?: AbortSignal) { return signal; }
+      function bytes(value: unknown) { return value; }
+      export function keep(stream: ServerHttp2Stream, signal: AbortSignal, chunk: Buffer) {
+        String(signal);
+        bindAbort(signal, () => undefined);
+        return [read(stream), same(stream), cancel(signal), bytes(chunk), Promise.resolve(signal)];
+      }
+    `;
+    assert.deepEqual(typedIds(legal), []);
+  });
+
   it("fails on malformed input and handles directives across every line terminator", () => {
     const malformed = checkScript("bad.mjs", "export function unfinished( {");
     assert.ok(malformed.some((finding) => finding.id === "BFT000" && finding.clause === "syntax"));
@@ -796,6 +863,30 @@ describe("BFT006 AbortSignalOwnership, by static type", () => {
     assert.deepEqual(typedIds(broken), ["BFT006"]);
   });
 
+  it("rejects an abort listener through a plain EventTarget and through the helpers of node:events", () => {
+    const broken = `
+      import { addAbortListener, on, once } from "node:events";
+      import events from "node:events";
+      export function bad(target: EventTarget, signal: AbortSignal) {
+        target.addEventListener("abort", () => undefined);
+        const listen = addAbortListener;
+        listen(signal, () => undefined);
+        events.addAbortListener(signal, () => undefined);
+        return [once(signal, "abort"), on(signal, "abort"), events.once(target, "abort")];
+      }
+    `;
+    assert.deepEqual(typedIds(broken), Array(6).fill("BFT006"));
+    const legal = `
+      import { once, type EventEmitter } from "node:events";
+      export function good(emitter: EventEmitter, target: EventTarget, signal: AbortSignal) {
+        emitter.once("abort", () => undefined);
+        target.removeEventListener("message", () => undefined);
+        return [once(emitter, "abort"), once(emitter, "drain", { signal }), once(target, "message")];
+      }
+    `;
+    assert.deepEqual(typedIds(legal), []);
+  });
+
   it("accepts the listeners inside bindAbort and linkAbortController of wire.ts, and listeners of other targets", () => {
     const owner = `
       export function bindAbort(signal: AbortSignal, onAbort: () => void) {
@@ -907,6 +998,49 @@ describe("BFT007 CanonicalTransportAndExpiryKeys", () => {
       }
     `;
     assert.deepEqual(typedIds(source), ["BFT007", "BFT007"]);
+  });
+
+  it("rejects a fixed-width field that two literals cut from the end of a string", () => {
+    const broken = `
+      export function bad(key: string, untyped: any) {
+        const start = -20;
+        const stamp = Number(key.slice(-20, -4));
+        return [stamp, key.slice(start, -4), key.substr(-20, 16), untyped.slice(-20, -4)];
+      }
+    `;
+    assert.deepEqual(typedIds(broken), ["BFT007", "BFT007", "BFT007", "BFT007"]);
+    const legal = `
+      export function good(token: string, width: number, rows: string[]) {
+        return [token.slice(-4), token.slice(-width, -1), rows.slice(-20, -4), token.slice(0, -4)];
+      }
+    `;
+    assert.deepEqual(typedIds(legal), []);
+  });
+
+  it("rejects a header bag that declares IncomingHttpHeaders and is an object literal", () => {
+    const broken = `
+      import type { IncomingHttpHeaders } from "node:http2";
+      import { transportHeaders, verifyTransport, type TransportKeys } from "./wire.js";
+      export function bad(keys: TransportKeys, request: Request, body: Uint8Array) {
+        const bag: IncomingHttpHeaders = {};
+        for (const name of [transportHeaders.tenant, transportHeaders.signature]) {
+          bag[name] = request.headers.get(name) ?? "";
+        }
+        const alias = bag;
+        return [verifyTransport(keys, alias, "POST", "/", body), verifyTransport(keys, {} as IncomingHttpHeaders, "POST", "/", body)];
+      }
+    `;
+    assert.deepEqual(typedIds(broken), ["BFT007", "BFT007"]);
+    const legal = `
+      import type { IncomingHttpHeaders } from "node:http2";
+      import { verifyTransport, type TransportKeys } from "./wire.js";
+      export function good(keys: TransportKeys, request: { headers: IncomingHttpHeaders }, body: Uint8Array) {
+        const headers: IncomingHttpHeaders = request.headers;
+        const { headers: taken } = request;
+        return [verifyTransport(keys, headers, "POST", "/", body), verifyTransport(keys, taken, "POST", "/", body)];
+      }
+    `;
+    assert.deepEqual(typedIds(legal), []);
   });
 
   it("accepts a slice by a named length, a slice from 0 or 1, an array slice, and ExpiryIndexKey of controller.ts", () => {
@@ -1108,7 +1242,7 @@ describe("the tool", () => {
       export function other({ run }: { run(): void }, items: string[], target: EventTarget) {
         run();
         const { addEventListener: on } = target;
-        on.call(target, "abort", () => undefined);
+        on.call(target, "message", () => undefined);
         const { concat } = items;
         return concat.call(items, "value");
       }

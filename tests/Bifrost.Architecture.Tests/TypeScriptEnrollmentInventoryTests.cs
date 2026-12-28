@@ -15,6 +15,10 @@ namespace Bifrost.Architecture.Tests;
 /// apply to the scripts). The equality is exact in both directions: no file outside the sets, no file in two sets,
 /// and no entry without a file. <c>tools/conventions/bifrost-ts-rules.mjs --scripts</c> reports the same breaks as
 /// BFT000 findings, and this suite pins what that tool cannot: the exclusions and the wiring of the CI step.
+/// Scope limit: the closed world holds files by their JS or TS extension, so the inline <c>&lt;script&gt;</c> blocks
+/// of <c>.astro</c> components, the client code of <c>benchmarks/site</c>, are outside it. No BFT rule reads them,
+/// because the tool parses whole JS or TS files and has no <c>.astro</c> extractor. They are benchmark website code,
+/// not product code.
 /// </summary>
 public sealed class TypeScriptEnrollmentInventoryTests
 {

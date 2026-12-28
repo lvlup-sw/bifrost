@@ -5,12 +5,13 @@
  * the callback of `AttemptController.runFenced` or inside `AttemptController`.
  *
  * BFT006, AbortSignalOwnership: outside `bindAbort` and `linkAbortController`, no `addEventListener` or
- * `removeEventListener` on an `AbortSignal`, and no assignment to its `onabort`.
+ * `removeEventListener` on an `AbortSignal`, no `abort` listener on a plain `EventTarget`, no
+ * `addAbortListener`, `once` or `on` of `node:events` for an abort, and no assignment to its `onabort`.
  *
  * BFT007, CanonicalTransportAndExpiryKeys: outside `verifyTransport` and `verifyFetchTransport`, no
  * enumeration of `transportHeaders` and no `verifyTransport` call with a header bag that is not the
- * `IncomingHttpHeaders` of HTTP/2; outside `ExpiryIndexKey`, no string slice that starts at a literal offset
- * of 2 or more.
+ * `IncomingHttpHeaders` of HTTP/2 or that is an object literal; outside `ExpiryIndexKey`, no string slice that
+ * starts at a literal offset of 2 or more, or that has a negative literal start and a literal end.
  *
  * BFT008, UniversalLifecycleAndRetryCeremonyRule: outside the scope owners, no `try`/`finally`, no
  * `finally(...)` on a promise, and no `for`, `while` or `do` loop that holds a `try`/`catch` whose `catch`
@@ -19,6 +20,7 @@
 import { inOwner, members, owners, scopeOwners } from "./owners.mjs";
 import { alwaysLeaves, ancestorInCallable, isCountedLoop, isFunctionLiteral, unwrap } from "./syntax.mjs";
 import {
+  aliasTarget,
   isOpaqueValue,
   isString,
   isThenable,
@@ -27,6 +29,7 @@ import {
   typedMember,
   typedMethod,
   typeIs,
+  typeIsExactly,
   valueIs,
   valueIsExport,
 } from "./types.mjs";
@@ -41,6 +44,12 @@ const callbackMethods = new Set(["recordEffect", "recordMemo", "completeAttempt"
 
 /** The methods that attach or detach a listener of an event target. */
 const eventTargetMethods = new Set(["addEventListener", "removeEventListener"]);
+
+/** The functions of `node:events` that listen on a target that they take as an argument. */
+const eventHelpers = new Set(["addAbortListener", "once", "on"]);
+
+/** The declaration file of `node:events` in the types of Node. */
+const eventsModule = /[\\/]@types[\\/]node[\\/]events\.d\.ts$/;
 
 /** The methods that enumerate the members of an object. */
 const enumerators = new Set(["values", "keys", "entries"]);
@@ -110,13 +119,53 @@ export function abortListener(context, node) {
   );
 }
 
-/** True when the receiver is an `AbortSignal`, or is untyped and the event is `abort`. */
+/** True when the receiver is an `AbortSignal`, or the event is `abort` and the receiver could be one. */
 function isAbortTarget(context, call) {
   if (valueIs(context.facts, call.receiver, "abortSignal")) {
     return true;
   }
-  const abort = literalText(context.facts, call.args[0]) === "abort";
-  return abort && isOpaqueValue(context.facts, unwrap(context.ts, call.receiver));
+  return literalText(context.facts, call.args[0]) === "abort" && couldBeSignal(context, call.receiver);
+}
+
+/** True for an untyped value and for a value typed as the plain platform `EventTarget`. */
+function couldBeSignal(context, expression) {
+  const inner = unwrap(context.ts, expression);
+  return isOpaqueValue(context.facts, inner) || typeIsExactly(context.facts, inner, "eventTarget");
+}
+
+/** BFT006 for `addAbortListener(signal, ...)`, `once(signal, "abort")` and `on(signal, "abort")`. */
+export function abortHelper(context, node) {
+  const name = eventHelperName(context, node);
+  if (name === undefined || inOwner(context, node, owners.bindAbort, owners.linkAbort)) {
+    return;
+  }
+  if (!listensForAbort(context, name, node.arguments)) {
+    return;
+  }
+  context.report(
+    "BFT006",
+    node,
+    `'${node.expression.getText()}(...)' of node:events listens on an AbortSignal outside its scope owners; use bindAbort or linkAbortController.`,
+  );
+}
+
+/** Gives the declared name of a called `node:events` helper, under any local name, or `undefined`. */
+function eventHelperName(context, node) {
+  const declaration = context.facts.checker.getResolvedSignature(node)?.declaration;
+  if (declaration === undefined || !eventsModule.test(declaration.getSourceFile().fileName)) {
+    return undefined;
+  }
+  const name = declaration.name?.getText();
+  return eventHelpers.has(name) ? name : undefined;
+}
+
+/** True when the arguments of a helper name an abort signal and, for `once` and `on`, the `abort` event. */
+function listensForAbort(context, name, args) {
+  const [target, event] = args;
+  if (target === undefined) return false;
+  if (name === "addAbortListener") return true;
+  if (literalText(context.facts, event) !== "abort") return false;
+  return valueIs(context.facts, target, "abortSignal") || couldBeSignal(context, target);
 }
 
 /** BFT006 for an assignment to `onabort`. */
@@ -172,14 +221,18 @@ function isTransportHeaders(context, expression) {
   return valueIsExport(context.facts, expression, members.transportHeaders);
 }
 
-/** A `verifyTransport` call whose headers are not the `IncomingHttpHeaders` of an HTTP/2 request. */
+/**
+ * A `verifyTransport` call whose headers are not the `IncomingHttpHeaders` of an HTTP/2 request. A declared
+ * type proves nothing about an object literal, so the argument is followed through its const aliases.
+ */
 function headerBagVerify(context, node) {
   const { ts, facts } = context;
   const headers = node.arguments[1];
   if (headers === undefined || inTransportOwner(context, node)) return undefined;
   if (!valueIsExport(facts, node.expression, members.verifyTransport)) return undefined;
   const type = facts.checker.getTypeAtLocation(unwrap(ts, headers));
-  return typeIs(facts, type, "incomingHeaders") ? undefined : headerBagMessage;
+  const built = ts.isObjectLiteralExpression(aliasTarget(facts, headers));
+  return typeIs(facts, type, "incomingHeaders") && !built ? undefined : headerBagMessage;
 }
 
 /** BFT007 for `for (... in transportHeaders)`. */
@@ -190,24 +243,33 @@ export function headerBagForIn(context, node) {
   context.report("BFT007", node, headerBagMessage);
 }
 
-/** A string slice that starts at a literal offset of 2 or more: the length of a key prefix, hard-coded. */
+/** A string slice by hard-coded offsets: past a key prefix, or a fixed-width field counted from the end. */
 function magicSlice(context, node) {
   const { call } = context;
-  if (call === undefined || !sliceMethods.has(call.name) || !startsPastPrefix(context.facts, call.args)) {
+  if (call === undefined || !sliceMethods.has(call.name) || !hasMagicOffsets(context.facts, call.args)) {
     return undefined;
   }
   if (inOwner(context, node, owners.expiryKey) || !isSlicedString(context, call)) {
     return undefined;
   }
-  return `Magic-offset '${call.receiver.getText()}.${call.name}(${call.args.map((item) => item.getText()).join(", ")})' hard-codes the length of a key prefix; parse expiry keys with ExpiryIndexKey, or slice by the length of the named prefix.`;
+  return `Magic-offset '${call.receiver.getText()}.${call.name}(${call.args.map((item) => item.getText()).join(", ")})' hard-codes the layout of a key; parse expiry keys with ExpiryIndexKey, or slice by the length of the named prefix.`;
 }
 
-/** True when the first argument is a numeric literal of 2 or more. */
-function startsPastPrefix(facts, args) {
-  if (args[0] === undefined) return false;
-  const start = unwrap(facts.ts, args[0]);
-  const type = facts.checker.getTypeAtLocation(start);
-  return type.isNumberLiteral() && type.value >= 2;
+/**
+ * True when the start is a numeric literal of 2 or more, or a negative one with a literal end. One negative
+ * argument, as in `slice(-4)`, takes a suffix and is legal.
+ */
+function hasMagicOffsets(facts, args) {
+  const start = literalNumber(facts, args[0]);
+  if (start === undefined) return false;
+  return start >= 2 || (start < 0 && literalNumber(facts, args[1]) !== undefined);
+}
+
+/** Gives the value of an argument whose static type is one number literal, or `undefined`. */
+function literalNumber(facts, argument) {
+  if (argument === undefined) return undefined;
+  const type = facts.checker.getTypeAtLocation(unwrap(facts.ts, argument));
+  return type.isNumberLiteral() ? type.value : undefined;
 }
 
 /** True for a string receiver. An untyped receiver counts only with two literal offsets, as in `slice(7, 23)`. */
@@ -215,7 +277,7 @@ function isSlicedString(context, call) {
   if (!isOpaqueValue(context.facts, call.receiver)) {
     return isString(context.facts, call.receiver);
   }
-  return call.args[1] !== undefined && context.facts.checker.getTypeAtLocation(call.args[1]).isNumberLiteral();
+  return literalNumber(context.facts, call.args[1]) !== undefined;
 }
 
 /** BFT008 for a `try` statement: a `finally`, or a `catch` that lets a loop go on. */
@@ -277,35 +339,4 @@ function promiseCeremony(context, node, call) {
   if (call.name !== "catch") return undefined;
   const loop = ancestorInCallable(ts, node, (ancestor) => isCountedLoop(ts, ancestor));
   return loop === undefined ? undefined : "retry";
-}
-
-/** The guarded types that a cast must not erase. */
-const guardedTypes = ["readable", "http2Session", "abortSignal", "bytes", "bufferConstructor", "stringDecoder"];
-
-/**
- * BFT000 for a type erasure: a cast of a stream, a session or an abort signal to `any` or `unknown`, or a
- * variable of such a type that takes one. The typed rules read the static type, so the cast would switch
- * them off for the value.
- */
-export function guardedTypeErasure(context, node) {
-  const { ts, facts } = context;
-  const source = ts.isVariableDeclaration(node) ? node.initializer : node.expression;
-  if (node.type === undefined || source === undefined || !isOpaqueType(context, node.type)) {
-    return;
-  }
-  const type = facts.checker.getTypeAtLocation(unwrap(ts, source));
-  if (!guardedTypes.some((key) => typeIs(facts, type, key))) {
-    return;
-  }
-  context.report(
-    "BFT000",
-    node,
-    `Casting '${unwrap(ts, source).getText()}' to an untyped value hides it from the typed rules; keep its static type.`,
-    "type-erasure",
-  );
-}
-
-/** True for the type nodes `any` and `unknown`. */
-function isOpaqueType(context, typeNode) {
-  return isOpaqueValue(context.facts, typeNode);
 }

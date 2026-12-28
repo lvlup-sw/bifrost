@@ -23,6 +23,7 @@ const platformTypes = new Map([
   ["bufferConstructor", "BufferConstructor"],
   ["bytes", "Uint8Array"],
   ["abortSignal", "AbortSignal"],
+  ["eventTarget", "EventTarget"],
   ["textDecoder", "TextDecoder"],
 ]);
 
@@ -69,6 +70,12 @@ export function isOpaque(facts, type) {
  */
 export function typeIs(facts, type, key) {
   return derives(facts, type, platformTypes.get(key), new Set());
+}
+
+/** True when the expression has the type named by `key` itself, not a type that derives from it. */
+export function typeIsExactly(facts, expression, key) {
+  const type = facts.checker.getNonNullableType(facts.checker.getTypeAtLocation(expression));
+  return isPlatformSymbol(facts, type.symbol, platformTypes.get(key));
 }
 
 /** The recursive test of `typeIs`. */
@@ -146,7 +153,7 @@ export function literalText(facts, expression) {
 }
 
 /** Follows local const aliases without evaluating arbitrary initializers. */
-function aliasTarget(facts, expression) {
+export function aliasTarget(facts, expression) {
   const { ts, checker } = facts;
   const seen = new Set();
   let current = unwrap(ts, expression);
