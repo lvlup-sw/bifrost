@@ -63,16 +63,15 @@ public sealed partial class ProducerTests
                 await Assert.That(produced.Distinct().Count()).IsEqualTo(200);
                 await Assert.That(produced.All(received.ContainsKey)).IsTrue();
                 await Assert.That(await broker.MessageCountAsync(queue, token)).IsZero();
-                if (Environment.GetEnvironmentVariable("BIFROST_EVIDENCE") is { } output)
+                if (Environment.GetEnvironmentVariable("BIFROST_EVIDENCE") is not { } output) return;
+
+                var record = new
                 {
-                    var record = new
-                    {
-                        id = "115", revision = Environment.GetEnvironmentVariable("BIFROST_REVISION"),
-                        pausedMs = (restored - paused).TotalMilliseconds, backlog, resumeMs = first.TotalMilliseconds,
-                        clearMs = elapsed.TotalMilliseconds, produced, received,
-                    };
-                    await File.WriteAllTextAsync(Path.Combine(output, "115.json"), JsonSerializer.Serialize(record), token);
-                }
+                    id = "115", revision = Environment.GetEnvironmentVariable("BIFROST_REVISION"),
+                    pausedMs = (restored - paused).TotalMilliseconds, backlog, resumeMs = first.TotalMilliseconds,
+                    clearMs = elapsed.TotalMilliseconds, produced, received,
+                };
+                await File.WriteAllTextAsync(Path.Combine(output, "115.json"), JsonSerializer.Serialize(record), token);
             }
             finally
             {
