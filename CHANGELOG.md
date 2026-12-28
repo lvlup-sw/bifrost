@@ -96,6 +96,16 @@ See the [consumer notice](docs/handoffs/2026-12-27-package-contents-consumer-upg
 - The original portable benchmark controls are `portable`, `approval`, `signal`, `crosspool`, `tsworker` and `mtls`.
 - **The figures of the benchmark suites A to D of 2026-12-24 are withdrawn (#657).** The engines did not do equal work, and each cell ran once. The four reports in `docs/architecture/benchmarks/` list each withdrawn claim with the reason. The suites now follow one contract (`benchmarks/engines/postgres-dispatch/CONTRACT.md`). The benchmark site shows a suite result only from a session that passes `qualify.py --suites`. There is no such session yet.
 
+### HTTP limits, timeouts and PostgreSQL defaults
+
+- **Breaking: one HTTP message in memory has a limit of 16 MiB.** The limit is not an option. Before, a message could use all the memory of the process, or up to the `MaxResponseContentBufferSize` of the `HttpClient`, which is 2 GiB by default.
+  - `Bifrost.Server` refuses a step frame of a handler and a `bindings:evaluate` response over the limit.
+  - `BifrostClient`, the handler SDK and `OpenAiCompatibleEmbeddingProvider` throw `HttpRequestException` for a finite reply over the limit. A smaller `MaxResponseContentBufferSize` of your `HttpClient` still applies. The limit of 8 MiB for one NDJSON record of a client stream does not change.
+  - `HttpIsolatedWorkerLauncher` throws `WorkerLaunchUncertainException` for a runner reply over the limit, so the supervisor looks up the launch before it acts again.
+- **Breaking: a timeout is no longer a cancellation.** A tool of `McpToolSource.ForScopedPeer` that passes its timeout, and an embedding request that passes the `Timeout` of its `HttpClient`, throw `TimeoutException`. Before, they threw `OperationCanceledException`. A cancellation by the caller is still an `OperationCanceledException`. If you catch `OperationCanceledException` to find a timeout, catch `TimeoutException` also.
+- An MCP discovery that times out still throws `AgentMcpException`. Its inner exception is now a `TimeoutException`.
+- The data source that `LevelUp.Bifrost.Quartz` builds for `ConfigureDataSource` prepares up to 64 statements, each at its second use. The pgvector data source with a `configureDataSource` callback prepares a statement at its second use, not at its fifth. A value in your connection string, or one that your callback sets, still wins. Behind a transaction-mode connection pooler that does not support prepared statements, set `Max Auto Prepare=0`.
+
 ### On-demand hosts and typed handlers
 
 - `LevelUp.Bifrost.Durable` and `LevelUp.Bifrost.Server` can pause admission and hand off an idle host to an external controller. Workflow storage version 12 adds a primary-only wake query. Apply migrations before starting these hosts. Resident hosting remains the default.
