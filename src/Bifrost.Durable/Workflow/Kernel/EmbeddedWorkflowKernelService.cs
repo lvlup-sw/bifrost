@@ -4379,8 +4379,10 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             transaction,
             pool,
             limits,
-            async (address, token) =>
+            (transaction, limits, roles),
+            static async (state, address, token) =>
             {
+                var (transaction, limits, roles) = state;
                 string? payload = await WorkflowKernel.ReadIntentPayloadAsync(transaction, address, token);
                 if (!CarrierIntent.TryReadKernelSelection(payload, out var pinned) ||
                     await WorkflowKernel.ReadKernelRunPinAsync(transaction, address.Tenant, payload, token) is not { } pin ||

@@ -124,7 +124,8 @@ internal abstract partial class WorkflowKernel
             return await this.CallAsync(
                 cmd,
                 registration.CallerTransaction,
-                (reader, token) => this.ReadRegistrationAsync(reader, wait, pool, token),
+                (kernel: this, wait, pool),
+                static (state, reader, token) => state.kernel.ReadRegistrationAsync(reader, state.wait, state.pool, token),
                 cancellationToken,
                 this.IsBucketFencingActive ? [this.BucketIdFor(registration.Run.Tenant, registration.Run.Scope)] : null);
         }
@@ -147,12 +148,22 @@ internal abstract partial class WorkflowKernel
     /// means "roll back and retry the transaction". The kernel does not retry it, because only the caller can give up
     /// the locks that it took before the call.
     /// </remarks>
-    private async ValueTask<T> CallAsync<T>(
+    private ValueTask<T> CallAsync<T>(
         NpgsqlCommand call,
         NpgsqlTransaction? callerTransaction,
         Func<NpgsqlDataReader, CancellationToken, ValueTask<T>> read,
         CancellationToken cancellationToken,
-        IReadOnlyCollection<string>? targetBucketIds = null)
+        IReadOnlyCollection<string>? targetBucketIds = null) =>
+        this.CallAsync(call, callerTransaction, read, static (decode, reader, token) => decode(reader, token),
+            cancellationToken, targetBucketIds);
+
+    private async ValueTask<T> CallAsync<TState, T>(
+        NpgsqlCommand call,
+        NpgsqlTransaction? callerTransaction,
+        TState state,
+        Func<TState, NpgsqlDataReader, CancellationToken, ValueTask<T>> read,
+        CancellationToken cancellationToken,
+        IReadOnlyCollection<string>? targetBucketIds)
     {
         await using var fence = await this.EnterCallFenceAsync(callerTransaction, cancellationToken, targetBucketIds);
         if (callerTransaction is null)
@@ -160,7 +171,7 @@ internal abstract partial class WorkflowKernel
             await using var connScope = await WorkflowConnectionScope.OpenAsync(this.DataSource, cancellationToken);
             call.Connection = connScope.Connection;
             await using var owned = await fence.ReadEpochArgumentFunctionAsync(call, cancellationToken);
-            return await read(owned.Reader, cancellationToken);
+            return await read(state, owned.Reader, cancellationToken);
         }
 
         RecoveryEpochClaim? carried = fence.BindEpochArguments(call);
@@ -195,7 +206,7 @@ internal abstract partial class WorkflowKernel
                 await reader.NextResultAsync(cancellationToken);
             }
 
-            T result = await read(reader, cancellationToken);
+            T result = await read(state, reader, cancellationToken);
             while (await reader.NextResultAsync(cancellationToken))
             {
             }
@@ -212,9 +223,7 @@ internal abstract partial class WorkflowKernel
 
             if (error is PostgresException { SqlState: RecoveryEpochMovedSqlState } && carried is { } moved && this.RecoveryFence is { } enrolled)
             {
-                throw await enrolled.Match(
-                    managed => managed.RefuseAsync(moved, cancellationToken),
-                    _ => Task.FromResult(new Recovery.RecoveryGateException("The recovery epoch moved before the kernel call committed.")));
+                throw await enrolled.RefuseMovedEpochAsync(moved, cancellationToken);
             }
 
             throw;
@@ -329,7 +338,8 @@ internal abstract partial class WorkflowKernel
         ArgumentNullException.ThrowIfNull(inputs);
         ArgumentNullException.ThrowIfNull(options);
         var results = new WaitInputResult?[inputs.Count];
-        int[] order = [.. Enumerable.Range(0, inputs.Count).OrderBy(index => inputs[index].SettlesOnParent)];
+        int[] order = OrderWaitInputs(inputs);
+        var page = new WaitInputPage(this, options, order, results, reportFailure, onAnswer, cancellationToken);
         var part = new List<WaitInput>(Math.Min(inputs.Count, WaitInputBatchLimit));
         for (int start = 0; start < inputs.Count && !cancellationToken.IsCancellationRequested; start += part.Count)
         {
@@ -348,21 +358,47 @@ internal abstract partial class WorkflowKernel
             }
 
             var answers = new WaitInputResult?[part.Count];
-            bool sent = await TrySendAsync(part, answers);
+            bool sent = await page.TrySendAsync(part, answers);
             for (int index = 0; index < answers.Length; index++)
             {
-                Publish(start + index, answers[index]);
+                page.Publish(start + index, answers[index]);
             }
 
             if (!sent)
             {
-                await SendOneByOneAsync(part, answers, start);
+                await page.SendOneByOneAsync(part, answers, start);
             }
         }
 
         return results;
+    }
 
-        void Publish(int position, WaitInputResult? answer)
+    /// <summary>Keep both groups stable, applying parent settlements after ordinary inputs.</summary>
+    private static int[] OrderWaitInputs(IReadOnlyList<WaitInput> inputs)
+    {
+        var order = new int[inputs.Count];
+        int first = 0;
+        int last = inputs.Count;
+        for (int index = 0; index < inputs.Count; index++)
+        {
+            int position = inputs[index].SettlesOnParent ? --last : first++;
+            order[position] = index;
+        }
+
+        Array.Reverse(order, last, order.Length - last);
+        return order;
+    }
+
+    private readonly struct WaitInputPage(
+        WorkflowKernel kernel,
+        WaitInputBatchOptions options,
+        int[] order,
+        WaitInputResult?[] results,
+        Action<Exception>? reportFailure,
+        Action<int, WaitInputResult>? onAnswer,
+        CancellationToken cancellationToken)
+    {
+        internal void Publish(int position, WaitInputResult? answer)
         {
             if (answer is null)
             {
@@ -373,11 +409,11 @@ internal abstract partial class WorkflowKernel
             onAnswer?.Invoke(order[position], answer);
         }
 
-        async Task<bool> TrySendAsync(IReadOnlyList<WaitInput> items, WaitInputResult?[] answers)
+        internal async Task<bool> TrySendAsync(IReadOnlyList<WaitInput> items, WaitInputResult?[] answers)
         {
             try
             {
-                await this.ApplyWaitInputsAsync(items, options, answers, cancellationToken);
+                await kernel.ApplyWaitInputsAsync(items, options, answers, cancellationToken);
                 return true;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -391,7 +427,7 @@ internal abstract partial class WorkflowKernel
             }
         }
 
-        async Task SendOneByOneAsync(List<WaitInput> items, WaitInputResult?[] answers, int start)
+        internal async Task SendOneByOneAsync(List<WaitInput> items, WaitInputResult?[] answers, int start)
         {
             var unowned = new List<(WaitInput Item, Guid WorkId, Guid LeaseId)>();
             var answer = new WaitInputResult?[1];
@@ -400,9 +436,9 @@ internal abstract partial class WorkflowKernel
                 if (answers[index] is null && !cancellationToken.IsCancellationRequested)
                 {
                     answer[0] = null;
-                    _ = await TrySendAsync([items[index]], answer);
+                    _ = await this.TrySendAsync([items[index]], answer);
                     answers[index] = answer[0];
-                    Publish(start + index, answer[0]);
+                    this.Publish(start + index, answer[0]);
                 }
 
                 if (answers[index]?.Code != WaitInputCode.Applied &&
@@ -420,7 +456,7 @@ internal abstract partial class WorkflowKernel
             try
             {
                 await EmbeddedWorkflowKernelStore.ExpireOwnedKernelLeasesAsync(
-                    this.DataSource,
+                    kernel.DataSource,
                     [.. unowned.Select(static entry => entry.Item.Run.Tenant)],
                     [.. unowned.Select(static entry => entry.Item.Run.WorkflowName)],
                     [.. unowned.Select(static entry => entry.Item.Run.WorkflowVersion)],
@@ -1264,7 +1300,8 @@ internal abstract partial class WorkflowKernel
         StoredWaitInputResult?[] chunkResults = await this.CallAsync(
             cmd,
             options.CallerTransaction,
-            (reader, token) => ReadApplyChunkResultsAsync(reader, inputs, chunk, count, token),
+            (inputs, chunk, count),
+            static (state, reader, token) => ReadApplyChunkResultsAsync(reader, state.inputs, state.chunk, state.count, token),
             cancellationToken,
             targetBuckets);
 

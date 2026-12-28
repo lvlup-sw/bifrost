@@ -1113,7 +1113,9 @@ internal abstract partial class WorkflowKernel
             transaction,
             pool,
             limits,
-            (address, token) => this.AuthorizeCarriedWorkflowGrantAsync(connection, transaction, limits, address, token),
+            (kernel: this, connection, transaction, limits),
+            static (call, address, token) => call.kernel.AuthorizeCarriedWorkflowGrantAsync(
+                call.connection, call.transaction, call.limits, address, token),
             cancellationToken,
             poolCeiling);
         if (selected is not { } address || result.Receipt is not { } receipt)
