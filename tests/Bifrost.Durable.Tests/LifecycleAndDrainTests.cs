@@ -54,6 +54,36 @@ public sealed class LifecycleAndDrainTests
     }
 
     [Test]
+    public async Task DrainReportsAFailedRetryThatFinishedBeforeItsParent()
+    {
+        var owner = new TrackedLoopOwner();
+        var parent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        owner.TrackPending(parent.Task);
+        var drain = owner.DrainAsync();
+        owner.TrackPending(Task.FromException(new InvalidOperationException("retry failed")));
+        parent.SetResult();
+        await Assert.That(() => drain).Throws<InvalidOperationException>();
+        await Assert.That(() => owner.DisposeAsync().AsTask()).Throws<InvalidOperationException>();
+    }
+
+    [Test]
+    public async Task SynchronousDisposalFailureDoesNotSkipOrAbandonLaterOwners()
+    {
+        var last = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var drain = TrackedLoopOwner.DisposeAllAsync<DisposableProbe>([new(null), new(last)]);
+        await Assert.That(drain.IsCompleted).IsFalse();
+        last.SetResult();
+        await Assert.That(() => drain).Throws<InvalidOperationException>();
+    }
+
+    private sealed class DisposableProbe(TaskCompletionSource? close) : IAsyncDisposable
+    {
+        public ValueTask DisposeAsync() => close is null
+            ? throw new InvalidOperationException("synchronous disposal failure")
+            : new ValueTask(close.Task);
+    }
+
+    [Test]
     public async Task PublishedRunKeepsTheProducersCancellationAndFailures()
     {
         using var source = new CancellationTokenSource();

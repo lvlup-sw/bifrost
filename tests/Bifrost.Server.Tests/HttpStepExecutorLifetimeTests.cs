@@ -46,7 +46,7 @@ public sealed class HttpStepExecutorLifetimeTests
         {
             try
             {
-                executor.AttachRuntimeResources(new Probe(counts), out _);
+                executor.AttachRuntimeResources<Probe>(new Probe(counts), out _);
             }
             catch (ObjectDisposedException) when (executor.IsDisposed)
             {
