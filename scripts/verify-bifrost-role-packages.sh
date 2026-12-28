@@ -28,7 +28,8 @@ trap cleanup EXIT
 
 if [[ -n $pilot_commit ]]; then
   git -C "$repository" archive "$pilot_commit" samples/OrderExport samples/Bifrost.PrAssurance \
-    src/Shared/Postgres src/Shared/Buffers src/Bifrost.Durable/Concurrency/PoolReentrancyDetector.cs \
+    src/Shared/BifrostTransport/RetryTiming.cs src/Shared/Postgres src/Shared/Buffers \
+    src/Bifrost.Durable/Concurrency/PoolReentrancyDetector.cs \
     eng/Bifrost.Analyzers/Markers/ConventionMarkers.cs | tar -x -C "$probe"
 fi
 
