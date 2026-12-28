@@ -79,59 +79,40 @@ public sealed partial class LocalExecutionTests
         {
             foreach (bool withKey in new[] { false, true })
             {
-                var service = Service.Create("setup");
-                var pool = service.Pool("shared").OrderBy(ordering);
-                static string Key(string value) => value;
-                ProcessWithKey(withKey, pool);
-                var declaration = service.Job("one", 1, ValueSchema, ValueSchema).In(pool).Handler("one");
-                var compiled = ServiceCompiler.Compile(service.Build()).Service;
-                if (await ProcessWithKeyAsync(withKey, compiled))
-                {
-                    continue;
-                }
-
-                var job = TypedJob<string, string>.From(declaration);
-                var worker = new WorkerBindings(compiled.Worker, compiled.Digest).Bind(job, "one", Echo).Build();
-                var limits = Limits(4, 4, 1);
-                limits["shared"] = limits["shared"] with { PriorityAdmission = new(), FairnessKey = withKey ? new() { Pending = 1, Concurrency = 1 } : null };
-                LocalDispatcher Open() => new(compiled.Dispatcher, worker, compiled.Digest, limits, null, null, null,
-                    withKey ? [LocalFairnessBinding.Create("shared", "key", ValueSchema, Key)] : []);
-                HandleProcessWithKey(ordering, withKey, compiled, worker, limits);
+                await CheckPriorityAdmissionAsync(ordering, withKey);
             }
         }
 
-        static void ProcessWithKey(bool withKey, PoolBuilder pool)
+        static async Task CheckPriorityAdmissionAsync(PoolOrdering ordering, bool withKey)
         {
-            if (withKey) pool.FairnessKey("key", ValueSchema, Key);
-        }
-
-        static void HandleProcessWithKey(
-            PoolOrdering ordering,
-            bool withKey,
-            CompiledService? compiled,
-            BoundWorker? worker,
-            Dictionary<string, LocalPoolLimits> limits)
-        {
-            if (withKey || ordering is PoolOrdering.FirstInFirstOut or PoolOrdering.TenantRotation)
+            var service = Service.Create("setup");
+            var pool = service.Pool("shared").OrderBy(ordering);
+            if (withKey)
             {
-                Assert.Throws<ArgumentException>(() => Open());
+                pool.FairnessKey("key", ValueSchema, Key);
             }
-            else
+
+            var declaration = service.Job("one", 1, ValueSchema, ValueSchema).In(pool).Handler("one");
+            var compiled = ServiceCompiler.Compile(service.Build()).Service;
+            if (compiled is null)
+            {
+                await Assert.That(withKey).IsTrue();
+                return;
+            }
+
+            var job = TypedJob<string, string>.From(declaration);
+            var worker = new WorkerBindings(compiled.Worker, compiled.Digest).Bind(job, "one", Echo).Build();
+            var limits = Limits(4, 4, 1);
+            limits["shared"] = limits["shared"] with { PriorityAdmission = new(), FairnessKey = withKey ? new() { Pending = 1, Concurrency = 1 } : null };
+            if (!withKey && ordering is not (PoolOrdering.FirstInFirstOut or PoolOrdering.TenantRotation))
             {
                 limits["shared"] = limits["shared"] with { PriorityAdmission = new() { Batch = 0.96, Default = 0.95, Interactive = 1 } };
-                Assert.Throws<ArgumentException>(() => Open());
-            }
-        }
-
-        static async ValueTask<bool> ProcessWithKeyAsync(bool withKey, CompiledService? compiled)
-        {
-            if (compiled is not null)
-            {
-                return false;
             }
 
-            await Assert.That(withKey).IsTrue();
-            return true;
+            Assert.Throws<ArgumentException>(() => new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest, limits, null, null, null,
+                withKey ? [LocalFairnessBinding.Create("shared", "key", ValueSchema, Key)] : []));
+
+            static string Key(string value) => value;
         }
     }
 

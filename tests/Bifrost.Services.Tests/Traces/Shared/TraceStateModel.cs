@@ -209,10 +209,10 @@ public static class TraceStateModel
                             armStates.Add(armRun.State);
                         }
 
-                        var joinNode = ProcessNodes(definition, join);
+                        var joinNode = FindJoinNode(definition, join);
                         Tags.Add("node:" + joinNode.Kind);
                         Visit(workflow, joinNode.Key);
-                        var sum = ProcessArmStates(armStates);
+                        var sum = SumArmStates(armStates);
                         state = joinNode.Merge == "seed-plus-sum" ? (state + sum) % Modulus : sum;
                         current = joinNode.Next;
                         break;
@@ -230,14 +230,14 @@ public static class TraceStateModel
 
             return ("Success", state);
 
-            static long ProcessArmStates(List<long> armStates)
+            static long SumArmStates(List<long> armStates)
             {
                 long sum = armStates.Aggregate(0L, (acc, v) => (acc + v) % Modulus);
 
                 return sum;
             }
 
-            static TraceNode? ProcessNodes(TraceWorkflow definition, string join)
+            static TraceNode FindJoinNode(TraceWorkflow definition, string join)
             {
                 var joinNode = definition.Nodes.Single(n => n.Key == join);
 

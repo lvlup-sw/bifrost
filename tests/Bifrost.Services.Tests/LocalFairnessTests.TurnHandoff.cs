@@ -103,7 +103,7 @@ public sealed partial class LocalFairnessTests
             {
                 holds[running[i].Turn.Number].SetResult();
                 int target = 3 - i;
-                await ProcessSpinWaitAsync(dispatcher, target);
+                await AssertActiveCountAsync(dispatcher, target);
                 await Assert.That(starts.Reader.TryPeek(out _)).IsFalse();
             }
 
@@ -123,7 +123,7 @@ public sealed partial class LocalFairnessTests
         Task<int> Submit(string tenant, string key, int id) => (dispatcher.TryDispatch(job, new(tenant, Guid.NewGuid(),
             new($"op-{id}"), DateTimeOffset.UtcNow.AddMinutes(1), new Turn(key, id, false))).Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion;
 
-        static async ValueTask ProcessSpinWaitAsync(LocalDispatcher? dispatcher, int target)
+        static async ValueTask AssertActiveCountAsync(LocalDispatcher dispatcher, int target)
         {
             await Assert.That(SpinWait.SpinUntil(() => dispatcher.ReadPoolConcurrency("documents").Active == target, Timeout)).IsTrue();
         }

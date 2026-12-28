@@ -121,7 +121,7 @@ public sealed partial class ProviderBoundDispatchTests
             await drop.ExecuteNonQueryAsync();
         }
 
-        static void UpdateBeforeBinding(NpgsqlDataSource? source, TransactionalTradingFixture domain)
+        static void UpdateBeforeBinding(NpgsqlDataSource source, TransactionalTradingFixture domain)
         {
             domain.BeforeBinding = async () =>
             {

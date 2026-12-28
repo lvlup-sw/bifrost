@@ -1668,7 +1668,7 @@ public sealed partial class LocalExecutionTests
                 var canceller = Task.Run(() =>
                 {
                     goIdle.Wait(ct);
-                    ProcessParallel(idleSources);
+                    CancelIdleRequests(idleSources);
                 }, ct);
                 var concurrentIdleProber = Task.Run(async () =>
                 {
@@ -1720,7 +1720,7 @@ public sealed partial class LocalExecutionTests
                 var stopCanceller = Task.Run(() =>
                 {
                     goStop.Wait(ct);
-                    HandleProcessParallel(stopSources);
+                    CancelStopRequests(stopSources);
                 }, ct);
                 var stopProber = Task.Run(async () =>
                 {
@@ -1751,7 +1751,7 @@ public sealed partial class LocalExecutionTests
                 }
             }
 
-            static void ProcessParallel(CancellationTokenSource[]? idleSources)
+            static void CancelIdleRequests(CancellationTokenSource[] idleSources)
             {
                 Parallel.For(0, batchSize, idx => idleSources[idx].Cancel());
             }
@@ -1767,7 +1767,7 @@ public sealed partial class LocalExecutionTests
                 }
             }
 
-            static void HandleProcessParallel(CancellationTokenSource[]? stopSources)
+            static void CancelStopRequests(CancellationTokenSource[] stopSources)
             {
                 Parallel.For(0, batchSize, idx => stopSources[idx].Cancel());
             }
@@ -1923,13 +1923,12 @@ public sealed partial class LocalExecutionTests
 
             await using var fastDispatcher = new LocalDispatcher(fastCompiled.Dispatcher, fastWorker, fastCompiled.Digest, fastLimits);
             const int pairs = 4;
-            const int perPair = 1_024;
             var handoffQueues = Enumerable.Range(0, pairs).Select(_ => new ConcurrentQueue<(int Expected, LocalValueTicket<int> Ticket)>()).ToArray();
             var pairTasks = new List<Task>(pairs * 2);
 
             for (int p = 0; p < pairs; p++)
             {
-                ProcessPairs(ct, deadline, fastJob, fastDispatcher, handoffQueues, pairTasks, p);
+                StartTicketHandoffPair(ct, deadline, fastJob, fastDispatcher, handoffQueues, pairTasks, p);
             }
 
             await Task.WhenAll(pairTasks).WaitAsync(ct);
@@ -1939,22 +1938,23 @@ public sealed partial class LocalExecutionTests
             await Assert.That(fastHealth.Concurrency.Active).IsEqualTo(0);
         }
 
-        static void ProcessPairs(
+        static void StartTicketHandoffPair(
             CancellationToken ct,
             DateTimeOffset deadline,
-            TypedJob<int, int>? fastJob,
-            LocalDispatcher? fastDispatcher,
-            ConcurrentQueue<(int Expected, LocalValueTicket<int> Ticket)>[]? handoffQueues,
+            TypedJob<int, int> fastJob,
+            LocalDispatcher fastDispatcher,
+            ConcurrentQueue<(int Expected, LocalValueTicket<int> Ticket)>[] handoffQueues,
             List<Task> pairTasks,
             int p)
         {
+            const int perPair = 1_024;
             int pairIdx = p;
             pairTasks.Add(Task.Factory.StartNew(() =>
             {
                 var q = handoffQueues[pairIdx];
                 for (int i = 0; i < perPair; i++)
                 {
-                    ProcessPerPair(ct, deadline, fastJob, fastDispatcher, pairIdx, q, i);
+                    DispatchAndEnqueueTicket(ct, deadline, fastJob, fastDispatcher, pairIdx, q, i);
                 }
             }, ct, TaskCreationOptions.LongRunning, TaskScheduler.Default));
 
@@ -1991,11 +1991,11 @@ public sealed partial class LocalExecutionTests
                 }
             }, ct, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap());
 
-            static void ProcessPerPair(
+            static void DispatchAndEnqueueTicket(
                 CancellationToken ct,
                 DateTimeOffset deadline,
-                TypedJob<int, int>? fastJob,
-                LocalDispatcher? fastDispatcher,
+                TypedJob<int, int> fastJob,
+                LocalDispatcher fastDispatcher,
                 int pairIdx,
                 ConcurrentQueue<(int Expected, LocalValueTicket<int> Ticket)> q,
                 int i)

@@ -119,7 +119,7 @@ public static class LocalTraceHost
         var scope = new LocalWorkflowScope { Tenant = "trace-tenant", Scope = "trace-" + document.Name };
         foreach (var (signalKey, signal) in document.Signals.Where(s => s.Value.StartsWith("deliver:", StringComparison.Ordinal)))
         {
-            await ProcessWhereAsync(document, cancellationToken, nodes, signalNodes, runner, scope, signalKey, signal);
+            await DeliverSignalAsync(document, cancellationToken, nodes, signalNodes, runner, scope, signalKey, signal);
         }
 
         var running = runner.RunJsonAsync(
@@ -139,7 +139,7 @@ public static class LocalTraceHost
                 }
 
                 await armed;
-                ProcessWaits(nodes, clock);
+                AdvancePastLastTimeout(nodes, clock);
             }
         }
 
@@ -196,16 +196,16 @@ public static class LocalTraceHost
             }
         }
 
-        static void ProcessWaits(Dictionary<(string Workflow, string Key), TraceNode> nodes, TraceClock clock)
+        static void AdvancePastLastTimeout(Dictionary<(string Workflow, string Key), TraceNode> nodes, TraceClock clock)
         {
             clock.Advance(TimeSpan.FromSeconds(nodes.Values.Where(n => n.TimeoutSeconds > 0).Max(n => n.TimeoutSeconds) + 1));
         }
 
-        static async ValueTask ProcessWhereAsync(
+        static async ValueTask DeliverSignalAsync(
             TraceDocument document,
             CancellationToken cancellationToken,
-            Dictionary<(string Workflow, string Key), TraceNode>? nodes,
-            (string Workflow, TraceNode Node)[]? signalNodes,
+            Dictionary<(string Workflow, string Key), TraceNode> nodes,
+            (string Workflow, TraceNode Node)[] signalNodes,
             LocalWorkflowRunner runner,
             LocalWorkflowScope scope,
             string signalKey,
