@@ -104,6 +104,7 @@ internal static class UniversalLifecycleAndRetryCeremonyRule
     internal static bool IsPrimitive(INamedTypeSymbol? owner) =>
         owner is not null && (TypeNames.Attribute(owner, Primitive) is not null
             || TypeNames.Attribute(owner, GeneratorPrimitive) is not null
+            || TypeNames.Attribute(owner, "Bifrost.Contracts.Conventions.ResourcePrimitiveAttribute") is not null
             || TypeNames.Attribute(owner, "Bifrost.Schema.Conventions.ResourcePrimitiveAttribute") is not null);
 
     /// <summary>

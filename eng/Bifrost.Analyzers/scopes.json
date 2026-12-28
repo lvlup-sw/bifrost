@@ -1335,11 +1335,13 @@
           "Bifrost.Buffers.PooledArrayLease`1",
           "Bifrost.Buffers.PooledByteBufferWriter",
           "Bifrost.Buffers.ValueByteBuffer",
+          "Bifrost.Contracts.Buffers.PooledByteBufferWriter",
           "Bifrost.Postgres.PooledUnnestColumn`1",
           "Bifrost.Schema.Postgres.PooledUnnestColumn`1"
         ],
         "bufferWriterOwners": [
-          "Bifrost.Buffers.PooledByteBufferWriter"
+          "Bifrost.Buffers.PooledByteBufferWriter",
+          "Bifrost.Contracts.Buffers.PooledByteBufferWriter"
         ],
         "streamGrowthOwners": [
           "Bifrost.Buffers.BoundedNdjsonFrameReader",
@@ -1442,6 +1444,7 @@
       "lists": {
         "writerOwners": [
           "Bifrost.Buffers.PooledJsonWriterScope",
+          "Bifrost.Contracts.Buffers.PooledJsonWriterScope",
           "Bifrost.Generators.Helpers.PooledJsonWriterScope"
         ],
         "sortOwners": [

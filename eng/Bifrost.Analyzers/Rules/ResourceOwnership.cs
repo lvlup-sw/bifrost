@@ -216,6 +216,7 @@ internal sealed class ResourceOwnership
         return this.IsDisposable(effective)
             || definition.Name == "SlotReservation"
             || TypeNames.Attribute(definition, MustScopeAttribute) is not null
+            || TypeNames.Attribute(definition, "Bifrost.Contracts.Conventions.MustScopeResourceAttribute") is not null
             || TypeNames.Attribute(definition, "Bifrost.Schema.Conventions.MustScopeResourceAttribute") is not null
             || TypeNames.Attribute(definition, "Bifrost.Generators.Conventions.MustScopeResourceAttribute") is not null
             || (this.required.Count != 0 && this.required.Contains(TypeNames.FullName(definition)));

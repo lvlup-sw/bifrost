@@ -10,9 +10,16 @@ using System;
 using System.Buffers;
 using System.IO;
 using System.Threading;
+
+#if BIFROST_WIRE_CONTRACTS
+using Bifrost.Contracts.Conventions;
+
+namespace Bifrost.Contracts.Buffers;
+#else
 using Bifrost.Conventions;
 
 namespace Bifrost.Buffers;
+#endif
 
 /// <summary>
 /// Canonical <see cref="ArrayPool{T}.Shared"/>-backed <see cref="IBufferWriter{T}"/> with optional
@@ -31,6 +38,7 @@ internal sealed class PooledByteBufferWriter : IBufferWriter<byte>, IDisposable
     private byte[]? buffer;
     private int index;
     private bool pendingSend;
+    private bool discardWrites;
 
     /// <summary>Initializes a new instance of the <see cref="PooledByteBufferWriter"/> class.</summary>
     /// <param name="initialCapacity">The initial minimum rental size in bytes.</param>
@@ -44,6 +52,13 @@ internal sealed class PooledByteBufferWriter : IBufferWriter<byte>, IDisposable
         this.clearOnReturn = clearOnReturn;
         this.buffer = ArrayPool<byte>.Shared.Rent(Math.Min(initialCapacity, this.maxBytes));
     }
+
+    /// <summary>
+    /// Rents scratch space for a producer that measures its own committed bytes. Each advance
+    /// discards the previous segment, so sizing a message never requires a second full copy.
+    /// </summary>
+    internal static PooledByteBufferWriter RentScratch() =>
+        new(2048, clearOnReturn: true) { discardWrites = true };
 
     /// <summary>Gets the number of bytes written so far.</summary>
     public int WrittenCount => this.index;
@@ -82,7 +97,7 @@ internal sealed class PooledByteBufferWriter : IBufferWriter<byte>, IDisposable
             throw new InvalidDataException($"Buffered payload exceeds the {this.maxBytes}-byte limit.");
         }
 
-        this.index = nextIndex;
+        this.index = this.discardWrites ? 0 : nextIndex;
     }
 
     /// <inheritdoc/>

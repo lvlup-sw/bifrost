@@ -7,18 +7,13 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using System.Text.Unicode;
+using Bifrost.Contracts.Buffers;
 
 namespace Bifrost.Contracts;
 
 /// <summary>Reads and writes revision 1 wire contracts with strict envelope validation.</summary>
 public static class WireJson
 {
-    [ThreadStatic]
-    private static CountingBufferWriter? t_countingBuffer;
-
-    [ThreadStatic]
-    private static Utf8JsonWriter? t_countingWriter;
-
     /// <summary>Reads a UTF-8 payload after validating its declared wire envelope.</summary>
     /// <typeparam name="T">The generated wire record or enum type.</typeparam>
     /// <param name="utf8Json">The wire message encoded as UTF-8 JSON.</param>
@@ -40,43 +35,19 @@ public static class WireJson
     {
         ArgumentNullException.ThrowIfNull(destination);
         var typeInfo = WireValidators.ValidateAndGetTypeInfo(value);
-        using var writer = new Utf8JsonWriter(destination);
-        JsonSerializer.Serialize(writer, value, typeInfo);
+        using var json = PooledJsonWriterScope.RentForTarget(destination);
+        JsonSerializer.Serialize(json.Writer, value, typeInfo);
+        json.Writer.Flush();
     }
-
-    /// <summary>The depth of the serializer when its options name none. A writer without options accepts 1000 levels.</summary>
-    private const int SerializerDepth = 64;
 
     internal static int MeasureSerializedByteCount<T>(T value)
     {
         var typeInfo = WireValidators.ValidateAndGetTypeInfo(value);
-        var buffer = t_countingBuffer ??= new CountingBufferWriter();
-        buffer.Reset();
-        var writer = t_countingWriter;
-        if (writer is null)
-        {
-            writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { MaxDepth = SerializerDepth });
-            t_countingWriter = writer;
-        }
-        else
-        {
-            writer.Reset(buffer);
-        }
-
-        try
-        {
-            JsonSerializer.Serialize(writer, value, typeInfo);
-            writer.Flush();
-            int total = buffer.TotalBytes;
-            buffer.TrimExcess();
-            return total;
-        }
-        catch
-        {
-            t_countingWriter = null;
-            t_countingBuffer = null;
-            throw;
-        }
+        using var scratch = PooledByteBufferWriter.RentScratch();
+        using var json = PooledJsonWriterScope.RentForSerializer(scratch);
+        JsonSerializer.Serialize(json.Writer, value, typeInfo);
+        json.Writer.Flush();
+        return checked((int)json.Writer.BytesCommitted);
     }
 
     internal static JsonException Invalid(scoped WirePath path, string reason) =>
@@ -406,51 +377,6 @@ public static class WireJson
         }
 
         return set;
-    }
-
-    private sealed class CountingBufferWriter : IBufferWriter<byte>
-    {
-        private byte[] scratch = new byte[2048];
-        private int totalBytes;
-
-        public int TotalBytes => this.totalBytes;
-
-        public void Reset() => this.totalBytes = 0;
-
-        public void TrimExcess()
-        {
-            if (this.scratch.Length > 16_384)
-            {
-                this.scratch = new byte[2048];
-            }
-        }
-
-        public void Advance(int count)
-        {
-            ArgumentOutOfRangeException.ThrowIfNegative(count);
-            this.totalBytes = checked(this.totalBytes + count);
-        }
-
-        public Memory<byte> GetMemory(int sizeHint = 0)
-        {
-            this.EnsureScratchCapacity(sizeHint);
-            return this.scratch;
-        }
-
-        public Span<byte> GetSpan(int sizeHint = 0)
-        {
-            this.EnsureScratchCapacity(sizeHint);
-            return this.scratch;
-        }
-
-        private void EnsureScratchCapacity(int sizeHint)
-        {
-            int required = Math.Max(sizeHint, 1);
-            if (this.scratch.Length < required)
-            {
-                this.scratch = new byte[Math.Max(this.scratch.Length * 2, required)];
-            }
-        }
     }
 }
 

@@ -11,9 +11,16 @@ using System.Buffers;
 using System.IO;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+
+#if BIFROST_WIRE_CONTRACTS
+using Bifrost.Contracts.Conventions;
+
+namespace Bifrost.Contracts.Buffers;
+#else
 using Bifrost.Conventions;
 
 namespace Bifrost.Buffers;
+#endif
 
 /// <summary>
 /// Reentrancy-safe <c>[ThreadStatic]</c> rent-and-detach <see cref="Utf8JsonWriter"/> and
@@ -43,6 +50,11 @@ internal struct PooledJsonWriterScope : IDisposable
 
     [ThreadStatic]
     private static Utf8JsonWriter? cachedDefaultWriter;
+
+    [ThreadStatic]
+    private static Utf8JsonWriter? cachedSerializerWriter;
+
+    private const int SerializerDepth = 64;
 
     private ArrayBufferWriter<byte>? buffer;
     private Utf8JsonWriter? writer;
@@ -104,6 +116,24 @@ internal struct PooledJsonWriterScope : IDisposable
 
         bool isDefault = options.Equals(default);
         return RentCore(options, useRelaxedSlot: false, cacheable: isDefault);
+    }
+
+    /// <summary>Rents a writer with the same maximum depth as a default JsonSerializer invocation.</summary>
+    internal static PooledJsonWriterScope RentForSerializer(IBufferWriter<byte> target)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        var active = cachedSerializerWriter;
+        cachedSerializerWriter = null;
+        if (active is null)
+        {
+            active = new Utf8JsonWriter(target, new JsonWriterOptions { MaxDepth = SerializerDepth });
+        }
+        else
+        {
+            active.Reset(target);
+        }
+
+        return new PooledJsonWriterScope(buffer: null, active, isRelaxedSlot: false, cacheableWriter: true);
     }
 
     /// <summary>Rents a pooled <see cref="Utf8JsonWriter"/> bound directly to <paramref name="target"/> without intermediate RAM buffering.</summary>
@@ -215,6 +245,17 @@ internal struct PooledJsonWriterScope : IDisposable
         return w;
     }
 
+    private static void ReturnSerializerWriter(Utf8JsonWriter activeWriter)
+    {
+        if (cachedSerializerWriter is null)
+        {
+            cachedSerializerWriter = activeWriter;
+            return;
+        }
+
+        activeWriter.Dispose();
+    }
+
     private static void ReturnWriter(Utf8JsonWriter activeWriter, bool isRelaxedSlot, bool cacheable)
     {
         if (!cacheable)
@@ -224,6 +265,12 @@ internal struct PooledJsonWriterScope : IDisposable
         }
 
         activeWriter.Reset(Stream.Null);
+        if (activeWriter.Options.MaxDepth == SerializerDepth)
+        {
+            ReturnSerializerWriter(activeWriter);
+            return;
+        }
+
         if (isRelaxedSlot && cachedRelaxedWriter is null)
         {
             cachedRelaxedWriter = activeWriter;

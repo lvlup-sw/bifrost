@@ -8,6 +8,8 @@
 
 #if BIFROST_SCHEMA_LOCAL
 namespace Bifrost.Schema.Conventions;
+#elif BIFROST_WIRE_CONTRACTS
+namespace Bifrost.Contracts.Conventions;
 #else
 namespace Bifrost.Conventions;
 #endif
