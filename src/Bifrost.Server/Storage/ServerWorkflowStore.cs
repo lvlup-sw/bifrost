@@ -924,22 +924,14 @@ internal sealed partial class ServerWorkflowStore
                              r.scope, r.workflow_name, r.workflow_version
                       FROM bifrost_allocation.intent AS i
                       CROSS JOIN LATERAL (
-                          SELECT substr(i.scope, 4) AS after_prefix,
-                                 strpos(substr(i.scope, 4), '@') AS at_pos
-                          WHERE starts_with(i.scope, 'wf:')
-                      ) AS p1
+                          SELECT regexp_match(i.scope, '^wf:(.+?)@([0-9]{1,10}):(.+)$') AS m
+                          OFFSET 0
+                      ) AS pc
                       CROSS JOIN LATERAL (
-                          SELECT substr(p1.after_prefix, 1, p1.at_pos - 1) AS wf_name,
-                                 substr(p1.after_prefix, p1.at_pos + 1) AS after_at,
-                                 strpos(substr(p1.after_prefix, p1.at_pos + 1), ':') AS colon_pos
-                          WHERE p1.at_pos > 1
-                      ) AS p2
-                      CROSS JOIN LATERAL (
-                          SELECT p2.wf_name,
-                                 substr(p2.after_at, 1, p2.colon_pos - 1)::int AS wf_ver,
-                                 substr(p2.after_at, p2.colon_pos + 1) AS wf_scope
-                          WHERE p2.colon_pos > 1
-                            AND substr(p2.after_at, 1, p2.colon_pos - 1) ~ '^-?[0-9]{1,9}$'
+                          SELECT pc.m[1] COLLATE "C" AS wf_name,
+                                 CASE WHEN pc.m[2]::bigint <= 2147483647 THEN pc.m[2]::int END AS wf_ver,
+                                 pc.m[3] COLLATE "C" AS wf_scope
+                          OFFSET 0
                       ) AS parsed
                       CROSS JOIN LATERAL (
                           SELECT k.*

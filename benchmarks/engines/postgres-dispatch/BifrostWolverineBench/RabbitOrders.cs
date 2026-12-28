@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 
@@ -86,28 +87,13 @@ internal sealed class RabbitOrders(SuiteSettings store) : OrderWork
         string directory = Path.Combine(store.Text("data_dir"), $"rabbitmq-{Guid.NewGuid():N}");
         Directory.CreateDirectory(directory);
         int memoryGb = host.Cell.Profile.Int("contract.store_memory_gb");
-        string storeCpus = store.Text("store_cpus");
-        string[] baseArgs =
-        [
-            "run", "-d", $"--memory={memoryGb}g", $"--memory-swap={memoryGb}g", "--network=host", "--label", $"bifrost-bench={store.Text("session")}",
-            "-v", $"{directory}:/var/lib/rabbitmq:Z",
-        ];
-        string[] tailArgs = [.. settings.SelectMany(setting => (string[])["-e", setting]), store.Text("images.rabbitmq")];
-        try
-        {
-            _container = await ContainerAsync([.. baseArgs, $"--cpuset-cpus={storeCpus}", .. tailArgs]);
-        }
-        catch (InvalidOperationException)
-        {
-            int cpuCount = storeCpus.Split(',').Sum(static part =>
-            {
-                string[] bounds = part.Split('-');
-                return bounds.Length == 2
-                    ? int.Parse(bounds[1], System.Globalization.CultureInfo.InvariantCulture) - int.Parse(bounds[0], System.Globalization.CultureInfo.InvariantCulture) + 1
-                    : 1;
-            });
-            _container = await ContainerAsync([.. baseArgs, $"--cpus={cpuCount}", .. tailArgs]);
-        }
+        await StartBrokerAsync(
+            store.Text("store_cpus"),
+            [
+                $"--memory={memoryGb}g", $"--memory-swap={memoryGb}g", "--network=host", "--label", $"bifrost-bench={store.Text("session")}",
+                "-v", $"{directory}:/var/lib/rabbitmq:Z", .. settings.SelectMany(setting => (string[])["-e", setting]),
+            ],
+            store.Text("images.rabbitmq"));
 
         var broker = new Uri($"amqp://{User}:{User}@{Loopback}:{port}");
         await DeclareQueueAsync(broker, host.Deadline);
@@ -153,16 +139,55 @@ internal sealed class RabbitOrders(SuiteSettings store) : OrderWork
         }
     }
 
+    /// <summary>
+    /// Starts the broker on <paramref name="cpus"/>, in the same two ways as <c>start_pinned_container</c> of compare.py: with a
+    /// cgroup cpuset, or with a quota and taskset when the engine cannot set a cpuset. The PostgreSQL container of the same cell
+    /// has the same engine and CPUs, so compare.py already records the second way for the round. Any other error fails the cell.
+    /// </summary>
+    private async Task StartBrokerAsync(string cpus, string[] options, string image)
+    {
+        string name = $"bifrost-bench-rabbitmq-{Guid.NewGuid():N}";
+        _container = name;
+        try
+        {
+            _container = await ContainerAsync(["run", "-d", "--name", name, $"--cpuset-cpus={cpus}", .. options, image]);
+            return;
+        }
+        catch (InvalidOperationException error) when (error.Message.Contains("cpuset", StringComparison.Ordinal))
+        {
+            await RunAsync(_engine, "rm", "-f", "-v", name);
+        }
+
+        _container = await ContainerAsync(["run", "-d", "--name", name, $"--cpus={CpuCount(cpus)}", .. options, image]);
+        string process = await ContainerAsync("inspect", "--format", "{{.State.Pid}}", _container);
+        if (await RunAsync("taskset", "-pc", cpus, process) is { ExitCode: not 0 } failed)
+        {
+            throw new InvalidOperationException($"taskset cannot hold RabbitMQ on the CPUs {cpus}: {failed.Error}");
+        }
+
+        await RunAsync("taskset", "-apc", cpus, process);
+    }
+
+    private static int CpuCount(string cpus) => cpus.Split(',').Sum(static part =>
+    {
+        int[] bounds = [.. part.Split('-').Select(static bound => int.Parse(bound, CultureInfo.InvariantCulture))];
+        return bounds[^1] - bounds[0] + 1;
+    });
+
     private async Task<string> ContainerAsync(params string[] arguments)
     {
-        using Process process = Process.Start(new ProcessStartInfo(_engine, arguments) { RedirectStandardOutput = true, RedirectStandardError = true })
-            ?? throw new InvalidOperationException($"Failed to start {_engine}.");
+        (int exitCode, string output, string error) = await RunAsync(_engine, arguments);
+        return exitCode == 0 ? output : throw new InvalidOperationException($"{_engine} {arguments[0]} ended with exit code {exitCode}: {error}");
+    }
+
+    private static async Task<(int ExitCode, string Output, string Error)> RunAsync(string program, params string[] arguments)
+    {
+        using Process process = Process.Start(new ProcessStartInfo(program, arguments) { RedirectStandardOutput = true, RedirectStandardError = true })
+            ?? throw new InvalidOperationException($"Failed to start {program}.");
         Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync();
         Task<string> stderrTask = process.StandardError.ReadToEndAsync();
         await process.WaitForExitAsync();
-        string output = await stdoutTask;
-        string stderr = await stderrTask;
-        return process.ExitCode == 0 ? output.Trim() : throw new InvalidOperationException($"{_engine} {arguments[0]} ended with exit code {process.ExitCode}: {stderr.Trim()}");
+        return (process.ExitCode, (await stdoutTask).Trim(), (await stderrTask).Trim());
     }
 
     /// <summary>Publishes with confirms from the producer outbox and applies each message to the outbox of the application.</summary>

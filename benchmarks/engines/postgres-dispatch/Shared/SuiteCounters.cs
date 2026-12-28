@@ -273,7 +273,10 @@ internal sealed class SuiteCounters(
         _cpuBefore = await CpuAsync();
     }
 
-    /// <summary>Flushes pending backend statistics across all available idle connections of <paramref name="pool"/>.</summary>
+    /// <summary>
+    /// Flushes pending backend statistics across all available idle connections of <paramref name="pool"/>. It ends when the pool
+    /// gives no more connections. Each other error fails the cell, because its counters would then be incomplete.
+    /// </summary>
     public static async Task FlushPoolAsync(NpgsqlDataSource pool)
     {
         int size = new NpgsqlConnectionStringBuilder(pool.ConnectionString).MaxPoolSize;
@@ -288,7 +291,7 @@ internal sealed class SuiteCounters(
                 await ScalarAsync(connection, Flush);
             }
         }
-        catch (Exception error) when (error is OperationCanceledException or NpgsqlException or TimeoutException)
+        catch (OperationCanceledException) when (full.IsCancellationRequested)
         {
         }
         finally
