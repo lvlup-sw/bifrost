@@ -65,6 +65,76 @@ public sealed class UniversalLifecycleAndRetryCeremonyRuleTests
     }
 
     [Test]
+    [Arguments("TryAcquire(out _);")]
+    [Arguments("TryAcquire(out Permit _);")]
+    [Arguments("if (TryEnter(out var held)) { Work(); }")]
+    [Arguments("TryAcquire(out var held); _ = held.Granted;")]
+    [Arguments("TryAcquire(out var held); held = default; Take(held);")]
+    [Arguments("TryAcquire(out var held); TryAcquire(out held); Take(held);")]
+    [Arguments("TryAcquire(out var held); void Uncalled() => held.Dispose();")]
+    [Arguments("TryGetValue(out _);")]
+    [Arguments("TryRent(out var resource);")]
+    [Arguments("TryOpen(out _);")]
+    public async Task AcquiredOutputsCannotBeDiscardedOrLeftWithoutAnOwner(string statement)
+    {
+        var result = await CheckOutputAsync(statement);
+
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi011]);
+        var location = result.Diagnostics[0].Location;
+        await Assert.That(location.SourceTree?.GetText().ToString(location.SourceSpan) ?? string.Empty).StartsWith("out ");
+    }
+
+    [Test]
+    [Arguments("if (!TryAcquire(out var held)) return; using var owner = held;")]
+    [Arguments("if (TryAcquire(out var held)) { using (held) Work(); }")]
+    [Arguments("if (TryEnter(out var held)) Take(held);")]
+    [Arguments("Permit held; if (TryAcquire(out held)) held.Dispose();")]
+    [Arguments("if (TryAcquire(out var held)) this.permit = held;")]
+    [Arguments("TryAcquire(out this.permit);")]
+    [Arguments("while (TryEnter(out var held)) { Take(held); }")]
+    [Arguments("if (!TryAcquire(out var held)) return; while (true) { Take(held); if (!TryAcquire(out held)) break; }")]
+    [Arguments("if (!TryAcquire(out var held)) return; while (true) { Take(held); if (Ready() || !TryAcquire(out held)) { break; } }")]
+    [Arguments("if (TryRent(out var resource)) { using var owner = resource; Work(); }")]
+    [Arguments("var cache = new System.Collections.Generic.Dictionary<int, Permit>(); cache.TryGetValue(0, out _);")]
+    [Arguments("TryAcquire(42, out _);")]
+    public async Task OutputOwnershipAllowsScopesHandoffsAndBorrowedLookups(string statement)
+    {
+        var result = await CheckOutputAsync(statement);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+    }
+
+    private static Task<FixtureResult> CheckOutputAsync(string statement) =>
+        CheckAsync(BfiCatalog.Bfi011, $$"""
+            [MustScopeResource]
+            public readonly struct Permit : IDisposable
+            {
+                public bool Granted => true;
+                public void Dispose() { }
+            }
+
+            public sealed class Worker : IDisposable
+            {
+                private Permit permit;
+                public void Dispose() => this.permit.Dispose();
+                private static void Work() { }
+                private static bool Ready() => false;
+                private static void Take(Permit owned) => owned.Dispose();
+                private static bool TryAcquire(out Permit held) { held = new Permit(); return true; }
+                private static bool TryEnter(out Permit other) => TryAcquire(out other);
+                private static bool TryGetValue(out Permit held) => TryAcquire(out held);
+                private static bool TryRent(out Lease resource) { resource = Lease.Open(); return true; }
+                private static bool TryOpen(out IDisposable resource) { resource = Lease.Open(); return true; }
+                private static bool TryAcquire(int number, out int value) { value = number; return true; }
+                private static Permit Open() => TryAcquire(out var held) ? held : default;
+                public void Run()
+                {
+                    {{statement}}
+                }
+            }
+            """);
+
+    [Test]
     public async Task ADisposableOwnerMayHoldResourcesAndAUsingOrTransferCanCrossAnAwait()
     {
         var result = await CheckAsync(BfiCatalog.Bfi011, """
