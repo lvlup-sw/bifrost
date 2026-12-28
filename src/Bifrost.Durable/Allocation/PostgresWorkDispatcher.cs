@@ -3424,10 +3424,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
 
             if (workerSession.TryDequeue(out int racedSlot, out _))
             {
-                if (workerBit != 0UL)
-                {
-                    Interlocked.And(ref state.SleepingWorkersMask, ~workerBit);
-                }
+                state.LeaveSleep(workerBit);
 
                 var racedItem = slotTable.Take(racedSlot);
                 var racedTask = this.RunShardedItemAsync(racedItem, completionChannels, state);
@@ -3851,7 +3848,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         }
     }
 
-    private sealed class ShardedPumpState
+    internal sealed class ShardedPumpState
     {
         public readonly int[] ShardOutstanding;
         public readonly ResettableWakeSignal[] WorkerWakes;
@@ -3887,6 +3884,18 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
             for (int i = 0; i < shardCount; i++)
             {
                 this.PumpWakes[i] = new ResettableWakeSignal();
+            }
+        }
+
+        /// <summary>
+        /// Takes back the sleep mark of a worker that found an item before it slept. If a targeted wake already took the
+        /// mark, that wake was for another item, so it goes to the next sleeping worker.
+        /// </summary>
+        public void LeaveSleep(ulong workerBit)
+        {
+            if (workerBit != 0UL && (Interlocked.And(ref this.SleepingWorkersMask, ~workerBit) & workerBit) == 0UL)
+            {
+                this.PulseWorkers(1);
             }
         }
 

@@ -37,7 +37,7 @@ public sealed record ProgressLedger : IProgressLedger
         ImmutableHashSet<string>.Empty.WithComparer(StringComparer.Ordinal);
 
     private readonly IReadOnlyList<ProgressEntry>? _trackedEntries;
-    private readonly int _totalTokens;
+    private readonly long _totalTokens;
     private readonly long _totalDurationTicks;
     private readonly int _successCount;
     private readonly int _failureCount;
@@ -59,7 +59,7 @@ public sealed record ProgressLedger : IProgressLedger
         IReadOnlyList<ProgressEntry> entries,
         DateTimeOffset createdAt,
         DateTimeOffset updatedAt,
-        int totalTokens,
+        long totalTokens,
         long totalDurationTicks,
         int successCount,
         int failureCount,
@@ -116,7 +116,7 @@ public sealed record ProgressLedger : IProgressLedger
             ChunkedAppendList<ProgressEntry>.Empty,
             now,
             now,
-            totalTokens: 0,
+            totalTokens: 0L,
             totalDurationTicks: 0L,
             successCount: 0,
             failureCount: 0,
@@ -134,7 +134,7 @@ public sealed record ProgressLedger : IProgressLedger
             ?? ChunkedAppendList<ProgressEntry>.FromReadOnlyList(currentEntries);
         var newEntries = baseEntries.AppendOne(entry);
 
-        int totalTokens;
+        long totalTokens;
         long totalDurationTicks;
         int successCount;
         int failureCount;
@@ -193,7 +193,7 @@ public sealed record ProgressLedger : IProgressLedger
         var newEntries = baseEntries.AppendRange(entries);
         var newCount = newEntries.Count;
 
-        int totalTokens;
+        long totalTokens;
         long totalDurationTicks;
         int successCount;
         int failureCount;
@@ -307,12 +307,17 @@ public sealed record ProgressLedger : IProgressLedger
             return _cachedMetrics ??= new ProgressLedgerMetrics
             {
                 TotalEntries = count,
-                TotalTokensConsumed = _totalTokens,
+                TotalTokensConsumed = checked((int)_totalTokens),
                 TotalDuration = TimeSpan.FromTicks(_totalDurationTicks),
                 UniqueArtifactCount = _uniqueArtifacts?.Count ?? 0,
                 SuccessfulSignalCount = _successCount,
                 FailedSignalCount = _failureCount,
             };
+        }
+
+        if (entries is not ChunkedAppendList<ProgressEntry>)
+        {
+            return ComputeFullMetrics(entries, count);
         }
 
         var untracked = Volatile.Read(ref _cachedUntracked);
@@ -354,7 +359,7 @@ public sealed record ProgressLedger : IProgressLedger
 
     private static ProgressLedgerMetrics ComputeFullMetrics(IReadOnlyList<ProgressEntry> entries, int count)
     {
-        var totalTokens = 0;
+        var totalTokens = 0L;
         var totalDurationTicks = 0L;
         var successCount = 0;
         var failureCount = 0;
@@ -414,7 +419,7 @@ public sealed record ProgressLedger : IProgressLedger
         return new ProgressLedgerMetrics
         {
             TotalEntries = count,
-            TotalTokensConsumed = totalTokens,
+            TotalTokensConsumed = checked((int)totalTokens),
             TotalDuration = TimeSpan.FromTicks(totalDurationTicks),
             UniqueArtifactCount = uniqueArtifacts?.Count ?? 0,
             SuccessfulSignalCount = successCount,
@@ -424,7 +429,7 @@ public sealed record ProgressLedger : IProgressLedger
 
     private static void ComputeImmutableAccumulators(
         ChunkedAppendList<ProgressEntry> chunked,
-        out int totalTokens,
+        out long totalTokens,
         out long totalDurationTicks,
         out int successCount,
         out int failureCount,
@@ -490,13 +495,13 @@ public sealed record ProgressLedger : IProgressLedger
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void AccumulateImmutableEntry(
         ProgressEntry entry,
-        ref int totalTokens,
+        ref long totalTokens,
         ref long totalDurationTicks,
         ref int successCount,
         ref int failureCount,
         ref ImmutableHashSet<string>? uniqueArtifacts)
     {
-        totalTokens = checked(totalTokens + entry.TokensConsumed);
+        totalTokens += entry.TokensConsumed;
 
         var duration = entry.Duration;
         if (duration.HasValue)
@@ -568,7 +573,7 @@ public sealed record ProgressLedger : IProgressLedger
 
     private static void AccumulateSpanMetrics(
         ReadOnlySpan<ProgressEntry> span,
-        ref int totalTokens,
+        ref long totalTokens,
         ref long totalDurationTicks,
         ref int successCount,
         ref int failureCount,
@@ -589,13 +594,13 @@ public sealed record ProgressLedger : IProgressLedger
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void AccumulateEntryMetrics(
         ProgressEntry entry,
-        ref int totalTokens,
+        ref long totalTokens,
         ref long totalDurationTicks,
         ref int successCount,
         ref int failureCount,
         ref HashSet<string>? uniqueArtifacts)
     {
-        totalTokens = checked(totalTokens + entry.TokensConsumed);
+        totalTokens += entry.TokensConsumed;
 
         var duration = entry.Duration;
         if (duration.HasValue)

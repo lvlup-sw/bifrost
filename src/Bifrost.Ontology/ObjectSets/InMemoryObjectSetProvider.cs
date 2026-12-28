@@ -162,12 +162,13 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
         ArgumentNullException.ThrowIfNull(searchableContent);
 
         var key = descriptorName ?? typeof(T).Name;
+        var projectedId = ProjectTrackedId(key, item);
         _items.GetOrAdd(key, _ => new List<object>()).Add(item);
         _searchableContent.GetOrAdd(key, _ => new List<string>()).Add(searchableContent);
 
         var embedding = item is ISearchable searchable ? searchable.Embedding : [];
         _embeddings.GetOrAdd(key, _ => new List<float[]>()).Add(embedding);
-        TrackProjectedId(key, item);
+        TrackProjectedId(key, projectedId);
     }
 
     // Both default overloads delegate into the explicit-name variants with
@@ -194,27 +195,42 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
         ArgumentNullException.ThrowIfNull(item);
 
         var searchableText = item.ToString() ?? string.Empty;
+        var projectedId = ProjectTrackedId(descriptorName, item);
 
         _items.GetOrAdd(descriptorName, _ => new List<object>()).Add(item);
         _searchableContent.GetOrAdd(descriptorName, _ => new List<string>()).Add(searchableText);
 
         var embedding = item is ISearchable searchable ? searchable.Embedding : [];
         _embeddings.GetOrAdd(descriptorName, _ => new List<float[]>()).Add(embedding);
-        TrackProjectedId(descriptorName, item);
+        TrackProjectedId(descriptorName, projectedId);
 
         return Task.CompletedTask;
     }
 
-    private void TrackProjectedId(string descriptorName, object item)
+    // Runs before any list changes, so an accessor that throws leaves nothing stored.
+
+    /// <summary>
+    /// Projects the id that a relation can name. An object whose type declares no key, or whose key is null, can be
+    /// stored and queried but is no endpoint of a relation, so it has no id here.
+    /// </summary>
+    private string? ProjectTrackedId(string descriptorName, object item) =>
+        _descriptorIndex is not null
+            && _descriptorIndex.TryGetValue(descriptorName, out var descriptor)
+            && descriptor.IdAccessor?.Invoke(item) is not null
+                ? _idProjector.ProjectId(descriptor, item)
+                : null;
+
+    private void TrackProjectedId(string descriptorName, string? id)
     {
-        if (_descriptorIndex is not null && _descriptorIndex.TryGetValue(descriptorName, out var descriptor))
+        if (id is null)
         {
-            var id = _idProjector.ProjectId(descriptor, item);
-            var partition = _projectedIdCounts.GetOrAdd(
-                descriptorName,
-                static _ => new ConcurrentDictionary<string, int>(StringComparer.Ordinal));
-            partition.AddOrUpdate(id, 1, static (_, current) => current + 1);
+            return;
         }
+
+        var partition = _projectedIdCounts.GetOrAdd(
+            descriptorName,
+            static _ => new ConcurrentDictionary<string, int>(StringComparer.Ordinal));
+        partition.AddOrUpdate(id, 1, static (_, current) => current + 1);
     }
 
     /// <inheritdoc />
@@ -706,9 +722,14 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
             return;
         }
 
-        if (!_descriptorIndex.ContainsKey(descriptorName))
+        if (!_descriptorIndex.TryGetValue(descriptorName, out var descriptor))
         {
             throw new RelationEndpointNotFoundException(descriptorName, id);
+        }
+
+        if (descriptor.IdAccessor is null && _items.TryGetValue(descriptorName, out var stored) && stored.Count > 0)
+        {
+            _ = _idProjector.ProjectId(descriptor, stored[0]);
         }
 
         if (_projectedIdCounts.TryGetValue(descriptorName, out var idCounts)

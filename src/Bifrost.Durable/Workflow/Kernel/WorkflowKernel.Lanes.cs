@@ -1161,6 +1161,10 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     }
 }
 
+/// <summary>
+/// Makes ordered row identities without a call to the random source for each one. The next value follows from the value
+/// before it, so a lease id, which proves ownership, comes from <see cref="Guid.CreateVersion7()"/> instead.
+/// </summary>
 internal static class FastUuidV7
 {
     [ThreadStatic]

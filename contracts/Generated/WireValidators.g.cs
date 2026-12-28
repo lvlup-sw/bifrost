@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 using System.Text.RegularExpressions;
 
 namespace Bifrost.Contracts;
@@ -437,6 +438,411 @@ internal static partial class WireValidators
         }
 
         return result;
+    }
+
+    internal static JsonTypeInfo<T> ValidateAndGetTypeInfo<T>(T value)
+    {
+        WirePathBuffer buffer = default;
+        var root = new WirePath(buffer);
+        if (typeof(T) == typeof(ArchivedWorkActionV1))
+        {
+            Validate_ArchivedWorkActionV1(Unsafe.As<T, ArchivedWorkActionV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ArchivedWorkActionV1);
+        }
+        else if (typeof(T) == typeof(ArchivedWorkEventV1))
+        {
+            Validate_ArchivedWorkEventV1(Unsafe.As<T, ArchivedWorkEventV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ArchivedWorkEventV1);
+        }
+        else if (typeof(T) == typeof(ArchivedWorkHistoryV1))
+        {
+            Validate_ArchivedWorkHistoryV1(Unsafe.As<T, ArchivedWorkHistoryV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ArchivedWorkHistoryV1);
+        }
+        else if (typeof(T) == typeof(ArchivedWorkPageV1))
+        {
+            Validate_ArchivedWorkPageV1(Unsafe.As<T, ArchivedWorkPageV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ArchivedWorkPageV1);
+        }
+        else if (typeof(T) == typeof(ArchivedWorkSearchV1))
+        {
+            Validate_ArchivedWorkSearchV1(Unsafe.As<T, ArchivedWorkSearchV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ArchivedWorkSearchV1);
+        }
+        else if (typeof(T) == typeof(ArchivedWorkSummaryV1))
+        {
+            Validate_ArchivedWorkSummaryV1(Unsafe.As<T, ArchivedWorkSummaryV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ArchivedWorkSummaryV1);
+        }
+        else if (typeof(T) == typeof(ArchivedWorkWaitV1))
+        {
+            Validate_ArchivedWorkWaitV1(Unsafe.As<T, ArchivedWorkWaitV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ArchivedWorkWaitV1);
+        }
+        else if (typeof(T) == typeof(ArtifactRefV1))
+        {
+            Validate_ArtifactRefV1(Unsafe.As<T, ArtifactRefV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ArtifactRefV1);
+        }
+        else if (typeof(T) == typeof(BatchItemStatusV1))
+        {
+            Validate_BatchItemStatusV1(Unsafe.As<T, BatchItemStatusV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.BatchItemStatusV1);
+        }
+        else if (typeof(T) == typeof(DispatchConflictV2))
+        {
+            Validate_DispatchConflictV2(Unsafe.As<T, DispatchConflictV2>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.DispatchConflictV2);
+        }
+        else if (typeof(T) == typeof(EffectObservationKindV1))
+        {
+            Validate_EffectObservationKindV1(Unsafe.As<T, EffectObservationKindV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.EffectObservationKindV1);
+        }
+        else if (typeof(T) == typeof(EffectObservationV1))
+        {
+            Validate_EffectObservationV1(Unsafe.As<T, EffectObservationV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.EffectObservationV1);
+        }
+        else if (typeof(T) == typeof(EffectReviewAuditV1))
+        {
+            Validate_EffectReviewAuditV1(Unsafe.As<T, EffectReviewAuditV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.EffectReviewAuditV1);
+        }
+        else if (typeof(T) == typeof(EffectReviewCommandV1))
+        {
+            Validate_EffectReviewCommandV1(Unsafe.As<T, EffectReviewCommandV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.EffectReviewCommandV1);
+        }
+        else if (typeof(T) == typeof(EffectReviewCompletionV1))
+        {
+            Validate_EffectReviewCompletionV1(Unsafe.As<T, EffectReviewCompletionV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.EffectReviewCompletionV1);
+        }
+        else if (typeof(T) == typeof(EffectReviewReceiptV1))
+        {
+            Validate_EffectReviewReceiptV1(Unsafe.As<T, EffectReviewReceiptV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.EffectReviewReceiptV1);
+        }
+        else if (typeof(T) == typeof(EffectReviewResolutionV1))
+        {
+            Validate_EffectReviewResolutionV1(Unsafe.As<T, EffectReviewResolutionV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.EffectReviewResolutionV1);
+        }
+        else if (typeof(T) == typeof(HostRoleV1))
+        {
+            Validate_HostRoleV1(Unsafe.As<T, HostRoleV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.HostRoleV1);
+        }
+        else if (typeof(T) == typeof(ImportedWorkStopReceiptV1))
+        {
+            Validate_ImportedWorkStopReceiptV1(Unsafe.As<T, ImportedWorkStopReceiptV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ImportedWorkStopReceiptV1);
+        }
+        else if (typeof(T) == typeof(JobActionAuditV1))
+        {
+            Validate_JobActionAuditV1(Unsafe.As<T, JobActionAuditV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobActionAuditV1);
+        }
+        else if (typeof(T) == typeof(JobAttemptEventKindV1))
+        {
+            Validate_JobAttemptEventKindV1(Unsafe.As<T, JobAttemptEventKindV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobAttemptEventKindV1);
+        }
+        else if (typeof(T) == typeof(JobAttemptEventKindV2))
+        {
+            Validate_JobAttemptEventKindV2(Unsafe.As<T, JobAttemptEventKindV2>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobAttemptEventKindV2);
+        }
+        else if (typeof(T) == typeof(JobAttemptEventV1))
+        {
+            Validate_JobAttemptEventV1(Unsafe.As<T, JobAttemptEventV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobAttemptEventV1);
+        }
+        else if (typeof(T) == typeof(JobAttemptEventV2))
+        {
+            Validate_JobAttemptEventV2(Unsafe.As<T, JobAttemptEventV2>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobAttemptEventV2);
+        }
+        else if (typeof(T) == typeof(JobAttemptHistoryV1))
+        {
+            Validate_JobAttemptHistoryV1(Unsafe.As<T, JobAttemptHistoryV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobAttemptHistoryV1);
+        }
+        else if (typeof(T) == typeof(JobAttemptHistoryV2))
+        {
+            Validate_JobAttemptHistoryV2(Unsafe.As<T, JobAttemptHistoryV2>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobAttemptHistoryV2);
+        }
+        else if (typeof(T) == typeof(JobCapabilitiesV1))
+        {
+            Validate_JobCapabilitiesV1(Unsafe.As<T, JobCapabilitiesV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobCapabilitiesV1);
+        }
+        else if (typeof(T) == typeof(JobDependencyHistoryV1))
+        {
+            Validate_JobDependencyHistoryV1(Unsafe.As<T, JobDependencyHistoryV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobDependencyHistoryV1);
+        }
+        else if (typeof(T) == typeof(JobDependencyTransitionV1))
+        {
+            Validate_JobDependencyTransitionV1(Unsafe.As<T, JobDependencyTransitionV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobDependencyTransitionV1);
+        }
+        else if (typeof(T) == typeof(JobEffectFreeRerunReceiptWireV1))
+        {
+            Validate_JobEffectFreeRerunReceiptWireV1(Unsafe.As<T, JobEffectFreeRerunReceiptWireV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobEffectFreeRerunReceiptWireV1);
+        }
+        else if (typeof(T) == typeof(JobEffectFreeRerunRequestWireV1))
+        {
+            Validate_JobEffectFreeRerunRequestWireV1(Unsafe.As<T, JobEffectFreeRerunRequestWireV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobEffectFreeRerunRequestWireV1);
+        }
+        else if (typeof(T) == typeof(JobExternalWaitHistoryV1))
+        {
+            Validate_JobExternalWaitHistoryV1(Unsafe.As<T, JobExternalWaitHistoryV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobExternalWaitHistoryV1);
+        }
+        else if (typeof(T) == typeof(JobExternalWaitV1))
+        {
+            Validate_JobExternalWaitV1(Unsafe.As<T, JobExternalWaitV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobExternalWaitV1);
+        }
+        else if (typeof(T) == typeof(JobKeyV1))
+        {
+            Validate_JobKeyV1(Unsafe.As<T, JobKeyV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobKeyV1);
+        }
+        else if (typeof(T) == typeof(JobOutcomeHistoryEntryV1))
+        {
+            Validate_JobOutcomeHistoryEntryV1(Unsafe.As<T, JobOutcomeHistoryEntryV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobOutcomeHistoryEntryV1);
+        }
+        else if (typeof(T) == typeof(JobOutcomeHistoryV1))
+        {
+            Validate_JobOutcomeHistoryV1(Unsafe.As<T, JobOutcomeHistoryV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobOutcomeHistoryV1);
+        }
+        else if (typeof(T) == typeof(JobPoolSearchPageV1))
+        {
+            Validate_JobPoolSearchPageV1(Unsafe.As<T, JobPoolSearchPageV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobPoolSearchPageV1);
+        }
+        else if (typeof(T) == typeof(JobPoolSearchV1))
+        {
+            Validate_JobPoolSearchV1(Unsafe.As<T, JobPoolSearchV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobPoolSearchV1);
+        }
+        else if (typeof(T) == typeof(JobRequestV1))
+        {
+            Validate_JobRequestV1(Unsafe.As<T, JobRequestV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobRequestV1);
+        }
+        else if (typeof(T) == typeof(JobRerunLineageWireV1))
+        {
+            Validate_JobRerunLineageWireV1(Unsafe.As<T, JobRerunLineageWireV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobRerunLineageWireV1);
+        }
+        else if (typeof(T) == typeof(JobResultV1))
+        {
+            Validate_JobResultV1(Unsafe.As<T, JobResultV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobResultV1);
+        }
+        else if (typeof(T) == typeof(JobScopeSearchPageV1))
+        {
+            Validate_JobScopeSearchPageV1(Unsafe.As<T, JobScopeSearchPageV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobScopeSearchPageV1);
+        }
+        else if (typeof(T) == typeof(JobScopeSearchV1))
+        {
+            Validate_JobScopeSearchV1(Unsafe.As<T, JobScopeSearchV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobScopeSearchV1);
+        }
+        else if (typeof(T) == typeof(JobStartKeyV1))
+        {
+            Validate_JobStartKeyV1(Unsafe.As<T, JobStartKeyV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobStartKeyV1);
+        }
+        else if (typeof(T) == typeof(JobStartV1))
+        {
+            Validate_JobStartV1(Unsafe.As<T, JobStartV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobStartV1);
+        }
+        else if (typeof(T) == typeof(JobStateV1))
+        {
+            Validate_JobStateV1(Unsafe.As<T, JobStateV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobStateV1);
+        }
+        else if (typeof(T) == typeof(JobStatusV1))
+        {
+            Validate_JobStatusV1(Unsafe.As<T, JobStatusV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobStatusV1);
+        }
+        else if (typeof(T) == typeof(JobTenantCountsV1))
+        {
+            Validate_JobTenantCountsV1(Unsafe.As<T, JobTenantCountsV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobTenantCountsV1);
+        }
+        else if (typeof(T) == typeof(JobWorkHistoryEntryV1))
+        {
+            Validate_JobWorkHistoryEntryV1(Unsafe.As<T, JobWorkHistoryEntryV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobWorkHistoryEntryV1);
+        }
+        else if (typeof(T) == typeof(JobWorkHistoryV1))
+        {
+            Validate_JobWorkHistoryV1(Unsafe.As<T, JobWorkHistoryV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobWorkHistoryV1);
+        }
+        else if (typeof(T) == typeof(JobWorkerLaunchHistoryV1))
+        {
+            Validate_JobWorkerLaunchHistoryV1(Unsafe.As<T, JobWorkerLaunchHistoryV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobWorkerLaunchHistoryV1);
+        }
+        else if (typeof(T) == typeof(JobWorkerLaunchStateV1))
+        {
+            Validate_JobWorkerLaunchStateV1(Unsafe.As<T, JobWorkerLaunchStateV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobWorkerLaunchStateV1);
+        }
+        else if (typeof(T) == typeof(JobWorkerLaunchV1))
+        {
+            Validate_JobWorkerLaunchV1(Unsafe.As<T, JobWorkerLaunchV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.JobWorkerLaunchV1);
+        }
+        else if (typeof(T) == typeof(LegacyWorkRerunAction))
+        {
+            Validate_LegacyWorkRerunAction(Unsafe.As<T, LegacyWorkRerunAction>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.LegacyWorkRerunAction);
+        }
+        else if (typeof(T) == typeof(LegacyWorkRerunAudit))
+        {
+            Validate_LegacyWorkRerunAudit(Unsafe.As<T, LegacyWorkRerunAudit>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.LegacyWorkRerunAudit);
+        }
+        else if (typeof(T) == typeof(LegacyWorkRerunReceipt))
+        {
+            Validate_LegacyWorkRerunReceipt(Unsafe.As<T, LegacyWorkRerunReceipt>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.LegacyWorkRerunReceipt);
+        }
+        else if (typeof(T) == typeof(LegacyWorkState))
+        {
+            Validate_LegacyWorkState(Unsafe.As<T, LegacyWorkState>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.LegacyWorkState);
+        }
+        else if (typeof(T) == typeof(LegacyWorkStatusV2))
+        {
+            Validate_LegacyWorkStatusV2(Unsafe.As<T, LegacyWorkStatusV2>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.LegacyWorkStatusV2);
+        }
+        else if (typeof(T) == typeof(LegacyWorkStopAction))
+        {
+            Validate_LegacyWorkStopAction(Unsafe.As<T, LegacyWorkStopAction>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.LegacyWorkStopAction);
+        }
+        else if (typeof(T) == typeof(LegacyWorkStopAudit))
+        {
+            Validate_LegacyWorkStopAudit(Unsafe.As<T, LegacyWorkStopAudit>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.LegacyWorkStopAudit);
+        }
+        else if (typeof(T) == typeof(LegacyWorkStopReceipt))
+        {
+            Validate_LegacyWorkStopReceipt(Unsafe.As<T, LegacyWorkStopReceipt>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.LegacyWorkStopReceipt);
+        }
+        else if (typeof(T) == typeof(LegacyWorkStopState))
+        {
+            Validate_LegacyWorkStopState(Unsafe.As<T, LegacyWorkStopState>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.LegacyWorkStopState);
+        }
+        else if (typeof(T) == typeof(OutcomeKindV1))
+        {
+            Validate_OutcomeKindV1(Unsafe.As<T, OutcomeKindV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.OutcomeKindV1);
+        }
+        else if (typeof(T) == typeof(PoolTenantCountsV1))
+        {
+            Validate_PoolTenantCountsV1(Unsafe.As<T, PoolTenantCountsV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.PoolTenantCountsV1);
+        }
+        else if (typeof(T) == typeof(ReceiptV1))
+        {
+            Validate_ReceiptV1(Unsafe.As<T, ReceiptV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ReceiptV1);
+        }
+        else if (typeof(T) == typeof(RoleBindingV1))
+        {
+            Validate_RoleBindingV1(Unsafe.As<T, RoleBindingV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.RoleBindingV1);
+        }
+        else if (typeof(T) == typeof(ScheduleCadenceV1))
+        {
+            Validate_ScheduleCadenceV1(Unsafe.As<T, ScheduleCadenceV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ScheduleCadenceV1);
+        }
+        else if (typeof(T) == typeof(ScheduleChangeV1))
+        {
+            Validate_ScheduleChangeV1(Unsafe.As<T, ScheduleChangeV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ScheduleChangeV1);
+        }
+        else if (typeof(T) == typeof(ScheduleDescriptorV1))
+        {
+            Validate_ScheduleDescriptorV1(Unsafe.As<T, ScheduleDescriptorV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ScheduleDescriptorV1);
+        }
+        else if (typeof(T) == typeof(ScheduleDiscoveryPageV1))
+        {
+            Validate_ScheduleDiscoveryPageV1(Unsafe.As<T, ScheduleDiscoveryPageV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ScheduleDiscoveryPageV1);
+        }
+        else if (typeof(T) == typeof(ScheduleDiscoveryQueryV1))
+        {
+            Validate_ScheduleDiscoveryQueryV1(Unsafe.As<T, ScheduleDiscoveryQueryV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ScheduleDiscoveryQueryV1);
+        }
+        else if (typeof(T) == typeof(ScheduleOccurrenceStatusV1))
+        {
+            Validate_ScheduleOccurrenceStatusV1(Unsafe.As<T, ScheduleOccurrenceStatusV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ScheduleOccurrenceStatusV1);
+        }
+        else if (typeof(T) == typeof(ScheduleOccurrenceV1))
+        {
+            Validate_ScheduleOccurrenceV1(Unsafe.As<T, ScheduleOccurrenceV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ScheduleOccurrenceV1);
+        }
+        else if (typeof(T) == typeof(ScheduleOperatorActionV1))
+        {
+            Validate_ScheduleOperatorActionV1(Unsafe.As<T, ScheduleOperatorActionV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ScheduleOperatorActionV1);
+        }
+        else if (typeof(T) == typeof(ScheduleOperatorReceiptV1))
+        {
+            Validate_ScheduleOperatorReceiptV1(Unsafe.As<T, ScheduleOperatorReceiptV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ScheduleOperatorReceiptV1);
+        }
+        else if (typeof(T) == typeof(ScheduleOperatorRequestV1))
+        {
+            Validate_ScheduleOperatorRequestV1(Unsafe.As<T, ScheduleOperatorRequestV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.ScheduleOperatorRequestV1);
+        }
+        else if (typeof(T) == typeof(WorkflowActivationStandingV1))
+        {
+            Validate_WorkflowActivationStandingV1(Unsafe.As<T, WorkflowActivationStandingV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.WorkflowActivationStandingV1);
+        }
+        else if (typeof(T) == typeof(WorkflowRunCensusEntryV1))
+        {
+            Validate_WorkflowRunCensusEntryV1(Unsafe.As<T, WorkflowRunCensusEntryV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.WorkflowRunCensusEntryV1);
+        }
+        else if (typeof(T) == typeof(WorkflowRunCensusV1))
+        {
+            Validate_WorkflowRunCensusV1(Unsafe.As<T, WorkflowRunCensusV1>(ref value), root);
+            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.WorkflowRunCensusV1);
+        }
+        else
+        {
+            throw new NotSupportedException($"No Bifrost wire contract exists for {typeof(T).FullName}.");
+        }
     }
 
     internal static byte[] Serialize<T>(T value)
