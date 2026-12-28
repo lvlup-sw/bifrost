@@ -123,11 +123,34 @@ public sealed partial class WorkflowCoordinatorTests
         return ids.Order().ToArray();
     }
 
-    private static async Task<long> CountJobsAsync(Fixture fixture, OperatorQueuePolicy queue, bool failed)
+    private enum JobSelection
     {
-        await using var check = fixture.Database.CreateCommand(failed
-            ? "SELECT count(*) FROM bifrost_allocation.intent WHERE pool=$1 AND outcome_kind=2"
-            : "SELECT count(*) FROM bifrost_allocation.intent WHERE pool=$1 AND operation_key LIKE 'operator-%'");
+        Failed,
+        Operator,
+        Leased,
+        Recheck,
+        Succeeded,
+        LiveLease,
+        Unchanged,
+        Cleared,
+    }
+
+    private static async Task<long> CountJobsAsync(Fixture fixture, OperatorQueuePolicy queue, JobSelection selection)
+    {
+        const string Count = "SELECT count(*) FROM bifrost_allocation.intent WHERE pool=$1 AND ";
+        string sql = selection switch
+        {
+            JobSelection.Failed => Count + "outcome_kind=2",
+            JobSelection.Operator => Count + "operation_key LIKE 'operator-%'",
+            JobSelection.Leased => Count + "lease_id IS NOT NULL",
+            JobSelection.Recheck => Count + "external_recheck_at IS NOT NULL",
+            JobSelection.Succeeded => Count + "outcome_kind=1",
+            JobSelection.LiveLease => Count + "lease_expires_at > clock_timestamp() AND outcome_kind IS NULL",
+            JobSelection.Unchanged => Count + "revision=0",
+            JobSelection.Cleared => Count + "outcome_kind=3",
+            _ => throw new ArgumentOutOfRangeException(nameof(selection)),
+        };
+        await using var check = fixture.Database.CreateCommand(sql);
         PgParamBuilder.For(check.Parameters).Text(queue.Pool);
         return (long)((await check.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
     }
@@ -152,7 +175,7 @@ public sealed partial class WorkflowCoordinatorTests
         for (int i = 0; i < 100; i++) await client.ManageQueueAsync(confirm);
         await Assert.That((await client.ManageQueueAsync(confirm)).Succeeded).IsEqualTo(10000);
         await Assert.That((await client.ManageQueueAsync(CommandFor(queue))).Total).IsEqualTo(2);
-        await Assert.That(await CountJobsAsync(fixture, queue, failed: true)).IsEqualTo(10002L);
+        await Assert.That(await CountJobsAsync(fixture, queue, JobSelection.Failed)).IsEqualTo(10002L);
     }
 
     [Test]
@@ -208,6 +231,6 @@ public sealed partial class WorkflowCoordinatorTests
         var result = await resumed.ManageQueueAsync(confirm);
         await Assert.That((result.Succeeded, result.Denied, result.Stale, result.UnsafeCount, result.Pending))
             .IsEqualTo((5000, 2000, 1000, 2000, 0));
-        await Assert.That(await CountJobsAsync(fixture, queue, failed: false)).IsEqualTo(5000L);
+        await Assert.That(await CountJobsAsync(fixture, queue, JobSelection.Operator)).IsEqualTo(5000L);
     }
 }

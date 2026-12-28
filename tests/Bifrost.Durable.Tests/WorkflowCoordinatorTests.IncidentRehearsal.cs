@@ -156,8 +156,8 @@ public sealed partial class WorkflowCoordinatorTests
         await client.ManageQueueAsync(confirm);
         var result = await client.ManageQueueAsync(confirm);
         await Assert.That((result.Succeeded, result.Stale, result.Denied, result.Pending)).IsEqualTo((100, 1, 1, 0));
-        await Assert.That(await CountJobsAsync(fixture, queue, "operation_key LIKE 'operator-%'")).IsEqualTo(100L);
-        await Assert.That(await CountJobsAsync(fixture, other, "lease_id IS NOT NULL")).IsEqualTo(1L);
+        await Assert.That(await CountJobsAsync(fixture, queue, JobSelection.Operator)).IsEqualTo(100L);
+        await Assert.That(await CountJobsAsync(fixture, other, JobSelection.Leased)).IsEqualTo(1L);
         await using var effectsScope = await WorkflowConnectionScope.OpenAsync(fixture.Database, token);
         var effects = effectsScope.Connection;
         await using var create = new NpgsqlCommand("CREATE TEMP TABLE downstream(business_key uuid PRIMARY KEY)", effects);

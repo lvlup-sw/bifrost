@@ -49,7 +49,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await fixture.ClaimAsync(dev.Tenant, inactive)).IsNull();
         await Assert.That(await fixture.ClaimAsync(prod.Tenant, other)).IsNotNull();
         await Assert.That(lease).IsNotNull();
-        await Assert.That(await CountJobsAsync(fixture, dev, "lease_id IS NOT NULL")).IsEqualTo(1L);
+        await Assert.That(await CountJobsAsync(fixture, dev, JobSelection.Leased)).IsEqualTo(1L);
     }
 
     [Test]
@@ -80,8 +80,8 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await fixture.ClaimAsync(queue.Tenant, pending)).IsNull();
         await Assert.That(await fixture.ClaimAsync(queue.Tenant, late)).IsNotNull();
         await Assert.That(await fixture.ClaimAsync(queue.Tenant, await EnqueueAsync(fixture, queue))).IsNotNull();
-        await Assert.That(await CountJobsAsync(fixture, queue, "external_recheck_at IS NOT NULL")).IsEqualTo(1L);
-        await Assert.That(await CountJobsAsync(fixture, queue, "lease_id IS NOT NULL")).IsEqualTo(3L);
+        await Assert.That(await CountJobsAsync(fixture, queue, JobSelection.Recheck)).IsEqualTo(1L);
+        await Assert.That(await CountJobsAsync(fixture, queue, JobSelection.Leased)).IsEqualTo(3L);
     }
 
     [Test]
@@ -267,12 +267,12 @@ public sealed partial class WorkflowCoordinatorTests
                 workers.Add(Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(start) ?? throw new InvalidOperationException("Expected non-null value."));
             }
 
-            while (folder.GetFiles("*.start").Length < 2 || await CountJobsAsync(fixture, queue, "lease_id IS NOT NULL") < 4)
+            while (folder.GetFiles("*.start").Length < 2 || await CountJobsAsync(fixture, queue, JobSelection.Leased) < 4)
                 await WaitAsync();
             await ConfirmAsync(client, CommandFor(queue, "Pause"));
             await File.WriteAllTextAsync(Path.Combine(folder.FullName, "release"), "", token);
-            while (folder.GetFiles("worker-*").Length < 2 || await CountJobsAsync(fixture, queue, "outcome_kind=1") < 2 ||
-                await CountJobsAsync(fixture, queue, "lease_expires_at > clock_timestamp() AND outcome_kind IS NULL") != 0)
+            while (folder.GetFiles("worker-*").Length < 2 || await CountJobsAsync(fixture, queue, JobSelection.Succeeded) < 2 ||
+                await CountJobsAsync(fixture, queue, JobSelection.LiveLease) != 0)
                 await WaitAsync();
             await Assert.That(folder.GetFiles("*.start").Length).IsEqualTo(2);
             await File.WriteAllTextAsync(Path.Combine(folder.FullName, "stop"), "", token);
@@ -303,7 +303,7 @@ public sealed partial class WorkflowCoordinatorTests
             foreach (var id in expired) await Assert.That(await fixture.ClaimAsync(queue.Tenant, id)).IsNotNull();
             var admitted = await allocator.GrantBatchAsync(db, queue.Pool, 8, ReplicaLimits, TimeSpan.FromMinutes(1), token);
             await Assert.That(admitted.Count).IsEqualTo(2);
-            await Assert.That(await CountJobsAsync(fixture, queue, "lease_expires_at > clock_timestamp() AND outcome_kind IS NULL")).IsEqualTo(4L);
+            await Assert.That(await CountJobsAsync(fixture, queue, JobSelection.LiveLease)).IsEqualTo(4L);
         }
         finally
         {
