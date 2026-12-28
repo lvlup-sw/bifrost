@@ -1,5 +1,6 @@
-using Npgsql;
 using Bifrost.Durable.Workflow.Effects;
+using Bifrost.Postgres;
+using Npgsql;
 
 namespace Bifrost.Durable.Workflow.Recovery;
 
@@ -13,7 +14,8 @@ public sealed partial class PostgresRecoveryRuntimeGate
         var intent = effect.Intent!;
         var destination = RecoveryEffectDestination.Key(
             intent.Destination.Name, intent.Destination.Account, intent.Destination.AdapterVersion);
-        await using var connection = await this.control.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.control, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         var phase = await LockEpochAsync(connection, transaction, epoch, exclusive: false, cancellationToken);
         if (phase != RecoveryRuntimePhase.Running &&
@@ -26,7 +28,7 @@ public sealed partial class PostgresRecoveryRuntimeGate
         await using (var serialize = new NpgsqlCommand(
             "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", connection, transaction))
         {
-            serialize.Parameters.AddWithValue($"bifrost-effect-send/{epoch.Installation}/{effect.Id:N}");
+            PgParamBuilder.For(serialize.Parameters).Text($"bifrost-effect-send/{epoch.Installation}/{effect.Id:N}");
             await serialize.ExecuteNonQueryAsync(cancellationToken);
         }
 
@@ -49,19 +51,20 @@ public sealed partial class PostgresRecoveryRuntimeGate
                ))
             """, connection, transaction);
         ScopeParameters(insert, epoch, scope);
-        insert.Parameters.AddWithValue(effect.Id);
-        insert.Parameters.AddWithValue(effect.Address.InvocationId);
-        insert.Parameters.AddWithValue(effect.WorkId!.Value);
-        insert.Parameters.AddWithValue(destination);
-        insert.Parameters.AddWithValue(intent.PayloadDigest);
-        insert.Parameters.AddWithValue(effect.FirstSendAt!.Value.ToUniversalTime());
-        insert.Parameters.AddWithValue(effect.ReplayUntil!.Value.ToUniversalTime());
-        insert.Parameters.AddWithValue(effect.LastSendRevision!.Value);
+        PgParamBuilder.For(insert.Parameters)
+            .Uuid(effect.Id)
+            .Uuid(effect.Address.InvocationId)
+            .Uuid(effect.WorkId!.Value)
+            .Text(destination)
+            .Text(intent.PayloadDigest)
+            .TimestampTz(effect.FirstSendAt!.Value.ToUniversalTime())
+            .TimestampTz(effect.ReplayUntil!.Value.ToUniversalTime())
+            .BigInt(effect.LastSendRevision!.Value);
         if (await insert.ExecuteNonQueryAsync(cancellationToken) != 1)
         {
             throw new RecoveryGateException("The independent journal could not establish authority for this external send.");
         }
 
-        await transaction.CommitAsync(CancellationToken.None);
+        await FencedCommit.CommitOnceAsync(transaction, CancellationToken.None);
     }
 }

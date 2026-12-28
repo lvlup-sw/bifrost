@@ -1,13 +1,13 @@
-using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
-using Npgsql;
+using Bifrost.Buffers;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
+using Npgsql;
 
 namespace Bifrost.Durable.Workflow.Recovery;
 
@@ -25,34 +25,7 @@ internal static partial class RecoveryPostgresSnapshot
     {
         var output = new HashSet<RecoveryComponentRequirement>();
         var activationJsonById = await ReadActivationDocumentsAsync(snapshot, witness.Enrollment.DocumentSchema, cancellationToken);
-        await using (var kernelExists = Command(snapshot, "SELECT to_regclass('bifrost_server.workflow_run') IS NOT NULL"))
-        {
-            if (await kernelExists.ExecuteScalarAsync(cancellationToken) is true)
-            {
-                bool serverSchemaEnrolled = witness.Enrollment.InventorySchemas.Contains("bifrost_server", StringComparer.Ordinal);
-                await using var kernelCmd = Command(
-                    snapshot,
-                    "SELECT DISTINCT tenant, deployment_id, graph_digest FROM bifrost_server.workflow_run WHERE service_schema = $1 AND format <> 4 AND deployment_id NOT LIKE 'program:%'");
-                kernelCmd.Parameters.AddWithValue(witness.Enrollment.DocumentSchema);
-                await using var kRows = await kernelCmd.ExecuteReaderAsync(cancellationToken);
-                while (await kRows.ReadAsync(cancellationToken))
-                {
-                    if (!serverSchemaEnrolled)
-                    {
-                        throw new RecoveryAssemblyFailure("snapshot-migration-coverage-incomplete", kind: RecoveryReferenceKind.MigrationManifest);
-                    }
-
-                    string tenant = kRows.GetString(0);
-                    string activationId = kRows.GetString(1);
-                    string graphDigest = kRows.GetString(2);
-                    var batch = ReadActivationByIdentity(tenant, activationId, graphDigest, null, activationJsonById);
-                    foreach (var component in batch)
-                    {
-                        output.Add(component);
-                    }
-                }
-            }
-        }
+        await ReadLegacyKernelComponentsAsync(snapshot, witness.Enrollment, activationJsonById, output, cancellationToken);
 
         var programs = await ReadPublishedProgramsAsync(snapshot, witness.Enrollment.DocumentSchema, cancellationToken);
         if (programs.Length > 0 && !witness.Enrollment.InventorySchemas.Contains("bifrost_server", StringComparer.Ordinal))
@@ -67,6 +40,40 @@ internal static partial class RecoveryPostgresSnapshot
             "migration-state-v1", Digest(migrationState), migrationState));
         return [.. output.OrderBy(value => value.Scope, StringComparer.Ordinal).ThenBy(value => value.Kind)
             .ThenBy(value => value.Component, StringComparer.Ordinal).ThenBy(value => value.Sha256, StringComparer.Ordinal)];
+    }
+
+    private static async Task ReadLegacyKernelComponentsAsync(
+        NpgsqlTransaction snapshot,
+        RecoverySnapshotEnrollment enrollment,
+        Dictionary<string, string> activationJsonById,
+        HashSet<RecoveryComponentRequirement> output,
+        CancellationToken cancellationToken)
+    {
+        await using var kernelExists = Command(snapshot, "SELECT to_regclass('bifrost_server.workflow_run') IS NOT NULL");
+        if (await kernelExists.ExecuteScalarAsync(cancellationToken) is not true)
+        {
+            return;
+        }
+
+        bool serverSchemaEnrolled = enrollment.InventorySchemas.Contains("bifrost_server", StringComparer.Ordinal);
+        await using var kernelCmd = Command(
+            snapshot,
+            "SELECT DISTINCT tenant, deployment_id, graph_digest FROM bifrost_server.workflow_run WHERE service_schema = $1 AND format <> 4 AND deployment_id NOT LIKE 'program:%'");
+        PgParamBuilder.For(kernelCmd.Parameters).Text(enrollment.DocumentSchema);
+        await using var kRows = await kernelCmd.ExecuteReaderAsync(cancellationToken);
+        while (await kRows.ReadAsync(cancellationToken))
+        {
+            if (!serverSchemaEnrolled)
+            {
+                throw new RecoveryAssemblyFailure("snapshot-migration-coverage-incomplete", kind: RecoveryReferenceKind.MigrationManifest);
+            }
+
+            string tenant = kRows.GetString(0);
+            string activationId = kRows.GetString(1);
+            string graphDigest = kRows.GetString(2);
+            var batch = ReadActivationByIdentity(tenant, activationId, graphDigest, null, activationJsonById);
+            output.UnionWith(batch);
+        }
     }
 
     /// <summary>
@@ -108,19 +115,20 @@ internal static partial class RecoveryPostgresSnapshot
             LEFT JOIN bifrost_server.portable_program AS pp ON pp.tenant = n.tenant AND pp.graph_digest = n.graph_digest
             ORDER BY n.tenant, n.graph_digest
             """);
-        command.Parameters.AddWithValue(serviceSchema);
+        PgParamBuilder.For(command.Parameters).Text(serviceSchema);
         var programs = ImmutableArray.CreateBuilder<RecoveryComponentRequirement>();
         await using var rows = await command.ExecuteReaderAsync(cancellationToken);
         while (await rows.ReadAsync(cancellationToken))
         {
-            string tenant = rows.GetString(0);
-            string key = rows.GetString(1);
-            if (await rows.IsDBNullAsync(2, cancellationToken))
+            var pg = PgRowReader.Over(rows);
+            string tenant = pg.String(0);
+            string key = pg.String(1);
+            if (pg.IsNull(2))
             {
                 throw new RecoveryAssemblyFailure(diagnostic, tenant, RecoveryReferenceKind.PublishedProgram);
             }
 
-            string digest = Convert.ToHexStringLower(SHA256.HashData(await rows.GetFieldValueAsync<byte[]>(2, cancellationToken)));
+            string digest = Convert.ToHexStringLower(SHA256.HashData(pg.Bytes(2)));
             if (!string.Equals(digest, key, StringComparison.Ordinal))
             {
                 throw new RecoveryAssemblyFailure(diagnostic, tenant, RecoveryReferenceKind.PublishedProgram);
@@ -138,20 +146,20 @@ internal static partial class RecoveryPostgresSnapshot
         CancellationToken cancellationToken)
     {
         var map = new Dictionary<string, string>(StringComparer.Ordinal);
-        await using (var sqlExists = Command(snapshot, "SELECT to_regclass('bifrost_server.workflow_activation') IS NOT NULL"))
+        await using var sqlExists = Command(snapshot, "SELECT to_regclass('bifrost_server.workflow_activation') IS NOT NULL");
+        if (await sqlExists.ExecuteScalarAsync(cancellationToken) is not true)
         {
-            if (await sqlExists.ExecuteScalarAsync(cancellationToken) is true)
-            {
-                await using var sqlCmd = Command(
-                    snapshot,
-                    "SELECT activation_id, canonical_json FROM bifrost_server.workflow_activation WHERE service_schema = $1");
-                sqlCmd.Parameters.AddWithValue(serviceSchema);
-                await using var sqlRows = await sqlCmd.ExecuteReaderAsync(cancellationToken);
-                while (await sqlRows.ReadAsync(cancellationToken))
-                {
-                    map[sqlRows.GetString(0)] = sqlRows.GetString(1);
-                }
-            }
+            return map;
+        }
+
+        await using var sqlCmd = Command(
+            snapshot,
+            "SELECT activation_id, canonical_json FROM bifrost_server.workflow_activation WHERE service_schema = $1");
+        PgParamBuilder.For(sqlCmd.Parameters).Text(serviceSchema);
+        await using var sqlRows = await sqlCmd.ExecuteReaderAsync(cancellationToken);
+        while (await sqlRows.ReadAsync(cancellationToken))
+        {
+            map[sqlRows.GetString(0)] = sqlRows.GetString(1);
         }
 
         return map;
@@ -189,7 +197,7 @@ internal static partial class RecoveryPostgresSnapshot
         await using var sqlCommand = Command(
             snapshot,
             "SELECT emission_id, payload::text FROM bifrost_server.workflow_emission_receipt WHERE service_schema = $1");
-        sqlCommand.Parameters.AddWithValue(documentSchema);
+        PgParamBuilder.For(sqlCommand.Parameters).Text(documentSchema);
         await VerifyEmissionReceiptRowsAsync(sqlCommand, diagnostic, readers, schemas, cancellationToken);
     }
 
@@ -203,17 +211,7 @@ internal static partial class RecoveryPostgresSnapshot
         await using var rows = await command.ExecuteReaderAsync(cancellationToken);
         while (await rows.ReadAsync(cancellationToken))
         {
-            WorkflowEmissionReceipt? receipt;
-            try
-            {
-                receipt = JsonSerializer.Deserialize(
-                    rows.GetString(1), DurableWebJsonContext.Default.WorkflowEmissionReceipt);
-            }
-            catch (Exception error) when (error is JsonException or ArgumentException)
-            {
-                throw new RecoveryAssemblyFailure(diagnostic);
-            }
-
+            var receipt = DeserializeEmissionReceipt(rows.GetString(1), diagnostic);
             if (receipt?.Completion is not { } completion || completion.Workflow is null || !RecoveryReference.IsSha256(completion.ActivationId) ||
                 !RecoveryReference.IsSha256(completion.GraphDigest) || string.IsNullOrWhiteSpace(completion.Tenant) ||
                 string.IsNullOrWhiteSpace(completion.Scope) || completion.Generation <= 0 ||
@@ -235,6 +233,18 @@ internal static partial class RecoveryPostgresSnapshot
         }
     }
 
+    private static WorkflowEmissionReceipt? DeserializeEmissionReceipt(string json, string diagnostic)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize(json, DurableWebJsonContext.Default.WorkflowEmissionReceipt);
+        }
+        catch (Exception error) when (error is JsonException or ArgumentException)
+        {
+            throw new RecoveryAssemblyFailure(diagnostic);
+        }
+    }
+
     private sealed record PinnedResult(DispatchAddress Address, string ActivationId, string ResultSchema);
 
     private static async Task<Dictionary<(string Tenant, Guid WorkId), PinnedResult>> ReadPinnedVisitsAsync(
@@ -245,22 +255,11 @@ internal static partial class RecoveryPostgresSnapshot
     {
         const string diagnostic = "visit-activation-uncovered";
         var known = definitions.Select(value => (value.Scope, value.Kind, value.Component, value.Sha256)).ToHashSet();
-        var intentWorkIds = new Dictionary<(string Tenant, Guid InvocationId), Guid>();
-        await using (var intentCmd = Command(tx, "SELECT tenant, invocation_id, work_id FROM bifrost_allocation.intent WHERE work_id IS NOT NULL"))
-        await using (var intentRows = await intentCmd.ExecuteReaderAsync(cancellationToken))
-        {
-            while (await intentRows.ReadAsync(cancellationToken))
-            {
-                string tenant = intentRows.GetString(0);
-                Guid invocationId = intentRows.GetGuid(1);
-                Guid workId = intentRows.GetGuid(2);
-                intentWorkIds[(tenant, invocationId)] = workId;
-            }
-        }
+        var intentWorkIds = await ReadAllocatedIntentWorkIdsAsync(tx, cancellationToken);
 
         var results = new Dictionary<(string Tenant, Guid WorkId), PinnedResult>();
         await using var command = Command(tx, "SELECT payload::text FROM bifrost_allocation.visit_record WHERE service_schema = $1");
-        command.Parameters.AddWithValue(serviceSchema);
+        PgParamBuilder.For(command.Parameters).Text(serviceSchema);
         await using var rows = await command.ExecuteReaderAsync(cancellationToken);
         while (await rows.ReadAsync(cancellationToken))
         {
@@ -319,6 +318,24 @@ internal static partial class RecoveryPostgresSnapshot
         }
 
         return results;
+    }
+
+    private static async Task<Dictionary<(string Tenant, Guid InvocationId), Guid>> ReadAllocatedIntentWorkIdsAsync(
+        NpgsqlTransaction tx,
+        CancellationToken cancellationToken)
+    {
+        var intentWorkIds = new Dictionary<(string Tenant, Guid InvocationId), Guid>();
+        await using var intentCmd = Command(tx, "SELECT tenant, invocation_id, work_id FROM bifrost_allocation.intent WHERE work_id IS NOT NULL");
+        await using var intentRows = await intentCmd.ExecuteReaderAsync(cancellationToken);
+        while (await intentRows.ReadAsync(cancellationToken))
+        {
+            string tenant = intentRows.GetString(0);
+            Guid invocationId = intentRows.GetGuid(1);
+            Guid workId = intentRows.GetGuid(2);
+            intentWorkIds[(tenant, invocationId)] = workId;
+        }
+
+        return intentWorkIds;
     }
 
     private static DispatchAddress ReadDispatchAddress(JsonElement run, JsonElement invocationOwner, string diagnostic)
@@ -403,11 +420,7 @@ internal static partial class RecoveryPostgresSnapshot
             throw new RecoveryAssemblyFailure(ActivationInvalid);
         }
 
-        string json = !string.IsNullOrEmpty(inlineManifest)
-            ? inlineManifest
-            : activationJsonById.TryGetValue(identity, out var storedManifest) && storedManifest.Length > 0
-                ? storedManifest
-                : throw new RecoveryAssemblyFailure(ActivationInvalid, scope);
+        string json = ResolveActivationManifestJson(scope, identity, inlineManifest, activationJsonById);
 
         var key = (scope, identity, graph);
         if (VerifiedActivations.TryGetValue(key, out var cached)
@@ -481,6 +494,25 @@ internal static partial class RecoveryPostgresSnapshot
         return components;
     }
 
+    private static string ResolveActivationManifestJson(
+        string scope,
+        string identity,
+        string? inlineManifest,
+        Dictionary<string, string> activationJsonById)
+    {
+        if (!string.IsNullOrEmpty(inlineManifest))
+        {
+            return inlineManifest;
+        }
+
+        if (activationJsonById.TryGetValue(identity, out var storedManifest) && storedManifest.Length > 0)
+        {
+            return storedManifest;
+        }
+
+        throw new RecoveryAssemblyFailure(ActivationInvalid, scope);
+    }
+
     private static string RequireNonEmptyString(JsonElement element, string diagnostic) =>
         element.GetString() is { Length: > 0 } text ? text : throw new RecoveryAssemblyFailure(diagnostic);
 
@@ -509,12 +541,7 @@ internal static partial class RecoveryPostgresSnapshot
     private static RecoveryComponentRequirement Component(string scope, RecoveryReferenceKind kind, string identity, string digest) =>
         RecoveryReference.IsSha256(digest) ? new(scope, kind, identity, digest) : throw new RecoveryAssemblyFailure(ActivationInvalid, scope, kind);
 
-    private static string Digest(string value)
-    {
-        Span<byte> hash = stackalloc byte[32];
-        ComputeSha256(value, hash);
-        return Convert.ToHexStringLower(hash);
-    }
+    private static string Digest(string value) => Utf8Sha256.HexLower(value);
 
     private static bool DigestEquals(string value, string expectedHex)
     {
@@ -524,7 +551,7 @@ internal static partial class RecoveryPostgresSnapshot
         }
 
         Span<byte> hash = stackalloc byte[32];
-        ComputeSha256(value, hash);
+        Utf8Sha256.WriteDigest(value, hash);
         const string hexAlphabet = "0123456789abcdef";
         for (int i = 0; i < 32; i++)
         {
@@ -537,27 +564,6 @@ internal static partial class RecoveryPostgresSnapshot
         }
 
         return true;
-    }
-
-    private static void ComputeSha256(string value, Span<byte> destination)
-    {
-        int maxBytes = Encoding.UTF8.GetMaxByteCount(value.Length);
-        byte[]? rented = null;
-        Span<byte> utf8 = maxBytes <= 512
-            ? stackalloc byte[512]
-            : (rented = ArrayPool<byte>.Shared.Rent(maxBytes));
-        try
-        {
-            int written = Encoding.UTF8.GetBytes(value.AsSpan(), utf8);
-            SHA256.HashData(utf8[..written], destination);
-        }
-        finally
-        {
-            if (rented is not null)
-            {
-                ArrayPool<byte>.Shared.Return(rented);
-            }
-        }
     }
 
     private sealed record CachedActivation(

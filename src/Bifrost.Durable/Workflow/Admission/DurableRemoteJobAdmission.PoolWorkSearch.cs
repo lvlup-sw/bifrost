@@ -59,8 +59,7 @@ internal sealed partial class DurableRemoteJobAdmission
 
         var selection = new RetainedWorkSelection(query.Job, query.PhysicalPool, null, query.AdmittedFrom,
             query.AdmittedBefore, query.Limit, query.State, query.WorkClass) { AllVersions = query.AllVersions };
-        var page = await this.SearchVisibleWorkAsync(principal, selection, query.Cursor?.WorkId,
-            job => poolSearchAccess!.AllowsAsync(principal, job, query.PhysicalPool, cancellationToken), cancellationToken);
+        var page = await this.SearchVisibleWorkAsync(principal, selection, query.Cursor?.WorkId, cancellationToken);
         return page is null ? null : new(page.Items,
             page.NextAfterWorkId is { } workId ? new(principal, filters, workId) : null, page.WindowTooBroad);
     }

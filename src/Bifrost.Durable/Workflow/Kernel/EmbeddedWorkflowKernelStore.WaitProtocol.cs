@@ -7,10 +7,13 @@
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Text.Json;
+using Bifrost.Buffers;
+using Bifrost.Conventions;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Npgsql;
 
@@ -187,7 +190,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                 TerminalMessages = transactions.TerminalMessages,
                 Observer = transactions.Observer,
                 CallerTransaction = callerTransaction,
-                ReportWakeFailure = error => transactions.ReportOutboxFlushFailure(ExecutionTransaction.Outcome, Guid.Empty, error),
+                ReportWakeFailure = transactions.ReportRelayWakeFailure,
             };
         }
 
@@ -233,7 +236,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         {
             if (dataSource is not null)
             {
-                Allocation.PostgresWakeNotifier.SharedFor(dataSource).ScheduleNotify(pool);
+                Allocation.PostgresWakeNotifier.Shared(dataSource).Notifier.ScheduleNotify(pool);
             }
         }
     }
@@ -260,10 +263,14 @@ internal static partial class EmbeddedWorkflowKernelStore
             : JsonSerializer.Deserialize(loopsJson, DurableDefaultJsonContext.Default.ImmutableDictionaryStringInt32)
                 ?? ImmutableDictionary<string, int>.Empty;
 
-    private static JsonElement ParseState(string? stateJson)
+    private static JsonElement ParseState(string? stateJson) =>
+        DetachedJson.ParseElement(string.IsNullOrEmpty(stateJson) ? "{}" : stateJson);
+
+    [MustScopeResource]
+    [ResourcePrimitive]
+    private readonly struct InputPlanSlotScope(KernelInputPlan plan) : IDisposable
     {
-        using var document = JsonDocument.Parse(string.IsNullOrEmpty(stateJson) ? "{}" : stateJson);
-        return document.RootElement.Clone();
+        public void Dispose() => plan.ReleaseSlot();
     }
 
     /// <summary>
@@ -390,7 +397,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         string? runOriginJson,
         DurableCoordinator.EmbeddedKernelTransition transition,
         CancellationToken cancellationToken,
-        Func<bool, Task>? staged = null,
+        string? observedInvocation = null,
         bool waitForLock = true)
     {
         if (PlanKernelInput(host, tenant, run, input, expectedRevision, runOriginJson, transition) is not { } plan)
@@ -398,32 +405,27 @@ internal static partial class EmbeddedWorkflowKernelStore
             return new KernelInputOutcome(WorkflowKernel.WaitInputCode.Invalid, null, null, null, null);
         }
 
-        try
+        using var slotScope = new InputPlanSlotScope(plan);
+        plan = await PlanRollbackAfterInputAsync(host, plan, runOriginJson, cancellationToken);
+        if (observedInvocation is not null)
         {
-            plan = await PlanRollbackAfterInputAsync(host, plan, runOriginJson, cancellationToken);
-            if (staged is not null)
-            {
-                await staged(plan.Input.Proposal!.SideRecords.Count > 0);
-            }
-
-            if (plan.FollowsInput)
-            {
-                return await ApplyInputThenFollowAsync(host, plan, waitForLock, cancellationToken);
-            }
-
-            var result = (await host.Kernel.ApplyWaitInputsAsync([plan.Input], host.Options(plan.Pool, waitForLock), cancellationToken))[0];
-            var outcome = StartGrantedKernelStep(plan, result);
-            if (outcome.Applied && host.CallerTransaction is null)
-            {
-                await FlushRelayWakesAsync(plan.CarriedWakes, host.ReportWakeFailure);
-            }
-
-            return outcome;
+            _ = plan.Input.Proposal ?? throw new InvalidOperationException("Planned input is missing its wait proposal.");
+            await ObserveFlushAsync(host, observedInvocation, cancellationToken);
         }
-        finally
+
+        if (plan.FollowsInput)
         {
-            plan.ReleaseSlot();
+            return await ApplyInputThenFollowAsync(host, plan, waitForLock, cancellationToken);
         }
+
+        var result = (await host.Kernel.ApplyWaitInputsAsync([plan.Input], host.Options(plan.Pool, waitForLock), cancellationToken))[0];
+        var outcome = StartGrantedKernelStep(plan, result);
+        if (outcome.Applied && host.CallerTransaction is null)
+        {
+            await FlushRelayWakesAsync(plan.CarriedWakes, host.ReportWakeFailure);
+        }
+
+        return outcome;
     }
 
     /// <summary>
@@ -446,52 +448,16 @@ internal static partial class EmbeddedWorkflowKernelStore
         IReadOnlyList<WorkflowKernel.KernelSideRecord> sides = [];
         IOutboxFlushHandle? relayWake = null;
         EmbeddedWorkflowKernelService.EmbeddedPoolKernel? reservedKernel = null;
-        WorkflowKernel.StepLeaseClaim? reserved = null;
-        CarrierIntent? carrier = null;
         Guid invocationId = Guid.Empty;
         Guid effectId = Guid.Empty;
         string? effectScope = null;
         KernelCompositionPlan.Start? children = null;
         IReadOnlyList<IOutboxFlushHandle> carriedWakes = [];
         DateTimeOffset planNow = host.Service?.Clock.GetUtcNow() ?? TimeProvider.System.GetUtcNow();
-        if (transition.Failure is null && EntersComposition(transition))
+        if (transition.Failure is null && EntersComposition(transition) &&
+            !TryFoldInputComposition(host, input, expectedRevision, runOriginJson, planNow, ref transition, out children, out carriedWakes))
         {
-            try
-            {
-                var composition = PlanKernelComposition(
-                    host.Activations, host.Routes, host.TerminalMessages, host.Pool, expectedRevision, runOriginJson, transition,
-                    planNow, composesFromRevision: expectedRevision + 1);
-                if (composition is KernelCompositionPlan.Folded folded)
-                {
-                    transition = folded.Transition;
-                    carriedWakes = folded.Wakes;
-                }
-                else
-                {
-                    children = composition as KernelCompositionPlan.Start;
-                    if (children is null)
-                    {
-                        return null;
-                    }
-                }
-            }
-            catch (Exception error) when (error is not OperationCanceledException)
-            {
-                var compositionFailure = FailureOfInput(error, input, transition.NextNode, expectedRevision);
-                var priorSides = transition.SideRecords;
-                transition = DurableCoordinator.ReviewEmbeddedKernelDecision(
-                    expectedRevision,
-                    transition.RunIdentity,
-                    runOriginJson,
-                    transition.StateElement,
-                    transition.LoopIterations,
-                    compositionFailure,
-                    planNow);
-                if (priorSides is { Count: > 0 })
-                {
-                    transition.Carry(priorSides);
-                }
-            }
+            return null;
         }
 
         var (decisionKind, decisionIdentity) = DecisionOfInput(input, expectedRevision);
@@ -509,50 +475,22 @@ internal static partial class EmbeddedWorkflowKernelStore
         }
         else if (transition.HasDispatch && transition.NextNode is { } dispatchNode)
         {
-            pool = transition.TargetPool ?? host.Pool;
-            invocationId = transition.PreparedInvocationId ?? Guid.CreateVersion7();
-            effectId = invocationId;
-            carrier = host.Service is { } carrierHost && carrierHost.TryGetPoolKernel(pool, out var carrierTarget)
-                ? carrierHost.CarrierFor(carrierTarget, tenant, run, transition, continuation: true)
-                : null;
-            if (carrier is not null)
-            {
-                invocationId = carrier.Request.InvocationId;
-                effectId = invocationId;
-            }
-            else if (host.CallerTransaction is null
-                && host.Service is { } service
-                && service.TryGetPoolKernel(pool, out var target)
-                && target.SlotTracker.TryReserve(1) == 1)
-            {
-                reservedKernel = target;
-                effectId = Guid.CreateVersion7();
-                reserved = new WorkflowKernel.StepLeaseClaim(
-                    WorkflowKernel.WorkId.From(Guid.CreateVersion7()), WorkflowKernel.LeaseId.From(Guid.CreateVersion7()));
-            }
-
-            effectScope = effectId.ToString("N");
-
-            successor = carrier is not null
-                ? WorkflowKernel.WaitSuccessor.CarriedDispatch(
-                    dispatchNode,
-                    WorkflowKernel.InvocationId.From(invocationId),
-                    pool,
-                    carrier,
-                    effectScope,
-                    string.IsNullOrEmpty(transition.StagedJson) ? null : transition.StagedJson)
-                : WorkflowKernel.WaitSuccessor.Dispatch(
-                    dispatchNode,
-                    WorkflowKernel.InvocationId.From(invocationId),
-                    reserved,
-                    effectScope,
-                    string.IsNullOrEmpty(transition.StagedJson) ? null : transition.StagedJson,
-                    pool);
+            successor = PlanDispatchWaitSuccessor(
+                host,
+                tenant,
+                run,
+                transition,
+                dispatchNode,
+                out pool,
+                out reservedKernel,
+                out invocationId,
+                out effectId,
+                out effectScope);
         }
-        else if (ToWaitTarget(transition) is { } wait)
+        else if (ToWaitTarget(transition) is { } wait && transition.NextNode is { } waitNode)
         {
             successor = WorkflowKernel.WaitSuccessor.WaitAt(
-                transition.NextNode!, wait, string.IsNullOrEmpty(transition.StagedJson) ? null : transition.StagedJson);
+                waitNode, wait, string.IsNullOrEmpty(transition.StagedJson) ? null : transition.StagedJson);
         }
         else if (transition.NextNode is null)
         {
@@ -598,6 +536,117 @@ internal static partial class EmbeddedWorkflowKernelStore
         };
     }
 
+    private static bool TryFoldInputComposition(
+        KernelWaitHost host,
+        WorkflowKernel.WaitInput input,
+        int expectedRevision,
+        string? runOriginJson,
+        DateTimeOffset planNow,
+        ref DurableCoordinator.EmbeddedKernelTransition transition,
+        out KernelCompositionPlan.Start? children,
+        out IReadOnlyList<IOutboxFlushHandle> carriedWakes)
+    {
+        children = null;
+        carriedWakes = [];
+        try
+        {
+            var composition = PlanKernelComposition(
+                host.Activations,
+                host.Routes,
+                host.TerminalMessages,
+                host.Pool,
+                expectedRevision,
+                runOriginJson,
+                transition,
+                planNow,
+                composesFromRevision: expectedRevision + 1);
+            if (composition is KernelCompositionPlan.Folded folded)
+            {
+                transition = folded.Transition;
+                carriedWakes = folded.Wakes;
+                return true;
+            }
+
+            children = composition as KernelCompositionPlan.Start;
+            return children is not null;
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            var compositionFailure = FailureOfInput(error, input, transition.NextNode, expectedRevision);
+            var priorSides = transition.SideRecords;
+            transition = DurableCoordinator.ReviewEmbeddedKernelDecision(
+                expectedRevision,
+                transition.RunIdentity,
+                runOriginJson,
+                transition.StateElement,
+                transition.LoopIterations,
+                compositionFailure,
+                planNow);
+            if (priorSides is { Count: > 0 })
+            {
+                transition.Carry(priorSides);
+            }
+
+            return true;
+        }
+    }
+
+    private static WorkflowKernel.WaitSuccessor PlanDispatchWaitSuccessor(
+        KernelWaitHost host,
+        string tenant,
+        WorkflowKernel.Run run,
+        DurableCoordinator.EmbeddedKernelTransition transition,
+        string dispatchNode,
+        out string pool,
+        out EmbeddedWorkflowKernelService.EmbeddedPoolKernel? reservedKernel,
+        out Guid invocationId,
+        out Guid effectId,
+        out string effectScope)
+    {
+        pool = transition.TargetPool ?? host.Pool;
+        reservedKernel = null;
+        WorkflowKernel.StepLeaseClaim? reserved = null;
+        invocationId = transition.PreparedInvocationId ?? Guid.CreateVersion7();
+        effectId = invocationId;
+        string? stagedJson = string.IsNullOrEmpty(transition.StagedJson) ? null : transition.StagedJson;
+        CarrierIntent? carrier = host.Service is { } carrierHost && carrierHost.TryGetPoolKernel(pool, out var carrierTarget)
+            ? carrierHost.CarrierFor(carrierTarget, tenant, run, transition, continuation: true)
+            : null;
+        if (carrier is not null)
+        {
+            invocationId = carrier.Request.InvocationId;
+            effectId = invocationId;
+            effectScope = effectId.ToString("N");
+            return WorkflowKernel.WaitSuccessor.CarriedDispatch(
+                dispatchNode,
+                WorkflowKernel.InvocationId.From(invocationId),
+                pool,
+                carrier,
+                effectScope,
+                stagedJson);
+        }
+
+        if (host.CallerTransaction is null
+            && host.Service is { } service
+            && service.TryGetPoolKernel(pool, out var target)
+            && target.SlotTracker.TryReserve(1) == 1)
+        {
+            reservedKernel = target;
+            effectId = Guid.CreateVersion7();
+            reserved = new WorkflowKernel.StepLeaseClaim(
+                WorkflowKernel.WorkId.From(Guid.CreateVersion7()), WorkflowKernel.LeaseId.From(Guid.CreateVersion7()));
+        }
+
+        effectScope = effectId.ToString("N");
+        return WorkflowKernel.WaitSuccessor.Dispatch(
+            dispatchNode,
+            WorkflowKernel.InvocationId.From(invocationId),
+            reserved,
+            effectScope,
+            stagedJson,
+            pool);
+    }
+
     /// <summary>
     /// Gives a plan that ends the run as failed the first step of a rollback, when applied steps of the run are open. A run
     /// leaves a wait or a join in this way when the deadline of the next step passed.
@@ -639,7 +688,8 @@ internal static partial class EmbeddedWorkflowKernelStore
                 failed.LoopIterations,
                 FailureOfInput(error, plan.Input, node: null, plan.ExpectedRevision),
                 now);
-            return PlanKernelInput(host, plan.Tenant, plan.Run, plan.Input, plan.ExpectedRevision, runOriginJson, review)!;
+            return PlanKernelInput(host, plan.Tenant, plan.Run, plan.Input, plan.ExpectedRevision, runOriginJson, review)
+                ?? throw new InvalidOperationException("Failed to build review fallback plan after rollback planning error.");
         }
 
         if (step is not null)
@@ -684,42 +734,37 @@ internal static partial class EmbeddedWorkflowKernelStore
     /// </summary>
     private static KernelInputOutcome StartGrantedKernelStep(KernelInputPlan plan, WorkflowKernel.WaitInputResult result)
     {
-        try
+        using var slotScope = new InputPlanSlotScope(plan);
+        if (AppliedOf(result) is not { } applied)
         {
-            if (AppliedOf(result) is not { } applied)
-            {
-                return new KernelInputOutcome(result.Code, result, null, null, null);
-            }
-
-            var transition = plan.Transition;
-            if (applied.Lease is { } lease && plan.ReservedKernel is { } reservedKernel)
-            {
-                var payload = transition.CreatePayload(plan.Run, applied.Revision.Value, plan.InvocationId, plan.EffectId, plan.EffectScope!);
-                var grant = new AllocatedWorkGrant(
-                    plan.Tenant,
-                    plan.InvocationId,
-                    lease.Claim.Work.Value,
-                    lease.TakenAt,
-                    new AllocationLease(lease.Claim.Work.Value, lease.Claim.Lease.Value, lease.ExpiresAt, string.Empty))
-                {
-                    ResidentPayload = payload,
-                    KernelLease = true,
-                };
-                if (reservedKernel.DispatchWithAlreadyReservedSlot(grant))
-                {
-                    plan.ReservedKernel = null;
-                }
-            }
-
-            bool queued = transition.HasDispatch && transition.NextNode is not null && applied.Lease is null;
-            DateTimeOffset? wake = applied.BufferedSignal is not null ? applied.Now : applied.NextDeadline;
-            var outcome = new KernelAppliedTransitionOutcome(true, transition.NextIntent, plan.Pool, queued ? null : wake, queued);
-            return new KernelInputOutcome(result.Code, result, transition, applied.Now, new KernelWaitCommit(outcome, plan.RelayWake));
+            return new KernelInputOutcome(result.Code, result, null, null, null);
         }
-        finally
+
+        var transition = plan.Transition;
+        if (applied.Lease is { } lease && plan.ReservedKernel is { } reservedKernel)
         {
-            plan.ReleaseSlot();
+            var effectScope = plan.EffectScope ?? throw new InvalidOperationException("Granted dispatch is missing its effect scope.");
+            var payload = transition.CreatePayload(plan.Run, applied.Revision.Value, plan.InvocationId, plan.EffectId, effectScope);
+            var grant = new AllocatedWorkGrant(
+                plan.Tenant,
+                plan.InvocationId,
+                lease.Claim.Work.Value,
+                lease.TakenAt,
+                new AllocationLease(lease.Claim.Work.Value, lease.Claim.Lease.Value, lease.ExpiresAt, string.Empty))
+            {
+                ResidentPayload = payload,
+                KernelLease = true,
+            };
+            if (reservedKernel.DispatchWithAlreadyReservedSlot(grant))
+            {
+                plan.ReservedKernel = null;
+            }
         }
+
+        bool queued = transition.HasDispatch && transition.NextNode is not null && applied.Lease is null;
+        DateTimeOffset? wake = applied.BufferedSignal is not null ? applied.Now : applied.NextDeadline;
+        var outcome = new KernelAppliedTransitionOutcome(true, transition.NextIntent, plan.Pool, queued ? null : wake, queued);
+        return new KernelInputOutcome(result.Code, result, transition, applied.Now, new KernelWaitCommit(outcome, plan.RelayWake));
     }
 
     /// <summary>
@@ -738,53 +783,104 @@ internal static partial class EmbeddedWorkflowKernelStore
         bool waitForLock,
         CancellationToken cancellationToken)
     {
-        NpgsqlConnection? owned = host.CallerTransaction is null ? await host.DataSource.OpenConnectionAsync(cancellationToken) : null;
-        await using var disposeOwned = owned;
-        await using var ownedTransaction = owned is null ? null : await owned.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
-        NpgsqlTransaction tx = ownedTransaction ?? host.CallerTransaction!;
+        if (host.CallerTransaction is { } callerTx)
+        {
+            return await ApplyInputThenFollowOnCallerTxAsync(host, plan, waitForLock, callerTx, cancellationToken);
+        }
+
+        await using var scope = await WorkflowConnectionScope.OpenAsync(host.DataSource, cancellationToken);
+        await using var ownedTx = await scope.BeginRepeatableAttemptAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
+        var (result, followed) = await ExecuteInputThenFollowStepAsync(
+            host,
+            plan,
+            waitForLock,
+            ownedTx.Transaction,
+            internallyOwnedTransaction: true,
+            cancellationToken);
+        if (result.Code != WorkflowKernel.WaitInputCode.Applied)
+        {
+            await ownedTx.RollbackAsync(cancellationToken);
+            return new KernelInputOutcome(result.Code, result, null, null, null);
+        }
+
+        if (followed is not { Applied: true } appliedFollow)
+        {
+            await ownedTx.RollbackAsync(cancellationToken);
+            return new KernelInputOutcome(WorkflowKernel.WaitInputCode.Stale, null, null, null, null);
+        }
+
+        await FencedCommit.CommitAsync(ownedTx, cancellationToken);
+        await FlushRelayWakesAsync(plan.Children?.Wakes ?? plan.CarriedWakes, host.ReportWakeFailure);
+        return new KernelInputOutcome(result.Code, result, plan.Transition, result.Facts.Now, new KernelWaitCommit(appliedFollow, null));
+    }
+
+    private static async Task<KernelInputOutcome> ApplyInputThenFollowOnCallerTxAsync(
+        KernelWaitHost host,
+        KernelInputPlan plan,
+        bool waitForLock,
+        NpgsqlTransaction callerTx,
+        CancellationToken cancellationToken)
+    {
+        var (result, followed) = await ExecuteInputThenFollowStepAsync(
+            host,
+            plan,
+            waitForLock,
+            callerTx,
+            internallyOwnedTransaction: false,
+            cancellationToken);
+        if (result.Code != WorkflowKernel.WaitInputCode.Applied)
+        {
+            return new KernelInputOutcome(result.Code, result, null, null, null);
+        }
+
+        if (followed is not { Applied: true } appliedFollow)
+        {
+            throw new InvalidOperationException("The children or the rollback of the run could not start. Roll back the transaction.");
+        }
+
+        return new KernelInputOutcome(result.Code, result, plan.Transition, result.Facts.Now, new KernelWaitCommit(appliedFollow, null));
+    }
+
+    private static async Task<(WorkflowKernel.WaitInputResult Result, KernelAppliedTransitionOutcome? Followed)> ExecuteInputThenFollowStepAsync(
+        KernelWaitHost host,
+        KernelInputPlan plan,
+        bool waitForLock,
+        NpgsqlTransaction tx,
+        bool internallyOwnedTransaction,
+        CancellationToken cancellationToken)
+    {
         var options = new WorkflowKernel.WaitInputBatchOptions
         {
             Pool = host.Pool,
             WaitForLock = waitForLock,
             CallerTransaction = tx,
-            InternallyOwnedTransaction = ownedTransaction is not null,
+            InternallyOwnedTransaction = internallyOwnedTransaction,
         };
         var result = (await host.Kernel.ApplyWaitInputsAsync([plan.Input], options, cancellationToken))[0];
         if (result.Code != WorkflowKernel.WaitInputCode.Applied)
         {
-            if (ownedTransaction is not null)
-            {
-                await ownedTransaction.RollbackAsync(cancellationToken);
-            }
-
-            return new KernelInputOutcome(result.Code, result, null, null, null);
+            return (result, null);
         }
 
+        var childrenPlan = plan.Children;
         var followed = plan.Rollback is { } rollback
             ? await CommitKernelTransitionAsync(
                 host.Kernel, host.Pool, plan.Tenant, plan.Run, plan.ExpectedRevision + 1, claim: null, rollback.Transition, rollback.Marks, tx, cancellationToken,
                 rollback: rollback.Row, retryDelay: rollback.RetryDelay, carriers: host.Service)
             : await StartKernelChildrenAsync(
-                host.Kernel, null, host.ServiceSchema, host.Pool, plan.Tenant, plan.Run, plan.ExpectedRevision + 1, claim: null, plan.Children!, tx, cancellationToken,
+                host.Kernel,
+                null,
+                host.ServiceSchema,
+                host.Pool,
+                plan.Tenant,
+                plan.Run,
+                plan.ExpectedRevision + 1,
+                claim: null,
+                childrenPlan ?? throw new InvalidOperationException("Follow-up input plan requires either a rollback or child start."),
+                tx,
+                cancellationToken,
                 carriers: host.Service);
-        if (!followed.Applied)
-        {
-            if (ownedTransaction is null)
-            {
-                throw new InvalidOperationException("The children or the rollback of the run could not start. Roll back the transaction.");
-            }
-
-            await ownedTransaction.RollbackAsync(cancellationToken);
-            return new KernelInputOutcome(WorkflowKernel.WaitInputCode.Stale, null, null, null, null);
-        }
-
-        if (ownedTransaction is not null)
-        {
-            await ownedTransaction.CommitAsync(cancellationToken);
-            await FlushRelayWakesAsync(plan.Children?.Wakes ?? plan.CarriedWakes, host.ReportWakeFailure);
-        }
-
-        return new KernelInputOutcome(result.Code, result, plan.Transition, result.Facts.Now, new KernelWaitCommit(followed, null));
+        return (result, followed);
     }
 
     /// <summary>Wakes the relay for terminal messages that a commit wrote. A failure is reported and the relay sends the message later.</summary>

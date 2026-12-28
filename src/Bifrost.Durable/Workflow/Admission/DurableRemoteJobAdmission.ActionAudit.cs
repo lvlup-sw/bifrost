@@ -2,6 +2,7 @@ using System.Data;
 
 using Bifrost.Contracts;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -63,7 +64,8 @@ internal sealed partial class DurableRemoteJobAdmission
         }
 
         var intent = visit.Visit.Intent;
-        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         var audit = await PostgresAllocator.FindActionAuditAsync(transaction, intent, visit.Route.Pool, workId, decisionId, cancellationToken);
         return audit is null ? null : new(1, Receipt(job, intent, audit.Receipt), decisionId.ToString("N"), audit.Actor,

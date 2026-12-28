@@ -74,7 +74,8 @@ internal sealed partial class DurableRemoteJobAdmission
         var address = target.Visit.Intent.Address;
         return await transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, address.InvocationId, null,
             new RecoveryScope(address.Tenant, address.Scope),
-            (context, token) => this.StageWorkStopAsync(context, stopAccess, principal, job, address, workId, decisionId, expectedRevision, reason, token, handoff), cancellationToken);
+            (owner: this, stopAccess, principal, job, workId, decisionId, expectedRevision, reason, handoff, address),
+            static (state, context, token) => state.owner.StageWorkStopAsync(context, state.stopAccess, state.principal, state.job, state.address, state.workId, state.decisionId, state.expectedRevision, state.reason, token, state.handoff), cancellationToken);
     }
 
     private async Task<RemoteJobWorkStop> StageWorkStopAsync(

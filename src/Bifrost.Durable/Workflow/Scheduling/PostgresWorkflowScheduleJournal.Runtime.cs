@@ -5,7 +5,9 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
+using Bifrost.Collections;
 using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Scheduling;
 using Npgsql;
@@ -49,7 +51,8 @@ public sealed partial class PostgresWorkflowScheduleJournal
         var scope = Authorize(bindings, actor, command);
         await using var permit = await this.EnterRecoveryAsync(GetRecoveryScope(scope), RecoveryMutation.Ingress,
             command.RequestId, cancellationToken);
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         var receipt = await this.ApplyRuntimeAsync(transaction, bindings, scope, command, now, permit, cancellationToken);
         await CommitProtectedAsync(transaction, permit, cancellationToken);
@@ -103,8 +106,9 @@ public sealed partial class PostgresWorkflowScheduleJournal
             WHERE service = $1 AND tenant = $2 AND schedule_key = $3 AND request_id = $4
             """, connection, transaction);
         BindScope(replay, scope);
-        replay.Parameters.AddWithValue(command.RequestId);
-        replay.Parameters.AddWithValue(fingerprint);
+        PgParamBuilder.For(replay.Parameters)
+            .Uuid(command.RequestId)
+            .Text(fingerprint);
         if (await replay.ExecuteScalarAsync(cancellationToken) is string prior)
         {
             return prior.Length == 0 ? throw new InvalidOperationException("Calendar request ID was reused with different inputs.")
@@ -163,8 +167,9 @@ public sealed partial class PostgresWorkflowScheduleJournal
             VALUES ($1, $2, $3, $4, $5, $6)
             """, connection, transaction);
         BindScope(insert, scope);
-        insert.Parameters.AddWithValue(command.RequestId);
-        insert.Parameters.AddWithValue(fingerprint);
+        PgParamBuilder.For(insert.Parameters)
+            .Uuid(command.RequestId)
+            .Text(fingerprint);
         Json(insert, JsonSerializer.Serialize(receipt, CalendarCommandJson.Default.CalendarReceipt));
         await insert.ExecuteNonQueryAsync(cancellationToken);
         return receipt;
@@ -192,7 +197,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
         }
 
         var settings = new CalendarInputs(command.Template, binding.Projection.Normalize(command.Input),
-            [.. command.Weekdays.Select(item => new WeekdayInput(item.Key, binding.Projection.Normalize(item.Value)))],
+            [.. command.Weekdays.Select(binding, static (binding, item) => new WeekdayInput(item.Key, binding.Projection.Normalize(item.Value)))],
             [.. command.Exclusions.Distinct().Order().Select(date => date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))], command.RunNow);
         var generation = Math.Max(binding.Schedule.Generation, checked((current?.Schedule.Definition.Generation ?? 0) + 1));
         var definition = binding.Schedule with { Key = scope.Key, Generation = generation, Cadence = command.Cadence, TimeZone = command.TimeZone };

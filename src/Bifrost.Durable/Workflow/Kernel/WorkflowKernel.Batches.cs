@@ -12,6 +12,7 @@ using Bifrost.Durable.Allocation;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 using NpgsqlTypes;
@@ -109,30 +110,38 @@ internal abstract partial class WorkflowKernel
         bool resultsChecked = hasResults && results.All(static item => item is not null &&
             item.Disposition is >= BatchDisposition.Succeeded and <= BatchDisposition.ReviewRequired &&
             item.Reason is not { Length: > 512 } && item.Reason?.Contains('\0') != true);
-        var ids = hasResults ? results.Select(static item => item?.Id ?? Guid.Empty).ToArray() : null;
-        var dispositions = hasResults ? results.Select(static item => (short)(item?.Disposition ?? BatchDisposition.ReviewRequired)).ToArray() : null;
-        var values = hasResults
-            ? results.Select(static item => item is { Disposition: BatchDisposition.Succeeded } && item.Value.ValueKind != JsonValueKind.Undefined
-                ? item.Value.GetRawText() : null).ToArray()
-            : null;
-        var reasons = hasResults ? results.Select(static item => item?.Reason).ToArray() : null;
+        int length = hasResults ? results.Length : 0;
+        using var ids = PooledUnnestColumn<Guid>.Rent(length);
+        using var dispositions = PooledUnnestColumn<short>.Rent(length);
+        using var values = PooledUnnestColumn<string?>.Rent(length);
+        using var reasons = PooledUnnestColumn<string?>.Rent(length);
+        for (int index = 0; index < length; index++)
+        {
+            var item = results[index];
+            ids[index] = item?.Id ?? Guid.Empty;
+            dispositions[index] = (short)(item?.Disposition ?? BatchDisposition.ReviewRequired);
+            values[index] = item is { Disposition: BatchDisposition.Succeeded } && item.Value.ValueKind != JsonValueKind.Undefined
+                ? item.Value.GetRawText() : null;
+            reasons[index] = item?.Reason;
+        }
 
         await using var cmd = new NpgsqlCommand(SettleBatchGroupCallSql, transaction.Connection, transaction);
-        cmd.Parameters.Add(new NpgsqlParameter<string> { TypedValue = serviceSchema });
-        cmd.Parameters.Add(new NpgsqlParameter<string> { TypedValue = claim.Address.Tenant });
-        cmd.Parameters.Add(new NpgsqlParameter<string> { TypedValue = claim.Address.Scope });
-        cmd.Parameters.Add(new NpgsqlParameter<long> { TypedValue = claim.Address.Generation });
-        cmd.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = claim.Address.InvocationId });
-        cmd.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = claim.Work.Value });
-        cmd.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)claim.Outcome });
-        cmd.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = resultsChecked });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = (object?)ids ?? DBNull.Value });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Smallint, Value = (object?)dispositions ?? DBNull.Value });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = (object?)values ?? DBNull.Value });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = (object?)reasons ?? DBNull.Value });
-        cmd.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = retryGroupId });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Jsonb, Value = retryPayload });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = (object?)retention ?? DBNull.Value });
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(serviceSchema)
+            .Text(claim.Address.Tenant)
+            .Text(claim.Address.Scope)
+            .BigInt(claim.Address.Generation)
+            .Uuid(claim.Address.InvocationId)
+            .Uuid(claim.Work.Value)
+            .SmallInt((short)claim.Outcome)
+            .Bool(resultsChecked)
+            .OptionalArray(NpgsqlDbType.Uuid, ids, hasResults)
+            .OptionalArray(NpgsqlDbType.Smallint, dispositions, hasResults)
+            .OptionalArray(NpgsqlDbType.Text, values, hasResults)
+            .OptionalArray(NpgsqlDbType.Text, reasons, hasResults)
+            .Uuid(retryGroupId)
+            .Jsonb(retryPayload)
+            .Interval(retention);
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
         {

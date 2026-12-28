@@ -4,8 +4,10 @@
 // </copyright>
 // =============================================================================
 
-using System.Security.Cryptography;
+using System.Globalization;
 using System.Text;
+using Bifrost.Buffers;
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.Workflow.Kernel;
@@ -64,13 +66,29 @@ internal abstract partial class WorkflowKernel
     {
         var sb = new StringBuilder();
         sb.Append(bucketId).Append('|').Append(sourceEpoch).Append('|').Append(uncertainWorkCharges).Append('|').Append(stateJson);
-        foreach ((Guid writeId, long epoch, string payload) in writes.OrderBy(w => w.WriteId))
+        if (writes.Count > 0)
         {
-            sb.Append('|').Append(writeId.ToString("N")).Append(':').Append(epoch).Append(':').Append(payload);
+            var ordered = new (Guid WriteId, long Epoch, string Payload)[writes.Count];
+            for (int i = 0; i < writes.Count; i++)
+            {
+                ordered[i] = writes[i];
+            }
+
+            Array.Sort(ordered, CompareSnapshotWrites);
+            for (int i = 0; i < ordered.Length; i++)
+            {
+                var (writeId, epoch, payload) = ordered[i];
+                sb.Append('|').Append(writeId.ToString("N")).Append(':').Append(epoch).Append(':').Append(payload);
+            }
         }
 
-        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString())));
+        return Utf8Sha256.HexLower(sb.ToString());
     }
+
+    private static int CompareSnapshotWrites(
+        (Guid WriteId, long Epoch, string Payload) a,
+        (Guid WriteId, long Epoch, string Payload) b) =>
+        a.WriteId.CompareTo(b.WriteId);
 
     internal static async Task InitializeBucketAsync(
         NpgsqlTransaction tx,
@@ -81,22 +99,20 @@ internal abstract partial class WorkflowKernel
         CancellationToken ct = default)
     {
         NpgsqlConnection conn = RequireOpenConnection(tx);
-        await using (var dir = new NpgsqlCommand(
+        await using var dir = new NpgsqlCommand(
             """
             INSERT INTO bifrost_recovery_control.bucket_directory (bucket_id, owner_cell, epoch, phase)
             VALUES ($1, $2, 1, 0)
             ON CONFLICT (bucket_id) DO NOTHING
             """,
             conn,
-            tx))
-        {
-            dir.Parameters.AddWithValue(bucketId);
-            dir.Parameters.AddWithValue(ownerCell);
-            await dir.ExecuteNonQueryAsync(ct);
-        }
+            tx);
+        PgParamBuilder.For(dir.Parameters)
+            .Text(bucketId)
+            .Text(ownerCell);
+        await dir.ExecuteNonQueryAsync(ct);
 
-        string? recordedOwner;
-        await using (var checkDir = new NpgsqlCommand(
+        await using var checkDir = new NpgsqlCommand(
             """
             SELECT owner_cell
             FROM bifrost_recovery_control.bucket_directory
@@ -104,11 +120,9 @@ internal abstract partial class WorkflowKernel
             FOR SHARE
             """,
             conn,
-            tx))
-        {
-            checkDir.Parameters.AddWithValue(bucketId);
-            recordedOwner = await checkDir.ExecuteScalarAsync(ct) as string;
-        }
+            tx);
+        PgParamBuilder.For(checkDir.Parameters).Text(bucketId);
+        string? recordedOwner = await checkDir.ExecuteScalarAsync(ct) as string;
 
         if (recordedOwner is null || !string.Equals(recordedOwner, ownerCell, StringComparison.Ordinal))
         {
@@ -125,10 +139,11 @@ internal abstract partial class WorkflowKernel
             """,
             conn,
             tx);
-        gate.Parameters.AddWithValue(recordedOwner);
-        gate.Parameters.AddWithValue(bucketId);
-        gate.Parameters.AddWithValue(initialStateJson);
-        gate.Parameters.AddWithValue(uncertainWorkCharges);
+        PgParamBuilder.For(gate.Parameters)
+            .Text(recordedOwner)
+            .Text(bucketId)
+            .Text(initialStateJson)
+            .Int(uncertainWorkCharges);
         await gate.ExecuteNonQueryAsync(ct);
     }
 
@@ -145,21 +160,22 @@ internal abstract partial class WorkflowKernel
             """,
             RequireOpenConnection(tx),
             tx);
-        cmd.Parameters.AddWithValue(bucketId);
+        PgParamBuilder.For(cmd.Parameters).Text(bucketId);
         await using var r = await cmd.ExecuteReaderAsync(ct);
         if (!await r.ReadAsync(ct))
         {
             return null;
         }
 
+        var row = PgRowReader.Over(r);
         return new BucketDirectoryEntry(
-            r.GetString(0),
-            r.GetString(1),
-            r.GetInt64(2),
-            (BucketMovePhase)r.GetInt16(3),
-            await r.IsDBNullAsync(4, ct) ? null : r.GetString(4),
-            await r.IsDBNullAsync(5, ct) ? null : r.GetString(5),
-            await r.IsDBNullAsync(6, ct) ? null : r.GetString(6));
+            row.String(0),
+            row.String(1),
+            row.Int64(2),
+            (BucketMovePhase)row.Int16(3),
+            row.StringOrNull(4),
+            row.StringOrNull(5),
+            row.StringOrNull(6));
     }
 
     internal static async Task<BucketFencedWriteResult> BucketFencedWriteAsync(
@@ -175,15 +191,17 @@ internal abstract partial class WorkflowKernel
             "SELECT o_accepted, o_current_epoch, o_duplicate FROM bifrost_recovery_control.bucket_fenced_write($1, $2, $3, $4, $5)",
             RequireOpenConnection(tx),
             tx);
-        cmd.Parameters.AddWithValue(cellId);
-        cmd.Parameters.AddWithValue(bucketId);
-        cmd.Parameters.AddWithValue(expectedEpoch);
-        cmd.Parameters.AddWithValue(writeId);
-        cmd.Parameters.AddWithValue(payload);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(cellId)
+            .Text(bucketId)
+            .BigInt(expectedEpoch)
+            .Uuid(writeId)
+            .Text(payload);
 
         await using var r = await cmd.ExecuteReaderAsync(ct);
         await r.ReadAsync(ct);
-        return new BucketFencedWriteResult(r.GetBoolean(0), r.GetInt64(1), r.GetBoolean(2));
+        var row = PgRowReader.Over(r);
+        return new BucketFencedWriteResult(row.Boolean(0), row.Int64(1), row.Boolean(2));
     }
 
     internal static async Task<bool> PrepareBucketMoveAsync(
@@ -201,9 +219,10 @@ internal abstract partial class WorkflowKernel
             """,
             RequireOpenConnection(tx),
             tx);
-        cmd.Parameters.AddWithValue(bucketId);
-        cmd.Parameters.AddWithValue(expectedEpoch);
-        cmd.Parameters.AddWithValue(targetCell);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(bucketId)
+            .BigInt(expectedEpoch)
+            .Text(targetCell);
         return await cmd.ExecuteNonQueryAsync(ct) == 1;
     }
 
@@ -230,45 +249,80 @@ internal abstract partial class WorkflowKernel
         NpgsqlConnection sourceConn = RequireOpenConnection(sourceTx);
         NpgsqlConnection dirConn = RequireOpenConnection(directoryTx);
 
-        await using (var fence = new NpgsqlCommand(
+        await using var fence = new NpgsqlCommand(
             """
             UPDATE bifrost_recovery_control.local_bucket_gate
             SET accepting_writes = false, updated_at = clock_timestamp()
             WHERE cell_id = $1 AND bucket_id = $2 AND epoch = $3
             """,
             sourceConn,
-            sourceTx))
+            sourceTx);
+        PgParamBuilder.For(fence.Parameters)
+            .Text(sourceCell)
+            .Text(bucketId)
+            .BigInt(expectedEpoch);
+        if (await fence.ExecuteNonQueryAsync(ct) != 1)
         {
-            fence.Parameters.AddWithValue(sourceCell);
-            fence.Parameters.AddWithValue(bucketId);
-            fence.Parameters.AddWithValue(expectedEpoch);
-            if (await fence.ExecuteNonQueryAsync(ct) != 1)
-            {
-                throw new InvalidOperationException($"Cannot seal source gate for '{bucketId}' at epoch {expectedEpoch}.");
-            }
+            throw new InvalidOperationException($"Cannot seal source gate for '{bucketId}' at epoch {expectedEpoch}.");
         }
 
-        string stateJson;
-        int uncertainCharges;
-        await using (var readGate = new NpgsqlCommand(
+        var (stateJson, uncertainCharges) = await ReadSourceBucketGateSnapshotAsync(sourceConn, sourceTx, sourceCell, bucketId, ct);
+        var writes = await ReadBucketWriteLogEntriesAsync(sourceConn, sourceTx, bucketId, ct);
+        string digest = ComputeBucketSnapshotDigest(bucketId, expectedEpoch, stateJson, uncertainCharges, writes);
+
+        await using var updDir = new NpgsqlCommand(
+            """
+            UPDATE bifrost_recovery_control.bucket_directory
+            SET phase = 2, snapshot_digest = $3, updated_at = clock_timestamp()
+            WHERE bucket_id = $1 AND owner_cell = $4 AND epoch = $2 AND phase IN (1, 2)
+            """,
+            dirConn,
+            directoryTx);
+        PgParamBuilder.For(updDir.Parameters)
+            .Text(bucketId)
+            .BigInt(expectedEpoch)
+            .Text(digest)
+            .Text(sourceCell);
+        if (await updDir.ExecuteNonQueryAsync(ct) != 1)
+        {
+            throw new InvalidOperationException($"Cannot transition bucket directory '{bucketId}' to Sealed at epoch {expectedEpoch}.");
+        }
+
+        return new BucketSnapshotBundle(bucketId, expectedEpoch, stateJson, uncertainCharges, writes, digest);
+    }
+
+    private static async ValueTask<(string StateJson, int UncertainCharges)> ReadSourceBucketGateSnapshotAsync(
+        NpgsqlConnection sourceConn,
+        NpgsqlTransaction sourceTx,
+        string sourceCell,
+        string bucketId,
+        CancellationToken ct)
+    {
+        await using var readGate = new NpgsqlCommand(
             """
             SELECT state_payload::text, uncertain_work_charges
             FROM bifrost_recovery_control.local_bucket_gate
             WHERE cell_id = $1 AND bucket_id = $2
             """,
             sourceConn,
-            sourceTx))
-        {
-            readGate.Parameters.AddWithValue(sourceCell);
-            readGate.Parameters.AddWithValue(bucketId);
-            await using var r = await readGate.ExecuteReaderAsync(ct);
-            await r.ReadAsync(ct);
-            stateJson = r.GetString(0);
-            uncertainCharges = r.GetInt32(1);
-        }
+            sourceTx);
+        PgParamBuilder.For(readGate.Parameters)
+            .Text(sourceCell)
+            .Text(bucketId);
+        await using var r = await readGate.ExecuteReaderAsync(ct);
+        await r.ReadAsync(ct);
+        var row = PgRowReader.Over(r);
+        return (row.String(0), row.Int32(1));
+    }
 
+    private static async ValueTask<List<(Guid WriteId, long Epoch, string Payload)>> ReadBucketWriteLogEntriesAsync(
+        NpgsqlConnection sourceConn,
+        NpgsqlTransaction sourceTx,
+        string bucketId,
+        CancellationToken ct)
+    {
         var writes = new List<(Guid, long, string)>();
-        await using (var readLog = new NpgsqlCommand(
+        await using var readLog = new NpgsqlCommand(
             """
             SELECT write_id, epoch, payload
             FROM bifrost_recovery_control.bucket_write_log
@@ -276,38 +330,16 @@ internal abstract partial class WorkflowKernel
             ORDER BY write_id ASC
             """,
             sourceConn,
-            sourceTx))
+            sourceTx);
+        PgParamBuilder.For(readLog.Parameters).Text(bucketId);
+        await using var r = await readLog.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
         {
-            readLog.Parameters.AddWithValue(bucketId);
-            await using var r = await readLog.ExecuteReaderAsync(ct);
-            while (await r.ReadAsync(ct))
-            {
-                writes.Add((r.GetGuid(0), r.GetInt64(1), r.GetString(2)));
-            }
+            var row = PgRowReader.Over(r);
+            writes.Add((row.Guid(0), row.Int64(1), row.String(2)));
         }
 
-        string digest = ComputeBucketSnapshotDigest(bucketId, expectedEpoch, stateJson, uncertainCharges, writes);
-
-        await using (var updDir = new NpgsqlCommand(
-            """
-            UPDATE bifrost_recovery_control.bucket_directory
-            SET phase = 2, snapshot_digest = $3, updated_at = clock_timestamp()
-            WHERE bucket_id = $1 AND owner_cell = $4 AND epoch = $2 AND phase IN (1, 2)
-            """,
-            dirConn,
-            directoryTx))
-        {
-            updDir.Parameters.AddWithValue(bucketId);
-            updDir.Parameters.AddWithValue(expectedEpoch);
-            updDir.Parameters.AddWithValue(digest);
-            updDir.Parameters.AddWithValue(sourceCell);
-            if (await updDir.ExecuteNonQueryAsync(ct) != 1)
-            {
-                throw new InvalidOperationException($"Cannot transition bucket directory '{bucketId}' to Sealed at epoch {expectedEpoch}.");
-            }
-        }
-
-        return new BucketSnapshotBundle(bucketId, expectedEpoch, stateJson, uncertainCharges, writes, digest);
+        return writes;
     }
 
     /// <summary>
@@ -334,35 +366,7 @@ internal abstract partial class WorkflowKernel
             throw new InvalidOperationException("Bucket snapshot digest verification failed during Copy.");
         }
 
-        string dirOwner;
-        long dirEpoch;
-        BucketMovePhase dirPhase;
-        string? dirTarget;
-        string? dirDigest;
-        await using (var lockDir = new NpgsqlCommand(
-            """
-            SELECT owner_cell, epoch, phase, target_cell, snapshot_digest
-            FROM bifrost_recovery_control.bucket_directory
-            WHERE bucket_id = $1
-            FOR UPDATE
-            """,
-            dirConn,
-            directoryTx))
-        {
-            lockDir.Parameters.AddWithValue(bundle.BucketId);
-            await using var r = await lockDir.ExecuteReaderAsync(ct);
-            if (!await r.ReadAsync(ct))
-            {
-                throw new InvalidOperationException($"Bucket '{bundle.BucketId}' does not exist in directory.");
-            }
-
-            dirOwner = r.GetString(0);
-            dirEpoch = r.GetInt64(1);
-            dirPhase = (BucketMovePhase)r.GetInt16(2);
-            dirTarget = await r.IsDBNullAsync(3, ct) ? null : r.GetString(3);
-            dirDigest = await r.IsDBNullAsync(4, ct) ? null : r.GetString(4);
-        }
-
+        var (dirOwner, dirEpoch, dirPhase, dirTarget, dirDigest) = await LockBucketDirectoryForCopyAsync(dirConn, directoryTx, bundle.BucketId, ct);
         long expectedTargetEpoch = bundle.SourceEpoch + 1;
         if (dirEpoch == expectedTargetEpoch &&
             string.Equals(dirOwner, targetCell, StringComparison.Ordinal) &&
@@ -380,8 +384,81 @@ internal abstract partial class WorkflowKernel
                 $"Stale or mismatched Copy for bucket '{bundle.BucketId}' at source epoch {bundle.SourceEpoch} (directory epoch {dirEpoch}, phase {dirPhase}).");
         }
 
-        bool gateAlreadyCopied = false;
-        await using (var lockGate = new NpgsqlCommand(
+        bool gateAlreadyCopied = await CheckTargetGateCopyStateAsync(
+            targetConn,
+            targetTx,
+            targetCell,
+            bundle,
+            dirPhase,
+            expectedTargetEpoch,
+            ct);
+        if (!gateAlreadyCopied)
+        {
+            await StageCopiedTargetGateAndResetLogAsync(targetConn, targetTx, targetCell, bundle, expectedTargetEpoch, ct);
+        }
+
+        await CopyBucketWriteLogEntriesAsync(targetConn, targetTx, targetCell, bundle, ct);
+
+        await using var updDir = new NpgsqlCommand(
+            """
+            UPDATE bifrost_recovery_control.bucket_directory
+            SET phase = 3, updated_at = clock_timestamp()
+            WHERE bucket_id = $1 AND epoch = $2 AND phase IN (2, 3) AND target_cell = $4 AND snapshot_digest = $3
+            """,
+            dirConn,
+            directoryTx);
+        PgParamBuilder.For(updDir.Parameters)
+            .Text(bundle.BucketId)
+            .BigInt(bundle.SourceEpoch)
+            .Text(bundle.SnapshotDigest)
+            .Text(targetCell);
+        if (await updDir.ExecuteNonQueryAsync(ct) != 1)
+        {
+            throw new InvalidOperationException($"Cannot transition bucket directory '{bundle.BucketId}' to Copied.");
+        }
+    }
+
+    private static async ValueTask<(string Owner, long Epoch, BucketMovePhase Phase, string? Target, string? Digest)> LockBucketDirectoryForCopyAsync(
+        NpgsqlConnection dirConn,
+        NpgsqlTransaction directoryTx,
+        string bucketId,
+        CancellationToken ct)
+    {
+        await using var lockDir = new NpgsqlCommand(
+            """
+            SELECT owner_cell, epoch, phase, target_cell, snapshot_digest
+            FROM bifrost_recovery_control.bucket_directory
+            WHERE bucket_id = $1
+            FOR UPDATE
+            """,
+            dirConn,
+            directoryTx);
+        PgParamBuilder.For(lockDir.Parameters).Text(bucketId);
+        await using var r = await lockDir.ExecuteReaderAsync(ct);
+        if (!await r.ReadAsync(ct))
+        {
+            throw new InvalidOperationException($"Bucket '{bucketId}' does not exist in directory.");
+        }
+
+        var row = PgRowReader.Over(r);
+        return (
+            row.String(0),
+            row.Int64(1),
+            (BucketMovePhase)row.Int16(2),
+            row.StringOrNull(3),
+            row.StringOrNull(4));
+    }
+
+    private static async ValueTask<bool> CheckTargetGateCopyStateAsync(
+        NpgsqlConnection targetConn,
+        NpgsqlTransaction targetTx,
+        string targetCell,
+        BucketSnapshotBundle bundle,
+        BucketMovePhase dirPhase,
+        long expectedTargetEpoch,
+        CancellationToken ct)
+    {
+        await using var lockGate = new NpgsqlCommand(
             """
             SELECT epoch, accepting_writes, snapshot_digest
             FROM bifrost_recovery_control.local_bucket_gate
@@ -389,68 +466,83 @@ internal abstract partial class WorkflowKernel
             FOR UPDATE
             """,
             targetConn,
-            targetTx))
+            targetTx);
+        PgParamBuilder.For(lockGate.Parameters)
+            .Text(targetCell)
+            .Text(bundle.BucketId);
+        await using var r = await lockGate.ExecuteReaderAsync(ct);
+        if (!await r.ReadAsync(ct))
         {
-            lockGate.Parameters.AddWithValue(targetCell);
-            lockGate.Parameters.AddWithValue(bundle.BucketId);
-            await using var r = await lockGate.ExecuteReaderAsync(ct);
-            if (await r.ReadAsync(ct))
-            {
-                long existingEpoch = r.GetInt64(0);
-                bool existingOpen = r.GetBoolean(1);
-                string? existingDigest = await r.IsDBNullAsync(2, ct) ? null : r.GetString(2);
-                if (existingOpen || existingEpoch > expectedTargetEpoch)
-                {
-                    throw new InvalidOperationException(
-                        $"Target gate for '{bundle.BucketId}' on '{targetCell}' is active or newer (epoch {existingEpoch}, accepting {existingOpen}).");
-                }
-
-                gateAlreadyCopied = dirPhase == BucketMovePhase.Copied &&
-                    existingEpoch == expectedTargetEpoch &&
-                    string.Equals(existingDigest, bundle.SnapshotDigest, StringComparison.Ordinal);
-            }
+            return false;
         }
 
-        if (!gateAlreadyCopied)
+        var row = PgRowReader.Over(r);
+        long existingEpoch = row.Int64(0);
+        bool existingOpen = row.Boolean(1);
+        string? existingDigest = row.StringOrNull(2);
+        if (existingOpen || existingEpoch > expectedTargetEpoch)
         {
-            await using (var upsertGate = new NpgsqlCommand(
-                """
-                INSERT INTO bifrost_recovery_control.local_bucket_gate
-                    (cell_id, bucket_id, epoch, accepting_writes, snapshot_digest, state_payload, uncertain_work_charges)
-                VALUES ($1, $2, $3, false, $4, $5::jsonb, $6)
-                ON CONFLICT (cell_id, bucket_id) DO UPDATE
-                    SET epoch = EXCLUDED.epoch,
-                        accepting_writes = false,
-                        snapshot_digest = EXCLUDED.snapshot_digest,
-                        state_payload = EXCLUDED.state_payload,
-                        uncertain_work_charges = EXCLUDED.uncertain_work_charges,
-                        updated_at = clock_timestamp()
-                WHERE NOT bifrost_recovery_control.local_bucket_gate.accepting_writes
-                  AND bifrost_recovery_control.local_bucket_gate.epoch <= EXCLUDED.epoch
-                """,
-                targetConn,
-                targetTx))
-            {
-                upsertGate.Parameters.AddWithValue(targetCell);
-                upsertGate.Parameters.AddWithValue(bundle.BucketId);
-                upsertGate.Parameters.AddWithValue(expectedTargetEpoch);
-                upsertGate.Parameters.AddWithValue(bundle.SnapshotDigest);
-                upsertGate.Parameters.AddWithValue(bundle.StateJson);
-                upsertGate.Parameters.AddWithValue(bundle.UncertainWorkCharges);
-                if (await upsertGate.ExecuteNonQueryAsync(ct) != 1)
-                {
-                    throw new InvalidOperationException($"Refused to overwrite active or newer target gate for '{bundle.BucketId}'.");
-                }
-            }
-
-            await using var clearLog = new NpgsqlCommand(
-                "DELETE FROM bifrost_recovery_control.bucket_write_log WHERE bucket_id = $1",
-                targetConn,
-                targetTx);
-            clearLog.Parameters.AddWithValue(bundle.BucketId);
-            await clearLog.ExecuteNonQueryAsync(ct);
+            throw new InvalidOperationException(
+                $"Target gate for '{bundle.BucketId}' on '{targetCell}' is active or newer (epoch {existingEpoch}, accepting {existingOpen}).");
         }
 
+        return dirPhase == BucketMovePhase.Copied &&
+            existingEpoch == expectedTargetEpoch &&
+            string.Equals(existingDigest, bundle.SnapshotDigest, StringComparison.Ordinal);
+    }
+
+    private static async ValueTask StageCopiedTargetGateAndResetLogAsync(
+        NpgsqlConnection targetConn,
+        NpgsqlTransaction targetTx,
+        string targetCell,
+        BucketSnapshotBundle bundle,
+        long expectedTargetEpoch,
+        CancellationToken ct)
+    {
+        await using var upsertGate = new NpgsqlCommand(
+            """
+            INSERT INTO bifrost_recovery_control.local_bucket_gate
+                (cell_id, bucket_id, epoch, accepting_writes, snapshot_digest, state_payload, uncertain_work_charges)
+            VALUES ($1, $2, $3, false, $4, $5::jsonb, $6)
+            ON CONFLICT (cell_id, bucket_id) DO UPDATE
+                SET epoch = EXCLUDED.epoch,
+                    accepting_writes = false,
+                    snapshot_digest = EXCLUDED.snapshot_digest,
+                    state_payload = EXCLUDED.state_payload,
+                    uncertain_work_charges = EXCLUDED.uncertain_work_charges,
+                    updated_at = clock_timestamp()
+            WHERE NOT bifrost_recovery_control.local_bucket_gate.accepting_writes
+              AND bifrost_recovery_control.local_bucket_gate.epoch <= EXCLUDED.epoch
+            """,
+            targetConn,
+            targetTx);
+        PgParamBuilder.For(upsertGate.Parameters)
+            .Text(targetCell)
+            .Text(bundle.BucketId)
+            .BigInt(expectedTargetEpoch)
+            .Text(bundle.SnapshotDigest)
+            .Text(bundle.StateJson)
+            .Int(bundle.UncertainWorkCharges);
+        if (await upsertGate.ExecuteNonQueryAsync(ct) != 1)
+        {
+            throw new InvalidOperationException($"Refused to overwrite active or newer target gate for '{bundle.BucketId}'.");
+        }
+
+        await using var clearLog = new NpgsqlCommand(
+            "DELETE FROM bifrost_recovery_control.bucket_write_log WHERE bucket_id = $1",
+            targetConn,
+            targetTx);
+        PgParamBuilder.For(clearLog.Parameters).Text(bundle.BucketId);
+        await clearLog.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async ValueTask CopyBucketWriteLogEntriesAsync(
+        NpgsqlConnection targetConn,
+        NpgsqlTransaction targetTx,
+        string targetCell,
+        BucketSnapshotBundle bundle,
+        CancellationToken ct)
+    {
         foreach ((Guid writeId, long epoch, string payload) in bundle.Writes)
         {
             await using var insLog = new NpgsqlCommand(
@@ -461,29 +553,13 @@ internal abstract partial class WorkflowKernel
                 """,
                 targetConn,
                 targetTx);
-            insLog.Parameters.AddWithValue(bundle.BucketId);
-            insLog.Parameters.AddWithValue(writeId);
-            insLog.Parameters.AddWithValue(targetCell);
-            insLog.Parameters.AddWithValue(epoch);
-            insLog.Parameters.AddWithValue(payload);
+            PgParamBuilder.For(insLog.Parameters)
+                .Text(bundle.BucketId)
+                .Uuid(writeId)
+                .Text(targetCell)
+                .BigInt(epoch)
+                .Text(payload);
             await insLog.ExecuteNonQueryAsync(ct);
-        }
-
-        await using var updDir = new NpgsqlCommand(
-            """
-            UPDATE bifrost_recovery_control.bucket_directory
-            SET phase = 3, updated_at = clock_timestamp()
-            WHERE bucket_id = $1 AND epoch = $2 AND phase IN (2, 3) AND target_cell = $4 AND snapshot_digest = $3
-            """,
-            dirConn,
-            directoryTx);
-        updDir.Parameters.AddWithValue(bundle.BucketId);
-        updDir.Parameters.AddWithValue(bundle.SourceEpoch);
-        updDir.Parameters.AddWithValue(bundle.SnapshotDigest);
-        updDir.Parameters.AddWithValue(targetCell);
-        if (await updDir.ExecuteNonQueryAsync(ct) != 1)
-        {
-            throw new InvalidOperationException($"Cannot transition bucket directory '{bundle.BucketId}' to Copied.");
         }
     }
 
@@ -502,16 +578,18 @@ internal abstract partial class WorkflowKernel
             "SELECT o_decided, o_epoch, o_owner FROM bifrost_recovery_control.bucket_move_cas_decide($1, $2, $3, $4)",
             RequireOpenConnection(directoryTx),
             directoryTx);
-        cmd.Parameters.AddWithValue(bucketId);
-        cmd.Parameters.AddWithValue(expectedEpoch);
-        cmd.Parameters.AddWithValue(expectedTargetCell);
-        cmd.Parameters.AddWithValue(snapshotDigest);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(bucketId)
+            .BigInt(expectedEpoch)
+            .Text(expectedTargetCell)
+            .Text(snapshotDigest);
 
         await using var r = await cmd.ExecuteReaderAsync(ct);
         await r.ReadAsync(ct);
-        bool decided = r.GetBoolean(0);
-        long epoch = r.GetInt64(1);
-        string owner = r.GetString(2);
+        var row = PgRowReader.Over(r);
+        bool decided = row.Boolean(0);
+        long epoch = row.Int64(1);
+        string owner = row.String(2);
         CommittedMoveReceipt? receipt = decided
             ? new CommittedMoveReceipt(bucketId, owner, epoch)
             : null;
@@ -535,51 +613,23 @@ internal abstract partial class WorkflowKernel
         NpgsqlConnection targetConn = RequireOpenConnection(targetTx);
         NpgsqlConnection dirConn = RequireOpenConnection(directoryTx);
 
-        await using (var lockDir = new NpgsqlCommand(
-            """
-            SELECT owner_cell, epoch, phase
-            FROM bifrost_recovery_control.bucket_directory
-            WHERE bucket_id = $1
-            FOR UPDATE
-            """,
-            dirConn,
-            directoryTx))
-        {
-            lockDir.Parameters.AddWithValue(bucketId);
-            await using var r = await lockDir.ExecuteReaderAsync(ct);
-            if (!await r.ReadAsync(ct))
-            {
-                throw new InvalidOperationException($"Bucket '{bucketId}' does not exist in directory.");
-            }
+        await VerifyDirectoryAuthorityForEnableAsync(dirConn, directoryTx, bucketId, targetCell, newEpoch, ct);
 
-            string recordedOwner = r.GetString(0);
-            long recordedEpoch = r.GetInt64(1);
-            BucketMovePhase recordedPhase = (BucketMovePhase)r.GetInt16(2);
-            if (!string.Equals(recordedOwner, targetCell, StringComparison.Ordinal) ||
-                recordedEpoch != newEpoch ||
-                recordedPhase is not (BucketMovePhase.Decided or BucketMovePhase.Active))
-            {
-                throw new InvalidOperationException(
-                    $"Directory authority mismatch when enabling '{bucketId}' on '{targetCell}' at epoch {newEpoch} (owner '{recordedOwner}', epoch {recordedEpoch}, phase {recordedPhase}).");
-            }
-        }
-
-        await using (var open = new NpgsqlCommand(
+        await using var open = new NpgsqlCommand(
             """
             UPDATE bifrost_recovery_control.local_bucket_gate
             SET accepting_writes = true, updated_at = clock_timestamp()
             WHERE cell_id = $1 AND bucket_id = $2 AND epoch = $3
             """,
             targetConn,
-            targetTx))
+            targetTx);
+        PgParamBuilder.For(open.Parameters)
+            .Text(targetCell)
+            .Text(bucketId)
+            .BigInt(newEpoch);
+        if (await open.ExecuteNonQueryAsync(ct) != 1)
         {
-            open.Parameters.AddWithValue(targetCell);
-            open.Parameters.AddWithValue(bucketId);
-            open.Parameters.AddWithValue(newEpoch);
-            if (await open.ExecuteNonQueryAsync(ct) != 1)
-            {
-                throw new InvalidOperationException($"Cannot enable target gate for '{bucketId}' at epoch {newEpoch}.");
-            }
+            throw new InvalidOperationException($"Cannot enable target gate for '{bucketId}' at epoch {newEpoch}.");
         }
 
         await using var updDir = new NpgsqlCommand(
@@ -590,12 +640,50 @@ internal abstract partial class WorkflowKernel
             """,
             dirConn,
             directoryTx);
-        updDir.Parameters.AddWithValue(bucketId);
-        updDir.Parameters.AddWithValue(targetCell);
-        updDir.Parameters.AddWithValue(newEpoch);
+        PgParamBuilder.For(updDir.Parameters)
+            .Text(bucketId)
+            .Text(targetCell)
+            .BigInt(newEpoch);
         if (await updDir.ExecuteNonQueryAsync(ct) != 1)
         {
             throw new InvalidOperationException($"Cannot finalize bucket directory '{bucketId}' to Active at epoch {newEpoch}.");
+        }
+    }
+
+    private static async ValueTask VerifyDirectoryAuthorityForEnableAsync(
+        NpgsqlConnection dirConn,
+        NpgsqlTransaction directoryTx,
+        string bucketId,
+        string targetCell,
+        long newEpoch,
+        CancellationToken ct)
+    {
+        await using var lockDir = new NpgsqlCommand(
+            """
+            SELECT owner_cell, epoch, phase
+            FROM bifrost_recovery_control.bucket_directory
+            WHERE bucket_id = $1
+            FOR UPDATE
+            """,
+            dirConn,
+            directoryTx);
+        PgParamBuilder.For(lockDir.Parameters).Text(bucketId);
+        await using var r = await lockDir.ExecuteReaderAsync(ct);
+        if (!await r.ReadAsync(ct))
+        {
+            throw new InvalidOperationException($"Bucket '{bucketId}' does not exist in directory.");
+        }
+
+        var row = PgRowReader.Over(r);
+        string recordedOwner = row.String(0);
+        long recordedEpoch = row.Int64(1);
+        BucketMovePhase recordedPhase = (BucketMovePhase)row.Int16(2);
+        if (!string.Equals(recordedOwner, targetCell, StringComparison.Ordinal) ||
+            recordedEpoch != newEpoch ||
+            recordedPhase is not (BucketMovePhase.Decided or BucketMovePhase.Active))
+        {
+            throw new InvalidOperationException(
+                $"Directory authority mismatch when enabling '{bucketId}' on '{targetCell}' at epoch {newEpoch} (owner '{recordedOwner}', epoch {recordedEpoch}, phase {recordedPhase}).");
         }
     }
 
@@ -644,27 +732,90 @@ internal abstract partial class WorkflowKernel
         NpgsqlConnection promotedConn = RequireOpenConnection(promotedDbTx);
         NpgsqlConnection dirConn = RequireOpenConnection(directoryTx);
 
-        bool inRecovery;
-        string currentLsn;
-        await using (var recCheck = new NpgsqlCommand(
-            "SELECT pg_is_in_recovery(), CASE WHEN pg_is_in_recovery() THEN COALESCE(pg_last_wal_replay_lsn()::text, '') ELSE pg_current_wal_lsn()::text END",
-            promotedConn,
-            promotedDbTx))
-        {
-            await using var r = await recCheck.ExecuteReaderAsync(ct);
-            await r.ReadAsync(ct);
-            inRecovery = r.GetBoolean(0);
-            currentLsn = r.GetString(1);
-        }
-
+        var (inRecovery, currentLsn) = await ReadPromotedReplicaWalStateAsync(promotedConn, promotedDbTx, ct);
         if (inRecovery)
         {
             return new BucketRecoveryResult(false, 0, uncertainPhysicalWorkCount, "Database is still a read-only standby in recovery.");
         }
 
-        string previousOwner;
-        long currentDirEpoch;
-        await using (var lockDir = new NpgsqlCommand(
+        var (previousOwner, currentDirEpoch) = await LockBucketOwnerAndEpochAsync(dirConn, directoryTx, bucketId, ct);
+        var replayed = await TryReplayBucketPromotionReceiptAsync(
+            promotedConn,
+            promotedDbTx,
+            dirConn,
+            directoryTx,
+            bucketId,
+            promotedCell,
+            previousOwner,
+            currentDirEpoch,
+            uncertainPhysicalWorkCount,
+            promotionId,
+            ct);
+        if (replayed is not null)
+        {
+            return replayed;
+        }
+
+        var (preservedStateJson, preservedCharges) = await ReadPreservedBucketGateStateAsync(
+            promotedConn,
+            promotedDbTx,
+            bucketId,
+            previousOwner,
+            promotedCell,
+            ct);
+        int totalCharges = checked(preservedCharges + uncertainPhysicalWorkCount);
+        string effectiveStateJson = preservedStateJson ?? "{}";
+
+        long nextEpoch = await AdvanceBucketDirectoryForPromotionAsync(dirConn, directoryTx, bucketId, promotedCell, currentLsn, ct);
+        await ConvergePromotedBucketGateAsync(
+            promotedConn,
+            promotedDbTx,
+            bucketId,
+            promotedCell,
+            nextEpoch,
+            effectiveStateJson,
+            totalCharges,
+            ct);
+
+        int remainingCharges = await ReadBucketUncertainChargesAsync(promotedDbTx, promotedCell, bucketId, ct);
+        string effectivePromotionId = promotionId ?? $"auto:{promotedCell}:{uncertainPhysicalWorkCount}:from:{previousOwner}:{currentDirEpoch}";
+        await InsertBucketPromotionReceiptAsync(
+            dirConn,
+            directoryTx,
+            bucketId,
+            effectivePromotionId,
+            promotedCell,
+            nextEpoch,
+            remainingCharges,
+            uncertainPhysicalWorkCount,
+            effectiveStateJson,
+            ct);
+
+        return new BucketRecoveryResult(true, nextEpoch, remainingCharges, null);
+    }
+
+    private static async ValueTask<(bool InRecovery, string CurrentLsn)> ReadPromotedReplicaWalStateAsync(
+        NpgsqlConnection promotedConn,
+        NpgsqlTransaction promotedDbTx,
+        CancellationToken ct)
+    {
+        await using var recCheck = new NpgsqlCommand(
+            "SELECT pg_is_in_recovery(), CASE WHEN pg_is_in_recovery() THEN COALESCE(pg_last_wal_replay_lsn()::text, '') ELSE pg_current_wal_lsn()::text END",
+            promotedConn,
+            promotedDbTx);
+        await using var r = await recCheck.ExecuteReaderAsync(ct);
+        await r.ReadAsync(ct);
+        var row = PgRowReader.Over(r);
+        return (row.Boolean(0), row.String(1));
+    }
+
+    private static async ValueTask<(string PreviousOwner, long CurrentDirEpoch)> LockBucketOwnerAndEpochAsync(
+        NpgsqlConnection dirConn,
+        NpgsqlTransaction directoryTx,
+        string bucketId,
+        CancellationToken ct)
+    {
+        await using var lockDir = new NpgsqlCommand(
             """
             SELECT owner_cell, epoch
             FROM bifrost_recovery_control.bucket_directory
@@ -672,124 +823,194 @@ internal abstract partial class WorkflowKernel
             FOR UPDATE
             """,
             dirConn,
-            directoryTx))
+            directoryTx);
+        PgParamBuilder.For(lockDir.Parameters).Text(bucketId);
+        await using var r = await lockDir.ExecuteReaderAsync(ct);
+        if (!await r.ReadAsync(ct))
         {
-            lockDir.Parameters.AddWithValue(bucketId);
-            await using var r = await lockDir.ExecuteReaderAsync(ct);
-            if (!await r.ReadAsync(ct))
-            {
-                throw new InvalidOperationException($"Bucket '{bucketId}' does not exist in directory.");
-            }
-
-            previousOwner = r.GetString(0);
-            currentDirEpoch = r.GetInt64(1);
+            throw new InvalidOperationException($"Bucket '{bucketId}' does not exist in directory.");
         }
 
+        var row = PgRowReader.Over(r);
+        return (row.String(0), row.Int64(1));
+    }
+
+    private static async ValueTask<BucketRecoveryResult?> TryReplayBucketPromotionReceiptAsync(
+        NpgsqlConnection promotedConn,
+        NpgsqlTransaction promotedDbTx,
+        NpgsqlConnection dirConn,
+        NpgsqlTransaction directoryTx,
+        string bucketId,
+        string promotedCell,
+        string previousOwner,
+        long currentDirEpoch,
+        int uncertainPhysicalWorkCount,
+        string? promotionId,
+        CancellationToken ct)
+    {
         if (promotionId is not null)
         {
-            string? recordedCell = null;
-            long recordedEpoch = 0;
-            int recordedRemaining = 0;
-            int recordedAdded = 0;
-            string recordedStateJson = "{}";
-            await using (var checkReceipt = new NpgsqlCommand(
-                """
-                SELECT promoted_cell, active_epoch, uncertain_work_charges_remaining, added_charges, preserved_state::text
-                FROM bifrost_recovery_control.bucket_promotion_receipt
-                WHERE bucket_id = $1 AND promotion_id = $2
-                """,
+            return await TryReplayExplicitPromotionReceiptAsync(
+                promotedConn,
+                promotedDbTx,
                 dirConn,
-                directoryTx))
-            {
-                checkReceipt.Parameters.AddWithValue(bucketId);
-                checkReceipt.Parameters.AddWithValue(promotionId);
-                await using var r = await checkReceipt.ExecuteReaderAsync(ct);
-                if (await r.ReadAsync(ct))
-                {
-                    recordedCell = r.GetString(0);
-                    recordedEpoch = r.GetInt64(1);
-                    recordedRemaining = r.GetInt32(2);
-                    recordedAdded = r.GetInt32(3);
-                    recordedStateJson = r.GetString(4);
-                }
-            }
-
-            if (recordedCell is not null)
-            {
-                if (!string.Equals(recordedCell, promotedCell, StringComparison.Ordinal))
-                {
-                    throw new InvalidOperationException(
-                        $"Promotion identity '{promotionId}' for bucket '{bucketId}' is already bound to '{recordedCell}'.");
-                }
-
-                if (recordedAdded != uncertainPhysicalWorkCount)
-                {
-                    throw new InvalidOperationException(
-                        $"Promotion identity '{promotionId}' for bucket '{bucketId}' conflicts with uncertain charge count {uncertainPhysicalWorkCount} (recorded {recordedAdded}).");
-                }
-
-                await ConvergePromotedBucketGateAsync(
-                    promotedConn,
-                    promotedDbTx,
-                    bucketId,
-                    promotedCell,
-                    recordedEpoch,
-                    recordedStateJson,
-                    recordedRemaining,
-                    ct);
-                return new BucketRecoveryResult(true, recordedEpoch, recordedRemaining, null);
-            }
+                directoryTx,
+                bucketId,
+                promotedCell,
+                uncertainPhysicalWorkCount,
+                promotionId,
+                ct);
         }
-        else if (string.Equals(previousOwner, promotedCell, StringComparison.Ordinal))
+
+        if (string.Equals(previousOwner, promotedCell, StringComparison.Ordinal))
         {
-            string autoPrefix = $"auto:{promotedCell}:{uncertainPhysicalWorkCount}:";
-            long? autoEpoch = null;
-            int autoRemaining = 0;
-            string autoStateJson = "{}";
-            await using (var checkAuto = new NpgsqlCommand(
-                """
-                SELECT active_epoch, uncertain_work_charges_remaining, preserved_state::text
-                FROM bifrost_recovery_control.bucket_promotion_receipt
-                WHERE bucket_id = $1
-                  AND promoted_cell = $2
-                  AND active_epoch = $3
-                  AND starts_with(promotion_id, $4)
-                LIMIT 1
-                """,
+            return await TryReplayAutoPromotionReceiptAsync(
+                promotedConn,
+                promotedDbTx,
                 dirConn,
-                directoryTx))
-            {
-                checkAuto.Parameters.AddWithValue(bucketId);
-                checkAuto.Parameters.AddWithValue(promotedCell);
-                checkAuto.Parameters.AddWithValue(currentDirEpoch);
-                checkAuto.Parameters.AddWithValue(autoPrefix);
-                await using var r = await checkAuto.ExecuteReaderAsync(ct);
-                if (await r.ReadAsync(ct))
-                {
-                    autoEpoch = r.GetInt64(0);
-                    autoRemaining = r.GetInt32(1);
-                    autoStateJson = r.GetString(2);
-                }
-            }
-
-            if (autoEpoch is { } recordedAutoEpoch)
-            {
-                await ConvergePromotedBucketGateAsync(
-                    promotedConn,
-                    promotedDbTx,
-                    bucketId,
-                    promotedCell,
-                    recordedAutoEpoch,
-                    autoStateJson,
-                    autoRemaining,
-                    ct);
-                return new BucketRecoveryResult(true, recordedAutoEpoch, autoRemaining, null);
-            }
+                directoryTx,
+                bucketId,
+                promotedCell,
+                currentDirEpoch,
+                uncertainPhysicalWorkCount,
+                ct);
         }
 
-        string? preservedStateJson = null;
-        int preservedCharges = 0;
-        await using (var readPrevState = new NpgsqlCommand(
+        return null;
+    }
+
+    private static async ValueTask<BucketRecoveryResult?> TryReplayExplicitPromotionReceiptAsync(
+        NpgsqlConnection promotedConn,
+        NpgsqlTransaction promotedDbTx,
+        NpgsqlConnection dirConn,
+        NpgsqlTransaction directoryTx,
+        string bucketId,
+        string promotedCell,
+        int uncertainPhysicalWorkCount,
+        string promotionId,
+        CancellationToken ct)
+    {
+        await using var checkReceipt = new NpgsqlCommand(
+            """
+            SELECT promoted_cell, active_epoch, uncertain_work_charges_remaining, added_charges, preserved_state::text
+            FROM bifrost_recovery_control.bucket_promotion_receipt
+            WHERE bucket_id = $1 AND promotion_id = $2
+            """,
+            dirConn,
+            directoryTx);
+        PgParamBuilder.For(checkReceipt.Parameters)
+            .Text(bucketId)
+            .Text(promotionId);
+        string recordedCell;
+        long recordedEpoch;
+        int recordedRemaining;
+        int recordedAdded;
+        string recordedStateJson;
+        await using (var r = await checkReceipt.ExecuteReaderAsync(ct))
+        {
+            if (!await r.ReadAsync(ct))
+            {
+                return null;
+            }
+
+            var row = PgRowReader.Over(r);
+            recordedCell = row.String(0);
+            recordedEpoch = row.Int64(1);
+            recordedRemaining = row.Int32(2);
+            recordedAdded = row.Int32(3);
+            recordedStateJson = row.String(4);
+        }
+
+        if (!string.Equals(recordedCell, promotedCell, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                $"Promotion identity '{promotionId}' for bucket '{bucketId}' is already bound to '{recordedCell}'.");
+        }
+
+        if (recordedAdded != uncertainPhysicalWorkCount)
+        {
+            throw new InvalidOperationException(
+                $"Promotion identity '{promotionId}' for bucket '{bucketId}' conflicts with uncertain charge count {uncertainPhysicalWorkCount} (recorded {recordedAdded}).");
+        }
+
+        await ConvergePromotedBucketGateAsync(
+            promotedConn,
+            promotedDbTx,
+            bucketId,
+            promotedCell,
+            recordedEpoch,
+            recordedStateJson,
+            recordedRemaining,
+            ct);
+        return new BucketRecoveryResult(true, recordedEpoch, recordedRemaining, null);
+    }
+
+    private static async ValueTask<BucketRecoveryResult?> TryReplayAutoPromotionReceiptAsync(
+        NpgsqlConnection promotedConn,
+        NpgsqlTransaction promotedDbTx,
+        NpgsqlConnection dirConn,
+        NpgsqlTransaction directoryTx,
+        string bucketId,
+        string promotedCell,
+        long currentDirEpoch,
+        int uncertainPhysicalWorkCount,
+        CancellationToken ct)
+    {
+        string autoPrefix = $"auto:{promotedCell}:{uncertainPhysicalWorkCount}:";
+        await using var checkAuto = new NpgsqlCommand(
+            """
+            SELECT active_epoch, uncertain_work_charges_remaining, preserved_state::text
+            FROM bifrost_recovery_control.bucket_promotion_receipt
+            WHERE bucket_id = $1
+              AND promoted_cell = $2
+              AND active_epoch = $3
+              AND starts_with(promotion_id, $4)
+            LIMIT 1
+            """,
+            dirConn,
+            directoryTx);
+        PgParamBuilder.For(checkAuto.Parameters)
+            .Text(bucketId)
+            .Text(promotedCell)
+            .BigInt(currentDirEpoch)
+            .Text(autoPrefix);
+        long recordedAutoEpoch;
+        int autoRemaining;
+        string autoStateJson;
+        await using (var r = await checkAuto.ExecuteReaderAsync(ct))
+        {
+            if (!await r.ReadAsync(ct))
+            {
+                return null;
+            }
+
+            var row = PgRowReader.Over(r);
+            recordedAutoEpoch = row.Int64(0);
+            autoRemaining = row.Int32(1);
+            autoStateJson = row.String(2);
+        }
+
+        await ConvergePromotedBucketGateAsync(
+            promotedConn,
+            promotedDbTx,
+            bucketId,
+            promotedCell,
+            recordedAutoEpoch,
+            autoStateJson,
+            autoRemaining,
+            ct);
+        return new BucketRecoveryResult(true, recordedAutoEpoch, autoRemaining, null);
+    }
+
+    private static async ValueTask<(string? StateJson, int Charges)> ReadPreservedBucketGateStateAsync(
+        NpgsqlConnection promotedConn,
+        NpgsqlTransaction promotedDbTx,
+        string bucketId,
+        string previousOwner,
+        string promotedCell,
+        CancellationToken ct)
+    {
+        await using var readPrevState = new NpgsqlCommand(
             """
             SELECT state_payload::text, uncertain_work_charges
             FROM bifrost_recovery_control.local_bucket_gate
@@ -798,24 +1019,30 @@ internal abstract partial class WorkflowKernel
             LIMIT 1
             """,
             promotedConn,
-            promotedDbTx))
+            promotedDbTx);
+        PgParamBuilder.For(readPrevState.Parameters)
+            .Text(bucketId)
+            .Text(previousOwner)
+            .Text(promotedCell);
+        await using var prevReader = await readPrevState.ExecuteReaderAsync(ct);
+        if (!await prevReader.ReadAsync(ct))
         {
-            readPrevState.Parameters.AddWithValue(bucketId);
-            readPrevState.Parameters.AddWithValue(previousOwner);
-            readPrevState.Parameters.AddWithValue(promotedCell);
-            await using var prevReader = await readPrevState.ExecuteReaderAsync(ct);
-            if (await prevReader.ReadAsync(ct))
-            {
-                preservedStateJson = await prevReader.IsDBNullAsync(0, ct) ? null : prevReader.GetString(0);
-                preservedCharges = prevReader.GetInt32(1);
-            }
+            return (null, 0);
         }
 
-        int totalCharges = checked(preservedCharges + uncertainPhysicalWorkCount);
-        string effectiveStateJson = preservedStateJson ?? "{}";
+        var row = PgRowReader.Over(prevReader);
+        return (row.StringOrNull(0), row.Int32(1));
+    }
 
-        long nextEpoch;
-        await using (var bumpDir = new NpgsqlCommand(
+    private static async ValueTask<long> AdvanceBucketDirectoryForPromotionAsync(
+        NpgsqlConnection dirConn,
+        NpgsqlTransaction directoryTx,
+        string bucketId,
+        string promotedCell,
+        string currentLsn,
+        CancellationToken ct)
+    {
+        await using var bumpDir = new NpgsqlCommand(
             """
             UPDATE bifrost_recovery_control.bucket_directory
             SET owner_cell = $2,
@@ -828,58 +1055,45 @@ internal abstract partial class WorkflowKernel
             RETURNING epoch
             """,
             dirConn,
-            directoryTx))
-        {
-            bumpDir.Parameters.AddWithValue(bucketId);
-            bumpDir.Parameters.AddWithValue(promotedCell);
-            bumpDir.Parameters.AddWithValue(currentLsn);
-            object? bumped = await bumpDir.ExecuteScalarAsync(ct)
-                ?? throw new InvalidOperationException($"Failed to advance directory epoch for bucket '{bucketId}'.");
-            nextEpoch = Convert.ToInt64(bumped, System.Globalization.CultureInfo.InvariantCulture);
-        }
+            directoryTx);
+        PgParamBuilder.For(bumpDir.Parameters)
+            .Text(bucketId)
+            .Text(promotedCell)
+            .Text(currentLsn);
+        object bumped = await bumpDir.ExecuteScalarAsync(ct)
+            ?? throw new InvalidOperationException($"Failed to advance directory epoch for bucket '{bucketId}'.");
+        return Convert.ToInt64(bumped, CultureInfo.InvariantCulture);
+    }
 
-        await ConvergePromotedBucketGateAsync(
-            promotedConn,
-            promotedDbTx,
-            bucketId,
-            promotedCell,
-            nextEpoch,
-            effectiveStateJson,
-            totalCharges,
-            ct);
-
-        int remainingCharges;
-        await using (var readCharges = new NpgsqlCommand(
-            "SELECT uncertain_work_charges FROM bifrost_recovery_control.local_bucket_gate WHERE cell_id = $1 AND bucket_id = $2",
-            promotedConn,
-            promotedDbTx))
-        {
-            readCharges.Parameters.AddWithValue(promotedCell);
-            readCharges.Parameters.AddWithValue(bucketId);
-            remainingCharges = Convert.ToInt32(await readCharges.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture);
-        }
-
-        string effectivePromotionId = promotionId ?? $"auto:{promotedCell}:{uncertainPhysicalWorkCount}:from:{previousOwner}:{currentDirEpoch}";
-        await using (var recordReceipt = new NpgsqlCommand(
+    private static async ValueTask InsertBucketPromotionReceiptAsync(
+        NpgsqlConnection dirConn,
+        NpgsqlTransaction directoryTx,
+        string bucketId,
+        string effectivePromotionId,
+        string promotedCell,
+        long nextEpoch,
+        int remainingCharges,
+        int uncertainPhysicalWorkCount,
+        string effectiveStateJson,
+        CancellationToken ct)
+    {
+        await using var recordReceipt = new NpgsqlCommand(
             """
             INSERT INTO bifrost_recovery_control.bucket_promotion_receipt
                 (bucket_id, promotion_id, promoted_cell, active_epoch, uncertain_work_charges_remaining, added_charges, preserved_state)
             VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
             """,
             dirConn,
-            directoryTx))
-        {
-            recordReceipt.Parameters.AddWithValue(bucketId);
-            recordReceipt.Parameters.AddWithValue(effectivePromotionId);
-            recordReceipt.Parameters.AddWithValue(promotedCell);
-            recordReceipt.Parameters.AddWithValue(nextEpoch);
-            recordReceipt.Parameters.AddWithValue(remainingCharges);
-            recordReceipt.Parameters.AddWithValue(uncertainPhysicalWorkCount);
-            recordReceipt.Parameters.AddWithValue(effectiveStateJson);
-            await recordReceipt.ExecuteNonQueryAsync(ct);
-        }
-
-        return new BucketRecoveryResult(true, nextEpoch, remainingCharges, null);
+            directoryTx);
+        PgParamBuilder.For(recordReceipt.Parameters)
+            .Text(bucketId)
+            .Text(effectivePromotionId)
+            .Text(promotedCell)
+            .BigInt(nextEpoch)
+            .Int(remainingCharges)
+            .Int(uncertainPhysicalWorkCount)
+            .Text(effectiveStateJson);
+        await recordReceipt.ExecuteNonQueryAsync(ct);
     }
 
     private static async Task ConvergePromotedBucketGateAsync(
@@ -892,20 +1106,19 @@ internal abstract partial class WorkflowKernel
         int totalCharges,
         CancellationToken ct)
     {
-        await using (var fenceOld = new NpgsqlCommand(
+        await using var fenceOld = new NpgsqlCommand(
             """
             UPDATE bifrost_recovery_control.local_bucket_gate
             SET accepting_writes = false, updated_at = clock_timestamp()
             WHERE bucket_id = $1 AND (cell_id <> $2 OR epoch < $3)
             """,
             promotedConn,
-            promotedDbTx))
-        {
-            fenceOld.Parameters.AddWithValue(bucketId);
-            fenceOld.Parameters.AddWithValue(promotedCell);
-            fenceOld.Parameters.AddWithValue(targetEpoch);
-            await fenceOld.ExecuteNonQueryAsync(ct);
-        }
+            promotedDbTx);
+        PgParamBuilder.For(fenceOld.Parameters)
+            .Text(bucketId)
+            .Text(promotedCell)
+            .BigInt(targetEpoch);
+        await fenceOld.ExecuteNonQueryAsync(ct);
 
         await using var openPromoted = new NpgsqlCommand(
             """
@@ -922,11 +1135,12 @@ internal abstract partial class WorkflowKernel
             """,
             promotedConn,
             promotedDbTx);
-        openPromoted.Parameters.AddWithValue(promotedCell);
-        openPromoted.Parameters.AddWithValue(bucketId);
-        openPromoted.Parameters.AddWithValue(targetEpoch);
-        openPromoted.Parameters.AddWithValue(stateJson);
-        openPromoted.Parameters.AddWithValue(totalCharges);
+        PgParamBuilder.For(openPromoted.Parameters)
+            .Text(promotedCell)
+            .Text(bucketId)
+            .BigInt(targetEpoch)
+            .Text(stateJson)
+            .Int(totalCharges);
         await openPromoted.ExecuteNonQueryAsync(ct);
     }
 
@@ -947,10 +1161,11 @@ internal abstract partial class WorkflowKernel
             """,
             RequireOpenConnection(tx),
             tx);
-        cmd.Parameters.AddWithValue(cellId);
-        cmd.Parameters.AddWithValue(bucketId);
-        cmd.Parameters.AddWithValue(reconciledCount);
-        return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(cellId)
+            .Text(bucketId)
+            .Int(reconciledCount);
+        return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
     }
 
     internal static async Task<int> ReadBucketWriteCountAsync(
@@ -962,8 +1177,8 @@ internal abstract partial class WorkflowKernel
             "SELECT count(*)::integer FROM bifrost_recovery_control.bucket_write_log WHERE bucket_id = $1",
             RequireOpenConnection(tx),
             tx);
-        cmd.Parameters.AddWithValue(bucketId);
-        return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture);
+        PgParamBuilder.For(cmd.Parameters).Text(bucketId);
+        return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
     }
 
     internal static async Task<int> ReadBucketUncertainChargesAsync(
@@ -976,9 +1191,10 @@ internal abstract partial class WorkflowKernel
             "SELECT uncertain_work_charges FROM bifrost_recovery_control.local_bucket_gate WHERE cell_id = $1 AND bucket_id = $2",
             RequireOpenConnection(tx),
             tx);
-        cmd.Parameters.AddWithValue(cellId);
-        cmd.Parameters.AddWithValue(bucketId);
-        return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(cellId)
+            .Text(bucketId);
+        return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
     }
 
     internal static async Task<string?> ReadBucketGateStatePayloadAsync(
@@ -991,8 +1207,9 @@ internal abstract partial class WorkflowKernel
             "SELECT state_payload::text FROM bifrost_recovery_control.local_bucket_gate WHERE cell_id = $1 AND bucket_id = $2",
             RequireOpenConnection(tx),
             tx);
-        cmd.Parameters.AddWithValue(cellId);
-        cmd.Parameters.AddWithValue(bucketId);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(cellId)
+            .Text(bucketId);
         return await cmd.ExecuteScalarAsync(ct) as string;
     }
 
@@ -1013,14 +1230,15 @@ internal abstract partial class WorkflowKernel
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
         {
+            var row = PgRowReader.Over(reader);
             entries.Add(new BucketDirectoryEntry(
-                reader.GetString(0),
-                reader.GetString(1),
-                reader.GetInt64(2),
-                (BucketMovePhase)reader.GetInt16(3),
-                await reader.IsDBNullAsync(4, ct) ? null : reader.GetString(4),
-                await reader.IsDBNullAsync(5, ct) ? null : reader.GetString(5),
-                await reader.IsDBNullAsync(6, ct) ? null : reader.GetString(6)));
+                row.String(0),
+                row.String(1),
+                row.Int64(2),
+                (BucketMovePhase)row.Int16(3),
+                row.StringOrNull(4),
+                row.StringOrNull(5),
+                row.StringOrNull(6)));
         }
 
         return entries;
@@ -1032,16 +1250,13 @@ internal abstract partial class WorkflowKernel
     /// </summary>
     internal static string DeriveExecutionDomain(string scope, string defaultDomain = "default")
     {
-        if (!string.IsNullOrEmpty(scope))
+        if (string.IsNullOrEmpty(scope))
         {
-            int colon = scope.IndexOf(':', StringComparison.Ordinal);
-            if (colon > 0)
-            {
-                return scope[..colon];
-            }
+            return defaultDomain;
         }
 
-        return defaultDomain;
+        int colon = scope.IndexOf(':', StringComparison.Ordinal);
+        return colon > 0 ? scope[..colon] : defaultDomain;
     }
 
     /// <summary>
@@ -1057,13 +1272,13 @@ internal abstract partial class WorkflowKernel
         int tenantBytes = Encoding.UTF8.GetByteCount(tenant);
         int domainBytes = Encoding.UTF8.GetByteCount(domain);
         string canonical = string.Create(
-            System.Globalization.CultureInfo.InvariantCulture,
+            CultureInfo.InvariantCulture,
             $"{tenantBytes}:{tenant}|{domainBytes}:{domain}");
         Span<byte> digest = stackalloc byte[32];
-        SHA256.HashData(Encoding.UTF8.GetBytes(canonical), digest);
+        Utf8Sha256.WriteDigest(canonical, digest);
         ulong value = System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(digest);
         ulong bucketIndex = value % (ulong)bucketCount;
-        return string.Create(System.Globalization.CultureInfo.InvariantCulture, $"bkt-{bucketIndex:D4}");
+        return string.Create(CultureInfo.InvariantCulture, $"bkt-{bucketIndex:D4}");
     }
 }
 
@@ -1097,11 +1312,23 @@ internal sealed class BucketEpochDirectoryCache
         ArgumentNullException.ThrowIfNull(entry);
         this.entries.AddOrUpdate(
             entry.BucketId,
-            static (_, incoming) => incoming,
-            static (_, existing, incoming) => incoming.Epoch >= existing.Epoch ? incoming : existing,
+            InsertIncomingBucketEntry,
+            SelectNewerBucketEntry,
             entry);
         Volatile.Write(ref this.state, new CacheState(null));
     }
+
+    private static BucketDirectoryEntry InsertIncomingBucketEntry(string key, BucketDirectoryEntry incoming) =>
+        incoming;
+
+    private static BucketDirectoryEntry SelectNewerBucketEntry(
+        string key,
+        BucketDirectoryEntry existing,
+        BucketDirectoryEntry incoming) =>
+        incoming.Epoch >= existing.Epoch ? incoming : existing;
+
+    private static int CompareDirectoryEntriesByBucketId(BucketDirectoryEntry a, BucketDirectoryEntry b) =>
+        string.CompareOrdinal(a.BucketId, b.BucketId);
 
     internal bool TryRemove(string bucketId)
     {
@@ -1139,7 +1366,7 @@ internal sealed class BucketEpochDirectoryCache
         BucketEpochFenceClaim? built = null;
         if (owned.Count > 0)
         {
-            owned.Sort(static (a, b) => string.CompareOrdinal(a.BucketId, b.BucketId));
+            owned.Sort(CompareDirectoryEntriesByBucketId);
             var ids = new string[owned.Count];
             var epochs = new long[owned.Count];
             for (int i = 0; i < owned.Count; i++)
@@ -1161,39 +1388,46 @@ internal sealed class BucketEpochDirectoryCache
     internal async Task RefreshAsync(NpgsqlDataSource controlSource, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(controlSource);
+        IReadOnlyList<BucketDirectoryEntry> all;
         try
         {
-            await using var conn = await controlSource.OpenConnectionAsync(ct);
-            await using var tx = await conn.BeginTransactionAsync(ct);
-            IReadOnlyList<BucketDirectoryEntry> all = await WorkflowKernel.ReadAllBucketDirectoryEntriesAsync(tx, ct);
-            await tx.CommitAsync(ct);
-
-            var live = new HashSet<string>(all.Count, StringComparer.Ordinal);
-            for (int i = 0; i < all.Count; i++)
-            {
-                BucketDirectoryEntry entry = all[i];
-                live.Add(entry.BucketId);
-                this.entries.AddOrUpdate(
-                    entry.BucketId,
-                    static (_, incoming) => incoming,
-                    static (_, existing, incoming) => incoming.Epoch >= existing.Epoch ? incoming : existing,
-                    entry);
-            }
-
-            var dictCollection = (ICollection<KeyValuePair<string, BucketDirectoryEntry>>)this.entries;
-            foreach (KeyValuePair<string, BucketDirectoryEntry> kv in this.entries)
-            {
-                if (!live.Contains(kv.Key))
-                {
-                    dictCollection.Remove(kv);
-                }
-            }
-
-            Volatile.Write(ref this.state, new CacheState(null));
+            await using var connScope = await WorkflowConnectionScope.OpenAsync(controlSource, ct);
+            await using var tx = await connScope.Connection.BeginTransactionAsync(ct);
+            all = await WorkflowKernel.ReadAllBucketDirectoryEntriesAsync(tx, ct);
+            await FencedCommit.CommitOnceAsync(tx, ct);
         }
         catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.UndefinedTable or PostgresErrorCodes.InvalidSchemaName)
         {
+            return;
         }
+
+        this.ApplyRefreshedEntries(all);
+    }
+
+    private void ApplyRefreshedEntries(IReadOnlyList<BucketDirectoryEntry> all)
+    {
+        var live = new HashSet<string>(all.Count, StringComparer.Ordinal);
+        for (int i = 0; i < all.Count; i++)
+        {
+            BucketDirectoryEntry entry = all[i];
+            live.Add(entry.BucketId);
+            this.entries.AddOrUpdate(
+                entry.BucketId,
+                InsertIncomingBucketEntry,
+                SelectNewerBucketEntry,
+                entry);
+        }
+
+        var dictCollection = (ICollection<KeyValuePair<string, BucketDirectoryEntry>>)this.entries;
+        foreach (KeyValuePair<string, BucketDirectoryEntry> kv in this.entries)
+        {
+            if (!live.Contains(kv.Key))
+            {
+                dictCollection.Remove(kv);
+            }
+        }
+
+        Volatile.Write(ref this.state, new CacheState(null));
     }
 
     private sealed class CacheState(CachedLocalClaim? cached)

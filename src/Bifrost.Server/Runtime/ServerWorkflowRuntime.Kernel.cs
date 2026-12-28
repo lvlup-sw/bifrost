@@ -10,6 +10,7 @@ using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Kernel;
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Server;
@@ -71,7 +72,7 @@ public sealed partial class ServerWorkflowRuntime
     {
         this.kernel.RegisterPool(pool, pendingLimits, allocationLimits);
         if (pendingLimits is { } pending && allocationLimits is { } allocation &&
-            Array.Find(this.lanes, lane => string.Equals(lane.Name, pool, StringComparison.Ordinal)) is { } served)
+            this.lanesByPool.TryGetValue(pool, out var served))
         {
             served.UseLimits(pending, allocation);
         }
@@ -146,6 +147,15 @@ public sealed partial class ServerWorkflowRuntime
         /// <summary>Gets or sets a value indicating whether the last timed sweep left a due wake, which is a delayed retry in the queue.</summary>
         /// <remarks>Only the timed sweep of the host reads and writes it, under its gate.</remarks>
         internal bool RetryDue { get; set; }
+
+        private int placeWait;
+
+        /// <summary>Starts the one wait of the pool for a free place.</summary>
+        /// <returns>False when a wait runs, and its end sweeps the queue.</returns>
+        internal bool TryBeginPlaceWait() => Interlocked.CompareExchange(ref this.placeWait, 1, 0) == 0;
+
+        /// <summary>Ends the wait, so that the next sweep that finds no place starts a new one.</summary>
+        internal void EndPlaceWait() => Interlocked.Exchange(ref this.placeWait, 0);
 
         /// <summary>Gets the pending limits of the pool.</summary>
         internal WorkflowPendingLimits PendingLimits => this.limits.Pending;
@@ -257,7 +267,7 @@ public sealed partial class ServerWorkflowRuntime
                 return (await session.RentWorkflowBatchConnectionAsync(), true);
             }
 
-            var conn = await runtime.dataSource.OpenConnectionAsync(CancellationToken.None);
+            var conn = await WorkflowConnectionScope.OpenRetainedAsync(runtime.dataSource, CancellationToken.None);
             return (conn, false);
         }
 

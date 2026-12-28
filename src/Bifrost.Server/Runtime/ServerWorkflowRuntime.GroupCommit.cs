@@ -116,216 +116,244 @@ public sealed partial class ServerWorkflowRuntime
 
         if (sparseDirect)
         {
-            if (!this.ensuredGenerationScopes.ContainsKey((tenant, scope)) || Volatile.Read(ref this.directSessionWarmed) == 0)
+            return await this.AdmitSparseJobAsync(tenant, scope, allocation, payloadUtf8, deferLocalWorkerDispatch, cancellationToken);
+        }
+
+        if (!leader)
+        {
+            return await followerEntry!.WaitAsync(cancellationToken);
+        }
+
+        using var leadership = new JobAdmissionLeadership(this);
+        return await this.AdmitJobBatchAsync(tenant, scope, allocation, deferLocalWorkerDispatch, cancellationToken);
+    }
+
+    private async ValueTask<(IntentStatus Status, Action? DeferredDispatch)> AdmitJobBatchAsync(
+        string tenant,
+        string scope,
+        AllocationRequest allocation,
+        bool deferLocalWorkerDispatch,
+        CancellationToken cancellationToken)
+    {
+        if (!this.ensuredGenerationScopes.ContainsKey((tenant, scope)) || Volatile.Read(ref this.directSessionWarmed) == 0)
+        {
+            await this.EnsureScopeCachedAsync(tenant, scope, cancellationToken);
+        }
+
+        List<PendingJobAdmission>? followers = null;
+        lock (this.jobAdmissionGate)
+        {
+            FillBatch(ref followers);
+        }
+
+        if ((followers?.Count ?? 0) < 15)
+        {
+            await Task.Yield();
+            lock (this.jobAdmissionGate)
             {
-                await this.EnsureScopeCachedAsync(tenant, scope, cancellationToken);
+                FillBatch(ref followers);
             }
+        }
 
-            using (var reservation = this.dispatcher.ReserveDirectSlots(1))
-            {
-                if (!reservation.IsEmpty)
-                {
-                    var workId = Guid.CreateVersion7();
-                    var leaseId = Guid.CreateVersion7();
-                    byte[] fp = SHA256.HashData(payloadUtf8);
-                    DateTimeOffset? admittedAt = await this.directClaimSession!.TryClaimSingleFifoAsync(
-                        this.options.DefaultPool,
-                        allocation,
-                        fp,
-                        workId,
-                        leaseId,
-                        this.pendingLimits,
-                        this.allocationLimits.Pool,
-                        this.options.StepLeaseDuration,
-                        cancellationToken);
-                    if (admittedAt is { } admitted)
-                    {
-                        var lease = new AllocationLease(
-                            workId,
-                            leaseId,
-                            admitted + this.options.StepLeaseDuration,
-                            allocation.Payload);
-                        var grant = new AllocatedWorkGrant(
-                            allocation.Tenant,
-                            allocation.InvocationId,
-                            workId,
-                            admitted,
-                            lease);
-                        if (deferLocalWorkerDispatch)
-                        {
-                            var capturedToken = reservation.Transfer(1);
-                            return (IntentStatus.Recorded, () =>
-                            {
-                                using var deferred = new Bifrost.Durable.Workflow.SlotReservation(this.dispatcher, capturedToken, 1);
-                                _ = this.dispatcher.TryDispatchReservedDirectGrant(deferred, grant);
-                            });
-                        }
-
-                        if (this.dispatcher.TryDispatchReservedDirectGrant(reservation, grant))
-                        {
-                            return (IntentStatus.Recorded, null);
-                        }
-                    }
-                }
-            }
-
-            if (await this.IsIdempotentStandaloneJobReplayAsync(
-                tenant, scope, allocation.InvocationId, allocation.OperationKey,
-                SHA256.HashData(payloadUtf8), allocation.FairnessKey, cancellationToken))
-            {
-                return (IntentStatus.Duplicate, null);
-            }
-
-            var (_, sparseOutcomes, sparseDeferred) = await this.dispatcher.StartAndClaimWithDeferredOutcomesAsync(
+        if (followers is null)
+        {
+            var (_, singleOutcomes, singleDeferred) = await this.dispatcher.StartAndClaimWithDeferredOutcomesAsync(
                 [allocation],
                 this.pendingLimits,
                 deferLocalWorkerDispatch ? SingleDeferredMask : null,
                 cancellationToken);
             return (
-                sparseOutcomes.Count > 0 ? sparseOutcomes[0] : IntentStatus.Recorded,
-                sparseDeferred is { Length: > 0 } ? sparseDeferred[0] : null);
+                singleOutcomes.Count > 0 ? singleOutcomes[0] : IntentStatus.Recorded,
+                singleDeferred is { Length: > 0 } ? singleDeferred[0] : null);
         }
 
-        if (!leader)
+        int batchLen = 1 + followers.Count;
+        var allocations = new AllocationRequest[batchLen];
+        allocations[0] = allocation;
+        bool[]? deferMask = null;
+        if (deferLocalWorkerDispatch)
         {
-            try
-            {
-                return await followerEntry!.Tcs.Task.WaitAsync(cancellationToken);
-            }
-            catch (OperationCanceledException)
-            {
-                int prior = Interlocked.CompareExchange(
-                    ref followerEntry!.DeliveryState,
-                    PendingJobAdmission.AbandonedByFollower,
-                    PendingJobAdmission.Waiting);
-                if (prior == PendingJobAdmission.CompletedByLeader)
-                {
-                    Volatile.Read(ref followerEntry.CommittedDeferredDispatch)?.Invoke();
-                }
-
-                throw;
-            }
+            deferMask = new bool[batchLen];
+            deferMask[0] = true;
         }
 
         try
         {
-            if (!this.ensuredGenerationScopes.ContainsKey((tenant, scope)) || Volatile.Read(ref this.directSessionWarmed) == 0)
+            for (int i = 0; i < followers.Count; i++)
             {
-                await this.EnsureScopeCachedAsync(tenant, scope, cancellationToken);
+                var entry = followers[i];
+                await EnsureFollowerScopeAsync(entry);
+
+                allocations[1 + i] = entry.Allocation;
+                if (!entry.DeferLocalWorkerDispatch)
+                {
+                    continue;
+                }
+
+                deferMask ??= new bool[batchLen];
+                deferMask[1 + i] = true;
             }
 
-            List<PendingJobAdmission>? followers = null;
-            lock (this.jobAdmissionGate)
+            var (_, groupOutcomes, groupDeferred) = await this.dispatcher.StartAndClaimWithDeferredOutcomesAsync(
+                allocations,
+                this.pendingLimits,
+                deferMask,
+                CancellationToken.None);
+            for (int i = 0; i < followers.Count; i++)
             {
-                while ((followers?.Count ?? 0) < MaxGroupCommitBatchSize - 1 &&
-                       this.jobAdmissionQueue.TryDequeue(out var next))
-                {
-                    (followers ??= new List<PendingJobAdmission>(32)).Add(next);
-                }
+                IntentStatus status = (1 + i) < groupOutcomes.Count ? groupOutcomes[1 + i] : IntentStatus.Recorded;
+                Action? followerDeferred = groupDeferred is not null && (1 + i) < groupDeferred.Length
+                    ? groupDeferred[1 + i]
+                    : null;
+                CompleteFollower(followers[i], status, followerDeferred);
             }
 
-            if ((followers?.Count ?? 0) < 15)
+            return (
+                groupOutcomes.Count > 0 ? groupOutcomes[0] : IntentStatus.Recorded,
+                groupDeferred is { Length: > 0 } ? groupDeferred[0] : null);
+        }
+        catch (Exception error)
+        {
+            for (int i = 0; i < followers.Count; i++)
             {
-                await Task.Yield();
-                lock (this.jobAdmissionGate)
-                {
-                    while ((followers?.Count ?? 0) < MaxGroupCommitBatchSize - 1 &&
-                           this.jobAdmissionQueue.TryDequeue(out var next))
-                    {
-                        (followers ??= new List<PendingJobAdmission>(32)).Add(next);
-                    }
-                }
+                FailFollower(followers[i], error);
             }
 
-            if (followers is null)
+            throw;
+        }
+
+        void FillBatch(ref List<PendingJobAdmission>? followers)
+        {
+            while ((followers?.Count ?? 0) < MaxGroupCommitBatchSize - 1 &&
+                   this.jobAdmissionQueue.TryDequeue(out var next))
             {
-                var (_, singleOutcomes, singleDeferred) = await this.dispatcher.StartAndClaimWithDeferredOutcomesAsync(
-                    [allocation],
-                    this.pendingLimits,
-                    deferLocalWorkerDispatch ? SingleDeferredMask : null,
-                    cancellationToken);
-                return (
-                    singleOutcomes.Count > 0 ? singleOutcomes[0] : IntentStatus.Recorded,
-                    singleDeferred is { Length: > 0 } ? singleDeferred[0] : null);
-            }
-            else
-            {
-                int batchLen = 1 + followers.Count;
-                var allocations = new AllocationRequest[batchLen];
-                allocations[0] = allocation;
-                bool[]? deferMask = null;
-                if (deferLocalWorkerDispatch)
-                {
-                    deferMask = new bool[batchLen];
-                    deferMask[0] = true;
-                }
-
-                try
-                {
-                    for (int i = 0; i < followers.Count; i++)
-                    {
-                        var entry = followers[i];
-                        if (!this.ensuredGenerationScopes.ContainsKey((entry.Tenant, entry.Scope)))
-                        {
-                            await this.EnsureScopeCachedAsync(entry.Tenant, entry.Scope, CancellationToken.None);
-                        }
-
-                        allocations[1 + i] = entry.Allocation;
-                        if (entry.DeferLocalWorkerDispatch)
-                        {
-                            deferMask ??= new bool[batchLen];
-                            deferMask[1 + i] = true;
-                        }
-                    }
-
-                    var (_, groupOutcomes, groupDeferred) = await this.dispatcher.StartAndClaimWithDeferredOutcomesAsync(
-                        allocations,
-                        this.pendingLimits,
-                        deferMask,
-                        CancellationToken.None);
-                    for (int i = 0; i < followers.Count; i++)
-                    {
-                        IntentStatus status = (1 + i) < groupOutcomes.Count ? groupOutcomes[1 + i] : IntentStatus.Recorded;
-                        Action? followerDeferred = groupDeferred is not null && (1 + i) < groupDeferred.Length
-                            ? groupDeferred[1 + i]
-                            : null;
-                        CompleteFollower(followers[i], status, followerDeferred);
-                    }
-
-                    return (
-                        groupOutcomes.Count > 0 ? groupOutcomes[0] : IntentStatus.Recorded,
-                        groupDeferred is { Length: > 0 } ? groupDeferred[0] : null);
-                }
-                catch (Exception error)
-                {
-                    for (int i = 0; i < followers.Count; i++)
-                    {
-                        FailFollower(followers[i], error);
-                    }
-
-                    throw;
-                }
+                (followers ??= new List<PendingJobAdmission>(32)).Add(next);
             }
         }
-        finally
+
+        async ValueTask EnsureFollowerScopeAsync(PendingJobAdmission entry)
         {
-            bool moreFollowers = false;
-            lock (this.jobAdmissionGate)
+            if (!this.ensuredGenerationScopes.ContainsKey((entry.Tenant, entry.Scope)))
             {
-                if (this.jobAdmissionQueue.Count > 0)
+                await this.EnsureScopeCachedAsync(entry.Tenant, entry.Scope, CancellationToken.None);
+            }
+        }
+    }
+
+    [Bifrost.Conventions.ResourcePrimitive]
+    private readonly struct JobAdmissionLeadership(ServerWorkflowRuntime owner) : IDisposable
+    {
+        public void Dispose()
+        {
+            lock (owner.jobAdmissionGate)
+            {
+                if (owner.jobAdmissionQueue.Count == 0)
                 {
-                    moreFollowers = true;
-                }
-                else
-                {
-                    this.jobAdmissionActive = false;
+                    owner.jobAdmissionActive = false;
+                    return;
                 }
             }
 
-            if (moreFollowers)
+            owner.Detached.Track(owner.DrainJobAdmissionsAsync());
+        }
+    }
+
+    private async ValueTask<(IntentStatus Status, Action? DeferredDispatch)> AdmitSparseJobAsync(
+        string tenant,
+        string scope,
+        AllocationRequest allocation,
+        byte[] payloadUtf8,
+        bool deferLocalWorkerDispatch,
+        CancellationToken cancellationToken)
+    {
+        if (!this.ensuredGenerationScopes.ContainsKey((tenant, scope)) || Volatile.Read(ref this.directSessionWarmed) == 0)
+        {
+            await this.EnsureScopeCachedAsync(tenant, scope, cancellationToken);
+        }
+
+        var direct = await this.TryAdmitDirectJobAsync(allocation, payloadUtf8, deferLocalWorkerDispatch, cancellationToken);
+        if (direct is { } claimed)
+        {
+            return claimed;
+        }
+
+        if (await this.IsIdempotentStandaloneJobReplayAsync(
+            tenant, scope, allocation.InvocationId, allocation.OperationKey,
+            SHA256.HashData(payloadUtf8), allocation.FairnessKey, cancellationToken))
+        {
+            return (IntentStatus.Duplicate, null);
+        }
+
+        var (_, sparseOutcomes, sparseDeferred) = await this.dispatcher.StartAndClaimWithDeferredOutcomesAsync(
+            [allocation],
+            this.pendingLimits,
+            deferLocalWorkerDispatch ? SingleDeferredMask : null,
+            cancellationToken);
+        return (
+            sparseOutcomes.Count > 0 ? sparseOutcomes[0] : IntentStatus.Recorded,
+            sparseDeferred is { Length: > 0 } ? sparseDeferred[0] : null);
+    }
+
+    private async ValueTask<(IntentStatus Status, Action? DeferredDispatch)?> TryAdmitDirectJobAsync(
+        AllocationRequest allocation, byte[] payloadUtf8, bool deferLocalWorkerDispatch, CancellationToken cancellationToken)
+    {
+        using var reservation = this.dispatcher.ReserveDirectSlots(1);
+        if (reservation.IsEmpty)
+        {
+            return null;
+        }
+
+        var workId = Guid.CreateVersion7();
+        var leaseId = Guid.CreateVersion7();
+        byte[] fp = SHA256.HashData(payloadUtf8);
+        DateTimeOffset? admittedAt = await this.directClaimSession!.TryClaimSingleFifoAsync(
+            this.options.DefaultPool,
+            allocation,
+            fp,
+            workId,
+            leaseId,
+            this.pendingLimits,
+            this.allocationLimits.Pool,
+            this.options.StepLeaseDuration,
+            cancellationToken);
+        if (admittedAt is not { } admitted)
+        {
+            return null;
+        }
+
+        var lease = new AllocationLease(
+            workId,
+            leaseId,
+            admitted + this.options.StepLeaseDuration,
+            allocation.Payload);
+        var grant = new AllocatedWorkGrant(
+            allocation.Tenant,
+            allocation.InvocationId,
+            workId,
+            admitted,
+            lease);
+        if (deferLocalWorkerDispatch)
+        {
+            var deferred = new DeferredJob(this.dispatcher, reservation.Transfer(1), grant);
+            return (IntentStatus.Recorded, deferred.Dispatch);
+        }
+
+        return this.dispatcher.TryDispatchReservedDirectGrant(reservation, grant) ? (IntentStatus.Recorded, null) : null;
+    }
+
+    private sealed class DeferredJob(PostgresWorkDispatcher dispatcher, object token, AllocatedWorkGrant grant)
+    {
+        private object? held = token;
+
+        internal void Dispatch()
+        {
+            if (Interlocked.Exchange(ref this.held, null) is not { } captured)
             {
-                _ = this.DrainJobAdmissionsAsync();
+                return;
             }
+
+            using var reservation = new Bifrost.Durable.Workflow.SlotReservation(dispatcher, captured, 1);
+            _ = dispatcher.TryDispatchReservedDirectGrant(reservation, grant);
         }
     }
 
@@ -334,18 +362,23 @@ public sealed partial class ServerWorkflowRuntime
         var batch = new List<PendingJobAdmission>(MaxGroupCommitBatchSize);
         while (true)
         {
+            if (await ProcessBatchAsync(batch))
+            {
+                return;
+            }
+        }
+
+        async ValueTask<bool> ProcessBatchAsync(List<PendingJobAdmission> batch)
+        {
             batch.Clear();
             lock (this.jobAdmissionGate)
             {
-                while (batch.Count < MaxGroupCommitBatchSize && this.jobAdmissionQueue.TryDequeue(out var next))
-                {
-                    batch.Add(next);
-                }
+                FillBatch(batch);
 
                 if (batch.Count == 0)
                 {
                     this.jobAdmissionActive = false;
-                    return;
+                    return true;
                 }
             }
 
@@ -354,10 +387,7 @@ public sealed partial class ServerWorkflowRuntime
                 await Task.Yield();
                 lock (this.jobAdmissionGate)
                 {
-                    while (batch.Count < MaxGroupCommitBatchSize && this.jobAdmissionQueue.TryDequeue(out var next))
-                    {
-                        batch.Add(next);
-                    }
+                    FillBatch(batch);
                 }
             }
 
@@ -366,10 +396,12 @@ public sealed partial class ServerWorkflowRuntime
                 for (int i = 0; i < batch.Count; i++)
                 {
                     var entry = batch[i];
-                    if (!this.ensuredGenerationScopes.ContainsKey((entry.Tenant, entry.Scope)))
+                    if (this.ensuredGenerationScopes.ContainsKey((entry.Tenant, entry.Scope)))
                     {
-                        await this.EnsureScopeCachedAsync(entry.Tenant, entry.Scope, CancellationToken.None);
+                        continue;
                     }
+
+                    await this.EnsureScopeCachedAsync(entry.Tenant, entry.Scope, CancellationToken.None);
                 }
 
                 var allocations = new AllocationRequest[batch.Count];
@@ -377,11 +409,13 @@ public sealed partial class ServerWorkflowRuntime
                 for (int i = 0; i < batch.Count; i++)
                 {
                     allocations[i] = batch[i].Allocation;
-                    if (batch[i].DeferLocalWorkerDispatch)
+                    if (!batch[i].DeferLocalWorkerDispatch)
                     {
-                        deferMask ??= new bool[batch.Count];
-                        deferMask[i] = true;
+                        continue;
                     }
+
+                    deferMask ??= new bool[batch.Count];
+                    deferMask[i] = true;
                 }
 
                 var (_, outcomes, deferred) = await this.dispatcher.StartAndClaimWithDeferredOutcomesAsync(
@@ -401,6 +435,16 @@ public sealed partial class ServerWorkflowRuntime
                 for (int i = 0; i < batch.Count; i++)
                 {
                     FailFollower(batch[i], error);
+                }
+            }
+
+            return false;
+
+            void FillBatch(List<PendingJobAdmission> batch)
+            {
+                while (batch.Count < MaxGroupCommitBatchSize && this.jobAdmissionQueue.TryDequeue(out var next))
+                {
+                    batch.Add(next);
                 }
             }
         }
@@ -454,5 +498,22 @@ public sealed partial class ServerWorkflowRuntime
         public bool DeferLocalWorkerDispatch { get; } = deferLocalWorkerDispatch;
 
         public TaskCompletionSource<(IntentStatus Status, Action? DeferredDispatch)> Tcs { get; } = tcs;
+
+        internal async ValueTask<(IntentStatus Status, Action? DeferredDispatch)> WaitAsync(CancellationToken cancellationToken)
+        {
+            try
+            {
+                return await this.Tcs.Task.WaitAsync(cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                if (Interlocked.CompareExchange(ref this.DeliveryState, AbandonedByFollower, Waiting) == CompletedByLeader)
+                {
+                    Volatile.Read(ref this.CommittedDeferredDispatch)?.Invoke();
+                }
+
+                throw;
+            }
+        }
     }
 }

@@ -13,6 +13,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Bifrost.Buffers;
 
 namespace Bifrost.Server;
 
@@ -849,7 +850,7 @@ public sealed class ServerLeaseTokenCodec
         long generation,
         DateTimeOffset expiresAtUtc, Guid? meteredLaunch = null, string? fetchAttempt = null)
     {
-        using var buffer = new HttpStepExecutor.PooledUtf8BufferWriter(512);
+        using var buffer = new PooledByteBufferWriter(512);
         HttpStepExecutor.WriteLeaseTokenClaimsToBuffer(
             buffer,
             tenant,
@@ -913,64 +914,53 @@ public sealed class ServerLeaseTokenCodec
         }
 
         int maxPayloadBytes = Base64Url.GetMaxDecodedLength(payloadChars.Length);
-        byte[]? rentedPayload = maxPayloadBytes > 1024 ? ArrayPool<byte>.Shared.Rent(maxPayloadBytes) : null;
-        Span<byte> payloadBuffer = rentedPayload is not null
-            ? rentedPayload.AsSpan(0, maxPayloadBytes)
-            : stackalloc byte[maxPayloadBytes];
+        Span<byte> scratch = stackalloc byte[Math.Min(maxPayloadBytes, 1024)];
+        using var payload = ValueByteBuffer.Acquire(scratch, maxPayloadBytes);
+        Span<byte> payloadBuffer = payload.RawSpan[..maxPayloadBytes];
         Span<byte> sigBuffer = stackalloc byte[maxSigBytes];
+        if (Base64Url.DecodeFromChars(payloadChars, payloadBuffer, out _, out int payloadWritten) != OperationStatus.Done ||
+            Base64Url.DecodeFromChars(sigChars, sigBuffer, out _, out int sigWritten) != OperationStatus.Done)
+        {
+            return false;
+        }
+
+        ReadOnlySpan<byte> payloadBytes = payloadBuffer[..payloadWritten];
+        ReadOnlySpan<byte> signatureBytes = sigBuffer[..sigWritten];
+
+        Span<byte> expectedMac = stackalloc byte[HMACSHA256.HashSizeInBytes];
+        HMACSHA256.HashData(this.key, payloadBytes, expectedMac);
+        if (!CryptographicOperations.FixedTimeEquals(signatureBytes, expectedMac))
+        {
+            return false;
+        }
+
+        ScopedLeaseTokenClaims? parsed;
         try
         {
-            if (Base64Url.DecodeFromChars(payloadChars, payloadBuffer, out _, out int payloadWritten) != OperationStatus.Done ||
-                Base64Url.DecodeFromChars(sigChars, sigBuffer, out _, out int sigWritten) != OperationStatus.Done)
-            {
-                return false;
-            }
-
-            ReadOnlySpan<byte> payloadBytes = payloadBuffer[..payloadWritten];
-            ReadOnlySpan<byte> signatureBytes = sigBuffer[..sigWritten];
-
-            Span<byte> expectedMac = stackalloc byte[HMACSHA256.HashSizeInBytes];
-            HMACSHA256.HashData(this.key, payloadBytes, expectedMac);
-            if (!CryptographicOperations.FixedTimeEquals(signatureBytes, expectedMac))
-            {
-                return false;
-            }
-
-            ScopedLeaseTokenClaims? parsed;
-            try
-            {
-                parsed = JsonSerializer.Deserialize(payloadBytes, ServerFastStorageJsonContext.Default.ScopedLeaseTokenClaims);
-            }
-            catch (JsonException)
-            {
-                return false;
-            }
-
-            if (parsed is null ||
-                string.IsNullOrWhiteSpace(parsed.Tenant) ||
-                string.IsNullOrWhiteSpace(parsed.EffectScope) ||
-                parsed.Generation < 1)
-            {
-                return false;
-            }
-
-            if (parsed.ExpiresAtUtc <= nowUtc)
-            {
-                claims = parsed;
-                expired = true;
-                return false;
-            }
-
-            claims = parsed;
-            return true;
+            parsed = JsonSerializer.Deserialize(payloadBytes, ServerFastStorageJsonContext.Default.ScopedLeaseTokenClaims);
         }
-        finally
+        catch (JsonException)
         {
-            if (rentedPayload is not null)
-            {
-                ArrayPool<byte>.Shared.Return(rentedPayload);
-            }
+            return false;
         }
+
+        if (parsed is null ||
+            string.IsNullOrWhiteSpace(parsed.Tenant) ||
+            string.IsNullOrWhiteSpace(parsed.EffectScope) ||
+            parsed.Generation < 1)
+        {
+            return false;
+        }
+
+        if (parsed.ExpiresAtUtc <= nowUtc)
+        {
+            claims = parsed;
+            expired = true;
+            return false;
+        }
+
+        claims = parsed;
+        return true;
     }
 
     private readonly ref struct MintTokenState(ReadOnlySpan<byte> payload, ReadOnlySpan<byte> mac)

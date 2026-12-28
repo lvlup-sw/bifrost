@@ -7,9 +7,10 @@
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Globalization;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Bifrost.Collections;
+using Bifrost.Buffers;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Execution.Continuation;
@@ -186,7 +187,7 @@ internal sealed class ServerProgramPlanner
 /// </summary>
 internal sealed class ServerProgram
 {
-    private static readonly JsonElement EmptySettings = JsonDocument.Parse("{}").RootElement.Clone();
+    private static readonly JsonElement EmptySettings = DetachedJson.ParseElement("{}");
 
     private readonly PortableFunctions functions;
 
@@ -238,7 +239,7 @@ internal sealed class ServerProgram
     /// <returns>The digest.</returns>
     internal string? SchemaDigest(string schemaId) =>
         this.Service.Graph.Schemas is { IsDefault: false } schemas
-            ? schemas.FirstOrDefault(entry => string.Equals(entry.Id, schemaId, StringComparison.Ordinal))?.Digest
+            ? schemas.FirstOrDefault(schemaId, static (schemaId, entry) => string.Equals(entry.Id, schemaId, StringComparison.Ordinal))?.Digest
             : null;
 
     /// <summary>
@@ -250,7 +251,7 @@ internal sealed class ServerProgram
     /// <returns>The contract, or null when the program has no such job.</returns>
     internal (string RequestSchemaId, string RequestSchemaDigest, string ResultSchemaId, string ResultSchemaDigest)? JobContract(string jobName, int jobVersion)
     {
-        var job = this.Activation.Coordinator.Jobs.FirstOrDefault(entry => entry.Key.Name == jobName && entry.Key.Version == jobVersion);
+        var job = this.Activation.Coordinator.Jobs.FirstOrDefault((jobName, jobVersion), static (state, entry) => entry.Key.Name == state.jobName && entry.Key.Version == state.jobVersion);
         return job is not null && this.SchemaDigest(job.InputSchema) is { } request && this.SchemaDigest(job.ResultSchema) is { } result
             ? (job.InputSchema, request, job.ResultSchema, result)
             : null;
@@ -415,7 +416,7 @@ internal sealed class ServerProgram
         if (this.Activation.FindWorkflow(run.Workflow) is not { } table
             || !table.Nodes.TryGetValue(node, out var definition)
             || definition.Dispatch is not { } dispatch
-            || this.Activation.Coordinator.Jobs.FirstOrDefault(entry => entry.Key == dispatch.Job) is not { } job)
+            || this.Activation.Coordinator.Jobs.FirstOrDefault(dispatch, static (dispatch, entry) => entry.Key == dispatch.Job) is not { } job)
         {
             return null;
         }
@@ -472,12 +473,12 @@ internal sealed class ServerProgram
         IReadOnlyList<EmbeddedWorkflowKernelStore.KernelLedgerItem> pending,
         string defaultPool,
         DateTimeOffset now,
-        Action<JsonElement, WorkflowKernel.KernelSideRecord>? undone = null)
+        ref (JsonElement State, WorkflowKernel.KernelSideRecord Mark)? undone)
     {
         if (this.Activation.FindWorkflow(run.Workflow) is not { } table
             || !table.Nodes.TryGetValue(node, out var definition)
             || definition.Compensation?.Dispatch is not { } dispatch
-            || this.Activation.Coordinator.Jobs.FirstOrDefault(entry => entry.Key == dispatch.Job) is not { } job)
+            || this.Activation.Coordinator.Jobs.FirstOrDefault(dispatch, static (dispatch, entry) => entry.Key == dispatch.Job) is not { } job)
         {
             return null;
         }
@@ -487,10 +488,14 @@ internal sealed class ServerProgram
             run, node, Guid.CreateVersion7(), invocationId, job.Key, job.InputSchema, job.ResultSchema, invocationId.ToString("N"), DateTimeOffset.MaxValue, []);
         var payload = new EmbeddedKernelStepPayload(
             run, new WorkflowActivationInputs(now, "{}"), null, null, expectedRevision, state, loops, intent, Guid.Empty, string.Empty, Attempt: 1);
-        return EmbeddedWorkflowKernelStore.PlanKernelCompensationOutcome(
-            this.Catalog, routes: null, defaultPool, payload, staged, outcome, result, pending, now, undone) is { } step
-            ? (invalid is { } record ? step with { Marks = [.. step.Marks, record] } : step, outcome)
-            : null;
+        if (EmbeddedWorkflowKernelStore.PlanKernelCompensationOutcome(
+            this.Catalog, routes: null, defaultPool, payload, staged, outcome, result, pending, now, ref undone) is not { } step)
+        {
+            return null;
+        }
+
+        var markedStep = invalid is { } record ? step with { Marks = [.. step.Marks, record] } : step;
+        return (markedStep, outcome);
     }
 
     /// <summary>
@@ -594,7 +599,7 @@ internal sealed class ServerProgram
         var service = published.Service;
         var bindings = new PublishedBindings(service);
         var workers = service.Worker.Jobs
-            .Select(job => new ActivatedJobExecutable(
+            .Select(service, static (service, job) => new ActivatedJobExecutable(
                 job.Key,
                 job.Handler.Id,
                 Derived(service.Digest, "artifact", job.Key),
@@ -611,7 +616,7 @@ internal sealed class ServerProgram
     }
 
     private static string Derived(string digest, string part, VersionedKey job) =>
-        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"bifrost.published/{digest}/{part}/{job.Name}@{job.Version}")));
+        Utf8Sha256.HexLower($"bifrost.published/{digest}/{part}/{job.Name}@{job.Version}");
 
     /// <summary>
     /// The bindings of a published program. A format 4 program has no binding of the host: each function is an
@@ -623,8 +628,8 @@ internal sealed class ServerProgram
         {
             var requirements = RoleArtifacts.Requirements(service.Coordinator);
             this.ArtifactDigest = service.Digest;
-            this.Bindings = [.. requirements.Bindings.Select(binding => new ActivationComponent(binding.Id, Derived(service.Digest, "binding", new VersionedKey(binding.Id, 1))))];
-            this.Readers = [.. requirements.SchemaIds.Select(schema => new ActivationComponent(schema, Derived(service.Digest, "reader", new VersionedKey(schema, 1))))];
+            this.Bindings = [.. requirements.Bindings.Select(service, static (service, binding) => new ActivationComponent(binding.Id, Derived(service.Digest, "binding", new VersionedKey(binding.Id, 1))))];
+            this.Readers = [.. requirements.SchemaIds.Select(service, static (service, schema) => new ActivationComponent(schema, Derived(service.Digest, "reader", new VersionedKey(schema, 1))))];
         }
 
         public string ArtifactDigest { get; }

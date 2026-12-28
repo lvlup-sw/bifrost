@@ -5,6 +5,7 @@ using Npgsql;
 
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution.Scheduling;
+using Bifrost.Postgres;
 using Bifrost.Services.Scheduling;
 
 namespace Bifrost.Durable.Workflow.Scheduling;
@@ -37,15 +38,13 @@ public sealed partial class PostgresWorkflowScheduleJournal
                     continue;
                 }
 
-                try
-                {
-                    occurrences += await this.ReconcileAsync(wake, now, cancellationToken);
-                }
-                catch (RecoveryGateException error) when (error.ScopeQuarantined)
+                var (ok, added) = await this.TryReconcileWakeAsync(wake, now, cancellationToken);
+                if (!ok)
                 {
                     continue;
                 }
 
+                occurrences += added;
                 reconciled.Add(wake.Scope);
                 if (--remaining == 0)
                 {
@@ -62,6 +61,19 @@ public sealed partial class PostgresWorkflowScheduleJournal
         }
 
         return occurrences;
+    }
+
+    private async ValueTask<(bool Reconciled, int Count)> TryReconcileWakeAsync(
+        ScheduleWake wake, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return (true, await this.ReconcileAsync(wake, now, cancellationToken));
+        }
+        catch (RecoveryGateException error) when (error.ScopeQuarantined)
+        {
+            return (false, 0);
+        }
     }
 
     private async Task<ScheduleDeliveryClaim?> ClaimProtectedAsync(string service, string[]? graphs, DateTimeOffset now,
@@ -115,7 +127,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
     private async Task<List<ScheduleCandidate>> ReadCandidatePageAsync(string service, string[]? graphs, DateTimeOffset now,
         bool expire, ScheduleCandidate? cursor, CancellationToken cancellationToken)
     {
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
         await using var command = new NpgsqlCommand("""
             SELECT o.tenant, o.schedule_key, o.generation, o.id, rank.due_at
             FROM bifrost_schedule.occurrence o
@@ -127,16 +139,17 @@ public sealed partial class PostgresWorkflowScheduleJournal
                     (s.service, s.tenant, s.schedule_key, s.generation) = (o.service, o.tenant, o.schedule_key, o.generation))))
               AND ($5 IS NULL OR (rank.due_at, o.tenant, o.schedule_key, o.id) > ($5, $6, $7, $8))
             ORDER BY rank.due_at, o.tenant, o.schedule_key, o.id LIMIT $9
-            """, connection);
-        command.Parameters.AddWithValue(service);
+            """, connectionScope.Connection);
+        PgParamBuilder.For(command.Parameters).Text(service);
         Timestamp(command, now);
         BindGraphs(command, graphs);
-        command.Parameters.AddWithValue(expire);
+        PgParamBuilder.For(command.Parameters).Bool(expire);
         Timestamp(command, cursor?.DueAt);
-        command.Parameters.AddWithValue(cursor?.Scope.Tenant ?? string.Empty);
-        command.Parameters.AddWithValue(cursor?.Scope.Key ?? string.Empty);
-        command.Parameters.AddWithValue(cursor?.Id ?? string.Empty);
-        command.Parameters.AddWithValue(DiscoveryPageSize);
+        PgParamBuilder.For(command.Parameters)
+            .Text(cursor?.Scope.Tenant ?? string.Empty)
+            .Text(cursor?.Scope.Key ?? string.Empty)
+            .Text(cursor?.Id ?? string.Empty)
+            .Int(DiscoveryPageSize);
         await using var rows = await command.ExecuteReaderAsync(cancellationToken);
         var page = new List<ScheduleCandidate>(DiscoveryPageSize);
         while (await rows.ReadAsync(cancellationToken))
@@ -145,6 +158,23 @@ public sealed partial class PostgresWorkflowScheduleJournal
         }
 
         return page;
+    }
+
+    private async ValueTask<IRecoveryMutationPermit?> EnterCandidateAsync(
+        ScheduleCandidate candidate, RecoveryScope scope, bool expire,
+        HashSet<RecoveryScope> quarantined, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await this.EnterRecoveryAsync(scope, expire ? RecoveryMutation.WorkflowWrite : RecoveryMutation.Claim,
+                OperationId(candidate.Id), cancellationToken)
+                ?? throw new InvalidOperationException("A protected schedule candidate requires a recovery permit.");
+        }
+        catch (RecoveryGateException error) when (error.ScopeQuarantined)
+        {
+            quarantined.Add(scope);
+            return null;
+        }
     }
 
     private async Task<string?> TryMutateCandidateAsync(ScheduleCandidate candidate, DateTimeOffset now, DateTimeOffset expiresAt,
@@ -156,20 +186,14 @@ public sealed partial class PostgresWorkflowScheduleJournal
             return null;
         }
 
-        IRecoveryMutationPermit? entered;
-        try
+        await using var permit = await this.EnterCandidateAsync(candidate, scope, expire, quarantined, cancellationToken);
+        if (permit is null)
         {
-            entered = await this.EnterRecoveryAsync(scope, expire ? RecoveryMutation.WorkflowWrite : RecoveryMutation.Claim,
-                OperationId(candidate.Id), cancellationToken);
-        }
-        catch (RecoveryGateException error) when (error.ScopeQuarantined)
-        {
-            quarantined.Add(scope);
             return null;
         }
 
-        await using var permit = entered ?? throw new InvalidOperationException("A protected schedule candidate requires a recovery permit.");
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await using var write = new NpgsqlCommand("""
             WITH candidate AS (
@@ -188,11 +212,13 @@ public sealed partial class PostgresWorkflowScheduleJournal
             RETURNING CASE WHEN $7 THEN 'null'::jsonb ELSE o.body END
             """, connection, transaction);
         BindScope(write, candidate.Scope);
-        write.Parameters.AddWithValue(candidate.Generation);
-        write.Parameters.AddWithValue(candidate.Id);
+        PgParamBuilder.For(write.Parameters)
+            .BigInt(candidate.Generation)
+            .Text(candidate.Id);
         Timestamp(write, now);
-        write.Parameters.AddWithValue(expire);
-        write.Parameters.AddWithValue(token);
+        PgParamBuilder.For(write.Parameters)
+            .Bool(expire)
+            .Uuid(token);
         Timestamp(write, expiresAt);
         if (await write.ExecuteScalarAsync(cancellationToken) is not string body)
         {

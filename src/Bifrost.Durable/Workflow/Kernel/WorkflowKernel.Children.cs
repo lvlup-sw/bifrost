@@ -4,7 +4,9 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Concurrency;
 using Bifrost.Conventions;
+using Bifrost.Postgres;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -60,33 +62,33 @@ internal abstract partial class WorkflowKernel
     }
 
     /// <summary>Builds the call of <c>start_children_v1</c> for one composition.</summary>
-    private NpgsqlCommand CreateChildrenStartCommand(ChildrenStart start)
+    private NpgsqlCommand CreateChildrenStartCommand(ChildrenStart start, PooledUnnestBatch columns)
     {
         string pool = start.Pool ?? this.DefaultPool;
         var sides = new KernelSideArrays();
         sides.Add(0, start.SideRecords);
         IReadOnlyList<ChildRunStart> runs = start.Children;
         int count = runs.Count;
-        var callIds = new Guid?[count];
-        var indexes = new int?[count];
-        var itemKeys = new string?[count];
-        var names = new string[count];
-        var versions = new int[count];
-        var scopes = new string[count];
-        var runIds = new Guid[count];
-        var deployments = new string[count];
-        var digests = new string[count];
-        var formats = new short[count];
-        var nodes = new string?[count];
-        var effectScopes = new string?[count];
-        var states = new string[count];
-        var staged = new string?[count];
-        var origins = new string?[count];
-        var invocations = new Guid[count];
-        var pools = new string[count];
-        var schemas = new string[count];
-        var loops = new string?[count];
-        var carriers = new string?[count];
+        using var callIds = columns.Rent<Guid?>(count);
+        using var indexes = columns.Rent<int?>(count);
+        using var itemKeys = columns.Rent<string?>(count);
+        using var names = columns.Rent<string>(count);
+        using var versions = columns.Rent<int>(count);
+        using var scopes = columns.Rent<string>(count);
+        using var runIds = columns.Rent<Guid>(count);
+        using var deployments = columns.Rent<string>(count);
+        using var digests = columns.Rent<string>(count);
+        using var formats = columns.Rent<short>(count);
+        using var nodes = columns.Rent<string?>(count);
+        using var effectScopes = columns.Rent<string?>(count);
+        using var states = columns.Rent<string>(count);
+        using var staged = columns.Rent<string?>(count);
+        using var origins = columns.Rent<string?>(count);
+        using var invocations = columns.Rent<Guid>(count);
+        using var pools = columns.Rent<string>(count);
+        using var schemas = columns.Rent<string>(count);
+        using var loops = columns.Rent<string?>(count);
+        using var carriers = columns.Rent<string?>(count);
         bool anyCarrier = false;
         for (int index = 0; index < count; index++)
         {
@@ -114,63 +116,71 @@ internal abstract partial class WorkflowKernel
             anyCarrier |= child.Carrier is not null;
         }
 
-        var cmd = new NpgsqlCommand(StartChildrenCallSql);
-        AddScalar(cmd, NpgsqlDbType.Text, this.ServiceSchema);
-        AddScalar(cmd, NpgsqlDbType.Text, start.Parent.Tenant);
-        AddScalar(cmd, NpgsqlDbType.Text, start.Parent.WorkflowName);
-        AddScalar(cmd, NpgsqlDbType.Integer, start.Parent.WorkflowVersion);
-        AddScalar(cmd, NpgsqlDbType.Text, start.Parent.Scope);
-        AddScalar(cmd, NpgsqlDbType.Bigint, start.Generation.Value);
-        AddScalar(cmd, NpgsqlDbType.Integer, start.Revision.Value);
-        AddScalar(cmd, NpgsqlDbType.Uuid, start.Claim?.Work.Value ?? start.CarrierClaim?.Work.Value);
-        AddScalar(cmd, NpgsqlDbType.Uuid, start.Claim?.Lease.Value ?? start.CarrierClaim?.Lease.Value);
-        AddScalar(cmd, NpgsqlDbType.Smallint, start.Composition.Kind);
-        AddScalar(cmd, NpgsqlDbType.Uuid, start.Composition.Visit.Value);
-        AddScalar(cmd, NpgsqlDbType.Text, start.Node);
-        AddScalar(cmd, NpgsqlDbType.Text, start.StateJson);
-        AddScalar(cmd, NpgsqlDbType.Text, start.LoopsJson);
-        AddScalar(cmd, NpgsqlDbType.Text, start.StagedJson ?? string.Empty);
-        AddScalar(cmd, NpgsqlDbType.Text, pool);
-        AddScalar(cmd, NpgsqlDbType.Text, start.Composition.JoinNode);
-        AddArray(cmd, NpgsqlDbType.Uuid, start.Composition.Eligible?.Select(static call => call.Value).ToArray());
-        AddArray(cmd, NpgsqlDbType.Uuid, callIds);
-        AddArray(cmd, NpgsqlDbType.Integer, indexes);
-        AddArray(cmd, NpgsqlDbType.Text, itemKeys);
-        AddArray(cmd, NpgsqlDbType.Text, names);
-        AddArray(cmd, NpgsqlDbType.Integer, versions);
-        AddArray(cmd, NpgsqlDbType.Text, scopes);
-        AddArray(cmd, NpgsqlDbType.Uuid, runIds);
-        AddArray(cmd, NpgsqlDbType.Text, deployments);
-        AddArray(cmd, NpgsqlDbType.Text, digests);
-        AddArray(cmd, NpgsqlDbType.Smallint, formats);
-        AddArray(cmd, NpgsqlDbType.Text, nodes);
-        AddArray(cmd, NpgsqlDbType.Text, effectScopes);
-        AddArray(cmd, NpgsqlDbType.Text, states);
-        AddArray(cmd, NpgsqlDbType.Text, staged);
-        AddArray(cmd, NpgsqlDbType.Text, origins);
-        AddArray(cmd, NpgsqlDbType.Uuid, invocations);
-        AddArray(cmd, NpgsqlDbType.Text, pools);
-        AddArray(cmd, NpgsqlDbType.Text, schemas);
-        AddScalar(cmd, NpgsqlDbType.Boolean, true);
-        AddScalar(cmd, NpgsqlDbType.Boolean, start.WaitForLock);
-        sides.AddTo(cmd);
-        AddRecoveryEpoch(cmd, start.RecoveryEpoch);
-        AddArray(cmd, NpgsqlDbType.Text, loops);
-        AddScalar(cmd, NpgsqlDbType.Uuid, start.Consumed?.Value);
-        AddScalar(cmd, NpgsqlDbType.Text, start.MembersJson);
-        cmd.Parameters.Add(new NpgsqlParameter
+        using var setup = ResourceAcquisition.Own(new NpgsqlCommand(StartChildrenCallSql));
+        var cmd = setup.Value;
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(this.ServiceSchema)
+            .Text(start.Parent.Tenant)
+            .Text(start.Parent.WorkflowName)
+            .Int(start.Parent.WorkflowVersion)
+            .Text(start.Parent.Scope)
+            .BigInt(start.Generation.Value)
+            .Int(start.Revision.Value)
+            .Uuid(start.Claim?.Work.Value ?? start.CarrierClaim?.Work.Value)
+            .Uuid(start.Claim?.Lease.Value ?? start.CarrierClaim?.Lease.Value)
+            .SmallInt(start.Composition.Kind)
+            .Uuid(start.Composition.Visit.Value)
+            .Text(start.Node)
+            .Text(start.StateJson)
+            .Text(start.LoopsJson)
+            .Text(start.StagedJson ?? string.Empty)
+            .Text(pool)
+            .Text(start.Composition.JoinNode);
+        var eligible = start.Composition.Eligible ?? [];
+        using var eligibleIds = columns.Rent<Guid>(eligible.Count);
+        for (int index = 0; index < eligibleIds.Count; index++)
         {
-            NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Jsonb,
-            Value = anyCarrier ? carriers : DBNull.Value,
-        });
-        AddScalar(cmd, NpgsqlDbType.Uuid, start.LapsedCarrier?.Value);
-        return cmd;
+            eligibleIds[index] = eligible[index].Value;
+        }
+
+        PgParamBuilder.For(cmd.Parameters)
+            .OptionalArray(NpgsqlDbType.Uuid, eligibleIds, start.Composition.Eligible is not null)
+            .Array(NpgsqlDbType.Uuid, callIds)
+            .Array(NpgsqlDbType.Integer, indexes)
+            .Array(NpgsqlDbType.Text, itemKeys)
+            .Array(NpgsqlDbType.Text, names)
+            .Array(NpgsqlDbType.Integer, versions)
+            .Array(NpgsqlDbType.Text, scopes)
+            .Array(NpgsqlDbType.Uuid, runIds)
+            .Array(NpgsqlDbType.Text, deployments)
+            .Array(NpgsqlDbType.Text, digests)
+            .Array(NpgsqlDbType.Smallint, formats)
+            .Array(NpgsqlDbType.Text, nodes)
+            .Array(NpgsqlDbType.Text, effectScopes)
+            .Array(NpgsqlDbType.Text, states)
+            .Array(NpgsqlDbType.Text, staged)
+            .Array(NpgsqlDbType.Text, origins)
+            .Array(NpgsqlDbType.Uuid, invocations)
+            .Array(NpgsqlDbType.Text, pools)
+            .Array(NpgsqlDbType.Text, schemas)
+            .Bool(true)
+            .Bool(start.WaitForLock);
+        sides.AddTo(cmd, columns);
+        AddRecoveryEpoch(cmd, start.RecoveryEpoch);
+        PgParamBuilder.For(cmd.Parameters)
+            .Array(NpgsqlDbType.Text, loops)
+            .Uuid(start.Consumed?.Value)
+            .Text(start.MembersJson)
+            .OptionalArray(NpgsqlDbType.Jsonb, carriers, anyCarrier)
+            .Uuid(start.LapsedCarrier?.Value);
+        return setup.Transfer();
     }
 
     /// <summary>Sends one composition as a call and a transaction of its own, or in the transaction of the caller.</summary>
     private async ValueTask<ChildrenStartResult> SendChildrenStartAsync(ChildrenStart start, CancellationToken cancellationToken)
     {
-        await using var cmd = this.CreateChildrenStartCommand(start);
+        using var columns = PooledUnnestBatch.Open();
+        await using var cmd = this.CreateChildrenStartCommand(start, columns);
         HashSet<string>? targetBuckets = null;
         if (this.IsBucketFencingActive)
         {
@@ -208,9 +218,10 @@ internal abstract partial class WorkflowKernel
             throw new InvalidOperationException("start_children_v1 returned no row.");
         }
 
-        WaitInputCode code = ReadCode(reader.GetInt16(0));
-        RunRevision? revision = await reader.IsDBNullAsync(1, cancellationToken) ? null : RunRevision.From(reader.GetInt32(1));
-        DateTimeOffset now = await reader.IsDBNullAsync(2, cancellationToken) ? default : await reader.GetFieldValueAsync<DateTimeOffset>(2, cancellationToken);
+        var row = PgRowReader.Over(reader);
+        WaitInputCode code = ReadCode(row.Int16(0));
+        RunRevision? revision = row.Int32OrNull(1) is { } rev ? RunRevision.From(rev) : null;
+        DateTimeOffset now = row.DateTimeOffsetOrNull(2) ?? default;
         var facts = new WaitInputFacts(null, revision, now, null, null);
         if (code != WaitInputCode.Applied)
         {
@@ -223,7 +234,7 @@ internal abstract partial class WorkflowKernel
             throw new InvalidOperationException("start_children_v1 started children and returned no revision.");
         }
 
-        return new StoredChildrenStartResult(code, facts, new StartedChildren(applied, now, reader.GetInt32(3)), null);
+        return new StoredChildrenStartResult(code, facts, new StartedChildren(applied, now, row.Int32(3)), null);
     }
 
     /// <summary>
@@ -368,15 +379,24 @@ internal abstract partial class WorkflowKernel
         }
 
         /// <summary>Returns the reason for which PostgreSQL cannot store the child, or null.</summary>
-        internal string? FindFault() =>
-            HasNul(this.ItemKey) || HasNul(this.DeploymentId) || HasNul(this.GraphDigest) || HasNul(this.Node) || HasNul(this.EffectScope)
-                || HasNul(this.Pool) || HasNul(this.StateSchema)
-                ? "A child has text with the NUL character."
-                : !IsStorableJson(this.StateJson) || (this.StagedJson is { Length: > 0 } stagedJson && !IsStorableJson(stagedJson))
-                    || (this.LoopsJson is { Length: > 0 } loopsJson && !IsStorableJson(loopsJson))
-                    || (this.OriginJson is { Length: > 0 } originJson && !IsStorableJson(originJson))
-                    ? "A child has JSON that PostgreSQL cannot store."
-                    : null;
+        internal string? FindFault()
+        {
+            if (HasNul(this.ItemKey) || HasNul(this.DeploymentId) || HasNul(this.GraphDigest) || HasNul(this.Node) || HasNul(this.EffectScope)
+                || HasNul(this.Pool) || HasNul(this.StateSchema))
+            {
+                return "A child has text with the NUL character.";
+            }
+
+            if (!IsStorableJson(this.StateJson)
+                || (this.StagedJson is { Length: > 0 } stagedJson && !IsStorableJson(stagedJson))
+                || (this.LoopsJson is { Length: > 0 } loopsJson && !IsStorableJson(loopsJson))
+                || (this.OriginJson is { Length: > 0 } originJson && !IsStorableJson(originJson)))
+            {
+                return "A child has JSON that PostgreSQL cannot store.";
+            }
+
+            return null;
+        }
 
         private static ChildCallId RequireCall(ChildCallId call)
         {

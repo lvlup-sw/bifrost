@@ -1,8 +1,7 @@
-using System.Buffers;
-using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 
+using Bifrost.Buffers;
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.Workflow.Recovery;
@@ -10,14 +9,6 @@ namespace Bifrost.Durable.Workflow.Recovery;
 /// <summary>Identifies an external destination at the same granularity as the effect journal.</summary>
 public static class RecoveryEffectDestination
 {
-    private const int MaxPooledKeyBufferCapacity = 8 * 1024;
-
-    [ThreadStatic]
-    private static ArrayBufferWriter<byte>? keyBuffer;
-
-    [ThreadStatic]
-    private static Utf8JsonWriter? keyWriter;
-
     /// <summary>Computes the opaque identity used in independent destination evidence.</summary>
     public static string Key(string destination, string account, string adapterVersion)
     {
@@ -49,56 +40,17 @@ public static class RecoveryEffectDestination
             ascii[pos++] = (byte)'"';
             ascii[pos++] = (byte)']';
 
-            Span<byte> fastHash = stackalloc byte[32];
-            SHA256.HashData(ascii[..pos], fastHash);
-            return Convert.ToHexStringLower(fastHash);
+            return Utf8Sha256.HexLower(ascii[..pos]);
         }
 
-        var buffer = keyBuffer;
-        if (buffer is null)
-        {
-            buffer = new ArrayBufferWriter<byte>(256);
-        }
-        else
-        {
-            keyBuffer = null;
-            buffer.Clear();
-        }
-
-        var writer = keyWriter;
-        if (writer is null)
-        {
-            writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { SkipValidation = true });
-        }
-        else
-        {
-            keyWriter = null;
-            writer.Reset(buffer);
-        }
-
-        try
-        {
-            writer.WriteStartArray();
-            writer.WriteStringValue(destination);
-            writer.WriteStringValue(account);
-            writer.WriteStringValue(adapterVersion);
-            writer.WriteEndArray();
-            writer.Flush();
-
-            Span<byte> hash = stackalloc byte[32];
-            SHA256.HashData(buffer.WrittenSpan, hash);
-            return Convert.ToHexStringLower(hash);
-        }
-        finally
-        {
-            writer.Reset(Stream.Null);
-            keyWriter = writer;
-            if (buffer.Capacity <= MaxPooledKeyBufferCapacity)
-            {
-                buffer.Clear();
-                keyBuffer = buffer;
-            }
-        }
+        using var json = PooledJsonWriterScope.Rent();
+        json.Writer.WriteStartArray();
+        json.Writer.WriteStringValue(destination);
+        json.Writer.WriteStringValue(account);
+        json.Writer.WriteStringValue(adapterVersion);
+        json.Writer.WriteEndArray();
+        json.Writer.Flush();
+        return Utf8Sha256.HexLower(json.WrittenSpan);
     }
 
     private static bool IsUnescapedJsonAscii(string value)
@@ -144,24 +96,33 @@ internal static class RestoredEffectCensus
              ORDER BY case_id
             """, snapshot.Connection, snapshot))
         {
-            command.Parameters.AddWithValue(independent.Scope.Tenant);
-            command.Parameters.AddWithValue(independent.Scope.Scope);
+            PgParamBuilder.For(command.Parameters)
+                .Text(independent.Scope.Tenant)
+                .Text(independent.Scope.Scope);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
-                var id = reader.GetGuid(0);
-                var destination = RecoveryEffectDestination.Key(reader.GetString(2), reader.GetString(3), reader.GetString(4));
-                RecoveryEvidenceDisposition disposition = await reader.IsDBNullAsync(8, cancellationToken) ? RecoveryEvidenceDisposition.Uncertain : reader.GetInt16(8) switch
+                var pg = PgRowReader.Over(reader);
+                var id = pg.Guid(0);
+                var destination = RecoveryEffectDestination.Key(pg.String(2), pg.String(3), pg.String(4));
+                long lastSendRevision = pg.Int64(11);
+                RecoveryEvidenceDisposition disposition = pg.Int16OrNull(8) switch
                 {
-                    2 when !await reader.IsDBNullAsync(10, cancellationToken) && reader.GetInt64(10) == reader.GetInt64(11) => RecoveryEvidenceDisposition.Excluded,
+                    2 when pg.Int64OrNull(10) == lastSendRevision => RecoveryEvidenceDisposition.Excluded,
                     3 => RecoveryEvidenceDisposition.Applied,
                     _ => RecoveryEvidenceDisposition.Uncertain,
                 };
-                effects.Add(id, new RestoredEffect(reader.GetGuid(1), destination, reader.GetString(5),
-                    await reader.GetFieldValueAsync<DateTimeOffset>(6, cancellationToken),
-                    await reader.GetFieldValueAsync<DateTimeOffset>(7, cancellationToken), disposition,
-                    await reader.IsDBNullAsync(9, cancellationToken) ? null : reader.GetString(9),
-                    reader.GetInt64(11), reader.GetGuid(12), reader.GetInt16(13) is 1 or 3));
+                effects.Add(id, new RestoredEffect(
+                    pg.Guid(1),
+                    destination,
+                    pg.String(5),
+                    pg.DateTimeOffset(6),
+                    pg.DateTimeOffset(7),
+                    disposition,
+                    pg.StringOrNull(9),
+                    lastSendRevision,
+                    pg.Guid(12),
+                    pg.Int16(13) is 1 or 3));
             }
         }
 
@@ -169,11 +130,13 @@ internal static class RestoredEffectCensus
         var missingSends = new HashSet<Guid>();
         foreach (var (id, sent) in witnessed)
         {
-            if (!effects.TryGetValue(id, out var restored) || !restored.Includes(sent))
+            if (effects.TryGetValue(id, out var restored) && restored.Includes(sent))
             {
-                missingSends.Add(id);
-                reasons.Add($"Independently authorized external effect {id:N} is missing or stale in the restored journal.");
+                continue;
             }
+
+            missingSends.Add(id);
+            reasons.Add($"Independently authorized external effect {id:N} is missing or stale in the restored journal.");
         }
 
         var checkedProofs = new List<RecoveryEffectEvidence>(independent.Effects.Count + effects.Count);
@@ -205,20 +168,26 @@ internal static class RestoredEffectCensus
                AND (recorded_at >= $5 OR replay_until >= $5)
              ORDER BY effect_id, send_revision DESC
             """, control.Connection, control);
-        command.Parameters.AddWithValue(evidence.Epoch.Installation);
-        command.Parameters.AddWithValue(evidence.Epoch.Value);
-        command.Parameters.AddWithValue(evidence.Scope.Tenant);
-        command.Parameters.AddWithValue(evidence.Scope.Scope);
-        command.Parameters.AddWithValue(evidence.RestorePoint.ToUniversalTime());
+        PgParamBuilder.For(command.Parameters)
+            .Text(evidence.Epoch.Installation)
+            .BigInt(evidence.Epoch.Value)
+            .Text(evidence.Scope.Tenant)
+            .Text(evidence.Scope.Scope)
+            .TimestampTz(evidence.RestorePoint.ToUniversalTime());
 
         var sends = new Dictionary<Guid, WitnessedSend>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            sends.Add(reader.GetGuid(0), new WitnessedSend(reader.GetGuid(1), reader.GetString(2), reader.GetString(3),
-                await reader.GetFieldValueAsync<DateTimeOffset>(4, cancellationToken),
-                await reader.GetFieldValueAsync<DateTimeOffset>(5, cancellationToken), reader.GetInt64(6),
-                reader.GetGuid(7)));
+            var pg = PgRowReader.Over(reader);
+            sends.Add(pg.Guid(0), new WitnessedSend(
+                pg.Guid(1),
+                pg.String(2),
+                pg.String(3),
+                pg.DateTimeOffset(4),
+                pg.DateTimeOffset(5),
+                pg.Int64(6),
+                pg.Guid(7)));
         }
 
         return sends;

@@ -1,12 +1,12 @@
 using System.Text.Json;
 
 using Npgsql;
-using NpgsqlTypes;
 
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
 using Bifrost.Execution.Scheduling;
+using Bifrost.Postgres;
 using Bifrost.Services.Scheduling;
 
 namespace Bifrost.Durable.Workflow.Scheduling;
@@ -41,7 +41,8 @@ public sealed partial class PostgresWorkflowScheduleJournal
             return await this.ClaimProtectedAsync(service, graphDigests, now, expiresAt, token, cancellationToken);
         }
 
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await using var expire = new NpgsqlCommand(
             """
@@ -56,7 +57,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
             FROM expired WHERE o.id = expired.id
             RETURNING o.service, o.tenant, o.schedule_key, o.generation, o.id
             """, connection, transaction);
-        expire.Parameters.AddWithValue(service);
+        PgParamBuilder.For(expire.Parameters).Text(service);
         Timestamp(expire, now);
         BindGraphs(expire, graphDigests);
         var expired = new List<ScheduledPendingIdentity>();
@@ -83,13 +84,13 @@ public sealed partial class PostgresWorkflowScheduleJournal
             UPDATE bifrost_schedule.occurrence AS o SET lease_token = $3, lease_expires_at = $4
             FROM next WHERE o.id = next.id RETURNING o.body
             """, connection, transaction);
-        claim.Parameters.AddWithValue(service);
+        PgParamBuilder.For(claim.Parameters).Text(service);
         Timestamp(claim, now);
-        claim.Parameters.AddWithValue(token);
+        PgParamBuilder.For(claim.Parameters).Uuid(token);
         Timestamp(claim, expiresAt);
         BindGraphs(claim, graphDigests);
         var result = await claim.ExecuteScalarAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
         DurableExecutionTelemetry.RecordScheduleSettlement(WorkflowOccurrenceStatus.NeedsReview, expired.Count);
         return result is string body
             ? new(JsonSerializer.Deserialize(body, ScheduleJsonContext.Default.WorkflowOccurrence)
@@ -106,7 +107,8 @@ public sealed partial class PostgresWorkflowScheduleJournal
         var retry = ScheduleDeliveryRules.RetryAt(settlement, now, retryAt);
         await using var permit = await this.EnterRecoveryAsync(GetRecoveryScope(claim.Occurrence.Scope), RecoveryMutation.WorkflowWrite,
             OperationId(claim.Occurrence.Id), cancellationToken);
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         if (!await CheckClaimAsync(connection, transaction, claim, now, cancellationToken))
         {
@@ -157,13 +159,17 @@ public sealed partial class PostgresWorkflowScheduleJournal
         }
 
         if (VisitIssuer is null && (occurrence.ExecutionTimeout is not null || occurrence.AttemptRetry is not null))
+        {
             return new(AdmissionStatus.InvalidPolicy);
+        }
 
         if (VisitIssuer is not null && binding is null)
         {
             binding = VisitIssuer.Find(occurrence);
             if (binding?.Route is null || binding.Route.Pool != route.Pool || binding.Route.Limits != route.Limits)
+            {
                 return new(AdmissionStatus.InvalidPolicy);
+            }
         }
 
         if (binding is null && (route.Limits.FairnessKey is null) != (fairnessKey is null))
@@ -176,7 +182,8 @@ public sealed partial class PostgresWorkflowScheduleJournal
         var scope = GetRecoveryScope(occurrence.Scope);
 
         await using var permit = await this.EnterRecoveryAsync(scope, RecoveryMutation.Claim, id, cancellationToken);
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         if (!await CheckClaimAsync(connection, transaction, claim, now, cancellationToken, lockDelivery: false))
         {
@@ -184,56 +191,18 @@ public sealed partial class PostgresWorkflowScheduleJournal
             return null;
         }
 
-        await using var session = binding is not null ? VisitIssuer!.Open(transaction) : null;
-        WorkflowVisitDocument? visit = null;
+        await using var session = binding is not null && VisitIssuer is { } sessionIssuer ? sessionIssuer.Open(transaction) : null;
         AdmissionResult admission;
-        if (session is not null)
+        if (session is not null && binding is not null && VisitIssuer is { } boundIssuer)
         {
-            if (!VisitIssuer!.Recognizes(occurrence, binding!) ||
-                !await IsLeaseLiveAsync(transaction, claim, cancellationToken))
+            var (completed, earlyResult) = await this.AdmitBoundSessionAsync(
+                session, connection, transaction, claim, payload, now, id, permit, cancellationToken, boundIssuer, binding);
+            if (completed || earlyResult is not { } boundAdmission)
             {
-                await RecordNoMutationAsync(permit);
-                return null;
+                return earlyResult;
             }
 
-            var prepared = await VisitIssuer!.PrepareAsync(session, transaction, occurrence, binding!, id, cancellationToken);
-            if (prepared.Failure is { } failure)
-            {
-                if (!await CheckClaimAsync(connection, transaction, claim, now, cancellationToken) ||
-                    !await IsLeaseLiveAsync(transaction, claim, cancellationToken))
-                {
-                    await RecordNoMutationAsync(permit);
-                    return null;
-                }
-
-                var rejected = await SettleRowAsync(connection, transaction, claim, ScheduleSettlement.Rejected,
-                    null, null, FailedInputReason(failure), cancellationToken);
-                await CommitProtectedAsync(transaction, permit, cancellationToken);
-                ObserveSettlement(rejected, occurrence, now);
-                return null;
-            }
-
-            visit = prepared.Visit;
-            if (visit is not null && payload.ValueKind != JsonValueKind.Undefined &&
-                !JsonElement.DeepEquals(
-                    payload,
-                    JsonSerializer.Deserialize(
-                        visit.Visit.Intent.InputBytes.AsSpan(),
-                        DurableDefaultJsonContext.Default.JsonElement)))
-            {
-                await RecordNoMutationAsync(permit);
-                return new(AdmissionStatus.Conflict);
-            }
-
-            admission = visit is null ? new(AdmissionStatus.InvalidPolicy) :
-                await this.AdmitOccurrenceAsync(transaction, DurableDispatchRoutes.Request(visit), visit.Route, cancellationToken);
-            if (visit is not null && admission.Status is AdmissionStatus.Full or AdmissionStatus.Accepted or AdmissionStatus.Duplicate)
-            {
-                var issued = admission.Receipt is { } linked ? visit.LinkReceipt(linked) : visit;
-                session.Store(issued);
-                await session.SaveChangesAsync(cancellationToken);
-                await this.ObserveAsync(ExecutionTransaction.Admit, id.ToString("N"), "scheduled-visit", cancellationToken);
-            }
+            admission = boundAdmission;
         }
         else
         {
@@ -283,6 +252,82 @@ public sealed partial class PostgresWorkflowScheduleJournal
         return admission;
     }
 
+    private async Task<(bool Completed, AdmissionResult? Result)> AdmitBoundSessionAsync(
+        VisitAndResultSession session,
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
+        ScheduleDeliveryClaim claim,
+        JsonElement payload,
+        DateTimeOffset now,
+        Guid id,
+        IRecoveryMutationPermit? permit,
+        CancellationToken cancellationToken,
+        ScheduledVisitIssuer visitIssuer,
+        PostgresScheduleBindings.Binding binding)
+    {
+        var occurrence = claim.Occurrence;
+        if (!visitIssuer.Recognizes(occurrence, binding) ||
+            !await IsLeaseLiveAsync(transaction, claim, cancellationToken))
+        {
+            await RecordNoMutationAsync(permit);
+            return (true, null);
+        }
+
+        var prepared = await visitIssuer.PrepareAsync(session, transaction, occurrence, binding, id, cancellationToken);
+        if (prepared.Failure is { } failure)
+        {
+            await SettlePreparedFailureAsync(connection, transaction, claim, failure, now, permit, cancellationToken);
+            return (true, null);
+        }
+
+        var visit = prepared.Visit;
+        if (visit is not null && payload.ValueKind != JsonValueKind.Undefined &&
+            !JsonElement.DeepEquals(
+                payload,
+                JsonSerializer.Deserialize(
+                    visit.Visit.Intent.InputBytes.AsSpan(),
+                    DurableDefaultJsonContext.Default.JsonElement)))
+        {
+            await RecordNoMutationAsync(permit);
+            return (true, new(AdmissionStatus.Conflict));
+        }
+
+        var admission = visit is null
+            ? new(AdmissionStatus.InvalidPolicy)
+            : await this.AdmitOccurrenceAsync(transaction, DurableDispatchRoutes.Request(visit), visit.Route, cancellationToken);
+        if (visit is not null && admission.Status is AdmissionStatus.Full or AdmissionStatus.Accepted or AdmissionStatus.Duplicate)
+        {
+            var issued = admission.Receipt is { } linked ? visit.LinkReceipt(linked) : visit;
+            session.Store(issued);
+            await session.SaveChangesAsync(cancellationToken);
+            await this.ObserveAsync(ExecutionTransaction.Admit, id.ToString("N"), "scheduled-visit", cancellationToken);
+        }
+
+        return (false, admission);
+    }
+
+    private static async Task SettlePreparedFailureAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
+        ScheduleDeliveryClaim claim,
+        Kernel.WorkflowKernel.DecisionFailureOutcome failure,
+        DateTimeOffset now,
+        IRecoveryMutationPermit? permit,
+        CancellationToken cancellationToken)
+    {
+        if (!await CheckClaimAsync(connection, transaction, claim, now, cancellationToken) ||
+            !await IsLeaseLiveAsync(transaction, claim, cancellationToken))
+        {
+            await RecordNoMutationAsync(permit);
+            return;
+        }
+
+        var rejected = await SettleRowAsync(connection, transaction, claim, ScheduleSettlement.Rejected,
+            null, null, FailedInputReason(failure), cancellationToken);
+        await CommitProtectedAsync(transaction, permit, cancellationToken);
+        ObserveSettlement(rejected, claim.Occurrence, now);
+    }
+
     // Keep the original payload and key even while the shared queue has no pending capacity.
     private async Task<AdmissionResult> AdmitOccurrenceAsync(NpgsqlTransaction transaction, AllocationRequest request,
         DurableJobRoute route, CancellationToken cancellationToken)
@@ -316,7 +361,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
     private static async Task<bool> IsLeaseLiveAsync(NpgsqlTransaction transaction, ScheduleDeliveryClaim claim, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand("SELECT clock_timestamp() < $1", transaction.Connection, transaction);
-        command.Parameters.AddWithValue(claim.ExpiresAt.ToUniversalTime());
+        PgParamBuilder.For(command.Parameters).TimestampTz(claim.ExpiresAt.ToUniversalTime());
         return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 
@@ -344,7 +389,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
             FOR NO KEY UPDATE
             """, connection, transaction);
         BindScope(schedule, occurrence.Scope);
-        schedule.Parameters.AddWithValue(occurrence.Generation);
+        PgParamBuilder.For(schedule.Parameters).BigInt(occurrence.Generation);
         if (await schedule.ExecuteScalarAsync(cancellationToken) is not 1)
         {
             return false;
@@ -392,25 +437,27 @@ public sealed partial class PostgresWorkflowScheduleJournal
             """, connection, transaction);
         BindLease(write, claim);
         Timestamp(write, retryAt);
-        write.Parameters.AddWithValue(settlement == ScheduleSettlement.Delivered);
-        write.Parameters.AddWithValue(NpgsqlDbType.Uuid, workId is { } id ? id : DBNull.Value);
-        write.Parameters.AddWithValue(settlement == ScheduleSettlement.Rejected);
-        write.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)reason ?? DBNull.Value);
+        PgParamBuilder.For(write.Parameters)
+            .Bool(settlement == ScheduleSettlement.Delivered)
+            .Uuid(workId)
+            .Bool(settlement == ScheduleSettlement.Rejected)
+            .Text(reason);
         return await write.ExecuteScalarAsync(cancellationToken) is short status
             ? ReadDisposition(status)
             : throw new InvalidOperationException("The locked schedule delivery did not settle.");
     }
 
     private static void BindGraphs(NpgsqlCommand command, string[]? graphDigests) =>
-        command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Text, graphDigests is null ? DBNull.Value : graphDigests);
+        PgParamBuilder.For(command.Parameters).TextArray(graphDigests);
 
     private static void BindLease(NpgsqlCommand command, ScheduleDeliveryClaim claim)
     {
         var occurrence = claim.Occurrence;
         BindScope(command, occurrence.Scope);
-        command.Parameters.AddWithValue(occurrence.Generation);
-        command.Parameters.AddWithValue(occurrence.Id);
-        command.Parameters.AddWithValue(claim.Token);
+        PgParamBuilder.For(command.Parameters)
+            .BigInt(occurrence.Generation)
+            .Text(occurrence.Id)
+            .Uuid(claim.Token);
         Timestamp(command, claim.ExpiresAt);
     }
 }

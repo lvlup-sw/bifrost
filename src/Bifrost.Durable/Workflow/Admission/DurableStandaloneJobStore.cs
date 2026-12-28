@@ -1,10 +1,11 @@
-using System.Buffers;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
+using Bifrost.Buffers;
 using Bifrost.Contracts;
+using Bifrost.Postgres;
 using Npgsql;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Recovery;
@@ -50,9 +51,6 @@ public sealed partial class DurableStandaloneJobStore(
     private static readonly JsonEncodedText VersionProperty = JsonEncodedText.Encode("Version");
     private static readonly JsonEncodedText DeliveryKeyProperty = JsonEncodedText.Encode("deliveryKey");
 
-    [ThreadStatic]
-    private static DeliveryIdWriterState? threadDeliveryIdState;
-
     private readonly Dictionary<JobKeyV1, RemoteJobInput> inputs = inputs.ToDictionary(input => input.Job);
 
     internal static Guid DeliveryId(string tenant, string kind, JobKeyV1 job, string deliveryKey)
@@ -61,8 +59,8 @@ public sealed partial class DurableStandaloneJobStore(
         string jobName = job.Job;
         long version = job.Version;
 
-        var state = threadDeliveryIdState ??= new DeliveryIdWriterState();
-        var writer = state.Prepare();
+        using var json = PooledJsonWriterScope.Rent();
+        var writer = json.Writer;
         writer.WriteStartObject();
         writer.WriteString(TenantProperty, tenant);
         writer.WriteString(KindProperty, kind);
@@ -74,8 +72,7 @@ public sealed partial class DurableStandaloneJobStore(
         writer.Flush();
 
         Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
-        SHA256.HashData(state.Buffer.WrittenSpan, hash);
-        state.ResetAfterHash();
+        SHA256.HashData(json.WrittenSpan, hash);
         return new Guid(hash[..16]);
     }
 
@@ -105,29 +102,19 @@ public sealed partial class DurableStandaloneJobStore(
             + start.DeliveryKey.Length
             + start.InputSchema.Length;
         int maxInputBytes = MaxWireEnvelopeBytes - envelopeOverhead;
-        var state = threadDeliveryIdState ??= new DeliveryIdWriterState();
-        var bufferWriter = state.BeginBoundedWrite(maxInputBytes, out var writer);
         try
         {
-            start.Input.WriteTo(writer);
-            writer.Flush();
-            if (bufferWriter.Exceeded)
-            {
-                return false;
-            }
-
-            DurableOutcomeWriter.EnsureUniqueJsonProperties(bufferWriter.WrittenSpan, bufferWriter.WrittenMemory);
-            wireByteLength = envelopeOverhead + bufferWriter.WrittenCount;
-            inputBytes = bufferWriter.WrittenSpan.ToArray();
+            using var json = PooledJsonWriterScope.RentBounded(maxInputBytes);
+            start.Input.WriteTo(json.Writer);
+            json.Writer.Flush();
+            DurableOutcomeWriter.EnsureUniqueJsonProperties(json.WrittenSpan, json.WrittenMemory);
+            wireByteLength = envelopeOverhead + json.WrittenCount;
+            inputBytes = json.WrittenSpan.ToArray();
             return true;
         }
-        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or InvalidDataException)
         {
             return false;
-        }
-        finally
-        {
-            bufferWriter.Release();
         }
     }
 
@@ -169,8 +156,10 @@ public sealed partial class DurableStandaloneJobStore(
         return this.StartCoreAsync(principal, start, effect, cancellationToken);
     }
 
-    // An immediate submission without a cutoff uses the last finite PostgreSQL microsecond
-    // representable by the .NET carrier.
+    private readonly record struct JobAdmission(
+        RemoteJobPrincipal Principal, JobStartV1 Start, byte[] InputBytes, JobStartKeyV1 Key,
+        Guid Id, string Scope, JobStartResult.Rejected? ReplayDenied, PostgresJobAdmissionEffect? Effect);
+
     private async ValueTask<JobStartResult> StartCoreAsync(RemoteJobPrincipal principal, JobStartV1 start,
         PostgresJobAdmissionEffect? effect, CancellationToken cancellationToken)
     {
@@ -190,131 +179,10 @@ public sealed partial class DurableStandaloneJobStore(
         string scope = $"standalone-{id:N}";
         try
         {
-            return await transactions.ExecuteScopedAsync<JobStartResult>(ExecutionTransaction.Request, id, null,
-                new RecoveryScope(principal.TenantId, scope), async (context, cancellationToken) =>
-                {
-                    var generation = await allocator.AdvanceGenerationAsync(context.Transaction, principal.TenantId, scope, 1, cancellationToken);
-                    if (!generation.Active && await Supervisor.SqlSupervisorAndBatchStore.LoadBatchItemAsync(context, id, cancellationToken) is { } member)
-                        return replayDenied ?? ReplayMember(member, principal, key, start);
-                    var prior = await context.Documents.LoadAsync<WorkflowVisitDocument>(id, cancellationToken);
-                    if (prior is not null)
-                    {
-                        if (replayDenied is not null)
-                        {
-                            return replayDenied;
-                        }
-
-                        var priorBytes = prior.Visit.Intent.InputBytes.AsSpan();
-                        if (prior.Origin?.Key != key || prior.Visit.Intent.Run.Tenant != principal.TenantId ||
-                            prior.Visit.Intent.InputSchema != start.InputSchema ||
-                            (!priorBytes.SequenceEqual(inputBytes) &&
-                             !JsonElement.DeepEquals(
-                                 JsonSerializer.Deserialize(priorBytes, DurableDefaultJsonContext.Default.JsonElement),
-                                 start.Input)))
-                        {
-                            return new JobStartResult.Rejected(JobStartFailure.Conflict);
-                        }
-
-                        return await this.ReplayAsync(context.Transaction, prior, cancellationToken);
-                    }
-
-                    var activation = activations.Current;
-                    var compiled = catalog.Find(activation, start.Job);
-                    if (!generation.Active) throw new AdmissionRejected(JobStartFailure.Expired);
-                    if (activation.Manifest.Service != start.Job.Service || compiled is null ||
-                        !this.inputs.TryGetValue(start.Job, out var input))
-                    {
-                        throw new AdmissionRejected(JobStartFailure.NotFound);
-                    }
-
-                    await using var clock = new NpgsqlCommand("select clock_timestamp()", context.Transaction.Connection, context.Transaction);
-                    var now = new DateTimeOffset((DateTime)(await clock.ExecuteScalarAsync(cancellationToken))!);
-                    var deadline = now.Add(admissionWindow);
-                    var request = new JobRequestV1(1, start.Job, principal.TenantId, id.ToString("N"), scope, 1, start.InputSchema, start.Input, deadline);
-                    if (compiled.InputSchema != start.InputSchema || !input.Accepts(request))
-                    {
-                        throw new AdmissionRejected(JobStartFailure.InvalidRequest);
-                    }
-
-                    var selected = routes.SelectSubmission(activation.Manifest.GraphDigest, compiled.Key, compiled.ResultSchema, inputBytes);
-                    var retry = routes.Find(activation.Manifest.GraphDigest, compiled.Key)?.StandaloneRetry;
-                    if (selected is not null)
-                    {
-                        if (!selected.IsValid(retry))
-                        {
-                            throw new AdmissionRejected(JobStartFailure.InvalidRequest);
-                        }
-
-                        deadline = DateTimeOffset.MaxValue.AddTicks(-9);
-                        if (selected.Deadline is { } cutoff)
-                        {
-                            if (cutoff <= now)
-                            {
-                                throw new AdmissionRejected(JobStartFailure.Expired);
-                            }
-
-                            deadline = DurableDispatchRoutes.CeilingMicrosecond(cutoff);
-                        }
-
-                        if (selected.MaximumFailures is { } failures)
-                        {
-                            retry = new(failures, retry?.Delay ?? TimeSpan.Zero);
-                        }
-                    }
-
-                    var run = new WorkflowRunIdentity(principal.TenantId, scope, 1, new VersionedKey("standalone", 1),
-                        activation.Manifest.GraphDigest) { ActivationId = activation.Manifest.Identity };
-                    var intent = new DispatchIntent(run, "standalone", id, id, compiled.Key, compiled.InputSchema, compiled.ResultSchema,
-                        scope, deadline, ImmutableCollectionsMarshal.AsImmutableArray(inputBytes))
-                    {
-                        Executable = activation.Manifest.GetExecutable(compiled.Key),
-                        AuthoredRetry = retry,
-                    };
-                    var visit = routes.CreateVisit(intent) with { Origin = new(key, principal.ActorId, activation.Manifest.CanonicalJson) };
-                    if (selected is not null)
-                    {
-                        visit = visit with { Submission = selected, Route = visit.Route with { WorkClass = selected.WorkClass } };
-                    }
-
-                    if (visit.Route.Batch is { } batch)
-                    {
-                        await allocator.AdvanceGenerationAsync(context.Transaction, principal.TenantId, scope, BatchDeliveryFence, cancellationToken);
-                        return await BufferAsync(context, visit, routes.BatchPolicyFor(intent.Run.GraphDigest, intent.Job)!,
-                            routes.BatchCanReplay(intent.Run.GraphDigest, intent.Job),
-                            batch, inputBytes, effect, cancellationToken);
-                    }
-
-                    var allocation = DurableDispatchRoutes.Request(visit);
-                    var recorded = await allocator.RecordWorkflowIntentAsync(context.Transaction, allocation, visit.Route.Pending,
-                        visit.Route.Priority, visit.Route.Limits, cancellationToken);
-                    if (recorded != IntentStatus.Recorded)
-                    {
-                        throw new AdmissionRejected(recorded == IntentStatus.PendingOverloaded ? JobStartFailure.Full : JobStartFailure.Conflict);
-                    }
-
-                    var wake = new DurableAdmissionMessage(intent.Address);
-                    var admitted = await dispatcher.AdmitCoreAsync(context, wake, null, cancellationToken, visit with { PendingReserved = true });
-                    if (admitted is not { Status: AdmissionStatus.Accepted, Receipt: { } receipt })
-                    {
-                        throw new AdmissionRejected(admitted.Status switch
-                        {
-                            AdmissionStatus.Full or AdmissionStatus.PendingOverloaded => JobStartFailure.Full,
-                            AdmissionStatus.Expired => JobStartFailure.Expired,
-                            AdmissionStatus.InvalidPolicy => JobStartFailure.InvalidRequest,
-                            _ => JobStartFailure.Conflict,
-                        });
-                    }
-
-                    var producerReceipt = ProducerReceipt(visit, receipt);
-                    if (effect is not null && await effect(context.Transaction, producerReceipt, cancellationToken) is { } rejected)
-                    {
-                        throw new AdmissionRejected(rejected);
-                    }
-
-                    await context.SendTracedAsync(wake);
-                    await context.ObserveWriteAsync("standalone-admission", cancellationToken);
-                    return new JobStartResult.Accepted(producerReceipt, false);
-                }, cancellationToken);
+            var admission = new JobAdmission(principal, start, inputBytes, key, id, scope, replayDenied, effect);
+            return await transactions.ExecuteScopedAsync(ExecutionTransaction.Request, id, null,
+                new RecoveryScope(principal.TenantId, scope), (store: this, admission),
+                static (state, context, token) => state.store.StageJobAsync(context, state.admission, token), cancellationToken);
         }
         catch (UnregisteredDependencyException)
         {
@@ -323,6 +191,166 @@ public sealed partial class DurableStandaloneJobStore(
         catch (AdmissionRejected reject)
         {
             return reject.Result;
+        }
+    }
+
+    private async Task<JobStartResult> StageJobAsync(
+        WorkflowTransactionContext context, JobAdmission admission, CancellationToken cancellationToken)
+    {
+        var (principal, start, inputBytes, key, id, scope, replayDenied, effect) = admission;
+        var generation = await allocator.AdvanceGenerationAsync(context.Transaction, principal.TenantId, scope, 1, cancellationToken);
+        if (!generation.Active && await Supervisor.SqlSupervisorAndBatchStore.LoadBatchItemAsync(context, id, cancellationToken) is { } member)
+        {
+            return replayDenied ?? ReplayMember(member, principal, key, start);
+        }
+
+        var prior = await context.Documents.LoadAsync<WorkflowVisitDocument>(id, cancellationToken);
+        if (prior is not null)
+        {
+            return replayDenied ?? await this.ReplayJobAsync(context.Transaction, prior, admission, cancellationToken);
+        }
+
+        if (!generation.Active)
+        {
+            throw new AdmissionRejected(JobStartFailure.Expired);
+        }
+
+        var visit = await this.CreateJobVisitAsync(context, admission, cancellationToken);
+        var intent = visit.Visit.Intent;
+        if (visit.Route.Batch is not { } batch)
+        {
+            return await this.AdmitJobAsync(context, visit, effect, cancellationToken);
+        }
+
+        await allocator.AdvanceGenerationAsync(context.Transaction, principal.TenantId, scope, BatchDeliveryFence, cancellationToken);
+        return await BufferAsync(context, visit, routes.BatchPolicyFor(intent.Run.GraphDigest, intent.Job)!,
+            routes.BatchCanReplay(intent.Run.GraphDigest, intent.Job), batch, inputBytes, effect, cancellationToken);
+    }
+
+    private Task<JobStartResult> ReplayJobAsync(
+        NpgsqlTransaction transaction, WorkflowVisitDocument prior, JobAdmission admission, CancellationToken cancellationToken)
+    {
+        var intent = prior.Visit.Intent;
+        var bytes = intent.InputBytes.AsSpan();
+        if (prior.Origin?.Key != admission.Key || intent.Run.Tenant != admission.Principal.TenantId ||
+            intent.InputSchema != admission.Start.InputSchema ||
+            (!bytes.SequenceEqual(admission.InputBytes) &&
+             !JsonElement.DeepEquals(JsonSerializer.Deserialize(bytes, DurableDefaultJsonContext.Default.JsonElement), admission.Start.Input)))
+        {
+            return Task.FromResult<JobStartResult>(new JobStartResult.Rejected(JobStartFailure.Conflict));
+        }
+
+        return this.ReplayAsync(transaction, prior, cancellationToken);
+    }
+
+    private async ValueTask<WorkflowVisitDocument> CreateJobVisitAsync(
+        WorkflowTransactionContext context, JobAdmission admission, CancellationToken cancellationToken)
+    {
+        var (principal, start, inputBytes, key, id, scope, _, _) = admission;
+        var activation = activations.Current;
+        var compiled = catalog.Find(activation, start.Job);
+        if (activation.Manifest.Service != start.Job.Service || compiled is null ||
+            !this.inputs.TryGetValue(start.Job, out var input))
+        {
+            throw new AdmissionRejected(JobStartFailure.NotFound);
+        }
+
+        var now = await EmbeddedWorkflowKernelStore.DatabaseNowAsync(context, cancellationToken);
+        var deadline = now.Add(admissionWindow);
+        var request = new JobRequestV1(1, start.Job, principal.TenantId, id.ToString("N"), scope, 1, start.InputSchema, start.Input, deadline);
+        if (compiled.InputSchema != start.InputSchema || !input.Accepts(request))
+        {
+            throw new AdmissionRejected(JobStartFailure.InvalidRequest);
+        }
+
+        var selected = routes.SelectSubmission(activation.Manifest.GraphDigest, compiled.Key, compiled.ResultSchema, inputBytes);
+        var retry = routes.Find(activation.Manifest.GraphDigest, compiled.Key)?.StandaloneRetry;
+        ApplySubmissionPolicy(now, selected, ref retry, ref deadline);
+
+        var run = new WorkflowRunIdentity(principal.TenantId, scope, 1, new VersionedKey("standalone", 1),
+            activation.Manifest.GraphDigest) { ActivationId = activation.Manifest.Identity };
+        var intent = new DispatchIntent(run, "standalone", id, id, compiled.Key, compiled.InputSchema, compiled.ResultSchema,
+            scope, deadline, ImmutableCollectionsMarshal.AsImmutableArray(inputBytes))
+        {
+            Executable = activation.Manifest.GetExecutable(compiled.Key),
+            AuthoredRetry = retry,
+        };
+        var origin = routes.CreateVisit(intent) with { Origin = new(key, principal.ActorId, activation.Manifest.CanonicalJson) };
+        return selected is null ? origin : origin with
+        {
+            Submission = selected,
+            Route = origin.Route with { WorkClass = selected.WorkClass },
+        };
+    }
+
+    private async Task<JobStartResult> AdmitJobAsync(
+        WorkflowTransactionContext context, WorkflowVisitDocument visit,
+        PostgresJobAdmissionEffect? effect, CancellationToken cancellationToken)
+    {
+        var intent = visit.Visit.Intent;
+        var allocation = DurableDispatchRoutes.Request(visit);
+        var recorded = await allocator.RecordWorkflowIntentAsync(context.Transaction, allocation, visit.Route.Pending,
+            visit.Route.Priority, visit.Route.Limits, cancellationToken);
+        if (recorded != IntentStatus.Recorded)
+        {
+            throw new AdmissionRejected(recorded == IntentStatus.PendingOverloaded ? JobStartFailure.Full : JobStartFailure.Conflict);
+        }
+
+        var wake = new DurableAdmissionMessage(intent.Address);
+        var admitted = await dispatcher.AdmitCoreAsync(context, wake, null, cancellationToken, visit with { PendingReserved = true });
+        if (admitted is not { Status: AdmissionStatus.Accepted, Receipt: { } receipt })
+        {
+            throw new AdmissionRejected(admitted.Status switch
+            {
+                AdmissionStatus.Full or AdmissionStatus.PendingOverloaded => JobStartFailure.Full,
+                AdmissionStatus.Expired => JobStartFailure.Expired,
+                AdmissionStatus.InvalidPolicy => JobStartFailure.InvalidRequest,
+                _ => JobStartFailure.Conflict,
+            });
+        }
+
+        var producerReceipt = ProducerReceipt(visit, receipt);
+        if (effect is not null && await effect(context.Transaction, producerReceipt, cancellationToken) is { } rejected)
+        {
+            throw new AdmissionRejected(rejected);
+        }
+
+        await context.SendTracedAsync(wake);
+        await context.ObserveWriteAsync("standalone-admission", cancellationToken);
+        return new JobStartResult.Accepted(producerReceipt, false);
+    }
+
+    /// <summary>Applies the submission cutoff, using PostgreSQL's last representable microsecond for an open window.</summary>
+    private static void ApplySubmissionPolicy(
+        DateTimeOffset now,
+        StandaloneSubmissionPolicy? selected,
+        ref RetryPolicy? retry,
+        ref DateTimeOffset deadline)
+    {
+        if (selected is null)
+        {
+            return;
+        }
+
+        if (!selected.IsValid(retry))
+        {
+            throw new AdmissionRejected(JobStartFailure.InvalidRequest);
+        }
+
+        deadline = DateTimeOffset.MaxValue.AddTicks(-9);
+        if (selected.Deadline is { } cutoff)
+        {
+            if (cutoff <= now)
+            {
+                throw new AdmissionRejected(JobStartFailure.Expired);
+            }
+
+            deadline = DurableDispatchRoutes.CeilingMicrosecond(cutoff);
+        }
+
+        if (selected.MaximumFailures is { } failures)
+        {
+            retry = new(failures, retry?.Delay ?? TimeSpan.Zero);
         }
     }
 
@@ -349,7 +377,8 @@ public sealed partial class DurableStandaloneJobStore(
             return new JobStartResult.Rejected(JobStartFailure.NotFound);
         }
 
-        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var tx = await connection.BeginTransactionAsync(cancellationToken);
         return await this.ReplayAsync(tx, visit, cancellationToken);
     }
@@ -368,8 +397,8 @@ public sealed partial class DurableStandaloneJobStore(
         if (routes.HasBatches && await Supervisor.SqlSupervisorAndBatchStore.LoadBatchItemAsync(database, serviceSchema, workId, cancellationToken) is { } member)
             return member.Visible(principal, job) ? (member.Status, member) : default;
         await using var session = documents.QuerySession();
-        await using (var connection = await database.OpenConnectionAsync(cancellationToken))
-        await using (var tx = await connection.BeginTransactionAsync(cancellationToken))
+        await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(database, cancellationToken))
+        await using (var tx = await connectionScope.Connection.BeginTransactionAsync(cancellationToken))
         {
             var id = await PostgresAllocator.FindRetainedInvocationAsync(tx, principal.TenantId, workId, cancellationToken);
             if (id is { } invocation)
@@ -498,150 +527,6 @@ public sealed partial class DurableStandaloneJobStore(
             JobStartAccess.Forbidden => new(JobStartFailure.Forbidden),
             _ => new(JobStartFailure.NotFound),
         };
-    }
-
-    private sealed class DeliveryIdWriterState
-    {
-        public ArrayBufferWriter<byte> Buffer { get; private set; } = new(256);
-
-        private readonly BoundedPooledBufferWriter bounded = new();
-        private Utf8JsonWriter? deliveryWriter;
-        private Utf8JsonWriter? boundedWriter;
-
-        public Utf8JsonWriter Prepare()
-        {
-            this.Buffer.ResetWrittenCount();
-            if (this.deliveryWriter is null)
-            {
-                this.deliveryWriter = new Utf8JsonWriter(this.Buffer);
-            }
-            else
-            {
-                this.deliveryWriter.Reset();
-            }
-
-            return this.deliveryWriter;
-        }
-
-        public BoundedPooledBufferWriter BeginBoundedWrite(int maxBytes, out Utf8JsonWriter jsonWriter)
-        {
-            this.bounded.Initialize(maxBytes);
-            if (this.boundedWriter is null)
-            {
-                this.boundedWriter = new Utf8JsonWriter(this.bounded);
-            }
-            else
-            {
-                this.boundedWriter.Reset();
-            }
-
-            jsonWriter = this.boundedWriter;
-            return this.bounded;
-        }
-
-        public void ResetAfterHash()
-        {
-            if (this.Buffer.Capacity > 4096)
-            {
-                this.Buffer = new ArrayBufferWriter<byte>(256);
-                this.deliveryWriter?.Reset(this.Buffer);
-            }
-            else
-            {
-                this.Buffer.ResetWrittenCount();
-            }
-        }
-    }
-
-    private sealed class BoundedPooledBufferWriter : IBufferWriter<byte>
-    {
-        private int maxBytes;
-        private byte[]? rented;
-        private int written;
-        private bool exceeded;
-
-        public bool Exceeded => this.exceeded;
-
-        public int WrittenCount => this.written;
-
-        public ReadOnlySpan<byte> WrittenSpan =>
-            this.rented is null ? ReadOnlySpan<byte>.Empty : this.rented.AsSpan(0, this.written);
-
-        public ReadOnlyMemory<byte> WrittenMemory =>
-            this.rented is null ? ReadOnlyMemory<byte>.Empty : this.rented.AsMemory(0, this.written);
-
-        public void Initialize(int maxAllowedBytes)
-        {
-            this.Release();
-            this.maxBytes = maxAllowedBytes;
-            this.written = 0;
-            this.exceeded = maxAllowedBytes < 0;
-            if (maxAllowedBytes >= 0)
-            {
-                this.rented = ArrayPool<byte>.Shared.Rent(4096);
-            }
-        }
-
-        public Span<byte> GetSpan(int sizeHint = 0)
-        {
-            int needed = Math.Max(sizeHint, 256);
-            if (this.exceeded)
-            {
-                if (this.rented is null || this.rented.Length < needed)
-                {
-                    if (this.rented is not null)
-                    {
-                        ArrayPool<byte>.Shared.Return(this.rented);
-                    }
-
-                    this.rented = ArrayPool<byte>.Shared.Rent(needed);
-                }
-
-                return this.rented.AsSpan();
-            }
-
-            if (this.rented!.Length - this.written < needed)
-            {
-                int nextSize = Math.Max(this.rented.Length * 2, this.written + needed);
-                byte[] next = ArrayPool<byte>.Shared.Rent(nextSize);
-                this.rented.AsSpan(0, this.written).CopyTo(next);
-                ArrayPool<byte>.Shared.Return(this.rented);
-                this.rented = next;
-            }
-
-            return this.rented.AsSpan(this.written);
-        }
-
-        public Memory<byte> GetMemory(int sizeHint = 0)
-        {
-            _ = this.GetSpan(sizeHint);
-            return this.exceeded ? this.rented.AsMemory() : this.rented.AsMemory(this.written);
-        }
-
-        public void Advance(int count)
-        {
-            if (this.exceeded)
-            {
-                return;
-            }
-
-            if (count < 0 || this.written + count > this.maxBytes)
-            {
-                this.exceeded = true;
-                return;
-            }
-
-            this.written += count;
-        }
-
-        public void Release()
-        {
-            if (this.rented is { } array)
-            {
-                this.rented = null;
-                ArrayPool<byte>.Shared.Return(array);
-            }
-        }
     }
 
     private sealed class AdmissionRejected(JobStartResult.Rejected result) : Exception

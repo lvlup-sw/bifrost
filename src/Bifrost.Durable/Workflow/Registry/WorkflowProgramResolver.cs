@@ -9,6 +9,8 @@ using System.Collections.Frozen;
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using Bifrost.Concurrency;
+using Bifrost.Collections;
 using Bifrost.Execution.Continuation;
 using Bifrost.Execution.Portable;
 using Bifrost.Services.Compilation;
@@ -149,7 +151,7 @@ internal sealed class WorkflowProgramResolver
     private readonly ConcurrentDictionary<(string Tenant, ProgramService Service), StartView> pointers = new();
     private readonly ConcurrentDictionary<(string Tenant, string Digest), StartView> retirements = new();
     private readonly PortableProgramCache programs = new(PortableProgramCacheLimits.Default);
-    private readonly ConcurrentDictionary<string, PortableFunctions> compiledFunctions = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, PortableProgramCache.Lease> compiledFunctions = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, long> tenantInvalidations = new(StringComparer.Ordinal);
     private long allInvalidations;
     private long catalogReads;
@@ -238,10 +240,21 @@ internal sealed class WorkflowProgramResolver
             return null;
         }
 
-        return this.compiledFunctions.TryGetValue(activation.Manifest.Identity, out var held)
-            ? held
-            : this.compiledFunctions.GetOrAdd(activation.Manifest.Identity, (_, program) => this.programs
-                .Acquire(new PortableProgramKey(CompiledTenant, program.Digest, PortableProgramCache.SemanticsVersion), program).Functions, service);
+        var identity = activation.Manifest.Identity;
+        if (this.compiledFunctions.TryGetValue(identity, out var held))
+        {
+            return held.Functions;
+        }
+
+        var key = new PortableProgramKey(CompiledTenant, service.Digest, PortableProgramCache.SemanticsVersion);
+        using var candidate = ResourceAcquisition.Own(this.programs.Acquire(key, service));
+        if (!this.compiledFunctions.TryAdd(identity, candidate.Value))
+        {
+            return this.compiledFunctions[identity].Functions;
+        }
+
+        candidate.CommitTo(this.compiledFunctions);
+        return this.compiledFunctions[identity].Functions;
     }
 
     /// <summary>Gives the compiled functions of a published program from the cache of compiled programs.</summary>
@@ -313,7 +326,7 @@ internal sealed class WorkflowProgramResolver
     /// <param name="tenant">The tenant.</param>
     /// <returns>The digests.</returns>
     internal string[] HeldDigests(string tenant) =>
-        [.. this.published.Keys.Where(key => string.Equals(key.Tenant, tenant, StringComparison.Ordinal)).Select(static key => key.Digest)];
+        [.. this.published.Keys.Where(tenant, static (tenant, key) => string.Equals(key.Tenant, tenant, StringComparison.Ordinal)).Select(static key => key.Digest)];
 
     /// <summary>
     /// Finds the program of a pinned run, and on a miss reads the bytes of that digest from the catalog in one exchange.
@@ -337,7 +350,7 @@ internal sealed class WorkflowProgramResolver
         }
 
         var view = await this.ReadAsync(tenant, new ProgramService(string.Empty, string.Empty), [graphDigest], cancellationToken);
-        return view.Programs.FirstOrDefault(entry => entry.Digest.Value == graphDigest) is { Bytes: { } bytes }
+        return view.Programs.FirstOrDefault(graphDigest, static (graphDigest, entry) => entry.Digest.Value == graphDigest) is { Bytes: { } bytes }
             ? this.Admit(tenant, graphDigest, bytes)
             : null;
     }
@@ -373,15 +386,7 @@ internal sealed class WorkflowProgramResolver
             view = catalog.Active is { } active
                 ? new StartView(this.clock.GetTimestamp(), active.Digest.Value, active.ActivationId, active.Retired, active.Bytes)
                 : new StartView(this.clock.GetTimestamp(), null, null, false, null);
-            if (this.ReadInvalidationStamp(tenant) == stamp)
-            {
-                this.pointers[key] = view;
-                if (this.ReadInvalidationStamp(tenant) != stamp)
-                {
-                    ((ICollection<KeyValuePair<(string Tenant, ProgramService Service), StartView>>)this.pointers)
-                        .Remove(KeyValuePair.Create(key, view));
-                }
-            }
+            this.TryCacheStartView(this.pointers, key, tenant, stamp, view);
         }
 
         return this.Ready(tenant, view);
@@ -410,18 +415,10 @@ internal sealed class WorkflowProgramResolver
             var stamp = this.ReadInvalidationStamp(tenant);
             string[] held = this.published.ContainsKey(key) ? [digest.Value] : [];
             var catalog = await this.ReadAsync(tenant, new ProgramService(string.Empty, string.Empty), [digest.Value], cancellationToken, held);
-            view = catalog.Programs.FirstOrDefault(entry => entry.Digest == digest) is { } entry
+            view = catalog.Programs.FirstOrDefault(digest, static (digest, entry) => entry.Digest == digest) is { } entry
                 ? new StartView(this.clock.GetTimestamp(), entry.Digest.Value, null, entry.Retired, entry.Bytes)
                 : new StartView(this.clock.GetTimestamp(), null, null, false, null);
-            if (this.ReadInvalidationStamp(tenant) == stamp)
-            {
-                this.retirements[key] = view;
-                if (this.ReadInvalidationStamp(tenant) != stamp)
-                {
-                    ((ICollection<KeyValuePair<(string Tenant, string Digest), StartView>>)this.retirements)
-                        .Remove(KeyValuePair.Create(key, view));
-                }
-            }
+            this.TryCacheStartView(this.retirements, key, tenant, stamp, view);
         }
 
         return this.Ready(tenant, view, activationId);
@@ -469,6 +466,26 @@ internal sealed class WorkflowProgramResolver
     internal (long All, long Tenant) ReadInvalidationStamp(string tenant) =>
         (Volatile.Read(ref this.allInvalidations), this.tenantInvalidations.GetValueOrDefault(tenant));
 
+    private void TryCacheStartView<TKey>(
+        ConcurrentDictionary<TKey, StartView> cache,
+        TKey key,
+        string tenant,
+        (long All, long Tenant) stamp,
+        StartView view)
+        where TKey : notnull
+    {
+        if (this.ReadInvalidationStamp(tenant) != stamp)
+        {
+            return;
+        }
+
+        cache[key] = view;
+        if (this.ReadInvalidationStamp(tenant) != stamp)
+        {
+            ((ICollection<KeyValuePair<TKey, StartView>>)cache).Remove(KeyValuePair.Create(key, view));
+        }
+    }
+
     private ProgramStartResolution Ready(string tenant, StartView view, string? activationIdOverride = null)
     {
         if (view.Digest is not { } digest)
@@ -481,13 +498,21 @@ internal sealed class WorkflowProgramResolver
             return new ProgramStartResolution.Retired();
         }
 
-        ResolvedProgram? program = this.published.TryGetValue((tenant, digest), out var held)
-            ? held
-            : view.Bytes is { } bytes ? this.Admit(tenant, digest, bytes) : null;
+        ResolvedProgram? program = this.ResolveViewProgram(tenant, digest, view.Bytes);
         string? effectiveActivationId = activationIdOverride ?? view.ActivationId;
         return program is not null && effectiveActivationId is not null
             ? new ProgramStartResolution.Ready(program, effectiveActivationId)
             : new ProgramStartResolution.NoProgram();
+    }
+
+    private ResolvedProgram? ResolveViewProgram(string tenant, string digest, byte[]? bytes)
+    {
+        if (this.published.TryGetValue((tenant, digest), out var held))
+        {
+            return held;
+        }
+
+        return bytes is not null ? this.Admit(tenant, digest, bytes) : null;
     }
 
     private bool IsStale(StartView view) => this.clock.GetElapsedTime(view.ReadAt) >= StartRefreshWindow;

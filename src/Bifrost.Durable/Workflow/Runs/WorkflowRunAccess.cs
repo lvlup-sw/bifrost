@@ -1,9 +1,11 @@
 using System.Data;
 using System.Text.Json;
 
+using Bifrost.Collections;
 using Bifrost.Contracts;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 
 using Npgsql;
@@ -72,7 +74,7 @@ internal sealed class WorkflowRunAccess(VisitAndResultStore documents, WorkflowT
     internal ValueTask<bool> CanConnectAsync(WorkflowRunIdentity run, string service, string schema, CancellationToken cancellationToken)
     {
         if (catalog.FindPinned(run.ActivationId, run.GraphDigest) is not { } activation || activation.Manifest.Service != service ||
-            !activation.Coordinator.Workflows.Any(w => w.Key == run.Workflow && w.StateSchema == schema))
+            !activation.Coordinator.Workflows.Any((run, schema), static (state, w) => w.Key == state.run.Workflow && w.StateSchema == state.schema))
         {
             return ValueTask.FromResult(false);
         }
@@ -140,7 +142,8 @@ internal sealed class WorkflowRunAccess(VisitAndResultStore documents, WorkflowT
         else if (resolvedRow is null ||
             (resolvedRow.Generation > run.Generation && string.Equals(resolvedRow.ServiceSchema, documents.Options.DatabaseSchemaName, StringComparison.Ordinal)))
         {
-            await using var conn = await transactions.DataSource.OpenConnectionAsync(cancellationToken);
+            await using var connScope = await WorkflowConnectionScope.OpenAsync(transactions.DataSource, cancellationToken);
+            var conn = connScope.Connection;
             await using var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
             if (await EmbeddedWorkflowKernelStore.TryReadSupersededKernelRunAsync(conn, tx, run, cancellationToken) is { } superseded)
             {
@@ -158,12 +161,14 @@ internal sealed class WorkflowRunAccess(VisitAndResultStore documents, WorkflowT
     internal async ValueTask<RunPosition> ReadAsync(WorkflowRunIdentity run, CancellationToken cancellationToken)
     {
         await this.DemandAsync(run, RunOperation.Read, cancellationToken);
-        await using var connection = await transactions.DataSource.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(transactions.DataSource, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
         await using var generation = new NpgsqlCommand(
             "SELECT generation FROM bifrost_allocation.generation WHERE tenant = $1 AND scope = $2", connection, transaction);
-        generation.Parameters.AddWithValue(run.Tenant);
-        generation.Parameters.AddWithValue(run.Scope);
+        PgParamBuilder.For(generation.Parameters)
+            .Text(run.Tenant)
+            .Text(run.Scope);
         if (await generation.ExecuteScalarAsync(cancellationToken) is not long active || active < run.Generation)
         {
             throw new UnauthorizedAccessException("Workflow unavailable.");

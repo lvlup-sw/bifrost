@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.Workflow.Kernel;
@@ -35,11 +36,13 @@ internal abstract partial class WorkflowKernel
             )
             SELECT (SELECT count(*) FROM bound) + (SELECT count(*) FROM fast)
             """,
-            transaction.Connection, transaction);
-        command.Parameters.AddWithValue(tenant);
-        command.Parameters.AddWithValue(work);
-        command.Parameters.AddWithValue(lease);
-        command.Parameters.AddWithValue(digest);
+            transaction.Connection,
+            transaction);
+        PgParamBuilder.For(command.Parameters)
+            .Text(tenant)
+            .Uuid(work)
+            .Uuid(lease)
+            .Text(digest);
         if (await command.ExecuteScalarAsync(cancellationToken) is not 1L)
         {
             throw new InvalidOperationException("The supervised release did not match the verified worker result.");
@@ -64,7 +67,7 @@ internal abstract partial class WorkflowKernel
         long maxSupersededGeneration,
         CancellationToken cancellationToken)
     {
-        await using (var delPendingCmd = new NpgsqlCommand(
+        await using var delPendingCmd = new NpgsqlCommand(
             """
             WITH dropped AS (
                 DELETE FROM bifrost_allocation.workflow_pending AS wp
@@ -84,15 +87,14 @@ internal abstract partial class WorkflowKernel
               AND i.work_id IS NULL
             """,
             tx.Connection,
-            tx))
-        {
-            delPendingCmd.Parameters.AddWithValue(tenant);
-            delPendingCmd.Parameters.AddWithValue(scope);
-            delPendingCmd.Parameters.AddWithValue(maxSupersededGeneration);
-            await delPendingCmd.ExecuteNonQueryAsync(cancellationToken);
-        }
+            tx);
+        PgParamBuilder.For(delPendingCmd.Parameters)
+            .Text(tenant)
+            .Text(scope)
+            .BigInt(maxSupersededGeneration);
+        await delPendingCmd.ExecuteNonQueryAsync(cancellationToken);
 
-        await using (var supersedeCmd = new NpgsqlCommand(
+        await using var supersedeCmd = new NpgsqlCommand(
             """
             WITH retired AS (
                 UPDATE bifrost_allocation.intent AS i
@@ -116,13 +118,12 @@ internal abstract partial class WorkflowKernel
             WHERE revision <> 1 OR completed_at IS NULL OR fast_lease_id IS NULL
             """,
             tx.Connection,
-            tx))
-        {
-            supersedeCmd.Parameters.AddWithValue(tenant);
-            supersedeCmd.Parameters.AddWithValue(scope);
-            supersedeCmd.Parameters.AddWithValue(maxSupersededGeneration);
-            await supersedeCmd.ExecuteNonQueryAsync(cancellationToken);
-        }
+            tx);
+        PgParamBuilder.For(supersedeCmd.Parameters)
+            .Text(tenant)
+            .Text(scope)
+            .BigInt(maxSupersededGeneration);
+        await supersedeCmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
     internal static async Task AdvanceAllocatorGenerationAndSupersedeOpenWorkAsync(
@@ -136,7 +137,7 @@ internal abstract partial class WorkflowKernel
         long newGeneration,
         CancellationToken cancellationToken)
     {
-        await using (var genCmd = new NpgsqlCommand(
+        await using var genCmd = new NpgsqlCommand(
             """
             INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
             VALUES ($1, $2, $3)
@@ -144,17 +145,16 @@ internal abstract partial class WorkflowKernel
             SET generation = GREATEST(bifrost_allocation.generation.generation + 1, EXCLUDED.generation)
             """,
             tx.Connection,
-            tx))
-        {
-            genCmd.Parameters.AddWithValue(tenant);
-            genCmd.Parameters.AddWithValue(scope);
-            genCmd.Parameters.AddWithValue(newGeneration);
-            await genCmd.ExecuteNonQueryAsync(cancellationToken);
-        }
+            tx);
+        PgParamBuilder.For(genCmd.Parameters)
+            .Text(tenant)
+            .Text(scope)
+            .BigInt(newGeneration);
+        await genCmd.ExecuteNonQueryAsync(cancellationToken);
 
         await SupersedeOpenAllocatorWorkAsync(tx, tenant, scope, maxSupersededGeneration, cancellationToken);
 
-        await using (var releaseQueueCmd = new NpgsqlCommand(
+        await using var releaseQueueCmd = new NpgsqlCommand(
             """
             DELETE FROM bifrost_server.workflow_queue
             WHERE tenant = $1
@@ -163,16 +163,15 @@ internal abstract partial class WorkflowKernel
               AND workflow_version = $4
             """,
             tx.Connection,
-            tx))
-        {
-            releaseQueueCmd.Parameters.AddWithValue(tenant);
-            releaseQueueCmd.Parameters.AddWithValue(runScope);
-            releaseQueueCmd.Parameters.AddWithValue(workflowName);
-            releaseQueueCmd.Parameters.AddWithValue(workflowVersion);
-            await releaseQueueCmd.ExecuteNonQueryAsync(cancellationToken);
-        }
+            tx);
+        PgParamBuilder.For(releaseQueueCmd.Parameters)
+            .Text(tenant)
+            .Text(runScope)
+            .Text(workflowName)
+            .Int(workflowVersion);
+        await releaseQueueCmd.ExecuteNonQueryAsync(cancellationToken);
 
-        await using (var releaseCmd = new NpgsqlCommand(
+        await using var releaseCmd = new NpgsqlCommand(
             """
             SELECT bifrost_server.release_slot_v2(array_agg(s.tenant), array_agg(s.work_id), array_agg(NULL::uuid), true)
             FROM bifrost_server.workflow_slot AS s
@@ -181,14 +180,13 @@ internal abstract partial class WorkflowKernel
             HAVING count(*) > 0
             """,
             tx.Connection,
-            tx))
-        {
-            releaseCmd.Parameters.AddWithValue(tenant);
-            releaseCmd.Parameters.AddWithValue(runScope);
-            releaseCmd.Parameters.AddWithValue(workflowName);
-            releaseCmd.Parameters.AddWithValue(workflowVersion);
-            await releaseCmd.ExecuteNonQueryAsync(cancellationToken);
-        }
+            tx);
+        PgParamBuilder.For(releaseCmd.Parameters)
+            .Text(tenant)
+            .Text(runScope)
+            .Text(workflowName)
+            .Int(workflowVersion);
+        await releaseCmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
     internal sealed record Checkpoint(
@@ -213,7 +211,7 @@ internal abstract partial class WorkflowKernel
             return null;
         }
 
-        await using var conn = await this.DataSource.OpenConnectionAsync(cancellationToken);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(this.DataSource, cancellationToken);
         await using var cmd = new NpgsqlCommand(
             """
             SELECT cp.revision,
@@ -245,12 +243,13 @@ internal abstract partial class WorkflowKernel
             ORDER BY cp.revision DESC
             LIMIT 1
             """,
-            conn);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(workflowName);
-        cmd.Parameters.AddWithValue(workflowVersion);
-        cmd.Parameters.AddWithValue(scope);
-        cmd.Parameters.AddWithValue(nodeKey);
+            connScope.Connection);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(tenant)
+            .Text(workflowName)
+            .Int(workflowVersion)
+            .Text(scope)
+            .Text(nodeKey);
 
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
@@ -258,9 +257,10 @@ internal abstract partial class WorkflowKernel
             return null;
         }
 
+        var row = PgRowReader.Over(reader);
         int? sleepDurationMs = null;
         TimeSpan? sleepDuration = null;
-        if (!await reader.IsDBNullAsync(5, cancellationToken))
+        if (!row.IsNull(5))
         {
             double rawMs = Math.Max(0, Convert.ToDouble(reader.GetValue(5), System.Globalization.CultureInfo.InvariantCulture));
             sleepDurationMs = rawMs >= int.MaxValue ? int.MaxValue : (int)Math.Round(rawMs);
@@ -270,11 +270,11 @@ internal abstract partial class WorkflowKernel
         }
 
         return new Checkpoint(
-            reader.GetInt32(0),
-            reader.GetString(1),
-            reader.GetString(2),
-            reader.GetString(3),
-            await reader.IsDBNullAsync(4, cancellationToken) ? null : reader.GetString(4),
+            row.Int32(0),
+            row.String(1),
+            row.String(2),
+            row.String(3),
+            row.StringOrNull(4),
             sleepDurationMs,
             sleepDuration);
     }
@@ -291,7 +291,7 @@ internal abstract partial class WorkflowKernel
         CancellationToken cancellationToken = default)
     {
         var entries = new List<(int, long, string, string, DateTimeOffset)>();
-        await using var conn = await this.DataSource.OpenConnectionAsync(cancellationToken);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(this.DataSource, cancellationToken);
         await using var cmd = new NpgsqlCommand(
             """
             SELECT cp.revision, cp.generation, cp.node_key, COALESCE(cp.effect_scope, ''), cp.recorded_at
@@ -305,21 +305,23 @@ internal abstract partial class WorkflowKernel
               AND cp.node_key IS NOT NULL
             ORDER BY cp.revision ASC
             """,
-            conn);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(workflowName);
-        cmd.Parameters.AddWithValue(workflowVersion);
-        cmd.Parameters.AddWithValue(scope);
+            connScope.Connection);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(tenant)
+            .Text(workflowName)
+            .Int(workflowVersion)
+            .Text(scope);
 
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
+            var row = PgRowReader.Over(reader);
             entries.Add((
-                reader.GetInt32(0),
-                reader.GetInt64(1),
-                reader.GetString(2),
-                reader.GetString(3),
-                await reader.GetFieldValueAsync<DateTimeOffset>(4, cancellationToken)));
+                row.Int32(0),
+                row.Int64(1),
+                row.String(2),
+                row.String(3),
+                row.DateTimeOffset(4)));
         }
 
         return entries;

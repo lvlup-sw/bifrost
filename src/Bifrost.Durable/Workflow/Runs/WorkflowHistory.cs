@@ -1,4 +1,5 @@
 using System.Data;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Npgsql;
@@ -25,7 +26,8 @@ public sealed partial class WorkflowHistoryReader(VisitAndResultStore documents)
     public async Task<WorkflowRunDocument?> ReadRunAsync(WorkflowRunIdentity run, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(run);
-        await using var connection = await documents.DataSource.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(documents.DataSource, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
         var row = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
             documents.DataSource, connection, transaction, run.Tenant, run.Workflow.Name, run.Workflow.Version, run.Scope, cancellationToken);
@@ -55,7 +57,8 @@ public sealed partial class WorkflowHistoryReader(VisitAndResultStore documents)
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, 256);
 
-        await using var conn = await documents.DataSource.OpenConnectionAsync(cancellationToken);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(documents.DataSource, cancellationToken);
+        var conn = connScope.Connection;
         await using var tx = await conn.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
         return await EmbeddedWorkflowKernelStore.ReadDerivedKernelHistoryAsync(
             conn, tx, documents.Options.DatabaseSchemaName, tenant, scope, runId, after, limit, cancellationToken);
@@ -65,15 +68,17 @@ public sealed partial class WorkflowHistoryReader(VisitAndResultStore documents)
         WorkflowRunIdentity run, WorkflowRunId id, long after, int limit, CancellationToken cancellationToken)
     {
         var runId = WorkflowRunDocument.Key(run);
-        await using var connection = await documents.DataSource.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(documents.DataSource, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
 
         await using var generationCmd = new NpgsqlCommand(
             "SELECT generation FROM bifrost_allocation.generation WHERE tenant = $1 AND scope = $2",
             connection,
             transaction);
-        generationCmd.Parameters.AddWithValue(run.Tenant);
-        generationCmd.Parameters.AddWithValue(run.Scope);
+        PgParamBuilder.For(generationCmd.Parameters)
+            .Text(run.Tenant)
+            .Text(run.Scope);
         if (await generationCmd.ExecuteScalarAsync(cancellationToken) is not long activeGeneration || activeGeneration < run.Generation)
         {
             throw new UnauthorizedAccessException("Workflow unavailable.");
