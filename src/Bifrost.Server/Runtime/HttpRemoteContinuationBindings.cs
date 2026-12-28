@@ -44,7 +44,7 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
     private readonly ConcurrentDictionary<(string Tenant, string DeploymentId, string WorkflowName, int WorkflowVersion), CachedWorkflowStartDescriptor> workflowStartDescriptors = new();
     private readonly TrackedLoopOwner pumps = new();
     private readonly object admissionGate = new();
-    private int disposed;
+    private TaskCompletionSource? shutdown;
     private int clientStripeCursor;
     private long sentBatchCount;
 
@@ -295,26 +295,28 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(deploymentId);
         ArgumentException.ThrowIfNullOrWhiteSpace(graphDigest);
         ArgumentNullException.ThrowIfNull(item);
+        cancellationToken.ThrowIfCancellationRequested();
 
         var tcs = new TaskCompletionSource<BindingEvaluateResultV1>(TaskCreationOptions.RunContinuationsAsynchronously);
         var pending = new PendingItem(item, Activity.Current?.Context ?? default, tcs);
         var laneKey = (tenant, deploymentId, graphDigest);
 
-        if (Volatile.Read(ref this.disposed) == 0
-            && this.lanes.TryGetValue(laneKey, out var existingChannel)
-            && existingChannel.Writer.TryWrite(pending))
+        if (Volatile.Read(ref this.shutdown) is not null
+            || !this.lanes.TryGetValue(laneKey, out var existingChannel)
+            || !existingChannel.Writer.TryWrite(pending))
+        {
+            this.Admit(laneKey, pending);
+        }
+
+        try
         {
             return await tcs.Task.WaitAsync(cancellationToken);
         }
-
-        lock (this.admissionGate)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            ObjectDisposedException.ThrowIf(this.disposed != 0, this);
-            var channel = this.lanes.GetOrAdd(laneKey, static (key, owner) => owner.CreateLane(key), this);
-            ObjectDisposedException.ThrowIf(!channel.Writer.TryWrite(pending), this);
+            tcs.TrySetCanceled(cancellationToken);
+            throw;
         }
-
-        return await tcs.Task.WaitAsync(cancellationToken);
     }
 
     /// <summary>Sends an explicit batch directly to <c>POST /bifrost/v1/bindings:evaluate</c> over HTTP/2.</summary>
@@ -329,6 +331,9 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
         ArgumentNullException.ThrowIfNull(request);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref this.shutdown) is not null, this);
+        cancellationToken.ThrowIfCancellationRequested();
+
         Uri baseUri = this.endpointResolver is IAsyncServerHandlerEndpointResolver asyncResolver
             ? await asyncResolver.ResolveEndpointAsync(tenant, request.DeploymentId, jobKey: null, cancellationToken)
             : this.endpointResolver.ResolveEndpoint(tenant, request.DeploymentId);
@@ -355,8 +360,8 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
             Interlocked.Increment(ref this.sentBatchCount);
             pooledBody.MarkSendStarted();
             using var response = await this.httpClients[this.NextClientStripe()].SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
-            pooledBody.MarkConfirmedConsumed();
             response.EnsureSuccessStatusCode();
+            pooledBody.MarkConfirmedConsumed();
             using var body = await BoundedStreamReader.ReadToPooledWriterAsync(response.Content, BoundedStreamReader.DefaultMaxBytes, deadline.Token);
             return ReadBatchResponse(BoundedStreamReader.StripUtf8Bom(body.WrittenSpan));
         }
@@ -384,44 +389,32 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
     }
 
     /// <inheritdoc/>
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync() =>
+        new(TrackedLoopOwner.StopOnceAsync(ref this.shutdown, this, static owner => owner.StopAsync()));
+
+    private async Task StopAsync()
     {
         lock (this.admissionGate)
         {
-            if (this.disposed != 0)
-            {
-                return;
-            }
-
-            this.disposed = 1;
             foreach (var channel in this.lanes.Values)
             {
                 channel.Writer.TryComplete();
             }
         }
 
-        try
-        {
-            await this.pumps.DisposeAsync();
-        }
-        finally
-        {
-            this.DisposeOwnedClients();
-        }
+        using var owned = new Http2RelayClient.OwnedResources(this.ownsHttpClient ? this.httpClients : null);
+        await this.pumps.DisposeAsync();
     }
 
     private const int MaxConcurrentInFlightBatchesPerLane = 4;
 
-    private void DisposeOwnedClients()
+    private void Admit((string Tenant, string DeploymentId, string GraphDigest) laneKey, PendingItem pending)
     {
-        if (!this.ownsHttpClient)
+        lock (this.admissionGate)
         {
-            return;
-        }
-
-        foreach (var client in this.httpClients)
-        {
-            client.Dispose();
+            ObjectDisposedException.ThrowIf(this.shutdown is not null, this);
+            var channel = this.lanes.GetOrAdd(laneKey, static (key, owner) => owner.CreateLane(key), this);
+            ObjectDisposedException.ThrowIf(!channel.Writer.TryWrite(pending), this);
         }
     }
 

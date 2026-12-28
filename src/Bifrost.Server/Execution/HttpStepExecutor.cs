@@ -2202,24 +2202,8 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             this.runtimeResources.AddRange(this.httpClients);
         }
 
-        List<Exception>? errors = null;
-        foreach (var resource in this.runtimeResources)
-        {
-            try
-            {
-                resource.Dispose();
-            }
-            catch (Exception error)
-            {
-                (errors ??= []).Add(error);
-            }
-        }
-
+        using var owned = new Http2RelayClient.OwnedResources(this.runtimeResources.ToArray());
         this.runtimeResources.Clear();
-        if (errors is not null)
-        {
-            throw new AggregateException("The step executor could not release all runtime resources.", errors);
-        }
     }
 
     internal static void SerializeToBuffer<T>(IBufferWriter<byte> bufferWriter, T value)

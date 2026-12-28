@@ -411,6 +411,38 @@ internal static class Http2RelayClient
         return client.Transfer();
     }
 
+    /// <summary>Drain all owned HTTP resources even when an earlier transport fails during shutdown.</summary>
+    [Bifrost.Conventions.ResourcePrimitive]
+    internal readonly struct OwnedResources(IEnumerable<IDisposable>? resources) : IDisposable
+    {
+        /// <inheritdoc/>
+        public void Dispose()
+        {
+            if (resources is null)
+            {
+                return;
+            }
+
+            List<Exception>? errors = null;
+            foreach (var resource in resources)
+            {
+                try
+                {
+                    resource.Dispose();
+                }
+                catch (Exception error)
+                {
+                    (errors ??= []).Add(error);
+                }
+            }
+
+            if (errors is not null)
+            {
+                throw new AggregateException("Could not release all owned HTTP resources.", errors);
+            }
+        }
+    }
+
     private static void DisableRedirectsRecursively(HttpMessageHandler? handler)
     {
         while (handler is not null)
