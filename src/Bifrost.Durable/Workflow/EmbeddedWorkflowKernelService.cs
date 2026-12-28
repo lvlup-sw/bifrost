@@ -2850,7 +2850,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                         new EmbeddedKernelRunOrigin(payload.Inputs.CapturedAt, payload.Inputs.FactsJson, payload.IngressActor, payload.WorkClass is { } fwc ? (int)fwc : null, ExecutionDeadline: payload.Inputs.ExecutionDeadline),
                         DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
                     trackedLease.InTransition = true;
-                    bool startedRollback = await EmbeddedWorkflowKernelStore.TryStartUnhandledKernelFailureRollbackAsync(
+                    var rollback = await EmbeddedWorkflowKernelStore.TryStartUnhandledKernelFailureRollbackAsync(
                         this,
                         poolKernel,
                         this.dataSource!,
@@ -2869,7 +2869,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                         this.routes,
                         this.DatabaseNow,
                         stoppingToken);
-                    if (startedRollback)
+                    if (rollback is EmbeddedWorkflowKernelStore.KernelFailureRollback.Started)
                     {
                         localSlotOwned = false;
                         poolKernel.SlotTracker.Release(1);
@@ -2878,6 +2878,10 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     }
 
                     trackedLease.InTransition = false;
+                    if (rollback is EmbeddedWorkflowKernelStore.KernelFailureRollback.PlanFailed unplanned)
+                    {
+                        transition = ReviewFailedRollbackPlan(payload, transition, unplanned.Error);
+                    }
                 }
 
                 var terminalMessage = currentRunEligibility is { HasEmittingTerminalEnd: true } &&
@@ -3233,7 +3237,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         if (transition.IsSettled && transition.Status == "Failed" && runHasCompensations)
         {
             holder?.Tracked.InTransition = true;
-            if (await EmbeddedWorkflowKernelStore.TryStartUnhandledKernelFailureRollbackAsync(
+            var rollback = await EmbeddedWorkflowKernelStore.TryStartUnhandledKernelFailureRollbackAsync(
                 this,
                 restKernel,
                 this.dataSource!,
@@ -3252,9 +3256,15 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 this.routes,
                 this.DatabaseNow,
                 cancellationToken,
-                carrierClaim: claim.Claim))
+                carrierClaim: claim.Claim);
+            if (rollback is EmbeddedWorkflowKernelStore.KernelFailureRollback.Started)
             {
                 return this.RestedSettlement(restKernel);
+            }
+
+            if (rollback is EmbeddedWorkflowKernelStore.KernelFailureRollback.PlanFailed unplanned)
+            {
+                transition = ReviewFailedRollbackPlan(payload, transition, unplanned.Error);
             }
         }
 
@@ -3364,6 +3374,30 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         }
 
         return CarriedOutcomeSettlement.Ended;
+    }
+
+    /// <summary>
+    /// Makes the move to review of a run whose step failed with no handler and whose rollback could not be planned, because
+    /// a compensation function of the program failed (DR-5). The entries of the ledger stay pending. The review keeps the
+    /// ledger entry of a step that applied, and drops the other records of <paramref name="failed"/>: a review does not end
+    /// the run, so it settles no parent and sends no terminal message, and one revision holds one decision failure.
+    /// </summary>
+    /// <param name="payload">The step.</param>
+    /// <param name="failed">The transition that ended the run as failed.</param>
+    /// <param name="error">The failure of the compensation function.</param>
+    /// <returns>The transition to review.</returns>
+    private static DurableCoordinator.EmbeddedKernelTransition ReviewFailedRollbackPlan(
+        EmbeddedKernelStepPayload payload, DurableCoordinator.EmbeddedKernelTransition failed, Exception error)
+    {
+        var review = DurableCoordinator.ReviewEmbeddedKernelStep(payload, WorkflowKernel.DecisionFailure.Of(
+            error, WorkflowKernel.DecisionInputKind.Job, payload.Intent.Node, payload.Intent.InvocationId.ToString("D")));
+        WorkflowKernel.KernelSideRecord[] applied = [.. (failed.SideRecords ?? []).Where(static record => record.IsLedgerEntry)];
+        if (applied.Length > 0)
+        {
+            review.Carry(applied);
+        }
+
+        return review;
     }
 
     /// <summary>The allocator whose grant and claim the supervisor uses for an intent of a kernel run.</summary>

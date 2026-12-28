@@ -31,6 +31,9 @@ internal abstract partial class WorkflowKernel
         /// <summary>Gets the record kind of the store, from 1 to 6.</summary>
         internal short Kind { get; }
 
+        /// <summary>Gets a value indicating whether the record is the compensation ledger entry of a job that applied.</summary>
+        internal bool IsLedgerEntry => this.Kind == 1;
+
         /// <summary>Gets the first id column.</summary>
         internal Guid? Uuid1 { get; private init; }
 
