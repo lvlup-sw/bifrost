@@ -104,7 +104,14 @@ No checks yet. It will reject open-coded bitset word loops and ad-hoc graph walk
 
 ### BFI025, `RoslynHelperHygieneRule`
 
-No checks yet. It will reject raw Roslyn location, nullable, wrapper and attribute-argument plumbing outside `RoslynUnwrap` and `RoslynSymbols`.
+Active for `Bifrost.Generators` and `Bifrost.Ontology.Generators`. The owners are `Bifrost.Analyzers.Shared.RoslynSymbols` and `Bifrost.Analyzers.Shared.RoslynUnwrap`, and the scope has no other key. The analyzer project does not load itself, so `RoslynHelperHygieneRuleTests` runs the rule over the sources of `eng/Bifrost.Analyzers`. Outside the owners the rule rejects:
+
+- A read of one element of `ISymbol.Locations` or `ISymbol.DeclaringSyntaxReferences`: an indexer, `ItemRef`, a list pattern that binds an element, or `First`, `Single`, `Last`, `ElementAt` and their `OrDefault` forms. Use `RoslynSymbols.SourceLocationOrNone` or `RoslynSymbols.TryGetFirstSyntax`.
+- The same read of `AttributeData.ConstructorArguments` or `AttributeData.NamedArguments`. Use `RoslynSymbols.TryGetConstructorArg` or `RoslynSymbols.TryGetNamedArg`.
+- A reference to `SpecialType.System_Nullable_T` in a member body that also reads one element of `INamedTypeSymbol.TypeArguments`. Use `RoslynSymbols.UnwrapNullable`. A test alone is valid.
+- A test for `ParenthesizedExpressionSyntax`, `CastExpressionSyntax`, `CheckedExpressionSyntax`, `IConversionOperation` or `IParenthesizedOperation`, or for their `SyntaxKind` or `OperationKind` member, that drives a walk. The test drives a walk when it is in a loop condition, when it guards a loop step that assigns the tested variable, or when it guards a recursive call on the tested parameter. Use `RoslynUnwrap`. A test alone is valid.
+
+A local that is initialized with one of the collections counts as the collection.
 
 ### BFI026, `UniversalLifecycleAndRetryCeremonyRule`
 
