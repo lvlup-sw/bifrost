@@ -70,11 +70,21 @@ public sealed class Wave2PrimitivesTests
             {
                 using var nested = PoolReentrancyDetector.Enter("pg-main-max64");
             }).Throws<PoolReentrancyException>();
+
+            var pending = PoolReentrancyDetector.Enter("open-failed");
+            await ReleaseOnContinuationAsync(pending);
+            using var retry = PoolReentrancyDetector.Enter("open-failed");
         }
         finally
         {
             PoolReentrancyDetector.Enabled = previous;
         }
+    }
+
+    private static async Task ReleaseOnContinuationAsync(PoolReentrancyDetector.PoolHoldScope hold)
+    {
+        await Task.Yield();
+        hold.Dispose();
     }
 
     [Test]

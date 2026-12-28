@@ -299,7 +299,7 @@ public sealed class ZeroArrowPrimitivesTests
         await Assert.That(quoted.Sql).IsEqualTo("\"weird\"\"table\"");
         await Assert.That(() => PgIdentifier.Quote("bad\0name")).Throws<ArgumentException>();
 
-        var builder = new NpgsqlDataSourceBuilder("Host=localhost;Database=bifrost_test");
+        var builder = BifrostNpgsqlDataSourceDefaults.CreateBuilder("Host=localhost;Database=bifrost_test");
         BifrostNpgsqlDataSourceDefaults.ConfigurePooledWorkload(builder);
         await Assert.That(builder.ConnectionStringBuilder.MaxAutoPrepare).IsEqualTo(64);
         await Assert.That(builder.ConnectionStringBuilder.AutoPrepareMinUsages).IsEqualTo(2);
@@ -317,13 +317,30 @@ public sealed class ZeroArrowPrimitivesTests
         await Assert.That(command.Parameters[0].NpgsqlDbType).IsEqualTo(NpgsqlDbType.Text);
         await Assert.That(command.Parameters[0].ParameterName).IsEqualTo("tenant");
         await Assert.That(command.Parameters[2].Value).IsEqualTo(DBNull.Value);
-        await Assert.That(command.Parameters[3].NpgsqlDbType).IsEqualTo(NpgsqlDbType.Array | NpgsqlDbType.Integer);
+        await Assert.That(command.Parameters[3].NpgsqlDbType).IsEqualTo(PgParamBuilder.ArrayType(NpgsqlDbType.Integer));
         var segment = (ArraySegment<int>)(command.Parameters[3].Value ?? throw new InvalidOperationException("Expected array segment."));
         StrictSequenceAssert.Equal([7, 8, 9], segment.ToArray());
 
-        var retry = PostgresTransientRetry.Start(maxAttempts: 3);
+        var pinned = BifrostNpgsqlDataSourceDefaults.CreateBuilder("Host=localhost;Max Auto Prepare=0;No Reset On Close=false");
+        BifrostNpgsqlDataSourceDefaults.ConfigurePooledWorkload(pinned);
+        await Assert.That(pinned.ConnectionStringBuilder.MaxAutoPrepare).IsEqualTo(0);
+        await Assert.That(pinned.ConnectionStringBuilder.NoResetOnClose).IsFalse();
+    }
+
+    [Test]
+    public async Task PostgresRetry_StopsAfterConfiguredNumberOfAttempts()
+    {
+        var retry = PostgresTransientRetry.Start(maxAttempts: 3, initialBackoff: TimeSpan.FromTicks(1));
         var deadlock = new PostgresException("deadlock", "ERROR", "ERROR", PostgresErrorCodes.DeadlockDetected);
         await Assert.That(retry.ShouldRetry(deadlock)).IsTrue();
+        await retry.DelayNextAsync();
+        await Assert.That(retry.Attempt).IsEqualTo(2);
+        var conflict = new PostgresException("conflict", "ERROR", "ERROR", PostgresErrorCodes.SerializationFailure);
+        await Assert.That(retry.ShouldRetry(conflict)).IsTrue();
+        await retry.DelayNextAsync();
+        await Assert.That(retry.Attempt).IsEqualTo(3);
+        await Assert.That(retry.ShouldRetry(deadlock)).IsFalse();
+        await Assert.That(retry.ShouldRetry(conflict)).IsFalse();
     }
 
     private sealed class ManualClock : TimeProvider

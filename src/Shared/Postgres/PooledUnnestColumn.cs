@@ -121,6 +121,13 @@ internal struct PooledUnnestColumn<T> : IDisposable
         }
     }
 
+    /// <summary>Views an exact-length caller-owned array until its command has executed.</summary>
+    public static PooledUnnestColumn<T> WrapBorrowed(T[] borrowedBuffer)
+    {
+        ArgumentNullException.ThrowIfNull(borrowedBuffer);
+        return new PooledUnnestColumn<T>(borrowedBuffer, borrowedBuffer.Length, returnToPool: false);
+    }
+
     /// <summary>Wraps a caller-owned reusable array buffer of at least <paramref name="count"/> elements without returning it to <see cref="ArrayPool{T}.Shared"/>.</summary>
     /// <param name="borrowedBuffer">The caller-owned backing array.</param>
     /// <param name="count">The active row count.</param>

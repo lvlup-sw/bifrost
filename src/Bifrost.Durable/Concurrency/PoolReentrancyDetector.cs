@@ -7,7 +7,6 @@
 #nullable enable
 
 using System;
-using System.Collections.Immutable;
 using System.Threading;
 
 #if BIFROST_SCHEMA_LOCAL
@@ -28,7 +27,7 @@ namespace Bifrost.Conventions.Shared;
 /// </remarks>
 internal static class PoolReentrancyDetector
 {
-    private static readonly AsyncLocal<ImmutableStack<string>?> ActivePools = new();
+    private static readonly AsyncLocal<Hold?> ActivePools = new();
 
     /// <summary>Gets or sets a value indicating whether pool re-entrancy detection is active.</summary>
     public static bool Enabled { get; set; }
@@ -52,75 +51,63 @@ internal static class PoolReentrancyDetector
             throw new ArgumentException("Pool key must be non-empty.", nameof(poolKey));
         }
 
-        var current = ActivePools.Value ?? ImmutableStack<string>.Empty;
-        foreach (var held in current)
+        var current = ActiveHead();
+        for (var held = current; held is not null; held = held.Previous)
         {
-            if (string.Equals(held, poolKey, StringComparison.Ordinal))
+            if (string.Equals(held.Key, poolKey, StringComparison.Ordinal))
             {
-                throw new PoolReentrancyException(
-                    $"Async flow attempted nested OpenConnectionAsync on pool '{poolKey}' while already holding an open connection from that pool.");
+                throw new PoolReentrancyException("Async flow attempted a second checkout while already holding this connection pool.");
             }
         }
 
-        ActivePools.Value = current.Push(poolKey);
-        return new PoolHoldScope(poolKey);
+        var hold = new Hold(poolKey, current);
+        ActivePools.Value = hold;
+        return new PoolHoldScope(hold);
     }
 
-    private static void Exit(string poolKey)
+    private static Hold? ActiveHead()
     {
-        var current = ActivePools.Value;
-        if (current is null || current.IsEmpty)
+        var head = ActivePools.Value;
+        while (head is { Key: null })
         {
-            return;
+            head = head.Previous;
         }
 
-        if (string.Equals(current.Peek(), poolKey, StringComparison.Ordinal))
-        {
-            var next = current.Pop();
-            ActivePools.Value = next.IsEmpty ? null : next;
-            return;
-        }
+        return head;
+    }
 
-        var rebuilt = ImmutableStack<string>.Empty;
-        var removed = false;
-        foreach (var item in current)
-        {
-            if (!removed && string.Equals(item, poolKey, StringComparison.Ordinal))
-            {
-                removed = true;
-                continue;
-            }
+    /// <summary>
+    /// Each child flow inherits the current chain. An open failure or disposal in another execution
+    /// context releases the same node, without installing the child's stack in its caller.
+    /// </summary>
+    internal sealed class Hold(string key, Hold? previous)
+    {
+        private string? key = key;
 
-            rebuilt = rebuilt.Push(item);
-        }
+        internal string? Key => Volatile.Read(ref this.key);
 
-        var ordered = ImmutableStack<string>.Empty;
-        foreach (var item in rebuilt)
-        {
-            ordered = ordered.Push(item);
-        }
+        internal Hold? Previous { get; } = previous;
 
-        ActivePools.Value = ordered.IsEmpty ? null : ordered;
+        internal void Release() => Interlocked.Exchange(ref this.key, null);
     }
 
     /// <summary>Disposable hold token for one physical pool checkout.</summary>
-    internal struct PoolHoldScope : IDisposable
+    internal readonly struct PoolHoldScope : IDisposable
     {
-        private string? poolKey;
+        private readonly Hold? hold;
 
-        internal PoolHoldScope(string poolKey)
-        {
-            this.poolKey = poolKey;
-        }
+        internal PoolHoldScope(Hold hold) => this.hold = hold;
 
         /// <inheritdoc/>
         public void Dispose()
         {
-            var key = Interlocked.Exchange(ref this.poolKey, null);
-            if (key is not null)
+            if (this.hold is null)
             {
-                Exit(key);
+                return;
             }
+
+            this.hold.Release();
+            ActivePools.Value = ActiveHead();
         }
     }
 }
