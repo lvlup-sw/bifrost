@@ -38,6 +38,25 @@ export function sign(binding, body = active, route = execute, transport = keys, 
   return new Request("https://handler.internal" + path, {method, headers, body:data, signal});
 }
 
+async function checkFrames(reply, expected, name) {
+  assert.equal(reply.headers.get("content-type"), "application/x-ndjson");
+  const text = new TextDecoder("utf-8",{fatal:true}).decode(await reply.arrayBuffer());
+  assert.ok(text.endsWith("\n"));
+  const actual = text.trimEnd().split("\n").map(line => JSON.parse(line)).filter(frame => frame.kind !== "heartbeat");
+  assert.equal(actual.length, expected.length);
+  for (const [index, frame] of expected.entries()) {
+    checkFrame(actual[index], frame, name);
+  }
+}
+
+function checkFrame(actual, expected, name) {
+  for (const [field,value] of Object.entries(expected)) {
+    const observed = actual[field];
+    if (field.endsWith("AtUtc")) assert.equal(Date.parse(observed), Date.parse(value));
+    else assert.deepEqual(observed, value, name + ": " + field);
+  }
+}
+
 /** Runs identical request bodies through the in-process and workerd Fetch bindings. */
 export async function exercise(send, binding) {
   for (const [i, entry] of corpus.cases.entries()) {
@@ -56,20 +75,7 @@ export async function exercise(send, binding) {
       assert.deepEqual(manifest.capabilities, ["portable-jobs.v1","fetch-step.v1"]);
       assert.equal(manifest.jobContracts.length, expected.jobContracts);
     }
-    if (expected.frames) {
-      assert.equal(reply.headers.get("content-type"), "application/x-ndjson");
-      const text = new TextDecoder("utf-8",{fatal:true}).decode(await reply.arrayBuffer());
-      assert.ok(text.endsWith("\n"));
-      const actual = text.trimEnd().split("\n").map(line => JSON.parse(line)).filter(frame => frame.kind !== "heartbeat");
-      assert.equal(actual.length, expected.frames.length);
-      for (const [index, frame] of expected.frames.entries()) {
-        for (const [field,value] of Object.entries(frame)) {
-          const observed = actual[index][field];
-          if (field.endsWith("AtUtc")) assert.equal(Date.parse(observed), Date.parse(value));
-          else assert.deepEqual(observed, value, entry.name + ": " + field);
-        }
-      }
-    }
+    if (expected.frames) await checkFrames(reply, expected.frames, entry.name);
   }
   const replay = sign(binding);
   const changed = replay.clone();

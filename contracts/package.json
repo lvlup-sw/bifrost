@@ -41,7 +41,8 @@
     "build": "tsc --project tsconfig.json && npm --prefix ../src/Bifrost.Platform.Contracts run build:package && node scripts/stage-platform.mjs",
     "test": "npm run conventions:check && npm run conventions:comments && npm run check:generated && npm run build && node --test tests/wire.test.mjs tests/workflow.test.mjs",
     "prepack": "npm run check:generated 1>&2 && npm run build 1>&2",
-    "conventions:check": "node ../tools/conventions/typescript/run.mjs check --project bifrost-wire",
+    "conventions:check": "node ../tools/conventions/typescript/run.mjs check --project bifrost-wire && node ../tools/conventions/bifrost-ts-rules.mjs --project bifrost-wire",
+    "conventions:scripts": "node ../tools/conventions/bifrost-ts-rules.mjs --scripts",
     "conventions:fix": "node ../tools/conventions/typescript/run.mjs fix --project bifrost-wire",
     "conventions:comments": "node ../tools/conventions/typescript/check-comments.mjs --root .. --typescript ./contracts/node_modules/typescript --enrollment tools/conventions/enrollment.json --project bifrost-wire",
     "conventions:comments:all": "node ../tools/conventions/typescript/check-comments.mjs --root .. --typescript ./contracts/node_modules/typescript --enrollment tools/conventions/comment-enrollment.json --project bifrost-authored"

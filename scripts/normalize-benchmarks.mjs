@@ -52,10 +52,9 @@ export function deriveCategory(namespaceName) {
   ];
   for (const marker of markers) {
     const idx = namespaceName.indexOf(marker);
-    if (idx !== -1) {
-      const rest = namespaceName.slice(idx + marker.length);
-      return rest || 'General';
-    }
+    if (idx === -1) continue;
+    const rest = namespaceName.slice(idx + marker.length);
+    return rest || 'General';
   }
   return namespaceName;
 }
@@ -244,6 +243,22 @@ export function parseSoakCampaign(classesCsvText, runsCsvText) {
   };
 }
 
+function recordSuite(suites, bench) {
+  const existing = suites.get(bench.suite);
+  if (existing) {
+    existing.benchmarkCount += 1;
+    if (!existing.methods.includes(bench.method)) existing.methods.push(bench.method);
+    return;
+  }
+  suites.set(bench.suite, {
+    name: bench.suite,
+    namespace: bench.namespace,
+    category: bench.category,
+    benchmarkCount: 1,
+    methods: [bench.method],
+  });
+}
+
 /** Build the versioned run-summary.json structure from parsed reports and campaigns. */
 export function buildRunSummary({
   bdnReports = [],
@@ -264,21 +279,7 @@ export function buildRunSummary({
     }
     for (const bench of report.benchmarks) {
       benchmarks.push(bench);
-      const existing = suitesMap.get(bench.suite);
-      if (existing) {
-        existing.benchmarkCount += 1;
-        if (!existing.methods.includes(bench.method)) {
-          existing.methods.push(bench.method);
-        }
-      } else {
-        suitesMap.set(bench.suite, {
-          name: bench.suite,
-          namespace: bench.namespace,
-          category: bench.category,
-          benchmarkCount: 1,
-          methods: [bench.method],
-        });
-      }
+      recordSuite(suitesMap, bench);
     }
   }
 
@@ -323,6 +324,90 @@ function summarizeGroupMean(values) {
   };
 }
 
+function benchmarkMetrics(bench, measures) {
+  const entry = {};
+  if (typeof bench.meanNs === 'number' && Number.isFinite(bench.meanNs)) {
+    const err = typeof bench.errorNs === 'number' && Number.isFinite(bench.errorNs) ? bench.errorNs : 0;
+    entry.latency = {
+      value: bench.meanNs,
+      lower_value: Math.max(0, bench.meanNs - err),
+      upper_value: bench.meanNs + err,
+    };
+  }
+  if (measures === 'all') {
+    if (typeof bench.p95Ns === 'number' && Number.isFinite(bench.p95Ns)) {
+      entry['p95-latency'] = { value: bench.p95Ns };
+    }
+    if (typeof bench.allocatedBytes === 'number' && Number.isFinite(bench.allocatedBytes)) {
+      entry['allocated-bytes'] = { value: bench.allocatedBytes };
+    }
+  }
+  return entry;
+}
+
+function recordSchedulingMetrics(bmf, sched, measures) {
+  if (Array.isArray(sched.uncontendedRegistrationReplay) && sched.uncontendedRegistrationReplay.length > 0) {
+    const latStats = summarizeGroupMean(
+      sched.uncontendedRegistrationReplay.map((r) => r.nanosecondsPerRegistration),
+    );
+    const allocStats = summarizeGroupMean(
+      sched.uncontendedRegistrationReplay.map((r) => r.bytesPerRegistration),
+    );
+    const entry = {
+      latency: {
+        value: latStats.value,
+        lower_value: Math.max(0, latStats.lowerValue),
+        upper_value: latStats.upperValue,
+      },
+    };
+    if (measures === 'all' && allocStats) {
+      entry['allocated-bytes'] = { value: allocStats.value };
+    }
+    bmf['SchedulingOverhead.UncontendedReplay'] = entry;
+  }
+
+  const contentionGroups = new Map();
+  for (const row of sched.concurrentRegistrationReplay ?? []) {
+    const key = row.scope;
+    const group = contentionGroups.get(key) ?? [];
+    group.push(row);
+    contentionGroups.set(key, group);
+  }
+  for (const [scope, rows] of contentionGroups.entries()) {
+    const p50Stats = summarizeGroupMean(rows.map((r) => r.p50Microseconds * 1_000));
+    const p99Stats = summarizeGroupMean(rows.map((r) => r.p99Microseconds * 1_000));
+    const entry = {
+      latency: {
+        value: p50Stats.value,
+        lower_value: Math.max(0, p50Stats.lowerValue),
+        upper_value: p50Stats.upperValue,
+      },
+    };
+    if (measures === 'all' && p99Stats) {
+      entry['p95-latency'] = { value: p99Stats.value };
+    }
+    bmf[`SchedulingOverhead.Contention.${scope}`] = entry;
+  }
+
+  const calendarGroups = new Map();
+  for (const row of sched.localCalendarCatchUp ?? []) {
+    const key = `${row.cadence}.backlog_${row.backlog}`;
+    const group = calendarGroups.get(key) ?? [];
+    group.push(row);
+    calendarGroups.set(key, group);
+  }
+  for (const [key, rows] of calendarGroups.entries()) {
+    const catchUpStats = summarizeGroupMean(rows.map((r) => r.milliseconds * 1_000_000));
+    bmf[`SchedulingOverhead.CalendarCatchUp.${key}`] = {
+      latency: {
+        value: catchUpStats.value,
+        lower_value: Math.max(0, catchUpStats.lowerValue),
+        upper_value: catchUpStats.upperValue,
+      },
+    };
+  }
+}
+
 /** Build strict Bencher Metric Format (BMF) JSON payload from a normalized run summary. */
 export function buildBencherBmf(summary, { measures = 'all' } = {}) {
   if (measures !== 'all' && measures !== 'latency') {
@@ -331,91 +416,14 @@ export function buildBencherBmf(summary, { measures = 'all' } = {}) {
   const bmf = {};
 
   for (const bench of summary.benchmarks ?? []) {
-    const entry = {};
-    if (typeof bench.meanNs === 'number' && Number.isFinite(bench.meanNs)) {
-      const err = typeof bench.errorNs === 'number' && Number.isFinite(bench.errorNs) ? bench.errorNs : 0;
-      entry.latency = {
-        value: bench.meanNs,
-        lower_value: Math.max(0, bench.meanNs - err),
-        upper_value: bench.meanNs + err,
-      };
-    }
-    if (measures === 'all') {
-      if (typeof bench.p95Ns === 'number' && Number.isFinite(bench.p95Ns)) {
-        entry['p95-latency'] = { value: bench.p95Ns };
-      }
-      if (typeof bench.allocatedBytes === 'number' && Number.isFinite(bench.allocatedBytes)) {
-        entry['allocated-bytes'] = { value: bench.allocatedBytes };
-      }
-    }
+    const entry = benchmarkMetrics(bench, measures);
     if (Object.keys(entry).length > 0) {
       bmf[bench.id] = entry;
     }
   }
 
   const sched = summary.campaigns?.schedulingOverhead;
-  if (sched) {
-    if (Array.isArray(sched.uncontendedRegistrationReplay) && sched.uncontendedRegistrationReplay.length > 0) {
-      const latStats = summarizeGroupMean(
-        sched.uncontendedRegistrationReplay.map((r) => r.nanosecondsPerRegistration),
-      );
-      const allocStats = summarizeGroupMean(
-        sched.uncontendedRegistrationReplay.map((r) => r.bytesPerRegistration),
-      );
-      const entry = {
-        latency: {
-          value: latStats.value,
-          lower_value: Math.max(0, latStats.lowerValue),
-          upper_value: latStats.upperValue,
-        },
-      };
-      if (measures === 'all' && allocStats) {
-        entry['allocated-bytes'] = { value: allocStats.value };
-      }
-      bmf['SchedulingOverhead.UncontendedReplay'] = entry;
-    }
-
-    const contentionGroups = new Map();
-    for (const row of sched.concurrentRegistrationReplay ?? []) {
-      const key = row.scope;
-      const group = contentionGroups.get(key) ?? [];
-      group.push(row);
-      contentionGroups.set(key, group);
-    }
-    for (const [scope, rows] of contentionGroups.entries()) {
-      const p50Stats = summarizeGroupMean(rows.map((r) => r.p50Microseconds * 1_000));
-      const p99Stats = summarizeGroupMean(rows.map((r) => r.p99Microseconds * 1_000));
-      const entry = {
-        latency: {
-          value: p50Stats.value,
-          lower_value: Math.max(0, p50Stats.lowerValue),
-          upper_value: p50Stats.upperValue,
-        },
-      };
-      if (measures === 'all' && p99Stats) {
-        entry['p95-latency'] = { value: p99Stats.value };
-      }
-      bmf[`SchedulingOverhead.Contention.${scope}`] = entry;
-    }
-
-    const calendarGroups = new Map();
-    for (const row of sched.localCalendarCatchUp ?? []) {
-      const key = `${row.cadence}.backlog_${row.backlog}`;
-      const group = calendarGroups.get(key) ?? [];
-      group.push(row);
-      calendarGroups.set(key, group);
-    }
-    for (const [key, rows] of calendarGroups.entries()) {
-      const catchUpStats = summarizeGroupMean(rows.map((r) => r.milliseconds * 1_000_000));
-      bmf[`SchedulingOverhead.CalendarCatchUp.${key}`] = {
-        latency: {
-          value: catchUpStats.value,
-          lower_value: Math.max(0, catchUpStats.lowerValue),
-          upper_value: catchUpStats.upperValue,
-        },
-      };
-    }
-  }
+  if (sched) recordSchedulingMetrics(bmf, sched, measures);
 
   const soak = summary.campaigns?.soak;
   if (soak && !soak.synthetic) {
@@ -554,6 +562,17 @@ export function mergeRunHistory(existingHistory, newSummary, maxHistory = 100) {
   };
 }
 
+function scanBdnDirectory(dir, stack, results) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      stack.push(fullPath);
+    } else if (entry.isFile() && entry.name.endsWith('-report-full.json')) {
+      results.push(fullPath);
+    }
+  }
+}
+
 function findBdnReportFiles(inputDir) {
   const results = [];
   if (!fs.existsSync(inputDir)) {
@@ -561,15 +580,7 @@ function findBdnReportFiles(inputDir) {
   }
   const stack = [inputDir];
   while (stack.length > 0) {
-    const dir = stack.pop();
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const fullPath = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        stack.push(fullPath);
-      } else if (entry.isFile() && entry.name.endsWith('-report-full.json')) {
-        results.push(fullPath);
-      }
-    }
+    scanBdnDirectory(stack.pop(), stack, results);
   }
   results.sort();
   return results;
@@ -692,13 +703,12 @@ function runCli(argv) {
     const bmf = buildBencherBmf(summary, { measures: values.measures });
     writeJsonFile(values['out-bmf'], bmf);
   }
-  if (values['merge-history']) {
-    const existing = fs.existsSync(values['merge-history'])
-      ? readJsonFile(values['merge-history'])
-      : { schemaVersion: 1, runs: [] };
-    const merged = mergeRunHistory(existing, summary, Number(values['max-history']));
-    writeJsonFile(values['merge-history'], merged);
-  }
+  if (!values['merge-history']) return;
+  const existing = fs.existsSync(values['merge-history'])
+    ? readJsonFile(values['merge-history'])
+    : { schemaVersion: 1, runs: [] };
+  const merged = mergeRunHistory(existing, summary, Number(values['max-history']));
+  writeJsonFile(values['merge-history'], merged);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
