@@ -314,25 +314,15 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
                     .Uuid(priorGeneration)
                     .BigInt(priorVersion);
                 await using var rows = await query.ExecuteReaderAsync(cancellationToken);
-                await HandleReadAsync(source, cancellationToken, revisions, rows);
+                await ReadRevisionsAsync(source, cancellationToken, revisions, rows);
             }
 
             foreach (var revision in revisions)
             {
-                PortableScheduleDeliveryCursor? cursor = null;
-                do
+                if (!await ValidateRevisionAsync(deliveries, revision, tx, cancellationToken))
                 {
-                    var page = await deliveries.ReadAsync(revision, cursor, 200, tx, cancellationToken);
-                    if (!page.SourceKnown || page.Deliveries.Any(row => row.Link == PortableScheduleDeliveryLink.Inconsistent ||
-                        row.Inbox?.WorkState is PortableScheduleInboxWorkState.Pending or PortableScheduleInboxWorkState.Running or
-                            PortableScheduleInboxWorkState.RetryDue or PortableScheduleInboxWorkState.Waiting or PortableScheduleInboxWorkState.NeedsReview))
-                    {
-                        return false;
-                    }
-
-                    cursor = page.Next;
+                    return false;
                 }
-                while (cursor is not null);
             }
 
             if (revisions.Count < 100)
@@ -344,7 +334,31 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
             priorVersion = revisions[^1].Version;
         }
 
-        static async ValueTask HandleReadAsync(
+        static async ValueTask<bool> ValidateRevisionAsync(
+            PortableScheduleDeliveryReader deliveries,
+            PortableScheduleSource revision,
+            NpgsqlTransaction tx,
+            CancellationToken cancellationToken)
+        {
+            PortableScheduleDeliveryCursor? cursor = null;
+            do
+            {
+                var page = await deliveries.ReadAsync(revision, cursor, 200, tx, cancellationToken);
+                if (!page.SourceKnown || page.Deliveries.Any(static row => row.Link == PortableScheduleDeliveryLink.Inconsistent ||
+                    row.Inbox?.WorkState is PortableScheduleInboxWorkState.Pending or PortableScheduleInboxWorkState.Running or
+                        PortableScheduleInboxWorkState.RetryDue or PortableScheduleInboxWorkState.Waiting or PortableScheduleInboxWorkState.NeedsReview))
+                {
+                    return false;
+                }
+
+                cursor = page.Next;
+            }
+            while (cursor is not null);
+
+            return true;
+        }
+
+        static async ValueTask ReadRevisionsAsync(
             PortableScheduleSource source,
             CancellationToken cancellationToken,
             List<PortableScheduleSource> revisions,
@@ -352,7 +366,8 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
         {
             while (await rows.ReadAsync(cancellationToken))
             {
-                revisions.Add(source with { Generation = rows.GetGuid(0), Version = rows.GetInt64(1) });
+                var row = PgRowReader.Over(rows);
+                revisions.Add(source with { Generation = row.Guid(0), Version = row.Int64(1) });
             }
         }
     }
