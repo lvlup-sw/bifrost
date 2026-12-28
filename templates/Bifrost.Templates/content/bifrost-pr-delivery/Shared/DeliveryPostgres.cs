@@ -2,7 +2,7 @@ using System.Data.Common;
 using Npgsql;
 using NpgsqlTypes;
 
-namespace Bifrost.Postgres;
+namespace PrDelivery.Postgres;
 
 /// <summary>Uses the same preparation settings for the workload and runner databases.</summary>
 internal static class BifrostNpgsqlDataSourceDefaults

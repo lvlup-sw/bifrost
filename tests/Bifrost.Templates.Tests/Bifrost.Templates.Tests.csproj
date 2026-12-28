@@ -11,6 +11,8 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- The linked consumers use the repository primitives. Standalone projects use their Apache adapter. -->
+    <Using Include="Bifrost.Postgres" />
     <Compile Include="../Shared/AsyncResourceStack.Postgres.cs" Link="AsyncResourceStack.Postgres.cs" />
     <PackageReference Include="TUnit" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
