@@ -205,7 +205,7 @@ public sealed class TerminalMessageRelayTests
         }
 
         await closing.WaitAsync(timeout.Token);
-        await Assert.That(async () => await drain).Throws<TaskCanceledException>();
+        await Assert.That(() => drain.WaitAsync(timeout.Token)).Throws<TaskCanceledException>();
         await Assert.That(timeout.IsCancellationRequested).IsFalse();
         await Assert.That(await RelayStateAsync(database.DataSource, schema, receipt.Id)).IsEqualTo(((short)1, 1));
         long stopped = relay.Statements;

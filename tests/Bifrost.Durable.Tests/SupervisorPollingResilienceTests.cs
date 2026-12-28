@@ -349,7 +349,7 @@ public sealed partial class WorkflowCoordinatorTests
             var persistedDeadline = launchJson.GetProperty("Request").GetProperty("ExecutionDeadline").GetDateTimeOffset();
             if (launchJson.TryGetProperty("ExternalDeadline", out var extProp) && extProp.ValueKind == System.Text.Json.JsonValueKind.String)
             {
-                HandleGetDateTimeOffset(ref persistedDeadline, extProp);
+                ClampToExternalDeadline(ref persistedDeadline, extProp);
             }
 
             var scheduledRecheck = await RecheckAtAsync(clampedFixture, clampedClaim);
@@ -357,7 +357,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(lookup.Observed).IsTrue();
         }
 
-        static void HandleGetDateTimeOffset(ref DateTimeOffset persistedDeadline, JsonElement extProp)
+        static void ClampToExternalDeadline(ref DateTimeOffset persistedDeadline, JsonElement extProp)
         {
             var externalDeadline = extProp.GetDateTimeOffset();
             if (externalDeadline < persistedDeadline)
@@ -373,7 +373,7 @@ public sealed partial class WorkflowCoordinatorTests
     private sealed class PausedLookup : IDisposable
     {
         private readonly SupervisorRunner runner;
-        private readonly TaskCompletionSource gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly Bifrost.Tests.Shared.DeterministicLatch gate = new();
         private readonly TimeSpan? previousTimeout;
 
         internal PausedLookup(SupervisorRunner runner)
@@ -390,7 +390,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             this.runner.Interpose = null;
             this.runner.CallTimeout = this.previousTimeout;
-            this.gate.TrySetResult();
+            this.gate.Release();
         }
 
         private Task PauseAsync(string call, Guid launch, CancellationToken token)
@@ -401,7 +401,7 @@ public sealed partial class WorkflowCoordinatorTests
             }
 
             this.Observed = true;
-            return this.gate.Task;
+            return this.gate.WaitAsync(TimeSpan.FromSeconds(30));
         }
     }
 

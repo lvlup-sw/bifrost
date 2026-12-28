@@ -56,6 +56,7 @@ public sealed partial class ProducerTests
             await session.PublishAsync(orders, new(queue, "order", "test", "rolled back"));
             throw new FixtureFailure();
         }
+
         await host.StopAsync();
     }
 

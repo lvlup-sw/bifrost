@@ -182,7 +182,8 @@ public sealed partial class ProducerTests
         var requests = client.CopyToAsync(broker, token);
         try
         {
-            await HandleReadExactlyAsync(confirm, token, client, broker, requests);
+            await ForwardUntilConfirmAsync(confirm, token, client, broker);
+            await requests;
         }
         catch (Exception error) when (error is IOException or OperationCanceledException)
         {
@@ -195,12 +196,11 @@ public sealed partial class ProducerTests
             throw;
         }
 
-        static async ValueTask HandleReadExactlyAsync(
+        static async ValueTask ForwardUntilConfirmAsync(
             TaskCompletionSource confirm,
             CancellationToken token,
             NetworkStream client,
-            NetworkStream broker,
-            Task requests)
+            NetworkStream broker)
         {
             var header = new byte[7];
             while (true)
@@ -219,8 +219,6 @@ public sealed partial class ProducerTests
                 await client.WriteAsync(header, token);
                 await client.WriteAsync(frame, token);
             }
-
-            await requests;
         }
     }
 

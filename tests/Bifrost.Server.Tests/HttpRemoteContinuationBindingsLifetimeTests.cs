@@ -38,7 +38,7 @@ public sealed class HttpRemoteContinuationBindingsLifetimeTests
 
         foreach (var call in calls)
         {
-            await Assert.That(async () => await call).Throws<ObjectDisposedException>();
+            await Assert.That(() => call.WaitAsync(TimeSpan.FromSeconds(10))).Throws<ObjectDisposedException>();
         }
 
         await Assert.That(async () => await EvaluateAsync(bindings)).Throws<ObjectDisposedException>();
@@ -68,7 +68,7 @@ public sealed class HttpRemoteContinuationBindingsLifetimeTests
         var interrupted = EvaluateAsync(bindings, caller.Token).AsTask();
         await transport.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
         await caller.CancelAsync();
-        await Assert.That(async () => await interrupted).Throws<OperationCanceledException>();
+        await Assert.That(() => interrupted.WaitAsync(TimeSpan.FromSeconds(10))).Throws<OperationCanceledException>();
         transport.Release.TrySetResult();
 
         await Assert.That(async () => await EvaluateAsync(bindings)).Throws<InvalidOperationException>();

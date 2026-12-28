@@ -1,7 +1,6 @@
 using Bifrost.Postgres;
 using Npgsql;
 
-
 using Bifrost.Durable.Allocation;
 
 using TUnit.Core;

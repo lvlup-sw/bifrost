@@ -891,7 +891,7 @@ public sealed class ZeroArrowPrimitivesTests
         using var excess = await gate.TryAcquireAsync(2, CancellationToken.None);
         await Assert.That(excess.Granted).IsFalse();
         await cancellation.CancelAsync();
-        await Assert.That(() => pending).Throws<OperationCanceledException>();
+        await Assert.That(() => pending.WaitAsync(TimeSpan.FromSeconds(5))).Throws<OperationCanceledException>();
 
         var next = gate.TryAcquireAsync(2, CancellationToken.None).AsTask();
         await Assert.That(next.IsCompleted).IsFalse();

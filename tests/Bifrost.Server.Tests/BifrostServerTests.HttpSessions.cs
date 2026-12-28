@@ -49,7 +49,7 @@ public sealed partial class BifrostServerTests
         if (ending == "caller")
         {
             await caller.CancelAsync();
-            await Assert.That(async () => await running).Throws<OperationCanceledException>();
+            await Assert.That(() => running.WaitAsync(TimeSpan.FromSeconds(10))).Throws<OperationCanceledException>();
         }
         else if (ending == "operator")
         {

@@ -28,7 +28,7 @@ public sealed partial class ProducerTests
             {
                 OnSubscribed = async (channel, tag) =>
                 {
-                    if (!(Interlocked.Increment(ref sessions) <= 2))
+                    if (Interlocked.Increment(ref sessions) > 2)
                     {
                         return;
                     }
@@ -39,26 +39,27 @@ public sealed partial class ProducerTests
             };
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
             var run = route.RunAsync(WriteEffectAsync, () => Volatile.Read(ref accepting) == 1, stop.Token);
+            var watch = new SubscriptionWatch(run, token);
             try
             {
-                await UntilAsync(() => route.Health.Ready, run, token);
+                await watch.UntilAsync(() => route.Health.Ready);
                 await Task.Delay(StallWindow * 2, token);
                 await Assert.That(route.Health.Stalls).IsZero();
                 Volatile.Write(ref accepting, 0);
-                await UntilAsync(() => route.Health.Paused, run, token);
+                await watch.UntilAsync(() => route.Health.Paused);
                 await SendAsync(broker, queue, token);
                 await Task.Delay(StallWindow * 2, token);
                 await Assert.That(route.Health.Stalls).IsZero();
                 await Assert.That(await broker.MessageCountAsync(queue, token)).IsEqualTo(1u);
                 await Assert.That(await broker.QueuePurgeAsync(queue, token)).IsEqualTo(1u);
                 Volatile.Write(ref accepting, 1);
-                await UntilAsync(() => route.Health.Ready && route.Health.Generation == 2, run, token);
+                await watch.UntilAsync(() => route.Health.Ready && route.Health.Generation == 2);
                 await SendAsync(broker, queue, token);
-                await UntilAsync(() => route.Health.Ready && route.Health.Pending == 1, run, token);
+                await watch.UntilAsync(() => route.Health.Ready && route.Health.Pending == 1);
                 var started = Stopwatch.GetTimestamp();
-                await UntilAsync(() => route.Health.Stalls == 1, run, token);
+                await watch.UntilAsync(() => route.Health.Stalls == 1);
                 await Assert.That(Stopwatch.GetElapsedTime(started)).IsLessThan(StallWindow * 2);
-                await UntilAsync(() => route.Health.LastDelivery.HasValue, run, token);
+                await watch.UntilAsync(() => route.Health.LastDelivery.HasValue);
                 await Assert.That(route.Health.Generation).IsEqualTo(3L);
                 await Assert.That(await EffectCountAsync(source, token)).IsEqualTo(1);
             }
@@ -77,15 +78,6 @@ public sealed partial class ProducerTests
     {
         await WithQueueAsync(async (broker, source, queue, token) =>
         {
-            await CreateUnboundedAsync(broker, source, queue, token);
-        });
-
-        static async ValueTask CreateUnboundedAsync(
-            IChannel broker,
-            NpgsqlDataSource source,
-            string queue,
-            CancellationToken token)
-        {
             var connections = Channel.CreateUnbounded<IConnection>();
             var route = new DeliverySubscription(BrokerAddress, queue, new(source, "red", true), StallWindow)
             {
@@ -95,39 +87,44 @@ public sealed partial class ProducerTests
             var run = route.RunAsync(WriteEffectAsync, () => true, stop.Token);
             try
             {
-                await VerifyCreateUnboundedAsync(broker, source, queue, token, connections, route, run);
+                var watch = new SubscriptionWatch(run, token);
+                await CheckReconnectsAsync(broker, source, queue, token, connections.Reader, route, watch);
             }
             finally
             {
                 await stop.CancelAsync();
                 await run;
             }
+        });
 
-            static async ValueTask VerifyCreateUnboundedAsync(
-                IChannel broker,
-                NpgsqlDataSource source,
-                string queue,
-                CancellationToken token,
-                Channel<IConnection> connections,
-                DeliverySubscription route,
-                Task run)
+        static async Task CheckReconnectsAsync(
+            IChannel broker,
+            NpgsqlDataSource source,
+            string queue,
+            CancellationToken token,
+            ChannelReader<IConnection> connections,
+            DeliverySubscription route,
+            SubscriptionWatch watch)
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => route.RunAsync(WriteEffectAsync, () => true, token));
+            for (int i = 1; i <= 3; i++)
             {
-                await Assert.ThrowsAsync<InvalidOperationException>(() => route.RunAsync(WriteEffectAsync, () => true, token));
-                for (int i = 1; i <= 3; i++)
+                var current = await connections.ReadAsync(token);
+                await watch.UntilAsync(() => route.Health.Ready && route.Health.Generation == i);
+                await current.AbortAsync();
+                await SendAsync(broker, queue, token);
+                await watch.UntilAsync(() => route.Health.Generation > i && route.Health.Ready);
+                while (await EffectCountAsync(source, token) < i)
                 {
-                    var current = await connections.Reader.ReadAsync(token);
-                    await UntilAsync(() => route.Health.Ready && route.Health.Generation == i, run, token);
-                    await current.AbortAsync();
-                    await SendAsync(broker, queue, token);
-                    await UntilAsync(() => route.Health.Generation > i && route.Health.Ready, run, token);
-                    while (await EffectCountAsync(source, token) < i) await Task.Delay(20, token);
-                    await Assert.That(await broker.ConsumerCountAsync(queue, token)).IsEqualTo(1u);
-                    await Assert.That(current.IsOpen).IsFalse();
+                    await Task.Delay(20, token);
                 }
 
-                await Assert.That(route.Health.Generation).IsEqualTo(4L);
-                await Assert.That(await EffectCountAsync(source, token)).IsEqualTo(3);
+                await Assert.That(await broker.ConsumerCountAsync(queue, token)).IsEqualTo(1u);
+                await Assert.That(current.IsOpen).IsFalse();
             }
+
+            await Assert.That(route.Health.Generation).IsEqualTo(4L);
+            await Assert.That(await EffectCountAsync(source, token)).IsEqualTo(3);
         }
     }
 
@@ -145,16 +142,18 @@ public sealed partial class ProducerTests
             await broker.QueueDeclareAsync(other, true, false, false, cancellationToken: token);
             var left = a.RunAsync(WriteEffectAsync, () => true, stop.Token);
             var right = b.RunAsync(WriteEffectAsync, () => true, stop.Token);
+            var first = new SubscriptionWatch(left, token);
+            var second = new SubscriptionWatch(right, token);
             try
             {
-                await UntilAsync(() => a.Health.Ready && b.Health.Ready, right, token);
+                await second.UntilAsync(() => a.Health.Ready && b.Health.Ready);
                 await broker.QueueDeleteAsync(other, cancellationToken: token);
-                await UntilAsync(() => !b.Health.Ready && b.Health.Reconnects > 0, right, token);
+                await second.UntilAsync(() => !b.Health.Ready && b.Health.Reconnects > 0);
                 await SendAsync(broker, queue, token);
-                await UntilAsync(() => a.Health.LastDelivery.HasValue, left, token);
+                await first.UntilAsync(() => a.Health.LastDelivery.HasValue);
                 await broker.QueueDeclareAsync(other, true, false, false, cancellationToken: token);
                 await SendAsync(broker, other, token);
-                await UntilAsync(() => b.Health.LastDelivery.HasValue && b.Health.Ready, right, token);
+                await second.UntilAsync(() => b.Health.LastDelivery.HasValue && b.Health.Ready);
                 await Assert.That(a.Health.Generation).IsEqualTo(1L);
                 await Assert.That(await EffectCountAsync(source, token)).IsEqualTo(2);
             }
@@ -207,26 +206,7 @@ public sealed partial class ProducerTests
                 await process.WaitForExitAsync(token);
                 while (await broker.MessageCountAsync(queue, token) != 1) await Task.Delay(20, token);
                 var second = await SendAsync(broker, queue, token);
-                var observed = Channel.CreateUnbounded<Guid>();
-                var peer = new DeliverySubscription(BrokerAddress, queue, new(source, "red", true), StallWindow)
-                {
-                    BeforeAck = item => observed.Writer.WriteAsync(item.DeliveryId, token).AsTask(),
-                };
-                using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
-                var run = peer.RunAsync(WriteEffectAsync, () => true, stop.Token);
-                try
-                {
-                    var keys = new[] { await observed.Reader.ReadAsync(token), await observed.Reader.ReadAsync(token) };
-                    await Assert.That(keys).IsEquivalentTo([first, second]);
-                    await HandleUntilAsync(token, peer, run);
-                    await Assert.That(await EffectCountAsync(source, token)).IsEqualTo(2);
-                }
-                finally
-                {
-                    await stop.CancelAsync();
-                    await run;
-                }
-
+                await VerifyRedeliveryAsync(source, queue, token, first, second);
                 await Assert.That(await broker.MessageCountAsync(queue, token)).IsZero();
             }
             finally
@@ -236,9 +216,28 @@ public sealed partial class ProducerTests
             }
         });
 
-        static async ValueTask HandleUntilAsync(CancellationToken token, DeliverySubscription peer, Task run)
+        static async Task VerifyRedeliveryAsync(NpgsqlDataSource source, string queue, CancellationToken token, Guid first, Guid second)
         {
-            await UntilAsync(() => !peer.Health.Processing, run, token);
+            var observed = Channel.CreateUnbounded<Guid>();
+            var peer = new DeliverySubscription(BrokerAddress, queue, new(source, "red", true), StallWindow)
+            {
+                BeforeAck = item => observed.Writer.WriteAsync(item.DeliveryId, token).AsTask(),
+            };
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var run = peer.RunAsync(WriteEffectAsync, () => true, stop.Token);
+            try
+            {
+                var keys = new[] { await observed.Reader.ReadAsync(token), await observed.Reader.ReadAsync(token) };
+                await Assert.That(keys).IsEquivalentTo([first, second]);
+                var watch = new SubscriptionWatch(run, token);
+                await watch.UntilAsync(() => !peer.Health.Processing);
+                await Assert.That(await EffectCountAsync(source, token)).IsEqualTo(2);
+            }
+            finally
+            {
+                await stop.CancelAsync();
+                await run;
+            }
         }
     }
 
@@ -289,16 +288,20 @@ public sealed partial class ProducerTests
         return (int)((await count.ExecuteScalarAsync(token)) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 
-    private static async Task UntilAsync(Func<bool> complete, Task run, CancellationToken token)
+    /// <summary>Observe a running subscription while waiting for its health to change. The test joins it at shutdown.</summary>
+    private readonly struct SubscriptionWatch(Task run, CancellationToken token)
     {
-        while (!complete())
+        public async Task UntilAsync(Func<bool> complete)
         {
-            if (run.IsCompleted)
+            while (!complete())
             {
-                throw new InvalidOperationException("Subscription stopped early.", run.Exception);
-            }
+                if (run.IsCompleted)
+                {
+                    throw new InvalidOperationException("Subscription stopped early.", run.Exception);
+                }
 
-            await Task.Delay(10, token);
+                await Task.Delay(10, token);
+            }
         }
     }
 }

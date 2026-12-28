@@ -735,7 +735,6 @@ public sealed partial class WorkflowCoordinatorTests
 
             await RunWithSamplingAsync(host);
 
-
             await Assert.That(Volatile.Read(ref maxInFlightRuns)).IsLessThanOrEqualTo(capacity);
             await Assert.That(Volatile.Read(ref maxInFlightRuns)).IsGreaterThanOrEqualTo(2).Because("runs must overlap for the cap to be tested");
             await Assert.That(Interlocked.Read(ref maxLeased)).IsLessThanOrEqualTo(capacity);

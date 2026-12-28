@@ -46,7 +46,7 @@ public sealed partial class WorkflowCoordinatorTests
             WHERE tenant=$1 AND work_id=$2 AND lease_id=$3
             """);
         PgParamBuilder.For(check.Parameters).Text(visit.Claim.Address.Tenant).Uuid(visit.Claim.WorkId).Uuid(visit.Claim.LeaseId);
-        await Assert.That(await check.ExecuteScalarAsync(token)).IsEqualTo(false);
+        await Assert.That(await IsExpiredAsync()).IsFalse();
         using var held = slots.Reserve(1);
         var queue = Channel.CreateUnbounded<ClaimedStepVisit>();
         await queue.Writer.WriteAsync(visit, token);
@@ -63,7 +63,12 @@ public sealed partial class WorkflowCoordinatorTests
 
         await Assert.That(backlog.Started.Count).IsEqualTo(BackloggedHandoffs.Total);
         await Assert.That(slots.InFlight).IsEqualTo(1);
-        await Assert.That(await check.ExecuteScalarAsync(token)).IsEqualTo(true);
+        await Assert.That(await IsExpiredAsync()).IsTrue();
+
+        async Task<bool> IsExpiredAsync() =>
+            await check.ExecuteScalarAsync(token) is bool expired
+                ? expired
+                : throw new InvalidOperationException("The visit no longer has a lease.");
     }
 
     /// <summary>The first handoff must wait. The slot returns while the reader is still pulling from a full channel.</summary>
