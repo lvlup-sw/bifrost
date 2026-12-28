@@ -86,10 +86,12 @@ public sealed class WorkflowCapabilityMatrixTests
             {
                 var simple = typeMatch.Groups["name"].Value;
                 set.Add(simple);
-                if (ns.Length > 0)
+                if (ns.Length == 0)
                 {
-                    set.Add(ns + "." + simple);
+                    continue;
                 }
+
+                set.Add(ns + "." + simple);
             }
         }
 

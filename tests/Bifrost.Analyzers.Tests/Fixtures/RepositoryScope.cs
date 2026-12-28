@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using System.Xml.Linq;
 using Bifrost.Analyzers.Configuration;
 
 namespace Bifrost.Analyzers.Tests.Fixtures;
@@ -11,7 +12,7 @@ namespace Bifrost.Analyzers.Tests.Fixtures;
 /// <summary>Reads the repository's <c>eng/Bifrost.Analyzers/scopes.json</c> through the analyzer's own parser.</summary>
 internal static class RepositoryScope
 {
-    private static readonly string[] EnrolledRoots = ["src", "tests", "samples", "verification", "benchmarks", "contracts", "eng"];
+    private static readonly string[] EnrolledRoots = ["src", "tests", "samples", "verification", "benchmarks", "contracts", "eng", "scripts"];
 
     /// <summary>The SDK's local npm dependency links back to the contracts root. Follow only real directories.</summary>
     private static readonly EnumerationOptions ProjectSearch = new()
@@ -24,7 +25,7 @@ internal static class RepositoryScope
     /// <summary>Gets the text of the repository scope file.</summary>
     public static string Text => File.ReadAllText(RepoRoot.File(ScopeFile.RelativePath));
 
-    /// <summary>Gets all enrolled project names across Rings 1–3 (<c>src/</c>, <c>tests/</c>, <c>samples/</c>, <c>verification/</c>, <c>benchmarks/</c>, <c>contracts/</c>, <c>eng/</c>).</summary>
+    /// <summary>Gets all enrolled project names across Rings 1–3 (<c>src/</c>, <c>tests/</c>, <c>samples/</c>, <c>verification/</c>, <c>benchmarks/</c>, <c>contracts/</c>, <c>eng/</c>, <c>scripts/</c>).</summary>
     public static IReadOnlyList<string> ProductProjects =>
         EnrolledRoots
             .Select(root => Path.Combine(RepoRoot.Path, root))
@@ -33,10 +34,17 @@ internal static class RepositoryScope
             .Where(path => !Path.GetRelativePath(RepoRoot.Path, path)
                 .Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
                 .Any(part => part is "bin" or "obj" or "node_modules"))
-            .Select(path => Path.GetFileNameWithoutExtension(path))
+            .Select(AssemblyName)
             .Distinct(StringComparer.Ordinal)
             .Order(StringComparer.Ordinal)
             .ToList();
+
+    /// <summary>Returns the name Roslyn receives for a project, including explicit assembly names in probes and tools.</summary>
+    /// <param name="path">The project file.</param>
+    /// <returns>The declared assembly name or the SDK default project name.</returns>
+    public static string AssemblyName(string path) =>
+        XDocument.Load(path).Descendants("AssemblyName").LastOrDefault()?.Value.Trim()
+        ?? Path.GetFileNameWithoutExtension(path);
 
     /// <summary>Gets the restricted symbols that the repository scope file lists for a rule.</summary>
     /// <param name="ruleId">The rule id.</param>

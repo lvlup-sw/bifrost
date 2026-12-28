@@ -4,6 +4,9 @@
 // </copyright>
 // =============================================================================
 
+using System.Text.Json;
+using System.Xml.Linq;
+
 namespace Bifrost.Architecture.Tests;
 
 /// <summary>
@@ -104,6 +107,55 @@ public sealed class RepositoryEnrollmentInventoryTests
         await Assert.That(optOuts).IsEmpty()
             .Because("no Ring 1-3 project may disable or replace Bifrost.Analyzers:\n" + string.Join("\n", optOuts));
     }
+
+    /// <summary>
+    /// U-21 scopes use the assembly name passed to Roslyn. A probe may share an assembly name with a test project.
+    /// Count each project once in the partition and each distinct name once in the corresponding rule.
+    /// </summary>
+    /// <remarks>
+    /// BFI000 additionally enforces coverage against actual transitive compiler references.
+    /// </remarks>
+    [Test]
+    public async Task ZeroArrowAndSubstrateRulesCoverAllEnrolledAssemblies()
+    {
+        var tracked = RepoTree.TrackedFiles.Where(path => path.EndsWith(".csproj", StringComparison.Ordinal)).ToList();
+        var report = Classify(tracked, ExactRing4Exclusions);
+        var products = report.Ring1.Select(AssemblyName).ToList();
+        var productsAndTools = products.Concat(report.Ring3.Select(AssemblyName)).Distinct(StringComparer.Ordinal).ToList();
+        var enrolled = productsAndTools.Concat(report.Ring2.Select(AssemblyName)).Distinct(StringComparer.Ordinal).ToList();
+        using var document = JsonDocument.Parse(File.ReadAllText(RepoTree.RequireFile("eng/Bifrost.Analyzers/scopes.json")));
+        var rules = document.RootElement.GetProperty("rules");
+
+        await Assert.That(Projects(rules, "BFI019")).IsEquivalentTo(enrolled.Append("Bifrost.Analyzers").ToList());
+        var hot = rules.GetProperty("BFI019").GetProperty("lists").GetProperty("hotPathProjects");
+        await Assert.That(Names(hot)).IsEquivalentTo(["Bifrost", "Bifrost.Durable", "Bifrost.Server"]);
+        await Assert.That(Projects(rules, "BFI021")).IsEquivalentTo(productsAndTools);
+        await Assert.That(Projects(rules, "BFI025")).IsEquivalentTo(["Bifrost.Generators", "Bifrost.Ontology.Generators", "Bifrost.Analyzers"]);
+
+        foreach (var id in new[] { "BFI011", "BFI022", "BFI023", "BFI024", "BFI026" })
+        {
+            await Assert.That(Projects(rules, id)).IsEquivalentTo(products).Because(id + " covers every Ring 1 assembly");
+        }
+
+        var postgres = Projects(rules, "BFI020");
+        var consumers = tracked.Except(report.Ring4).Where(ReferencesNpgsql).Select(AssemblyName);
+        await Assert.That(consumers.Except(postgres, StringComparer.Ordinal).ToList()).IsEmpty();
+        await Assert.That(postgres.Except(enrolled, StringComparer.Ordinal).ToList()).IsEmpty();
+    }
+
+    private static string AssemblyName(string path) =>
+        XDocument.Load(RepoTree.RequireFile(path)).Descendants("AssemblyName").LastOrDefault()?.Value.Trim()
+        ?? Path.GetFileNameWithoutExtension(path);
+
+    private static bool ReferencesNpgsql(string path) =>
+        XDocument.Load(RepoTree.RequireFile(path)).Descendants("PackageReference")
+            .Any(reference => reference.Attribute("Include")?.Value.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) == true);
+
+    private static List<string> Projects(JsonElement rules, string id) =>
+        Names(rules.GetProperty(id).GetProperty("projects"));
+
+    private static List<string> Names(JsonElement values) =>
+        values.EnumerateArray().Select(item => item.GetString() ?? string.Empty).ToList();
 
     private static PartitionReport Classify(IReadOnlyList<string> projects, HashSet<string> exclusions)
     {

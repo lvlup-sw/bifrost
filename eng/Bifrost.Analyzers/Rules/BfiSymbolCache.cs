@@ -154,6 +154,15 @@ internal sealed class BfiSymbolCache
         && expected is not null
         && SymbolEqualityComparer.Default.Equals(named.OriginalDefinition, expected);
 
+    /// <summary>Recognizes Task and ValueTask, including their generic definitions.</summary>
+    /// <param name="type">The static type of a value.</param>
+    /// <returns>Whether the value is a framework task.</returns>
+    public bool IsTask(ITypeSymbol? type) =>
+        IsOriginal(type, this.Task)
+        || IsOriginal(type, this.TaskOfT)
+        || IsOriginal(type, this.ValueTask)
+        || IsOriginal(type, this.ValueTaskOfT);
+
     private INamedTypeSymbol? Get(string metadataName) =>
         this.typeByMetadataName.GetOrAdd(metadataName, name => this.compilation.GetTypeByMetadataName(name));
 }

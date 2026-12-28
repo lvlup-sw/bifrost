@@ -1,0 +1,160 @@
+// =============================================================================
+// <copyright file="BoundedBufferNames.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using Microsoft.CodeAnalysis;
+
+namespace Bifrost.Analyzers.Rules;
+
+/// <summary>
+/// Recognizes the framework types that <see cref="BoundedBufferAndArrayPoolRule"/> bans, by the resolved symbol's
+/// metadata name and namespace. The comparison walks the namespace chain and allocates nothing, so it is safe on
+/// every invocation of a compilation. A derived type counts as its base: <c>FileStream.ReadAsync</c> is a
+/// <c>Stream</c> read, and a custom pool that derives from <c>ArrayPool&lt;T&gt;</c> is an array pool.
+/// </summary>
+internal static class BoundedBufferNames
+{
+    private static readonly string[] BifrostBuffers = { "Bifrost", "Buffers" };
+
+    private static readonly string[] BifrostServices = { "Bifrost", "Services" };
+
+    private static readonly string[] GeneratorModel = { "Bifrost", "Generators", "ServiceModel" };
+
+    private static readonly string[] SystemBuffers = { "System", "Buffers" };
+
+    private static readonly string[] SystemIo = { "System", "IO" };
+
+    private static readonly string[] SystemIoPipelines = { "System", "IO", "Pipelines" };
+
+    private static readonly string[] SystemText = { "System", "Text" };
+
+    private static readonly string[] SystemCryptography = { "System", "Security", "Cryptography" };
+
+    private static readonly string[] SystemNumericsTensors = { "System", "Numerics", "Tensors" };
+
+    private static readonly string[] SystemNetHttp = { "System", "Net", "Http" };
+
+    private static readonly string[] AspNetCoreHttp = { "Microsoft", "AspNetCore", "Http" };
+
+    /// <summary>Tells whether a type is <c>System.Buffers.ArrayPool&lt;T&gt;</c> or derives from it.</summary>
+    /// <param name="type">The type that declares the member in use.</param>
+    /// <returns><see langword="true"/> for an array pool.</returns>
+    public static bool IsArrayPool(ITypeSymbol? type) => DerivesFrom(type, "ArrayPool`1", SystemBuffers);
+
+    /// <summary>Tells whether an interface is <c>System.Buffers.IBufferWriter&lt;T&gt;</c>.</summary>
+    /// <param name="type">The interface.</param>
+    /// <returns><see langword="true"/> for the buffer writer interface.</returns>
+    public static bool IsBufferWriter(INamedTypeSymbol type) => Is(type, "IBufferWriter`1", SystemBuffers);
+
+    /// <summary>Tells whether a type is <c>System.Text.Encoding</c> or derives from it.</summary>
+    /// <param name="type">The type that declares the member in use.</param>
+    /// <returns><see langword="true"/> for a text encoding.</returns>
+    public static bool IsEncoding(ITypeSymbol? type) => DerivesFrom(type, "Encoding", SystemText);
+
+    /// <summary>Tells whether a type is <c>System.Security.Cryptography.SHA256</c> or derives from it.</summary>
+    /// <param name="type">The type that declares the member in use, or the type of a receiver.</param>
+    /// <returns><see langword="true"/> for SHA-256.</returns>
+    public static bool IsSha256(ITypeSymbol? type) => DerivesFrom(type, "SHA256", SystemCryptography);
+
+    /// <summary>Tells whether a type is <c>System.Security.Cryptography.IncrementalHash</c>.</summary>
+    /// <param name="type">The type that declares the member in use.</param>
+    /// <returns><see langword="true"/> for the incremental hash.</returns>
+    public static bool IsIncrementalHash(ITypeSymbol? type) => Is(type, "IncrementalHash", SystemCryptography);
+
+    /// <summary>Tells whether a type is <c>System.Security.Cryptography.HashAlgorithmName</c>.</summary>
+    /// <param name="type">The type that declares the member in use.</param>
+    /// <returns><see langword="true"/> for the hash algorithm name.</returns>
+    public static bool IsHashAlgorithmName(ITypeSymbol? type) => Is(type, "HashAlgorithmName", SystemCryptography);
+
+    /// <summary>Tells whether a type is <c>System.Numerics.Tensors.TensorPrimitives</c>.</summary>
+    /// <param name="type">The type that declares the member in use.</param>
+    /// <returns><see langword="true"/> for the tensor primitives.</returns>
+    public static bool IsTensorPrimitives(ITypeSymbol? type) => Is(type, "TensorPrimitives", SystemNumericsTensors);
+
+    /// <summary>Tells whether a type is <c>System.Net.Http.HttpContent</c> or derives from it.</summary>
+    /// <param name="type">The type that declares the member in use.</param>
+    /// <returns><see langword="true"/> for HTTP content.</returns>
+    public static bool IsHttpContent(ITypeSymbol? type) => DerivesFrom(type, "HttpContent", SystemNetHttp);
+
+    /// <summary>Tells whether a type is <c>Microsoft.AspNetCore.Http.HttpRequest</c> or derives from it.</summary>
+    /// <param name="type">The type that declares the member in use.</param>
+    /// <returns><see langword="true"/> for an HTTP request.</returns>
+    public static bool IsHttpRequest(ITypeSymbol? type) => DerivesFrom(type, "HttpRequest", AspNetCoreHttp);
+
+    /// <summary>Tells whether a method reads bytes from a <c>System.IO.Stream</c>.</summary>
+    /// <param name="method">The invoked method.</param>
+    /// <returns><see langword="true"/> for <c>Read</c>, <c>ReadAsync</c>, <c>ReadAtLeast</c>, <c>ReadAtLeastAsync</c> and <c>ReadByte</c>.</returns>
+    public static bool IsStreamRead(IMethodSymbol method) =>
+        method.Name is "Read" or "ReadAsync" or "ReadAtLeast" or "ReadAtLeastAsync" or "ReadByte"
+        && DerivesFrom(method.ContainingType, "Stream", SystemIo);
+
+    /// <summary>Tells whether a method reads a buffer from a <c>System.IO.Pipelines.PipeReader</c>.</summary>
+    /// <param name="method">The invoked method.</param>
+    /// <returns><see langword="true"/> for <c>ReadAsync</c>, <c>ReadAtLeastAsync</c> and <c>TryRead</c>.</returns>
+    public static bool IsPipeRead(IMethodSymbol method) =>
+        method.Name is "ReadAsync" or "ReadAtLeastAsync" or "TryRead"
+        && DerivesFrom(method.ContainingType, "PipeReader", SystemIoPipelines);
+
+    /// <summary>Tells whether a method converts text to bytes through a <c>System.Text.Encoding</c>.</summary>
+    /// <param name="method">The invoked method.</param>
+    /// <returns><see langword="true"/> for <c>GetBytes</c> and <c>TryGetBytes</c>.</returns>
+    public static bool IsTextConversion(IMethodSymbol method) =>
+        method.Name is "GetBytes" or "TryGetBytes" && IsEncoding(method.ContainingType);
+
+    /// <summary>Recognizes the runtime and generator digest helpers that take an existing byte buffer.</summary>
+    /// <param name="method">The resolved call, including overload resolution.</param>
+    /// <returns>Whether this call accepts bytes instead of UTF-8 text.</returns>
+    public static bool IsByteDigest(IMethodSymbol method)
+    {
+        if (!method.IsStatic || method.Parameters.Length != 1)
+        {
+            return false;
+        }
+
+        var type = method.ContainingType;
+        return method.Name switch
+        {
+            "Sha256Hex" => Is(type, "PortablePlatform", BifrostServices) || Is(type, "PortablePlatform", GeneratorModel),
+            "HexLower" => Is(type, "Utf8Sha256", BifrostBuffers) &&
+                method.Parameters[0].Type is INamedTypeSymbol { TypeArguments.Length: 1 } span &&
+                span.TypeArguments[0].SpecialType == SpecialType.System_Byte,
+            _ => false,
+        };
+    }
+
+    private static bool DerivesFrom(ITypeSymbol? type, string metadataName, string[] spaces)
+    {
+        for (var current = type; current is not null; current = current.BaseType)
+        {
+            if (Is(current, metadataName, spaces))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool Is(ITypeSymbol? type, string metadataName, string[] spaces)
+    {
+        if (type is null || type.ContainingType is not null || type.OriginalDefinition.MetadataName != metadataName)
+        {
+            return false;
+        }
+
+        var space = type.ContainingNamespace;
+        for (var index = spaces.Length - 1; index >= 0; index--)
+        {
+            if (space is null || space.Name != spaces[index])
+            {
+                return false;
+            }
+
+            space = space.ContainingNamespace;
+        }
+
+        return space is { IsGlobalNamespace: true };
+    }
+}

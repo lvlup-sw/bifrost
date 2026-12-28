@@ -8,6 +8,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Bifrost.Analyzers.Configuration;
+using Bifrost.Analyzers.Shared;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Operations;
@@ -92,24 +93,7 @@ internal static class ClosedOutcomeRule
         var fallbacks = new List<(ICaseClauseOperation Clause, ISwitchCaseOperation Section)>();
         foreach (var section in switchStatement.Cases)
         {
-            foreach (var clause in section.Clauses)
-            {
-                switch (clause)
-                {
-                    case IDefaultCaseClauseOperation:
-                        fallbacks.Add((clause, section));
-                        break;
-                    case ISingleValueCaseClauseOperation { Value.ConstantValue: { HasValue: true, Value: { } value } }:
-                        covered.Add(value);
-                        break;
-                    case IPatternCaseClauseOperation pattern when IsUnguarded(pattern.Guard) && IsCatchAll(pattern.Pattern, outcome):
-                        fallbacks.Add((clause, section));
-                        break;
-                    case IPatternCaseClauseOperation pattern when IsUnguarded(pattern.Guard):
-                        CollectConstants(pattern.Pattern, covered);
-                        break;
-                }
-            }
+            CollectCoverage(section, outcome, covered, fallbacks);
         }
 
         var missing = Missing(outcome, covered);
@@ -129,15 +113,38 @@ internal static class ClosedOutcomeRule
         }
     }
 
+    private static void CollectCoverage(
+        ISwitchCaseOperation section,
+        INamedTypeSymbol outcome,
+        HashSet<object> covered,
+        List<(ICaseClauseOperation Clause, ISwitchCaseOperation Section)> fallbacks)
+    {
+        foreach (var clause in section.Clauses)
+        {
+            switch (clause)
+            {
+                case IDefaultCaseClauseOperation:
+                    fallbacks.Add((clause, section));
+                    break;
+                case ISingleValueCaseClauseOperation { Value.ConstantValue: { HasValue: true, Value: { } value } }:
+                    covered.Add(value);
+                    break;
+                case IPatternCaseClauseOperation pattern when IsUnguarded(pattern.Guard) && IsCatchAll(pattern.Pattern, outcome):
+                    fallbacks.Add((clause, section));
+                    break;
+                case IPatternCaseClauseOperation pattern when IsUnguarded(pattern.Guard):
+                    CollectConstants(pattern.Pattern, covered);
+                    break;
+            }
+        }
+    }
+
     private static bool IsUnguarded(IOperation? guard) =>
         guard is null || guard.ConstantValue is { HasValue: true, Value: true };
 
     private static INamedTypeSymbol? ClosedType(ITypeSymbol? type, HashSet<string> closed)
     {
-        if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable)
-        {
-            type = nullable.TypeArguments[0];
-        }
+        type = RoslynSymbols.UnwrapNullable(type) ?? type;
 
         if (type is not INamedTypeSymbol named)
         {
@@ -188,21 +195,6 @@ internal static class ClosedOutcomeRule
     private static string Describe(INamedTypeSymbol outcome, List<string> missing) =>
         "'" + outcome.ToDisplayString() + "'" + (missing.Count == 0 ? string.Empty : " (no arm for " + string.Join(", ", missing) + ")");
 
-    private static IOperation Unwrap(IOperation operation)
-    {
-        while (true)
-        {
-            switch (operation)
-            {
-                case IConversionOperation conversion:
-                    operation = conversion.Operand;
-                    break;
-                case IExpressionStatementOperation statement:
-                    operation = statement.Operation;
-                    break;
-                default:
-                    return operation;
-            }
-        }
-    }
+    private static IOperation? Unwrap(IOperation operation) =>
+        RoslynUnwrap.AllConversions(operation is IExpressionStatementOperation statement ? statement.Operation : operation);
 }

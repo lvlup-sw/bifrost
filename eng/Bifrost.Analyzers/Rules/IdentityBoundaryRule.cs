@@ -9,6 +9,7 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 using Bifrost.Analyzers.Configuration;
+using Bifrost.Analyzers.Shared;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Operations;
@@ -95,15 +96,17 @@ internal static class IdentityBoundaryRule
                 OperationKind.ObjectCreation);
         }
 
-        if (scope.CheckDurationNarrowing)
+        if (!scope.CheckDurationNarrowing)
         {
-            start.RegisterOperationAction(
-                context => CheckDurationConversion(context, (IConversionOperation)context.Operation, symbols, scope.EntryPoint, reporter),
-                OperationKind.Conversion);
-            start.RegisterOperationAction(
-                context => CheckDurationInvocation(context, (IInvocationOperation)context.Operation, symbols, scope.EntryPoint, reporter),
-                OperationKind.Invocation);
+            return;
         }
+
+        start.RegisterOperationAction(
+            context => CheckDurationConversion(context, (IConversionOperation)context.Operation, symbols, scope.EntryPoint, reporter),
+            OperationKind.Conversion);
+        start.RegisterOperationAction(
+            context => CheckDurationInvocation(context, (IInvocationOperation)context.Operation, symbols, scope.EntryPoint, reporter),
+            OperationKind.Invocation);
     }
 
     private static void CheckDurationConversion(
@@ -171,10 +174,7 @@ internal static class IdentityBoundaryRule
 
     private static bool ReferencesTimeSpanTotalMilliseconds(IOperation operation, BfiSymbolCache symbols)
     {
-        while (operation is IConversionOperation conv)
-        {
-            operation = conv.Operand;
-        }
+        operation = RoslynUnwrap.AllConversions(operation) ?? operation;
 
         if (operation is IPropertyReferenceOperation prop
             && prop.Property.Name == "TotalMilliseconds"
@@ -195,10 +195,7 @@ internal static class IdentityBoundaryRule
 
     private static bool IsInt32MaxValue(IOperation operation)
     {
-        while (operation is IConversionOperation conv)
-        {
-            operation = conv.Operand;
-        }
+        operation = RoslynUnwrap.AllConversions(operation) ?? operation;
 
         return operation.ConstantValue is { HasValue: true, Value: int i } && i == int.MaxValue
             || operation.ConstantValue is { HasValue: true, Value: double d } && d == int.MaxValue;
@@ -223,7 +220,7 @@ internal static class IdentityBoundaryRule
         var place = method.ToDisplayString(SymbolDisplayFormat.CSharpShortErrorMessageFormat);
         foreach (var parameter in method.Parameters)
         {
-            var location = parameter.Locations.FirstOrDefault() ?? Location.None;
+            var location = RoslynSymbols.SourceLocationOrNone(parameter);
             if (IsIdentityName(parameter.Name) && IsUntyped(parameter.Type))
             {
                 reporter.Report(context.ReportDiagnostic, BfiCatalog.UntypedIdentity, location, parameter.Type.ToDisplayString() + " " + parameter.Name, place, entryPoint);
@@ -275,10 +272,7 @@ internal static class IdentityBoundaryRule
         }
 
         var value = argument.Value;
-        while (value is IConversionOperation conversion)
-        {
-            value = conversion.Operand;
-        }
+        value = RoslynUnwrap.AllConversions(value) ?? value;
 
         return value is IDefaultValueOperation
             || (value is IObjectCreationOperation { Arguments.IsEmpty: true, Initializer: null } creation && creation.Type?.IsValueType == true);
@@ -290,10 +284,7 @@ internal static class IdentityBoundaryRule
 
     private static bool IsUntyped(ITypeSymbol type)
     {
-        if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable)
-        {
-            type = nullable.TypeArguments[0];
-        }
+        type = RoslynSymbols.UnwrapNullable(type) ?? type;
 
         return type.SpecialType is SpecialType.System_String or SpecialType.System_Int16 or SpecialType.System_Int32
                 or SpecialType.System_Int64 or SpecialType.System_UInt16 or SpecialType.System_UInt32 or SpecialType.System_UInt64
@@ -302,10 +293,7 @@ internal static class IdentityBoundaryRule
 
     private static bool IsIdentityType(ITypeSymbol type, HashSet<string> identities)
     {
-        if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable)
-        {
-            type = nullable.TypeArguments[0];
-        }
+        type = RoslynSymbols.UnwrapNullable(type) ?? type;
 
         return type is INamedTypeSymbol named && identities.Contains(TypeNames.FullName(named));
     }
