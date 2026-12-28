@@ -176,7 +176,8 @@ public sealed partial class HandlerAttemptContext
             lock (this.gate)
             {
                 if (--this.active != 0) return;
-                this.steps!.Dispose();
+                var steps = this.steps ?? throw new InvalidOperationException("An active operation must own a step map.");
+                steps.Dispose();
                 this.steps = null;
                 if (this.closed) this.drained.TrySetResult();
             }
