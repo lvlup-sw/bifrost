@@ -28,9 +28,6 @@ internal readonly struct PooledLeaseToken
     [ThreadStatic]
     private static Slot? available;
 
-    [ThreadStatic]
-    private static int availableCount;
-
     private readonly Slot? slot;
     private readonly long generation;
 
@@ -53,7 +50,6 @@ internal readonly struct PooledLeaseToken
         }
 
         available = next.Next;
-        availableCount--;
         next.Next = null;
         return new(next);
     }
@@ -75,14 +71,16 @@ internal readonly struct PooledLeaseToken
             return false;
         }
 
-        if (next == long.MaxValue || availableCount >= CacheLimit)
+        var head = available;
+        int depth = head is null ? 1 : head.Depth + 1;
+        if (next == long.MaxValue || depth > CacheLimit)
         {
             return true;
         }
 
-        current.Next = available;
+        current.Next = head;
+        current.Depth = depth;
         available = current;
-        availableCount++;
         return true;
     }
 
@@ -90,5 +88,8 @@ internal readonly struct PooledLeaseToken
     {
         internal long Generation;
         internal Slot? Next;
+
+        /// <summary>The number of cached counters from this one to the end of its list.</summary>
+        internal int Depth;
     }
 }

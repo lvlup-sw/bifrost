@@ -16,6 +16,8 @@ namespace Bifrost.Buffers;
 /// Canonical detached <see cref="JsonElement"/> parser (BFI022). Eliminates ad-hoc
 /// <c>JsonDocument.Parse(...).RootElement.Clone()</c> double-allocation blocks and pins
 /// a safe default <c>MaxDepth = 64</c> ceiling across all untrusted and storage reads.
+/// <see cref="Utf8JsonReader"/> cannot reject duplicate properties, so options that disallow them
+/// go to <see cref="JsonElement.Parse(string, JsonDocumentOptions)"/>, which also returns a detached element.
 /// </summary>
 [ResourcePrimitive]
 internal static class DetachedJson
@@ -29,6 +31,11 @@ internal static class DetachedJson
     public static JsonElement ParseElement(string json, JsonDocumentOptions options = default)
     {
         ArgumentNullException.ThrowIfNull(json);
+        if (!options.AllowDuplicateProperties)
+        {
+            return JsonElement.Parse(json, options);
+        }
+
         var readerOptions = ToReaderOptions(options);
         int maxUtf8 = System.Text.Encoding.UTF8.GetMaxByteCount(json.Length);
         Span<byte> scratch = stackalloc byte[512];
@@ -47,6 +54,11 @@ internal static class DetachedJson
     public static JsonElement ParseElement(ReadOnlySpan<byte> utf8Json, JsonDocumentOptions options = default)
     {
         var clean = BoundedStreamReader.StripUtf8Bom(utf8Json);
+        if (!options.AllowDuplicateProperties)
+        {
+            return JsonElement.Parse(clean, options);
+        }
+
         var reader = new Utf8JsonReader(clean, ToReaderOptions(options));
         var element = JsonElement.ParseValue(ref reader);
         VerifyTrailingTokensConsumed(ref reader);
