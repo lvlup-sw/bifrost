@@ -74,7 +74,7 @@
   <text class="tick" x="890.0" y="443">1,024</text>
   <line class="grid" x1="952.0" y1="98" x2="952.0" y2="421"/>
   <text class="tick" x="952.0" y="443">2,048</text>
-  <text class="axt" x="644" y="468">MILLISECONDS · LOG SCALE · LOWER IS BETTER</text>
+  <text class="axt" x="644" y="468">MILLISECONDS (LOG SCALE, LOWER IS BETTER)</text>
   <text class="kicker" x="42" y="83">JOBS/S</text>
   <text class="kicker" x="176" y="83">ENGINE</text>
   <circle cx="1056" cy="79" r="6" fill="#212E5E" stroke="#C9CDE0" stroke-width="2"/>
@@ -141,5 +141,5 @@
   <text class="val" x="1110" y="412" text-anchor="end">1,179.62</text>
   <text class="val" x="1220" y="412" text-anchor="end">1,576.58</text>
   <line class="hair" x1="16" y1="484" x2="1264" y2="484"/>
-  <text class="src" x="16" y="508">December 16, 2026 (v4.1.0) · Median of 5 rounds · Scheduled arrival to durable completion · All three engines kept up at all three rates</text>
+  <text class="src" x="16" y="508">December 16, 2026 (v4.1.0). Median of 5 rounds from scheduled arrival to durable completion. All three engines kept up at all three rates.</text>
 </svg>

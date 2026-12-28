@@ -70,7 +70,7 @@
   <text class="tick" x="719" y="372">20k</text>
   <text class="tick" x="794" y="372">24k</text>
   <text class="tick" x="868" y="372">28k</text>
-  <text class="axt" x="608" y="392">JOBS PER SECOND · HIGHER IS BETTER</text>
+  <text class="axt" x="608" y="392">JOBS PER SECOND (HIGHER IS BETTER)</text>
 
   <!-- Bars, sorted by throughput -->
   <text class="rl" x="332" y="97">Bifrost FIFO</text>
