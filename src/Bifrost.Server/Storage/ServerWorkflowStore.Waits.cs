@@ -61,7 +61,8 @@ internal sealed partial class ServerWorkflowStore
         AddWaitScalar(cmd, NpgsqlDbType.Text, wait.Prompt);
         AddWaitScalar(cmd, NpgsqlDbType.Boolean, true);
         AddWaitScalar(cmd, NpgsqlDbType.Boolean, true);
-        new WorkflowKernel.KernelSideArrays().AddTo(cmd);
+        using var columns = PooledUnnestBatch.Open();
+        new WorkflowKernel.KernelSideArrays().AddTo(cmd, columns);
         AddWaitScalar(cmd, NpgsqlDbType.Text, null);
         AddWaitScalar(cmd, NpgsqlDbType.Bigint, null);
         AddWaitScalar(cmd, NpgsqlDbType.Uuid, null);

@@ -801,13 +801,15 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 
             foreach (int bit in BitMask64.SetBitsRotated(snapshot, startBit))
             {
-                if (TryPopFrom(wordBase + bit, out element, out priority) == SubQueuePopStatus.Success)
+                if (TryPopFrom(wordBase + bit, out element, out priority) != SubQueuePopStatus.Success)
                 {
-#if BIFROST_TEST_HOOKS
-                    Interlocked.Increment(ref _debugRoutingHitCount);
-#endif
-                    return true;
+                    continue;
                 }
+
+#if BIFROST_TEST_HOOKS
+                Interlocked.Increment(ref _debugRoutingHitCount);
+#endif
+                return true;
             }
         }
 
