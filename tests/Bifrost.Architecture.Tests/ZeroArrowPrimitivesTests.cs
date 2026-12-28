@@ -781,6 +781,76 @@ public sealed class ZeroArrowPrimitivesTests
     }
 
     [Test]
+    public async Task TwoPermitsStayIndependentDuringShutdown()
+    {
+        using var gate = new AsyncPermitGate(2);
+        using var a = await gate.AcquireAsync();
+        using var b = await gate.AcquireAsync();
+        var waiting = gate.AcquireAsync().AsTask();
+        await Assert.That(waiting.IsCompleted).IsFalse();
+        a.Dispose();
+        using var c = await waiting.WaitAsync(TimeSpan.FromSeconds(5));
+        a.Dispose();
+        await Assert.That(gate.IsAvailable).IsFalse();
+        gate.Dispose();
+        b.Dispose();
+        c.Dispose();
+        await Assert.That(() => gate.AcquireAsync().AsTask()).Throws<ObjectDisposedException>();
+    }
+
+    [Test]
+    public async Task ObserversCancelIndependentlyAndDelayedConsumersKeepTheirPublication()
+    {
+        using var signal = new AsyncMonotonicWakeSignal();
+        using var caller = new CancellationTokenSource();
+        var oldest = signal.WaitForNextAsync(0);
+        var canceled = signal.WaitForNextAsync(0, caller.Token);
+        var newest = signal.WaitForNextAsync(0);
+        await caller.CancelAsync();
+        var failure = await Assert.ThrowsAsync<OperationCanceledException>(() => canceled.AsTask());
+        await Assert.That(failure?.CancellationToken).IsEqualTo(caller.Token);
+        await Assert.That(oldest.IsCompleted).IsFalse();
+        await Assert.That(newest.IsCompleted).IsFalse();
+        long first = signal.Notify();
+        await Assert.That(await newest).IsEqualTo(first);
+        var late = signal.WaitForNextAsync(first);
+        long second = signal.Notify();
+        await Assert.That(await late).IsEqualTo(second);
+        await Assert.That(await oldest).IsEqualTo(first);
+        await Assert.That(await signal.WaitForNextAsync(first)).IsEqualTo(second);
+    }
+
+    [Test]
+    public async Task ClosingAWaiterListSettlesEveryoneAndIgnoresLateNotifications()
+    {
+        using var signal = new AsyncMonotonicWakeSignal();
+        using var caller = new CancellationTokenSource();
+        var a = signal.WaitForNextAsync(0);
+        var b = signal.WaitForNextAsync(0, caller.Token);
+        signal.Complete();
+        await caller.CancelAsync();
+        await Assert.That(await a).IsEqualTo(-1L);
+        await Assert.That(await b).IsEqualTo(-1L);
+        signal.Notify();
+        await Assert.That(await signal.WaitForNextAsync(0)).IsEqualTo(-1L);
+        await Assert.That(signal.IsCompleted).IsTrue();
+    }
+
+    [Test]
+    public async Task ExpiringOneObserverDoesNotConsumeAnotherObserversNotification()
+    {
+        using var signal = new AsyncMonotonicWakeSignal();
+        var clock = new ManualClock();
+        var waiting = signal.WaitForNextAsync(0);
+        var bounded = signal.WaitForNextBoundedAsync(0, TimeSpan.FromSeconds(5), timeProvider: clock);
+        clock.FireAll();
+        await Assert.That(await bounded).IsFalse();
+        await Assert.That(waiting.IsCompleted).IsFalse();
+        signal.Notify();
+        await Assert.That(await waiting).IsEqualTo(1L);
+    }
+
+    [Test]
     public async Task KeyedAsyncMutex_AndAsyncMonotonicWakeSignal_EvictIdleKeysAndPreventLostWakes()
     {
         using var keyed = new KeyedAsyncMutex<string>(StringComparer.Ordinal);

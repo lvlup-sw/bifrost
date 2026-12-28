@@ -15,7 +15,7 @@ namespace Bifrost.Durable.Workflow;
 internal sealed class DurableCompletionBatch : IDisposable
 {
     private readonly Lock gate = new();
-    private readonly SemaphoreSlim fastFlushGate;
+    private readonly AsyncPermitGate fastFlushGate;
     private readonly int maxBatchSize;
     private List<Entry>? collecting;
     private int activeGroups;
@@ -26,7 +26,7 @@ internal sealed class DurableCompletionBatch : IDisposable
         int configured = options?.MaxBatchSize ?? DurableCompletionBatchOptions.DefaultMaxBatchSize;
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(configured, nameof(options));
         this.maxBatchSize = configured;
-        this.fastFlushGate = new SemaphoreSlim(2, 2);
+        this.fastFlushGate = new AsyncPermitGate(2);
     }
 
     internal int MaxBatchSize => this.maxBatchSize;
@@ -248,16 +248,8 @@ internal sealed class DurableCompletionBatch : IDisposable
 #endif
     }
 
-    private async ValueTask<AsyncMutex.Lease> AcquireFastSlotAsync(bool fast)
-    {
-        if (!fast || this.maxBatchSize == 1)
-        {
-            return default;
-        }
-
-        await this.fastFlushGate.WaitAsync();
-        return new AsyncMutex.Lease(this.fastFlushGate);
-    }
+    private ValueTask<AsyncPermitGate.Lease> AcquireFastSlotAsync(bool fast) =>
+        fast && this.maxBatchSize > 1 ? this.fastFlushGate.AcquireAsync() : default;
 
     private Task<List<OutcomeResult>> StageGroupAsync(
         List<Entry> entries, Entry first, bool sealBeforeOpen, CancellationToken batchCancellation) =>

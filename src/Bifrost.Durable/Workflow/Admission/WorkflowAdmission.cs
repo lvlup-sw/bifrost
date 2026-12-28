@@ -31,8 +31,8 @@ internal abstract record StartAudience
 
 public sealed partial class DurableCoordinator
 {
-    private static readonly SemaphoreSlim KernelDeliveryFenceGate =
-        new ProcessLifetime.Registration<SemaphoreSlim>(new SemaphoreSlim(8, 8)).Value;
+    private static readonly AsyncPermitGate KernelDeliveryFenceGate =
+        new ProcessLifetime.Registration<AsyncPermitGate>(new AsyncPermitGate(8)).Value;
 
     internal void ValidateStartTransaction(NpgsqlTransaction transaction) => transactions.ValidateCallerTransaction(transaction);
 
@@ -210,8 +210,7 @@ public sealed partial class DurableCoordinator
             }
         }
 
-        await KernelDeliveryFenceGate.WaitAsync(cancellationToken);
-        using var permit = new AsyncMutex.Lease(KernelDeliveryFenceGate);
+        using var permit = await KernelDeliveryFenceGate.AcquireAsync(cancellationToken);
         await using var fenceConnScope = await WorkflowConnectionScope.OpenAsync(transactions.DataSource, cancellationToken);
         var fenceConn = fenceConnScope.Connection;
         await using var fenceTx = await fenceConn.BeginTransactionAsync(cancellationToken);

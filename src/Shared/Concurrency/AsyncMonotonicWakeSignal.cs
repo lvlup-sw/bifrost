@@ -9,6 +9,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Threading.Tasks.Sources;
 using Bifrost.Conventions;
 
 namespace Bifrost.Concurrency;
@@ -22,8 +23,11 @@ namespace Bifrost.Concurrency;
 [ResourcePrimitive]
 internal sealed class AsyncMonotonicWakeSignal : IDisposable
 {
+    private const int MaxCachedWaiters = 16;
     private readonly Lock sync = new();
-    private TaskCompletionSource<long>? waiter;
+    private Waiter? pending;
+    private Waiter? idle;
+    private int idleCount;
     private long sequence;
     private bool completed;
 
@@ -37,17 +41,22 @@ internal sealed class AsyncMonotonicWakeSignal : IDisposable
     /// <returns>The newly published sequence value.</returns>
     public long Notify()
     {
-        TaskCompletionSource<long>? toWake;
+        Waiter? detached;
         long next;
         using (this.sync.EnterScope())
         {
-            next = ++this.sequence;
+            if (this.completed)
+            {
+                return this.sequence;
+            }
+
+            next = this.sequence + 1;
             Volatile.Write(ref this.sequence, next);
-            toWake = this.waiter;
-            this.waiter = null;
+            detached = this.pending;
+            this.pending = null;
         }
 
-        toWake?.TrySetResult(next);
+        Publish(detached, next);
         return next;
     }
 
@@ -71,28 +80,31 @@ internal sealed class AsyncMonotonicWakeSignal : IDisposable
             return ValueTask.FromResult(-1L);
         }
 
-        TaskCompletionSource<long> tcs;
-        using (this.sync.EnterScope())
+        using var guard = this.sync.EnterScope();
+        if (this.sequence != observedSequence)
         {
-            if (this.sequence != observedSequence)
-            {
-                return ValueTask.FromResult(this.sequence);
-            }
-
-            if (this.completed)
-            {
-                return ValueTask.FromResult(-1L);
-            }
-
-            tcs = this.waiter ??= new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+            return ValueTask.FromResult(this.sequence);
         }
 
-        if (!cancellationToken.CanBeCanceled)
+        if (this.completed)
         {
-            return new ValueTask<long>(tcs.Task);
+            return ValueTask.FromResult(-1L);
         }
 
-        return WaitWithCancellationAsync(tcs.Task, cancellationToken);
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return ValueTask.FromCanceled<long>(cancellationToken);
+        }
+
+        var waiter = this.RentUnderLock();
+        waiter.Next = this.pending;
+        if (this.pending is not null)
+        {
+            this.pending.Previous = waiter;
+        }
+
+        this.pending = waiter;
+        return waiter.Arm(observedSequence, cancellationToken);
     }
 
     /// <summary>
@@ -135,25 +147,149 @@ internal sealed class AsyncMonotonicWakeSignal : IDisposable
     /// <summary>Marks the wake signal permanently completed and releases any pending waiter.</summary>
     public void Complete()
     {
-        TaskCompletionSource<long>? toWake;
+        Waiter? detached;
         using (this.sync.EnterScope())
         {
-            if (this.completed)
-            {
-                return;
-            }
-
-            this.completed = true;
-            toWake = this.waiter;
-            this.waiter = null;
+            Volatile.Write(ref this.completed, true);
+            detached = this.pending;
+            this.pending = null;
         }
 
-        toWake?.TrySetResult(-1L);
+        Publish(detached, -1L);
     }
 
     /// <summary>Completes the wake signal.</summary>
     public void Dispose() => this.Complete();
 
-    private static async ValueTask<long> WaitWithCancellationAsync(Task<long> task, CancellationToken cancellationToken) =>
-        await task.WaitAsync(cancellationToken);
+    /// <summary>
+    /// The sequence change or permanent completion claims the entire list under the gate.
+    /// A consumer can reuse a node as soon as it receives the result, so unlink before publishing.
+    /// </summary>
+    private static void Publish(Waiter? current, long result)
+    {
+        while (current is not null)
+        {
+            var next = current.Next;
+            current.Next = null;
+            current.Previous = null;
+            current.Signal(result);
+            current = next;
+        }
+    }
+
+    private Waiter RentUnderLock()
+    {
+        if (this.idle is not { } waiter)
+        {
+            return new Waiter(this);
+        }
+
+        this.idle = waiter.Next;
+        this.idleCount--;
+        return waiter;
+    }
+
+    /// <summary>Only the callback for an unclaimed publication may detach its own node.</summary>
+    private bool TryCancel(Waiter waiter, long observed)
+    {
+        using var guard = this.sync.EnterScope();
+        if (this.completed || this.sequence != observed)
+        {
+            return false;
+        }
+
+        if (waiter.Previous is { } previous)
+        {
+            previous.Next = waiter.Next;
+        }
+        else
+        {
+            this.pending = waiter.Next;
+        }
+
+        if (waiter.Next is { } next)
+        {
+            next.Previous = waiter.Previous;
+        }
+
+        waiter.Next = null;
+        waiter.Previous = null;
+        return true;
+    }
+
+    /// <summary>One result source per observer permits independent cancellation and delayed consumption.</summary>
+    [ResourcePrimitive]
+    private sealed class Waiter(AsyncMonotonicWakeSignal owner) : IValueTaskSource<long>
+    {
+        private ManualResetValueTaskSourceCore<long> core = new() { RunContinuationsAsynchronously = true };
+        private CancellationTokenRegistration registration;
+        private long observed;
+        private bool consuming;
+
+        internal Waiter? Previous { get; set; }
+
+        internal Waiter? Next { get; set; }
+
+        public ValueTaskSourceStatus GetStatus(short token) => this.core.GetStatus(token);
+
+        public void OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags) =>
+            this.core.OnCompleted(continuation, state, token, flags);
+
+        public long GetResult(short token)
+        {
+            using (owner.sync.EnterScope())
+            {
+                if (this.consuming || this.core.GetStatus(token) == ValueTaskSourceStatus.Pending)
+                {
+                    throw new InvalidOperationException("A wake must complete before its single consumption.");
+                }
+
+                this.consuming = true;
+            }
+
+            using var release = new ReturnScope(this);
+            return this.core.GetResult(token);
+        }
+
+        internal ValueTask<long> Arm(long sequence, CancellationToken token)
+        {
+            this.observed = sequence;
+            this.registration = token.UnsafeRegister(static (state, canceled) => ((Waiter)state!).Cancel(canceled), this);
+            return new ValueTask<long>(this, this.core.Version);
+        }
+
+        internal void Signal(long result) => this.core.SetResult(result);
+
+        private void Cancel(CancellationToken token)
+        {
+            if (owner.TryCancel(this, this.observed))
+            {
+                this.core.SetException(new OperationCanceledException(token));
+            }
+        }
+
+        /// <summary>Join the callback outside the gate before recycling its state for the next publication.</summary>
+        private void Return()
+        {
+            this.registration.Dispose();
+            this.registration = default;
+            using var guard = owner.sync.EnterScope();
+            this.core.Reset();
+            this.consuming = false;
+            if (owner.idleCount >= MaxCachedWaiters)
+            {
+                return;
+            }
+
+            this.Next = owner.idle;
+            owner.idle = this;
+            owner.idleCount++;
+        }
+
+        [ResourcePrimitive]
+        private readonly struct ReturnScope(Waiter waiter) : IDisposable
+        {
+            public void Dispose() => waiter.Return();
+        }
+    }
 }
