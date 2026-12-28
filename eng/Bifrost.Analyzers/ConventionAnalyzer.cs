@@ -171,6 +171,54 @@ public sealed class ConventionAnalyzer : DiagnosticAnalyzer
                 ConcurrentMutationAndOrderingRule.Register(start, concurrency, symbols, reporter, ruleProblems);
             }
 
+            if (configuration.ActiveFor(BfiCatalog.Bfi019, project) is { } zeroArrow)
+            {
+                active = true;
+                ZeroArrowControlFlowRule.Register(start, zeroArrow, symbols, reporter, ruleProblems);
+            }
+
+            if (configuration.ActiveFor(BfiCatalog.Bfi020, project) is { } postgres)
+            {
+                active = true;
+                CanonicalPostgresPlumbingRule.Register(start, postgres, symbols, reporter, ruleProblems);
+            }
+
+            if (configuration.ActiveFor(BfiCatalog.Bfi021, project) is { } buffers)
+            {
+                active = true;
+                BoundedBufferAndArrayPoolRule.Register(start, buffers, symbols, reporter, ruleProblems);
+            }
+
+            if (configuration.ActiveFor(BfiCatalog.Bfi022, project) is { } json)
+            {
+                active = true;
+                CanonicalJsonBufferRule.Register(start, json, symbols, reporter, ruleProblems);
+            }
+
+            if (configuration.ActiveFor(BfiCatalog.Bfi023, project) is { } deadline)
+            {
+                active = true;
+                CancellationAndDeadlineScopeRule.Register(start, deadline, symbols, reporter, ruleProblems);
+            }
+
+            if (configuration.ActiveFor(BfiCatalog.Bfi024, project) is { } walks)
+            {
+                active = true;
+                BitsetAndGraphWalkRule.Register(start, walks, symbols, reporter, ruleProblems);
+            }
+
+            if (configuration.ActiveFor(BfiCatalog.Bfi025, project) is { } roslyn)
+            {
+                active = true;
+                RoslynHelperHygieneRule.Register(start, roslyn, symbols, reporter, ruleProblems);
+            }
+
+            if (configuration.ActiveFor(BfiCatalog.Bfi026, project) is { } lifecycle)
+            {
+                active = true;
+                UniversalLifecycleAndRetryCeremonyRule.Register(start, lifecycle, symbols, reporter, ruleProblems);
+            }
+
             foreach (var problem in ruleProblems)
             {
                 problems.Add((ScopeFile.RelativePath, problem));

@@ -19,34 +19,40 @@ namespace Bifrost.Analyzers.Tests;
 /// </summary>
 public sealed class ScopeFileTests
 {
+    /// <summary>
+    /// The repository scope file names every scopable rule, and each rule of the first two waves (BFI001 to BFI018) is
+    /// active for a project. BFI019 to BFI026 have a block each, and the file may activate them one at a time.
+    /// </summary>
     [Test]
-    public async Task RepositoryScopeFileIsValidAndActivatesOnlyTheRulesOfThisStack()
+    public async Task RepositoryScopeFileIsValidAndActivatesTheRulesOfTheFirstTwoWaves()
     {
         var problems = ScopeFile.TryParse(RepositoryScope.Text, RepositoryScope.ProductProjects, out var scope);
 
         await Assert.That(problems).IsEmpty();
         await Assert.That(scope!.Rules.Keys.Order(StringComparer.Ordinal)).IsEquivalentTo(BfiCatalog.ScopableIds().ToList());
-        await Assert.That(scope.Rules.Where(rule => rule.Value.Projects.Length != 0).Select(rule => rule.Key))
-            .IsEquivalentTo([
-                BfiCatalog.Bfi001,
-                BfiCatalog.Bfi002,
-                BfiCatalog.Bfi003,
-                BfiCatalog.Bfi004,
-                BfiCatalog.Bfi005,
-                BfiCatalog.Bfi006,
-                BfiCatalog.Bfi007,
-                BfiCatalog.Bfi008,
-                BfiCatalog.Bfi009,
-                BfiCatalog.Bfi010,
-                BfiCatalog.Bfi011,
-                BfiCatalog.Bfi012,
-                BfiCatalog.Bfi013,
-                BfiCatalog.Bfi014,
-                BfiCatalog.Bfi015,
-                BfiCatalog.Bfi016,
-                BfiCatalog.Bfi017,
-                BfiCatalog.Bfi018,
-            ]);
+        var active = scope.Rules.Where(rule => rule.Value.Projects.Length != 0).Select(rule => rule.Key).ToList();
+        string[] firstTwoWaves =
+        [
+            BfiCatalog.Bfi001,
+            BfiCatalog.Bfi002,
+            BfiCatalog.Bfi003,
+            BfiCatalog.Bfi004,
+            BfiCatalog.Bfi005,
+            BfiCatalog.Bfi006,
+            BfiCatalog.Bfi007,
+            BfiCatalog.Bfi008,
+            BfiCatalog.Bfi009,
+            BfiCatalog.Bfi010,
+            BfiCatalog.Bfi011,
+            BfiCatalog.Bfi012,
+            BfiCatalog.Bfi013,
+            BfiCatalog.Bfi014,
+            BfiCatalog.Bfi015,
+            BfiCatalog.Bfi016,
+            BfiCatalog.Bfi017,
+            BfiCatalog.Bfi018,
+        ];
+        await Assert.That(firstTwoWaves.Except(active, StringComparer.Ordinal).ToList()).IsEmpty();
     }
 
     [Test]

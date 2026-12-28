@@ -1,6 +1,6 @@
 # Bifrost.Analyzers
 
-The internal `BFI` analyzer of DR-18. It enforces the engineering convention (U-10 to U-19) in this repository only. It is not a package, and no package contains it.
+The internal `BFI` analyzer of DR-18. It enforces the engineering convention (U-10 to U-19) and the canonical substrate and zero-arrow invariant (U-21) in this repository only. It is not a package, and no package contains it.
 
 ## How it loads
 
@@ -55,6 +55,60 @@ BFI001, BFI004, BFI007 and BFI009 are active for `Bifrost.Server` (task 5.12).
 - **BFI009.** The closed outcomes include `Bifrost.Server.LeaseFenceStatus`, the result of the lease-fenced memo, effect and awakeable writes. Each route matches all four members; the catch-all arm that answered an unnamed status with 409 is gone.
 
 `ScopeFileTests` compiles a valid and an invalid fixture of each rule against the real `Bifrost.Durable` and `Bifrost.Server` assemblies. The server fixtures use the assembly name `BifrostServerBench`, to which both projects grant their internals.
+
+## Substrate and zero-arrow rules (BFI019 to BFI026)
+
+BFI019 to BFI026 enforce U-21, `canonical-substrate-and-zero-arrow`: plumbing goes through one canonical owner, and control flow stays on the left margin. The catalog has the eight entries, `ConventionAnalyzer` calls the eight rule classes, and `scopes.json` has one block for each. A block with `"projects": []` is inactive. A rule class without checks reports nothing.
+
+The eight rules share one scope schema, so a rule needs no change to `Configuration/`:
+
+| Key | Value | Read with |
+|---|---|---|
+| `projects` | The assembly names for which the rule is active | The analyzer, before it calls the rule |
+| `owners` | The types that may use what the rule bans, by full metadata name | `scope.Owners` and `TypeNames.EnclosingIn` |
+| `symbols` | Types or members, such as `System.Threading.CancellationTokenSource.CancelAfter` | `scope.Symbols` and `SymbolPattern.ResolveAll` |
+| `restrictions` | Objects with `symbols`, `owners` and an `entryPoint`, as for BFI001, for a ban that has its own owners | `scope.Restrictions` |
+| `lists` | An object of named string arrays | `scope.List("name")` |
+| `settings` | An object of named strings | `scope.Setting("name")` |
+| `entryPoint` | The permitted alternative that the diagnostic names; the catalog text when absent | `scope.EntryPoint` |
+
+A rule declares the names of its `lists` and `settings` beside its code, in the static properties `ListNames` and `SettingNames` of the rule class. The parser rejects every other name, so a misspelled name fails `ScopeFileTests` and the build (BFI000); it cannot leave a list silently empty. A declared list that the file omits is empty, and a declared setting that the file omits is `null`. A read of a name that the rule did not declare throws.
+
+An owner is one exact type from the scope file. A rule adds no exemption by class name, directory or file name. The only exemptions in source are the marker attributes that the plan of U-21 names for BFI026, `[ResourcePrimitive]` and `[RetryPolicy]`.
+
+Many canonical owners are source-shared: several assemblies compile the same file of `src/Shared/`. `Compilation.GetTypeByMetadataName` returns `null` for a name that more than one assembly declares, so a rule compares such a type by `TypeNames.FullName` or finds it with `BfiSymbolCache.GetTypesByMetadataName`. `BfiSymbolCache.Type(name)` is the cached lookup for a framework type that has no named property; a rule keeps its metadata names in its own file.
+
+### BFI019, `ZeroArrowControlFlowRule`
+
+No checks yet. It will reject control flow deeper than two levels in one callable, an `else` after a terminal jump, a staircase `if`, a tail-wrapping `if`, and a capturing closure in the hot-path assemblies.
+
+### BFI020, `CanonicalPostgresPlumbingRule`
+
+No checks yet. It will reject raw Npgsql retry loops, commits, data source builders, command builders, array parameters, null checks, `AddWithValue` and interpolated SQL outside the canonical Postgres owners.
+
+### BFI021, `BoundedBufferAndArrayPoolRule`
+
+No checks yet. It will reject raw `ArrayPool` rentals, buffer writer clones, unbounded stream and pipe framing loops, UTF-8 SHA-256 conversions and cosine wrappers outside the shared buffer owners.
+
+### BFI022, `CanonicalJsonBufferRule`
+
+No checks yet. It will reject thread-static and direct `Utf8JsonWriter` use, ad-hoc canonical JSON and cloned document roots outside the canonical JSON owners.
+
+### BFI023, `CancellationAndDeadlineScopeRule`
+
+No checks yet. It will reject linked and timed cancellation sources and untranslated deadline cancellation outside `DeadlineScope`.
+
+### BFI024, `BitsetAndGraphWalkRule`
+
+No checks yet. It will reject open-coded bitset word loops and ad-hoc graph walks over model types outside the shared collection owners.
+
+### BFI025, `RoslynHelperHygieneRule`
+
+No checks yet. It will reject raw Roslyn location, nullable, wrapper and attribute-argument plumbing outside `RoslynUnwrap` and `RoslynSymbols`.
+
+### BFI026, `UniversalLifecycleAndRetryCeremonyRule`
+
+No checks yet. It will reject unscoped disposables, inline `try`/`finally` teardown and inline loop-and-catch retries outside a resource primitive or a retry policy.
 
 ## Build cost
 

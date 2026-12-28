@@ -8,6 +8,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
+using Bifrost.Analyzers.Rules;
 
 namespace Bifrost.Analyzers.Configuration;
 
@@ -22,6 +23,14 @@ internal sealed class ScopeFile
 {
     /// <summary>The repo-relative path of the scope file.</summary>
     public const string RelativePath = "eng/Bifrost.Analyzers/scopes.json";
+
+    /// <summary>
+    /// The properties of BFI019 to BFI026. They share one schema, so a rule of that group needs no change to this
+    /// file: <c>owners</c> and <c>symbols</c> are type and member names, <c>restrictions</c> pairs symbols with their
+    /// owners as BFI001 does, and <c>lists</c> and <c>settings</c> carry what the rule declares in <see cref="Declared"/>.
+    /// </summary>
+    private static readonly ImmutableArray<string> SubstrateKeys =
+        ImmutableArray.Create("projects", "owners", "symbols", "restrictions", "lists", "settings", "entryPoint");
 
     private static readonly ImmutableDictionary<string, ImmutableArray<string>> AllowedKeys =
         new Dictionary<string, ImmutableArray<string>>(StringComparer.Ordinal)
@@ -44,6 +53,32 @@ internal sealed class ScopeFile
             [BfiCatalog.Bfi016] = ImmutableArray.Create("projects", "boundaries", "entryPoint"),
             [BfiCatalog.Bfi017] = ImmutableArray.Create("projects", "owners", "entryPoint"),
             [BfiCatalog.Bfi018] = ImmutableArray.Create("projects", "owners", "entryPoint"),
+            [BfiCatalog.Bfi019] = SubstrateKeys,
+            [BfiCatalog.Bfi020] = SubstrateKeys,
+            [BfiCatalog.Bfi021] = SubstrateKeys,
+            [BfiCatalog.Bfi022] = SubstrateKeys,
+            [BfiCatalog.Bfi023] = SubstrateKeys,
+            [BfiCatalog.Bfi024] = SubstrateKeys,
+            [BfiCatalog.Bfi025] = SubstrateKeys,
+            [BfiCatalog.Bfi026] = SubstrateKeys,
+        }.ToImmutableDictionary(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The names that <c>lists</c> and <c>settings</c> may carry for each rule of BFI019 to BFI026. Each rule declares
+    /// its names beside its code, in <c>ListNames</c> and <c>SettingNames</c>, and the parser rejects every other name.
+    /// So a misspelled name fails the file; it cannot leave a list silently empty.
+    /// </summary>
+    private static readonly ImmutableDictionary<string, DeclaredNames> Declared =
+        new Dictionary<string, DeclaredNames>(StringComparer.Ordinal)
+        {
+            [BfiCatalog.Bfi019] = new DeclaredNames(ZeroArrowControlFlowRule.ListNames, ZeroArrowControlFlowRule.SettingNames),
+            [BfiCatalog.Bfi020] = new DeclaredNames(CanonicalPostgresPlumbingRule.ListNames, CanonicalPostgresPlumbingRule.SettingNames),
+            [BfiCatalog.Bfi021] = new DeclaredNames(BoundedBufferAndArrayPoolRule.ListNames, BoundedBufferAndArrayPoolRule.SettingNames),
+            [BfiCatalog.Bfi022] = new DeclaredNames(CanonicalJsonBufferRule.ListNames, CanonicalJsonBufferRule.SettingNames),
+            [BfiCatalog.Bfi023] = new DeclaredNames(CancellationAndDeadlineScopeRule.ListNames, CancellationAndDeadlineScopeRule.SettingNames),
+            [BfiCatalog.Bfi024] = new DeclaredNames(BitsetAndGraphWalkRule.ListNames, BitsetAndGraphWalkRule.SettingNames),
+            [BfiCatalog.Bfi025] = new DeclaredNames(RoslynHelperHygieneRule.ListNames, RoslynHelperHygieneRule.SettingNames),
+            [BfiCatalog.Bfi026] = new DeclaredNames(UniversalLifecycleAndRetryCeremonyRule.ListNames, UniversalLifecycleAndRetryCeremonyRule.SettingNames),
         }.ToImmutableDictionary(StringComparer.Ordinal);
 
     private static readonly ImmutableArray<string> RestrictionKeys = ImmutableArray.Create("symbols", "owners", "tables", "entryPoint");
@@ -180,6 +215,9 @@ internal sealed class ScopeFile
 
         var entryPoint = Text(body, "entryPoint", id, problems) ?? rule.EntryPoint;
         var checkDurationNarrowing = Bool(body, "checkDurationNarrowing", id, problems);
+        Declared.TryGetValue(id, out var declared);
+        var lists = NamedLists(body, id, declared, problems);
+        var settings = NamedSettings(body, id, declared, problems);
         if (problems.Count != start)
         {
             return null;
@@ -201,7 +239,89 @@ internal sealed class ScopeFile
             Strings(body, "stagingTypes", id, problems, required: false),
             Strings(body, "receipts", id, problems, required: false),
             Strings(body, "scopedResources", id, problems, required: false),
-            checkDurationNarrowing);
+            checkDurationNarrowing,
+            lists,
+            settings);
+    }
+
+    /// <summary>
+    /// Reads the <c>lists</c> object of a rule: each property is a declared name with an array of non-empty strings.
+    /// The result has one entry for each declared name, empty when the file omits it.
+    /// </summary>
+    private static ImmutableDictionary<string, ImmutableArray<string>> NamedLists(
+        Dictionary<string, object?> body,
+        string id,
+        DeclaredNames? declared,
+        List<string> problems)
+    {
+        var lists = ImmutableDictionary.CreateBuilder<string, ImmutableArray<string>>(StringComparer.Ordinal);
+        foreach (var name in declared?.Lists ?? ImmutableArray<string>.Empty)
+        {
+            lists[name] = ImmutableArray<string>.Empty;
+        }
+
+        if (!body.TryGetValue("lists", out var value))
+        {
+            return lists.ToImmutable();
+        }
+
+        if (value is not Dictionary<string, object?> named)
+        {
+            problems.Add("rule '" + id + "' property 'lists' must be an object of named string arrays");
+            return lists.ToImmutable();
+        }
+
+        foreach (var name in named.Keys.Where(name => !lists.ContainsKey(name)))
+        {
+            problems.Add("rule '" + id + "' has unknown list '" + name + "'");
+        }
+
+        foreach (var name in named.Keys.Where(lists.ContainsKey).ToList())
+        {
+            lists[name] = Strings(named, name, id, problems, required: true);
+        }
+
+        return lists.ToImmutable();
+    }
+
+    /// <summary>
+    /// Reads the <c>settings</c> object of a rule: each property is a declared name with a non-empty string. The
+    /// result has one entry for each declared name, <see langword="null"/> when the file omits it.
+    /// </summary>
+    private static ImmutableDictionary<string, string?> NamedSettings(
+        Dictionary<string, object?> body,
+        string id,
+        DeclaredNames? declared,
+        List<string> problems)
+    {
+        var settings = ImmutableDictionary.CreateBuilder<string, string?>(StringComparer.Ordinal);
+        foreach (var name in declared?.Settings ?? ImmutableArray<string>.Empty)
+        {
+            settings[name] = null;
+        }
+
+        if (!body.TryGetValue("settings", out var value))
+        {
+            return settings.ToImmutable();
+        }
+
+        if (value is not Dictionary<string, object?> named)
+        {
+            problems.Add("rule '" + id + "' property 'settings' must be an object of named strings");
+            return settings.ToImmutable();
+        }
+
+        foreach (var name in named.Keys.Where(name => !settings.ContainsKey(name)))
+        {
+            problems.Add("rule '" + id + "' has unknown setting '" + name + "'");
+        }
+
+        foreach (var name in named.Keys.Where(settings.ContainsKey).ToList())
+        {
+            settings[name] = Text(named, name, id, problems);
+        }
+
+        return settings.ToImmutable();
     }
 
     private static Restriction ParseRestriction(string id, BfiRule rule, object? item, List<string> problems)
@@ -321,5 +441,19 @@ internal sealed class ScopeFile
         }
 
         return flag;
+    }
+
+    /// <summary>The list and setting names that one rule declares.</summary>
+    private sealed class DeclaredNames
+    {
+        public DeclaredNames(ImmutableArray<string> lists, ImmutableArray<string> settings)
+        {
+            this.Lists = lists;
+            this.Settings = settings;
+        }
+
+        public ImmutableArray<string> Lists { get; }
+
+        public ImmutableArray<string> Settings { get; }
     }
 }

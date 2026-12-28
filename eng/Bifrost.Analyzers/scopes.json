@@ -1009,6 +1009,62 @@
         "Bifrost.Server"
       ],
       "entryPoint": "MonotonicWakeSignal, value-comparing TryRemove, or explicit ordering"
+    },
+
+    "BFI019": {
+      "projects": [],
+      "owners": [],
+      "lists": {},
+      "entryPoint": "guard clauses, one condition joined with && or a recursive pattern, and a static helper for the inner loop"
+    },
+
+    "BFI020": {
+      "projects": [],
+      "owners": [],
+      "lists": {},
+      "entryPoint": "PostgresTransientRetry with FencedCommit, BifrostNpgsqlDataSourceDefaults, PgParamBuilder with PooledUnnestColumn<T>, PgRowReader, or PgIdentifier"
+    },
+
+    "BFI021": {
+      "projects": [],
+      "owners": [],
+      "lists": {},
+      "entryPoint": "PooledArrayLease<T>, ValueByteBuffer, PooledByteBufferWriter, BoundedStreamReader, NdjsonPipeReader, Utf8Sha256, or VectorMath"
+    },
+
+    "BFI022": {
+      "projects": [],
+      "owners": [],
+      "lists": {},
+      "entryPoint": "PooledJsonWriterScope.Rent, CanonicalJsonDigest, or DetachedJson.Parse"
+    },
+
+    "BFI023": {
+      "projects": [],
+      "owners": [],
+      "lists": {},
+      "entryPoint": "DeadlineScope.Start with deadline.Translate(exception), or DeadlineScope.ExecuteAsync"
+    },
+
+    "BFI024": {
+      "projects": [],
+      "owners": [],
+      "lists": {},
+      "entryPoint": "BitMask64.SetBits, BoundedGraphWalk, WorkflowGraphWalk, or DirectedCycleDetector"
+    },
+
+    "BFI025": {
+      "projects": [],
+      "owners": [],
+      "lists": {},
+      "entryPoint": "RoslynUnwrap or RoslynSymbols"
+    },
+
+    "BFI026": {
+      "projects": [],
+      "owners": [],
+      "lists": {},
+      "entryPoint": "using var, a [ResourcePrimitive] readonly struct scope, or a [RetryPolicy] driver"
     }
   }
 }
