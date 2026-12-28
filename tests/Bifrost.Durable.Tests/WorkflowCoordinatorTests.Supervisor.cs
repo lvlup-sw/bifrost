@@ -6,6 +6,7 @@ using System.Text.Json;
 using Bifrost.Client;
 using Bifrost.Contracts;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -461,8 +462,8 @@ public sealed partial class WorkflowCoordinatorTests
     [RecoveryRuntimeTests.IndependentRecoveryRequired]
     public async Task ProtectedLaunchParksOnlyOnAnObservationFromItsIssuedEpoch()
     {
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new SupervisorRevocationAuthority());
         var epoch = await gate.InitializeAsync($"observation-{Guid.NewGuid():N}");
         var artifacts = new SupervisorArtifactAuthority(keyAvailable: true);
@@ -497,8 +498,8 @@ public sealed partial class WorkflowCoordinatorTests
     [Arguments(false)]
     public async Task ProtectedPollingRequiresIndependentWorkerArtifactRegistration(bool keyAvailable)
     {
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new SupervisorRevocationAuthority());
         var epoch = await gate.InitializeAsync($"supervisor-{Guid.NewGuid():N}");
         var session = new RecoveryRuntimeSession(gate, epoch);
@@ -522,11 +523,12 @@ public sealed partial class WorkflowCoordinatorTests
                 WHERE installation = $1 AND epoch = $2 AND tenant = $3 AND scope = $4
                     AND operation_id = $5 AND mutation IN (3,4) AND disposition = 1
                 """);
-            query.Parameters.AddWithValue(epoch.Installation);
-            query.Parameters.AddWithValue(epoch.Value);
-            query.Parameters.AddWithValue(intent.Run.Tenant);
-            query.Parameters.AddWithValue(intent.Run.Scope);
-            query.Parameters.AddWithValue(launch);
+            PgParamBuilder.For(query.Parameters)
+                .Text(epoch.Installation)
+                .BigInt(epoch.Value)
+                .Text(intent.Run.Tenant)
+                .Text(intent.Run.Scope)
+                .Uuid(launch);
             return await query.ExecuteScalarAsync() is true ? launch : null;
         });
         await Assert.That(runner.CountFor(intent.Address)).IsEqualTo(1);
@@ -547,7 +549,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(receipt.Reference.KeyVersion).IsEqualTo("fixture-offsite-key");
             await Assert.That(receipt.Reference.Sha256).IsEqualTo(Digest("27"));
             await using var lookup = control.CreateCommand("SELECT EXISTS (SELECT 1 FROM bifrost_recovery.artifact_registration WHERE id = $1)");
-            lookup.Parameters.AddWithValue(receipt.Id);
+            PgParamBuilder.For(lookup.Parameters).Text(receipt.Id);
             await Assert.That(await lookup.ExecuteScalarAsync() is true).IsTrue();
             var artifact = runner.VerifiedArtifact ?? throw new InvalidOperationException("Expected non-null value.");
             var registrar = new RecoveryWorkerArtifactRegistrar(workload, artifactCatalog, authority);
@@ -576,8 +578,8 @@ public sealed partial class WorkflowCoordinatorTests
     [NotInParallel]
     public async Task ProtectedSupervisorRechecksKeyRetentionWhenResumingAClosedLaunch()
     {
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN")!);
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN")!);
+        await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new SupervisorRevocationAuthority());
         var epoch = await gate.InitializeAsync($"supervisor-retention-{Guid.NewGuid():N}");
         var authority = new SupervisorArtifactAuthority(keyAvailable: true);
@@ -620,8 +622,8 @@ public sealed partial class WorkflowCoordinatorTests
     [RecoveryRuntimeTests.IndependentRecoveryRequired]
     public async Task ProtectedSupervisorRefusesStartupWithoutAnIndependentArtifactRegistrar()
     {
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new SupervisorRevocationAuthority());
         var epoch = await gate.InitializeAsync($"no-registrar-{Guid.NewGuid():N}");
         var runner = new SupervisorRunner { ExpectedRecoveryEpoch = epoch };
@@ -637,8 +639,8 @@ public sealed partial class WorkflowCoordinatorTests
     [RecoveryRuntimeTests.IndependentRecoveryRequired]
     public async Task ProtectedSupervisorStartupChecksTheResolvedSupervisorEpoch()
     {
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new SupervisorRevocationAuthority());
         var epoch = await gate.InitializeAsync($"overridden-supervisor-{Guid.NewGuid():N}");
         var runner = new SupervisorRunner { ExpectedRecoveryEpoch = epoch };
@@ -662,8 +664,8 @@ public sealed partial class WorkflowCoordinatorTests
     [Arguments("catalog", "The catalog shares the protected PostgreSQL system identifier.")]
     public async Task ProtectedSupervisorChecksTheRunnerAndCatalogBeforeListeners(string scenario, string? failure)
     {
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var control = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new SupervisorRevocationAuthority());
         var epoch = await gate.InitializeAsync($"listener-{Guid.NewGuid():N}");
         var authority = new SupervisorArtifactAuthority(keyAvailable: true);
@@ -785,7 +787,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         public bool LoseResponse { get; init; } = true;
 
-        public TimeSpan? CallTimeout { get; init; }
+        public TimeSpan? CallTimeout { get; set; }
 
         public TimeSpan? KnownJobUnknownRecheckInterval { get; init; }
 

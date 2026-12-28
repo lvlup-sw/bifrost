@@ -7,10 +7,10 @@
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
-    <PackageReference Include="LevelUp.Bifrost.AspNetCore" Version="[$(CandidateVersion)]" />
-    <PackageReference Include="LevelUp.Bifrost.Client" Version="[$(CandidateVersion)]" />
-    <PackageReference Include="LevelUp.Bifrost.Durable" Version="[$(CandidateVersion)]" />
-    <PackageReference Include="TUnit" Version="1.2.11" />
+    <PackageReference Include="LevelUp.Bifrost.AspNetCore" VersionOverride="[$(CandidateVersion)]" />
+    <PackageReference Include="LevelUp.Bifrost.Client" VersionOverride="[$(CandidateVersion)]" />
+    <PackageReference Include="LevelUp.Bifrost.Durable" VersionOverride="[$(CandidateVersion)]" />
+    <PackageReference Include="TUnit" />
     <Using Include="Bifrost.Tests.Shared" />
   </ItemGroup>
 </Project>

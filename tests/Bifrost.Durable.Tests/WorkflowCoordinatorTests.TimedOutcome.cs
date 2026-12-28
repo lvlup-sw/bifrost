@@ -1,5 +1,6 @@
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
+using Bifrost.Postgres;
 
 namespace Bifrost.Durable.Tests;
 
@@ -19,7 +20,8 @@ public sealed partial class WorkflowCoordinatorTests
         int ready = 0;
         async Task<OutcomeStatus> CompleteAsync()
         {
-            await using var conn = await fixture.Database.OpenConnectionAsync();
+            await using var connScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
+            var conn = connScope.Connection;
             await using var tx = await conn.BeginTransactionAsync();
             if (Interlocked.Increment(ref ready) == 2) barrier.SetResult();
             await barrier.Task.WaitAsync(TimeSpan.FromSeconds(10));
@@ -34,7 +36,7 @@ public sealed partial class WorkflowCoordinatorTests
             SELECT count(*) FROM bifrost_allocation.outcome o JOIN bifrost_diagnostics.receipt r
             ON r.tenant=o.tenant AND r.id=o.work_id WHERE o.work_id=$1 AND r.kind='duration'
             """);
-        check.Parameters.AddWithValue(work);
+        PgParamBuilder.For(check.Parameters).Uuid(work);
         await Assert.That(await check.ExecuteScalarAsync()).IsEqualTo(1L);
     }
 
@@ -47,7 +49,8 @@ public sealed partial class WorkflowCoordinatorTests
         var lease = (await fixture.ClaimAsync(queue.Tenant, work)) ?? throw new InvalidOperationException("Expected non-null value.");
         using var diagnostics = new ExecutionDiagnostics(fixture.Database, [], _ => { });
         await diagnostics.InstallAsync();
-        await using var conn = await fixture.Database.OpenConnectionAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
+        var conn = connScope.Connection;
         var start = DateTimeOffset.UtcNow.AddMinutes(-1);
         async Task<OutcomeStatus> CompleteAsync(AllocationLease candidate)
         {
@@ -57,7 +60,7 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         await using var count = fixture.Database.CreateCommand("SELECT count(*) FROM bifrost_diagnostics.receipt WHERE id=$1 AND elapsed > interval '50 seconds'");
-        count.Parameters.AddWithValue(work);
+        PgParamBuilder.For(count.Parameters).Uuid(work);
         await Assert.That(await CompleteAsync(lease with { LeaseId = Guid.NewGuid() })).IsEqualTo(OutcomeStatus.Stale);
         await Assert.That(await count.ExecuteScalarAsync()).IsEqualTo(0L);
         await Assert.That(await CompleteAsync(lease)).IsEqualTo(OutcomeStatus.Applied);

@@ -16,6 +16,7 @@ using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Microsoft.Extensions.DependencyInjection;
@@ -44,32 +45,31 @@ public sealed partial class WorkflowCoordinatorTests
         var step2Exited = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         int step3Count = 0;
 
+        async ValueTask<int> HoldSecondStepAsync(int input, JobAttemptContext _, CancellationToken token)
+        {
+            if (input == 15)
+            {
+                enteredStep2.TrySetResult(true);
+                try
+                {
+                    await releaseStep2.Task.WaitAsync(token);
+                }
+                finally
+                {
+                    step2Exited.TrySetResult(true);
+                }
+            }
+            else if (input == 25)
+            {
+                Interlocked.Increment(ref step3Count);
+            }
+
+            return input + 10;
+        }
+
         try
         {
-            await using var host = await StartKernelReadersHostAsync(
-                compiled,
-                schema,
-                async (input, _, token) =>
-                {
-                    if (input == 15)
-                    {
-                        enteredStep2.TrySetResult(true);
-                        try
-                        {
-                            await releaseStep2.Task.WaitAsync(token);
-                        }
-                        finally
-                        {
-                            step2Exited.TrySetResult(true);
-                        }
-                    }
-                    else if (input == 25)
-                    {
-                        Interlocked.Increment(ref step3Count);
-                    }
-
-                    return input + 10;
-                });
+            await using var host = await StartKernelReadersHostAsync(compiled, schema, HoldSecondStepAsync);
 
             var fromUtc = DateTimeOffset.UtcNow.AddMinutes(-5);
             var run = host.NewRun();
@@ -268,7 +268,8 @@ public sealed partial class WorkflowCoordinatorTests
             var settled = await WaitForSettledRunAsync(host, run, useWorkflowKernel: true, ct);
             await Assert.That(settled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
             var pin = settled.Run.ActivationId!;
-            await using var conn = await host.Database.OpenConnectionAsync(ct);
+            await using var connScope = await WorkflowConnectionScope.OpenAsync(host.Database, ct);
+            var conn = connScope.Connection;
             await using var tx = await conn.BeginTransactionAsync(ct);
             async Task<DateTimeOffset?> JoinAsync(string serviceSchema, string workflow, string? activation) =>
                 await EmbeddedWorkflowKernelStore.TryAdvanceGenerationAsync(
@@ -305,24 +306,7 @@ public sealed partial class WorkflowCoordinatorTests
                 schema,
                 async (input, _, token) =>
                 {
-                    if (input == 15)
-                    {
-                        enteredGen1Step2.TrySetResult(true);
-                        try
-                        {
-                            await releaseGen1Step2.Task.WaitAsync(token);
-                        }
-                        finally
-                        {
-                            gen1Step2Exited.TrySetResult(true);
-                        }
-                    }
-                    else if (input == 25)
-                    {
-                        gen1Step3Ran.Enqueue(input);
-                    }
-
-                    return input + 10;
+                    return await TrySetResultAsync(enteredGen1Step2, releaseGen1Step2, gen1Step2Exited, gen1Step3Ran, input, token);
                 },
                 limits: new AllocationLimits { Pool = 2, PerTenant = 2 },
                 useWorkflowKernel: true);
@@ -368,6 +352,34 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await DropCarrierSchemasAsync(schema);
         }
+
+        static async ValueTask<int> TrySetResultAsync(
+            TaskCompletionSource<bool> enteredGen1Step2,
+            TaskCompletionSource<bool> releaseGen1Step2,
+            TaskCompletionSource<bool> gen1Step2Exited,
+            ConcurrentQueue<int> gen1Step3Ran,
+            int input,
+            CancellationToken token)
+        {
+            if (input == 15)
+            {
+                enteredGen1Step2.TrySetResult(true);
+                try
+                {
+                    await releaseGen1Step2.Task.WaitAsync(token);
+                }
+                finally
+                {
+                    gen1Step2Exited.TrySetResult(true);
+                }
+            }
+            else if (input == 25)
+            {
+                gen1Step3Ran.Enqueue(input);
+            }
+
+            return input + 10;
+        }
     }
 
     [Test]
@@ -391,26 +403,14 @@ public sealed partial class WorkflowCoordinatorTests
                 schemaAlpha,
                 async (input, _, token) =>
                 {
-                    if (input == 115)
-                    {
-                        holdAlpha.TrySetResult(true);
-                        await releaseAlpha.Task.WaitAsync(token);
-                    }
-
-                    return input + 10;
+                    return await TrySetResultAsync(holdAlpha, releaseAlpha, input, token);
                 });
             await using var betaHost = await StartKernelReadersHostAsync(
                 compiledBeta,
                 schemaBeta,
                 async (input, _, token) =>
                 {
-                    if (input == 215)
-                    {
-                        holdBeta.TrySetResult(true);
-                        await releaseBeta.Task.WaitAsync(token);
-                    }
-
-                    return input + 10;
+                    return await ResolveTrySetResultAsync(holdBeta, releaseBeta, input, token);
                 });
 
             var alphaSettledRun = alphaHost.NewRun();
@@ -461,6 +461,36 @@ public sealed partial class WorkflowCoordinatorTests
             await DropCarrierSchemasAsync(schemaAlpha);
             await DropCarrierSchemasAsync(schemaBeta);
         }
+
+        static async ValueTask<int> TrySetResultAsync(
+            TaskCompletionSource<bool> holdAlpha,
+            TaskCompletionSource<bool> releaseAlpha,
+            int input,
+            CancellationToken token)
+        {
+            if (input == 115)
+            {
+                holdAlpha.TrySetResult(true);
+                await releaseAlpha.Task.WaitAsync(token);
+            }
+
+            return input + 10;
+        }
+
+        static async ValueTask<int> ResolveTrySetResultAsync(
+            TaskCompletionSource<bool> holdBeta,
+            TaskCompletionSource<bool> releaseBeta,
+            int input,
+            CancellationToken token)
+        {
+            if (input == 215)
+            {
+                holdBeta.TrySetResult(true);
+                await releaseBeta.Task.WaitAsync(token);
+            }
+
+            return input + 10;
+        }
     }
 
     [Test]
@@ -481,13 +511,7 @@ public sealed partial class WorkflowCoordinatorTests
                 schema,
                 async (input, _, token) =>
                 {
-                    if (input == 15)
-                    {
-                        holdStep2.TrySetResult(true);
-                        await releaseStep2.Task.WaitAsync(token);
-                    }
-
-                    return input + 10;
+                    return await TrySetResultAsync(holdStep2, releaseStep2, input, token);
                 });
 
             var run = host.NewRun();
@@ -530,13 +554,13 @@ public sealed partial class WorkflowCoordinatorTests
                 ct);
             await Assert.That(localRerunRes.Status).IsEqualTo(WorkflowWorkRerunStatus.Ineligible);
 
-            await using (var conn = new NpgsqlConnection(baseConn))
+            await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConn, ct))
             {
-                await conn.OpenAsync(ct);
+                var conn = connScope.Connection;
                 await using var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
                 var candidates = await PostgresAllocator.ReadSupervisionCandidatesAsync(tx, [host.PhysicalPool], Guid.Empty, 16, ct);
                 await Assert.That(candidates).IsEmpty();
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             var effectReview = scope.ServiceProvider.GetRequiredService<IRemoteEffectReview>();
@@ -587,62 +611,13 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(overdueUpdated).IsEqualTo(1);
 
             var sweeper = host.Services.GetServices<IHostedService>().OfType<WorkflowPendingDeadlineSweeper>().Single();
-            await using var dataSource = NpgsqlDataSource.Create(baseConn);
+            await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(baseConn);
             int swept = await sweeper.SweepOverdueAsync(dataSource, host.Documents, ct);
             await Assert.That(swept).IsEqualTo(0);
 
-            await using (var snapConn = await dataSource.OpenConnectionAsync(ct))
+            await using (var snapConnScope = await WorkflowConnectionScope.OpenAsync(dataSource, ct))
             {
-                string sysId;
-                string clusterName;
-                string lsn;
-                string timelineHex;
-                await using (var posCmd = new NpgsqlCommand(
-                    "SELECT (pg_control_system()).system_identifier::text, current_setting('cluster_name'), pg_current_wal_insert_lsn()::text, left(pg_walfile_name(pg_current_wal_insert_lsn()), 8)",
-                    snapConn))
-                await using (var posReader = await posCmd.ExecuteReaderAsync(ct))
-                {
-                    await posReader.ReadAsync(ct);
-                    sysId = posReader.GetString(0);
-                    clusterName = posReader.GetString(1);
-                    lsn = posReader.GetString(2);
-                    timelineHex = posReader.GetString(3);
-                }
-
-                var enrolledSchemas = new List<string> { schema + "doc", "bifrost_allocation", "bifrost_effects", "bifrost_server" };
-                await using (var schedCheck = new NpgsqlCommand("SELECT to_regclass('bifrost_schedule.migration') IS NOT NULL", snapConn))
-                {
-                    if (await schedCheck.ExecuteScalarAsync(ct) is true)
-                    {
-                        enrolledSchemas.Add("bifrost_schedule");
-                    }
-                }
-
-                uint timeline = uint.Parse(timelineHex, System.Globalization.NumberStyles.AllowHexSpecifier, System.Globalization.CultureInfo.InvariantCulture);
-                var targetPos = new RecoveryPosition(sysId, timeline, lsn);
-                var target = new RecoveryAssemblyTarget("backup-1", Digest("manifest"), targetPos, null, DateTimeOffset.UtcNow);
-                var enrollment = new RecoverySnapshotEnrollment(
-                    schema + "doc",
-                    [.. enrolledSchemas],
-                    ImmutableArray.Create("kernel-test-domain"));
-                var witness = new RecoverySnapshotWitness(
-                    target,
-                    RecoverySnapshotRole.Protected,
-                    clusterName,
-                    "kernel-snap-1",
-                    targetPos,
-                    DateTimeOffset.UtcNow.AddDays(1),
-                    enrollment,
-                    WorkloadWritesSettled: true,
-                    SourceDenied: false);
-                var snapshot = await RecoveryPostgresSnapshot.ReadAsync(dataSource, witness, new AllowAllSnapshotAuthority(), ct);
-
-                await Assert.That(snapshot.Components.Any(d => d.Kind == RecoveryReferenceKind.ActivationManifest && d.Scope == run.Tenant))
-                    .IsTrue()
-                    .Because("RecoveryPostgresSnapshot reads pinned activations from bifrost_server.workflow_run");
-                var migrationManifest = snapshot.Components.Single(d => d.Kind == RecoveryReferenceKind.MigrationManifest);
-                await Assert.That(migrationManifest.CanonicalJson).Contains("20261204000001_WorkflowKernel");
-                await Assert.That(migrationManifest.CanonicalJson).Contains("workflow_run");
+                await ExecutePosCmdAsync(ct, schema, run, dataSource, snapConnScope);
             }
 
             releaseStep2.TrySetResult(true);
@@ -653,6 +628,81 @@ public sealed partial class WorkflowCoordinatorTests
         finally
         {
             await DropCarrierSchemasAsync(schema);
+        }
+
+        static async ValueTask<int> TrySetResultAsync(
+            TaskCompletionSource<bool> holdStep2,
+            TaskCompletionSource<bool> releaseStep2,
+            int input,
+            CancellationToken token)
+        {
+            if (input == 15)
+            {
+                holdStep2.TrySetResult(true);
+                await releaseStep2.Task.WaitAsync(token);
+            }
+
+            return input + 10;
+        }
+
+        static async ValueTask ExecutePosCmdAsync(
+            CancellationToken ct,
+            string schema,
+            WorkflowRunIdentity run,
+            NpgsqlDataSource dataSource,
+            WorkflowConnectionScope snapConnScope)
+        {
+            var snapConn = snapConnScope.Connection;
+            string sysId;
+            string clusterName;
+            string lsn;
+            string timelineHex;
+            await using (var posCmd = new NpgsqlCommand(
+                "SELECT (pg_control_system()).system_identifier::text, current_setting('cluster_name'), pg_current_wal_insert_lsn()::text, left(pg_walfile_name(pg_current_wal_insert_lsn()), 8)",
+                snapConn))
+            await using (var posReader = await posCmd.ExecuteReaderAsync(ct))
+            {
+                await posReader.ReadAsync(ct);
+                sysId = posReader.GetString(0);
+                clusterName = posReader.GetString(1);
+                lsn = posReader.GetString(2);
+                timelineHex = posReader.GetString(3);
+            }
+
+            var enrolledSchemas = new List<string> { schema + "doc", "bifrost_allocation", "bifrost_effects", "bifrost_server" };
+            await using (var schedCheck = new NpgsqlCommand("SELECT to_regclass('bifrost_schedule.migration') IS NOT NULL", snapConn))
+            {
+                if (await schedCheck.ExecuteScalarAsync(ct) is true)
+                {
+                    enrolledSchemas.Add("bifrost_schedule");
+                }
+            }
+
+            uint timeline = uint.Parse(timelineHex, System.Globalization.NumberStyles.AllowHexSpecifier, System.Globalization.CultureInfo.InvariantCulture);
+            var targetPos = new RecoveryPosition(sysId, timeline, lsn);
+            var target = new RecoveryAssemblyTarget("backup-1", Digest("manifest"), targetPos, null, DateTimeOffset.UtcNow);
+            var enrollment = new RecoverySnapshotEnrollment(
+                schema + "doc",
+                [.. enrolledSchemas],
+                ImmutableArray.Create("kernel-test-domain"));
+            var witness = new RecoverySnapshotWitness(
+                target,
+                RecoverySnapshotRole.Protected,
+                clusterName,
+                "kernel-snap-1",
+                targetPos,
+                DateTimeOffset.UtcNow.AddDays(1),
+                enrollment,
+                WorkloadWritesSettled: true,
+                SourceDenied: false);
+            var snapshot = await RecoveryPostgresSnapshot.ReadAsync(dataSource, witness, new AllowAllSnapshotAuthority(), ct);
+
+            await Assert.That(snapshot.Components.Any(d => d.Kind == RecoveryReferenceKind.ActivationManifest && d.Scope == run.Tenant))
+                .IsTrue()
+                .Because("RecoveryPostgresSnapshot reads pinned activations from bifrost_server.workflow_run");
+            var migrationManifest = snapshot.Components.Single(d => d.Kind == RecoveryReferenceKind.MigrationManifest);
+            await Assert.That(migrationManifest.CanonicalJson).Contains("20261204000001_WorkflowKernel");
+            await Assert.That(migrationManifest.CanonicalJson).Contains("workflow_run");
         }
     }
 

@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Bifrost.Durable.Allocation;
 using Bifrost.Inspector;
+using Bifrost.Postgres;
 using Bifrost.Server;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -31,17 +32,18 @@ public sealed partial class WorkflowCoordinatorTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));
         var token = timeout.Token;
         var root = Environment.GetEnvironmentVariable("BIFROST_BROWSER_ARM") ?? throw new InvalidOperationException("Expected non-null value.");
-        await using var source = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN"))
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN"))
         {
             Pooling = true, MaxAutoPrepare = 100,
         }.ConnectionString);
         var allocator = new PostgresAllocator();
-        await using var db = await source.OpenConnectionAsync(token);
+        await using var dbScope = await WorkflowConnectionScope.OpenAsync(source, token);
+        var db = dbScope.Connection;
         await using (var setup = await db.BeginTransactionAsync(token))
         {
             await allocator.InitializeAsync(setup, token);
             await allocator.SetGenerationAsync(setup, "bench", "load", 1, token);
-            await setup.CommitAsync(token);
+            await FencedCommit.CommitOnceAsync(setup, token);
         }
 
         if (root.EndsWith("-seed", StringComparison.Ordinal))
@@ -125,7 +127,7 @@ public sealed partial class WorkflowCoordinatorTests
 
             var outcome = await allocator.CompleteAsync(tx, "bench", lease.WorkId, lease.LeaseId, new(AllocationOutcomeKind.Succeeded, "{}"), token);
             if (outcome.Status != OutcomeStatus.Applied) throw new InvalidOperationException("Unexpected allocation disposition.");
-            await tx.CommitAsync(token);
+            await FencedCommit.CommitOnceAsync(tx, token);
         }
     }
 }

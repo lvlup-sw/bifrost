@@ -17,10 +17,8 @@ public sealed partial class WorkflowCoordinatorTests
 {
     [Test]
     [Property("Consumer", "273")]
-    public async Task WarehouseLimitControlsBatchFlush()
+    public async Task WarehouseLimitControlsBatchFlush(CancellationToken ct)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        var ct = timeout.Token;
         var actor = CommandPrincipal();
         var job = RoomCommand();
         var shared = Budget(job.Queue, 1, 2);
@@ -71,7 +69,7 @@ public sealed partial class WorkflowCoordinatorTests
         var service = Service.Create("warehouse");
         var schema = new Schema<int>(Schema);
         var declaration = service.Job("execute", 1, schema, schema).In(service.Pool("logical")).Recovery(JobRecovery.Idempotent).Handler("durable.execute");
-        declaration.Batch = new() { KeySelector = "customer.v1", MaxItems = 2, MaxAge = TimeSpan.FromSeconds(1), MaxBytes = 32, MaxAttempts = 2 };
+        declaration.Batch = new() { KeySelector = "customer.v1", MaxItems = 2, MaxAge = TimeSpan.FromSeconds(5), MaxBytes = 32, MaxAttempts = 2 };
         var compiled = ServiceCompiler.Compile(service.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var handle = new JobHandle<int, int>(new("warehouse", "execute", 1), Schema, Schema);
         var caller = new RemoteJobPrincipal { TenantId = "tenant-test", ActorId = "producer" };
@@ -111,29 +109,39 @@ public sealed partial class WorkflowCoordinatorTests
                 }));
         await using var scope = host.OpenEffectScope();
         var store = scope.ServiceProvider.GetRequiredService<IStandaloneJobStore>();
-        var ids = new List<Guid>();
-        for (int i = 1; i <= 5; ++i)
-        {
-            var accepted = (JobStartResult.Accepted)await store.StartAsync(caller, new(1, handle.Key, $"{job.Queue}-{i}", Schema, Json(i)), ct);
-            ids.Add(Guid.Parse(accepted.Receipt.WorkId));
-        }
+        var groups = await Bifrost.Concurrency.DeadlineScope.ExecuteAsync(
+            (store, caller, handle, job.Queue, host),
+            TimeSpan.FromSeconds(60),
+            ct,
+            static async (state, token) =>
+            {
+                var (store, caller, handle, queue, host) = state;
+                var ids = new List<Guid>();
+                for (int i = 1; i <= 5; ++i)
+                {
+                    var accepted = (JobStartResult.Accepted)await store.StartAsync(caller, new(1, handle.Key, $"{queue}-{i}", Schema, Json(i)), token);
+                    ids.Add(Guid.Parse(accepted.Receipt.WorkId));
+                }
 
-        foreach (var id in ids)
-        {
-            JobResultV1? result = null;
-            await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
-                async token => (result = await store.GetResultAsync(caller, handle.Key, id, token)) is not null,
-                TimeSpan.FromMinutes(1),
-                ct);
-            await Assert.That(TestValue.Required(result).Outcome).IsEqualTo(OutcomeKindV1.Succeeded);
-        }
+                foreach (var id in ids)
+                {
+                    JobResultV1? result = null;
+                    await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                        async pollToken => (result = await store.GetResultAsync(caller, handle.Key, id, pollToken)) is not null,
+                        TimeSpan.FromMinutes(1),
+                        token);
+                    await Assert.That(TestValue.Required(result).Outcome).IsEqualTo(OutcomeKindV1.Succeeded);
+                }
+
+                return await SqlSupervisorAndBatchStore.ListBatchGroupsAsync(host.Documents, token);
+            });
 
         var times = sends.Select(x => x.At).Order().ToArray();
         await Assert.That(times.Length).IsEqualTo(3);
         await Assert.That(times[0] >= held.EligibleAt && times[0] >= TestValue.Required(cooling.GrantedAt).AddSeconds(2)).IsTrue();
         await Assert.That(Enumerable.Range(0, Math.Max(0, times.Length - 1)).All(i => times[i + 1] - times[i] >= TimeSpan.FromMilliseconds(500))).IsTrue();
         await Assert.That(sends.Sum(x => x.Count)).IsEqualTo(5);
-        var groups = await SqlSupervisorAndBatchStore.ListBatchGroupsAsync(host.Documents, ct);
+        await Assert.That(sends.Select(x => x.Count).Order().SequenceEqual([1, 2, 2])).IsTrue();
         await Assert.That(groups.Count(g => g.Reason == BatchFlushReason.Count)).IsEqualTo(2);
         await Assert.That(groups.Count(g => g.Reason == BatchFlushReason.Age)).IsEqualTo(1);
     }

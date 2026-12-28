@@ -13,6 +13,7 @@ using Bifrost.Contracts;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Microsoft.Extensions.DependencyInjection;
@@ -259,38 +260,40 @@ public sealed partial class WorkflowCoordinatorTests
         int won = 0;
         bench.Operations.AfterEachExchange(text =>
         {
-            if (text.Contains("apply_wait_inputs_v1(", StringComparison.Ordinal) && Interlocked.Exchange(ref won, 1) == 0)
+            if (!text.Contains("apply_wait_inputs_v1(", StringComparison.Ordinal) || Interlocked.Exchange(ref won, 1) != 0)
             {
-                using var done = new ManualResetEventSlim();
-                Exception? raceFault = null;
-                _ = Task.Run(async () =>
-                {
-                    try
-                    {
-                        var result = await winner.DeliverSignalAsync(raced.Identity, bench.Signal("winner"), JsonSerializer.SerializeToElement(1), "caller");
-                        if (result.Status != DurableSignalDeliveryStatus.Consumed)
-                        {
-                            raceFault = new InvalidOperationException("The winner of the race did not consume its signal: " + result.Status);
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        raceFault = ex;
-                    }
-                    finally
-                    {
-                        done.Set();
-                    }
-                });
-                if (!done.Wait(TestTiming.Deadline(TimeSpan.FromSeconds(30))))
-                {
-                    throw new TimeoutException("The competing signal delivery did not finish within the deadline.");
-                }
+                return;
+            }
 
-                if (raceFault is not null)
+            using var done = new ManualResetEventSlim();
+            Exception? raceFault = null;
+            _ = Task.Run(async () =>
+            {
+                try
                 {
-                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(raceFault).Throw();
+                    var result = await winner.DeliverSignalAsync(raced.Identity, bench.Signal("winner"), JsonSerializer.SerializeToElement(1), "caller");
+                    if (result.Status != DurableSignalDeliveryStatus.Consumed)
+                    {
+                        raceFault = new InvalidOperationException("The winner of the race did not consume its signal: " + result.Status);
+                    }
                 }
+                catch (Exception ex)
+                {
+                    raceFault = ex;
+                }
+                finally
+                {
+                    done.Set();
+                }
+            });
+            if (!done.Wait(TestTiming.Deadline(TimeSpan.FromSeconds(30))))
+            {
+                throw new TimeoutException("The competing signal delivery did not finish within the deadline.");
+            }
+
+            if (raceFault is not null)
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(raceFault).Throw();
             }
         });
         long mark = bench.OperationCalls;
@@ -669,6 +672,14 @@ public sealed partial class WorkflowCoordinatorTests
             .End("done");
         foreach (int width in (int[])[2, 8, 32])
         {
+            ProcessWidth(definition, number, work, width);
+        }
+
+        var compiled = ServiceCompiler.Compile(definition.Build());
+        return compiled.Service ?? throw new InvalidOperationException(string.Join(Environment.NewLine, compiled.Diagnostics));
+
+        static void ProcessWidth(ServiceBuilder definition, Schema<int> number, JobBuilder<int, int> work, int width)
+        {
             string[] arms = [.. Enumerable.Range(0, width).Select(static index => $"arm-{index:D2}")];
             var fork = definition.Workflow("fork" + width, 1, number).Fork("split", arms);
             foreach (string arm in arms)
@@ -678,9 +689,6 @@ public sealed partial class WorkflowCoordinatorTests
 
             fork.JoinAll("join", "done", "kcp.merge.sum", KcpSum, arms).End("done");
         }
-
-        var compiled = ServiceCompiler.Compile(definition.Build());
-        return compiled.Service ?? throw new InvalidOperationException(string.Join(Environment.NewLine, compiled.Diagnostics));
     }
 
     private static readonly System.Text.RegularExpressions.Regex KernelCall =
@@ -708,7 +716,7 @@ public sealed partial class WorkflowCoordinatorTests
         public async ValueTask<string?> FindAppliedEffectAsync(NpgsqlTransaction transaction, OutcomeNotification proof, CancellationToken cancellationToken)
         {
             await using var command = new NpgsqlCommand("SELECT 'applied-' || $1::text /*evidence*/", transaction.Connection, transaction);
-            command.Parameters.AddWithValue(proof.Address.InvocationId.ToString("N"));
+            PgParamBuilder.For(command.Parameters).Text(proof.Address.InvocationId.ToString("N"));
             return (string?)await command.ExecuteScalarAsync(cancellationToken);
         }
     }
@@ -735,9 +743,9 @@ public sealed partial class WorkflowCoordinatorTests
                 ?? throw new InvalidOperationException("Set BIFROST_DURABLE_WAL_TEST_CONN or BIFROST_ALLOCATION_TEST_CONN. A count gate that does not run is a failure.");
             string name = $"bifrost_cg_{Guid.NewGuid():N}";
             string admin = new NpgsqlConnectionStringBuilder(baseConnection) { Database = "postgres" }.ConnectionString;
-            await using (var connection = new NpgsqlConnection(admin))
+            await using (var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(admin))
             {
-                await connection.OpenAsync();
+                var connection = connectionScope.Connection;
                 await using var create = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(name), connection);
                 await create.ExecuteNonQueryAsync();
             }
@@ -748,9 +756,9 @@ public sealed partial class WorkflowCoordinatorTests
         public async ValueTask DisposeAsync()
         {
             NpgsqlConnection.ClearAllPools();
-            await using var connection = new NpgsqlConnection(this.admin);
-            await connection.OpenAsync();
-            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{this.name}\" WITH (FORCE)", connection);
+            await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.admin);
+            var connection = connectionScope.Connection;
+            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(this.name)} WITH (FORCE)", connection);
             await drop.ExecuteNonQueryAsync();
         }
     }
@@ -859,7 +867,7 @@ public sealed partial class WorkflowCoordinatorTests
             try
             {
                 counted = ExchangeCounter.Open(database.ConnectionString);
-                observer = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(database.ConnectionString) { Options = "-c enable_seqscan=off" }.ConnectionString);
+                observer = BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(database.ConnectionString) { Options = "-c enable_seqscan=off" }.ConnectionString);
                 string prefix = "kcg" + Guid.NewGuid().ToString("N")[..12];
                 string tenant = "tenant-" + prefix;
                 var service = CompileCountGatesService();
@@ -875,13 +883,7 @@ public sealed partial class WorkflowCoordinatorTests
                         ("work", work),
                         ("other", async (_, input, _, token) =>
                         {
-                            if (input == HeldOtherInput && self is { } held)
-                            {
-                                held.enteredOther.TrySetResult();
-                                await held.releaseOther.Task.WaitAsync(token);
-                            }
-
-                            return input + 1;
+                            return await RunOtherJobAsync(self, input, token);
                         }),
                     ],
                     maxInFlight,
@@ -917,20 +919,31 @@ public sealed partial class WorkflowCoordinatorTests
                 }
                 else
                 {
-                    if (observer is not null)
-                    {
-                        await observer.DisposeAsync();
-                    }
-
-                    if (counted is not null)
-                    {
-                        await counted.DisposeAsync();
-                    }
-
-                    await database.DisposeAsync();
+                    await ReleasePartialBenchAsync(database, counted, observer);
                 }
 
                 throw;
+            }
+
+            static async ValueTask<int> RunOtherJobAsync(CountBench? self, int input, CancellationToken token)
+            {
+                if (input == HeldOtherInput && self is { } held)
+                {
+                    held.enteredOther.TrySetResult();
+                    await held.releaseOther.Task.WaitAsync(token);
+                }
+
+                return input + 1;
+            }
+
+            static async ValueTask ReleasePartialBenchAsync(
+                CountDatabase database,
+                ExchangeCounter.CountedSource? counted,
+                NpgsqlDataSource? observer)
+            {
+                await using var ownedDatabase = database;
+                await using var ownedCounter = counted;
+                await using var ownedObserver = observer;
             }
         }
 
@@ -990,8 +1003,9 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await using var command = this.Observer.CreateCommand(
                 "UPDATE bifrost_server.workflow_run SET revision = revision + 1 WHERE tenant = $1 AND scope = $2");
-            command.Parameters.AddWithValue(this.Tenant);
-            command.Parameters.AddWithValue(runScope);
+            PgParamBuilder.For(command.Parameters)
+                .Text(this.Tenant)
+                .Text(runScope);
             await command.ExecuteNonQueryAsync();
         }
 
@@ -1037,7 +1051,7 @@ public sealed partial class WorkflowCoordinatorTests
         public async Task<long> WalSinceAsync(string lsn)
         {
             await using var command = this.Observer.CreateCommand("SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint");
-            command.Parameters.AddWithValue(lsn);
+            PgParamBuilder.For(command.Parameters).Text(lsn);
             return (long)(await command.ExecuteScalarAsync(this.Token))!;
         }
 
@@ -1090,7 +1104,7 @@ public sealed partial class WorkflowCoordinatorTests
         public async Task<long> CountAsync(string sql)
         {
             await using var command = this.Observer.CreateCommand(sql);
-            command.Parameters.AddWithValue(this.Tenant);
+            PgParamBuilder.For(command.Parameters).Text(this.Tenant);
             return (long)(await command.ExecuteScalarAsync(this.Token))!;
         }
 

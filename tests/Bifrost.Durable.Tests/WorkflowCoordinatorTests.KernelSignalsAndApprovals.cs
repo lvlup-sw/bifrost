@@ -12,6 +12,7 @@ using Bifrost.Durable.Workflow.Effects;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Bifrost.Services.Routes;
@@ -613,7 +614,7 @@ public sealed partial class WorkflowCoordinatorTests
         string scopeKey = "scope-ksf-1";
         string poolName = "sigpool-" + Guid.NewGuid().ToString("N")[..8];
         string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
-        await using var source = new NpgsqlDataSourceBuilder(baseConn).ApplyBifrostDefaults().Build();
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(baseConn);
 
         var prepareEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releasePrepare = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -698,7 +699,7 @@ public sealed partial class WorkflowCoordinatorTests
         string scopeKey = "scope-kst-1";
         string poolName = "sigwait-" + Guid.NewGuid().ToString("N")[..8];
         string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
-        await using var source = new NpgsqlDataSourceBuilder(baseConn).ApplyBifrostDefaults().Build();
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(baseConn);
 
         using var host = BuildSignalApprovalHost(
             source,
@@ -771,7 +772,7 @@ public sealed partial class WorkflowCoordinatorTests
         string scopeKey = "scope-kap-1";
         string poolName = "apppool-" + Guid.NewGuid().ToString("N")[..8];
         string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
-        await using var source = new NpgsqlDataSourceBuilder(baseConn).ApplyBifrostDefaults().Build();
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(baseConn);
 
         using var host = BuildSignalApprovalHost(
             source,
@@ -810,41 +811,14 @@ public sealed partial class WorkflowCoordinatorTests
                 var pending = await WaitForPendingApprovalAsync(inspection, tenant, started.Receipt.Scope, ct);
                 pendingObserved = pending.NodeKey == "manager-review";
                 cursorId = pending.CursorId;
-                try
-                {
-                    _ = await inspection.DecideApprovalAsync(
-                        pending.CursorId,
-                        Guid.NewGuid(),
-                        "viewer-user",
-                        approved: true,
-                        new HashSet<string>(StringComparer.Ordinal) { "orders.viewer" },
-                        ct);
-                }
-                catch (UnauthorizedAccessException)
-                {
-                    unauthorizedRejected = true;
-                }
-
-                if (string.Equals(mode, "approve", StringComparison.Ordinal))
-                {
-                    _ = await inspection.DecideApprovalAsync(
-                        pending.CursorId,
-                        Guid.NewGuid(),
-                        "manager-user",
-                        approved: true,
-                        new HashSet<string>(StringComparer.Ordinal) { "orders.approve" },
-                        ct);
-                }
-                else
-                {
-                    _ = await inspection.DecideApprovalAsync(
-                        pending.CursorId,
-                        Guid.NewGuid(),
-                        "manager-user",
-                        approved: false,
-                        new HashSet<string>(StringComparer.Ordinal) { "orders.approve" },
-                        ct);
-                }
+                unauthorizedRejected = await IsViewerRejectedAsync(inspection, pending);
+                _ = await inspection.DecideApprovalAsync(
+                    pending.CursorId,
+                    Guid.NewGuid(),
+                    "manager-user",
+                    approved: string.Equals(mode, "approve", StringComparison.Ordinal),
+                    new HashSet<string>(StringComparer.Ordinal) { "orders.approve" },
+                    ct);
             }
 
             var completion = await started.Run.WaitForCompletionAsync(ct);
@@ -858,14 +832,7 @@ public sealed partial class WorkflowCoordinatorTests
             else
             {
                 var allForTenant = await inspection.ReadApprovalsForTenantAsync(tenant, includeResolved: true, maxApprovals: 16, ct);
-                foreach (var item in allForTenant)
-                {
-                    if (string.Equals(item.Scope, started.Receipt.Scope, StringComparison.Ordinal))
-                    {
-                        resolvedStatus = item.Status;
-                        break;
-                    }
-                }
+                FindStatusByScope(started, allForTenant, ref resolvedStatus);
             }
 
             var (terminalOutcome, revision, _, martenDocs, _) =
@@ -889,6 +856,42 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await DropMultiPoolRowsAndSchemasAsync(baseConn, prefix, [poolName]);
         }
+
+        static void FindStatusByScope(
+            WorkflowStartResult<KernelSignalApprovalOrder>.Accepted started,
+            IReadOnlyList<WorkflowInspectedApproval> allForTenant,
+            ref string? resolvedStatus)
+        {
+            foreach (var item in allForTenant)
+            {
+                if (!string.Equals(item.Scope, started.Receipt.Scope, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                resolvedStatus = item.Status;
+                break;
+            }
+        }
+
+        async Task<bool> IsViewerRejectedAsync(IWorkflowInspectionSource inspection, WorkflowInspectedApproval pending)
+        {
+            try
+            {
+                _ = await inspection.DecideApprovalAsync(
+                    pending.CursorId,
+                    Guid.NewGuid(),
+                    "viewer-user",
+                    approved: true,
+                    new HashSet<string>(StringComparer.Ordinal) { "orders.viewer" },
+                    ct);
+                return false;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return true;
+            }
+        }
     }
 
     private static async Task<StartAtApprovalObservation> RunStartAtApprovalArmAsync(
@@ -902,7 +905,7 @@ public sealed partial class WorkflowCoordinatorTests
         string scopeKey = "scope-ksa-1";
         string poolName = "startapp-" + Guid.NewGuid().ToString("N")[..8];
         string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
-        await using var source = new NpgsqlDataSourceBuilder(baseConn).ApplyBifrostDefaults().Build();
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(baseConn);
 
         using var host = BuildSignalApprovalHost(
             source,
@@ -1070,12 +1073,14 @@ public sealed partial class WorkflowCoordinatorTests
                 var approvals = await inspection.ReadApprovalsForTenantAsync(tenant, includeResolved: false, maxApprovals: 32, token);
                 foreach (var item in approvals)
                 {
-                    if (string.Equals(item.Scope, scopeKey, StringComparison.Ordinal) &&
-                        string.Equals(item.Status, "Pending", StringComparison.Ordinal))
+                    if (!(string.Equals(item.Scope, scopeKey, StringComparison.Ordinal) &&
+                        string.Equals(item.Status, "Pending", StringComparison.Ordinal)))
                     {
-                        found = item;
-                        return true;
+                        continue;
                     }
+
+                    found = item;
+                    return true;
                 }
 
                 return false;
@@ -1090,11 +1095,12 @@ public sealed partial class WorkflowCoordinatorTests
         string tenant,
         CancellationToken ct)
     {
-        await using var conn = await source.OpenConnectionAsync(ct);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+        var conn = connScope.Connection;
         await using var cmd = new NpgsqlCommand(
             "SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = $1",
             conn);
-        cmd.Parameters.AddWithValue(tenant);
+        PgParamBuilder.For(cmd.Parameters).Text(tenant);
         return (long)((await cmd.ExecuteScalarAsync(ct)) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 

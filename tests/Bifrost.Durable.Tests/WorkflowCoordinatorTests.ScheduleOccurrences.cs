@@ -2,6 +2,7 @@ using System.Net;
 using System.Text;
 using Bifrost.Client;
 using Bifrost.Contracts;
+using Bifrost.Postgres;
 using Npgsql;
 using Bifrost.Durable.Workflow.Scheduling;
 using Bifrost.Execution.Scheduling;
@@ -26,7 +27,7 @@ public sealed partial class WorkflowCoordinatorTests
             new(scope.Key, 1, new("export", 1), CadenceDefinition.Once(now.AddHours(1)), "UTC", MissedOccurrencePolicy.Skip, null,
                 new("project", [PlatformSchemas.Occurrence], "job-input")), new string('a', 64), now, TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(5));
         var access = new CalendarOperatorAccess(definition);
-        await using var db = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var db = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
         using var changes = new LocalScheduleEventLog(100);
         IWorkflowScheduleAdministration journal = durable ? new PostgresWorkflowScheduleJournal(db) :
             new InMemoryWorkflowScheduleJournal(new WorkflowScheduleLimits(), null, TimeProvider.System, changes);

@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
@@ -158,13 +159,15 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(claims.Count).IsEqualTo(2);
         var free = claims[0];
         var busy = claims[1];
-        await using var blocker = await fixture.Database.OpenConnectionAsync();
+        await using var blockerScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
+        var blocker = blockerScope.Connection;
 
         await using var transaction = await blocker.BeginTransactionAsync();
         await using var hold = new NpgsqlCommand(
             "SELECT 1 FROM bifrost_allocation.intent WHERE tenant = $1 AND work_id = $2 FOR UPDATE", blocker, transaction);
-        hold.Parameters.AddWithValue(busy.Address.Tenant);
-        hold.Parameters.AddWithValue(busy.WorkId);
+        PgParamBuilder.For(hold.Parameters)
+            .Text(busy.Address.Tenant)
+            .Uuid(busy.WorkId);
         await hold.ExecuteScalarAsync();
 
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -174,7 +177,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await using var waiting = fixture.Database.CreateCommand(
                 "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))");
-            waiting.Parameters.AddWithValue(blocker.ProcessID);
+            PgParamBuilder.For(waiting.Parameters).Int(blocker.ProcessID);
             await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
                 async ct => await waiting.ExecuteScalarAsync(ct) is true,
                 TimeSpan.FromSeconds(30),
@@ -185,16 +188,18 @@ public sealed partial class WorkflowCoordinatorTests
                 SELECT lease_expires_at > clock_timestamp() + interval '2 minutes'
                 FROM bifrost_allocation.intent WHERE tenant = $1 AND work_id = $2 FOR UPDATE NOWAIT
                 """, blocker, transaction);
-            peer.Parameters.AddWithValue(free.Address.Tenant);
-            peer.Parameters.AddWithValue(free.WorkId);
+            PgParamBuilder.For(peer.Parameters)
+                .Text(free.Address.Tenant)
+                .Uuid(free.WorkId);
             await Assert.That(await peer.ExecuteScalarAsync(timeout.Token) is true).IsTrue();
             if (state == "expired")
             {
                 await using var expire = new NpgsqlCommand(
                     "UPDATE bifrost_allocation.intent SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE tenant = $1 AND work_id = $2",
                     blocker, transaction);
-                expire.Parameters.AddWithValue(busy.Address.Tenant);
-                expire.Parameters.AddWithValue(busy.WorkId);
+                PgParamBuilder.For(expire.Parameters)
+                    .Text(busy.Address.Tenant)
+                    .Uuid(busy.WorkId);
                 await expire.ExecuteNonQueryAsync(timeout.Token);
             }
             else if (state == "superseded")
@@ -202,12 +207,13 @@ public sealed partial class WorkflowCoordinatorTests
                 await using var change = new NpgsqlCommand(
                     "UPDATE bifrost_allocation.intent SET lease_id = gen_random_uuid() WHERE tenant = $1 AND work_id = $2",
                     blocker, transaction);
-                change.Parameters.AddWithValue(busy.Address.Tenant);
-                change.Parameters.AddWithValue(busy.WorkId);
+                PgParamBuilder.For(change.Parameters)
+                    .Text(busy.Address.Tenant)
+                    .Uuid(busy.WorkId);
                 await change.ExecuteNonQueryAsync(timeout.Token);
             }
 
-            await transaction.CommitAsync(timeout.Token);
+            await FencedCommit.CommitOnceAsync(transaction, timeout.Token);
         }
         finally
         {
