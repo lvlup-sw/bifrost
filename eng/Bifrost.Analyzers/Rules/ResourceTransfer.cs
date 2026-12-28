@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using System.Collections.Immutable;
 using Bifrost.Analyzers.Shared;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Operations;
@@ -77,7 +78,13 @@ internal static class ResourceTransfer
                 return true;
             }
 
-            if (!primitive && !AllowsInitialization(statement, local))
+            // A guarded return transfers the resource on the taken edge only. Keep checking the fallthrough.
+            if (statement is IConditionalOperation { WhenFalse: null } branch && TransfersBranch(branch.WhenTrue, local, next || primitive))
+            {
+                continue;
+            }
+
+            if (statement is IReturnOperation || (!primitive && !AllowsInitialization(statement, local)))
             {
                 return false;
             }
@@ -102,13 +109,24 @@ internal static class ResourceTransfer
                 && TakesLocal(call.Arguments, local);
         }
 
-        return primitive && (statement switch
+        if (statement is IConditionalOperation { WhenFalse: { } alternate } condition)
         {
-            ITryOperation attempt => HasReturn(attempt.Body, local),
-            IConditionalOperation condition => HasReturn(condition.WhenTrue, local) || HasReturn(condition.WhenFalse, local),
-            _ => false,
-        });
+            return TransfersBranch(condition.WhenTrue, local, next || primitive)
+                && TransfersBranch(alternate, local, next || primitive);
+        }
+
+        return primitive && statement is ITryOperation attempt && HasReturn(attempt.Body, local);
     }
+
+    private static bool TransfersBranch(IOperation branch, ILocalSymbol local, bool wrapped) =>
+        branch switch
+        {
+            IBlockOperation { Operations.Length: 1 } block => TransfersBranch(block.Operations[0], local, wrapped),
+            IReturnOperation exit => Returns(exit.ReturnedValue, local, wrapped),
+            IConditionalOperation { WhenFalse: { } alternate } condition =>
+                TransfersBranch(condition.WhenTrue, local, wrapped) && TransfersBranch(alternate, local, wrapped),
+            _ => false,
+        };
 
     private static bool HasReturn(IOperation? branch, ILocalSymbol local)
     {
@@ -138,12 +156,47 @@ internal static class ResourceTransfer
         {
             ILocalReferenceOperation reference => SymbolEqualityComparer.Default.Equals(reference.Local, local),
             IAwaitOperation awaited => Returns(awaited.Operation, local, wrapped),
-            IObjectCreationOperation creation when wrapped => TakesLocal(creation.Arguments, local),
-            IInvocationOperation call when wrapped => TakesLocal(call.Arguments, local),
+            ITupleOperation tuple => ReturnsAny(tuple.Elements, local, wrapped),
+            IConditionalOperation { WhenFalse: { } alternate } condition =>
+                Returns(condition.WhenTrue, local, wrapped) && Returns(alternate, local, wrapped),
+            ISwitchExpressionOperation choice => ReturnsEveryArm(choice.Arms, local, wrapped),
+            IObjectCreationOperation creation when wrapped && CanCarryOwnership(creation.Type) => TakesLocal(creation.Arguments, local),
+            IInvocationOperation call when wrapped && CanCarryOwnership(call.Type) => TakesLocal(call.Arguments, local),
             _ => false,
         };
 
-    private static bool TakesLocal(System.Collections.Immutable.ImmutableArray<IArgumentOperation> arguments, ILocalSymbol local)
+    private static bool ReturnsAny(ImmutableArray<IOperation> elements, ILocalSymbol local, bool wrapped)
+    {
+        foreach (var element in elements)
+        {
+            if (Returns(element, local, wrapped))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool ReturnsEveryArm(ImmutableArray<ISwitchExpressionArmOperation> arms, ILocalSymbol local, bool wrapped)
+    {
+        foreach (var arm in arms)
+        {
+            if (!Returns(arm.Value, local, wrapped))
+            {
+                return false;
+            }
+        }
+
+        return !arms.IsEmpty;
+    }
+
+    // A scalar computed from a disposable is not an ownership transfer.
+    private static bool CanCarryOwnership(ITypeSymbol? type) =>
+        type is { SpecialType: SpecialType.None or SpecialType.System_Object or SpecialType.System_IDisposable }
+        && type.TypeKind is not (TypeKind.Enum or TypeKind.Error);
+
+    private static bool TakesLocal(ImmutableArray<IArgumentOperation> arguments, ILocalSymbol local)
     {
         foreach (var argument in arguments)
         {

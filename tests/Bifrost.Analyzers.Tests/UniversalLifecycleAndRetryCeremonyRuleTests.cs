@@ -107,6 +107,52 @@ public sealed class UniversalLifecycleAndRetryCeremonyRuleTests
     }
 
     [Test]
+    [Arguments("return (1, lease);")]
+    [Arguments("return open ? (1, lease) : (2, lease);")]
+    [Arguments("return open ? (1, lease) : eager ? (2, lease) : (3, lease);")]
+    [Arguments("return open switch { true => (1, lease), _ => (2, lease) };")]
+    [Arguments("if (open) { return (1, lease); } return (2, lease);")]
+    [Arguments("if (open) { if (eager) return (1, lease); else return (2, lease); } return (3, lease);")]
+    public async Task TupleAndConditionalReturnsHandOffTheAcquiredResource(string transfer)
+    {
+        var result = await CheckAsync(BfiCatalog.Bfi011, $$"""
+            public static class Factory
+            {
+                public static async Task<(int, Lease?)> OpenAsync(bool open, bool eager)
+                {
+                    var lease = await Lease.OpenAsync();
+                    {{transfer}}
+                }
+            }
+            """);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+    }
+
+    [Test]
+    [Arguments("return open ? (1, lease) : (2, null);")]
+    [Arguments("return open switch { true => (1, lease), _ => (2, null) };")]
+    [Arguments("if (open) return (1, lease); return (2, null);")]
+    [Arguments("if (open) return (1, null); return (2, lease);")]
+    [Arguments("return (Count(lease), null);")]
+    public async Task TransferRequiresTheSameResourceOnEveryReturnPath(string transfer)
+    {
+        var result = await CheckAsync(BfiCatalog.Bfi011, $$"""
+            public static class Factory
+            {
+                private static int Count(Lease borrowed) => 1;
+                public static (int, Lease?) Open(bool open)
+                {
+                    var lease = Lease.Open();
+                    {{transfer}}
+                }
+            }
+            """);
+
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi011]);
+    }
+
+    [Test]
     public async Task AFieldAloneDoesNotMakeAnOwner()
     {
         var result = await CheckAsync(BfiCatalog.Bfi011, """
