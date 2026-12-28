@@ -128,8 +128,8 @@ public sealed partial class WorkflowCoordinatorTests
             DurableWorkflowSchemas schemas,
             DurableDispatchRoutes routes,
             WorkflowTransactionTests.OwnedDatabase database,
-            TaskCompletionSource? started,
-            TaskCompletionSource? release,
+            TaskCompletionSource started,
+            TaskCompletionSource release,
             IServiceCollection services)
         {
             services.AddBifrost(service, FixtureFairnessJson.Default.Options)

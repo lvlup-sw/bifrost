@@ -554,7 +554,7 @@ public sealed partial class WorkflowCoordinatorTests
                     throw;
                 }
 
-                static async ValueTask HandleExecuteOnAsync(string databaseName, string admin, LockWaitWorkloadRole? role)
+                static async ValueTask HandleExecuteOnAsync(string databaseName, string admin, LockWaitWorkloadRole role)
                 {
                     if (role is not null)
                     {
@@ -1879,7 +1879,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         static async ValueTask HandleWaitForAsync(
             Fixture host,
-            EmbeddedWorkflowKernelService? kernelService,
+            EmbeddedWorkflowKernelService kernelService,
             WorkflowRunIdentity run)
         {
             await host.WaitForAsync("the sink refuses the stale claim of " + run.Scope, () =>
@@ -2051,7 +2051,7 @@ public sealed partial class WorkflowCoordinatorTests
             string connection,
             string tenant,
             System.Collections.Concurrent.ConcurrentDictionary<int, int> ran,
-            DurableDependencyQuota? quota)
+            DurableDependencyQuota quota)
         {
             await using var host = await Fixture.StartAsync(
                 service: CompileCrossCarrierWorkflow("supervised-" + kind),
@@ -2290,9 +2290,9 @@ public sealed partial class WorkflowCoordinatorTests
 
         static async ValueTask ProcessMemberAsync(
             CancellationToken ct,
-            JobHandle<int, int>? bulk,
-            RemoteJobPrincipal? producer,
-            IStandaloneJobStore? store,
+            JobHandle<int, int> bulk,
+            RemoteJobPrincipal producer,
+            IStandaloneJobStore store,
             List<int> values,
             Guid member)
         {
@@ -2550,7 +2550,7 @@ public sealed partial class WorkflowCoordinatorTests
             string kind,
             string tenant,
             System.Collections.Concurrent.ConcurrentDictionary<int, int> completed,
-            Fixture proving,
+            Fixture? proving,
             string provingScope,
             int input,
             JobAttemptContext attempt)

@@ -309,7 +309,7 @@ public sealed partial class WorkflowCoordinatorTests
         static async ValueTask ProcessDeterministicLatchAsync(
             string firstApplication,
             CancellationToken ct,
-            NpgsqlDataSource? observer)
+            NpgsqlDataSource observer)
         {
             await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
                 async token => await CountWaitingSessionsAsync(observer, firstApplication, token) > 0,

@@ -127,7 +127,7 @@ public sealed partial class PostgresAllocatorTests
             {
                 async Task<AllocationLease?> ClaimAsync() => await InTransactionAsync(peer,
                     tx => this.allocator.ClaimAsync(tx, "tenant", work, TimeSpan.FromSeconds(30), ct));
-                if (await HandleProcessGrantsAsync(scenario, ct, receiver, active, peer, invocation, work))
+                if (await AssertPreviouslyResolvedAsync(scenario, ct, receiver, active, peer, invocation, work, ClaimAsync))
                 {
                     continue;
                 }
@@ -135,7 +135,7 @@ public sealed partial class PostgresAllocatorTests
                 var lease = (await ClaimAsync())!;
                 await Assert.That(lease).IsNotNull();
                 await Assert.That(await ClaimAsync()).IsNull();
-                await ProcessGrantsAsync(ct, receiver, active, invocation);
+                await SendActiveEffectAsync(ct, receiver, active, invocation);
 
                 var completed = await InTransactionAsync(peer,
                     tx => this.allocator.CompleteAsync(tx, "tenant", work, lease.LeaseId, Success, ct));
@@ -199,9 +199,9 @@ public sealed partial class PostgresAllocatorTests
             await FencedCommit.CommitOnceAsync(tx, ct);
         }
 
-        static async ValueTask ProcessGrantsAsync(CancellationToken ct, EffectReceiver receiver, Guid active, Guid invocation)
+        static async ValueTask SendActiveEffectAsync(CancellationToken ct, EffectReceiver? receiver, Guid active, Guid invocation)
         {
-            if (!(invocation == active))
+            if (invocation != active)
             {
                 return;
             }
@@ -210,16 +210,17 @@ public sealed partial class PostgresAllocatorTests
             await Assert.That(await receiver.CountAsync(ct)).IsEqualTo(1L);
         }
 
-        async ValueTask<bool> HandleProcessGrantsAsync(
+        async ValueTask<bool> AssertPreviouslyResolvedAsync(
             string scenario,
             CancellationToken ct,
             EffectReceiver? receiver,
             Guid active,
             NpgsqlConnection peer,
             Guid invocation,
-            Guid work)
+            Guid work,
+            Func<Task<AllocationLease?>> claimAsync)
         {
-            if (!(invocation == active && receiver is null))
+            if (invocation != active || receiver is not null)
             {
                 return false;
             }
@@ -227,7 +228,7 @@ public sealed partial class PostgresAllocatorTests
             var outcome = await InTransactionAsync(peer, tx => this.allocator.FindOutcomeAsync(tx, "tenant", work, 1, ct));
             await Assert.That(outcome!.Outcome.Kind).IsEqualTo(scenario == "short"
                 ? AllocationOutcomeKind.ReviewRequired : AllocationOutcomeKind.Succeeded);
-            await Assert.That(await ClaimAsync()).IsNull();
+            await Assert.That(await claimAsync()).IsNull();
             return true;
         }
     }

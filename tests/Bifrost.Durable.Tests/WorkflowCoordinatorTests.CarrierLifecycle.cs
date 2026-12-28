@@ -696,7 +696,7 @@ public sealed partial class WorkflowCoordinatorTests
             await DropCarrierSchemasAsync(schema);
         }
 
-        static async ValueTask HandleWaitForAsync(string baseConn, Fixture host, WorkflowRunIdentity? run)
+        static async ValueTask HandleWaitForAsync(string baseConn, Fixture host, WorkflowRunIdentity run)
         {
             await host.WaitForAsync(
                 "fenced kernel slot release",

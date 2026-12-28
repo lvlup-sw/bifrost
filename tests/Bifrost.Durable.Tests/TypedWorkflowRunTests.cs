@@ -329,7 +329,7 @@ public sealed partial class WorkflowCoordinatorTests
         static async ValueTask VerifyTypedKernelRunSupportsStartReplayCrAsync(
             CancellationToken ct,
             WorkflowRunId firstId,
-            WorkflowStartResult<int>.Accepted? first)
+            WorkflowStartResult<int>.Accepted first)
         {
             await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => first.Run.ReadHistoryAsync(new WorkflowCursor(firstId, 6), cancellationToken: ct).ToListAsync(ct).AsTask());
         }
@@ -452,7 +452,7 @@ public sealed partial class WorkflowCoordinatorTests
             WorkflowDeployment deployment,
             DurableDispatchRoutes routes,
             DurableWorkflowSchemas schemas,
-            TaskCompletionSource? stepHold,
+            TaskCompletionSource stepHold,
             WolverineOptions options)
         {
             options.Services.AddBifrost(service, FixtureFairnessJson.Default.Options)

@@ -195,7 +195,7 @@ public sealed partial class WorkflowCoordinatorTests
             CompiledService compiled,
             Fixture fixture,
             string tenant,
-            ScheduleScope? schedule,
+            ScheduleScope schedule,
             OperationsStore index,
             string kind,
             string sourceName)

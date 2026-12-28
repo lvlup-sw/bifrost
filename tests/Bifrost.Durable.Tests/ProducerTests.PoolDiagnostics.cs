@@ -103,7 +103,7 @@ public sealed partial class ProducerTests
             }
         }
 
-        static async ValueTask ProcessDirectAsync(ProducerStore? store, ProducerAdmission? admission)
+        static async ValueTask ProcessDirectAsync(ProducerStore store, ProducerAdmission admission)
         {
             using var expired = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
             await Assert.ThrowsAsync<OperationCanceledException>(() =>

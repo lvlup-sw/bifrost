@@ -75,7 +75,7 @@ public sealed partial class ProducerTests
 
         await Assert.That(await CountsAsync(source)).IsEqualTo("0/0/0");
 
-        static async ValueTask HandleAddRecordAsync(ProducerStore? store, ProducerSession session)
+        static async ValueTask HandleAddRecordAsync(ProducerStore store, ProducerSession session)
         {
             await AddRecordAsync(session);
             await Assert.ThrowsAsync<InvalidOperationException>(() => store.ExecuteAsync("red", Guid.NewGuid(), AddRecordAsync));

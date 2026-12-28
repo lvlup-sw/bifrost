@@ -41,15 +41,10 @@ public sealed partial class WorkflowCoordinatorTests
             var cell = new PairedStudy.Cell<ResultCost>(size.ToString(), []);
             for (int pair = 0; pair < 6; pair++)
             {
-                await CreateCommandAsync(ct, host, actor, journal, size, payload, cell, pair);
+                await MeasurePairAsync(ct, host, cell, pair, MeasureAsync);
             }
 
             cells.Add(cell);
-
-            static ResultCost Combine(List<ResultCost> blocks) =>
-                new(blocks[0].Size, blocks[0].Capture, blocks.Sum(b => b.Spans), blocks.SelectMany(b => b.Samples).ToArray(),
-                    new(blocks.Sum(b => b.Cost.Sql), blocks.Sum(b => b.Cost.Wal), blocks.Sum(b => b.Cost.SqlMs),
-                        blocks.Sum(b => b.Cost.WorkerCpuMs), blocks.Max(b => b.Cost.Waiting)));
 
             async Task<ResultCost> MeasureAsync(bool capture)
             {
@@ -115,16 +110,18 @@ public sealed partial class WorkflowCoordinatorTests
             await PairedStudy.BoundAsync(cell, t => t.P95, 1.1);
         }
 
-        async ValueTask CreateCommandAsync(
+        static async ValueTask MeasurePairAsync(
             CancellationToken ct,
             Fixture host,
-            System.Security.Claims.ClaimsPrincipal? actor,
-            WorkflowEffectJournal? journal,
-            int size,
-            byte[]? payload,
             PairedStudy.Cell<ResultCost> cell,
-            int pair)
+            int pair,
+            Func<bool, Task<ResultCost>> measureAsync)
         {
+            static ResultCost Combine(List<ResultCost> blocks) =>
+                new(blocks[0].Size, blocks[0].Capture, blocks.Sum(b => b.Spans), blocks.SelectMany(b => b.Samples).ToArray(),
+                    new(blocks.Sum(b => b.Cost.Sql), blocks.Sum(b => b.Cost.Wal), blocks.Sum(b => b.Cost.SqlMs),
+                        blocks.Sum(b => b.Cost.WorkerCpuMs), blocks.Max(b => b.Cost.Waiting)));
+
             await using var reset = host.Database.CreateCommand("TRUNCATE bifrost_effects.shared_command CASCADE");
             await reset.ExecuteNonQueryAsync(ct);
             var start = Stopwatch.GetTimestamp();
@@ -134,8 +131,8 @@ public sealed partial class WorkflowCoordinatorTests
             for (int block = 0; block < 32; block++)
             {
                 bool first = (pair + block) % 2 != 0;
-                (first ? on : off).Add(await MeasureAsync(first));
-                (first ? off : on).Add(await MeasureAsync(!first));
+                (first ? on : off).Add(await measureAsync(first));
+                (first ? off : on).Add(await measureAsync(!first));
             }
 
             if (Math.Abs((DateTimeOffset.UtcNow - wall - Stopwatch.GetElapsedTime(start)).TotalSeconds) > 1)

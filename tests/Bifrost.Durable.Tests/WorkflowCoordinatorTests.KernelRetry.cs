@@ -111,6 +111,16 @@ internal sealed class FluentRetryWorkflow : Workflow<KernelRetryOrder>
     ];
 }
 
+internal static class RecoveryBindings
+{
+    [Binding("retry.fallback.succeeded")]
+    public static KernelRetryOrder Success(KernelRetryOrder state, int result) => state with { Value = result, Status = "recovered" };
+
+    [Binding("retry.fallback.failed")]
+    public static KernelRetryOrder Failure(KernelRetryOrder state, DispatchFailure failure) =>
+        state with { Status = "fallback-failed", FailureReason = failure.Detail };
+}
+
 internal sealed class ImperativeRetryWorkflow : IWorkflow<KernelRetryOrder>
 {
     [DurableBody("imperative-retry", 1, "kernel.retry.order.v1")]
@@ -135,7 +145,14 @@ internal sealed class ImperativeRetryWorkflow : IWorkflow<KernelRetryOrder>
                 if (workflow.Decide("recover-gate", state.RecoverOnFailure))
                 {
                     state = workflow.Step("prepare-recovery", state with { Value = state.Value + 50, Status = "recovering" });
-                    await ProcessWorkflowAsync(workflow, state);
+                    await workflow.DispatchAsync(
+                        "fallback",
+                        KernelRetryCatalog.Execute,
+                        state.Value,
+                        state.Deadline,
+                        onSuccess: RecoveryBindings.Success,
+                        onFailure: RecoveryBindings.Failure,
+                        policy: new(Retry: new RetryPolicy(2, TimeSpan.Zero)));
                     return workflow.Finish("recovered-end", state);
                 }
 
@@ -168,18 +185,6 @@ internal sealed class ImperativeRetryWorkflow : IWorkflow<KernelRetryOrder>
         }
 
         return workflow.Finish("settled", state);
-
-        static async ValueTask ProcessWorkflowAsync(WorkflowContext<KernelRetryOrder> workflow, KernelRetryOrder state)
-        {
-            await workflow.DispatchAsync(
-                "fallback",
-                KernelRetryCatalog.Execute,
-                state.Value,
-                state.Deadline,
-                onSuccess: static (s, r) => s with { Value = r, Status = "recovered" },
-                onFailure: static (s, f) => s with { Status = "fallback-failed", FailureReason = f.Detail },
-                policy: new(Retry: new RetryPolicy(2, TimeSpan.Zero)));
-        }
     }
 }
 

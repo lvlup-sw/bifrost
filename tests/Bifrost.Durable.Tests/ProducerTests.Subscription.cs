@@ -236,7 +236,7 @@ public sealed partial class ProducerTests
             }
         });
 
-        static async ValueTask HandleUntilAsync(CancellationToken token, DeliverySubscription? peer, Task run)
+        static async ValueTask HandleUntilAsync(CancellationToken token, DeliverySubscription peer, Task run)
         {
             await UntilAsync(() => !peer.Health.Processing, run, token);
         }

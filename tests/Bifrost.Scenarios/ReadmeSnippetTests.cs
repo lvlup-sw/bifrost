@@ -39,7 +39,7 @@ public sealed partial class ReadmeSnippetTests
         await Assert.That(mismatches).IsEmpty();
         await Assert.That(checkedBlocks).IsGreaterThan(0);
 
-        static void ProcessFile(Dictionary<string, string>? snippets, List<string> mismatches, ref int checkedBlocks, string file)
+        static void ProcessFile(Dictionary<string, string> snippets, List<string> mismatches, ref int checkedBlocks, string file)
         {
             var lines = File.ReadAllLines(file);
             for (int index = 0; index < lines.Length; index++)

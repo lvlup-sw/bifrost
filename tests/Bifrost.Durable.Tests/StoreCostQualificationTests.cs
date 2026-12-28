@@ -43,12 +43,10 @@ public sealed class StoreCostQualificationTests
             foreach (string metric in new[] { "sql", "wal", "seconds", "p95" })
             {
                 if (metric == "p95" && sparse && phase == 0) continue;
-                double Value(JsonElement item) => metric == "p95" ? item.GetProperty(metric).GetDouble()
-                    : item.GetProperty("phases")[phase].GetProperty(metric).GetDouble();
-                var ratios = ProcessMetric(pairs, phase, metric);
+                var ratios = MetricRatios(pairs, phase, metric);
                 double threshold = metric == "seconds" ? 1 / 0.95 : 1.10;
                 await Assert.That(Median(ratios)).IsLessThanOrEqualTo(threshold);
-                await ProcessOrderAsync(ratios, threshold);
+                await AssertRatiosByOrderAsync(ratios, threshold);
             }
         }
 
@@ -120,14 +118,14 @@ public sealed class StoreCostQualificationTests
             }
         }
 
-        static double[]? ProcessMetric(JsonElement[] pairs, int phase, string metric)
+        static double[]? MetricRatios(JsonElement[] pairs, int phase, string metric)
         {
-            var ratios = pairs.Select(p => Value(p.GetProperty("B")) / Math.Max(1e-9, Value(p.GetProperty("A")))).ToArray();
-
-            return ratios;
+            double Value(JsonElement item) => metric == "p95" ? item.GetProperty(metric).GetDouble()
+                : item.GetProperty("phases")[phase].GetProperty(metric).GetDouble();
+            return pairs.Select(p => Value(p.GetProperty("B")) / Math.Max(1e-9, Value(p.GetProperty("A")))).ToArray();
         }
 
-        static async ValueTask ProcessOrderAsync(double[] ratios, double threshold)
+        static async ValueTask AssertRatiosByOrderAsync(double[] ratios, double threshold)
         {
             foreach (int order in new[] { 0, 1 })
             {

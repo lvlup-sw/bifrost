@@ -148,7 +148,7 @@ public sealed partial class PostgresAllocatorTests
                 tx => PostgresAllocator.TryChangeCapacityAsync(tx, pool, (limits.Capacity ?? throw new InvalidOperationException("Expected non-null value.")).Revision, next));
             await Assert.That(await ResizeAsync()).IsFalse();
             await ObserveAsync();
-            await ProcessAllocatorAsync(connection, pool, frames, limits, next);
+            await DrainBeforeResizeAsync(connection, pool, limits, ResizeAsync);
 
             await Assert.That(await ResizeAsync()).IsTrue();
             await ObserveAsync();
@@ -170,18 +170,17 @@ public sealed partial class PostgresAllocatorTests
             return true;
         }
 
-        async ValueTask ProcessAllocatorAsync(
+        async ValueTask DrainBeforeResizeAsync(
             NpgsqlConnection connection,
             string pool,
-            List<int[]>? frames,
             AllocationLimits limits,
-            AllocationLimits next)
+            Func<Task<bool>> resizeAsync)
         {
             for (int remaining = 3; remaining > 0;)
             {
                 var grants = await this.allocator.GrantBatchAsync(connection, pool, 3, limits, TimeSpan.FromMinutes(1));
                 await Assert.That(grants.Count).IsGreaterThan(0);
-                await Assert.That(await ResizeAsync()).IsFalse();
+                await Assert.That(await resizeAsync()).IsFalse();
                 await ObserveAsync();
                 var done = grants.Select(g => new AllocationCompletionItem(tenant, g.WorkId, (g.Lease ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId, Success)).ToArray();
                 await InTransactionAsync(connection, tx => this.allocator.CompleteBatchAsync(tx, done));

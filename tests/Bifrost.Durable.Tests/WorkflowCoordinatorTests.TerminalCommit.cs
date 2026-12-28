@@ -211,7 +211,7 @@ public sealed partial class WorkflowCoordinatorTests
                     byte b = data[i];
                     if (b == marker[this.matched])
                     {
-                        UpdateFound(marker, ref found);
+                        found |= this.MatchByte(marker.Length);
                     }
                     else
                     {
@@ -220,18 +220,18 @@ public sealed partial class WorkflowCoordinatorTests
                 }
 
                 return found;
+            }
 
-                void UpdateFound(ReadOnlySpan<byte> marker, ref bool found)
+            private bool MatchByte(int length)
+            {
+                this.matched++;
+                if (this.matched != length)
                 {
-                    this.matched++;
-                    if (!(this.matched == marker.Length))
-                    {
-                        return;
-                    }
-
-                    found = true;
-                    this.matched = 0;
+                    return false;
                 }
+
+                this.matched = 0;
+                return true;
             }
         }
     }

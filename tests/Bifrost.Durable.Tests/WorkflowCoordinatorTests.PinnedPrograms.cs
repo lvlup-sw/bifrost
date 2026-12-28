@@ -105,7 +105,7 @@ public sealed partial class WorkflowCoordinatorTests
             await DropCarrierSchemasAsync(schema);
         }
 
-        static async ValueTask HandleCountedCoordinatorAsync(WorkflowRunIdentity run, WorkflowSignal? signal, Fixture unaware)
+        static async ValueTask HandleCountedCoordinatorAsync(WorkflowRunIdentity run, WorkflowSignal signal, Fixture unaware)
         {
             var refused = await CountedCoordinatorAsync(unaware);
             await Assert.That(async () => await refused.Coordinator.DeliverSignalAsync(run, signal, Json(7), "caller"))

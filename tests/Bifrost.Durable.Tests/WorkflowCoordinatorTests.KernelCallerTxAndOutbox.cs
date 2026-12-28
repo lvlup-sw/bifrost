@@ -104,7 +104,7 @@ public sealed partial class WorkflowCoordinatorTests
                 await using var connScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
                 var conn = connScope.Connection;
 
-                await HandleProcessConnAsync(handle, fixture, ledgerTable, client, runs, conn);
+                await AssertCallerRollbackAsync(handle, fixture, ledgerTable, client, runs, conn);
 
                 StagedWorkflowStart<int>.Accepted stagedCommit;
                 await using (var commitTx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted))
@@ -196,7 +196,7 @@ public sealed partial class WorkflowCoordinatorTests
             }
         }
 
-        static async ValueTask HandleWaitForAsync(Fixture fixture, WorkflowRunIdentity? committedRunIdentity)
+        static async ValueTask HandleWaitForAsync(Fixture fixture, WorkflowRunIdentity committedRunIdentity)
         {
             await fixture.WaitForAsync("kernel caller-tx completion", async () =>
             {
@@ -205,7 +205,7 @@ public sealed partial class WorkflowCoordinatorTests
             });
         }
 
-        static async ValueTask HandleWaitFor2Async(Fixture restarted, WorkflowRunIdentity? crashRunIdentity)
+        static async ValueTask HandleWaitFor2Async(Fixture restarted, WorkflowRunIdentity crashRunIdentity)
         {
             await restarted.WaitForAsync("recovered unnotified caller-tx start before replay", async () =>
             {
@@ -234,10 +234,10 @@ public sealed partial class WorkflowCoordinatorTests
             }
         }
 
-        static async ValueTask HandleProcessConnAsync(
+        static async ValueTask AssertCallerRollbackAsync(
             WorkflowHandle<int> handle,
             Fixture fixture,
-            string ledgerTable,
+            QualifiedPgObject ledgerTable,
             DurableWorkflowClient client,
             DurableWorkflowRuns runs,
             NpgsqlConnection conn)
@@ -483,7 +483,7 @@ public sealed partial class WorkflowCoordinatorTests
             await DropCarrierSchemasAsync(schema);
         }
 
-        static async ValueTask ProcessCutAsync(Fixture? fixture, WorkflowRunDocument? parked, WorkflowApprovalDecision? decision)
+        static async ValueTask ProcessCutAsync(Fixture fixture, WorkflowRunDocument parked, WorkflowApprovalDecision decision)
         {
             await Assert.ThrowsAsync<FixtureFault>(() =>
                 fixture.Coordinator.DecideApprovalAsync(parked.Run, parked.CursorId ?? throw new InvalidOperationException("Expected non-null value."), decision));

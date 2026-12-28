@@ -136,7 +136,7 @@ public sealed class AdaptiveLaneAndRecoveryServiceTests
             bool simulatedCrashThrown = false;
             try
             {
-                await ProcessCommitterAsync(ct, committer, op1, op2);
+                await CheckAdaptiveLaneCommitsAsync(pool, ct, committer, op1, op2);
             }
             catch (IOException)
             {
@@ -194,7 +194,8 @@ public sealed class AdaptiveLaneAndRecoveryServiceTests
             await DropDatabaseAsync(ds, dbName, adminConn);
         }
 
-        static async ValueTask ProcessCommitterAsync(
+        static async ValueTask CheckAdaptiveLaneCommitsAsync(
+            string pool,
             CancellationToken ct,
             DurableLaneBatchCommitter committer,
             DurableLaneOperation op1,

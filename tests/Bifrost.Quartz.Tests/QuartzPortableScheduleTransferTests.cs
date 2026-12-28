@@ -160,8 +160,8 @@ public sealed partial class QuartzWakeTests
 
         static async ValueTask ProcessMutationAsync(
             CancellationToken ct,
-            string? writerRole,
-            NpgsqlDataSource? database,
+            string writerRole,
+            NpgsqlDataSource database,
             string mutation)
         {
             string assignment = mutation == "UPDATE" ? " SET schedule_id = 'different'" : string.Empty;

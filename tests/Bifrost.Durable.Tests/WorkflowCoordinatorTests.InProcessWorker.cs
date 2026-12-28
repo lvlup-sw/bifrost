@@ -129,7 +129,7 @@ public sealed partial class WorkflowCoordinatorTests
             finish.TrySetResult(27);
         }
 
-        static void ProcessOther(JobAttemptContext? other)
+        static void ProcessOther(JobAttemptContext other)
         {
             Assert.Throws<InvalidOperationException>(() => WorkflowEffectClaim.FromAttempt(other));
         }

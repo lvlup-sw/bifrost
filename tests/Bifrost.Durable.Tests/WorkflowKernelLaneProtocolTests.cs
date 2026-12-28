@@ -2235,9 +2235,9 @@ public sealed class WorkflowKernelLaneProtocolTests
             static async ValueTask ProcessWorkflowConnectionScopeAsync(
                 string baseConnection,
                 string name,
-                NpgsqlDataSource? direct,
-                DatabaseRoundTrips? relay,
-                NpgsqlDataSource? lanes)
+                NpgsqlDataSource direct,
+                DatabaseRoundTrips relay,
+                NpgsqlDataSource lanes)
             {
                 if (lanes is not null)
                 {

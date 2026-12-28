@@ -110,7 +110,7 @@ public sealed class PostgresDispatchBenchmark
             var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
             for (int i = 0; i < Jobs; i++)
             {
-                var request = ProcessJobs(keys, pool, deadline, i);
+                var request = BurstRequest(keys, pool, deadline, i);
                 requests[i] = request;
                 if (await allocator.RecordWorkflowIntentAsync(tx, request, new() { Pool = Jobs, PerTenant = Jobs }, 0, limits, ct) != IntentStatus.Recorded)
                     throw new InvalidOperationException("The benchmark backlog was refused.");
@@ -211,7 +211,7 @@ public sealed class PostgresDispatchBenchmark
             }
         }
 
-        static AllocationRequest? ProcessJobs(int keys, string pool, DateTimeOffset deadline, int i)
+        static AllocationRequest? BurstRequest(int keys, string pool, DateTimeOffset deadline, int i)
         {
             var request = new AllocationRequest("tenant", pool, 1, Guid.NewGuid(), pool, $"op-{i}", "{}", deadline)
             {

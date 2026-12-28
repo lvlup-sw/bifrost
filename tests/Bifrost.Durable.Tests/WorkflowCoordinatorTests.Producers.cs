@@ -126,7 +126,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await fixture.FindOutcomeAsync(tenant, lease.WorkId, 1)).IsNull();
         if (ambient)
         {
-            await HandleProducerScopeAsync(fixture, lease, tenant, writer, store);
+            await VerifyScopedDeliveryAsync(fixture, lease, tenant, writer, store);
         }
         else
         {
@@ -136,12 +136,12 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await ModuleCountAsync(fixture.Database)).IsEqualTo(1L);
         await Assert.That(await fixture.FindOutcomeAsync(tenant, lease.WorkId, 1)).IsNotNull();
 
-        static async ValueTask HandleProducerScopeAsync(
+        async ValueTask VerifyScopedDeliveryAsync(
             Fixture fixture,
-            LeasedVisit? lease,
-            string? tenant,
-            DurableOutcomeWriter? writer,
-            ProducerStore? store)
+            LeasedVisit lease,
+            string tenant,
+            DurableOutcomeWriter writer,
+            ProducerStore store)
         {
             CallerTransactionCommit rolledBack;
             using (var rollback = ProducerScope())

@@ -132,8 +132,8 @@ public sealed partial class WorkflowCoordinatorTests
             WorkflowDeployment deployment,
             DurableWorkflowSchemas schemas,
             DurableDispatchRoutes routes,
-            TaskCompletionSource? started,
-            TaskCompletionSource? release,
+            TaskCompletionSource started,
+            TaskCompletionSource release,
             WolverineOptions options)
         {
             options.Services.AddBifrost(service, FixtureFairnessJson.Default.Options)
@@ -423,8 +423,8 @@ public sealed partial class WorkflowCoordinatorTests
             NpgsqlDataSource source,
             DurableDispatchRoutes routes,
             DurableWorkflowSchemas schemas,
-            TaskCompletionSource? cancelStepStarted,
-            TaskCompletionSource? releaseCancelStep,
+            TaskCompletionSource cancelStepStarted,
+            TaskCompletionSource releaseCancelStep,
             WolverineOptions options)
         {
             options.Services.AddBifrost(service, FixtureFairnessJson.Default.Options)

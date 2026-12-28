@@ -460,7 +460,7 @@ public sealed partial class WorkflowCoordinatorTests
         await page.WaitForEndAsync(runs);
         await page.AssertEachRunWorkedOnceAsync(runs);
 
-        static async ValueTask HandleWaitForAsync(TimedPage page, DirectPoolSlotTracker? tracker, int pid)
+        static async ValueTask HandleWaitForAsync(TimedPage page, DirectPoolSlotTracker tracker, int pid)
         {
             _ = await page.Host.WaitForAsync("the call that waits for the held timer", async () =>
                 tracker.InFlight > 0 && (bool)(await page.Host.ExecuteEffectFixtureSqlAsync(
@@ -503,7 +503,7 @@ public sealed partial class WorkflowCoordinatorTests
             RemoteJobPrincipal principal,
             WorkflowHandle<int> waiting,
             WorkflowHandle<int> working,
-            WorkflowSignal? signal,
+            WorkflowSignal signal,
             string application)
         {
             await using var fixture = await Fixture.StartAsync(

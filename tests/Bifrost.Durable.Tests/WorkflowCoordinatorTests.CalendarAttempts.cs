@@ -138,9 +138,9 @@ public sealed partial class WorkflowCoordinatorTests
 
         static async ValueTask VerifyExerciseCalendarAttemptsAsync(
             CancellationToken ct,
-            PostgresWorkflowScheduleJournal? journal,
+            PostgresWorkflowScheduleJournal journal,
             ScheduleVersion version,
-            WorkflowSchedule? invalid)
+            WorkflowSchedule invalid)
         {
             await Assert.That(async () => await journal.ReplaceAsync(version, invalid, ct)).Throws<ArgumentException>();
         }

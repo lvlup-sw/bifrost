@@ -785,7 +785,7 @@ public sealed partial class WorkflowCoordinatorTests
 
             static void ProcessWorkers(
                 WorkflowActivation retained,
-                CompiledService? retainedService,
+                CompiledService retainedService,
                 DurableWorkerHandlerBuilder workers)
             {
                 if (retainedService is not null)

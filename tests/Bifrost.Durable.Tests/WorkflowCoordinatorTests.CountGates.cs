@@ -925,7 +925,7 @@ public sealed partial class WorkflowCoordinatorTests
                 throw;
             }
 
-            static async ValueTask<int> TrySetResultAsync(CountBench? self, int input, CancellationToken token)
+            static async ValueTask<int> TrySetResultAsync(CountBench self, int input, CancellationToken token)
             {
                 if (input == HeldOtherInput && self is { } held)
                 {
@@ -938,8 +938,8 @@ public sealed partial class WorkflowCoordinatorTests
 
             static async ValueTask ProcessObserverAsync(
                 CountDatabase database,
-                ExchangeCounter.CountedSource? counted,
-                NpgsqlDataSource? observer)
+                ExchangeCounter.CountedSource counted,
+                NpgsqlDataSource observer)
             {
                 if (observer is not null)
                 {

@@ -548,7 +548,7 @@ public sealed class BucketOwnershipMoveTests
             await using (var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct))
             await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
-                await ProcessSchemaMigratorAsync(ct, connScope, tx);
+                await SeedBucketMoveAsync(bucketId, ct, connScope, tx);
             }
 
             await using (var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct))
@@ -608,7 +608,8 @@ public sealed class BucketOwnershipMoveTests
             }
         }
 
-        static async ValueTask ProcessSchemaMigratorAsync(
+        static async ValueTask SeedBucketMoveAsync(
+            string bucketId,
             CancellationToken ct,
             WorkflowConnectionScope connScope,
             NpgsqlTransaction tx)

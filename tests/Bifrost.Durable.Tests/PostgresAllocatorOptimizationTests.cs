@@ -849,14 +849,14 @@ public sealed class PostgresAllocatorOptimizationTests
         }
 
         static async ValueTask ProcessCollectionAsync(
-            NpgsqlConnection? connection,
-            PostgresAllocator? allocator,
+            NpgsqlConnection connection,
+            PostgresAllocator allocator,
             AllocationLimits limits,
-            PostgresWorkDispatcher.PreparedBatchSession? session,
-            PostgresWorkDispatcher.PreparedShardSession? shardSession,
-            List<AllocatedWorkGrant>? grantDest,
-            List<PostgresWorkDispatcher.ShardedWorkItem>? shardGrantDest,
-            IReadOnlyList<AllocationCompletionItem>? collection)
+            PostgresWorkDispatcher.PreparedBatchSession session,
+            PostgresWorkDispatcher.PreparedShardSession shardSession,
+            List<AllocatedWorkGrant> grantDest,
+            List<PostgresWorkDispatcher.ShardedWorkItem> shardGrantDest,
+            IReadOnlyList<AllocationCompletionItem> collection)
         {
             var packEx = Assert.Throws<ArgumentException>(() =>
                 PostgresAllocator.PackCompletions(collection, out _, out _, out _, out _, out _, out _));

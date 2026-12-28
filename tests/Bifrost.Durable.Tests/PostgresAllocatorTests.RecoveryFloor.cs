@@ -56,7 +56,8 @@ public sealed class PostgresAllocatorRecoveryFloorTests
             await drop.ExecuteNonQueryAsync();
         }
 
-        static async ValueTask ProcessForAsync(
+        static async ValueTask SeedMixedFloorAsync(
+            string pool,
             CancellationToken ct,
             List<Guid> expectedRecoveryOrder,
             List<Guid> seededOrdinaryOrder,
@@ -188,7 +189,7 @@ public sealed class PostgresAllocatorRecoveryFloorTests
             await using (var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct))
             await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
-                await ProcessForAsync(ct, expectedRecoveryOrder, seededOrdinaryOrder, connScope, tx);
+                await SeedMixedFloorAsync(pool, ct, expectedRecoveryOrder, seededOrdinaryOrder, connScope, tx);
             }
 
             var reclaimedOrder = new List<Guid>();
@@ -577,7 +578,7 @@ public sealed class PostgresAllocatorRecoveryFloorTests
             await using (var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct))
             await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
-                await ProcessForAsync(ct, connScope, tx);
+                await SeedCapFloorAsync(pool, ct, connScope, tx);
             }
 
             await using (var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct))
@@ -630,7 +631,7 @@ public sealed class PostgresAllocatorRecoveryFloorTests
             }
         }
 
-        static async ValueTask ProcessForAsync(CancellationToken ct, WorkflowConnectionScope connScope, NpgsqlTransaction tx)
+        static async ValueTask SeedCapFloorAsync(string pool, CancellationToken ct, WorkflowConnectionScope connScope, NpgsqlTransaction tx)
         {
             var conn = connScope.Connection;
             await using (var seedPool = new NpgsqlCommand(

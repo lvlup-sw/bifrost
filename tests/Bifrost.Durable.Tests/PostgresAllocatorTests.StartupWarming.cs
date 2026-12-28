@@ -86,7 +86,7 @@ public sealed partial class PostgresAllocatorTests
             await using (var tx = await setupConnection.BeginTransactionAsync())
             {
                 await this.allocator.SetGenerationAsync(tx, "tenant-warm", scopeName, 1);
-                await ProcessTotalJobsAsync(pool, limits, scopeName, deadline, tx);
+                await SeedBacklogAsync(totalJobs, pool, limits, scopeName, deadline, tx);
 
                 await PostgresWakeNotifier.NotifyInTransactionAsync(tx, pool);
                 Volatile.Write(ref firstHandlerTick, 0);
@@ -106,7 +106,8 @@ public sealed partial class PostgresAllocatorTests
             await PostgresWakeNotifier.SharedFor(coldDataSource).DisposeAsync();
         }
 
-        async ValueTask ProcessTotalJobsAsync(
+        async ValueTask SeedBacklogAsync(
+            int totalJobs,
             string pool,
             AllocationLimits limits,
             string scopeName,
