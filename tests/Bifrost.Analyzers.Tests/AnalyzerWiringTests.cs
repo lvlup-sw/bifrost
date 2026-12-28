@@ -149,6 +149,42 @@ public sealed class AnalyzerWiringTests
     }
 
     /// <summary>
+    /// MSBuild evaluates the body of a project before <c>Directory.Build.targets</c>. A value set there may not exclude
+    /// the project or select its ring. The control is a path under a Ring 4 root, which does not load the analyzer.
+    /// </summary>
+    [Test]
+    [Arguments("tests/Probe/", true)]
+    [Arguments("templates/Probe/", false)]
+    public async Task OnlyThePathOfAProjectSelectsItsRing(string projectPath, bool enrolled)
+    {
+        var directory = Directory.CreateTempSubdirectory("bifrost-analyzer-ring-").FullName;
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(directory, "Probe.csproj"), $$"""
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                    <_BifrostProjectPath>{{projectPath}}</_BifrostProjectPath>
+                    <_BifrostIsRing4Exclusion>true</_BifrostIsRing4Exclusion>
+                    <BifrostConventionRing>Product</BifrostConventionRing>
+                  </PropertyGroup>
+                  <Import Project="{{RepoRoot.File("Directory.Build.targets")}}" />
+                </Project>
+                """);
+
+            var run = await Cli.RunAsync("dotnet", $"msbuild Probe.csproj {EvaluateArguments} -getProperty:BifrostConventionRing", directory);
+
+            await Assert.That(run.ExitCode).IsEqualTo(0).Because(run.Output);
+            await Assert.That(run.Output.Contains("Bifrost.Analyzers.csproj", StringComparison.Ordinal)).IsEqualTo(enrolled).Because(run.Output);
+            await Assert.That(run.Output).Contains($"\"BifrostConventionRing\": \"{(enrolled ? "Test" : string.Empty)}\"").Because(run.Output);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    /// <summary>
     /// A build setting may not turn a rule off. <c>RunAnalyzers=false</c> stops every analyzer, and the evaluation
     /// check must see it. <c>NoWarn</c> and a <c>.globalconfig</c> severity reach the compiler, and the analyzer must
     /// fail the build with BFI000. The intact probe evaluates clean and builds.

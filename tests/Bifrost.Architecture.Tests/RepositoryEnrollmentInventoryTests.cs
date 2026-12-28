@@ -40,6 +40,39 @@ public sealed class RepositoryEnrollmentInventoryTests
         "benchmarks/engines/postgres-dispatch/ExternalSchedulersBench/ExternalSchedulersBench.csproj",
     };
 
+    /// <summary>
+    /// The directory build files MSBuild imports on its own. A nested file hides the root one, which loads the
+    /// analyzer, so each nested file stands above Ring 4 projects only.
+    /// </summary>
+    private static readonly HashSet<string> ExactDirectoryBuildFiles = new(StringComparer.Ordinal)
+    {
+        "Directory.Build.props",
+        "Directory.Build.targets",
+        "benchmarks/engines/postgres-dispatch/ExternalSchedulersBench/Directory.Build.props",
+        "benchmarks/engines/postgres-dispatch/ExternalSchedulersBench/Directory.Build.targets",
+        "templates/Bifrost.Templates/content/bifrost-aspire-server/Directory.Build.props",
+        "templates/Bifrost.Templates/content/bifrost-aspire/Directory.Build.props",
+        "templates/Bifrost.Templates/content/bifrost-pr-delivery/Directory.Build.props",
+        "templates/Directory.Build.props",
+        "templates/Directory.Build.targets",
+        "tests/basileus-smoke/Directory.Build.props",
+        "tests/basileus-smoke/Directory.Build.targets",
+    };
+
+    /// <summary>MSBuild property names, which are case-insensitive, that can turn off, replace or skip the analyzer import.</summary>
+    private static readonly string[] OptOutTexts =
+    [
+        "RunAnalyzers>false",
+        "RunAnalyzersDuringBuild>false",
+        "BifrostInternalAnalyzerProject",
+        "_BifrostIsRing4Exclusion",
+        "_BifrostProjectPath",
+        "BifrostConventionRing",
+        "ImportDirectoryBuild",
+        "DirectoryBuildPropsPath",
+        "DirectoryBuildTargetsPath",
+    ];
+
     /// <summary>Every tracked .csproj belongs to exactly one of the four disjoint rings with zero missing or stale exclusions.</summary>
     [Test]
     public async Task EveryTrackedCsproj_IsClassifiedIntoExactFourRingPartition()
@@ -90,22 +123,53 @@ public sealed class RepositoryEnrollmentInventoryTests
             .Where(path => path.EndsWith(".csproj", StringComparison.Ordinal))
             .ToList();
         var report = Classify(tracked, ExactRing4Exclusions);
-        var enrolled = report.Ring1.Concat(report.Ring2).Concat(report.Ring3).ToList();
+        var imported = RepoTree.TrackedFiles.Where(IsSharedBuildFile);
+        var enrolled = report.Ring1.Concat(report.Ring2).Concat(report.Ring3).Concat(imported);
 
-        var optOuts = new List<string>();
-        foreach (var rel in enrolled)
-        {
-            var text = File.ReadAllText(RepoTree.RequireFile(rel));
-            if (text.Contains("RunAnalyzers>false", StringComparison.OrdinalIgnoreCase)
-                || text.Contains("RunAnalyzersDuringBuild>false", StringComparison.OrdinalIgnoreCase)
-                || text.Contains("BifrostInternalAnalyzerProject", StringComparison.Ordinal))
-            {
-                optOuts.Add(rel);
-            }
-        }
+        var optOuts = enrolled.Where(rel => OptsOut(File.ReadAllText(RepoTree.RequireFile(rel)))).ToList();
 
         await Assert.That(optOuts).IsEmpty()
             .Because("no Ring 1-3 project may disable or replace Bifrost.Analyzers:\n" + string.Join("\n", optOuts));
+    }
+
+    /// <summary>Broken controls: each property that can drop the analyzer from one project is an opt-out, in any case.</summary>
+    [Test]
+    [Arguments("<RunAnalyzers>false</RunAnalyzers>")]
+    [Arguments("<RunAnalyzersDuringBuild>false</RunAnalyzersDuringBuild>")]
+    [Arguments("<BifrostInternalAnalyzerProject>Other.csproj</BifrostInternalAnalyzerProject>")]
+    [Arguments("<_BifrostIsRing4Exclusion>true</_BifrostIsRing4Exclusion>")]
+    [Arguments("<_bifrostisring4exclusion>true</_bifrostisring4exclusion>")]
+    [Arguments("<_BifrostProjectPath>templates/</_BifrostProjectPath>")]
+    [Arguments("<BifrostConventionRing>Tool</BifrostConventionRing>")]
+    [Arguments("<ImportDirectoryBuildTargets>false</ImportDirectoryBuildTargets>")]
+    [Arguments("<ImportDirectoryBuildProps>false</ImportDirectoryBuildProps>")]
+    [Arguments("<DirectoryBuildTargetsPath>other.targets</DirectoryBuildTargetsPath>")]
+    public async Task BrokenControls_EachOptOutPropertyIsFound(string property)
+    {
+        await Assert.That(OptsOut("<Project><PropertyGroup>" + property + "</PropertyGroup></Project>")).IsTrue();
+        await Assert.That(OptsOut("<Project><PropertyGroup><RunAnalyzers>true</RunAnalyzers></PropertyGroup></Project>")).IsFalse();
+    }
+
+    /// <summary>A nested Directory.Build file hides the root import of the analyzer, so the tracked set is exact.</summary>
+    [Test]
+    public async Task DirectoryBuildFiles_AreTheRootPairAndThePinnedRing4Files()
+    {
+        var tracked = RepoTree.TrackedFiles
+            .Where(path => Path.GetFileName(path).StartsWith("Directory.Build.", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        var report = Classify(
+            RepoTree.TrackedFiles.Where(path => path.EndsWith(".csproj", StringComparison.Ordinal)).ToList(),
+            ExactRing4Exclusions);
+        var hidden = tracked
+            .Select(Path.GetDirectoryName)
+            .Where(directory => !string.IsNullOrEmpty(directory))
+            .SelectMany(directory => report.Ring1.Concat(report.Ring2).Concat(report.Ring3)
+                .Where(project => project.StartsWith(directory + "/", StringComparison.Ordinal)))
+            .ToList();
+
+        await Assert.That(tracked).IsEquivalentTo(ExactDirectoryBuildFiles);
+        await Assert.That(hidden).IsEmpty()
+            .Because("a nested Directory.Build file may not stand above an enrolled project:\n" + string.Join("\n", hidden));
     }
 
     /// <summary>
@@ -142,6 +206,14 @@ public sealed class RepositoryEnrollmentInventoryTests
         await Assert.That(consumers.Except(postgres, StringComparer.Ordinal).ToList()).IsEmpty();
         await Assert.That(postgres.Except(enrolled, StringComparer.Ordinal).ToList()).IsEmpty();
     }
+
+    private static bool OptsOut(string text) =>
+        OptOutTexts.Any(option => text.Contains(option, StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsSharedBuildFile(string path) =>
+        (path.EndsWith(".props", StringComparison.Ordinal) || path.EndsWith(".targets", StringComparison.Ordinal))
+        && !ExactDirectoryBuildFiles.Contains(path)
+        && path != "eng/Bifrost.Analyzers/Bifrost.Analyzers.targets";
 
     private static string AssemblyName(string path) =>
         XDocument.Load(RepoTree.RequireFile(path)).Descendants("AssemblyName").LastOrDefault()?.Value.Trim()
