@@ -916,24 +916,20 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             return;
         }
 
-        await AwaitInFlightHandoffRoundAsync(inFlightHandoff);
+        using (var handoffDelay = new CancellationTokenSource())
+        {
+            var completed = await Task.WhenAny(inFlightHandoff, Task.Delay(LaneRoundCapMilliseconds, handoffDelay.Token));
+            if (ReferenceEquals(completed, inFlightHandoff))
+            {
+                await handoffDelay.CancelAsync();
+            }
+        }
+
         if (!this.IsActiveAndQueuedBelowRoundMinimum() && this.HasSlotRoomForHandoffRound())
         {
             await this.PaceAdaptiveLaneAsync(
                 Volatile.Read(ref this.lastSlotLaneBatchCount),
                 SampleSlotLane);
-        }
-    }
-
-    private static async Task AwaitInFlightHandoffRoundAsync(Task inFlightHandoff)
-    {
-        using var handoffDelayCts = new CancellationTokenSource();
-        Task[] tasks = [inFlightHandoff];
-        Task wrappedHandoff = Task.WhenAll(tasks);
-        Task completedHandoff = await Task.WhenAny(wrappedHandoff, Task.Delay(LaneRoundCapMilliseconds, handoffDelayCts.Token));
-        if (ReferenceEquals(completedHandoff, wrappedHandoff))
-        {
-            await handoffDelayCts.CancelAsync();
         }
     }
 

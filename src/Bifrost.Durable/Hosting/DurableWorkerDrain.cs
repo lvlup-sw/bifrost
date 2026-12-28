@@ -127,8 +127,7 @@ public sealed class DurableWorkerDrain : IDisposable
     {
         try
         {
-            Task[] snapshot = [changed];
-            await Task.WhenAll(snapshot).WaitAsync(token);
+            await changed.WaitAsync(token);
             return true;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)

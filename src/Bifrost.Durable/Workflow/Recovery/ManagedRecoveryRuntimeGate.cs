@@ -135,7 +135,7 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
     {
         while (this.TryEnterInFlightOrGetRenewal(epoch) is { } wait)
         {
-            await this.WaitRenewalAsync(wait, cancellationToken);
+            await this.WaitRenewalAsync(wait.Task, cancellationToken);
         }
     }
 
@@ -167,12 +167,6 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
     /// <summary>Gets the longest time that a caller waits for a renewal: twice the drain timeout and 30 seconds.</summary>
     private TimeSpan RenewalBound =>
         this.options.DrainTimeout + this.options.DrainTimeout + TimeSpan.FromSeconds(30);
-
-    private Task WaitRenewalAsync(TaskCompletionSource renewal, CancellationToken cancellationToken)
-    {
-        Task[] tasks = [renewal.Task];
-        return this.WaitRenewalAsync(Task.WhenAll(tasks), cancellationToken);
-    }
 
     /// <summary>Waits for a renewal that another caller runs, and refuses the caller when the renewal passes its bound.</summary>
     private async Task WaitRenewalAsync(Task renewal, CancellationToken cancellationToken)
