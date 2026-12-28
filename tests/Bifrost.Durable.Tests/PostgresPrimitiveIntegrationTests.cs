@@ -1,0 +1,194 @@
+// =============================================================================
+// <copyright file="PostgresPrimitiveIntegrationTests.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using Bifrost.Conventions.Shared;
+using Bifrost.Postgres;
+using Npgsql;
+using NpgsqlTypes;
+using TUnit.Core;
+
+namespace Bifrost.Durable.Tests;
+
+[PostgresAllocatorTests.SkipIfNoAllocationDatabase]
+public sealed class PostgresPrimitiveIntegrationTests
+{
+    [Test]
+    [NotInParallel]
+    public async Task ReentrancyFollowsTheAwaitingCallerAndEndsWithTheCheckout()
+    {
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
+        await using var source = CreatePool(database.ConnectionString);
+        using var detection = new PoolDetection();
+        await using (var outer = await WorkflowConnectionScope.OpenAsync(source))
+        {
+            await Task.Yield();
+            await Assert.That(() => CheckoutAsync(source)).Throws<PoolReentrancyException>();
+        }
+
+        await CheckoutAsync(source);
+    }
+
+    [Test]
+    public async Task DeferredSerializationFailureRetriesOnlyTheRolledBackWrite()
+    {
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
+        await using var source = CreatePool(database.ConnectionString);
+        await using var setup = source.CreateCommand("""
+            CREATE TABLE attempts (attempt integer);
+            CREATE FUNCTION fail_first() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                IF NEW.attempt = 1 THEN RAISE SQLSTATE '40001'; END IF;
+                RETURN NEW;
+            END $$;
+            CREATE CONSTRAINT TRIGGER defer_failure AFTER INSERT ON attempts
+            DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail_first();
+            """);
+        await setup.ExecuteNonQueryAsync();
+        int attempts = 0;
+        int result = await PostgresTransientRetry.RunTransactionalAsync<string, int>(
+            source, "INSERT INTO attempts VALUES ($1)", async (scope, tx, sql, token) =>
+            {
+                await using var insert = new NpgsqlCommand(sql, scope.Connection, tx.Transaction);
+                PgParamBuilder.For(insert.Parameters).Int(++attempts);
+                await insert.ExecuteNonQueryAsync(token);
+                return attempts;
+            },
+            maxAttempts: 2);
+        await using var read = source.CreateCommand("SELECT array_agg(attempt) FROM attempts");
+        var written = (int[])(await read.ExecuteScalarAsync() ?? throw new InvalidOperationException("Missing attempts."));
+        await Assert.That(result).IsEqualTo(2);
+        StrictSequenceAssert.Equal([2], written);
+    }
+
+    [Test]
+    public async Task UncertainCommitCannotBeReplayedFromACopy()
+    {
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
+        await using var source = CreatePool(database.ConnectionString);
+        await using var scope = await WorkflowConnectionScope.OpenAsync(source);
+        await using var tx = await scope.BeginRepeatableAttemptAsync();
+        var copy = tx;
+        var retry = PostgresTransientRetry.Start(2);
+        var error = new PostgresException("serialization", "ERROR", "ERROR", PostgresErrorCodes.SerializationFailure);
+        await Assert.That(retry.ShouldRetry(error, copy)).IsTrue();
+        tx.MarkCommitStarting();
+        await Assert.That(copy.IsCommitUncertain).IsTrue();
+        await Assert.That(retry.ShouldRetry(error, copy)).IsFalse();
+        await Assert.That(() => FencedCommit.CommitAsync(copy).AsTask()).Throws<InvalidOperationException>();
+    }
+
+    [Test]
+    public async Task TypedArraysTransmitOnlyTheActiveSlotsIncludingSqlNulls()
+    {
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
+        await using var source = CreatePool(database.ConnectionString);
+        using var values = PooledUnnestColumn<int?>.Rent(3);
+        values[0] = 7;
+        values[1] = null;
+        values[2] = 9;
+        await using var command = source.CreateCommand("""
+            SELECT cardinality($1), ($1)[1], ($1)[2], ($1)[3], pg_typeof($2)::text, $2 IS NULL
+            """);
+        PgParamBuilder.For(command.Parameters).Array(NpgsqlDbType.Integer, values).Uuid((Guid?)null);
+        await using var reader = await command.ExecuteReaderAsync();
+        await Assert.That(await reader.ReadAsync()).IsTrue();
+        var row = PgRowReader.Over(reader);
+        var observed = (row.Int32(0), row.Int32(1), row.IsNull(2), row.Int32(3), row.String(4), row.Boolean(5));
+        await Assert.That(observed).IsEqualTo((3, 7, true, 9, "uuid", true));
+    }
+
+    [Test]
+    public async Task BatchParametersKeepSeparateColumnsAfterTheBorrowedViewsEnd()
+    {
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
+        await using var source = CreatePool(database.ConnectionString);
+        await using var scope = await WorkflowConnectionScope.OpenAsync(source);
+        using var columns = PooledUnnestBatch.Open();
+        await using var batch = new NpgsqlBatch(scope.Connection);
+        for (int value = 1; value <= 3; value++)
+        {
+            var command = new NpgsqlBatchCommand("SELECT ($1)[1], cardinality($1)");
+            PgParamBuilder.For(command.Parameters).Single(NpgsqlDbType.Integer, columns, value);
+            batch.BatchCommands.Add(command);
+        }
+
+        await using var reader = await batch.ExecuteReaderAsync();
+        int expected = 1;
+        do
+        {
+            await Assert.That(await reader.ReadAsync()).IsTrue();
+            await Assert.That(reader.GetInt32(0)).IsEqualTo(expected++);
+            await Assert.That(reader.GetInt32(1)).IsEqualTo(1);
+        }
+        while (await reader.NextResultAsync());
+
+        await Assert.That(expected).IsEqualTo(4);
+    }
+
+    [Test]
+    public async Task FailedUnlistenRetiresTheSubscribedPooledSession()
+    {
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
+        await using var source = CreatePool(database.ConnectionString);
+        await using (var session = await PostgresNotificationSession.ConnectAsync(
+            source, ListenAsync, static _ => { }, static (_, _) => throw new TimeoutException("UNLISTEN timed out.")))
+        {
+            await using var subscribed = new NpgsqlCommand("SELECT count(*) FROM pg_listening_channels()", session.Connection);
+            await Assert.That(await subscribed.ExecuteScalarAsync()).IsEqualTo(1L);
+        }
+
+        await using var check = source.CreateCommand("SELECT count(*) FROM pg_listening_channels()");
+        await Assert.That(await check.ExecuteScalarAsync()).IsEqualTo(0L);
+    }
+
+    [Test]
+    public async Task UnexpectedUnlistenFailureRetiresTheSessionAndPreservesTheError()
+    {
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
+        await using var source = CreatePool(database.ConnectionString);
+        await Assert.That(() => SubscribeAndFailAsync(source)).Throws<ArgumentException>();
+        await using var check = source.CreateCommand("SELECT count(*) FROM pg_listening_channels()");
+        await Assert.That(await check.ExecuteScalarAsync()).IsEqualTo(0L);
+    }
+
+    private static async Task SubscribeAndFailAsync(NpgsqlDataSource source)
+    {
+        await using var session = await PostgresNotificationSession.ConnectAsync(
+            source, ListenAsync, static _ => { }, static (_, _) => throw new ArgumentException("Invalid callback state."));
+    }
+
+    private static NpgsqlDataSource CreatePool(string connectionString) =>
+        BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(connectionString)
+        {
+            Pooling = true,
+            MaxPoolSize = 1,
+            NoResetOnClose = true,
+        });
+
+    private static async Task CheckoutAsync(NpgsqlDataSource source)
+    {
+        await using var checkout = await WorkflowConnectionScope.OpenAsync(source);
+    }
+
+    private static async ValueTask ListenAsync(NpgsqlConnection connection, CancellationToken token)
+    {
+        await using var command = new NpgsqlCommand("LISTEN primitive_test", connection);
+        await command.ExecuteNonQueryAsync(token);
+    }
+
+    private readonly struct PoolDetection : IDisposable
+    {
+        private readonly bool previous;
+
+        public PoolDetection()
+        {
+            this.previous = PoolReentrancyDetector.Enabled;
+            PoolReentrancyDetector.Enabled = true;
+        }
+
+        public void Dispose() => PoolReentrancyDetector.Enabled = this.previous;
+    }
+}
