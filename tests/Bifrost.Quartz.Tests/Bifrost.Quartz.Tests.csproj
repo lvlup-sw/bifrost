@@ -3,6 +3,7 @@
     <IsTestProject>true</IsTestProject>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../Shared/AsyncResourceStack.Postgres.cs" Link="AsyncResourceStack.Postgres.cs" />
     <EmbeddedResource Include="Fixtures/BifrostQuartzBridge.sql" />
     <EmbeddedResource Include="Fixtures/BifrostPortableSchedule.sql" />
     <EmbeddedResource Include="Fixtures/BifrostPortableDelivery.sql" />

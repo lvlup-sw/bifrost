@@ -7,6 +7,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="../Shared/AsyncResourceStack.Postgres.cs" Link="AsyncResourceStack.Postgres.cs" />
     <Compile Include="../Shared/TestTiming.cs" Link="TestTiming.cs" />
     <Compile Include="../Shared/LockWaitHarness.cs" Link="LockWaitHarness.cs" />
     <Compile Include="../Shared/LockWaitFollower.cs" Link="LockWaitFollower.cs" />
@@ -28,4 +29,5 @@
     <ProjectReference Include="..\..\src\Bifrost.Schema.Tool\Bifrost.Schema.Tool.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
+  <Import Project="../../src/Shared/Postgres/Consumer.props" />
 </Project>
