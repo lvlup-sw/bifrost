@@ -27,6 +27,7 @@ internal sealed class PooledByteBufferWriter : IBufferWriter<byte>, IDisposable
     private const int MaxArrayLength = 0x7FFFFFC7;
 
     private readonly int maxBytes;
+    private readonly bool clearOnReturn;
     private byte[]? buffer;
     private int index;
     private bool pendingSend;
@@ -34,11 +35,13 @@ internal sealed class PooledByteBufferWriter : IBufferWriter<byte>, IDisposable
     /// <summary>Initializes a new instance of the <see cref="PooledByteBufferWriter"/> class.</summary>
     /// <param name="initialCapacity">The initial minimum rental size in bytes.</param>
     /// <param name="maxBytes">The optional hard byte ceiling, or <see cref="int.MaxValue"/> when unbounded.</param>
-    public PooledByteBufferWriter(int initialCapacity = DefaultInitialCapacity, int maxBytes = int.MaxValue)
+    /// <param name="clearOnReturn">Whether to clear each rental when growing or releasing the buffer.</param>
+    public PooledByteBufferWriter(int initialCapacity = DefaultInitialCapacity, int maxBytes = int.MaxValue, bool clearOnReturn = false)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(initialCapacity);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBytes);
         this.maxBytes = Math.Min(maxBytes, MaxArrayLength);
+        this.clearOnReturn = clearOnReturn;
         this.buffer = ArrayPool<byte>.Shared.Rent(Math.Min(initialCapacity, this.maxBytes));
     }
 
@@ -118,7 +121,7 @@ internal sealed class PooledByteBufferWriter : IBufferWriter<byte>, IDisposable
         this.index = 0;
         if (rented is not null && !this.pendingSend)
         {
-            ArrayPool<byte>.Shared.Return(rented);
+            ArrayPool<byte>.Shared.Return(rented, clearArray: this.clearOnReturn);
         }
     }
 
@@ -156,6 +159,6 @@ internal sealed class PooledByteBufferWriter : IBufferWriter<byte>, IDisposable
         }
 
         this.buffer = grown;
-        ArrayPool<byte>.Shared.Return(current);
+        ArrayPool<byte>.Shared.Return(current, clearArray: this.clearOnReturn);
     }
 }

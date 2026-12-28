@@ -108,18 +108,20 @@ internal static class BoundedStreamReader
     /// <param name="maxBytes">The maximum permitted byte count.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <param name="initialCapacity">The initial rental size hint.</param>
+    /// <param name="clearOnReturn">Whether to clear each rental on growth, failure and disposal.</param>
     /// <returns>A scoped <see cref="PooledByteBufferWriter"/> holding the payload.</returns>
     public static async ValueTask<PooledByteBufferWriter> ReadToPooledWriterAsync(
         Stream stream,
         int maxBytes,
         CancellationToken cancellationToken = default,
-        int initialCapacity = DefaultChunkSize)
+        int initialCapacity = DefaultChunkSize,
+        bool clearOnReturn = false)
     {
         ArgumentNullException.ThrowIfNull(stream);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBytes);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(initialCapacity);
 
-        var writer = new PooledByteBufferWriter(Math.Min(initialCapacity, maxBytes), maxBytes);
+        var writer = new PooledByteBufferWriter(Math.Min(initialCapacity, maxBytes), maxBytes, clearOnReturn);
         try
         {
             await CopyBoundedAsync(stream, writer, maxBytes, cancellationToken);
