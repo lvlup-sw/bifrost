@@ -9,17 +9,42 @@
 using System;
 using System.Security.Cryptography;
 using System.Text;
+#if NETSTANDARD2_0
+using Bifrost.Generators.Conventions;
+#else
 using Bifrost.Conventions;
+#endif
 
 namespace Bifrost.Buffers;
 
 /// <summary>
-/// Zero-intermediate-heap-allocation UTF-8 SHA-256 hashing helpers built atop <see cref="ValueByteBuffer"/>
-/// (BFI021). Eliminates <c>SHA256.HashData(Encoding.UTF8.GetBytes(...))</c> allocations across hot paths.
+/// UTF-8 SHA-256 hashing helpers (BFI021). Product assemblies use a stack buffer with a pooled fallback.
+/// The netstandard2.0 generator uses the array-based hashing and encoding APIs with a scoped rental.
 /// </summary>
 [ResourcePrimitive]
 internal static class Utf8Sha256
 {
+#if NETSTANDARD2_0
+    /// <summary>Computes a lowercase SHA-256 digest of UTF-8 text on array-based runtimes.</summary>
+    /// <param name="text">The input text.</param>
+    /// <returns>The lowercase hexadecimal SHA-256 digest.</returns>
+    public static string HexLower(string text)
+    {
+        const string alphabet = "0123456789abcdef";
+        using var scratch = PooledArrayLease<byte>.Rent(Encoding.UTF8.GetMaxByteCount(text.Length));
+        int count = Encoding.UTF8.GetBytes(text, 0, text.Length, scratch.RawArray, 0);
+        using var sha = SHA256.Create();
+        var bytes = sha.ComputeHash(scratch.RawArray, 0, count);
+        var digits = new char[bytes.Length * 2];
+        for (int i = 0; i < bytes.Length; i++)
+        {
+            digits[i * 2] = alphabet[bytes[i] >> 4];
+            digits[(i * 2) + 1] = alphabet[bytes[i] & 15];
+        }
+
+        return new string(digits);
+    }
+#else
     private const int StackScratchBytes = 512;
 
     /// <summary>Computes the 64-character lowercase hexadecimal SHA-256 digest of <paramref name="text"/> encoded as UTF-8.</summary>
@@ -68,4 +93,5 @@ internal static class Utf8Sha256
         WriteDigest(text, digest);
         return new Guid(digest.Slice(0, 16));
     }
+#endif
 }

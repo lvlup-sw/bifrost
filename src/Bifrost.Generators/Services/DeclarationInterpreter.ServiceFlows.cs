@@ -105,7 +105,7 @@ internal sealed partial class DeclarationInterpreter
     private IOperation ServicePropertyOperation(IPropertySymbol property, bool allowStatic)
     {
         if ((!allowStatic && property.IsStatic) || property.SetMethod is not null ||
-            property.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax(this.cancellationToken) is not PropertyDeclarationSyntax syntax)
+            RoslynSymbols.SingleDeclaration(property, this.cancellationToken) is not PropertyDeclarationSyntax syntax)
         {
             throw Invalid(property, "Declare Flow and shared targets as get-only properties with a direct expression or initializer.");
         }
@@ -506,7 +506,7 @@ internal sealed partial class DeclarationInterpreter
         var method = this.Value<IMethodSymbol>(value);
         if (method.Parameters.Length != 2 || method.Parameters[1].Type is not INamedTypeSymbol outcome ||
             !this.HasServiceType(outcome, "DispatchOutcome`1") ||
-            method.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax() is not MethodDeclarationSyntax
+            RoslynSymbols.SingleDeclaration(method) is not MethodDeclarationSyntax
                 { ExpressionBody.Expression: SwitchExpressionSyntax expression } ||
             this.Operation(expression) is not ISwitchExpressionOperation { Value: IParameterReferenceOperation parameter } choice ||
             !AuthoringSymbols.Is(parameter.Parameter, method.Parameters[1]))

@@ -10,7 +10,11 @@ using System;
 using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Threading;
+#if NETSTANDARD2_0
+using Bifrost.Generators.Conventions;
+#else
 using Bifrost.Conventions;
+#endif
 
 namespace Bifrost.Buffers;
 
@@ -47,7 +51,7 @@ internal struct PooledArrayLease<T> : IDisposable
 
     /// <summary>Gets an <see cref="ArraySegment{T}"/> sliced to <see cref="Length"/>.</summary>
     public readonly ArraySegment<T> Segment =>
-        this.array is { } current ? new ArraySegment<T>(current, 0, this.length) : ArraySegment<T>.Empty;
+        this.array is { } current ? new ArraySegment<T>(current, 0, this.length) : new ArraySegment<T>(Array.Empty<T>());
 
     /// <summary>Gets the underlying backing array (whose capacity can exceed <see cref="Length"/>).</summary>
     public readonly T[] RawArray => this.array ?? Array.Empty<T>();
@@ -67,7 +71,14 @@ internal struct PooledArrayLease<T> : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static PooledArrayLease<T> Rent(int length)
     {
+#if NETSTANDARD2_0
+        if (length < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(length));
+        }
+#else
         ArgumentOutOfRangeException.ThrowIfNegative(length);
+#endif
         if (length == 0)
         {
             return default;
@@ -97,7 +108,12 @@ internal struct PooledArrayLease<T> : IDisposable
             return;
         }
 
+#if NETSTANDARD2_0
+        // RuntimeHelpers.IsReferenceOrContainsReferences is unavailable on this target.
+        if (validLength > 0)
+#else
         if (RuntimeHelpers.IsReferenceOrContainsReferences<T>() && validLength > 0)
+#endif
         {
             rented.AsSpan(0, Math.Min(validLength, rented.Length)).Clear();
         }

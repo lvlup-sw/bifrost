@@ -56,6 +56,38 @@ internal static class RoslynUnwrap
     }
 
     /// <summary>
+    /// Strips parentheses and checked contexts around a scalar expression. Preserves explicit casts for callers
+    /// that must decide whether the conversion retains the representation of a property or expression literal.
+    /// </summary>
+    /// <param name="expression">The expression to inspect.</param>
+    /// <param name="cast">The next explicit cast to validate, if any.</param>
+    /// <returns>The first expression requiring semantic inspection.</returns>
+    public static ExpressionSyntax ScalarExpression(ExpressionSyntax expression, out CastExpressionSyntax? cast)
+    {
+        var current = Parens(expression) ?? expression;
+        while (current is CheckedExpressionSyntax context)
+        {
+            current = Parens(context.Expression) ?? context.Expression;
+        }
+
+        cast = current as CastExpressionSyntax;
+        return current;
+    }
+
+    /// <summary>Strips non-constant built-in conversions without discarding constant folding or user-defined operators.</summary>
+    /// <param name="operation">The operation to inspect.</param>
+    /// <returns>The operation that the interpreter must evaluate.</returns>
+    public static IOperation BuiltInConversions(IOperation operation)
+    {
+        while (operation is IConversionOperation { OperatorMethod: null, ConstantValue.HasValue: false } conversion)
+        {
+            operation = conversion.Operand;
+        }
+
+        return operation;
+    }
+
+    /// <summary>
     /// Walks outward through transparent parent expressions (<c>(x)</c>, <c>x!</c>, <c>(T)x</c>, <c>checked(x)</c>)
     /// to locate the effective consuming parent syntax node.
     /// </summary>

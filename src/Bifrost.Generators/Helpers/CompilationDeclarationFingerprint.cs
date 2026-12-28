@@ -160,18 +160,16 @@ internal static class CompilationDeclarationFingerprint
         }
 
         var refs = symbol.DeclaringSyntaxReferences;
-        if (refs.Length <= 1)
+        if (refs.IsEmpty)
         {
-            return refs.Length == 1 && !ReferenceEquals(refs[0].SyntaxTree, primaryTree)
-                ? ImmutableArray.Create(primaryTree, refs[0].SyntaxTree)
-                : ImmutableArray.Create(primaryTree);
+            return ImmutableArray.Create(primaryTree);
         }
 
         var builder = ImmutableArray.CreateBuilder<SyntaxTree>(refs.Length + 1);
         builder.Add(primaryTree);
-        for (var i = 0; i < refs.Length; i++)
+        foreach (var reference in refs)
         {
-            var tree = refs[i].SyntaxTree;
+            var tree = reference.SyntaxTree;
             if (!ContainsTree(builder, tree))
             {
                 builder.Add(tree);

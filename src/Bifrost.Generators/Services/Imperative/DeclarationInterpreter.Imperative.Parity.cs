@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Analyzers.Shared;
 using Bifrost.Generators.ServiceModel;
 using Bifrost.Generators.ServiceModel.Compilation;
 using Microsoft.CodeAnalysis;
@@ -449,7 +450,7 @@ internal sealed partial class DeclarationInterpreter
         {
             IAnonymousFunctionOperation lambda => lambda.Body,
             IMethodReferenceOperation methodRef when
-                methodRef.Method.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax(this.cancellationToken) is MethodDeclarationSyntax mSyntax =>
+                RoslynSymbols.SingleDeclaration(methodRef.Method, this.cancellationToken) is MethodDeclarationSyntax mSyntax =>
                 this.compilation.GetSemanticModel(mSyntax.SyntaxTree).GetOperation(mSyntax, this.cancellationToken),
             _ => null,
         };
@@ -488,13 +489,7 @@ internal sealed partial class DeclarationInterpreter
             return true;
         }
 
-        if (propertyType is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable &&
-            AuthoringSymbols.Is(nullable.TypeArguments[0], localType))
-        {
-            return true;
-        }
-
-        return false;
+        return RoslynSymbols.NullableValueType(propertyType) is { } underlying && AuthoringSymbols.Is(underlying, localType);
     }
 
     private bool TryEvaluateConstantTimeSpan(IOperation operation, out TimeSpan value)
@@ -579,7 +574,7 @@ internal sealed partial class DeclarationInterpreter
         }
         else if (target is IMethodReferenceOperation methodRef &&
             methodRef.Method is { IsStatic: true, Parameters.Length: 2 } method &&
-            method.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax(this.cancellationToken) is MethodDeclarationSyntax { Body: { } methodBlock })
+            RoslynSymbols.SingleDeclaration(method, this.cancellationToken) is MethodDeclarationSyntax { Body: { } methodBlock })
         {
             bodySymbol = method;
             bodyBlock = methodBlock;

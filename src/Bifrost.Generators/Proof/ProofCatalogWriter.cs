@@ -9,7 +9,7 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Linq;
-using System.Security.Cryptography;
+using Bifrost.Buffers;
 using System.Text;
 
 using Bifrost.Analyzers.Proof;
@@ -36,12 +36,6 @@ internal static class ProofCatalogWriter
 {
     /// <summary>The manifest schema version this writer emits and the reader accepts.</summary>
     internal const string SchemaVersion = "1.0";
-
-    private const string HexDigits = "0123456789abcdef";
-    private const int MaxReusableBufferLength = 65536;
-
-    [ThreadStatic]
-    private static byte[]? utf8ScratchBuffer;
 
     /// <summary>
     /// Writes the catalog and stamps it with the SHA-256 of its own unstamped bytes.
@@ -147,40 +141,7 @@ internal static class ProofCatalogWriter
     /// <summary>Computes the lowercase-hex SHA-256 of a UTF-8 string.</summary>
     /// <param name="value">The text to hash.</param>
     /// <returns>64 lowercase hex characters.</returns>
-    internal static string Sha256Hex(string value)
-    {
-        using var sha = SHA256.Create();
-        var maxBytes = Encoding.UTF8.GetMaxByteCount(value.Length);
-        byte[] buffer;
-        if (maxBytes <= MaxReusableBufferLength)
-        {
-            var cached = utf8ScratchBuffer;
-            if (cached is null || cached.Length < maxBytes)
-            {
-                cached = new byte[Math.Min(MaxReusableBufferLength, Math.Max(1024, maxBytes * 2))];
-                utf8ScratchBuffer = cached;
-            }
-
-            buffer = cached;
-        }
-        else
-        {
-            buffer = new byte[maxBytes];
-        }
-
-        var actualBytes = Encoding.UTF8.GetBytes(value, 0, value.Length, buffer, 0);
-        var hashBytes = sha.ComputeHash(buffer, 0, actualBytes);
-
-        var hexChars = new char[hashBytes.Length * 2];
-        for (var i = 0; i < hashBytes.Length; i++)
-        {
-            var b = hashBytes[i];
-            hexChars[i * 2] = HexDigits[b >> 4];
-            hexChars[(i * 2) + 1] = HexDigits[b & 0xF];
-        }
-
-        return new string(hexChars);
-    }
+    internal static string Sha256Hex(string value) => Utf8Sha256.HexLower(value);
 
     // requires / ensures are lists on the wire because an action may carry hard
     // and soft requirements. The compilation-local model holds ONE formula for

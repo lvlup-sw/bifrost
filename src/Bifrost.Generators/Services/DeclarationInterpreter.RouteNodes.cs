@@ -1,3 +1,4 @@
+using Bifrost.Analyzers.Shared;
 using Bifrost.Generators.Models;
 using Bifrost.Generators.ServiceModel;
 using Microsoft.CodeAnalysis.Operations;
@@ -307,7 +308,7 @@ internal sealed partial class DeclarationInterpreter
         if (TryGetWorkflowProperty(current, workflowType, out var workflowProp))
         {
             if (workflowProp.SetMethod is not null
-                || workflowProp.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax(this.cancellationToken) is not PropertyDeclarationSyntax wfSyntax)
+                || RoslynSymbols.SingleDeclaration(workflowProp, this.cancellationToken) is not PropertyDeclarationSyntax wfSyntax)
             {
                 model = null;
                 resolution = WorkflowActionReferenceResolution.DynamicOrInvalid;
@@ -328,7 +329,7 @@ internal sealed partial class DeclarationInterpreter
         {
             if (staticProp.Property.SetMethod is not null
                 || staticProp.Property.ContainingType.StaticConstructors.Any(ctor => !ctor.IsImplicitlyDeclared)
-                || staticProp.Property.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax(this.cancellationToken) is not PropertyDeclarationSyntax stSyntax)
+                || RoslynSymbols.SingleDeclaration(staticProp.Property, this.cancellationToken) is not PropertyDeclarationSyntax stSyntax)
             {
                 model = null;
                 resolution = WorkflowActionReferenceResolution.DynamicOrInvalid;

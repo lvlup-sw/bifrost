@@ -364,9 +364,9 @@ internal sealed partial class DeclarationInterpreter
     /// <summary>Lowers the expression body of a named binding. A block body or a form that no binding allows has no portable form.</summary>
     private CheckedInlineExpression LowerNamedBinding(IMethodSymbol method, bool selector)
     {
-        var location = method.Locations.FirstOrDefault();
+        var location = RoslynSymbols.SourceLocationOrNone(method);
         if (method.IsAsync || method.IsGenericMethod ||
-            method.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax(this.cancellationToken) is not MethodDeclarationSyntax { ExpressionBody: not null } declaration ||
+            RoslynSymbols.SingleDeclaration(method, this.cancellationToken) is not MethodDeclarationSyntax { ExpressionBody: not null } declaration ||
             this.Operation(declaration) is not IMethodBodyOperation { ExpressionBody: { } body })
         {
             throw new CheckedInlineExpression.PortableRefusal("a named method without an expression body", location, false);
@@ -560,7 +560,7 @@ internal sealed partial class DeclarationInterpreter
         property.ContainingType.IsRecord && property.GetMethod is { } getter &&
         this.compilation.IsSymbolAccessibleWithin(getter, this.compilation.Assembly) &&
         (this.IsFrameworkValueRecord(property.ContainingType) ||
-            property.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax() switch
+            RoslynSymbols.SingleDeclaration(property) switch
             {
                 ParameterSyntax => true,
                 PropertyDeclarationSyntax { AccessorList: { } list } => list.Accessors.All(a => a.Body is null && a.ExpressionBody is null),

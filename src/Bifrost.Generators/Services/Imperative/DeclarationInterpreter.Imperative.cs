@@ -122,7 +122,7 @@ internal sealed partial class DeclarationInterpreter
         string serviceKey,
         WorkflowBuilder<object> flow)
     {
-        if (body.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax(this.cancellationToken) is not MethodDeclarationSyntax { Body: { } block } syntax)
+        if (RoslynSymbols.SingleDeclaration(body, this.cancellationToken) is not MethodDeclarationSyntax { Body: { } block } syntax)
         {
             throw ImperativeSignatureError(body, "Provide a block body for the [DurableBody] workflow method.");
         }
@@ -1267,7 +1267,7 @@ internal sealed partial class DeclarationInterpreter
 
     private void ValidateImperativeSelectorMethodBody(IMethodSymbol method)
     {
-        var syntax = method.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax(this.cancellationToken);
+        var syntax = RoslynSymbols.SingleDeclaration(method, this.cancellationToken);
         if (syntax is not MethodDeclarationSyntax)
         {
             return;
@@ -1303,7 +1303,7 @@ internal sealed partial class DeclarationInterpreter
         {
             var bindingAttr = method.GetAttributes().FirstOrDefault(a =>
                 a.AttributeClass is { } attrType && this.IsType(attrType, Routes + "BindingAttribute"));
-            if (bindingAttr?.ConstructorArguments.FirstOrDefault().Value is string bindingId)
+            if (RoslynSymbols.ConstructorValue(bindingAttr, 0) is string bindingId)
             {
                 return ServiceBuilder.DeclareBinding(
                     this.RegisterBinding(bindingId, new BindingImplementation.Named(method), ServiceRole.Coordinator, call),
@@ -1347,7 +1347,7 @@ internal sealed partial class DeclarationInterpreter
         {
             var bindingAttr = method.GetAttributes().FirstOrDefault(a =>
                 a.AttributeClass is { } attrType && this.IsType(attrType, Routes + "BindingAttribute"));
-            if (bindingAttr?.ConstructorArguments.FirstOrDefault().Value is string bindingId)
+            if (RoslynSymbols.ConstructorValue(bindingAttr, 0) is string bindingId)
             {
                 return ServiceBuilder.DeclareBinding(
                     this.RegisterBinding(bindingId, new BindingImplementation.Named(method), ServiceRole.Coordinator, call),
@@ -1509,7 +1509,7 @@ internal sealed partial class DeclarationInterpreter
         }
 
         if (unwrapped is not IPropertyReferenceOperation { Instance: null, Property: { } prop } ||
-            prop.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax(this.cancellationToken) is not PropertyDeclarationSyntax propSyntax)
+            RoslynSymbols.SingleDeclaration(prop, this.cancellationToken) is not PropertyDeclarationSyntax propSyntax)
         {
             return null;
         }
