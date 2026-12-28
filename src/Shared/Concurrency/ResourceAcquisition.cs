@@ -40,6 +40,9 @@ internal static class ResourceAcquisition
 
         internal T Transfer() => this.lease.Transfer();
 
+        /// <summary>Commit an acquisition after a composite owner has accepted this resource.</summary>
+        internal void CommitTo(object owner) => this.lease.TransferTo(owner);
+
         internal TOwner TransferTo<TOwner>(TOwner owner)
             where TOwner : notnull => this.lease.TransferTo(owner);
 
@@ -63,6 +66,9 @@ internal static class ResourceAcquisition
         internal T Value => this.lease.Value;
 
         internal T Transfer() => this.lease.Transfer();
+
+        /// <summary>Commit an acquisition after a composite owner has accepted this resource.</summary>
+        internal void CommitTo(object owner) => this.lease.TransferTo(owner);
 
         internal TOwner TransferTo<TOwner>(TOwner owner)
             where TOwner : notnull => this.lease.TransferTo(owner);

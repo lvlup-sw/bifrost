@@ -99,6 +99,30 @@ internal sealed class TrackedLoopOwner : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Waits for a free slot before a single producer starts another operation. A completed fault
+    /// stops admission and remains observable when the owner drains. The producer owns admission order.
+    /// </summary>
+    internal async ValueTask WaitForCapacityAsync(int capacity)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
+        Task<Task> next;
+        lock (this.gate)
+        {
+            ObjectDisposedException.ThrowIf(this.disposed, this);
+            this.loops.RemoveAll(static operation => operation.IsCompletedSuccessfully);
+            if (this.loops.Count < capacity)
+            {
+                return;
+            }
+
+            next = Task.WhenAny(this.loops);
+        }
+
+        var completed = await next;
+        await completed;
+    }
+
     /// <summary>Cancels the current generation and awaits completion of all tracked loops.</summary>
     /// <returns>A task that completes when every tracked loop has exited.</returns>
     public Task StopAsync()

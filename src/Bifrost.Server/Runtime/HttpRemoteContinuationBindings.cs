@@ -14,11 +14,12 @@ using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Threading.Channels;
 
-using Bifrost.Durable.Workflow;
 using Bifrost.Buffers;
 using Bifrost.Concurrency;
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
+using Bifrost.Conventions;
+using Bifrost.Durable.Workflow;
 
 namespace Bifrost.Server;
 
@@ -96,10 +97,9 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
         this.unaryTimeout = unaryTimeout;
     }
 
-    private HttpClient SelectHttpClient() =>
-        this.httpClients.Length == 1
-            ? this.httpClients[0]
-            : this.httpClients[(uint)Interlocked.Increment(ref this.clientStripeCursor) % (uint)this.httpClients.Length];
+    private uint NextClientStripe() => this.httpClients.Length == 1
+        ? 0
+        : (uint)Interlocked.Increment(ref this.clientStripeCursor) % (uint)this.httpClients.Length;
 
     internal long SentBatchCount => Interlocked.Read(ref this.sentBatchCount);
 
@@ -132,68 +132,11 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
             Rfc6901JsonPointer.ValidateSyntax(descriptor.InputJsonPointer);
         }
 
-        if (descriptor.FairnessKeyJsonPointer is not null)
-        {
-            Rfc6901JsonPointer.ValidateSyntax(descriptor.FairnessKeyJsonPointer);
-        }
-
-        JsonElement? preSerializedConstantInput = descriptor.ConstantInput switch
-        {
-            null => null,
-            JsonElement el => el.Clone(),
-            _ => JsonSerializer.SerializeToElement(descriptor.ConstantInput, WireOptions),
-        };
-        this.workflowStartDescriptors[(tenant, deploymentId, descriptor.WorkflowName, descriptor.WorkflowVersion)] =
-            new CachedWorkflowStartDescriptor(descriptor, preSerializedConstantInput);
-    }
-
-    internal bool TrySynthesizeWorkflowStart(
-        string tenant,
-        string deploymentId,
-        string workflowName,
-        int workflowVersion,
-        StateEnvelopeV1 initialState,
-        JsonElement validatedStatePayload,
-        out SpeculativeContinuationV1 continuation)
-    {
-        continuation = null!;
-        if (!this.workflowStartDescriptors.TryGetValue(
-                (tenant, deploymentId, workflowName, workflowVersion),
-                out var cached))
+        if (descriptor.FairnessKeyJsonPointer is { } fkPtr &&
+            (!Rfc6901JsonPointer.TryExtractScalarKey(validatedStatePayload, fkPtr, out fairnessKey) ||
+             string.IsNullOrWhiteSpace(fairnessKey)))
         {
             return false;
-        }
-
-        var descriptor = cached.Descriptor;
-        if (!string.Equals(initialState.SchemaId, descriptor.StateSchemaId, StringComparison.Ordinal) ||
-            initialState.SchemaVersion != descriptor.StateSchemaVersion)
-        {
-            return false;
-        }
-
-        object? requestPayload;
-        if (descriptor.InputJsonPointer is { } inputPtr)
-        {
-            if (!Rfc6901JsonPointer.TryEvaluate(validatedStatePayload, inputPtr, out JsonElement extractedInput))
-            {
-                return false;
-            }
-
-            requestPayload = extractedInput;
-        }
-        else
-        {
-            requestPayload = cached.PreSerializedConstantInput;
-        }
-
-        string? fairnessKey = null;
-        if (descriptor.FairnessKeyJsonPointer is { } fkPtr)
-        {
-            if (!Rfc6901JsonPointer.TryExtractScalarKey(validatedStatePayload, fkPtr, out fairnessKey) ||
-                string.IsNullOrWhiteSpace(fairnessKey))
-            {
-                return false;
-            }
         }
 
         int deadlineSeconds = descriptor.DefaultDeadlineSeconds is > 0 ? descriptor.DefaultDeadlineSeconds.Value : 3600;
@@ -356,7 +299,7 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
         {
             Interlocked.Increment(ref this.sentBatchCount);
             pooledBody.MarkSendStarted();
-            using var response = await this.SelectHttpClient().SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+            using var response = await this.httpClients[this.NextClientStripe()].SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
             pooledBody.MarkConfirmedConsumed();
             response.EnsureSuccessStatusCode();
             using var body = await BoundedStreamReader.ReadToPooledWriterAsync(response.Content, BoundedStreamReader.DefaultMaxBytes, deadline.Token);
@@ -446,35 +389,22 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
         CancellationToken token)
     {
         var batch = new List<PendingItem>(this.maxBatchSize);
-        var inFlight = new Task[MaxConcurrentInFlightBatchesPerLane];
-        Array.Fill(inFlight, Task.CompletedTask);
-        try
+        await using var inFlight = new TrackedLoopOwner();
+        using var pending = new PendingLane(reader);
+        while (await reader.WaitToReadAsync(CancellationToken.None))
         {
-            while (await reader.WaitToReadAsync(CancellationToken.None))
-            {
-                int slot = await AvailableSlotAsync(inFlight);
-                await this.FillBatchAsync(reader, batch, token);
-                inFlight[slot] = this.DispatchBindingBatchAsync(key, batch.ToArray(), token);
-            }
-        }
-        finally
-        {
-            RejectRemaining(reader);
-            await Task.WhenAll(inFlight);
+            await inFlight.WaitForCapacityAsync(MaxConcurrentInFlightBatchesPerLane);
+            await this.FillBatchAsync(reader, batch, token);
+            inFlight.TrackPending(this.DispatchBindingBatchAsync(key, batch.ToArray(), token));
         }
     }
 
-    private static async ValueTask<int> AvailableSlotAsync(Task[] inFlight)
+    /// <summary>Complete any unclaimed requests before the pump waits on active HTTP calls.</summary>
+    [ResourcePrimitive]
+    private readonly struct PendingLane(ChannelReader<PendingItem> reader) : IDisposable
     {
-        int slot = Array.FindIndex(inFlight, static task => task.IsCompleted);
-        if (slot < 0)
-        {
-            var completed = await Task.WhenAny(inFlight);
-            slot = Array.IndexOf(inFlight, completed);
-        }
-
-        await inFlight[slot];
-        return slot;
+        /// <inheritdoc/>
+        public void Dispose() => RejectRemaining(reader);
     }
 
     private async ValueTask FillBatchAsync(ChannelReader<PendingItem> reader, List<PendingItem> batch, CancellationToken token)
