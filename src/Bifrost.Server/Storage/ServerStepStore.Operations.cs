@@ -99,9 +99,16 @@ public static class MeteredHttpWorkerRegistration
         ArgumentNullException.ThrowIfNull(workers);
         ArgumentNullException.ThrowIfNull(resultType);
         workers.Services.AddHostedService<MeteredTransportStartup>();
-        return workers.BindResumable(job, operationPolicy, ExecuteAsync, ExecuteAsync);
+        var handler = new MeteredHandler<TRequest, TResult>(workers, operationPolicy, resultType);
+        return workers.BindResumable(job, operationPolicy, handler.ExecuteAsync, handler.ExecuteAsync);
+    }
 
-        async ValueTask<TResult> ExecuteAsync(IServiceProvider services, TRequest input, JobAttemptContext context, CancellationToken token)
+    private sealed class MeteredHandler<TRequest, TResult>(
+        DurableWorkerHandlerBuilder workers,
+        string operationPolicy,
+        JsonTypeInfo<TResult> resultType)
+    {
+        internal async ValueTask<TResult> ExecuteAsync(IServiceProvider services, TRequest input, JobAttemptContext context, CancellationToken token)
         {
             if (services.GetRequiredService<BifrostServerOptions>().HandlerTransportSigningKey.IsEmpty)
                 throw new InvalidOperationException("Remote operations require transport signing.");

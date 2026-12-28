@@ -9,9 +9,9 @@ using System.Data;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
+using Bifrost.Buffers;
 using Bifrost.Contracts.Generated;
 using Bifrost.Postgres;
 using Npgsql;
@@ -187,13 +187,7 @@ public sealed partial class ServerStepStore
     private readonly TimeProvider clock;
     private readonly ConcurrentDictionary<string, ActiveFetchAttempt> activeFetch = new(StringComparer.Ordinal);
 
-    internal ActiveFetchAttempt TrackFetch(string token, FetchHandlerBinding binding)
-    {
-        var attempt = new ActiveFetchAttempt(this, token, binding);
-        if (!binding.Callbacks || !this.activeFetch.TryAdd(token, attempt))
-            throw new InvalidOperationException("Fetch callbacks require a unique synchronous attempt.");
-        return attempt;
-    }
+    internal ActiveFetchAttempt TrackFetch(string token, FetchHandlerBinding binding) => new(this, token, binding);
 
     internal bool AdmitsCallback(string? query, bool hasBinding, string tenant, string token)
     {
@@ -205,14 +199,25 @@ public sealed partial class ServerStepStore
 
     // The endpoint check rejects misrouted requests. Only the ticket acquired
     // after token validation admits a write, through commit or rollback.
-    internal sealed class ActiveFetchAttempt(ServerStepStore store, string token, FetchHandlerBinding binding) : IAsyncDisposable
+    internal sealed class ActiveFetchAttempt : IAsyncDisposable
     {
         private readonly Lock gate = new();
+        private readonly ServerStepStore store;
+        private readonly string token;
         private int writers;
         private bool closed;
         private TaskCompletionSource? drained;
 
-        internal FetchHandlerBinding Binding { get; } = binding;
+        internal ActiveFetchAttempt(ServerStepStore store, string token, FetchHandlerBinding binding)
+        {
+            this.store = store;
+            this.token = token;
+            this.Binding = binding;
+            if (!binding.Callbacks || !store.activeFetch.TryAdd(token, this))
+                throw new InvalidOperationException("Fetch callbacks require a unique synchronous attempt.");
+        }
+
+        internal FetchHandlerBinding Binding { get; }
 
         internal IDisposable? TryEnter()
         {
@@ -231,7 +236,7 @@ public sealed partial class ServerStepStore
                 if (!this.closed)
                 {
                     this.closed = true;
-                    store.activeFetch.TryRemove(new KeyValuePair<string, ActiveFetchAttempt>(token, this));
+                    this.store.activeFetch.TryRemove(new KeyValuePair<string, ActiveFetchAttempt>(this.token, this));
                 }
 
                 if (this.writers == 0) return ValueTask.CompletedTask;
@@ -315,15 +320,14 @@ public sealed partial class ServerStepStore
             string? schemaId = PgRowReader.Over(reader).StringOrNull(1);
             bool metered = reader.GetBoolean(3);
             string rawJson = metered ? "true" : reader.GetString(2);
-            using var doc = JsonDocument.Parse(rawJson);
-            JsonElement cloned = doc.RootElement.Clone();
+            JsonElement value = DetachedJson.ParseElement(rawJson);
             entries.Add(new HandlerMemoEntryV1
             {
                 StepKey = stepKey,
                 Metered = metered ? true : null,
                 SchemaId = schemaId,
-                Digest = ComputePrefixedSha256(cloned),
-                Value = cloned,
+                Digest = ComputePrefixedSha256(value),
+                Value = value,
             });
         }
 
@@ -383,8 +387,7 @@ public sealed partial class ServerStepStore
         string storedText = reader.GetString(1);
         string? storedSchemaId = PgRowReader.Over(reader).StringOrNull(2);
         if (reader.GetBoolean(3)) return (LeaseFenceStatus.Forbidden, null, null);
-        using var parsed = JsonDocument.Parse(storedText);
-        return (LeaseFenceStatus.Applied, parsed.RootElement.Clone(), storedSchemaId);
+        return (LeaseFenceStatus.Applied, DetachedJson.ParseElement(storedText), storedSchemaId);
     }
 
     /// <summary>
@@ -413,8 +416,8 @@ public sealed partial class ServerStepStore
         }
 
         if (claims.MeteredLaunch.HasValue) return (LeaseFenceStatus.Forbidden, null);
-        Guid occurrenceId = DeriveDeterministicGuid("effect-scope", claims.Tenant, claims.EffectScope);
-        Guid caseId = DeriveDeterministicGuid("effect-case", claims.Tenant, occurrenceId.ToString("N"), request.EffectKey);
+        Guid occurrenceId = ServerIdentity.DeriveGuid("effect-scope", claims.Tenant, claims.EffectScope);
+        Guid caseId = ServerIdentity.DeriveGuid("effect-case", claims.Tenant, occurrenceId.ToString("N"), request.EffectKey);
         activity?.SetTag("bifrost.invocation.id", claims.InvocationId);
         activity?.SetTag("bifrost.work.id", claims.WorkId);
         activity?.SetTag("bifrost.effect.case.id", caseId);
@@ -497,7 +500,7 @@ public sealed partial class ServerStepStore
         bool sameResource = string.Equals(destination, request.Resource, StringComparison.Ordinal);
         if (!sameResource || !string.Equals(storedDigest, request.PayloadDigest, StringComparison.Ordinal))
         {
-            Guid conflictCaseId = DeriveDeterministicGuid(
+            Guid conflictCaseId = ServerIdentity.DeriveGuid(
                 "effect-conflict",
                 claims.Tenant,
                 caseId.ToString("N"),
@@ -535,8 +538,7 @@ public sealed partial class ServerStepStore
             object? recorded = null;
             if (!string.IsNullOrWhiteSpace(evidence))
             {
-                using var doc = JsonDocument.Parse(evidence);
-                recorded = doc.RootElement.Clone();
+                recorded = DetachedJson.ParseElement(evidence);
             }
 
             await FencedCommit.CommitOnceAsync(tx, cancellationToken);
@@ -592,7 +594,7 @@ public sealed partial class ServerStepStore
 
         if (existingInvocationId != claims.InvocationId || existingWorkId != claims.WorkId)
         {
-            Guid reenterConflictCaseId = DeriveDeterministicGuid(
+            Guid reenterConflictCaseId = ServerIdentity.DeriveGuid(
                 "effect-unconfirmed-reentry",
                 claims.Tenant,
                 caseId.ToString("N"),
@@ -649,8 +651,8 @@ public sealed partial class ServerStepStore
         }
 
         if (claims.MeteredLaunch.HasValue) return (LeaseFenceStatus.Forbidden, null);
-        Guid occurrenceId = DeriveDeterministicGuid("effect-scope", claims.Tenant, claims.EffectScope);
-        Guid caseId = DeriveDeterministicGuid("effect-case", claims.Tenant, occurrenceId.ToString("N"), request.EffectKey);
+        Guid occurrenceId = ServerIdentity.DeriveGuid("effect-scope", claims.Tenant, claims.EffectScope);
+        Guid caseId = ServerIdentity.DeriveGuid("effect-case", claims.Tenant, occurrenceId.ToString("N"), request.EffectKey);
         if (request.PermitId is not { Length: > 33 and <= 52 } permit || permit[32] != '.' ||
             !long.TryParse(permit.AsSpan(33), NumberStyles.None, CultureInfo.InvariantCulture, out long sendRevision) ||
             sendRevision <= 0 || permit != PermitId(caseId, sendRevision))
@@ -947,25 +949,6 @@ public sealed partial class ServerStepStore
     // A reopened send under the very same lease must still fence a delayed observation.
     private static string PermitId(Guid caseId, long revision) =>
         string.Create(CultureInfo.InvariantCulture, $"{caseId:N}.{revision}");
-
-    private static Guid DeriveDeterministicGuid(string domain, params ReadOnlySpan<string> parts)
-    {
-        using var incremental = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        incremental.AppendData(Encoding.UTF8.GetBytes(domain));
-        foreach (string part in parts)
-        {
-            incremental.AppendData([0]);
-            incremental.AppendData(Encoding.UTF8.GetBytes(part));
-        }
-
-        Span<byte> hash = stackalloc byte[32];
-        incremental.GetHashAndReset(hash);
-        Span<byte> guidBytes = stackalloc byte[16];
-        hash[..16].CopyTo(guidBytes);
-        guidBytes[6] = (byte)((guidBytes[6] & 0x0F) | 0x50);
-        guidBytes[8] = (byte)((guidBytes[8] & 0x3F) | 0x80);
-        return new Guid(guidBytes, bigEndian: true);
-    }
 
     // Signed Fetch claims require the live synchronous execution on the issuing host.
     private LeaseFenceStatus VerifyTokenClaims(

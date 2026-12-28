@@ -144,13 +144,7 @@ public sealed partial class OperationsStore
         {
             while (await rows.ReadAsync(token))
             {
-                if (items.Count == 0)
-                    for (int i = 0; i < counts.Length; i++) counts[i] = checked((int)rows.GetInt64(i + 4));
-                items.Add(new()
-                {
-                    WorkId = rows.GetGuid(0).ToString("D"), Scope = rows.GetString(1), Status = rows.GetString(2),
-                    Successor = PgRowReader.Over(rows).IsNull(3) ? null : rows.GetGuid(3).ToString("D"),
-                });
+                AppendQueueItem(items, counts, rows);
             }
         }
 
@@ -163,5 +157,16 @@ public sealed partial class OperationsStore
             Total = counts[0], Pending = counts[1], Succeeded = counts[2], UnsafeCount = counts[3], Denied = counts[4],
             Stale = counts[5], Skipped = counts[6], Items = items, Confirmation = batch?.ToString("D"),
         };
+
+        static void AppendQueueItem(List<QueueItemV1> items, int[] counts, NpgsqlDataReader rows)
+        {
+            if (items.Count == 0)
+                for (int i = 0; i < counts.Length; i++) counts[i] = checked((int)rows.GetInt64(i + 4));
+            items.Add(new()
+            {
+                WorkId = rows.GetGuid(0).ToString("D"), Scope = rows.GetString(1), Status = rows.GetString(2),
+                Successor = PgRowReader.Over(rows).IsNull(3) ? null : rows.GetGuid(3).ToString("D"),
+            });
+        }
     }
 }

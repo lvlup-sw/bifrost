@@ -15,10 +15,16 @@ public sealed record EventRoute(string Target, string Pattern)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(eventName);
         ArgumentNullException.ThrowIfNull(routes);
-        return routes.Where(route => route.Pattern.EndsWith('*')
-                ? eventName.StartsWith(route.Pattern[..^1], StringComparison.Ordinal)
-                : eventName == route.Pattern)
-            .Select(route => route.Target).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        var targets = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var route in routes)
+        {
+            bool matches = route.Pattern.EndsWith('*')
+                ? eventName.AsSpan().StartsWith(route.Pattern.AsSpan()[..^1], StringComparison.Ordinal)
+                : eventName == route.Pattern;
+            if (matches) targets.Add(route.Target);
+        }
+
+        return targets.ToArray();
     }
 }
 

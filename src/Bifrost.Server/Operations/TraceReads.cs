@@ -138,12 +138,22 @@ public sealed partial class OperationsStore
                 Branch = PgRowReader.Over(rows).StringOrNull(6),
                 LaunchId = PgRowReader.Over(rows).IsNull(7) ? null : rows.GetGuid(7).ToString("D"),
                 Attempt = rows.GetInt32(8), Failed = rows.GetBoolean(9),
-                MissingBinding = current is null || digest is null ? null :
-                    !current.Workers.Any(w => w.Handler == role && w.HandlerDigest == digest),
+                MissingBinding = IsMissingBinding(current, role, digest),
             });
         }
         while (await rows.ReadAsync(token));
 
         return trace;
+    }
+
+    private static bool? IsMissingBinding(ActivationManifest? current, string role, string? digest)
+    {
+        if (current is null || digest is null) return null;
+        foreach (var worker in current.Workers)
+        {
+            if (worker.Handler == role && worker.HandlerDigest == digest) return false;
+        }
+
+        return true;
     }
 }

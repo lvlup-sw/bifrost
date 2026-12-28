@@ -81,11 +81,22 @@ public sealed partial class OperationsStore
         this.queues[queue.Environment] = queue;
     }
 
-    private static NpgsqlCommand QueueSql(NpgsqlTransaction tx, string sql, params object[] args)
+    private static NpgsqlCommand QueueSql(NpgsqlTransaction tx, string sql, params object[] args) =>
+        BindQueueParameters(new NpgsqlCommand(sql, tx.Connection, tx), args);
+
+    private static NpgsqlCommand BindQueueParameters(NpgsqlCommand command, object[] args)
     {
-        var command = new NpgsqlCommand(sql, tx.Connection, tx);
-        foreach (var value in args) PgParamBuilder.For(command.Parameters).Dynamic(value);
-        return command;
+        try
+        {
+            var parameters = PgParamBuilder.For(command.Parameters);
+            foreach (var value in args) parameters.Dynamic(value);
+            return command;
+        }
+        catch
+        {
+            command.Dispose();
+            throw;
+        }
     }
 
     internal async Task<QueueResultV1?> QueueAsync(string tenant, string actor, QueueCommandV1 query,
@@ -168,14 +179,7 @@ public sealed partial class OperationsStore
                         paused=CASE $2 WHEN 'Pause' THEN true WHEN 'Resume' THEN false ELSE paused END,
                         label=coalesce(nullif($3,''),label) WHERE environment=$1
                     """, env, query.Action, query.Label ?? "");
-                try
-                {
-                    await change.ExecuteNonQueryAsync(token);
-                }
-                catch (PostgresException error) when (error.SqlState == PostgresErrorCodes.UniqueViolation)
-                {
-                    throw new ArgumentException("Name already in use.", nameof(query), error);
-                }
+                await ExecuteChangeAsync(token, change);
             }
             else
             {
@@ -192,5 +196,17 @@ public sealed partial class OperationsStore
         var result = await this.QueueResultAsync(tx, queue, query, batch, token);
         await FencedCommit.CommitOnceAsync(tx, token);
         return result;
+
+        static async ValueTask ExecuteChangeAsync(CancellationToken token, NpgsqlCommand change)
+        {
+            try
+            {
+                await change.ExecuteNonQueryAsync(token);
+            }
+            catch (PostgresException error) when (error.SqlState == PostgresErrorCodes.UniqueViolation)
+            {
+                throw new ArgumentException("Name already in use.", nameof(query), error);
+            }
+        }
     }
 }
