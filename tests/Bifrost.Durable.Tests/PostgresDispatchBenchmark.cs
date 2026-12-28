@@ -211,7 +211,7 @@ public sealed class PostgresDispatchBenchmark
             }
         }
 
-        static AllocationRequest? BurstRequest(int keys, string pool, DateTimeOffset deadline, int i)
+        static AllocationRequest BurstRequest(int keys, string pool, DateTimeOffset deadline, int i)
         {
             var request = new AllocationRequest("tenant", pool, 1, Guid.NewGuid(), pool, $"op-{i}", "{}", deadline)
             {

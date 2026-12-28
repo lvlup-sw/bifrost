@@ -118,7 +118,7 @@ public sealed class StoreCostQualificationTests
             }
         }
 
-        static double[]? MetricRatios(JsonElement[] pairs, int phase, string metric)
+        static double[] MetricRatios(JsonElement[] pairs, int phase, string metric)
         {
             double Value(JsonElement item) => metric == "p95" ? item.GetProperty(metric).GetDouble()
                 : item.GetProperty("phases")[phase].GetProperty(metric).GetDouble();

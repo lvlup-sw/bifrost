@@ -649,7 +649,7 @@ public sealed partial class WorkflowCoordinatorTests
         static async ValueTask ExecutePosCmdAsync(
             CancellationToken ct,
             string schema,
-            WorkflowRunIdentity? run,
+            WorkflowRunIdentity run,
             NpgsqlDataSource dataSource,
             WorkflowConnectionScope snapConnScope)
         {
