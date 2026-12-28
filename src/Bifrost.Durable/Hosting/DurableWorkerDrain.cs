@@ -1,5 +1,6 @@
 using Bifrost.Concurrency;
 using Bifrost.Conventions;
+using Bifrost.Execution;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -9,7 +10,7 @@ namespace Bifrost.Durable.Hosting;
 public sealed class DurableWorkerDrain : IDisposable
 {
     private readonly CancellationTokenSource stop = new();
-    private readonly GraceCutoffSource cutoff = new();
+    private readonly DeadlineScope.Cutoff cutoff = new();
     private readonly CancellationTokenRegistration registration;
     private readonly TimeSpan grace;
     private readonly WorkerDependency[] dependencies;
@@ -291,20 +292,6 @@ public sealed class DurableWorkerDrain : IDisposable
         }
     }
 
-    [ResourcePrimitive]
-    private sealed class GraceCutoffSource : IDisposable
-    {
-        private readonly CancellationTokenSource cts = new();
-
-        public CancellationToken Token => this.cts.Token;
-
-        public void Arm(TimeSpan grace) => this.cts.CancelAfter(grace);
-
-        public void CancelNow() => this.cts.Cancel();
-
-        public void Dispose() => this.cts.Dispose();
-    }
-
     /// <inheritdoc />
     public void Dispose()
     {
@@ -329,7 +316,7 @@ public static class DurableWorkerDrainRegistration
         ArgumentOutOfRangeException.ThrowIfGreaterThan(grace, TimeSpan.FromMilliseconds(int.MaxValue));
         if (services.Any(s => s.ServiceType == typeof(DurableWorkerDrain)))
             throw new InvalidOperationException("Register one grace period per host.");
-        return services.AddSingleton(provider => new DurableWorkerDrain(grace, provider.GetService<IHostApplicationLifetime>(),
-            provider.GetServices<WorkerDependency>()));
+        return services.AddSingleton(ServiceFactory.Bind(grace, static (provider, period) =>
+            new DurableWorkerDrain(period, provider.GetService<IHostApplicationLifetime>(), provider.GetServices<WorkerDependency>())));
     }
 }

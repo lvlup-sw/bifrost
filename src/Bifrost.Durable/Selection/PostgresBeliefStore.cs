@@ -7,6 +7,7 @@
 using System.Data;
 
 using Bifrost.Abstractions;
+using Bifrost.Execution;
 using Bifrost.Postgres;
 using Bifrost.Primitives;
 using Bifrost.Schema;
@@ -40,7 +41,7 @@ public static class PostgresBeliefStoreRegistration
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(dataSource);
-        services.TryAddSingleton(_ => new PostgresBeliefStore(dataSource));
+        services.TryAddSingleton(ServiceFactory.Bind(dataSource, static (_, source) => new PostgresBeliefStore(source)));
         services.Replace(ServiceDescriptor.Singleton<IBeliefStore>(provider => provider.GetRequiredService<PostgresBeliefStore>()));
         return services;
     }
