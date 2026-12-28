@@ -1,4 +1,5 @@
 using Bifrost.Contracts;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Npgsql;
@@ -35,17 +36,18 @@ internal static class KeyedRenewal
         }
         var keyed = await Issue(keyedReceipt,7000);
         var other = await Issue(plainReceipt,7001);
-        await using var read = new NpgsqlConnection(database);
-        await read.OpenAsync(ct);
+        await using var readScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(database, ct);
+        var read = readScope.Connection;
         async Task<DateTime> Expiry(SupervisedClaim claim)
         {
             await using var cmd = new NpgsqlCommand("SELECT lease_expires_at FROM bifrost_allocation.intent WHERE work_id=$1 AND lease_id=$2",read);
-            cmd.Parameters.AddWithValue(claim.WorkId);
-            cmd.Parameters.AddWithValue(claim.LeaseId);
+            PgParamBuilder.For(cmd.Parameters)
+                .Uuid(claim.WorkId)
+                .Uuid(claim.LeaseId);
             return (DateTime)(await cmd.ExecuteScalarAsync(ct))!;
         }
-        await using var connection = new NpgsqlConnection(database);
-        await connection.OpenAsync(ct);
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(database, ct);
+        var connection = connectionScope.Connection;
         async Task<NpgsqlTransaction> Lock()
         {
             var tx=await connection.BeginTransactionAsync(ct);
@@ -79,8 +81,9 @@ internal static class KeyedRenewal
             var old=supervisor.AdvanceAsync(keyed,ct);
             await Task.Delay(150,ct);
             await using var expire=new NpgsqlCommand("UPDATE bifrost_allocation.intent SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE work_id=$1 AND lease_id=$2",read);
-            expire.Parameters.AddWithValue(keyed.WorkId);
-            expire.Parameters.AddWithValue(keyed.LeaseId);
+            PgParamBuilder.For(expire.Parameters)
+                .Uuid(keyed.WorkId)
+                .Uuid(keyed.LeaseId);
             if(await expire.ExecuteNonQueryAsync(ct)!=1 ||
                 (await old.WaitAsync(TimeSpan.FromSeconds(3),ct)).Disposition!=SupervisorDisposition.LeaseLost)
                 throw new InvalidOperationException("The expired owner waited for release or resurrected its lease.");

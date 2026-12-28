@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Bifrost.Contracts;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Npgsql;
@@ -28,23 +29,34 @@ internal sealed class HandlerReentry(string database, string activation) : IWork
     {
         if(previous.Input.GetInt32()==8001) return false;
         await using var check=new NpgsqlCommand("SELECT EXISTS(SELECT FROM public.reentry_provider WHERE work=$1 AND effect=$2 AND last_launch=$3 AND allowed)",context.Transaction.Connection,context.Transaction);
-        check.Parameters.AddWithValue(claim.WorkId);check.Parameters.AddWithValue(previous.EffectId);check.Parameters.AddWithValue(previous.LaunchId);
+        PgParamBuilder.For(check.Parameters)
+            .Uuid(claim.WorkId)
+            .Uuid(previous.EffectId)
+            .Uuid(previous.LaunchId);
         return await check.ExecuteScalarAsync(ct) is true;
     }
     internal async Task RevokeAtAcceptanceAsync(SupervisedClaim claim, Guid launch, CancellationToken ct)
     {
-        await using var conn=new NpgsqlConnection(database);await conn.OpenAsync(ct);
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(database, ct);
+        var conn = connScope.Connection;
         await using var revoke=new NpgsqlCommand("UPDATE public.reentry_provider SET allowed=false, revoked_once=true WHERE work=$1 AND launch<>$2 AND input=8002 AND NOT revoked_once",conn);
-        revoke.Parameters.AddWithValue(claim.WorkId);revoke.Parameters.AddWithValue(launch);await revoke.ExecuteNonQueryAsync(ct);
+        PgParamBuilder.For(revoke.Parameters)
+            .Uuid(claim.WorkId)
+            .Uuid(launch);await revoke.ExecuteNonQueryAsync(ct);
     }
     private async ValueTask<int> First(IServiceProvider _,int input,JobAttemptContext attempt,CancellationToken ct)
     {
         if(attempt.PreviousYield.HasValue || attempt.DurableProgress is not {Attempt:1,FailureCount:0,WaitCount:0,ExternalDeadline:not null})
             throw new InvalidOperationException("Invalid original handler context.");
-        await using var conn=new NpgsqlConnection(database);await conn.OpenAsync(ct);
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(database, ct);
+        var conn = connScope.Connection;
         await using var issue=new NpgsqlCommand("INSERT INTO public.reentry_provider(work,effect,launch,last_launch,horizon,input) VALUES($1,$2,$3,$3,$4,$5)",conn);
-        issue.Parameters.AddWithValue(attempt.WorkId);issue.Parameters.AddWithValue(attempt.EffectId);issue.Parameters.AddWithValue(attempt.AttemptId);
-        issue.Parameters.AddWithValue(attempt.DurableProgress.ExternalDeadline.Value);issue.Parameters.AddWithValue(input);await issue.ExecuteNonQueryAsync(ct);
+        PgParamBuilder.For(issue.Parameters)
+            .Uuid(attempt.WorkId)
+            .Uuid(attempt.EffectId)
+            .Uuid(attempt.AttemptId)
+            .TimestampTz(attempt.DurableProgress.ExternalDeadline.Value)
+            .Int(input);await issue.ExecuteNonQueryAsync(ct);
         entered.TrySetResult();
         await release.Task.WaitAsync(ct);
         return -input;
@@ -53,17 +65,23 @@ internal sealed class HandlerReentry(string database, string activation) : IWork
     {
         if(attempt.DurableProgress is not {FailureCount:0,WaitCount: >=1 and <=3,ExternalDeadline:not null} progress || progress.Attempt!=progress.WaitCount+1 || attempt.PreviousYield is not {} previous ||
             attempt.AttemptId==previous)throw new InvalidOperationException("Missing original effect, counters or fresh handler fence.");
-        await using var conn=new NpgsqlConnection(database);await conn.OpenAsync(ct);
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(database, ct);
+        var conn = connScope.Connection;
         await using var observe=new NpgsqlCommand("UPDATE public.reentry_provider SET polls=polls+1,last_launch=$5 WHERE work=$1 AND effect=$2 AND last_launch=$3 AND horizon=$4 AND polls=$6",conn);
-        observe.Parameters.AddWithValue(attempt.WorkId);observe.Parameters.AddWithValue(attempt.EffectId);observe.Parameters.AddWithValue(previous);
-        observe.Parameters.AddWithValue(attempt.DurableProgress.ExternalDeadline.Value);
-        observe.Parameters.AddWithValue(attempt.AttemptId);observe.Parameters.AddWithValue((int)progress.WaitCount-1);
+        PgParamBuilder.For(observe.Parameters)
+            .Uuid(attempt.WorkId)
+            .Uuid(attempt.EffectId)
+            .Uuid(previous)
+            .TimestampTz(attempt.DurableProgress.ExternalDeadline.Value)
+            .Uuid(attempt.AttemptId)
+            .Int((int)progress.WaitCount-1);
         if(await observe.ExecuteNonQueryAsync(ct)!=1)throw new InvalidOperationException("An effect query lost its original identity or ran twice.");
         return input==8000 && progress.WaitCount<3 ? -input : input;
     }
     internal static async Task VerifyAsync(string database,JobHandle<int,int> job,string activation,Hosts hosts,CancellationToken ct)
     {
-        await using var conn=new NpgsqlConnection(database);await conn.OpenAsync(ct);
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(database, ct);
+        var conn = connScope.Connection;
         await using(var setup=new NpgsqlCommand("CREATE TABLE public.reentry_provider(work uuid primary key,effect uuid unique not null,launch uuid unique not null,last_launch uuid unique not null,horizon timestamptz not null,polls int not null default 0,input int not null,allowed boolean not null default true,revoked_once boolean not null default false)",conn))
             await setup.ExecuteNonQueryAsync(ct);
         var origin=new HandlerReentry(database,activation);

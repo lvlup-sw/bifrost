@@ -69,17 +69,11 @@ public static class LocalTraceHost
                 }
 
                 var capturedIdentity = (captured.Workflow, captured.NodeKey);
-                if (node.Operation is not null)
-                {
-                    operations.GetOrAdd(capturedIdentity, _ => new()).Enqueue(context.Operation.Value);
-                }
+                HandleProcessJob(operations, node, context, capturedIdentity);
 
-                if (document.Gates.TryGetValue(input.ToString(System.Globalization.CultureInfo.InvariantCulture), out int gate))
-                {
-                    await bindings.WhenFoldsAsync(gate, token);
-                }
+                await CheckGatesAsync(document, bindings, input, token);
 
-                int index = cursors.AddOrUpdate(capturedIdentity, 0, (_, value) => value + 1);
+                var index = ProcessJob(cursors, capturedIdentity);
                 if ((!document.Script.TryGetValue(captured.Workflow + "." + captured.NodeKey, out var steps)
                     && !document.Script.TryGetValue(captured.NodeKey, out steps))
                     || index >= steps.Length)
@@ -125,23 +119,7 @@ public static class LocalTraceHost
         var scope = new LocalWorkflowScope { Tenant = "trace-tenant", Scope = "trace-" + document.Name };
         foreach (var (signalKey, signal) in document.Signals.Where(s => s.Value.StartsWith("deliver:", StringComparison.Ordinal)))
         {
-            int dot = signalKey.IndexOf('.', StringComparison.Ordinal);
-            var (signalWorkflow, signalNode) = dot >= 0
-                ? (signalKey[..dot], nodes[(signalKey[..dot], signalKey[(dot + 1)..])])
-                : nodes.TryGetValue((document.Workflow, signalKey), out var rootSignalNode) && rootSignalNode.SignalName is not null
-                    ? (document.Workflow, rootSignalNode)
-                    : signalNodes.Single(entry => entry.Node.Key == signalKey);
-            string signalName = signalNode.SignalName ?? throw new InvalidOperationException("Signal node must declare a SignalName.");
-            long payload = long.Parse(signal.AsSpan(8), System.Globalization.CultureInfo.InvariantCulture);
-            var delivery = await runner.DeliverSignalJsonAsync(
-                scope,
-                new WorkflowSignal { Name = signalName, PayloadSchema = TraceProgramBuilder.NumberSchema, DeliveryKey = $"delivery-{signalWorkflow}-{signalNode.Key}" },
-                JsonSerializer.SerializeToElement(payload),
-                cancellationToken);
-            if (delivery.Disposition != LocalSignalDeliveryDisposition.Buffered)
-            {
-                throw new InvalidOperationException("The trace expects an early signal to be buffered.");
-            }
+            await DeliverSignalAsync(document, cancellationToken, nodes, signalNodes, runner, scope, signalKey, signal);
         }
 
         var running = runner.RunJsonAsync(
@@ -161,7 +139,7 @@ public static class LocalTraceHost
                 }
 
                 await armed;
-                clock.Advance(TimeSpan.FromSeconds(nodes.Values.Where(n => n.TimeoutSeconds > 0).Max(n => n.TimeoutSeconds) + 1));
+                AdvancePastLastTimeout(nodes, clock);
             }
         }
 
@@ -188,6 +166,69 @@ public static class LocalTraceHost
             ],
             RolledBack = result.RolledBack,
         };
+
+        static int ProcessJob(
+            ConcurrentDictionary<(string Workflow, string Node), int> cursors,
+            (string Workflow, string NodeKey) capturedIdentity)
+        {
+            int index = cursors.AddOrUpdate(capturedIdentity, 0, (_, value) => value + 1);
+
+            return index;
+        }
+
+        static void HandleProcessJob(
+            ConcurrentDictionary<(string Workflow, string Node), ConcurrentQueue<string>> operations,
+            TraceNode node,
+            JobAttemptContext context,
+            (string Workflow, string NodeKey) capturedIdentity)
+        {
+            if (node.Operation is not null)
+            {
+                operations.GetOrAdd(capturedIdentity, _ => new()).Enqueue(context.Operation.Value);
+            }
+        }
+
+        static async ValueTask CheckGatesAsync(TraceDocument document, TraceBindings bindings, int input, CancellationToken token)
+        {
+            if (document.Gates.TryGetValue(input.ToString(System.Globalization.CultureInfo.InvariantCulture), out int gate))
+            {
+                await bindings.WhenFoldsAsync(gate, token);
+            }
+        }
+
+        static void AdvancePastLastTimeout(Dictionary<(string Workflow, string Key), TraceNode> nodes, TraceClock clock)
+        {
+            clock.Advance(TimeSpan.FromSeconds(nodes.Values.Where(n => n.TimeoutSeconds > 0).Max(n => n.TimeoutSeconds) + 1));
+        }
+
+        static async ValueTask DeliverSignalAsync(
+            TraceDocument document,
+            CancellationToken cancellationToken,
+            Dictionary<(string Workflow, string Key), TraceNode> nodes,
+            (string Workflow, TraceNode Node)[] signalNodes,
+            LocalWorkflowRunner runner,
+            LocalWorkflowScope scope,
+            string signalKey,
+            string signal)
+        {
+            int dot = signalKey.IndexOf('.', StringComparison.Ordinal);
+            var (signalWorkflow, signalNode) = dot >= 0
+                ? (signalKey[..dot], nodes[(signalKey[..dot], signalKey[(dot + 1)..])])
+                : nodes.TryGetValue((document.Workflow, signalKey), out var rootSignalNode) && rootSignalNode.SignalName is not null
+                    ? (document.Workflow, rootSignalNode)
+                    : signalNodes.Single(entry => entry.Node.Key == signalKey);
+            string signalName = signalNode.SignalName ?? throw new InvalidOperationException("Signal node must declare a SignalName.");
+            long payload = long.Parse(signal.AsSpan(8), System.Globalization.CultureInfo.InvariantCulture);
+            var delivery = await runner.DeliverSignalJsonAsync(
+                scope,
+                new WorkflowSignal { Name = signalName, PayloadSchema = TraceProgramBuilder.NumberSchema, DeliveryKey = $"delivery-{signalWorkflow}-{signalNode.Key}" },
+                JsonSerializer.SerializeToElement(payload),
+                cancellationToken);
+            if (delivery.Disposition != LocalSignalDeliveryDisposition.Buffered)
+            {
+                throw new InvalidOperationException("The trace expects an early signal to be buffered.");
+            }
+        }
     }
 }
 
@@ -215,16 +256,21 @@ internal sealed class TraceClock(FakeTimeProvider inner) : TimeProvider
         {
             lock (this.gate)
             {
-                this.armed++;
-                foreach (var waiter in this.waiters.Where(w => w.Count <= this.armed).ToArray())
-                {
-                    this.waiters.Remove(waiter);
-                    waiter.Ready.TrySetResult();
-                }
+                UpdateLockedState();
             }
         }
 
         return timer;
+
+        void UpdateLockedState()
+        {
+            this.armed++;
+            foreach (var waiter in this.waiters.Where(w => w.Count <= this.armed).ToArray())
+            {
+                this.waiters.Remove(waiter);
+                waiter.Ready.TrySetResult();
+            }
+        }
     }
 
     public void Advance(TimeSpan by) => inner.Advance(by);

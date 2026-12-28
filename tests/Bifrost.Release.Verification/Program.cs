@@ -51,48 +51,7 @@ internal static class Program
             var temp = Directory.CreateTempSubdirectory();
             try
             {
-                string? first = null;
-                foreach (var item in profile.Value.EnumerateArray())
-                {
-                    var id = item.GetProperty("id").GetString()!;
-                    Require(id.StartsWith("LevelUp.Bifrost", StringComparison.Ordinal) || id == Release.Program.ContractsPackage,
-                        "The release roster contains a package outside the Bifrost family.");
-                    var kind = item.GetProperty("kind").GetString()!;
-                    var path = kind == "npm" ? WriteNpm(temp, id) : WriteNuget(temp, id, kind);
-                    if (kind == "nuget")
-                    {
-                        first ??= path;
-                    }
-
-                    Require(names.Add(Path.GetFileName(path)), "Release profiles overlap.");
-                }
-
-                var tag = profile.Name switch
-                {
-                    "product" => "v" + Version,
-                    "bifrost-contracts" => "bifrost-contracts-v" + Version,
-                    _ => throw new InvalidOperationException("Unknown profile."),
-                };
-                string[] options = ["--profile", profile.Name, "--tag", tag, "--directory", temp.FullName, "--commit", Revision];
-                Require(Release.Program.Main(["record", .. options]) == 0, "Record failed.");
-                Require(Release.Program.Main(["verify", .. options]) == 0, "Certified archives failed verification.");
-                if (profile.Name == "product")
-                {
-                    VerifySdkArchiveGate(temp, options);
-                }
-
-                SurvivorChecks.Verify(profile.Name, tag, temp);
-                Require(Release.Program.Main(["record", .. options]) == 1, "Record overwrote a certified manifest.");
-                using (var archive = ZipFile.Open(first!, ZipArchiveMode.Update))
-                {
-                    var entry = archive.GetEntry("content.txt")!;
-                    entry.Delete();
-                    using var writer = new StreamWriter(archive.CreateEntry("content.txt", CompressionLevel.NoCompression).Open());
-                    writer.Write("other");
-                }
-
-                Require(Release.Program.Main(["verify", .. options]) == 1, "Substituted archive verified.");
-                VerifyMultiRingLicenseGates(profile.Name, tag, temp);
+                ProcessProfile(names, profile, temp);
             }
             finally
             {
@@ -104,6 +63,52 @@ internal static class Program
         VerifySdkProbe();
         Require(Release.Program.Main(["version", "product", "contracts-v1.2.3"]) == 1, "Accepted foreign tag.");
         Require(Release.Program.Main(["version", "bifrost-contracts", "bifrost-contracts-v1.2.3-01"]) == 1, "Accepted leading-zero prerelease.");
+
+        static void ProcessProfile(HashSet<string> names, JsonProperty profile, DirectoryInfo temp)
+        {
+            string? first = null;
+            foreach (var item in profile.Value.EnumerateArray())
+            {
+                var id = item.GetProperty("id").GetString()!;
+                Require(id.StartsWith("LevelUp.Bifrost", StringComparison.Ordinal) || id == Release.Program.ContractsPackage,
+                    "The release roster contains a package outside the Bifrost family.");
+                var kind = item.GetProperty("kind").GetString()!;
+                var path = kind == "npm" ? WriteNpm(temp, id) : WriteNuget(temp, id, kind);
+                if (kind == "nuget")
+                {
+                    first ??= path;
+                }
+
+                Require(names.Add(Path.GetFileName(path)), "Release profiles overlap.");
+            }
+
+            var tag = profile.Name switch
+            {
+                "product" => "v" + Version,
+                "bifrost-contracts" => "bifrost-contracts-v" + Version,
+                _ => throw new InvalidOperationException("Unknown profile."),
+            };
+            string[] options = ["--profile", profile.Name, "--tag", tag, "--directory", temp.FullName, "--commit", Revision];
+            Require(Release.Program.Main(["record", .. options]) == 0, "Record failed.");
+            Require(Release.Program.Main(["verify", .. options]) == 0, "Certified archives failed verification.");
+            if (profile.Name == "product")
+            {
+                VerifySdkArchiveGate(temp, options);
+            }
+
+            SurvivorChecks.Verify(profile.Name, tag, temp);
+            Require(Release.Program.Main(["record", .. options]) == 1, "Record overwrote a certified manifest.");
+            using (var archive = ZipFile.Open(first!, ZipArchiveMode.Update))
+            {
+                var entry = archive.GetEntry("content.txt")!;
+                entry.Delete();
+                using var writer = new StreamWriter(archive.CreateEntry("content.txt", CompressionLevel.NoCompression).Open());
+                writer.Write("other");
+            }
+
+            Require(Release.Program.Main(["verify", .. options]) == 1, "Substituted archive verified.");
+            VerifyMultiRingLicenseGates(profile.Name, tag, temp);
+        }
     }
 
     // Restore clean roster first, then test negative core & client license mismatches against both record and verify.

@@ -55,6 +55,30 @@ internal static class ServerRecoveryRehearsal
 
         try
         {
+            await HandleInitializeNodeAsync(root, step1RunsByScope, step2MemoRunsByScope, harness);
+        }
+        finally
+        {
+            NpgsqlConnection.ClearAllPools();
+            foreach (string node in new[] { "restored", "primary" })
+            {
+                if (!File.Exists(Path.Combine(node, "postmaster.pid")))
+                {
+                    continue;
+                }
+
+                Run("pg_ctl", "-D", node, "-m", "immediate", "-w", "stop");
+            }
+
+            Directory.SetCurrentDirectory("/tmp");
+        }
+
+        static async ValueTask HandleInitializeNodeAsync(
+            string root,
+            ConcurrentDictionary<string, int> step1RunsByScope,
+            ConcurrentDictionary<string, int> step2MemoRunsByScope,
+            ServerLeaseFaultHarness harness)
+        {
             InitializeNode("primary", 5571, $"""
                 archive_mode = on
                 archive_command = '{Hook} publish {root}/wal "%f" "%p"'
@@ -208,19 +232,6 @@ internal static class ServerRecoveryRehearsal
 
             Console.WriteLine($"Verified physical PITR of Bifrost.Server at {targetLsn} with zero forked cursors, zero lost steps, and inline memo replay.");
         }
-        finally
-        {
-            NpgsqlConnection.ClearAllPools();
-            foreach (string node in new[] { "restored", "primary" })
-            {
-                if (File.Exists(Path.Combine(node, "postmaster.pid")))
-                {
-                    Run("pg_ctl", "-D", node, "-m", "immediate", "-w", "stop");
-                }
-            }
-
-            Directory.SetCurrentDirectory("/tmp");
-        }
     }
 
     private static async Task VerifyPrimaryFailoverAsync()
@@ -233,6 +244,30 @@ internal static class ServerRecoveryRehearsal
         var harness = new ServerLeaseFaultHarness();
 
         try
+        {
+            await HandleInitializeNodeAsync(root, step1RunsByScope, step2MemoRunsByScope, harness);
+        }
+        finally
+        {
+            NpgsqlConnection.ClearAllPools();
+            foreach (string node in new[] { "standby", "primary" })
+            {
+                if (!File.Exists(Path.Combine(node, "postmaster.pid")))
+                {
+                    continue;
+                }
+
+                Run("pg_ctl", "-D", node, "-m", "immediate", "-w", "stop");
+            }
+
+            Directory.SetCurrentDirectory("/tmp");
+        }
+
+        static async ValueTask HandleInitializeNodeAsync(
+            string root,
+            ConcurrentDictionary<string, int> step1RunsByScope,
+            ConcurrentDictionary<string, int> step2MemoRunsByScope,
+            ServerLeaseFaultHarness harness)
         {
             InitializeNode("primary", 5573, """
                 wal_level = replica
@@ -334,19 +369,6 @@ internal static class ServerRecoveryRehearsal
             }
 
             Console.WriteLine("Verified synchronous pg_promote primary failover of Bifrost.Server with zero forked cursors, zero lost steps, and inline memo replay.");
-        }
-        finally
-        {
-            NpgsqlConnection.ClearAllPools();
-            foreach (string node in new[] { "standby", "primary" })
-            {
-                if (File.Exists(Path.Combine(node, "postmaster.pid")))
-                {
-                    Run("pg_ctl", "-D", node, "-m", "immediate", "-w", "stop");
-                }
-            }
-
-            Directory.SetCurrentDirectory("/tmp");
         }
     }
 

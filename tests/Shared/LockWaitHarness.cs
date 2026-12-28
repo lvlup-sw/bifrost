@@ -1,5 +1,6 @@
 using System.Globalization;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Tests.Shared;
@@ -243,7 +244,8 @@ internal static class LockWaitHarness
     /// <returns>The database time.</returns>
     public static async Task<DateTimeOffset> DatabaseTimeAsync(string connectionString, CancellationToken cancellationToken = default)
     {
-        await using NpgsqlConnection connection = await OpenAsync(connectionString, cancellationToken);
+        await using var connectionScope = await OpenAsync(connectionString, cancellationToken);
+        var connection = connectionScope.Connection;
         return await DatabaseTimeAsync(connection, cancellationToken);
     }
 
@@ -267,8 +269,10 @@ internal static class LockWaitHarness
 
         TimeSpan deadline = TestTiming.Deadline(lockWaitCase.PhaseDeadline);
         using CancellationTokenSource writeCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        await using NpgsqlConnection observer = await OpenAsync(lockWaitCase.ConnectionString, cancellationToken);
-        await using NpgsqlConnection holder = await OpenAsync(lockWaitCase.ConnectionString, cancellationToken);
+        await using var observerScope = await OpenAsync(lockWaitCase.ConnectionString, cancellationToken);
+        var observer = observerScope.Connection;
+        await using var holderScope = await OpenAsync(lockWaitCase.ConnectionString, cancellationToken);
+        var holder = holderScope.Connection;
         await using NpgsqlTransaction holderTransaction = await holder.BeginTransactionAsync(cancellationToken);
         Task<TOutcome>? write = null;
         bool holderEnded = false;
@@ -312,7 +316,7 @@ internal static class LockWaitHarness
             holderEnded = true;
             if (lockWaitCase.Release == LockWaitRelease.Commit)
             {
-                await holderTransaction.CommitAsync(cancellationToken);
+                await FencedCommit.CommitOnceAsync(holderTransaction, cancellationToken);
             }
             else
             {
@@ -362,8 +366,10 @@ internal static class LockWaitHarness
         ArgumentNullException.ThrowIfNull(interleaving);
         TimeSpan deadline = TestTiming.Deadline(interleaving.PhaseDeadline);
         using CancellationTokenSource writeCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        await using NpgsqlConnection observer = await OpenAsync(interleaving.ConnectionString, cancellationToken);
-        await using NpgsqlConnection holder = await OpenAsync(interleaving.ConnectionString, cancellationToken);
+        await using var observerScope = await OpenAsync(interleaving.ConnectionString, cancellationToken);
+        var observer = observerScope.Connection;
+        await using var holderScope = await OpenAsync(interleaving.ConnectionString, cancellationToken);
+        var holder = holderScope.Connection;
         await using NpgsqlTransaction holderTransaction = await holder.BeginTransactionAsync(cancellationToken);
         Task<string>? first = null;
         Task<string>? second = null;
@@ -382,7 +388,7 @@ internal static class LockWaitHarness
             holderEnded = true;
             if (interleaving.Release == LockWaitRelease.Commit)
             {
-                await holderTransaction.CommitAsync(cancellationToken);
+                await FencedCommit.CommitOnceAsync(holderTransaction, cancellationToken);
             }
             else
             {
@@ -408,16 +414,21 @@ internal static class LockWaitHarness
             await AbandonAsync(holderTransaction, holderEnded, first, writeCancellation, follower: null);
             if (second is not null)
             {
-                try
-                {
-                    await second.WaitAsync(CleanupDeadline, CancellationToken.None);
-                }
-                catch (Exception)
-                {
-                }
+                await HandleWaitAsync(second);
             }
 
             throw;
+        }
+
+        static async ValueTask HandleWaitAsync(Task<string> second)
+        {
+            try
+            {
+                await second.WaitAsync(CleanupDeadline, CancellationToken.None);
+            }
+            catch (Exception)
+            {
+            }
         }
     }
 
@@ -435,6 +446,24 @@ internal static class LockWaitHarness
         using CancellationTokenSource phase = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         phase.CancelAfter(deadline);
         try
+        {
+            return await HandleBlockedByAsync(name, which, observer, holderProcessId, statement, exclude, write, phase);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new LockWaitNotObservedException(
+                $"{name}: no session that runs \"{statement}\" was blocked by session {holderProcessId} within {deadline}. {Describe(write)}");
+        }
+
+        static async ValueTask<int> HandleBlockedByAsync(
+            string name,
+            string which,
+            NpgsqlConnection observer,
+            int holderProcessId,
+            string statement,
+            int exclude,
+            Task<string> write,
+            CancellationTokenSource phase)
         {
             while (true)
             {
@@ -456,11 +485,6 @@ internal static class LockWaitHarness
                 await Task.Delay(PollInterval, phase.Token);
             }
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            throw new LockWaitNotObservedException(
-                $"{name}: no session that runs \"{statement}\" was blocked by session {holderProcessId} within {deadline}. {Describe(write)}");
-        }
     }
 
     private static async Task<IReadOnlyList<int>> ObserveSecondWriteAsync(
@@ -481,6 +505,21 @@ internal static class LockWaitHarness
         phase.CancelAfter(deadline);
         try
         {
+            return await ProcessIntAsync(interleaving, observer, firstProcessId, write, phase);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new LockWaitNotObservedException(
+                $"{interleaving.Name}: no session that runs \"{interleaving.SecondStatement}\" was seen blocked within {deadline}. {Describe(write)}");
+        }
+
+        static async ValueTask<IReadOnlyList<int>> ProcessIntAsync(
+            LockInterleavingCase interleaving,
+            NpgsqlConnection observer,
+            int firstProcessId,
+            Task<string> write,
+            CancellationTokenSource phase)
+        {
             while (true)
             {
                 await using (NpgsqlCommand command = new(
@@ -489,8 +528,9 @@ internal static class LockWaitHarness
                     "AND position(@statement::text in query) > 0 ORDER BY pid LIMIT 1",
                     observer))
                 {
-                    command.Parameters.AddWithValue("first", firstProcessId);
-                    command.Parameters.AddWithValue("statement", interleaving.SecondStatement);
+                    PgParamBuilder.For(command.Parameters)
+                        .Int("first", firstProcessId)
+                        .Text("statement", interleaving.SecondStatement);
                     if (await command.ExecuteScalarAsync(phase.Token) is int[] blockers)
                     {
                         return blockers;
@@ -505,11 +545,6 @@ internal static class LockWaitHarness
 
                 await Task.Delay(PollInterval, phase.Token);
             }
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            throw new LockWaitNotObservedException(
-                $"{interleaving.Name}: no session that runs \"{interleaving.SecondStatement}\" was seen blocked within {deadline}. {Describe(write)}");
         }
     }
 
@@ -541,7 +576,7 @@ internal static class LockWaitHarness
     {
         await using NpgsqlCommand command = new(lockWaitCase.LeaseExpirySql, holder, holderTransaction);
         await using NpgsqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken) || await reader.IsDBNullAsync(0, cancellationToken))
+        if (!await reader.ReadAsync(cancellationToken) || PgRowReader.Over(reader).IsNull(0))
         {
             throw new LockWaitHarnessException(
                 $"{lockWaitCase.Name}: the holder found no lease expiry. The row has no live lease, so the case proves nothing.");
@@ -566,7 +601,7 @@ internal static class LockWaitHarness
             while (true)
             {
                 await using NpgsqlCommand command = new("SELECT cardinality(pg_blocking_pids(@follower)) > 0", observer);
-                command.Parameters.AddWithValue("follower", followerProcessId);
+                PgParamBuilder.For(command.Parameters).Int("follower", followerProcessId);
                 if (await command.ExecuteScalarAsync(phase.Token) is true)
                 {
                     break;
@@ -608,6 +643,22 @@ internal static class LockWaitHarness
         phase.CancelAfter(deadline);
         try
         {
+            return await HandleBlockedByAsync(lockWaitCase, leaseExpiry, observer, holderProcessId, write, phase);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new LockWaitNotObservedException(
+                $"{lockWaitCase.Name}: no session{Intended(lockWaitCase.BlockedStatement)} was blocked by session {holderProcessId} within {deadline}. The write is still running: {Describe(write)}");
+        }
+
+        static async ValueTask<(IReadOnlyList<int> Blocked, IReadOnlyList<string> Statements, DateTimeOffset ObservedAt)> HandleBlockedByAsync(
+            LockWaitCase<TOutcome> lockWaitCase,
+            DateTimeOffset leaseExpiry,
+            NpgsqlConnection observer,
+            int holderProcessId,
+            Task<TOutcome> write,
+            CancellationTokenSource phase)
+        {
             while (true)
             {
                 (IReadOnlyList<int> blocked, IReadOnlyList<string> statements) = await BlockedByAsync(
@@ -633,11 +684,6 @@ internal static class LockWaitHarness
                 await Task.Delay(PollInterval, phase.Token);
             }
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            throw new LockWaitNotObservedException(
-                $"{lockWaitCase.Name}: no session{Intended(lockWaitCase.BlockedStatement)} was blocked by session {holderProcessId} within {deadline}. The write is still running: {Describe(write)}");
-        }
     }
 
     private static async Task<DateTimeOffset> WaitForExpiryAsync<TOutcome>(
@@ -652,6 +698,22 @@ internal static class LockWaitHarness
         using CancellationTokenSource phase = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         phase.CancelAfter(deadline);
         try
+        {
+            return await HandleDescribeAsync(lockWaitCase, leaseExpiry, observer, holderProcessId, write, phase);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new LockWaitHarnessException(
+                $"{lockWaitCase.Name}: database time did not pass the lease expiry within {deadline}.");
+        }
+
+        static async ValueTask<DateTimeOffset> HandleDescribeAsync(
+            LockWaitCase<TOutcome> lockWaitCase,
+            DateTimeOffset leaseExpiry,
+            NpgsqlConnection observer,
+            int holderProcessId,
+            Task<TOutcome>? write,
+            CancellationTokenSource phase)
         {
             while (true)
             {
@@ -679,11 +741,6 @@ internal static class LockWaitHarness
 
                 await Task.Delay(PollInterval, phase.Token);
             }
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            throw new LockWaitHarnessException(
-                $"{lockWaitCase.Name}: database time did not pass the lease expiry within {deadline}.");
         }
     }
 
@@ -755,15 +812,17 @@ internal static class LockWaitHarness
             }
         }
 
-        if (write is not null)
+        if (write is null)
         {
-            try
-            {
-                await write.WaitAsync(CleanupDeadline, CancellationToken.None);
-            }
-            catch (Exception)
-            {
-            }
+            return;
+        }
+
+        try
+        {
+            await write.WaitAsync(CleanupDeadline, CancellationToken.None);
+        }
+        catch (Exception)
+        {
         }
     }
 
@@ -802,21 +861,8 @@ internal static class LockWaitHarness
         }
     }
 
-    private static async Task<NpgsqlConnection> OpenAsync(string connectionString, CancellationToken cancellationToken)
-    {
-        NpgsqlConnectionStringBuilder builder = new(connectionString) { Pooling = false };
-        NpgsqlConnection connection = new(builder.ConnectionString);
-        try
-        {
-            await connection.OpenAsync(cancellationToken);
-            return connection;
-        }
-        catch
-        {
-            await connection.DisposeAsync();
-            throw;
-        }
-    }
+    private static ValueTask<WorkflowConnectionScope> OpenAsync(string connectionString, CancellationToken cancellationToken) =>
+        WorkflowConnectionScope.OpenDedicatedAsync(connectionString, cancellationToken);
 
     private static async Task<DateTimeOffset> DatabaseTimeAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
     {
@@ -851,8 +897,9 @@ internal static class LockWaitHarness
             SELECT pid, query FROM waits WHERE blocker = @holder ORDER BY pid
             """,
             connection);
-        command.Parameters.AddWithValue("holder", holderProcessId);
-        command.Parameters.Add(new NpgsqlParameter("statement", NpgsqlTypes.NpgsqlDbType.Text) { Value = (object?)blockedStatement ?? DBNull.Value });
+        PgParamBuilder.For(command.Parameters)
+            .Int("holder", holderProcessId)
+            .Text("statement", blockedStatement);
         List<int> blocked = [];
         List<string> statements = [];
         await using NpgsqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken);

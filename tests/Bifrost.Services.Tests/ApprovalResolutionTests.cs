@@ -66,18 +66,25 @@ public sealed class ApprovalResolutionTests
             var imported = ServiceCompiler.Compile(host, new Dictionary<VersionedKey, ServiceDefinition> { [key] = declaration });
             foreach (var result in new[] { typed, portable, imported })
             {
-                await Assert.That(result.IsSuccess).IsEqualTo(valid).Because(string.Join(", ", result.Diagnostics));
-                if (!valid)
-                {
-                    await Assert.That(result.Service).IsNull();
-                    await Assert.That(result.Diagnostics.Any(error => error.Code == "BF103" && error.Path.EndsWith("/retry", StringComparison.Ordinal))).IsTrue();
-                }
+                await ProcessResultAsync(valid, result);
             }
 
             if (valid)
             {
                 await Assert.That(TestValue.Required(portable.Service).Digest).IsEqualTo(TestValue.Required(typed.Service).Digest);
             }
+        }
+
+        static async ValueTask ProcessResultAsync(bool valid, ServiceCompilation result)
+        {
+            await Assert.That(result.IsSuccess).IsEqualTo(valid).Because(string.Join(", ", result.Diagnostics));
+            if (valid)
+            {
+                return;
+            }
+
+            await Assert.That(result.Service).IsNull();
+            await Assert.That(result.Diagnostics.Any(error => error.Code == "BF103" && error.Path.EndsWith("/retry", StringComparison.Ordinal))).IsTrue();
         }
     }
 

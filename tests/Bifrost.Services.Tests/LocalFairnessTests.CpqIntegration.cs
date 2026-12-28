@@ -40,20 +40,7 @@ public sealed partial class LocalFairnessTests
                 dispatcher.SetPoolConcurrencyTarget("documents", 0);
                 var waveTasks = new List<Task<int>>(keysPerWave * itemsPerKey);
                 var expected = new List<int>(keysPerWave * itemsPerKey);
-                for (int k = 0; k < keysPerWave; k++)
-                {
-                    string keyName = $"key-{wave}-{k}";
-                    string tenantName = $"tenant-{k & 3}";
-                    for (int j = 0; j < itemsPerKey; j++)
-                    {
-                        int id = ((wave * keysPerWave + k) * itemsPerKey) + j;
-                        var ticket = dispatcher.TryDispatch(
-                            job,
-                            new(tenantName, Guid.NewGuid(), new($"op-{id}"), DateTimeOffset.UtcNow.AddMinutes(1), new Turn(keyName, id, false))).Ticket!;
-                        waveTasks.Add(ticket.Completion);
-                        expected.Add(id);
-                    }
-                }
+                ProcessKeysPerWave(job, dispatcher, wave, waveTasks, expected);
 
                 dispatcher.SetPoolConcurrencyTarget("documents", 4);
                 var results = await Task.WhenAll(waveTasks).WaitAsync(Timeout);
@@ -72,6 +59,29 @@ public sealed partial class LocalFairnessTests
         }
 
         await Assert.That(pool.RecycledNullLaneCountForTest).IsEqualTo(0);
+
+        static void ProcessKeysPerWave(
+            TypedJob<Turn, int> job,
+            LocalDispatcher dispatcher,
+            int wave,
+            List<Task<int>> waveTasks,
+            List<int> expected)
+        {
+            for (int k = 0; k < keysPerWave; k++)
+            {
+                string keyName = $"key-{wave}-{k}";
+                string tenantName = $"tenant-{k & 3}";
+                for (int j = 0; j < itemsPerKey; j++)
+                {
+                    int id = ((wave * keysPerWave + k) * itemsPerKey) + j;
+                    var ticket = dispatcher.TryDispatch(
+                        job,
+                        new(tenantName, Guid.NewGuid(), new($"op-{id}"), DateTimeOffset.UtcNow.AddMinutes(1), new Turn(keyName, id, false))).Ticket!;
+                    waveTasks.Add(ticket.Completion);
+                    expected.Add(id);
+                }
+            }
+        }
     }
 
     /// <summary>Verifies that FastPoolEngine priority tenants activate CPQ's flat top arena and conserve every ticket under concurrent cancellation races.</summary>
@@ -141,73 +151,63 @@ public sealed partial class LocalFairnessTests
         var ownedCts = new ConcurrentBag<CancellationTokenSource>();
         using var startGate = new ManualResetEventSlim();
 
-        try
+        void Produce(int p)
         {
-            var producerTasks = Enumerable.Range(0, producers).Select(p => Task.Run(() =>
+            startGate.Wait(ct);
+            int baseId = p * perProducer;
+            for (int offset = 0; offset < perProducer; offset++)
             {
-                startGate.Wait(ct);
-                int baseId = p * perProducer;
-                for (int offset = 0; offset < perProducer; offset++)
+                int id = baseId + offset;
+                bool willCancel = (id & 1) == 0;
+                cancellable[id] = willCancel;
+                CancellationToken token = CancellationToken.None;
+                CancellationTokenSource? itemCts = null;
+                if (willCancel)
                 {
-                    int id = baseId + offset;
-                    bool willCancel = (id & 1) == 0;
-                    cancellable[id] = willCancel;
-                    CancellationToken token = CancellationToken.None;
-                    CancellationTokenSource? itemCts = null;
-                    if (willCancel)
-                    {
-                        itemCts = new CancellationTokenSource();
-                        ownedCts.Add(itemCts);
-                        token = itemCts.Token;
-                    }
-
-                    var kind = (id % 3) switch
-                    {
-                        0 => PoolWorkClass.Interactive,
-                        1 => PoolWorkClass.Default,
-                        _ => PoolWorkClass.Batch,
-                    };
-                    var admission = dispatcher.TryDispatch(
-                        job,
-                        new($"t-{id & 3}", Guid.NewGuid(), new($"op-{id}"), deadline, id, kind),
-                        token);
-                    if (admission.Outcome != LocalAdmissionOutcome.Accepted)
-                    {
-                        throw new InvalidOperationException($"Unexpected admission outcome: {admission.Outcome}");
-                    }
-
-                    completions[id] = admission.Ticket!.Completion;
-                    if (itemCts is not null)
-                    {
-                        if ((id & 3) == 0)
-                        {
-                            itemCts.Cancel();
-                        }
-                        else
-                        {
-                            cancelQueue.Enqueue(itemCts);
-                        }
-                    }
-                }
-            }, ct)).ToArray();
-
-            var cancellerTask = Task.Run(async () =>
-            {
-                startGate.Wait(ct);
-                while (!producerTasks.All(t => t.IsCompleted))
-                {
-                    while (cancelQueue.TryDequeue(out var itemCts))
-                    {
-                        itemCts.Cancel();
-                    }
-
-                    await Task.Yield();
+                    itemCts = new CancellationTokenSource();
+                    ownedCts.Add(itemCts);
+                    token = itemCts.Token;
                 }
 
-                while (cancelQueue.TryDequeue(out var itemCts))
+                var kind = (id % 3) switch
+                {
+                    0 => PoolWorkClass.Interactive,
+                    1 => PoolWorkClass.Default,
+                    _ => PoolWorkClass.Batch,
+                };
+                var admission = dispatcher.TryDispatch(
+                    job,
+                    new($"t-{id & 3}", Guid.NewGuid(), new($"op-{id}"), deadline, id, kind),
+                    token);
+                if (admission.Outcome != LocalAdmissionOutcome.Accepted)
+                {
+                    throw new InvalidOperationException($"Unexpected admission outcome: {admission.Outcome}");
+                }
+
+                completions[id] = admission.Ticket!.Completion;
+                if (itemCts is null)
+                {
+                    continue;
+                }
+
+                if ((id & 3) == 0)
                 {
                     itemCts.Cancel();
                 }
+                else
+                {
+                    cancelQueue.Enqueue(itemCts);
+                }
+            }
+        }
+
+        try
+        {
+            var producerTasks = DispatchRace.Start(producers, Produce, ct);
+
+            var cancellerTask = Task.Run(async () =>
+            {
+                await HandleWaitAsync(ct, cancelQueue, startGate, producerTasks);
             }, ct);
 
             startGate.Set();
@@ -243,6 +243,29 @@ public sealed partial class LocalFairnessTests
         for (int t = 0; t < 4; t++)
         {
             await Assert.That(dispatcher.ReadTenantPending("work", $"t-{t}")).IsEqualTo(0);
+        }
+
+        static async ValueTask HandleWaitAsync(
+            CancellationToken ct,
+            ConcurrentQueue<CancellationTokenSource> cancelQueue,
+            ManualResetEventSlim startGate,
+            Task[] producerTasks)
+        {
+            startGate.Wait(ct);
+            while (!producerTasks.All(t => t.IsCompleted))
+            {
+                while (cancelQueue.TryDequeue(out var itemCts))
+                {
+                    itemCts.Cancel();
+                }
+
+                await Task.Yield();
+            }
+
+            while (cancelQueue.TryDequeue(out var itemCts))
+            {
+                itemCts.Cancel();
+            }
         }
     }
 

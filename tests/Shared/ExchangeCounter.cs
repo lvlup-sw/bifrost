@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.Reflection;
+using Bifrost.Postgres;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 
@@ -67,9 +68,9 @@ internal sealed class ExchangeCounter : ILoggerProvider
     {
         var counter = new ExchangeCounter();
         var loggers = LoggerFactory.Create(builder => builder.SetMinimumLevel(LogLevel.Trace).AddProvider(counter));
-        var builder = new NpgsqlDataSourceBuilder(connectionString);
+        var builder = BifrostNpgsqlDataSourceDefaults.CreateBuilder(connectionString);
         builder.UseLoggerFactory(loggers);
-        return new CountedSource(counter, loggers, builder.Build());
+        return new CountedSource(counter, loggers, BifrostNpgsqlDataSourceDefaults.BuildConfigured(builder));
     }
 
     private static string Brief(string text)
@@ -173,13 +174,15 @@ internal sealed class ExchangeCounter : ILoggerProvider
             }
 
             string text = formatter(state, exception);
-            if (Volatile.Read(ref owner.muted) == 0 && text.Contains("execution completed", StringComparison.Ordinal))
+            if (Volatile.Read(ref owner.muted) != 0 || !text.Contains("execution completed", StringComparison.Ordinal))
             {
-                Interlocked.Increment(ref owner.exchanges);
-                owner.scoped.RecordExchange();
-                owner.completed.Enqueue(text);
-                Volatile.Read(ref owner.afterExchange)?.Invoke(text);
+                return;
             }
+
+            Interlocked.Increment(ref owner.exchanges);
+            owner.scoped.RecordExchange();
+            owner.completed.Enqueue(text);
+            Volatile.Read(ref owner.afterExchange)?.Invoke(text);
         }
     }
 }
@@ -272,12 +275,13 @@ internal static class CountGates
     /// <returns>The number of shared buffers that the call touched.</returns>
     public static async Task<long> StartBuffersAsync(NpgsqlDataSource source, string pool, string scope)
     {
-        await using var connection = await source.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source);
+        var connection = connectionScope.Connection;
         await using (var make = new NpgsqlCommand(
             "INSERT INTO bifrost_allocation.pool (pool, workflow_capacity, workflow_tenant_capacity, virtual_policy) VALUES ($1, 400, 400, 'fifo:1') ON CONFLICT DO NOTHING",
             connection))
         {
-            make.Parameters.AddWithValue(pool);
+            PgParamBuilder.For(make.Parameters).Text(pool);
             await make.ExecuteNonQueryAsync();
         }
 
@@ -296,8 +300,9 @@ internal static class CountGates
                     $2::text, 400, 400, 200, 200, interval '1 minute', 1, false, '', NULL, 'fifo:1', true, true)
                 """;
             await using var explain = new NpgsqlCommand(sql, connection, transaction);
-            explain.Parameters.AddWithValue(scope);
-            explain.Parameters.AddWithValue(pool);
+            PgParamBuilder.For(explain.Parameters)
+                .Text(scope)
+                .Text(pool);
             string json = (string)(await explain.ExecuteScalarAsync())!;
             await transaction.RollbackAsync();
             using var document = System.Text.Json.JsonDocument.Parse(json);
@@ -322,8 +327,9 @@ internal static class CountGates
                    CASE WHEN g % 2 = 0 THEN 6 ELSE 5 END
             FROM generate_series(1, $2) AS g
             """);
-        insert.Parameters.AddWithValue(pool);
-        insert.Parameters.AddWithValue(count);
+        PgParamBuilder.For(insert.Parameters)
+            .Text(pool)
+            .Int(count);
         await insert.ExecuteNonQueryAsync();
         await using var analyze = source.CreateCommand("ANALYZE bifrost_server.workflow_queue");
         await analyze.ExecuteNonQueryAsync();

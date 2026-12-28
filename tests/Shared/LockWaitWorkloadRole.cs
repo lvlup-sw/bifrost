@@ -1,5 +1,6 @@
 using System.Globalization;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Tests.Shared;
@@ -39,8 +40,8 @@ internal sealed class LockWaitWorkloadRole : IAsyncDisposable
         string name = "lockwait_" + Guid.NewGuid().ToString("N");
         string password = Guid.NewGuid().ToString("N");
         NpgsqlConnectionStringBuilder owner = new(ownerConnectionString) { Pooling = false };
-        await using NpgsqlConnection connection = new(owner.ConnectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(owner.ConnectionString);
+        var connection = connectionScope.Connection;
         await using (NpgsqlTransaction transaction = await connection.BeginTransactionAsync())
         {
             await ExecuteAsync(connection, Bifrost.Tests.Shared.AsyncResourceStack.CreateRoleSql(name, $"LOGIN PASSWORD '{password}'"), transaction);
@@ -54,8 +55,9 @@ internal sealed class LockWaitWorkloadRole : IAsyncDisposable
                     $"GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA \"{schema}\" TO {name}",
                     transaction);
                 await using NpgsqlCommand check = new("SELECT has_schema_privilege(@role, @schema, 'CREATE')", connection, transaction);
-                check.Parameters.AddWithValue("role", name);
-                check.Parameters.AddWithValue("schema", schema);
+                PgParamBuilder.For(check.Parameters)
+                    .Text("role", name)
+                    .Text("schema", schema);
                 if (await check.ExecuteScalarAsync() is true)
                 {
                     throw new LockWaitHarnessException(
@@ -63,7 +65,7 @@ internal sealed class LockWaitWorkloadRole : IAsyncDisposable
                 }
             }
 
-            await transaction.CommitAsync();
+            await FencedCommit.CommitOnceAsync(transaction);
         }
 
         int commandTimeoutSeconds = Math.Max(180, (int)Math.Ceiling(TestTiming.Deadline(TimeSpan.FromSeconds(60)).TotalSeconds));
@@ -80,14 +82,11 @@ internal sealed class LockWaitWorkloadRole : IAsyncDisposable
     /// <returns>A task that ends when the role is gone.</returns>
     public async ValueTask DisposeAsync()
     {
-        using (NpgsqlConnection pooled = new(this.ConnectionString))
-        {
-            NpgsqlConnection.ClearPool(pooled);
-        }
+        WorkflowConnectionScope.ClearPool(this.ConnectionString);
 
         NpgsqlConnectionStringBuilder owner = new(this.ownerConnectionString) { Pooling = false };
-        await using NpgsqlConnection connection = new(owner.ConnectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(owner.ConnectionString);
+        var connection = connectionScope.Connection;
         await ExecuteAsync(connection, $"DROP OWNED BY {this.Name}; DROP ROLE {this.Name}");
     }
 
