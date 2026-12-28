@@ -562,7 +562,27 @@ In every Ring 1 project, `BFI026` and the generalized `BFI011` reject three shap
 
 - an `IDisposable` or `IAsyncDisposable` value that is not bound to a `using` declaration, stored in a field of a disposable owner, or passed on or returned at once;
 - a `try`/`finally` teardown outside `Dispose`, `DisposeAsync` and a type marked `[ResourcePrimitive]`;
-- a loop whose `try`/`catch` continues or backs off to retry, outside a driver marked `[RetryPolicy]` (`PostgresTransientRetry`, `TrackedLoopOwner`, `BatchDrainRunner`, `RetryAfterHandler`).
+- a `for`, `while` or `do` loop whose `catch` runs the attempt again, outside a type marked `[RetryPolicy]`, when no `ShouldRetry` call of such a type gates the `catch`.
+
+`BFI026` reports a `catch` in a loop as a retry in each of these cases:
+
+- the `catch` leaves with `continue` or `goto`;
+- the `catch` reaches its end, and the `try` block cannot (`return` or `break` on success);
+- the `catch` reaches its end after a backoff call: a method whose name starts with `Delay`, `TryDelay` or `Sleep`, or is `Backoff` or `BackoffAsync`;
+- the `catch` reaches its end, the `try` block has a conditional `return` or `break`, and a backoff call is in the loop outside the `try` block;
+- the `catch` reaches its end, and the `try` block assigns a Boolean flag that the loop condition reads.
+
+These loops are valid: a `foreach` over isolated items, an indexed loop whose `catch` stores a later due time for one item, a `catch` that always leaves the loop, and a poll or drain loop whose `catch` only logs and whose `try` block does not end the loop. A loop that waits between passes and also returns from its `try` block needs a driver, because the compiler cannot tell it from a retry.
+
+The marker applies to a type and never to a method. `RetryPolicyInventoryTests` pins the exact set of marked types:
+
+| Driver | Retries |
+|---|---|
+| `BackoffRetry` (`src/Shared/BifrostTransport/`) | Every fault that is not a PostgreSQL transaction fault: HTTP, file locks, listeners, supervised loops |
+| `PostgresTransientRetry` (`src/Shared/Postgres/`) | A transient PostgreSQL fault before an uncertain commit |
+| `DeploymentRegistrationRetry` (`src/Bifrost.Server.Sdk/`) | The startup registration of a handler deployment |
+
+`TrackedLoopOwner`, `BatchDrainRunner` and `RetryAfterHandler` carry no marker, because none of them has a loop that catches and retries.
 
 `BFT008` rejects the second and the third shape in `contracts/sdk/src/`.
 

@@ -201,9 +201,9 @@ internal static class UniversalLifecycleAndRetryCeremonyRule
     }
 
     private static bool IsPolicy(ISymbol? member) =>
-        member is not null && (HasPolicy(member) || (member.ContainingType is { } owner && HasPolicy(owner)));
+        member?.ContainingType is { } owner && HasPolicy(owner);
 
-    private static bool HasPolicy(ISymbol symbol) =>
+    private static bool HasPolicy(INamedTypeSymbol symbol) =>
         TypeNames.Attribute(symbol, Policy) is not null
         || TypeNames.Attribute(symbol, "Bifrost.Schema.Conventions.RetryPolicyAttribute") is not null;
 

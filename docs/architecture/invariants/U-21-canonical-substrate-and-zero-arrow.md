@@ -50,7 +50,7 @@ The C# owners are source-shared from `src/Shared/` unless the table gives anothe
 | 13 | Roslyn plumbing: `symbol.Locations[0]`, an inline `Nullable<T>` unwrap, a wrapper-stripping loop, an unchecked attribute argument index | `RoslynUnwrap`, `RoslynSymbols` | `BFI025` and the analyzer self-host test |
 | 14 | TypeScript plumbing: a raw `abort` listener, hand-written NDJSON framing, a timestamp cut out of a key by offset, a hand-written transport header check | `bindAbort`, `linkAbortController`, `BoundedUtf8StreamReader.readNdjsonLines`, `NdjsonFrameEncoder`, `ExpiryIndexKey`, `verifyFetchTransport` | `BFT001`–`BFT004`, `BFT006`, `BFT007` |
 
-`BFI026` and `BFT008` cover the classes that this table does not name yet. In Ring 1, every `IDisposable` or `IAsyncDisposable` value is bound to a `using` declaration, stored in a field of a disposable owner, or passed on at once. A `try`/`finally` teardown is allowed only in `Dispose`, `DisposeAsync` and a type marked `[ResourcePrimitive]`. A loop that catches and retries is allowed only in a driver marked `[RetryPolicy]`. The two marker attributes are in `eng/Bifrost.Analyzers/Markers/ConventionMarkers.cs`, and they are the only exemptions that a type can declare in source. Every other owner is one exact type name in `eng/Bifrost.Analyzers/scopes.json`.
+`BFI026` and `BFT008` cover the classes that this table does not name yet. In Ring 1, every `IDisposable` or `IAsyncDisposable` value is bound to a `using` declaration, stored in a field of a disposable owner, or passed on at once. A `try`/`finally` teardown is allowed only in `Dispose`, `DisposeAsync` and a type marked `[ResourcePrimitive]`. A loop that catches and retries is allowed only in a type marked `[RetryPolicy]`, or when the `ShouldRetry` method of such a type gates the `catch`. A method cannot carry that marker. `BackoffRetry` is the driver for a fault that is not a PostgreSQL transaction fault: it takes the caller's `TimeProvider` and its windows from `RetryTiming`. `PostgresTransientRetry` is the driver for the rest. `RetryPolicyInventoryTests` pins the exact set of marked types. The two marker attributes are in `eng/Bifrost.Analyzers/Markers/ConventionMarkers.cs`, and they are the only exemptions that a type can declare in source. Every other owner is one exact type name in `eng/Bifrost.Analyzers/scopes.json`.
 
 ## Zero-arrow geometry contract
 
@@ -65,7 +65,7 @@ The C# owners are source-shared from `src/Shared/` unless the table gives anothe
 ## Acceptance questions
 
 - Does the diff call a raw API from the table outside its owner, or add a second implementation of an owner?
-- Does a new kind of paired acquire and release use a `[ResourcePrimitive]` scope with a `using` declaration, and a new retry use a `[RetryPolicy]` driver?
+- Does a new kind of paired acquire and release use a `[ResourcePrimitive]` scope with a `using` declaration, and a new retry use `BackoffRetry` or `PostgresTransientRetry` instead of a new `[RetryPolicy]` type?
 - Is every callable at depth two or less, with guard clauses first and no `else` after a jump?
 - Did a depth finding get fixed with a static helper, and not with a LINQ chain, a capturing lambda or an `async` helper on a hot path?
 - Is a new project, script or TypeScript file enrolled in the same change, and is `eng/conventions/exceptions.json` still empty?
@@ -79,6 +79,7 @@ The C# owners are source-shared from `src/Shared/` unless the table gives anothe
 - `tests/Bifrost.Architecture.Tests/RepositoryEnrollmentInventoryTests.cs`, `NpgsqlBoundaryInventoryTests.cs` and `TypeScriptEnrollmentInventoryTests.cs`: the closed-world enrollment tests
 - `tests/Bifrost.Analyzers.Tests`: the rule tests, `CatalogTests`, `ScopeFileTests` and the analyzer self-host test over `eng/Bifrost.Analyzers`
 - `tests/Bifrost.Architecture.Tests/ZeroArrowPrimitivesTests.cs`: unit tests of the shared owners
+- `tests/Bifrost.Architecture.Tests/RetryPolicyInventoryTests.cs`: the exact set of `[RetryPolicy]` types
 - [`deterministic-checks.md`](deterministic-checks.md): Checks 21.1 to 21.7
 
 ## Severity guide

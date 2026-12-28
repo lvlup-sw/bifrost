@@ -713,21 +713,36 @@ public sealed class UniversalLifecycleAndRetryCeremonyRuleTests
 
             public static class Worker
             {
-                [RetryPolicy]
-                public static void Run()
+                internal static void Retry(Policy policy)
                 {
-                    while (true) { try { return; } catch { continue; } }
-                }
-
-                internal static void Retry()
-                {
-                    while (true) { try { Run(); return; } catch { continue; } }
+                    while (true) { try { policy.Run(); return; } catch { continue; } }
                 }
             }
             """);
 
         await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi026]);
         await Assert.That(result.Diagnostics.Single().GetMessage()).Contains("Worker.Retry");
+    }
+
+    [Test]
+    public async Task AMethodCannotCarryTheMarkerAndIsReportedWhenItTries()
+    {
+        var result = await AnalyzerHarness.RunAsync(
+            Prelude + """
+            public static class Worker
+            {
+                [RetryPolicy]
+                public static void Run()
+                {
+                    while (true) { try { return; } catch { continue; } }
+                }
+            }
+            """,
+            AnalyzerHarness.Scope(BfiCatalog.Bfi026, string.Empty),
+            markers: true);
+
+        await Assert.That(result.CompilerErrors.Count(static error => error.ToString()!.Contains("CS0592", StringComparison.Ordinal))).IsEqualTo(1);
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi026]);
     }
 
     [Test]
