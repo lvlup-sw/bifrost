@@ -72,7 +72,7 @@ public sealed partial class WorkflowEffectJournal
     {
         var tx = context.Transaction;
         var active = await PostgresAllocator.LockGenerationAsync(tx, address.Tenant, address.Scope, cancellationToken);
-        if (active != address.Generation ||
+        if (active != address.Generation || anchor.Run.ActivationId is not { } activationId ||
             await this.ReadPublicationAnchorAsync(tx, context.Documents, anchor.Run, cancellationToken) != anchor)
         {
             return new WorkflowEffectResult(WorkflowEffectDisposition.Ineligible);
@@ -107,7 +107,7 @@ public sealed partial class WorkflowEffectJournal
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
                 """, address.Tenant, caseId, WorkflowRunDocument.Key(anchor.Run), anchor.WorkflowRevision,
                 anchor.Run.Workflow.Name, anchor.Run.Workflow.Version,
-                anchor.Run.GraphDigest, anchor.Run.ActivationId!, anchor.Outcome.WorkId, anchor.Outcome.Revision);
+                anchor.Run.GraphDigest, activationId, anchor.Outcome.WorkId, anchor.Outcome.Revision);
             await insert.ExecuteNonQueryAsync(cancellationToken);
             await context.ObserveWriteAsync("publication-anchor", cancellationToken);
         }

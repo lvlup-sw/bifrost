@@ -204,8 +204,8 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
             await RecordSupervisorStateAsync(context.Transaction, last, cancellationToken);
         }
 
-        bool resume = last is { Phase: SupervisorLaunchPhase.ExternalWait, YieldedLease: not null };
-        if (!resume && last is not null && (last.RetryAt is null || last.RetryAt > now))
+        var yielded = last is { Phase: SupervisorLaunchPhase.ExternalWait, YieldedLease: not null } ? last : null;
+        if (yielded is null && last is not null && (last.RetryAt is null || last.RetryAt > now))
         {
             if (last.Phase == SupervisorLaunchPhase.ExternalWait && last.DependencyKey is not null && last.ReleaseDependencyWhileParked &&
                 now < last.ExternalDeadline && now < last.Request.ExecutionDeadline && last.Request.RecoveryEpoch == this.RecoveryEpoch)
@@ -234,16 +234,16 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
             return new(SupervisorDisposition.Waiting, null);
         }
 
-        if (!resume && last is { RetryAt: not null } &&
+        if (yielded is null && last is { RetryAt: not null } &&
             !await PostgresAllocator.DueRetryHasPlaceAsync(context.Transaction, visit.Route.Pool, address.Tenant, claim.WorkId,
                 visit.FairnessKey, visit.Route.Limits, cancellationToken))
         {
             return new(SupervisorDisposition.Throttled, last);
         }
 
-        if (resume)
+        if (yielded is not null)
         {
-            var prior = last!;
+            var prior = yielded;
             if (prior.YieldedLease == claim.LeaseId || prior.RecheckAt > now)
                 return new(SupervisorDisposition.LeaseLost, prior);
             bool allowed = await CanResumeAsync(context, claim, prior, visit.Route.HandlerReentryPolicy, now!.Value, cancellationToken);
@@ -255,7 +255,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                     Reason = "The yielded handler lacks current authority for another effect observation." };
                 refused = await RecordDependencyTransitionAsync(context, refused, now.Value, cancellationToken);
                 await RecordSupervisorStateAsync(context.Transaction, refused, cancellationToken);
-                await this.StoreClosureAsync(context, prior, refused, prior.ActualSpend!.Value, cancellationToken);
+                await this.StoreClosureAsync(context, prior, refused, YieldedSpend(prior), cancellationToken);
                 return new(SupervisorDisposition.Waiting, refused);
             }
         }
@@ -269,11 +269,11 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
 
         var budget = await this.ReadBudgetAsync(context, cancellationToken);
         var throttled = last;
-        if (resume)
+        if (yielded is not null)
         {
-            var prior = last!;
+            var prior = yielded;
             budget = budget with { Providers = budget.Providers - 1, Waits = budget.Waits - 1,
-                Spend = budget.Spend - prior.Request.SpendLimit + prior.ActualSpend!.Value };
+                Spend = budget.Spend - prior.Request.SpendLimit + YieldedSpend(prior) };
         }
 
         if (budget.Cpu >= limits.CpuSlots || budget.Providers >= limits.ProviderPermits ||
@@ -288,13 +288,13 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
             var tenant = claim.Address.Tenant;
             var held = await SqlSupervisorAndBatchStore.CountActiveTenantPermitsAsync(
                 context, limits.Budget, tenant, cancellationToken);
-            if (held - (resume ? 1 : 0) >= tenantLimit)
+            if (held - (yielded is null ? 0 : 1) >= tenantLimit)
             {
                 return new(SupervisorDisposition.Throttled, last);
             }
         }
 
-        if (visit.Route.DependencyQuota is not null && !(resume && last!.DependencyHeld) && !await ReserveDependencyAsync(context, visit.Route, now!.Value, cancellationToken))
+        if (visit.Route.DependencyQuota is not null && yielded?.DependencyHeld != true && !await ReserveDependencyAsync(context, visit.Route, now!.Value, cancellationToken))
         {
             return new(SupervisorDisposition.Throttled, last);
         }
@@ -356,7 +356,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
             HandlerReentryPolicy = visit.Route.HandlerReentryPolicy,
             PreviousFailure = last is not null && last.WorkId == claim.WorkId && last.Request.Address == claim.Address
                 ? last.Failure ?? last.Request.PreviousFailure : null,
-            PreviousYield = resume ? last!.Id : last?.Request.PreviousYield,
+            PreviousYield = yielded?.Id ?? last?.Request.PreviousYield,
             DurableProgress = progress,
             RecoveryEpoch = this.RecoveryEpoch,
             IngressActor = visit.Origin?.Actor ?? kernelStep?.Payload.IngressActor,
@@ -374,9 +374,9 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
             throw new InvalidOperationException("The resumable handler must retain its exact original effect or effect-free declaration.");
         if (visit.Route.Operations is not null && (declared is not { Count: 0 } || request.HandlerReentryPolicy is null))
             throw new InvalidOperationException("Operation handlers must declare no unprotected effects.");
-        if (resume)
+        if (yielded is not null)
         {
-            last = await RecordDependencyTransitionAsync(context, last! with { Phase = SupervisorLaunchPhase.Closed,
+            last = await RecordDependencyTransitionAsync(context, yielded with { Phase = SupervisorLaunchPhase.Closed,
                 ClosedAt = now, Outcome = AllocationOutcomeKind.Succeeded, DependencyHeld = false }, now.Value, cancellationToken);
             await SqlSupervisorAndBatchStore.StoreLaunchAsync(context, last, cancellationToken);
         }
@@ -412,8 +412,8 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
         launch = await RecordDependencyTransitionAsync(context, launch, now.Value, cancellationToken);
         await RecordSupervisorStateAsync(context.Transaction, launch, cancellationToken);
         await SqlSupervisorAndBatchStore.InsertLaunchAsync(context, launch, cancellationToken);
-        var reserved = resume
-            ? new BudgetDelta(1, 0, -1, launchSpend - throttled!.Request.SpendLimit + throttled.ActualSpend!.Value)
+        var reserved = yielded is not null
+            ? new BudgetDelta(1, 0, -1, launchSpend - yielded.Request.SpendLimit + YieldedSpend(yielded))
             : new BudgetDelta(1, 1, 0, launchSpend);
         if (!await this.ChangeBudgetAsync(context, reserved, cancellationToken))
         {
@@ -423,6 +423,9 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
         await context.ObserveWriteAsync("supervisor-launch-reserved", cancellationToken);
         return new(SupervisorDisposition.Waiting, launch) { Now = now, Fresh = true };
     }
+
+    private static long YieldedSpend(WorkflowSupervisorLaunch launch) =>
+        launch.ActualSpend ?? throw new InvalidOperationException("A yielded launch must have a recorded spend.");
 
     // Lease grants count independently of provider launches. An externally parked operation may acquire another lease.
     // A pre-journal lease has no certified grant ordinal.
