@@ -51,8 +51,15 @@ public sealed class ScheduleProjection
         ArgumentNullException.ThrowIfNull(output);
         ArgumentNullException.ThrowIfNull(serializer);
         ArgumentNullException.ThrowIfNull(project);
-        return new(id, output.Id, occurrence => JsonSerializer.SerializeToElement(project(occurrence), serializer),
-            json => JsonSerializer.SerializeToElement(JsonSerializer.Deserialize(json, serializer)!, serializer));
+        var typed = new TypedProjection<T>(serializer, project);
+        return new(id, output.Id, typed.Project, typed.Parse);
+    }
+
+    private sealed class TypedProjection<T>(JsonTypeInfo<T> serializer, Func<ScheduleOccurrence, T> project)
+    {
+        internal JsonElement Project(ScheduleOccurrence occurrence) => JsonSerializer.SerializeToElement(project(occurrence), serializer);
+
+        internal JsonElement Parse(string json) => JsonSerializer.SerializeToElement(JsonSerializer.Deserialize(json, serializer)!, serializer);
     }
 }
 
@@ -211,7 +218,8 @@ public sealed class PostgresScheduleBindings
     private FrozenDictionary<string, Binding> Validate(DurableDispatchRoutes table, string parameter)
     {
         var byJob = this.manifest.Jobs.ToFrozenDictionary(job => job.Key);
-        return this.manifest.Schedules.ToFrozenDictionary(schedule => schedule.Key, schedule =>
+        var bindings = new Dictionary<string, Binding>(StringComparer.Ordinal);
+        foreach (var schedule in this.manifest.Schedules)
         {
             if (schedule.Target == ScheduleTargetKind.Workflow)
             {
@@ -221,7 +229,8 @@ public sealed class PostgresScheduleBindings
                     throw new ArgumentException("A scheduled workflow lacks its exact compiled projection.", parameter);
                 }
 
-                return new Binding(schedule, flowProjection, null);
+                bindings.Add(schedule.Key, new Binding(schedule, flowProjection, null));
+                continue;
             }
 
             if (!byJob.TryGetValue(schedule.Job, out var job) ||
@@ -233,8 +242,10 @@ public sealed class PostgresScheduleBindings
                 throw new ArgumentException("A scheduled job lacks its exact compiled projection or allocation route.", parameter);
             }
 
-            return new Binding(schedule, projection, route);
-        }, StringComparer.Ordinal);
+            bindings.Add(schedule.Key, new Binding(schedule, projection, route));
+        }
+
+        return bindings.ToFrozenDictionary(StringComparer.Ordinal);
     }
 
     // Route is null for a schedule whose target is a workflow: it starts a run instead of admitting a job.
@@ -339,7 +350,13 @@ public static partial class PostgresScheduleRegistration
     {
         var registered = provider.GetService<DurableDispatchRoutes>() ?? throw new InvalidOperationException(
             "Schedule bindings without routes take them from DurableDispatchRoutes. Register DurableDispatchRoutes on the schedule host.");
-        return byGraph.ToFrozenDictionary(pair => pair.Key, pair => pair.Value.Bind(registered), StringComparer.Ordinal);
+        var resolved = new Dictionary<string, PostgresScheduleBindings>(byGraph.Count, StringComparer.Ordinal);
+        foreach (var (digest, bindings) in byGraph)
+        {
+            resolved.Add(digest, bindings.Bind(registered));
+        }
+
+        return resolved.ToFrozenDictionary(StringComparer.Ordinal);
     }
 
     private sealed partial class DeliveryHost(
