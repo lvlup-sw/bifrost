@@ -1,5 +1,6 @@
 using System.Net;
 
+using Bifrost.Buffers;
 using Bifrost.Contracts;
 using Bifrost.Transport;
 
@@ -40,8 +41,7 @@ public sealed class BifrostWorkActionAuditClient
             throw new HttpRequestException("The server did not return the expected Bifrost action audit response.");
         }
 
-        await response.Content.LoadIntoBufferAsync(MaxResponseBytes, cancellationToken);
-        var audit = WireJson.Deserialize<JobActionAuditV1>(await response.Content.ReadAsByteArrayAsync(cancellationToken));
+        var audit = WireJson.Deserialize<JobActionAuditV1>(await BoundedStreamReader.ReadContentAsync(response.Content, MaxResponseBytes, cancellationToken));
         return WorkActionAuditHttpProtocol.Matches(job, workId, decisionId, audit)
             ? audit
             : throw new HttpRequestException("The server returned an action audit for a different or invalid admission.");

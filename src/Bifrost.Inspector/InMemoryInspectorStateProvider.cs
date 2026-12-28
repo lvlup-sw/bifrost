@@ -8,6 +8,7 @@ using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Security.Claims;
 using System.Threading.Channels;
+using Bifrost.Conventions;
 using Bifrost.Execution;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -94,11 +95,13 @@ public sealed class InMemoryInspectorStateProvider : IBifrostInspectorStateProvi
         var normalizedKey = string.IsNullOrWhiteSpace(fairnessKey) ? "(unkeyed)" : fairnessKey;
         lock (this.gate)
         {
-            if (this.slices.TryGetValue((poolKey, tenant, normalizedKey), out var slice) && slice.Pending > 0)
+            if (!this.slices.TryGetValue((poolKey, tenant, normalizedKey), out var slice) || slice.Pending <= 0)
             {
-                slice.Pending--;
-                this.BumpRevisionLocked();
+                return;
             }
+
+            slice.Pending--;
+            this.BumpRevisionLocked();
         }
     }
 
@@ -293,10 +296,7 @@ public sealed class InMemoryInspectorStateProvider : IBifrostInspectorStateProvi
             {
                 run = new MutableRun(runId, workflow, tenant, scope, generation, table.Entry, "WaitingApproval", now);
                 this.runs[runId] = run;
-                if (table.Entry != nodeKey)
-                {
-                    this.visits[(workflow, table.Entry)] = this.visits.GetValueOrDefault((workflow, table.Entry)) + 1;
-                }
+                CountEntryVisit(workflow, nodeKey, table);
             }
 
             run.CurrentNode = nodeKey;
@@ -327,6 +327,14 @@ public sealed class InMemoryInspectorStateProvider : IBifrostInspectorStateProvi
             this.BumpRevisionLocked();
             return item.ToSnapshot();
         }
+
+        void CountEntryVisit(VersionedKey workflow, string nodeKey, WorkflowTransitionTable table)
+        {
+            if (table.Entry != nodeKey)
+            {
+                this.visits[(workflow, table.Entry)] = this.visits.GetValueOrDefault((workflow, table.Entry)) + 1;
+            }
+        }
     }
 
     /// <inheritdoc/>
@@ -340,6 +348,11 @@ public sealed class InMemoryInspectorStateProvider : IBifrostInspectorStateProvi
 
         lock (this.gate)
         {
+            return SnapshotWorkflowLocked(workflow, table);
+        }
+
+        ValueTask<InspectorWorkflowRuntimeSnapshot> SnapshotWorkflowLocked(VersionedKey workflow, WorkflowTransitionTable table)
+        {
             this.ResolveExpiredApprovals();
             var matchingRuns = this.runs.Values
                 .Where(run => run.Workflow == workflow)
@@ -351,27 +364,8 @@ public sealed class InMemoryInspectorStateProvider : IBifrostInspectorStateProvi
             var counts = new Dictionary<string, InspectorNodeLiveCounts>(table.Nodes.Count, StringComparer.Ordinal);
             foreach (var nodeKey in table.Nodes.Keys)
             {
-                int activeCount = 0;
-                int parkedCount = 0;
-                foreach (var run in matchingRuns)
-                {
-                    if (!StringComparer.Ordinal.Equals(run.CurrentNode, nodeKey))
-                    {
-                        continue;
-                    }
-
-                    if (StringComparer.Ordinal.Equals(run.Status, "WaitingApproval"))
-                    {
-                        parkedCount++;
-                    }
-                    else if (StringComparer.Ordinal.Equals(run.Status, "Running"))
-                    {
-                        activeCount++;
-                    }
-                }
-
-                long visitCount = this.visits.GetValueOrDefault((workflow, nodeKey));
-                counts[nodeKey] = new InspectorNodeLiveCounts(activeCount, parkedCount, visitCount);
+                var visits = this.visits.GetValueOrDefault((workflow, nodeKey));
+                counts[nodeKey] = InspectorNodeLiveCounts.ForNode(nodeKey, matchingRuns, visits);
             }
 
             return ValueTask.FromResult(new InspectorWorkflowRuntimeSnapshot(
@@ -394,54 +388,59 @@ public sealed class InMemoryInspectorStateProvider : IBifrostInspectorStateProvi
         {
             foreach (var pool in pools.OrderBy(p => p.Key, StringComparer.Ordinal))
             {
-                var health = this.dispatcher?.FindPoolHealth(pool.Key);
-                var topology = this.dispatcher?.GetRelaxedTopology(pool.Key);
-
-                var poolSlices = this.slices
-                    .Where(kvp => StringComparer.Ordinal.Equals(kvp.Key.Pool, pool.Key))
-                    .OrderBy(kvp => kvp.Key.Tenant, StringComparer.Ordinal)
-                    .ThenBy(kvp => kvp.Key.Key, StringComparer.Ordinal)
-                    .Select(kvp => new InspectorFairnessSliceSnapshot(
-                        kvp.Key.Tenant,
-                        kvp.Key.Key,
-                        kvp.Value.Active,
-                        kvp.Value.Pending,
-                        kvp.Value.Completed,
-                        kvp.Value.Failed,
-                        kvp.Value.LastWorkClass))
-                    .ToArray();
-
-                int trackedActive = poolSlices.Sum(s => s.Active);
-                int trackedPending = poolSlices.Sum(s => s.Pending);
-
-                bool accepting = health?.Accepting ?? true;
-                int activeWorkers = health?.Concurrency.Active ?? trackedActive;
-                int targetConcurrency = health?.Concurrency.Target ?? Math.Max(1, pool.PerTenantConcurrency);
-                int ceiling = health?.Concurrency.Ceiling ?? Math.Max(targetConcurrency, pool.PerTenantConcurrency);
-                int totalPending = health?.Pending ?? trackedPending;
-                int pendingCapacity = health?.PendingCapacity ?? pool.Capacity;
-
-                results.Add(new InspectorPoolSnapshot(
-                    PoolKey: pool.Key,
-                    Ordering: pool.Ordering.ToString(),
-                    ConfiguredCapacity: pool.Capacity,
-                    MinimumCapacity: pool.MinimumCapacity,
-                    MaximumCapacity: pool.MaximumCapacity,
-                    PerTenantConcurrency: pool.PerTenantConcurrency,
-                    HasFairnessKey: pool.FairnessKey is not null,
-                    FairnessBindingId: pool.FairnessKey?.Id,
-                    Accepting: accepting,
-                    ActiveWorkers: activeWorkers,
-                    TargetConcurrency: targetConcurrency,
-                    ConcurrencyCeiling: ceiling,
-                    TotalPending: totalPending,
-                    PendingCapacity: pendingCapacity,
-                    RelaxedStripes: topology?.StripeCount,
-                    Slices: poolSlices));
+                results.Add(SnapshotPool(pool));
             }
         }
 
         return ValueTask.FromResult<IReadOnlyList<InspectorPoolSnapshot>>(results);
+
+        InspectorPoolSnapshot SnapshotPool(PoolDefinition pool)
+        {
+            var health = this.dispatcher?.FindPoolHealth(pool.Key);
+            var topology = this.dispatcher?.GetRelaxedTopology(pool.Key);
+
+            var poolSlices = this.slices
+                .Where(kvp => StringComparer.Ordinal.Equals(kvp.Key.Pool, pool.Key))
+                .OrderBy(kvp => kvp.Key.Tenant, StringComparer.Ordinal)
+                .ThenBy(kvp => kvp.Key.Key, StringComparer.Ordinal)
+                .Select(kvp => new InspectorFairnessSliceSnapshot(
+                    kvp.Key.Tenant,
+                    kvp.Key.Key,
+                    kvp.Value.Active,
+                    kvp.Value.Pending,
+                    kvp.Value.Completed,
+                    kvp.Value.Failed,
+                    kvp.Value.LastWorkClass))
+                .ToArray();
+
+            int trackedActive = poolSlices.Sum(s => s.Active);
+            int trackedPending = poolSlices.Sum(s => s.Pending);
+
+            bool accepting = health?.Accepting ?? true;
+            int activeWorkers = health?.Concurrency.Active ?? trackedActive;
+            int targetConcurrency = health?.Concurrency.Target ?? Math.Max(1, pool.PerTenantConcurrency);
+            int ceiling = health?.Concurrency.Ceiling ?? Math.Max(targetConcurrency, pool.PerTenantConcurrency);
+            int totalPending = health?.Pending ?? trackedPending;
+            int pendingCapacity = health?.PendingCapacity ?? pool.Capacity;
+
+            return new InspectorPoolSnapshot(
+                PoolKey: pool.Key,
+                Ordering: pool.Ordering.ToString(),
+                ConfiguredCapacity: pool.Capacity,
+                MinimumCapacity: pool.MinimumCapacity,
+                MaximumCapacity: pool.MaximumCapacity,
+                PerTenantConcurrency: pool.PerTenantConcurrency,
+                HasFairnessKey: pool.FairnessKey is not null,
+                FairnessBindingId: pool.FairnessKey?.Id,
+                Accepting: accepting,
+                ActiveWorkers: activeWorkers,
+                TargetConcurrency: targetConcurrency,
+                ConcurrencyCeiling: ceiling,
+                TotalPending: totalPending,
+                PendingCapacity: pendingCapacity,
+                RelaxedStripes: topology?.StripeCount,
+                Slices: poolSlices);
+        }
     }
 
     /// <inheritdoc/>
@@ -488,6 +487,16 @@ public sealed class InMemoryInspectorStateProvider : IBifrostInspectorStateProvi
         string? reason = string.IsNullOrWhiteSpace(request.Reason) ? null : request.Reason.Trim();
 
         lock (this.gate)
+        {
+            return ApplyDecisionLocked(approvalId, principal, edgeKind, normalizedOutcome, reason);
+        }
+
+        ValueTask<InspectorApprovalDecisionResult> ApplyDecisionLocked(
+            string approvalId,
+            ClaimsPrincipal principal,
+            EdgeKind edgeKind,
+            string normalizedOutcome,
+            string? reason)
         {
             if (!this.approvals.TryGetValue(approvalId, out var item))
             {
@@ -575,15 +584,19 @@ public sealed class InMemoryInspectorStateProvider : IBifrostInspectorStateProvi
             run.CompletedHistoryNode = null;
         }
 
-        if (run.Status is "Completed" or "Failed" or "Cancelled" or "Superseded")
+        if (run.Status is not ("Completed" or "Failed" or "Cancelled" or "Superseded"))
         {
-            run.CompletedHistoryNode = this.completedRuns.AddLast(run.RunId);
-            if (this.completedRuns.Count > CompletedRunCapacity)
-            {
-                this.runs.Remove(this.completedRuns.First!.Value);
-                this.completedRuns.RemoveFirst();
-            }
+            return;
         }
+
+        run.CompletedHistoryNode = this.completedRuns.AddLast(run.RunId);
+        if (this.completedRuns.Count <= CompletedRunCapacity)
+        {
+            return;
+        }
+
+        this.runs.Remove(this.completedRuns.First!.Value);
+        this.completedRuns.RemoveFirst();
     }
 
     private void RetainResolvedApproval(string approvalId)
@@ -664,33 +677,46 @@ public sealed class InMemoryInspectorStateProvider : IBifrostInspectorStateProvi
     public async IAsyncEnumerable<long> WatchRevisionsAsync(
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        var channel = Channel.CreateBounded<long>(new BoundedChannelOptions(16)
+        using var subscription = new RevisionSubscription(this);
+        await foreach (var revision in subscription.Reader.ReadAllAsync(cancellationToken))
         {
-            FullMode = BoundedChannelFullMode.DropOldest,
-            SingleReader = true,
-        });
-
-        lock (this.gate)
-        {
-            this.subscribers.Add(channel);
-            channel.Writer.TryWrite(this.revision);
+            yield return revision;
         }
+    }
 
-        try
+    [MustScopeResource]
+    [ResourcePrimitive]
+    private readonly struct RevisionSubscription : IDisposable
+    {
+        private readonly InMemoryInspectorStateProvider owner;
+        private readonly Channel<long> channel;
+
+        internal RevisionSubscription(InMemoryInspectorStateProvider owner)
         {
-            await foreach (var rev in channel.Reader.ReadAllAsync(cancellationToken))
+            this.owner = owner;
+            this.channel = Channel.CreateBounded<long>(new BoundedChannelOptions(16)
             {
-                yield return rev;
+                FullMode = BoundedChannelFullMode.DropOldest,
+                SingleReader = true,
+            });
+
+            lock (owner.gate)
+            {
+                owner.subscribers.Add(this.channel);
+                this.channel.Writer.TryWrite(owner.revision);
             }
         }
-        finally
+
+        internal ChannelReader<long> Reader => this.channel.Reader;
+
+        public void Dispose()
         {
-            lock (this.gate)
+            lock (this.owner.gate)
             {
-                this.subscribers.Remove(channel);
+                this.owner.subscribers.Remove(this.channel);
             }
 
-            channel.Writer.TryComplete();
+            this.channel.Writer.TryComplete();
         }
     }
 

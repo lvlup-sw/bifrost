@@ -7,7 +7,9 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
+using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
+using Bifrost.Postgres;
 using Bifrost.Server.Sdk;
 using Bifrost.Tests.Shared;
 using Microsoft.Extensions.DependencyInjection;
@@ -25,6 +27,7 @@ public sealed partial class ServerDeploymentRegistryTests
     private const int FailedArm = 1000;
 
     private const string HeldPlaces = "SELECT count(*) FROM bifrost_server.workflow_slot WHERE tenant = $1";
+    private const string PendingSignals = "SELECT count(*) FROM bifrost_server.workflow_signal_cursor WHERE tenant = $1 AND status = 'Pending'";
     private const string QueueRows = "SELECT count(*) FROM bifrost_server.workflow_queue WHERE tenant = $1";
     private const string OpenBarriers = "SELECT count(*) FROM bifrost_server.workflow_join_barrier WHERE tenant = $1 AND NOT joined";
     private const string JoinedBarriers = "SELECT count(*) FROM bifrost_server.workflow_join_barrier WHERE tenant = $1 AND joined AND remaining_arms = 0";
@@ -314,18 +317,7 @@ public sealed partial class ServerDeploymentRegistryTests
             await runtime.StartWorkflowAsync(PortableTenant, PortableStart(workflow, scope, count: 3));
         }
 
-        await Assert.That(await CountAsync(
-            db.ConnectionString,
-            """
-            WITH due AS (
-                UPDATE bifrost_server.workflow_signal_cursor SET timeout_at = clock_timestamp() - interval '1 second'
-                WHERE tenant = $1 AND status = 'Pending' RETURNING cursor_id),
-            moved AS (
-                UPDATE bifrost_server.workflow_queue AS q SET not_before = clock_timestamp() - interval '1 second'
-                FROM due WHERE q.invocation_id = due.cursor_id RETURNING 1)
-            SELECT count(*) FROM moved
-            """,
-            PortableTenant)).IsEqualTo(6L);
+        await Assert.That(await MakePortableWaitsDueAsync(db.ConnectionString)).IsEqualTo(6);
 
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await ServerSweepLoop.RunWhileAsync(
@@ -407,9 +399,9 @@ public sealed partial class ServerDeploymentRegistryTests
         await using var worker = await StartCompositionWorkerAsync((_, ct) => new ValueTask(release.Task.WaitAsync(ct)));
         string workflows = workflow == "fork-flow" ? ForkFlow(4, asEntry: true) : SubworkflowFlow(asEntry: true);
         string settled = workflow == "fork-flow" ? ArmOutcomes : SettledLinks;
-        await using (var holder = new NpgsqlConnection(db.ConnectionString))
+        await using (var holderScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString))
         {
-            await holder.OpenAsync();
+            var holder = holderScope.Connection;
             await using var first = await StartRetryHostAsync(db.ConnectionString, worker, workflows, static opts => opts.StepLeaseDuration = TimeSpan.FromSeconds(3));
             await first.App.Services.GetRequiredService<ServerWorkflowRuntime>()
                 .StartWorkflowAsync(PortableTenant, PortableStart(workflow, "restarted", count: 5));
@@ -417,7 +409,7 @@ public sealed partial class ServerDeploymentRegistryTests
             await using (var lockParent = new NpgsqlCommand(
                 "SELECT 1 FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = 'restarted' FOR UPDATE", holder, hold))
             {
-                lockParent.Parameters.AddWithValue(PortableTenant);
+                PgParamBuilder.For(lockParent.Parameters).Text(PortableTenant);
                 await lockParent.ExecuteNonQueryAsync();
             }
 
@@ -730,26 +722,6 @@ public sealed partial class ServerDeploymentRegistryTests
                 Interlocked.CompareExchange(ref target, value, seen);
             }
         }
-
-        static string Selection((string Key, string Input)[] starts, string[] eligible) =>
-            "{\"kind\":\"object\",\"members\":{\"starts\":{\"kind\":\"array\",\"items\":["
-            + string.Join(',', starts.Select(static start => "{\"kind\":\"object\",\"members\":{\"key\":" + Text(start.Key) + ",\"input\":" + start.Input + "}}"))
-            + "]},\"eligible\":{\"kind\":\"array\",\"items\":[" + string.Join(',', eligible.Select(Text))
-            + "]},\"complete\":{\"kind\":\"literal\",\"value\":{\"type\":\"boolean\",\"value\":" + (eligible.Length == 0 ? "true" : "false") + "}}}}";
-
-        static string Text(string value) => "{\"kind\":\"literal\",\"value\":{\"type\":\"string\",\"value\":\"" + value + "\"}}";
-
-        static string SelectBy(params (int Count, string Selection)[] cases)
-        {
-            string otherwise = Selection([], []);
-            foreach (var (count, selection) in cases)
-            {
-                otherwise = "{\"kind\":\"if\",\"condition\":{\"kind\":\"binary\",\"op\":\"equal\",\"left\":" + Field("count") + ",\"right\":" + Integer(count)
-                    + "},\"then\":" + selection + ",\"else\":" + otherwise + "}";
-            }
-
-            return otherwise;
-        }
     }
 
     /// <summary>
@@ -759,6 +731,7 @@ public sealed partial class ServerDeploymentRegistryTests
     /// <remarks>
     /// The counter records an exchange when the client has its answer. The attach can read the committed end of the parent
     /// before that, so the test first waits for the record of the second exchange.
+    /// The measured host runs without recovery sweeps because an idle queue probe also counts as a lane call.
     /// </remarks>
     [Test]
     [Arguments("fork-flow")]
@@ -785,7 +758,8 @@ public sealed partial class ServerDeploymentRegistryTests
         }
 
         var counter = new ExchangeCounter();
-        await using var server = await StartPortableHostAsync(db.ConnectionString, counter);
+        await using var server = await StartPortableHostAsync(
+            db.ConnectionString, counter, configure: static opts => opts.EnableBackgroundRecovery = false);
         var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
         await runtime.StartWorkflowAsync(PortableTenant, PortableStart(workflow, "warm", count: 1));
         await AttachAsync(runtime, workflow, "warm");
@@ -816,6 +790,117 @@ public sealed partial class ServerDeploymentRegistryTests
     }
 
     /// <summary>
+    /// A child whose sweep finds each place of the pool taken starts when the places are free again. The pump of the
+    /// dispatcher takes the whole window for the time of one claim, so this occurs in an idle pool. The host runs without
+    /// recovery sweeps, so no poll starts the child.
+    /// </summary>
+    [Test]
+    public async Task AChildThatFindsNoFreePlaceStartsWhenThePlacesAreFree()
+    {
+        await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
+        await using var worker = await StartCompositionWorkerAsync(static (_, _) => ValueTask.CompletedTask);
+        await using var server = await StartRetryHostAsync(
+            db.ConnectionString,
+            worker,
+            SubworkflowFlow(asEntry: true) + "," + Flow("leaf-flow", "call", Call("call", "child-flow", "finish")),
+            static opts => opts.EnableBackgroundRecovery = false);
+        var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        var dispatcher = server.App.Services.GetRequiredKeyedService<PostgresWorkDispatcher>("default");
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using (await TakeEachPlaceAsync(dispatcher, limit.Token))
+        {
+            await runtime.StartWorkflowAsync(PortableTenant, PortableStart("leaf-flow", "crowded", count: 5));
+            await runtime.DrainDueTimedWaitsAsync(limit.Token);
+            while (!runtime.IsTimedSweepQuiescent)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(5), limit.Token);
+            }
+
+            await Assert.That(await CountAsync(db.ConnectionString, QueueRows, PortableTenant)).IsEqualTo(1L);
+        }
+
+        var finished = await AttachAsync(runtime, "leaf-flow", "crowded", seconds: 10);
+
+        await Assert.That(finished.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded).Because(await DecisionFailuresAsync(db.ConnectionString));
+        await AssertNothingIsHeldAsync(db.ConnectionString);
+    }
+
+    /// <summary>
+    /// A parent starts more children than its pool has places, and each child goes on from its step to a signal. A child that
+    /// parks gives its place back and takes no other child from the queue, so the free place itself must start the next one.
+    /// The host runs without recovery sweeps, so no poll starts it.
+    /// </summary>
+    [Test]
+    public async Task TheChildrenThatParkOnASignalGiveTheirPlacesToTheQueuedChildren()
+    {
+        const int children = 2;
+        await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
+        await using var worker = await StartCompositionWorkerAsync(static (_, _) => ValueTask.CompletedTask);
+        await using var server = await StartRetryHostAsync(db.ConnectionString, worker, ParkedChildrenFlows(children), static opts =>
+        {
+            opts.DefaultPoolCapacity = 1;
+            opts.EnableBackgroundRecovery = false;
+        });
+        var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+
+        await runtime.StartWorkflowAsync(PortableTenant, PortableStart("set-flow", "parked", count: 0));
+        await WaitForCountAsync(db.ConnectionString, PendingSignals, children);
+        while (await ReadTextAsync(
+            db.ConnectionString,
+            "SELECT min(scope) FROM bifrost_server.workflow_signal_cursor WHERE tenant = $1 AND status = 'Pending'",
+            PortableTenant) is { } scope)
+        {
+            await runtime.SignalWorkflowAsync(PortableTenant, "parked-flow", 1, scope, new ServerWorkflowSignalRequest
+            {
+                SignalName = "go",
+                DeduplicationId = "go-1",
+                Payload = JsonSerializer.SerializeToElement(new { count = 1, tags = Array.Empty<int>() }),
+            });
+        }
+
+        var finished = await AttachAsync(runtime, "set-flow", "parked", seconds: 10);
+
+        await Assert.That(finished.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded).Because(await DecisionFailuresAsync(db.ConnectionString));
+        await Assert.That(StateCount(finished)).IsEqualTo(children);
+        await AssertNothingIsHeldAsync(db.ConnectionString);
+    }
+
+    /// <summary>A parent that starts all its children in one commit, and a child of one dispatch and then one signal wait.</summary>
+    private static string ParkedChildrenFlows(int children)
+    {
+        string[] keys = [.. Enumerable.Range(0, children).Select(static child => string.Create(CultureInfo.InvariantCulture, $"c{child}"))];
+        string select = SelectBy(
+            [.. keys.Select((key, index) => (index, Selection(index == 0 ? [.. keys.Select(static start => (start, SetCount(Integer(0))))] : [], [key])))]);
+        string completion = SetCount(Add(Field("count"), "{\"kind\":\"field\",\"input\":\"child\",\"path\":[\"state\",\"count\"]}"));
+        string wait = $$$$"""
+            {"kind":"Signal","key":"wait","timeout":"PT3600S","signal":{"signalName":"go","payloadSchema":"{{{{PortableSchema}}}}"},"routes":[
+             {"kind":"TimedOut","label":"timed-out","target":"finish","expression":{{{{Field()}}}}},
+             {"kind":"Signaled","label":"signaled","target":"finish","expression":{{{{Field()}}}}}]}
+            """;
+        string collect = $$$$"""
+            {"kind":"Subworkflow","key":"collect","routes":[{"kind":"Next","label":"next","target":"finish"}],
+             "subworkflow":{"kind":"FirstChild","workflow":{"name":"parked-flow","version":1},"maxOutstanding":{{{{children}}}},"select":{{{{select}}}},"completion":{{{{completion}}}}}}
+            """;
+        return Flow("parked-flow", "step", Dispatch("step", "wait", "wait", Result()), wait) + "," + Flow("set-flow", "collect", collect);
+    }
+
+    /// <summary>Takes the whole window of an idle dispatcher in one reservation, between two claims of its pump.</summary>
+    private static async Task<SlotReservation> TakeEachPlaceAsync(PostgresWorkDispatcher dispatcher, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            var places = dispatcher.ReserveDirectSlots(16);
+            if (places.Count == 16)
+            {
+                return places;
+            }
+
+            places.Dispose();
+            await Task.Delay(TimeSpan.FromMilliseconds(5), cancellationToken);
+        }
+    }
+
+    /// <summary>
     /// The WAL that a fork writes for each further arm does not grow with the number of arms: one small row for each arm
     /// settles, and no arm rewrites the states of the others. The cost of an arm between 8 and 32 arms is at most 1.25
     /// times its cost between 2 and 8 arms.
@@ -831,7 +916,7 @@ public sealed partial class ServerDeploymentRegistryTests
         await using var server = await StartRetryHostAsync(
             db.ConnectionString, worker, string.Join(',', sizes.Select(static arms => Flow(FlowOf(arms), "split", ForkNodes(arms, "finish")))), static opts => opts.DefaultPoolCapacity = 64);
         var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
-        await using var observer = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var observer = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         foreach (int arms in sizes)
         {
             await RunAsync(arms, "warm");
@@ -868,7 +953,7 @@ public sealed partial class ServerDeploymentRegistryTests
             await using var read = observer.CreateCommand(sql);
             if (argument is not null)
             {
-                read.Parameters.AddWithValue(argument);
+                PgParamBuilder.For(read.Parameters).Text(argument);
             }
 
             return await read.ExecuteScalarAsync();
@@ -1044,8 +1129,8 @@ public sealed partial class ServerDeploymentRegistryTests
     /// </summary>
     private static async Task SettleAgainAsync(string connectionString)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await using var command = new NpgsqlCommand(
             """
             SELECT count(bifrost_server.kernel_side_records_v1(
@@ -1063,7 +1148,7 @@ public sealed partial class ServerDeploymentRegistryTests
             WHERE r.tenant = $1
             """,
             connection);
-        command.Parameters.AddWithValue(PortableTenant);
+        PgParamBuilder.For(command.Parameters).Text(PortableTenant);
         await Assert.That((long)(await command.ExecuteScalarAsync())!).IsEqualTo(2L);
     }
 
@@ -1076,6 +1161,28 @@ public sealed partial class ServerDeploymentRegistryTests
                 await body(context, ct);
                 return JsonSerializer.SerializeToElement(new { count = input.GetProperty("count").GetInt32() + 1, tags = Array.Empty<int>() });
             }, PortableSchema, PortableSchema));
+
+    /// <summary>The answer of a child selection. It is complete when no child is eligible.</summary>
+    private static string Selection((string Key, string Input)[] starts, string[] eligible) =>
+        "{\"kind\":\"object\",\"members\":{\"starts\":{\"kind\":\"array\",\"items\":["
+        + string.Join(',', starts.Select(static start => "{\"kind\":\"object\",\"members\":{\"key\":" + TextLiteral(start.Key) + ",\"input\":" + start.Input + "}}"))
+        + "]},\"eligible\":{\"kind\":\"array\",\"items\":[" + string.Join(',', eligible.Select(TextLiteral))
+        + "]},\"complete\":{\"kind\":\"literal\",\"value\":{\"type\":\"boolean\",\"value\":" + (eligible.Length == 0 ? "true" : "false") + "}}}}";
+
+    /// <summary>A child selection by the count of the parent, and a complete one for each other count.</summary>
+    private static string SelectBy(params (int Count, string Selection)[] cases)
+    {
+        string otherwise = Selection([], []);
+        foreach (var (count, selection) in cases)
+        {
+            otherwise = "{\"kind\":\"if\",\"condition\":{\"kind\":\"binary\",\"op\":\"equal\",\"left\":" + Field("count") + ",\"right\":" + Integer(count)
+                + "},\"then\":" + selection + ",\"else\":" + otherwise + "}";
+        }
+
+        return otherwise;
+    }
+
+    private static string TextLiteral(string value) => "{\"kind\":\"literal\",\"value\":{\"type\":\"string\",\"value\":\"" + value + "\"}}";
 
     private static string Flow(string name, string entry, params string[] nodes) =>
         $$$$"""

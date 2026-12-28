@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Bifrost.Contracts;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -72,33 +71,16 @@ public static partial class JobHttpEndpoints
             return;
         }
 
-        ScheduleOperatorRequestV1 command;
-        var pooledBody = await ReadPooledRequestAsync(context.Request, 16 * 1024, ct);
-        try
+        var command = await ReadRequestAsync<ScheduleOperatorRequestV1>(context, 16 * 1024);
+        if (command is null)
         {
-            if (pooledBody.IsTooLarge)
-            {
-                context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
-                return;
-            }
-
-            try
-            {
-                command = WireJson.Deserialize<ScheduleOperatorRequestV1>(pooledBody.Memory);
-                if (!ScheduleOperatorRules.IsValid(command))
-                {
-                    throw new JsonException("Invalid schedule operation.");
-                }
-            }
-            catch (JsonException)
-            {
-                context.Response.StatusCode = StatusCodes.Status400BadRequest;
-                return;
-            }
+            return;
         }
-        finally
+
+        if (!ScheduleOperatorRules.IsValid(command))
         {
-            pooledBody.Dispose();
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
         }
 
         var scope = new ScheduleScope(command.Service, actor.TenantId, command.Schedule);

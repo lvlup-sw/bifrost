@@ -5,8 +5,6 @@
 // =============================================================================
 
 using System.Buffers;
-using System.Data.Common;
-using System.Globalization;
 using System.IO.Pipelines;
 using System.Net;
 using System.Security.Cryptography.X509Certificates;
@@ -14,7 +12,10 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
+using Bifrost.Buffers;
 using Bifrost.Client;
+using Bifrost.Collections;
+using Bifrost.Concurrency;
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
@@ -22,6 +23,7 @@ using Bifrost.Durable.Hosting;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Registry;
 using Bifrost.Execution;
+using Bifrost.Postgres;
 using Bifrost.Server.Sdk;
 using Bifrost.Services.Compilation;
 using Microsoft.AspNetCore.Authorization;
@@ -53,8 +55,6 @@ public static partial class BifrostServerRegistration
 
     private static JsonSerializerOptions WireOptions => ServerWireJson.Options;
 
-    private static ReadOnlySpan<byte> Utf8Bom => [0xEF, 0xBB, 0xBF];
-
     /// <summary>
     /// Registers <c>Bifrost.Server</c> services backed by a PostgreSQL data source created from <paramref name="connectionString"/>
     /// with Bifrost's <c>NoResetOnClose</c> and auto-prepare defaults.
@@ -71,24 +71,10 @@ public static partial class BifrostServerRegistration
         ArgumentNullException.ThrowIfNull(services);
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
 
-        string normalized = NormalizeConnectionString(connectionString);
-        services.AddSingleton(provider =>
-        {
-            var serverOptions = provider.GetRequiredService<BifrostServerOptions>();
-            int totalWorkers = WorkersOf(serverOptions.DefaultPoolCapacity);
-            foreach (int poolCapacity in serverOptions.AdditionalPools.Values)
-            {
-                totalWorkers += WorkersOf(poolCapacity);
-            }
-
-            string sized = DurableWorkflowRegistration.SizeConnectionPool(normalized, totalWorkers + 32);
-            return new ServerDataSourceHolder(NpgsqlDataSource.Create(sized), OwnsDataSource: true);
-        });
-        services.TryAddSingleton(static provider => provider.GetRequiredService<ServerDataSourceHolder>().DataSource);
-        return RegisterCore(
-            services,
-            static provider => provider.GetRequiredService<ServerDataSourceHolder>().DataSource,
-            configure);
+        string normalized = BifrostNpgsqlDataSourceDefaults.Normalize(connectionString);
+        services.AddSingleton(new PooledDatabase(normalized).Create);
+        services.TryAddSingleton(ServerDatabase);
+        return RegisterCore(services, configure);
     }
 
     /// <summary>
@@ -106,12 +92,9 @@ public static partial class BifrostServerRegistration
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(dataSource);
 
-        services.AddSingleton(_ => new ServerDataSourceHolder(dataSource, OwnsDataSource: false));
+        services.AddSingleton(new ServerDataSourceHolder(dataSource, OwnsDataSource: false));
         services.TryAddSingleton(dataSource);
-        return RegisterCore(
-            services,
-            static provider => provider.GetRequiredService<ServerDataSourceHolder>().DataSource,
-            configure);
+        return RegisterCore(services, configure);
     }
 
     /// <summary>
@@ -129,17 +112,9 @@ public static partial class BifrostServerRegistration
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(dataSourceFactory);
 
-        services.AddSingleton(provider =>
-        {
-            var resolved = dataSourceFactory(provider)
-                ?? throw new InvalidOperationException("The Bifrost Server data source factory returned null.");
-            return new ServerDataSourceHolder(resolved, OwnsDataSource: false);
-        });
-        services.TryAddSingleton(static provider => provider.GetRequiredService<ServerDataSourceHolder>().DataSource);
-        return RegisterCore(
-            services,
-            static provider => provider.GetRequiredService<ServerDataSourceHolder>().DataSource,
-            configure);
+        services.AddSingleton(new ResolvedDatabase(dataSourceFactory).Create);
+        services.TryAddSingleton(ServerDatabase);
+        return RegisterCore(services, configure);
     }
 
     // A distinct route fails closed on older hosts that do not enforce admission deadlines.
@@ -165,260 +140,20 @@ public static partial class BifrostServerRegistration
         var drain = endpoints.ServiceProvider.GetService<DurableWorkerDrain>();
         if (startup is not null || drain is not null)
         {
-            bool Ready() => startup is not { Ready: false } && drain is not { IsAccepting: false };
-            root.MapExplicitlyPublicHealth("/health/live", () => Results.Ok());
-            root.MapExplicitlyPublicHealth("/health/ready", () => Ready() ? Results.Ok() : Results.StatusCode(StatusCodes.Status503ServiceUnavailable));
+            var readiness = new IngressReadiness(startup, drain);
+            root.MapExplicitlyPublicHealth("/health/live", static () => Results.Ok());
+            root.MapExplicitlyPublicHealth("/health/ready", readiness.Check);
             group = root.MapGroup("");
-            group.AddEndpointFilter(async (context, next) =>
-            {
-                bool settles = drain is not null && context.HttpContext.GetEndpoint()?.Metadata.GetMetadata<SettlesOpenAttempt>() is not null;
-                using var activity = settles ? drain?.TryBeginSettlement() : drain?.TryBeginActivity();
-                if ((drain is not null && activity is null) || !(settles ? startup is not { Ready: false } : Ready()))
-                {
-                    return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
-                }
-
-                return await next(context);
-            });
+            group.AddEndpointFilter(readiness.FilterAsync);
         }
 
-        group.MapOperatorRoute("/jobs:start", async (HttpContext http, ServerWorkflowRuntime runtime, IBifrostTenantContextAccessor tenants, CancellationToken cancellationToken) =>
-        {
-            using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.ingress.job_start");
-            var (tenant, authFailure) = await AuthorizeTenantAsync(http, tenants, cachedServerOptions);
-            if (authFailure is not null)
-            {
-                return authFailure;
-            }
-
-            var request = await ReadSpanOrStreamJsonBodyAsync(http, ServerWireJson.ServerJobStartRequest, cancellationToken);
-            if (request is null || string.IsNullOrWhiteSpace(request.JobName) || string.IsNullOrWhiteSpace(request.OperationKey))
-            {
-                return Results.BadRequest();
-            }
-
-            try
-            {
-                var (receipt, postDispatch) = await runtime.StartJobDeferredDispatchAsync(tenant, request, cancellationToken);
-                try
-                {
-                    http.Response.StatusCode = StatusCodes.Status202Accepted;
-                    http.Response.ContentType = "application/json; charset=utf-8";
-                    HttpStepExecutor.SerializeToBuffer(http.Response.BodyWriter, receipt, ServerWireJson.ServerJobStatusReceipt);
-                    _ = await http.Response.BodyWriter.FlushAsync(cancellationToken);
-                }
-                finally
-                {
-                    postDispatch?.Invoke();
-                }
-
-                return Results.Empty;
-            }
-            catch (DeploymentConflictException conflict)
-            {
-                return Results.Conflict(new { error = conflict.Message });
-            }
-            catch (JobAdmissionConflictException conflict)
-            {
-                return Results.Conflict(new { error = conflict.Message });
-            }
-            catch (JobAdmissionOverloadedException overloaded)
-            {
-                return Results.Json(new { error = overloaded.Message }, WireOptions, statusCode: StatusCodes.Status429TooManyRequests);
-            }
-        });
-
-        group.MapOperatorRoute("/jobs:start-batch", async (HttpContext http, ServerWorkflowRuntime runtime, IBifrostTenantContextAccessor tenants, CancellationToken cancellationToken) =>
-        {
-            using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.ingress.job_start_batch");
-            var (tenant, authFailure) = await AuthorizeTenantAsync(http, tenants, cachedServerOptions);
-            if (authFailure is not null)
-            {
-                return authFailure;
-            }
-
-            var requests = await ReadSpanOrStreamJsonBodyAsync(http, ServerWireJson.ServerJobStartRequestArray, cancellationToken);
-            if (requests is null ||
-                Array.Exists(requests, static request =>
-                    request is null ||
-                    string.IsNullOrWhiteSpace(request.JobName) ||
-                    string.IsNullOrWhiteSpace(request.OperationKey)))
-            {
-                return Results.BadRequest();
-            }
-
-            try
-            {
-                var ids = await runtime.StartJobBatchAsync(tenant, requests, cancellationToken);
-                return Results.Json(new { workIds = ids }, WireOptions, statusCode: StatusCodes.Status202Accepted);
-            }
-            catch (DeploymentConflictException conflict)
-            {
-                return Results.Conflict(new { error = conflict.Message });
-            }
-            catch (JobAdmissionConflictException conflict)
-            {
-                return Results.Conflict(new { error = conflict.Message });
-            }
-            catch (JobAdmissionOverloadedException overloaded)
-            {
-                return Results.Json(new { error = overloaded.Message }, WireOptions, statusCode: StatusCodes.Status429TooManyRequests);
-            }
-        });
-
-        group.MapOperatorGetRoute("/jobs/{id:guid}", async (Guid id, HttpContext http, ServerWorkflowRuntime runtime, IBifrostTenantContextAccessor tenants, CancellationToken cancellationToken) =>
-        {
-            using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.ingress.job_status");
-            var (tenant, authFailure) = await AuthorizeTenantAsync(http, tenants, cachedServerOptions);
-            if (authFailure is not null)
-            {
-                return authFailure;
-            }
-
-            var status = await runtime.GetJobStatusAsync(tenant, id, cancellationToken);
-            return status is null
-                ? Results.NotFound()
-                : Results.Json(status, WireOptions);
-        });
-
-        group.MapOperatorRoute("/workflows:start-with-deadline", async (HttpContext http, ServerWorkflowRuntime runtime, IBifrostTenantContextAccessor tenants, CancellationToken cancellationToken) =>
-        {
-            var (tenant, authFailure) = await AuthorizeTenantAsync(http, tenants, cachedServerOptions);
-            if (authFailure is not null)
-            {
-                return authFailure;
-            }
-
-            if (!DateTimeOffset.TryParseExact(http.Request.Headers["Bifrost-Call-Deadline"].ToString(), "O",
-                CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var deadline))
-            {
-                return Results.BadRequest();
-            }
-
-            ServerWorkflowStartRequest? request;
-            try
-            {
-                request = await ReadWorkflowStartRequestAsync(http, cancellationToken);
-            }
-            catch (JsonException)
-            {
-                return Results.BadRequest();
-            }
-
-            if (request is null)
-            {
-                return Results.BadRequest();
-            }
-
-            var remaining = deadline - DateTimeOffset.UtcNow;
-            if (remaining <= TimeSpan.Zero)
-            {
-                return Results.StatusCode(StatusCodes.Status408RequestTimeout);
-            }
-
-            if (remaining.TotalMilliseconds > uint.MaxValue - 1d)
-            {
-                return Results.BadRequest();
-            }
-
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(remaining);
-            try
-            {
-                var snapshot = await runtime.StartWithDeadlineAsync(tenant, request, deadline, timeout.Token);
-                http.Response.StatusCode = StatusCodes.Status201Created;
-                http.Response.ContentType = "application/json; charset=utf-8";
-                HttpStepExecutor.WriteWorkflowSnapshotToBuffer(http.Response.BodyWriter, snapshot);
-                _ = await http.Response.BodyWriter.FlushAsync(http.RequestAborted);
-                return Results.Empty;
-            }
-            catch (ArgumentException invalid)
-            {
-                return Results.BadRequest(new { error = invalid.Message });
-            }
-            catch (DeploymentConflictException conflict)
-            {
-                return Results.Conflict(new { error = conflict.Message });
-            }
-            catch (Exception error) when (error is TimeoutException || (error is OperationCanceledException && !cancellationToken.IsCancellationRequested))
-            {
-                return Results.StatusCode(StatusCodes.Status408RequestTimeout);
-            }
-        });
-
-        group.MapOperatorRoute("/workflows:start", async (HttpContext http, ServerWorkflowRuntime runtime, IBifrostTenantContextAccessor tenants, CancellationToken cancellationToken) =>
-        {
-            using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.ingress.workflow_start");
-            var (tenant, authFailure) = await AuthorizeTenantAsync(http, tenants, cachedServerOptions);
-            if (authFailure is not null)
-            {
-                return authFailure;
-            }
-
-            var request = await ReadWorkflowStartRequestAsync(http, cancellationToken);
-            if (request is null)
-            {
-                return Results.BadRequest();
-            }
-
-            try
-            {
-                var snapshot = await runtime.StartWorkflowAsync(tenant, request, cancellationToken);
-                http.Response.StatusCode = StatusCodes.Status201Created;
-                http.Response.ContentType = "application/json; charset=utf-8";
-                HttpStepExecutor.WriteWorkflowSnapshotToBuffer(http.Response.BodyWriter, snapshot);
-                _ = await http.Response.BodyWriter.FlushAsync(http.RequestAborted);
-                return Results.Empty;
-            }
-            catch (ArgumentException invalid)
-            {
-                return Results.BadRequest(new { error = invalid.Message });
-            }
-            catch (DeploymentConflictException conflict)
-            {
-                return Results.Conflict(new { error = conflict.Message });
-            }
-        });
-
-        group.MapOperatorRoute("/workflows:start-batch", async (HttpContext http, ServerWorkflowRuntime runtime, IBifrostTenantContextAccessor tenants, CancellationToken cancellationToken) =>
-        {
-            using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.ingress.workflow_start_batch");
-            var (tenant, authFailure) = await AuthorizeTenantAsync(http, tenants, cachedServerOptions);
-            if (authFailure is not null)
-            {
-                return authFailure;
-            }
-
-            var requests = await ReadSpanOrStreamJsonBodyAsync(http, ServerWireJson.ServerWorkflowStartRequestArray, cancellationToken);
-            if (requests is null ||
-                Array.Exists(requests, request =>
-                    request is null ||
-                    string.IsNullOrWhiteSpace(request.WorkflowName) ||
-                    request.WorkflowVersion < 1 ||
-                    string.IsNullOrWhiteSpace(request.Scope) ||
-                    request.InitialState is null))
-            {
-                return Results.BadRequest();
-            }
-
-            try
-            {
-                var snapshots = await runtime.StartWorkflowBatchAsync(tenant, requests, cancellationToken);
-                http.Response.StatusCode = StatusCodes.Status201Created;
-                http.Response.ContentType = "application/json; charset=utf-8";
-                WriteWorkflowSnapshotBatchToBuffer(http.Response.BodyWriter, snapshots);
-                _ = await http.Response.BodyWriter.FlushAsync(http.RequestAborted);
-                return Results.Empty;
-            }
-            catch (ArgumentException invalid)
-            {
-                return Results.BadRequest(new { error = invalid.Message });
-            }
-            catch (DeploymentConflictException conflict)
-            {
-                return Results.Conflict(new { error = conflict.Message });
-            }
-        });
+        var ingress = new IngressRoutes(cachedServerOptions);
+        group.MapOperatorRoute("/jobs:start", ingress.StartJobAsync);
+        group.MapOperatorRoute("/jobs:start-batch", ingress.StartJobBatchAsync);
+        group.MapOperatorGetRoute("/jobs/{id:guid}", ingress.GetJobStatusAsync);
+        group.MapOperatorRoute("/workflows:start-with-deadline", ingress.StartWorkflowWithDeadlineAsync);
+        group.MapOperatorRoute("/workflows:start", ingress.StartWorkflowAsync);
+        group.MapOperatorRoute("/workflows:start-batch", ingress.StartWorkflowBatchAsync);
 
         group.MapOperatorRoute("/workflows:signal-with-start", async (HttpContext http, ServerWorkflowRuntime runtime, IBifrostTenantContextAccessor tenants, CancellationToken cancellationToken) =>
         {
@@ -1092,7 +827,7 @@ public static partial class BifrostServerRegistration
             }
 
             byte[] document = Encoding.UTF8.GetBytes(request.Document);
-            if (!string.Equals(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(document)), request.Digest, StringComparison.Ordinal))
+            if (!string.Equals(Utf8Sha256.HexLower(document), request.Digest, StringComparison.Ordinal))
             {
                 return Results.BadRequest(new { error = "The digest is not the SHA-256 of the UTF-8 bytes of the document." });
             }
@@ -1107,17 +842,20 @@ public static partial class BifrostServerRegistration
 
             var outcome = await programs.PublishAsync(principal!, document, proved: null, cancellationToken);
             planner.Invalidate(principal!.TenantId);
-            return outcome.Match(
-                published: stored =>
-                {
-                    ReportUnappliedTenantLimits(http.RequestServices, candidate);
-                    return Results.Json(PublishReceipt(stored, ServerCommitDispositionV1.Committed), WireOptions, statusCode: StatusCodes.Status201Created);
-                },
-                duplicate: stored => Results.Json(PublishReceipt(stored, ServerCommitDispositionV1.Duplicate), WireOptions),
-                invalid: reason => Results.BadRequest(new { error = reason }),
-                overByteLimit: _ => Results.Json(new { error = "The tenant has no room for the bytes of this program." }, WireOptions, statusCode: StatusCodes.Status413PayloadTooLarge),
-                overRateLimit: _ => Results.Json(new { error = "The tenant published too many programs in the rate window." }, WireOptions, statusCode: StatusCodes.Status429TooManyRequests),
-                forbidden: static () => Results.StatusCode(StatusCodes.Status403Forbidden));
+            var (stored, reply) = outcome.Match<(ProgramPublishOutcome.Stored?, IResult?)>(
+                published: static stored => (stored, null),
+                duplicate: static stored => (null, Results.Json(PublishReceipt(stored, ServerCommitDispositionV1.Duplicate), WireOptions)),
+                invalid: static reason => (null, Results.BadRequest(new { error = reason })),
+                overByteLimit: static _ => (null, Results.Json(new { error = "The tenant has no room for the bytes of this program." }, WireOptions, statusCode: StatusCodes.Status413PayloadTooLarge)),
+                overRateLimit: static _ => (null, Results.Json(new { error = "The tenant published too many programs in the rate window." }, WireOptions, statusCode: StatusCodes.Status429TooManyRequests)),
+                forbidden: static () => (null, Results.StatusCode(StatusCodes.Status403Forbidden)));
+            if (reply is not null)
+            {
+                return reply;
+            }
+
+            ReportUnappliedTenantLimits(http.RequestServices, candidate);
+            return Results.Json(PublishReceipt(stored!, ServerCommitDispositionV1.Committed), WireOptions, statusCode: StatusCodes.Status201Created);
         });
 
         group.MapOperatorRoute("/programs:activate", async (
@@ -1152,7 +890,7 @@ public static partial class BifrostServerRegistration
 
             var service = new ProgramService(request.ServiceSchema, request.ServiceKey);
             var view = await programs.ReadCatalogAsync(principal!.TenantId, service, [digest.Value], held: null, cancellationToken);
-            var target = view.Programs.FirstOrDefault(entry => entry.Digest == digest && entry.Bytes is not null);
+            var target = view.Programs.FirstOrDefault(digest, static (digest, entry) => entry.Digest == digest && entry.Bytes is not null);
             if (target is null)
             {
                 return Results.NotFound();
@@ -1182,18 +920,21 @@ public static partial class BifrostServerRegistration
             var command = ProgramActivation.For(service, program, activationId, active?.Digest, expectedActivationId);
             var outcome = await programs.ActivateAsync(principal, command, cancellationToken);
             planner.Invalidate(principal.TenantId);
-            return outcome.Match(
-                activated: pointer =>
-                {
-                    ReportUnappliedTenantLimits(http.RequestServices, program);
-                    return Results.Json(ActivationReceipt(pointer, active?.ActivationId), WireOptions);
-                },
-                duplicate: pointer => Results.Json(ActivationReceipt(pointer, previous: null), WireOptions),
-                conflict: static _ => Results.Conflict(new { error = "Another activation changed the service first." }),
-                notFound: static () => Results.NotFound(),
-                retired: static () => Results.Conflict(new { error = "The program is retired." }),
-                nameOwned: owner => Results.Conflict(new { error = $"The workflow '{owner.WorkflowName}' belongs to the service '{owner.Owner.Schema}/{owner.Owner.Key}'." }),
-                forbidden: static () => Results.StatusCode(StatusCodes.Status403Forbidden));
+            var (pointer, reply) = outcome.Match<(ProgramActivationOutcome.Pointer?, IResult?)>(
+                activated: static pointer => (pointer, null),
+                duplicate: static pointer => (null, Results.Json(ActivationReceipt(pointer, previous: null), WireOptions)),
+                conflict: static _ => (null, Results.Conflict(new { error = "Another activation changed the service first." })),
+                notFound: static () => (null, Results.NotFound()),
+                retired: static () => (null, Results.Conflict(new { error = "The program is retired." })),
+                nameOwned: static owner => (null, Results.Conflict(new { error = $"The workflow '{owner.WorkflowName}' belongs to the service '{owner.Owner.Schema}/{owner.Owner.Key}'." })),
+                forbidden: static () => (null, Results.StatusCode(StatusCodes.Status403Forbidden)));
+            if (reply is not null)
+            {
+                return reply;
+            }
+
+            ReportUnappliedTenantLimits(http.RequestServices, program);
+            return Results.Json(ActivationReceipt(pointer!, active?.ActivationId), WireOptions);
         });
 
         group.MapOperatorRoute("/adapters:publish", async (
@@ -1209,21 +950,24 @@ public static partial class BifrostServerRegistration
                 return failure;
             }
 
-            using var body = new MemoryStream();
-            await http.Request.Body.CopyToAsync(body, cancellationToken);
-            if (SchemaAdapterDocument.Canonicalize(body.GetBuffer().AsSpan(0, (int)body.Length)) is not { } canonical
+            using var body = await BoundedIngress.ReadBytesAsync(http.Request, cancellationToken);
+            if (SchemaAdapterDocument.Canonicalize(body.WrittenSpan) is not { } canonical
                 || AdapterEnds(canonical) is not { } ends)
             {
                 return Results.BadRequest();
             }
 
             var outcome = await programs.PublishAdapterAsync(principal!, canonical, shapes: null, cancellationToken);
-            return outcome.Match(
-                published: _ => Results.Json(AdapterReceipt(ends, ServerCommitDispositionV1.Committed), WireOptions, statusCode: StatusCodes.Status201Created),
-                duplicate: _ => Results.Json(AdapterReceipt(ends, ServerCommitDispositionV1.Duplicate), WireOptions),
-                invalid: reason => Results.BadRequest(new { error = reason }),
-                conflict: static () => Results.Conflict(new { error = "The tenant has another adapter between these two schemas." }),
-                forbidden: static () => Results.StatusCode(StatusCodes.Status403Forbidden));
+            var (disposition, reply) = outcome.Match<(ServerCommitDispositionV1, IResult?)>(
+                published: static _ => (ServerCommitDispositionV1.Committed, null),
+                duplicate: static _ => (ServerCommitDispositionV1.Duplicate, null),
+                invalid: static reason => (default, Results.BadRequest(new { error = reason })),
+                conflict: static () => (default, Results.Conflict(new { error = "The tenant has another adapter between these two schemas." })),
+                forbidden: static () => (default, Results.StatusCode(StatusCodes.Status403Forbidden)));
+            return reply ?? Results.Json(
+                AdapterReceipt(ends, disposition),
+                WireOptions,
+                statusCode: disposition == ServerCommitDispositionV1.Committed ? StatusCodes.Status201Created : null);
         });
 
         group.MapOperatorRoute("/programs:retire", async (
@@ -1348,12 +1092,13 @@ public static partial class BifrostServerRegistration
                 return Results.Conflict(new { error = error.Message });
             }
 
-            return decision.Match(
-                committed: approval => Results.Json(ApprovalReceipt(approval, request.Outcome, ServerCommitDispositionV1.Committed), WireOptions),
-                replayed: approval => Results.Json(ApprovalReceipt(approval, request.Outcome, ServerCommitDispositionV1.Duplicate), WireOptions),
-                conflict: static approval => Results.Conflict(new { error = $"The approval is no longer pending: '{approval?.Status ?? "Closed"}'." }),
-                notFound: static () => Results.NotFound(),
-                forbidden: static () => Results.StatusCode(StatusCodes.Status403Forbidden));
+            var (approval, disposition, reply) = decision.Match<(WorkflowInspectedApproval?, ServerCommitDispositionV1, IResult?)>(
+                committed: static approval => (approval, ServerCommitDispositionV1.Committed, null),
+                replayed: static approval => (approval, ServerCommitDispositionV1.Duplicate, null),
+                conflict: static approval => (null, default, Results.Conflict(new { error = $"The approval is no longer pending: '{approval?.Status ?? "Closed"}'." })),
+                notFound: static () => (null, default, Results.NotFound()),
+                forbidden: static () => (null, default, Results.StatusCode(StatusCodes.Status403Forbidden)));
+            return reply ?? Results.Json(ApprovalReceipt(approval!, request.Outcome, disposition), WireOptions);
         });
     }
 
@@ -1388,343 +1133,11 @@ public static partial class BifrostServerRegistration
         Generation = approval.Generation,
     };
 
-    private static IServiceCollection RegisterCore(
-        IServiceCollection services,
-        Func<IServiceProvider, NpgsqlDataSource> dataSourceResolver,
-        Action<BifrostServerOptions>? configure)
-    {
-        var options = new BifrostServerOptions();
-        configure?.Invoke(options);
-
-        services.AddHttpContextAccessor();
-        services.TryAddSingleton(TimeProvider.System);
-        services.AddSingleton(options);
-        services.AddSingleton<IValidateOptions<BifrostServerOptions>>(provider => new BifrostServerOptionsValidator(provider));
-        services.AddSingleton(provider => new ServerLeaseTokenCodec(ResolveValidatedSigningKey(provider, options)));
-        services.AddSingleton(provider => new AwakeableTokenCodec(ResolveValidatedSigningKey(provider, options)));
-        services.AddSingleton(provider => HandlerAddressAllowlist.Create(
-            options,
-            provider.GetService<IHostEnvironment>()?.IsDevelopment() == true));
-        services.AddSingleton(_ => new ServerHandlerEndpointRegistry(options.DefaultHandlerBaseUri));
-        services.TryAddSingleton<IServerHandlerEndpointResolver>(provider => provider.GetRequiredService<ServerHandlerEndpointRegistry>());
-        services.TryAddSingleton<IBifrostTenantContextAccessor, HttpContextBifrostTenantContextAccessor>();
-        services.TryAddSingleton(provider => new ProgramRegistry(
-            dataSourceResolver(provider),
-            ProgramPolicyOf(options, provider.GetRequiredService<IHttpContextAccessor>()),
-            provider.GetService<ProgramPublicationLimits>()));
-        services.TryAddSingleton(provider => new ServerProgramPlanner(
-            provider.GetRequiredService<ProgramRegistry>(),
-            provider.GetService<TimeProvider>()));
-
-        services.AddSingleton(provider => new ServerStepStore(
-            dataSourceResolver(provider),
-            provider.GetRequiredService<ServerLeaseTokenCodec>(),
-            provider.GetService<TimeProvider>()));
-
-        services.AddSingleton(provider =>
-        {
-            var clock = provider.GetService<TimeProvider>();
-            var clients = CreateStripedHandlerClients(options, clock, provider.GetRequiredService<HandlerAddressAllowlist>());
-            bool allowDuplexSessions = options.HandlerTransportSigningKey.IsEmpty &&
-                options.HandlerHttpMessageHandlerFactory is null;
-            return new HttpStepExecutor(
-                clients,
-                ownsHttpClient: true,
-                provider.GetRequiredService<IServerHandlerEndpointResolver>(),
-                provider.GetRequiredService<ServerStepStore>(),
-                provider.GetRequiredService<ServerLeaseTokenCodec>(),
-                allowDuplexSessions)
-            {
-                FetchHandler = options.FetchHandler,
-                FetchTimeout = options.HandlerUnaryTimeout,
-                Logger = provider.GetService<ILoggerFactory>()?.CreateLogger<HttpStepExecutor>() ?? (ILogger)NullLogger.Instance,
-                SessionClock = clock ?? TimeProvider.System,
-                StepSessionMaxAge = options.StepSessionMaxAge,
-            };
-        });
-        services.Replace(ServiceDescriptor.Singleton<IStepExecutor>(provider => provider.GetRequiredService<HttpStepExecutor>()));
-
-        services.AddSingleton(provider =>
-        {
-            var clock = provider.GetService<TimeProvider>();
-            var clients = CreateStripedHandlerClients(options, clock, provider.GetRequiredService<HandlerAddressAllowlist>());
-            return new HttpRemoteContinuationBindings(
-                clients,
-                ownsHttpClient: true,
-                provider.GetRequiredService<IServerHandlerEndpointResolver>(),
-                options.MaxBindingBatchSize,
-                options.HandlerUnaryTimeout);
-        });
-
-        services.AddSingleton(provider =>
-        {
-            var client = CreateHandlerClient(
-                options,
-                provider.GetService<TimeProvider>(),
-                provider.GetRequiredService<HandlerAddressAllowlist>());
-            return new ServerDeploymentRegistry(
-                dataSourceResolver(provider),
-                provider.GetRequiredService<ServerHandlerEndpointRegistry>(),
-                provider.GetRequiredService<HttpRemoteContinuationBindings>(),
-                client,
-                ownsClient: true,
-                options.HandlerUnaryTimeout)
-            {
-                FetchHandler = options.FetchHandler,
-                DiscoveryClock = provider.GetService<TimeProvider>() ?? TimeProvider.System,
-                Logger = provider.GetService<ILoggerFactory>()?.CreateLogger<ServerDeploymentRegistry>() ?? (ILogger)NullLogger.Instance,
-                Programs = provider.GetRequiredService<ServerProgramPlanner>(),
-            };
-        });
-
-        services.AddSingleton(provider => new ServerSchemaInitializerHostedService(
-            provider, dataSourceResolver(provider), options, provider.GetRequiredService<ServerDeploymentRegistry>()));
-        services.AddSingleton<IHostedService>(provider => provider.GetRequiredService<ServerSchemaInitializerHostedService>());
-        if (options.DeferredStartupSystemIdentifier is { } systemId)
-        {
-            if (!ulong.TryParse(systemId, System.Globalization.NumberStyles.None,
-                    System.Globalization.CultureInfo.InvariantCulture, out var id) || id == 0)
-                throw new ArgumentException("A numeric PostgreSQL system identifier is required.", nameof(configure));
-            services.AddKeyedSingleton<DeferredPoolStartup>(options.DefaultPool, (provider, _) =>
-                new(provider.GetRequiredService<ServerSchemaInitializerHostedService>().InitializeAsync));
-        }
-
-        services.TryAddSingleton(_ => new BifrostServerSharedDatabaseAdmission(options.DefaultPool));
-
-        services.TryAddSingleton<IPoolWakeNotifier>(provider => PostgresWakeNotifier.SharedFor(dataSourceResolver(provider)));
-
-        int cap = options.DefaultPoolCapacity;
-        int threadFloor = Math.Max(16, cap);
-        ThreadPool.GetMinThreads(out int minWorkers, out int minIo);
-        int targetMinThreads = Math.Max(32, Math.Min(threadFloor, 64));
-        if (minWorkers < targetMinThreads || minIo < targetMinThreads)
-        {
-            ThreadPool.SetMinThreads(Math.Max(minWorkers, targetMinThreads), Math.Max(minIo, targetMinThreads));
-        }
-
-        int workerCount = WorkersOf(cap);
-        services.AddBifrostSingletonPostgresWorkDispatcher(
-            options.DefaultPool,
-            new AllocationLimits { Pool = cap, PerTenant = cap, FirstInFirstOut = true },
-            static provider =>
-            {
-                ServerWorkflowRuntime? cachedRuntime = null;
-                return (grant, ct) => (cachedRuntime ??= provider.GetRequiredService<ServerWorkflowRuntime>()).ExecuteDispatchedGrantAsync(grant, ct);
-            },
-            dataSourceResolver,
-            dispatcherOptions =>
-            {
-                dispatcherOptions.RequireCommittedLease = true;
-                dispatcherOptions.ExcludedRecoveryScopePrefix = ServerWorkflowRuntime.WorkflowScopePrefix;
-                dispatcherOptions.WorkerCount = workerCount;
-                dispatcherOptions.PrefetchPerWorker = Math.Max(1, (cap / workerCount) - 1);
-                dispatcherOptions.LeaseDuration = options.StepLeaseDuration;
-            });
-
-        string[] additionalPools = RegisterAdditionalPoolDispatchers(services, options, dataSourceResolver);
-
-        services.AddSingleton(provider =>
-        {
-            if (!options.EnableBackgroundRecovery)
-            {
-                throw new InvalidOperationException("On-demand hosting needs server background recovery.");
-            }
-
-            if (options.PeerDomainEndpoints.Count != 0)
-            {
-                throw new InvalidOperationException("On-demand hosting requires one database. Keep cross-domain relay hosts resident.");
-            }
-
-            var startup = provider.GetKeyedService<DeferredPoolStartup>(options.DefaultPool);
-            var runtime = provider.GetRequiredService<ServerWorkflowRuntime>();
-            return new WorkflowWakeScope(dataSourceResolver(provider), string.Empty,
-                runtime.WakePools, [],
-                () => startup is not { Ready: false } && !runtime.HasActiveRecovery && runtime.IsTimedSweepQuiescent,
-                CheckpointGrace: runtime.CheckpointGrace);
-        });
-        services.AddSingleton(provider => new ServerWorkflowStore.DirectClaimSession(dataSourceResolver(provider)));
-
-        services.TryAddSingleton<Bifrost.Durable.Workflow.Kernel.BucketEpochDirectoryCache>();
-        services.AddSingleton(provider =>
-        {
-            var runtime = new ServerWorkflowRuntime(
-                dataSourceResolver(provider),
-                options,
-                provider.GetRequiredService<HttpStepExecutor>(),
-                provider.GetRequiredService<HttpRemoteContinuationBindings>(),
-                provider.GetRequiredKeyedService<PostgresWorkDispatcher>(options.DefaultPool),
-                provider.GetRequiredService<ServerDeploymentRegistry>(),
-                provider.GetRequiredService<ServerWorkflowStore.DirectClaimSession>(),
-                provider.GetService<TimeProvider>(),
-                additionalPools.ToDictionary(static pool => pool, pool => provider.GetRequiredKeyedService<PostgresWorkDispatcher>(pool), StringComparer.Ordinal))
-            {
-                Drain = provider.GetService<DurableWorkerDrain>(),
-                Programs = provider.GetRequiredService<ServerProgramPlanner>(),
-                Logger = provider.GetService<ILoggerFactory>()?.CreateLogger<ServerWorkflowRuntime>() ?? (ILogger)NullLogger.Instance,
-            };
-            runtime.AttachBucketDirectoryCache(provider.GetRequiredService<Bifrost.Durable.Workflow.Kernel.BucketEpochDirectoryCache>());
-            return runtime;
-        });
-
-        services.AddSingleton<IHostedService>(static provider => new OpenAttemptDrain(provider.GetService<DurableWorkerDrain>()));
-        services.AddSingleton<IHostedService>(provider => new ServerRecoverySweeperHostedService(
-                provider.GetRequiredService<ServerWorkflowRuntime>(),
-                options,
-                provider.GetKeyedService<DeferredPoolStartup>(options.DefaultPool),
-                provider.GetService<DurableWorkerDrain>(),
-                provider.GetService<ILoggerFactory>()?.CreateLogger("Bifrost.Server.Recovery") ?? NullLogger.Instance));
-
-        services.TryAddSingleton(provider =>
-        {
-            byte[] key = options.EscrowAuthKey.IsEmpty
-                ? System.Security.Cryptography.HMACSHA256.HashData(
-                    ResolveValidatedSigningKey(provider, options).Span,
-                    "bifrost-escrow-auth-v1"u8)
-                : options.EscrowAuthKey.ToArray();
-            return new Bifrost.Durable.Workflow.Kernel.CapacityEscrowCoordinator(key);
-        });
-        services.TryAddSingleton(provider =>
-        {
-            HttpMessageHandler handler;
-            if (options.R14RelayHttpMessageHandlerFactory is not null)
-            {
-                handler = options.R14RelayHttpMessageHandlerFactory();
-                for (HttpMessageHandler? current = handler; current is not null; current = (current as DelegatingHandler)?.InnerHandler)
-                {
-                    switch (current)
-                    {
-                        case SocketsHttpHandler { AllowAutoRedirect: true } custom:
-                            custom.AllowAutoRedirect = false;
-                            break;
-                        case HttpClientHandler { AllowAutoRedirect: true } custom:
-                            custom.AllowAutoRedirect = false;
-                            break;
-                    }
-                }
-            }
-            else
-            {
-                handler = new SocketsHttpHandler { AllowAutoRedirect = false, EnableMultipleHttp2Connections = true };
-            }
-
-            var client = Http2RelayClient.CreateClient(handler, disposeHandler: true);
-            return new CrossDomainHttpRelayClient(
-                client,
-                ownsClient: true,
-                provider.GetService<Bifrost.Durable.Workflow.Kernel.CapacityEscrowCoordinator>());
-        });
-        if (options.EnableBackgroundR14Relays)
-        {
-            services.AddSingleton(provider =>
-            {
-                var runtime = provider.GetRequiredService<ServerWorkflowRuntime>();
-                var relay = new CrossDomainRelayHostedService(
-                    dataSourceResolver(provider),
-                    options,
-                    provider.GetRequiredService<CrossDomainHttpRelayClient>(),
-                    runtime,
-                    provider.GetService<ILoggerFactory>()?.CreateLogger("Bifrost.Server.CrossDomainRelay") ?? NullLogger.Instance);
-                runtime.CrossDomainRelayWake = relay.Pulse;
-                return relay;
-            });
-            services.AddSingleton<IHostedService>(provider => provider.GetRequiredService<CrossDomainRelayHostedService>());
-            services.AddSingleton(provider => new CapacityEscrowOutboxHostedService(
-                dataSourceResolver(provider),
-                options,
-                provider.GetRequiredService<CrossDomainHttpRelayClient>(),
-                provider.GetRequiredService<Bifrost.Durable.Workflow.Kernel.BucketEpochDirectoryCache>(),
-                provider.GetRequiredService<Bifrost.Durable.Workflow.Kernel.CapacityEscrowCoordinator>(),
-                provider.GetService<IPoolWakeNotifier>(),
-                provider.GetService<ILoggerFactory>()?.CreateLogger("Bifrost.Server.CapacityEscrowRelay") ?? NullLogger.Instance));
-            services.AddSingleton<IHostedService>(provider => provider.GetRequiredService<CapacityEscrowOutboxHostedService>());
-        }
-
-        var existingInspection = services.FirstOrDefault(d => d.ServiceType == typeof(IWorkflowInspectionSource));
-        if (existingInspection is not null)
-        {
-            services.Remove(existingInspection);
-            services.Add(new ServiceDescriptor(
-                typeof(InnerInspectionHolder),
-                provider =>
-                {
-                    IWorkflowInspectionSource inner = existingInspection.ImplementationInstance is IWorkflowInspectionSource instance
-                        ? instance
-                        : existingInspection.ImplementationFactory is not null
-                            ? (IWorkflowInspectionSource)existingInspection.ImplementationFactory(provider)
-                            : (IWorkflowInspectionSource)ActivatorUtilities.GetServiceOrCreateInstance(provider, existingInspection.ImplementationType!);
-                    return new InnerInspectionHolder(inner);
-                },
-                existingInspection.Lifetime));
-            services.AddSingleton<IWorkflowInspectionSource>(provider => new TenantScopedWorkflowInspectionSource(
-                provider.GetRequiredService<InnerInspectionHolder>().Inner,
-                provider.GetRequiredService<IBifrostTenantContextAccessor>()));
-        }
-        else
-        {
-            services.AddSingleton<IWorkflowInspectionSource>(provider => new TenantScopedWorkflowInspectionSource(
-                new ServerPostgresInspectionSource(
-                    dataSourceResolver(provider),
-                    provider.GetRequiredService<ServerWorkflowRuntime>()),
-                provider.GetRequiredService<IBifrostTenantContextAccessor>()));
-        }
-
-        return services;
-    }
-
     /// <summary>
     /// Gives the number of handlers that a pool runs at the same time: its capacity, up to 128. The dispatcher of each
     /// pool and the connection pool of the server are sized from it.
     /// </summary>
     private static int WorkersOf(int capacity) => Math.Clamp(capacity, 1, 128);
-
-    /// <summary>
-    /// Registers one dispatcher for each pool of <see cref="BifrostServerOptions.AdditionalPools"/> (DR-12). Each one
-    /// runs the steps of its pool with its own capacity, through <see cref="ServerWorkflowRuntime.ExecutePoolGrantAsync"/>.
-    /// </summary>
-    /// <returns>The names of the pools, in name order.</returns>
-    /// <exception cref="ArgumentException">A pool has the name of the default pool.</exception>
-    private static string[] RegisterAdditionalPoolDispatchers(
-        IServiceCollection services,
-        BifrostServerOptions options,
-        Func<IServiceProvider, NpgsqlDataSource> dataSourceResolver)
-    {
-        string[] pools = [.. options.AdditionalPools.Keys.Order(StringComparer.Ordinal)];
-        foreach (string pool in pools)
-        {
-            if (string.Equals(pool, options.DefaultPool, StringComparison.Ordinal))
-            {
-                throw new ArgumentException($"The pool '{pool}' is the default pool. Add only other pools.", nameof(options));
-            }
-
-            int capacity = options.AdditionalPools[pool];
-            int workers = WorkersOf(capacity);
-            if (options.DeferredStartupSystemIdentifier is not null)
-            {
-                services.AddKeyedSingleton<DeferredPoolStartup>(pool, (provider, _) =>
-                    provider.GetRequiredKeyedService<DeferredPoolStartup>(options.DefaultPool));
-            }
-
-            services.AddBifrostSingletonPostgresWorkDispatcher(
-                pool,
-                new AllocationLimits { Pool = capacity, PerTenant = capacity, FirstInFirstOut = true },
-                provider =>
-                {
-                    ServerWorkflowRuntime? cachedRuntime = null;
-                    return (grant, ct) => (cachedRuntime ??= provider.GetRequiredService<ServerWorkflowRuntime>()).ExecutePoolGrantAsync(pool, grant, ct);
-                },
-                dataSourceResolver,
-                dispatcherOptions =>
-                {
-                    dispatcherOptions.RequireCommittedLease = true;
-                    dispatcherOptions.ExcludedRecoveryScopePrefix = ServerWorkflowRuntime.WorkflowScopePrefix;
-                    dispatcherOptions.WorkerCount = workers;
-                    dispatcherOptions.PrefetchPerWorker = Math.Max(1, (capacity / workers) - 1);
-                    dispatcherOptions.LeaseDuration = options.StepLeaseDuration;
-                });
-        }
-
-        return pools;
-    }
 
     private static ValueTask<(string Tenant, IResult? Failure)> AuthorizeTenantAsync(
         HttpContext http,
@@ -1822,8 +1235,15 @@ public static partial class BifrostServerRegistration
             return null;
         }
 
-        string policy = options.ProgramAuthorizationPolicy;
-        return async (principal, operation, _) =>
+        return new ProgramAuthorizer(requests, options.ProgramAuthorizationPolicy).AuthorizeAsync;
+    }
+
+    private sealed class ProgramAuthorizer(IHttpContextAccessor requests, string policy)
+    {
+        public async ValueTask<bool> AuthorizeAsync(
+            RemoteJobPrincipal principal,
+            ProgramRegistryOperation operation,
+            CancellationToken cancellationToken)
         {
             if (requests.HttpContext is not { } http || !string.Equals(ActorOf(http.User), principal.ActorId, StringComparison.Ordinal))
             {
@@ -1833,7 +1253,7 @@ public static partial class BifrostServerRegistration
             var authorization = http.RequestServices.GetService<IAuthorizationService>()
                 ?? throw new InvalidOperationException("BifrostServerOptions.ProgramAuthorizationPolicy requires ASP.NET Core authorization services.");
             return (await authorization.AuthorizeAsync(http.User, operation.ToString(), policy)).Succeeded;
-        };
+        }
     }
 
     private static async ValueTask<(string Tenant, IResult? Failure)> AuthorizeTenantWithPolicyAsync(
@@ -2037,9 +1457,8 @@ public static partial class BifrostServerRegistration
 
         if (options.RequireHandlerClientCertificate)
         {
-            var cert = await http.Connection.GetClientCertificateAsync(http.RequestAborted);
             var verdict = BifrostHandlerTransportSecurity.VerifyClientCertificate(
-                cert,
+                await http.Connection.GetClientCertificateAsync(http.RequestAborted),
                 nowUtc,
                 (IReadOnlySet<string>)options.AllowedHandlerCertificateThumbprints,
                 (IReadOnlySet<string>)options.AllowedHandlerCertificateSubjects);
@@ -2054,70 +1473,58 @@ public static partial class BifrostServerRegistration
             }
         }
 
-        if (!options.HandlerTransportSigningKey.IsEmpty)
+        if (options.HandlerTransportSigningKey.IsEmpty)
         {
-            http.Request.EnableBuffering();
-            byte[] bodyBytes;
-            using (var ms = new MemoryStream())
-            {
-                if (options.FetchHandler is not null)
-                {
-                    var buffer = new byte[16_384];
-                    int count;
-                    while ((count = await http.Request.Body.ReadAsync(buffer.AsMemory(), http.RequestAborted)) > 0)
-                    {
-                        if (ms.Length + count > FetchHandlerBinding.MaxBytes)
-                            return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
-                        await ms.WriteAsync(buffer.AsMemory(0, count), http.RequestAborted);
-                    }
-                }
-                else
-                {
-                    await http.Request.Body.CopyToAsync(ms, http.RequestAborted);
-                }
-
-                bodyBytes = ms.ToArray();
-            }
-
-            http.Request.Body.Position = 0;
-            string pathAndQuery = string.Concat(http.Request.PathBase.ToUriComponent(), http.Request.Path.ToUriComponent(), http.Request.QueryString.ToUriComponent());
-            if (string.IsNullOrEmpty(pathAndQuery))
-            {
-                pathAndQuery = "/";
-            }
-
-            string? tsHeader = http.Request.Headers[BifrostHandlerTransportSecurity.TimestampHeaderName].ToString();
-            string? sigHeader = http.Request.Headers[BifrostHandlerTransportSecurity.SignatureHeaderName].ToString();
-            string? keyIdHeader = http.Request.Headers[BifrostHandlerTransportSecurity.KeyIdHeaderName].ToString();
-            bool valid = BifrostHandlerTransportSecurity.TrySelectVerificationKey(
-                    options.HandlerTransportSigningKey,
-                    options.HandlerTransportSigningKeyId,
-                    (IReadOnlyDictionary<string, ReadOnlyMemory<byte>>)options.HandlerTransportVerificationKeys,
-                    keyIdHeader,
-                    out var verificationKey) &&
-                BifrostHandlerTransportSecurity.TryVerifySignature(
-                    verificationKey.Span,
-                    tsHeader,
-                    sigHeader,
-                    http.Request.Method,
-                    pathAndQuery,
-                    bodyBytes,
-                    nowUtc,
-                    options.HandlerSignatureReplayWindow);
-            if (!valid)
-            {
-                return Results.StatusCode(StatusCodes.Status401Unauthorized);
-            }
+            return null;
         }
 
-        return null;
+        http.Request.EnableBuffering();
+        using var body = await ReadSignedBodyAsync(http, options);
+        if (body is null)
+        {
+            return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+        }
+
+        http.Request.Body.Position = 0;
+        string pathAndQuery = string.Concat(http.Request.PathBase.ToUriComponent(), http.Request.Path.ToUriComponent(), http.Request.QueryString.ToUriComponent());
+        if (string.IsNullOrEmpty(pathAndQuery))
+        {
+            pathAndQuery = "/";
+        }
+
+        string? tsHeader = http.Request.Headers[BifrostHandlerTransportSecurity.TimestampHeaderName].ToString();
+        string? sigHeader = http.Request.Headers[BifrostHandlerTransportSecurity.SignatureHeaderName].ToString();
+        string? keyIdHeader = http.Request.Headers[BifrostHandlerTransportSecurity.KeyIdHeaderName].ToString();
+        bool valid = BifrostHandlerTransportSecurity.TrySelectVerificationKey(
+                options.HandlerTransportSigningKey,
+                options.HandlerTransportSigningKeyId,
+                (IReadOnlyDictionary<string, ReadOnlyMemory<byte>>)options.HandlerTransportVerificationKeys,
+                keyIdHeader,
+                out var verificationKey) &&
+            BifrostHandlerTransportSecurity.TryVerifySignature(
+                verificationKey.Span,
+                tsHeader,
+                sigHeader,
+                http.Request.Method,
+                pathAndQuery,
+                body.WrittenSpan,
+                nowUtc,
+                options.HandlerSignatureReplayWindow);
+        return valid ? null : Results.StatusCode(StatusCodes.Status401Unauthorized);
     }
 
-    private static HttpClient[] CreateStripedHandlerClients(
-        BifrostServerOptions options,
-        TimeProvider? timeProvider,
-        HandlerAddressAllowlist allowlist) =>
-        [CreateHandlerClient(options, timeProvider, allowlist)];
+    private static async ValueTask<PooledByteBufferWriter?> ReadSignedBodyAsync(HttpContext http, BifrostServerOptions options)
+    {
+        int limit = options.FetchHandler is null ? BoundedIngress.DefaultMaxBytes : FetchHandlerBinding.MaxBytes;
+        try
+        {
+            return await BoundedIngress.ReadBytesAsync(http.Request, http.RequestAborted, limit);
+        }
+        catch (BadHttpRequestException ex) when (ex.StatusCode == StatusCodes.Status413PayloadTooLarge)
+        {
+            return null;
+        }
+    }
 
     /// <summary>
     /// Builds a server-to-worker HTTP/2 client. Redirects are off, so a worker cannot send the server to another address.
@@ -2129,87 +1536,60 @@ public static partial class BifrostServerRegistration
         TimeProvider? timeProvider,
         HandlerAddressAllowlist allowlist)
     {
-        HttpMessageHandler handler;
-        if (options.HandlerHttpMessageHandlerFactory is not null)
+        using var handler = ResourceAcquisition.Own(CreateSignedHandler(options, timeProvider));
+        if (allowlist.IsUnrestricted)
         {
-            handler = options.HandlerHttpMessageHandlerFactory();
-            for (HttpMessageHandler? current = handler; current is not null; current = (current as DelegatingHandler)?.InnerHandler)
-            {
-                switch (current)
-                {
-                    case SocketsHttpHandler { AllowAutoRedirect: true } custom:
-                        custom.AllowAutoRedirect = false;
-                        break;
-                    case HttpClientHandler { AllowAutoRedirect: true } custom:
-                        custom.AllowAutoRedirect = false;
-                        break;
-                }
-            }
-        }
-        else
-        {
-            var sockets = new SocketsHttpHandler
-            {
-                AllowAutoRedirect = false,
-                EnableMultipleHttp2Connections = true,
-                MaxConnectionsPerServer = 256,
-                PooledConnectionIdleTimeout = TimeSpan.FromMinutes(5),
-                KeepAlivePingDelay = TimeSpan.FromSeconds(30),
-                KeepAlivePingTimeout = TimeSpan.FromSeconds(15),
-                KeepAlivePingPolicy = HttpKeepAlivePingPolicy.WithActiveRequests,
-            };
-            if (options.HandlerClientCertificate is not null)
-            {
-                sockets.SslOptions.ClientCertificates ??= [];
-                sockets.SslOptions.ClientCertificates.Add(options.HandlerClientCertificate);
-            }
-
-            if (options.HandlerTrustedRootCertificates.Count > 0)
-            {
-                var chainPolicy = new X509ChainPolicy { TrustMode = X509ChainTrustMode.CustomRootTrust };
-                chainPolicy.CustomTrustStore.AddRange(options.HandlerTrustedRootCertificates);
-                sockets.SslOptions.CertificateChainPolicy = chainPolicy;
-            }
-
-            handler = sockets;
+            return Http2RelayClient.CreateClient(handler.Transfer(), disposeHandler: true, timeout: Timeout.InfiniteTimeSpan);
         }
 
-        if (!options.HandlerTransportSigningKey.IsEmpty)
-        {
-            handler = new BifrostTransportSigningHandler(handler, options.HandlerTransportSigningKey, timeProvider)
-            {
-                SigningKeyId = options.HandlerTransportSigningKeyId,
-            };
-        }
-
-        if (!allowlist.IsUnrestricted)
-        {
-            handler = new HandlerAddressGuardHandler(handler, allowlist);
-        }
-
-        return Http2RelayClient.CreateClient(handler, disposeHandler: true, timeout: Timeout.InfiniteTimeSpan);
+        return Http2RelayClient.CreateClient(
+            handler.TransferTo(new HandlerAddressGuardHandler(handler.Value, allowlist)),
+            disposeHandler: true,
+            timeout: Timeout.InfiniteTimeSpan);
     }
 
-    private static string NormalizeConnectionString(string connectionString)
+    private static HttpMessageHandler CreateSignedHandler(BifrostServerOptions options, TimeProvider? timeProvider)
     {
-        var builder = new NpgsqlConnectionStringBuilder(connectionString);
-        var raw = new DbConnectionStringBuilder { ConnectionString = builder.ConnectionString };
-        if (!raw.ContainsKey("No Reset On Close") && !raw.ContainsKey("NoResetOnClose"))
+        using var handler = ResourceAcquisition.Own(options.HandlerHttpMessageHandlerFactory is { } factory
+            ? factory()
+            : CreateSocketsHandler(options));
+        if (options.HandlerTransportSigningKey.IsEmpty)
         {
-            builder.NoResetOnClose = true;
+            return handler.Transfer();
         }
 
-        if (!raw.ContainsKey("Max Auto Prepare") && !raw.ContainsKey("MaxAutoPrepare"))
+        return handler.TransferTo(new BifrostTransportSigningHandler(handler.Value, options.HandlerTransportSigningKey, timeProvider)
         {
-            builder.MaxAutoPrepare = 64;
+            SigningKeyId = options.HandlerTransportSigningKeyId,
+        });
+    }
+
+    private static SocketsHttpHandler CreateSocketsHandler(BifrostServerOptions options)
+    {
+        using var sockets = ResourceAcquisition.Own(new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            EnableMultipleHttp2Connections = true,
+            MaxConnectionsPerServer = 256,
+            PooledConnectionIdleTimeout = TimeSpan.FromMinutes(5),
+            KeepAlivePingDelay = TimeSpan.FromSeconds(30),
+            KeepAlivePingTimeout = TimeSpan.FromSeconds(15),
+            KeepAlivePingPolicy = HttpKeepAlivePingPolicy.WithActiveRequests,
+        });
+        if (options.HandlerClientCertificate is not null)
+        {
+            sockets.Value.SslOptions.ClientCertificates ??= [];
+            sockets.Value.SslOptions.ClientCertificates.Add(options.HandlerClientCertificate);
         }
 
-        if (!raw.ContainsKey("Auto Prepare Min Usages") && !raw.ContainsKey("AutoPrepareMinUsages") && builder.MaxAutoPrepare > 0)
+        if (options.HandlerTrustedRootCertificates.Count > 0)
         {
-            builder.AutoPrepareMinUsages = 2;
+            var chainPolicy = new X509ChainPolicy { TrustMode = X509ChainTrustMode.CustomRootTrust };
+            chainPolicy.CustomTrustStore.AddRange(options.HandlerTrustedRootCertificates);
+            sockets.Value.SslOptions.CertificateChainPolicy = chainPolicy;
         }
 
-        return builder.ConnectionString;
+        return sockets.Transfer();
     }
 
     /// <summary>
@@ -2217,278 +1597,41 @@ public static partial class BifrostServerRegistration
     /// or a missing required member, gives <see langword="null"/>, which the routes answer with 400: the server refuses
     /// at ingress the same documents that the contracts schema refuses (DR-18), and never answers them with 500.
     /// </summary>
-    private static async ValueTask<ServerWorkflowStartRequest?> ReadWorkflowStartRequestAsync(
+    private static ValueTask<ServerWorkflowStartRequest?> ReadWorkflowStartRequestAsync(
         HttpContext http,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            return await ReadWorkflowStartRequestCoreAsync(http, cancellationToken);
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
-    }
+        CancellationToken cancellationToken) =>
+        ReadSpanOrStreamJsonBodyAsync(http, ServerWireJson.ServerWorkflowStartRequest, cancellationToken);
 
-    private static async ValueTask<ServerWorkflowStartRequest?> ReadWorkflowStartRequestCoreAsync(
-        HttpContext http,
-        CancellationToken cancellationToken)
-    {
-        PipeReader reader = http.Request.BodyReader;
-        while (true)
-        {
-            ReadResult read = await reader.ReadAsync(cancellationToken);
-            ReadOnlySequence<byte> buffer = read.Buffer;
-            if (read.IsCompleted)
-            {
-                if (buffer.IsEmpty)
-                {
-                    reader.AdvanceTo(buffer.End);
-                    return null;
-                }
-
-                if (buffer.IsSingleSegment)
-                {
-                    ReadOnlySpan<byte> span = buffer.FirstSpan;
-                    if (!span.StartsWith(Utf8Bom))
-                    {
-                        try
-                        {
-                            return HttpStepExecutor.TryReadFastWorkflowStartRequest(span, out var fast)
-                                ? fast
-                                : JsonSerializer.Deserialize(span, ServerWireJson.ServerWorkflowStartRequest);
-                        }
-                        finally
-                        {
-                            reader.AdvanceTo(buffer.End);
-                        }
-                    }
-                }
-
-                reader.AdvanceTo(buffer.Start);
-                return await DeserializeStreamWithBomSupportAsync(reader, ServerWireJson.ServerWorkflowStartRequest, cancellationToken);
-            }
-
-            if (!buffer.IsSingleSegment || (buffer.Length >= 3 && buffer.FirstSpan.StartsWith(Utf8Bom)))
-            {
-                reader.AdvanceTo(buffer.Start);
-                return await DeserializeStreamWithBomSupportAsync(reader, ServerWireJson.ServerWorkflowStartRequest, cancellationToken);
-            }
-
-            reader.AdvanceTo(buffer.Start, buffer.End);
-        }
-    }
-
-    private static async ValueTask<T?> ReadSpanOrStreamJsonBodyAsync<T>(
+    private static ValueTask<T?> ReadSpanOrStreamJsonBodyAsync<T>(
         HttpContext http,
         JsonTypeInfo<T> typeInfo,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            PipeReader reader = http.Request.BodyReader;
-            while (true)
-            {
-                ReadResult read = await reader.ReadAsync(cancellationToken);
-                ReadOnlySequence<byte> buffer = read.Buffer;
-                if (read.IsCompleted)
-                {
-                    if (buffer.IsEmpty)
-                    {
-                        reader.AdvanceTo(buffer.End);
-                        return default;
-                    }
+        CancellationToken cancellationToken) =>
+        BoundedIngress.ReadCommandAsync(http.Request, typeInfo, options: null, cancellationToken);
 
-                    if (buffer.IsSingleSegment)
-                    {
-                        ReadOnlySpan<byte> span = buffer.FirstSpan;
-                        if (!span.StartsWith(Utf8Bom))
-                        {
-                            try
-                            {
-                                return JsonSerializer.Deserialize(span, typeInfo);
-                            }
-                            finally
-                            {
-                                reader.AdvanceTo(buffer.End);
-                            }
-                        }
-                    }
-
-                    reader.AdvanceTo(buffer.Start);
-                    return await DeserializeStreamWithBomSupportAsync(reader, typeInfo, cancellationToken);
-                }
-
-                if (!buffer.IsSingleSegment || (buffer.Length >= 3 && buffer.FirstSpan.StartsWith(Utf8Bom)))
-                {
-                    reader.AdvanceTo(buffer.Start);
-                    return await DeserializeStreamWithBomSupportAsync(reader, typeInfo, cancellationToken);
-                }
-
-                reader.AdvanceTo(buffer.Start, buffer.End);
-            }
-        }
-        catch (JsonException)
-        {
-            return default;
-        }
-    }
-
-    private static async ValueTask<T?> DeserializeStreamWithBomSupportAsync<T>(
-        PipeReader reader,
-        JsonTypeInfo<T> typeInfo,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            Stream rawStream = reader.AsStream();
-            byte[] prefix = new byte[3];
-            int totalRead = 0;
-            while (totalRead < 3)
-            {
-                int n = await rawStream.ReadAsync(prefix.AsMemory(totalRead, 3 - totalRead), cancellationToken);
-                if (n == 0)
-                {
-                    break;
-                }
-
-                totalRead += n;
-            }
-
-            if (totalRead == 0)
-            {
-                return default;
-            }
-
-            if (totalRead == 3 && prefix.AsSpan().SequenceEqual(Utf8Bom))
-            {
-                return await JsonSerializer.DeserializeAsync(rawStream, typeInfo, cancellationToken);
-            }
-
-            await using var combined = new PrefixedReadStream(prefix, totalRead, rawStream);
-            return await JsonSerializer.DeserializeAsync(combined, typeInfo, cancellationToken);
-        }
-        catch (JsonException)
-        {
-            return default;
-        }
-    }
-
-    private sealed class PrefixedReadStream(byte[] prefix, int prefixLength, Stream inner) : Stream
-    {
-        private int prefixOffset;
-
-        public override bool CanRead => true;
-
-        public override bool CanSeek => false;
-
-        public override bool CanWrite => false;
-
-        public override long Length => throw new NotSupportedException();
-
-        public override long Position
-        {
-            get => throw new NotSupportedException();
-            set => throw new NotSupportedException();
-        }
-
-        public override void Flush()
-        {
-        }
-
-        public override int Read(byte[] buffer, int offset, int count) =>
-            this.Read(buffer.AsSpan(offset, count));
-
-        public override int Read(Span<byte> buffer)
-        {
-            if (this.prefixOffset < prefixLength)
-            {
-                int copy = Math.Min(buffer.Length, prefixLength - this.prefixOffset);
-                prefix.AsSpan(this.prefixOffset, copy).CopyTo(buffer);
-                this.prefixOffset += copy;
-                return copy;
-            }
-
-            return inner.Read(buffer);
-        }
-
-        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
-        {
-            if (this.prefixOffset < prefixLength)
-            {
-                int copy = Math.Min(buffer.Length, prefixLength - this.prefixOffset);
-                prefix.AsMemory(this.prefixOffset, copy).CopyTo(buffer);
-                this.prefixOffset += copy;
-                return ValueTask.FromResult(copy);
-            }
-
-            return inner.ReadAsync(buffer, cancellationToken);
-        }
-
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-
-        public override void SetLength(long value) => throw new NotSupportedException();
-
-        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-    }
-
-    private static async ValueTask<T?> ReadRequiredJsonBodyAsync<T>(
+    private static ValueTask<T?> ReadRequiredJsonBodyAsync<T>(
         HttpContext http,
         CancellationToken cancellationToken)
         where T : class
     {
-        var bodyDetection = http.Features.Get<IHttpRequestBodyDetectionFeature>();
-        if (bodyDetection is { CanHaveBody: false })
+        if (http.Features.Get<IHttpRequestBodyDetectionFeature>() is { CanHaveBody: false })
         {
-            return null;
+            return ValueTask.FromResult<T?>(null);
         }
 
-        using var ms = new MemoryStream();
-        await http.Request.Body.CopyToAsync(ms, cancellationToken);
-        if (ms.Length == 0)
-        {
-            return null;
-        }
-
-        ms.Position = 0;
-        try
-        {
-            return await JsonSerializer.DeserializeAsync<T>(ms, WireOptions, cancellationToken);
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
+        return BoundedIngress.ReadCommandAsync<T>(http.Request, typeInfo: null, WireOptions, cancellationToken);
     }
 
-    private static async ValueTask<T?> ReadJsonBodyOrDefaultAsync<T>(
+    private static ValueTask<T?> ReadJsonBodyOrDefaultAsync<T>(
         HttpContext http,
         CancellationToken cancellationToken)
         where T : class, new()
     {
-        var bodyDetection = http.Features.Get<IHttpRequestBodyDetectionFeature>();
-        if (bodyDetection is { CanHaveBody: false })
+        if (http.Features.Get<IHttpRequestBodyDetectionFeature>() is { CanHaveBody: false })
         {
-            return new T();
+            return ValueTask.FromResult<T?>(new T());
         }
 
-        using var ms = new MemoryStream();
-        await http.Request.Body.CopyToAsync(ms, cancellationToken);
-        if (ms.Length == 0)
-        {
-            return new T();
-        }
-
-        ms.Position = 0;
-        try
-        {
-            return await JsonSerializer.DeserializeAsync<T>(ms, WireOptions, cancellationToken);
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
+        return BoundedIngress.ReadCommandAsync(http.Request, typeInfo: null, WireOptions, cancellationToken, static () => new T());
     }
 
     private static ReadOnlyMemory<byte> ResolveValidatedSigningKey(
@@ -2656,21 +1799,6 @@ public static partial class BifrostServerRegistration
 
     private sealed record InnerInspectionHolder(IWorkflowInspectionSource Inner);
 
-    private sealed class PostExecuteResult(IResult inner, Action onExecuted) : IResult
-    {
-        public async Task ExecuteAsync(HttpContext httpContext)
-        {
-            try
-            {
-                await inner.ExecuteAsync(httpContext);
-            }
-            finally
-            {
-                onExecuted();
-            }
-        }
-    }
-
     private sealed class ServerSchemaInitializerHostedService(
         IServiceProvider provider,
         NpgsqlDataSource dataSource,
@@ -2784,44 +1912,38 @@ public static partial class BifrostServerRegistration
 
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
-            TimeSpan cadence = TimeSpan.FromMilliseconds(Math.Clamp(options.StepLeaseDuration.TotalMilliseconds / 2.0, 50.0, 500.0));
+            if (!options.EnableBackgroundRecovery) return;
+            var cadence = TimeSpan.FromMilliseconds(Math.Clamp(options.StepLeaseDuration.TotalMilliseconds / 2.0, 50.0, 500.0));
+            using var timer = new PeriodicTimer(cadence);
             try
             {
-                if (!options.EnableBackgroundRecovery)
-            {
-                return;
-            }
-
-                using var timer = new PeriodicTimer(cadence);
                 while (!stoppingToken.IsCancellationRequested)
                 {
-                    try
-                    {
-                        using var maintenance = drain?.TryBeginMaintenance();
-                        if ((drain is null || (maintenance is not null && drain.IsAccepting)) && (startup is null || startup.Ready))
-                            await runtime.RecoverInFlightWorkflowsAsync(stoppingToken);
-                    }
-                    catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-                    {
-                        break;
-                    }
-                    catch (NpgsqlException ex) when (ex is not PostgresException)
-                    {
-                        SweepFailed(logger, ex);
-                    }
-                    catch (ServerWorkflowRuntime.DueWaitNotServedException ex)
-                    {
-                        DueWaitNotServed(logger, ex);
-                    }
-
-                    if (!await timer.WaitForNextTickAsync(stoppingToken))
-                    {
-                        break;
-                    }
+                    await this.SweepOnceAsync(stoppingToken);
+                    if (!await timer.WaitForNextTickAsync(stoppingToken)) break;
                 }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
+            }
+        }
+
+        private async Task SweepOnceAsync(CancellationToken stoppingToken)
+        {
+            using var maintenance = drain?.TryBeginMaintenance();
+            if (drain is not null && (maintenance is null || !drain.IsAccepting)) return;
+            if (startup is { Ready: false }) return;
+            try
+            {
+                await runtime.RecoverInFlightWorkflowsAsync(stoppingToken);
+            }
+            catch (NpgsqlException ex) when (ex is not PostgresException)
+            {
+                SweepFailed(logger, ex);
+            }
+            catch (ServerWorkflowRuntime.DueWaitNotServedException ex)
+            {
+                DueWaitNotServed(logger, ex);
             }
         }
 

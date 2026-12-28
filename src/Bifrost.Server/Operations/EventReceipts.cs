@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using Bifrost.Contracts.Generated;
+using Bifrost.Postgres;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -14,10 +15,16 @@ public sealed record EventRoute(string Target, string Pattern)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(eventName);
         ArgumentNullException.ThrowIfNull(routes);
-        return routes.Where(route => route.Pattern.EndsWith('*')
-                ? eventName.StartsWith(route.Pattern[..^1], StringComparison.Ordinal)
-                : eventName == route.Pattern)
-            .Select(route => route.Target).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        var targets = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var route in routes)
+        {
+            bool matches = route.Pattern.EndsWith('*')
+                ? eventName.AsSpan().StartsWith(route.Pattern.AsSpan()[..^1], StringComparison.Ordinal)
+                : eventName == route.Pattern;
+            if (matches) targets.Add(route.Target);
+        }
+
+        return targets.ToArray();
     }
 }
 
@@ -56,10 +63,11 @@ public sealed partial class OperationsStore
         }
 
         var fingerprint = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new string[] { eventName, payloadDigest }, EventJson.Default.StringArray));
-        await using var connection = await this.source.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.source, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await using var gate = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended($1,581306))", connection, transaction);
-        gate.Parameters.AddWithValue(eventId);
+        PgParamBuilder.For(gate.Parameters).Text(eventId);
         await gate.ExecuteNonQueryAsync(cancellationToken);
         var existing = await this.FindEventAsync(transaction, tenant, eventId, fingerprint, cancellationToken);
         if (existing is not null) return existing;
@@ -88,13 +96,14 @@ public sealed partial class OperationsStore
         await using var insert = new NpgsqlCommand($"""
             INSERT INTO {this.schema}.operations_event_v1(tenant,event_id,fingerprint,receipt,retry_at) VALUES($1,$2,$3,$4,CASE WHEN $5 THEN statement_timestamp() END)
             """, connection, transaction);
-        insert.Parameters.AddWithValue(tenant);
-        insert.Parameters.AddWithValue(eventId);
-        insert.Parameters.AddWithValue(fingerprint);
-        insert.Parameters.AddWithValue(NpgsqlDbType.Jsonb, JsonSerializer.Serialize(receipt, OperationsHttpJson.Default.OperationsObservationV1));
-        insert.Parameters.AddWithValue(results.Any(r => r.Disposition == "Deferred"));
+        PgParamBuilder.For(insert.Parameters)
+            .Text(tenant)
+            .Text(eventId)
+            .Bytea(fingerprint)
+            .Jsonb(JsonSerializer.Serialize(receipt, OperationsHttpJson.Default.OperationsObservationV1))
+            .Bool(results.Any(r => r.Disposition == "Deferred"));
         await insert.ExecuteNonQueryAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(transaction, cancellationToken);
         return receipt;
     }
 
@@ -108,14 +117,15 @@ public sealed partial class OperationsStore
         ArgumentNullException.ThrowIfNull(admit);
         ArgumentOutOfRangeException.ThrowIfLessThan(delay, TimeSpan.FromMilliseconds(1));
         if (!ValidText(tenant, 256)) throw new ArgumentException("Invalid tenant.", nameof(tenant));
-        await using var connection = await this.source.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.source, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var tx = await connection.BeginTransactionAsync(cancellationToken);
         await using var claim = new NpgsqlCommand($"""
             SELECT event_id,coalesce(current_receipt,receipt) FROM {this.schema}.operations_event_v1
             WHERE tenant=$1 AND retry_at <= statement_timestamp()
             ORDER BY retry_at,event_id LIMIT 1 FOR UPDATE SKIP LOCKED
             """, connection, tx);
-        claim.Parameters.AddWithValue(tenant);
+        PgParamBuilder.For(claim.Parameters).Text(tenant);
         string id;
         OperationsObservationV1 current;
         await using (var row = await claim.ExecuteReaderAsync(cancellationToken))
@@ -151,11 +161,12 @@ public sealed partial class OperationsStore
                 UPDATE {this.schema}.operations_event_v1 SET retry_at=clock_timestamp()+$3
                 WHERE tenant=$1 AND event_id=$2
                 """, connection, tx);
-            postpone.Parameters.AddWithValue(tenant);
-            postpone.Parameters.AddWithValue(id);
-            postpone.Parameters.AddWithValue(delay);
+            PgParamBuilder.For(postpone.Parameters)
+                .Text(tenant)
+                .Text(id)
+                .Interval(delay);
             await postpone.ExecuteNonQueryAsync(cancellationToken);
-            await tx.CommitAsync(cancellationToken);
+            await FencedCommit.CommitOnceAsync(tx, cancellationToken);
             throw;
         }
 
@@ -164,19 +175,21 @@ public sealed partial class OperationsStore
             UPDATE {this.schema}.operations_event_v1 SET current_receipt=$3,
                 retry_at=CASE WHEN $4 THEN clock_timestamp()+$5 END WHERE tenant=$1 AND event_id=$2
             """, connection, tx);
-        save.Parameters.AddWithValue(tenant);
-        save.Parameters.AddWithValue(id);
-        save.Parameters.AddWithValue(NpgsqlDbType.Jsonb, JsonSerializer.Serialize(updated, OperationsHttpJson.Default.OperationsObservationV1));
-        save.Parameters.AddWithValue(targets.Any(t => t.Disposition == "Deferred"));
-        save.Parameters.AddWithValue(delay);
+        PgParamBuilder.For(save.Parameters)
+            .Text(tenant)
+            .Text(id)
+            .Jsonb(JsonSerializer.Serialize(updated, OperationsHttpJson.Default.OperationsObservationV1))
+            .Bool(targets.Any(t => t.Disposition == "Deferred"))
+            .Interval(delay);
         await save.ExecuteNonQueryAsync(cancellationToken);
-        await tx.CommitAsync(cancellationToken);
+        await FencedCommit.CommitOnceAsync(tx, cancellationToken);
         return true;
     }
 
     private async Task<OperationsObservationV1> EventAsync(string tenant, string id, CancellationToken token)
     {
-        await using var connection = await this.source.OpenConnectionAsync(token);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.source, token);
+        var connection = connectionScope.Connection;
         await using var tx = await connection.BeginTransactionAsync(token);
         return await this.FindEventAsync(tx, tenant, id, null, token) ??
             new() { Status = "Unknown", ObservedAt = FormatTime(DateTimeOffset.UtcNow) };
@@ -185,11 +198,13 @@ public sealed partial class OperationsStore
     private async Task<OperationsObservationV1?> FindEventAsync(NpgsqlTransaction tx, string tenant, string id,
         byte[]? fingerprint, CancellationToken token)
     {
-        await using var find = new NpgsqlCommand($"""
-            SELECT {(fingerprint is null ? "coalesce(current_receipt,receipt)" : "receipt")},fingerprint FROM {this.schema}.operations_event_v1 WHERE tenant=$1 AND event_id=$2
-            """, tx.Connection, tx);
-        find.Parameters.AddWithValue(tenant);
-        find.Parameters.AddWithValue(id);
+        var sql = fingerprint is null
+            ? $"SELECT coalesce(current_receipt,receipt),fingerprint FROM {this.schema}.operations_event_v1 WHERE tenant=$1 AND event_id=$2"
+            : $"SELECT receipt,fingerprint FROM {this.schema}.operations_event_v1 WHERE tenant=$1 AND event_id=$2";
+        await using var find = new NpgsqlCommand(sql, tx.Connection, tx);
+        PgParamBuilder.For(find.Parameters)
+            .Text(tenant)
+            .Text(id);
         await using var row = await find.ExecuteReaderAsync(token);
         if (!await row.ReadAsync(token)) return null;
         if (fingerprint is not null && !(await row.GetFieldValueAsync<byte[]>(1, token)).SequenceEqual(fingerprint))

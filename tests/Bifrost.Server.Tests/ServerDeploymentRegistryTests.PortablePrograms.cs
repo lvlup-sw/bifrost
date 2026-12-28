@@ -11,6 +11,8 @@ using System.Text;
 using System.Text.Json;
 using Bifrost.Client;
 using Bifrost.Contracts.Generated;
+using Bifrost.Durable.Allocation;
+using Bifrost.Postgres;
 using Bifrost.Server.Sdk;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -123,20 +125,13 @@ public sealed partial class ServerDeploymentRegistryTests
         var registry = server.App.Services.GetRequiredService<ServerDeploymentRegistry>();
         await registry.RegisterDeploymentAsync(PortableTenant, new ServerRegisterDeploymentRequest { DeploymentId = "dep-portable-chain", BaseUri = worker.BaseUri });
         await PublishAndActivateAsync(server.BaseUri, PortableProgram(ChainFlow()));
-        await runtime.StartWorkflowAsync(PortableTenant, PortableStart("chain-flow", "warm-up", count: 0));
-        using (var warm = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
-        {
-            await runtime.AttachWorkflowAsync(PortableTenant, "chain-flow", 1, "warm-up", warm.Token);
-        }
+        await RunCountedThreeStepsAsync(server, "chain-flow", "warm-up", initialCount: 0);
 
         long mark = counter.Exchanges;
         long lanes = PortableLaneCalls(counter);
         long snapshots = counter.Count("read_workflow_snapshots_v1(");
         long evaluations = runtime.RemoteBindingBatchCount;
-        await runtime.StartWorkflowAsync(PortableTenant, PortableStart("chain-flow", "counted", count: 0));
-        using var attach = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        var finished = await runtime.AttachWorkflowAsync(PortableTenant, "chain-flow", 1, "counted", attach.Token);
-        await Assert.That(finished!.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+        var finished = await RunCountedThreeStepsAsync(server, "chain-flow", "counted", initialCount: 0);
         await Assert.That(StateCount(finished)).IsEqualTo(3);
         string log = string.Join('\n', counter.Log.Skip((int)mark).Select(static line => line.Length <= 110 ? line : line[..110]));
         await Assert.That(PortableLaneCalls(counter) - lanes).IsEqualTo(4L).Because(log);
@@ -238,10 +233,11 @@ public sealed partial class ServerDeploymentRegistryTests
 
         var refusal = await Assert.ThrowsAsync<DeploymentPreflightException>(async () =>
             await registry.RegisterDeploymentAsync(PortableTenant, new ServerRegisterDeploymentRequest { DeploymentId = "dep-child-graph", BaseUri = refusedWorker.BaseUri }));
-        await Assert.That(refusal!.Message).Contains("is a subworkflow");
+        await Assert.That(TestValue.Required(refusal).Message).Contains("is a subworkflow");
         await Assert.That(() => runtime.RegisterCompiledService("dep-child-in-process", withChild)).Throws<DeploymentPreflightException>();
-        await Assert.That(() => registry.RegisterDeploymentAsync(
-            PortableTenant, new ServerRegisterDeploymentRequest { DeploymentId = "program:forged", BaseUri = refusedWorker.BaseUri }).AsTask()).Throws<DeploymentPreflightException>();
+        await Assert.ThrowsAsync<DeploymentPreflightException>(async () =>
+            await registry.RegisterDeploymentAsync(
+                PortableTenant, new ServerRegisterDeploymentRequest { DeploymentId = "program:forged", BaseUri = refusedWorker.BaseUri }));
 
         await using var acceptedWorker = await StartSdkWorkerAsync("plain-graph", builder => builder
             .AddPortableServiceJson(BuildRoutedServiceJson())
@@ -327,6 +323,24 @@ public sealed partial class ServerDeploymentRegistryTests
 
     private static long PortableLaneCalls(ExchangeCounter counter) => PortableLaneFunctions.Sum(counter.Count);
 
+    /// <summary>
+    /// Attach can see the terminal commit before Npgsql logs the final exchange. Wait for all three dispatches
+    /// before sampling the counter at either end of a measurement.
+    /// </summary>
+    private static async Task<ServerWorkflowSnapshot> RunCountedThreeStepsAsync(
+        RunningApp server, string workflow, string scope, int initialCount)
+    {
+        var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        var dispatcher = server.App.Services.GetRequiredKeyedService<PostgresWorkDispatcher>("default");
+        long target = dispatcher.CompletedCount + 3;
+        await runtime.StartWorkflowAsync(PortableTenant, PortableStart(workflow, scope, initialCount));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var finished = TestValue.Required(await runtime.AttachWorkflowAsync(PortableTenant, workflow, 1, scope, deadline.Token));
+        await Assert.That(finished.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+        _ = await ServerWorkflowRuntime.WaitForDispatcherCompletedCountAsync(dispatcher, target, deadline.Token);
+        return finished;
+    }
+
     /// <summary>The program host of <see cref="StartClientHostAsync"/>, with each statement of its data source counted.</summary>
     /// <param name="connectionString">The database.</param>
     /// <param name="counter">The counter of statements, or null.</param>
@@ -343,7 +357,7 @@ public sealed partial class ServerDeploymentRegistryTests
             .AddScheme<AuthenticationSchemeOptions, SdkBearerAuthHandler>(ClientAuthScheme, static _ => { });
         builder.Services.AddAuthorization(static authorization =>
             authorization.AddPolicy(ProgramPolicy, static policy => policy.RequireClaim("grant", "programs.publish")));
-        var sourceBuilder = new NpgsqlDataSourceBuilder(connectionString);
+        var sourceBuilder = BifrostNpgsqlDataSourceDefaults.CreateBuilder(connectionString);
         if (counter is not null)
         {
             var loggers = LoggerFactory.Create(logging => logging.SetMinimumLevel(LogLevel.Trace).AddProvider(counter));
@@ -356,7 +370,7 @@ public sealed partial class ServerDeploymentRegistryTests
             builder.Services.AddSingleton(clock);
         }
 
-        var source = sourceBuilder.Build();
+        var source = BifrostNpgsqlDataSourceDefaults.BuildConfigured(sourceBuilder);
         builder.Services.AddBifrostServer(_ => source, opts =>
         {
             opts.UseInsecureDevelopmentDefaults();
@@ -401,11 +415,11 @@ public sealed partial class ServerDeploymentRegistryTests
 
     private static async Task<string> DecisionFailuresAsync(string connectionString)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await using var read = new NpgsqlCommand(
             "SELECT coalesce(string_agg(node_key || ': ' || reason, ' | '), 'none') FROM bifrost_server.workflow_decision_failure WHERE tenant = $1", connection);
-        read.Parameters.AddWithValue(PortableTenant);
+        PgParamBuilder.For(read.Parameters).Text(PortableTenant);
         return (string)(await read.ExecuteScalarAsync())!;
     }
 
@@ -612,20 +626,20 @@ public sealed partial class ServerDeploymentRegistryTests
     /// <summary>Runs the query of a sql rule and says whether the rule fires.</summary>
     private static async Task<bool> AlertFiresAsync(string connectionString, AlertRule rule)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await using var read = new NpgsqlCommand(rule.Query, connection);
         return (double)(await read.ExecuteScalarAsync())! > rule.Threshold;
     }
 
     private static async Task ExecuteAlertSetupAsync(string connectionString, string sql, params object[] values)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var connection = connectionScope.Connection;
         await using var command = new NpgsqlCommand(sql, connection);
         foreach (object value in values)
         {
-            command.Parameters.AddWithValue(value);
+            PgParamBuilder.For(command.Parameters).Dynamic(value);
         }
 
         await command.ExecuteNonQueryAsync();

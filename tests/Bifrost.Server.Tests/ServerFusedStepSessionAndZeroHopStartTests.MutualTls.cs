@@ -80,10 +80,7 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
             {
                 opts.HandlerHttpMessageHandlerFactory = () =>
                 {
-                    var sockets = new SocketsHttpHandler { EnableMultipleHttp2Connections = true };
-                    sockets.SslOptions.ClientCertificates = [serverClientCertificate];
-                    sockets.SslOptions.RemoteCertificateValidationCallback = static (_, _, _, _) => true;
-                    return sockets;
+                    return UpdateEnableMultipleHttp2Connections(serverClientCertificate);
                 };
             }
             else
@@ -133,6 +130,14 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
             executor.OpenedSessionCount,
             executor.ContinuedSessionStepCount,
             Volatile.Read(ref serverCertificatesSeen));
+
+        static HttpMessageHandler UpdateEnableMultipleHttp2Connections(X509Certificate2 serverClientCertificate)
+        {
+            var sockets = new SocketsHttpHandler { EnableMultipleHttp2Connections = true };
+            sockets.SslOptions.ClientCertificates = [serverClientCertificate];
+            sockets.SslOptions.RemoteCertificateValidationCallback = static (_, _, _, _) => true;
+            return sockets;
+        }
     }
 
     /// <summary>

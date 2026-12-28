@@ -4,9 +4,8 @@
 // </copyright>
 // =============================================================================
 
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
+using Bifrost.Buffers;
 using Bifrost.Execution;
 using Bifrost.Server.Sdk;
 using Bifrost.Services;
@@ -100,10 +99,5 @@ public static class HandlerAttemptContextExtensions
         };
     }
 
-    private static Guid DeriveGuid(string value)
-    {
-        Span<byte> hash = stackalloc byte[32];
-        SHA256.HashData(Encoding.UTF8.GetBytes(value), hash);
-        return new Guid(hash[..16]);
-    }
+    private static Guid DeriveGuid(string value) => Utf8Sha256.DeterministicGuid(value);
 }

@@ -11,6 +11,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
+using Bifrost.Postgres;
 using Bifrost.Schema;
 using Bifrost.Server.Sdk;
 using Bifrost.Services;
@@ -34,6 +35,43 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
     };
 
     [Test]
+    public async Task AnInterruptedRelayBodyRetriesTheSameInvocation(CancellationToken ct)
+    {
+        using var handler = new InterruptedBodyHandler();
+        using var client = new HttpClient(handler, disposeHandler: false);
+        using var relay = new CrossDomainHttpRelayClient(client);
+        var request = new CrossDomainInvocationHttpRequest(
+            Guid.NewGuid(), "source", "target", Guid.NewGuid(), Guid.NewGuid(), 1, "digest", "AQ==", "{}");
+
+        var reply = await relay.RelayInvocationAsync(new Uri("https://relay.example/"), request, maxAttempts: 2, ct: ct);
+
+        await Assert.That(handler.Calls).IsEqualTo(2);
+        await Assert.That(reply.Body.Completed).IsTrue();
+    }
+
+    private sealed class InterruptedBodyHandler : HttpMessageHandler
+    {
+        internal int Calls { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            this.Calls++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = this.Calls == 1
+                    ? new StreamContent(new InterruptedStream())
+                    : new StringContent("""{"status":1,"completed":true}"""),
+            });
+        }
+    }
+
+    private sealed class InterruptedStream() : MemoryStream([1])
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            ValueTask.FromException<int>(new IOException("Connection interrupted after headers."));
+    }
+
+    [Test]
     public async Task Http2CrossDomainRelayDeduplicatesAndBucketEpochMiddlewareFencesStaleWriters(CancellationToken ct)
     {
         string? baseConn = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN");
@@ -52,16 +90,17 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
         {
             await CreateDatabaseAsync(baseConn, dbSource, ct);
             await CreateDatabaseAsync(baseConn, dbTarget, ct);
-            dsSource = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbSource }.ConnectionString);
-            dsTarget = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbTarget }.ConnectionString);
+            dsSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbSource }.ConnectionString);
+            dsTarget = BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbTarget }.ConnectionString);
 
             foreach (NpgsqlDataSource ds in new[] { dsSource, dsTarget })
             {
-                await using var conn = await ds.OpenConnectionAsync(ct);
+                await using var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct);
+                var conn = connScope.Connection;
                 await using var tx = await conn.BeginTransactionAsync(ct);
                 await SchemaMigrator.ApplyAsync("workflow", SchemaMigrator.CurrentTarget("workflow"), tx, ct);
                 await SchemaMigrator.ApplyAsync("control", SchemaMigrator.CurrentTarget("control"), tx, ct);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             await CrossDomainRelayAndEpochRouting.InitializeBucketAsync(dsSource, "bucket-http-1", "cell-a", ct);
@@ -246,15 +285,15 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
         {
             await CreateDatabaseAsync(baseConn, dbName, ct);
             string connStr = new NpgsqlConnectionStringBuilder(baseConn) { Database = dbName }.ConnectionString;
-            ds = NpgsqlDataSource.Create(connStr);
+            ds = BifrostNpgsqlDataSourceDefaults.CreatePooled(connStr);
 
-            await using (var conn = await ds.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
                 await SchemaMigrator.ApplyAsync("allocator", SchemaMigrator.CurrentTarget("allocator"), tx, ct);
                 await SchemaMigrator.ApplyAsync("workflow", SchemaMigrator.CurrentTarget("workflow"), tx, ct);
                 await SchemaMigrator.ApplyAsync("control", SchemaMigrator.CurrentTarget("control"), tx, ct);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             await CrossDomainRelayAndEpochRouting.InitializeBucketAsync(ds, "bucket-default-1", "cell-alpha", ct);
@@ -269,7 +308,7 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
                 new WebApplicationOptions { EnvironmentName = Microsoft.Extensions.Hosting.Environments.Development });
             builder.WebHost.ConfigureKestrel(kestrel =>
             {
-                kestrel.Listen(IPAddress.Loopback, 0, listen => listen.Protocols = HttpProtocols.Http2);
+                ProcessKestrel(kestrel);
             });
             builder.Services.AddBifrostServer(ds, opts =>
             {
@@ -392,6 +431,11 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
 
             await DropDatabaseAsync(baseConn, dbName);
         }
+
+        static void ProcessKestrel(KestrelServerOptions kestrel)
+        {
+            kestrel.Listen(IPAddress.Loopback, 0, listen => listen.Protocols = HttpProtocols.Http2);
+        }
     }
 
     [Test]
@@ -416,17 +460,18 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
             await CreateDatabaseAsync(baseConn, dbDomB, ct);
             string connA = new NpgsqlConnectionStringBuilder(baseConn) { Database = dbDomA }.ConnectionString;
             string connB = new NpgsqlConnectionStringBuilder(baseConn) { Database = dbDomB }.ConnectionString;
-            dsA = NpgsqlDataSource.Create(connA);
-            dsB = NpgsqlDataSource.Create(connB);
+            dsA = BifrostNpgsqlDataSourceDefaults.CreatePooled(connA);
+            dsB = BifrostNpgsqlDataSourceDefaults.CreatePooled(connB);
 
             foreach (NpgsqlDataSource ds in new[] { dsA, dsB })
             {
-                await using var conn = await ds.OpenConnectionAsync(ct);
+                await using var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct);
+                var conn = connScope.Connection;
                 await using var tx = await conn.BeginTransactionAsync(ct);
                 await SchemaMigrator.ApplyAsync("allocator", SchemaMigrator.CurrentTarget("allocator"), tx, ct);
                 await SchemaMigrator.ApplyAsync("workflow", SchemaMigrator.CurrentTarget("workflow"), tx, ct);
                 await SchemaMigrator.ApplyAsync("control", SchemaMigrator.CurrentTarget("control"), tx, ct);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             byte[] sharedKey = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
@@ -568,34 +613,36 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
             await CreateDatabaseAsync(baseConn, dbCellB, ct);
             string connA = new NpgsqlConnectionStringBuilder(baseConn) { Database = dbCellA }.ConnectionString;
             string connB = new NpgsqlConnectionStringBuilder(baseConn) { Database = dbCellB }.ConnectionString;
-            dsA = NpgsqlDataSource.Create(connA);
-            dsB = NpgsqlDataSource.Create(connB);
+            dsA = BifrostNpgsqlDataSourceDefaults.CreatePooled(connA);
+            dsB = BifrostNpgsqlDataSourceDefaults.CreatePooled(connB);
 
             foreach (NpgsqlDataSource ds in new[] { dsA, dsB })
             {
-                await using var conn = await ds.OpenConnectionAsync(ct);
+                await using var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct);
+                var conn = connScope.Connection;
                 await using var tx = await conn.BeginTransactionAsync(ct);
                 await SchemaMigrator.ApplyAsync("allocator", SchemaMigrator.CurrentTarget("allocator"), tx, ct);
                 await SchemaMigrator.ApplyAsync("workflow", SchemaMigrator.CurrentTarget("workflow"), tx, ct);
                 await SchemaMigrator.ApplyAsync("control", SchemaMigrator.CurrentTarget("control"), tx, ct);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             const string pool = "escrow-pool-1";
             await CrossDomainRelayAndEpochRouting.SeedEscrowPoolAsync(dsA, pool, totalBudget: 2, protectedTenant: null, protectedFloor: 0, localUnits: [], ct);
             await CrossDomainRelayAndEpochRouting.SeedEscrowPoolAsync(dsB, pool, totalBudget: 2, protectedTenant: null, protectedFloor: 0, localUnits: ["unit-1", "unit-2"], ct);
 
-            await using (var conn = await dsA.OpenConnectionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(dsA, ct))
             await using (var cmd = new NpgsqlCommand(
                 """
                 INSERT INTO bifrost_server.workflow_queue
                     (pool, tenant, workflow_name, workflow_version, scope, invocation_id, queued_at)
                 VALUES ($1, 'tenant-escrow', 'escrow-wf', 1, 'scope-1', $2, clock_timestamp())
                 """,
-                conn))
+                connScope.Connection))
             {
-                cmd.Parameters.AddWithValue(pool);
-                cmd.Parameters.AddWithValue(Guid.CreateVersion7());
+                PgParamBuilder.For(cmd.Parameters)
+                    .Text(pool)
+                    .Uuid(Guid.CreateVersion7());
                 await cmd.ExecuteNonQueryAsync(ct);
             }
 
@@ -917,22 +964,22 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
 
     private static async Task CreateDatabaseAsync(string baseConn, string dbName, CancellationToken ct)
     {
-        await using var admin = new NpgsqlConnection(baseConn);
-        await admin.OpenAsync(ct);
+        await using var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConn, ct);
+        var admin = adminScope.Connection;
         await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), admin);
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
     private static async Task DropDatabaseAsync(string baseConn, string dbName)
     {
-        await using var admin = new NpgsqlConnection(baseConn);
-        await admin.OpenAsync();
+        await using var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConn);
+        var admin = adminScope.Connection;
         await using var term = new NpgsqlCommand(
             "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
             admin);
-        term.Parameters.AddWithValue(dbName);
+        PgParamBuilder.For(term.Parameters).Text(dbName);
         await term.ExecuteNonQueryAsync();
-        await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{dbName}\"", admin);
+        await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(dbName)}", admin);
         await drop.ExecuteNonQueryAsync();
     }
 }

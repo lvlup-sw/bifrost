@@ -184,12 +184,7 @@ public sealed class LocalPoolHealthTests
             dispatcher.SetPoolConcurrencyTarget(pool, 2);
             foreach (int count in Enumerable.Range(1, 1000))
             {
-                var ticket = Submit("fail");
-                await Assert.ThrowsAsync<IOException>(() => ticket.Completion.WaitAsync(TimeSpan.FromSeconds(5)));
-                if (count is 99 or 100 or 999 or 1000)
-                {
-                    await CheckAsync("deadletter", count < 100 ? HealthStatus.Healthy : count < 1000 ? HealthStatus.Degraded : HealthStatus.Unhealthy);
-                }
+                await ProcessCountAsync(typed, http, dispatcher, count);
             }
         }
         finally
@@ -210,6 +205,22 @@ public sealed class LocalPoolHealthTests
             using var response = await http.GetAsync("/" + tag);
             await Assert.That(await response.Content.ReadAsStringAsync()).IsEqualTo(status.ToString());
             await Assert.That(response.StatusCode).IsEqualTo(status == HealthStatus.Unhealthy ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.OK);
+        }
+
+        async ValueTask ProcessCountAsync(
+            TypedJob<string, string>? typed,
+            HttpClient? http,
+            LocalDispatcher? dispatcher,
+            int count)
+        {
+            var ticket = Submit("fail");
+            await Assert.ThrowsAsync<IOException>(() => ticket.Completion.WaitAsync(TimeSpan.FromSeconds(5)));
+            if (count is not (99 or 100 or 999 or 1000))
+            {
+                return;
+            }
+
+            await CheckAsync("deadletter", count < 100 ? HealthStatus.Healthy : count < 1000 ? HealthStatus.Degraded : HealthStatus.Unhealthy);
         }
     }
 

@@ -3,6 +3,8 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Bifrost.Concurrency;
+using Bifrost.Buffers;
 using Bifrost.Contracts.Generated;
 using Bifrost.Transport;
 
@@ -82,79 +84,99 @@ public sealed partial class BifrostClient
     {
         ArgumentNullException.ThrowIfNull(policy);
         var path = this.BuildServerPath(suffix);
-        using var timeout = new CancellationTokenSource(policy.Remaining(), policy.Clock);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
-        var token = linked.Token;
+        using var deadline = DeadlineScope.Start(cancellationToken, policy.Remaining(), policy.Clock);
         try
         {
-            for (int attempt = 1; ; attempt++)
-            {
-                token.ThrowIfCancellationRequested();
-                _ = policy.Remaining();
-                using var request = new HttpRequestMessage(body is null ? HttpMethod.Get : HttpMethod.Post, path)
-                {
-                    Version = this.httpClient.DefaultRequestVersion,
-                    VersionPolicy = this.httpClient.DefaultVersionPolicy,
-                };
-                request.Headers.Add("Bifrost-Call-Deadline", policy.DeadlineUtc.UtcDateTime.ToString("O", CultureInfo.InvariantCulture));
-                if (body is not null)
-                {
-                    request.Content = new ByteArrayContent(body);
-                    request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-                }
-
-                bool retry = replayable && attempt < policy.MaxAttempts;
-                var delay = RetryTiming.Delay(attempt, policy.InitialBackoff, policy.MaximumBackoff, Random.Shared);
-                try
-                {
-                    using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseContentRead, token);
-                    token.ThrowIfCancellationRequested();
-                    if (body is null && response.StatusCode == HttpStatusCode.NotFound)
-                    {
-                        return null;
-                    }
-
-                    if (!retry || response.StatusCode is not (HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests
-                        or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout))
-                    {
-                        response.EnsureSuccessStatusCode();
-                        await using var stream = await response.Content.ReadAsStreamAsync(token);
-                        var snapshot = await JsonSerializer.DeserializeAsync<ClientWorkflowSnapshot>(stream, ServerWireDefaults.Options, token);
-                        token.ThrowIfCancellationRequested();
-                        return snapshot ?? throw new HttpRequestException("Server returned an empty workflow snapshot.");
-                    }
-
-                    var header = response.Headers.RetryAfter;
-                    var minimum = header?.Date is { } date ? date - policy.Clock.GetUtcNow() : header?.Delta;
-                    if (minimum > delay)
-                    {
-                        delay = minimum.Value;
-                    }
-
-                    if (response.StatusCode != HttpStatusCode.RequestTimeout && delay >= policy.Remaining())
-                    {
-                        response.EnsureSuccessStatusCode();
-                    }
-                }
-                catch (HttpRequestException ex) when (retry && ex.HttpRequestError is
-                    HttpRequestError.ConnectionError or HttpRequestError.ResponseEnded or HttpRequestError.NameResolutionError)
-                {
-                }
-                catch (OperationCanceledException ex) when (retry && !token.IsCancellationRequested && ex.InnerException is TimeoutException)
-                {
-                }
-
-                if (delay >= policy.Remaining())
-                {
-                    throw new TimeoutException("No remaining call budget for a retry.");
-                }
-
-                await Task.Delay(TimeSpan.FromMilliseconds(Math.Ceiling(delay.TotalMilliseconds)), policy.Clock, token);
-            }
+            return await this.SendWorkflowAsync(path, body, replayable, policy, deadline.Token);
         }
-        catch (OperationCanceledException error) when (timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException error) when (deadline.IsDeadlineExpired)
         {
-            throw new TimeoutException("Workflow call deadline elapsed. Query by scope before resubmitting.", error);
+            throw deadline.Translate(error, "Workflow call deadline elapsed. Query by scope before resubmitting.");
         }
+    }
+
+    private async Task<ClientWorkflowSnapshot?> SendWorkflowAsync(
+        string path, byte[]? body, bool replayable, WorkflowCallPolicy policy, CancellationToken token)
+    {
+        var retry = BackoffRetry.Start(
+            policy.Clock, policy.InitialBackoff, policy.MaximumBackoff, replayable ? policy.MaxAttempts : 1);
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            _ = policy.Remaining();
+            using var request = new HttpRequestMessage(body is null ? HttpMethod.Get : HttpMethod.Post, path)
+            {
+                Version = this.httpClient.DefaultRequestVersion,
+                VersionPolicy = this.httpClient.DefaultVersionPolicy,
+            };
+            request.Headers.Add("Bifrost-Call-Deadline", policy.DeadlineUtc.UtcDateTime.ToString("O", CultureInfo.InvariantCulture));
+            if (body is not null)
+            {
+                request.Content = new ByteArrayContent(body);
+                request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+            }
+
+            var delay = RetryTiming.Delay(retry.Attempt, policy.InitialBackoff, policy.MaximumBackoff, Random.Shared);
+            try
+            {
+                using var response = await BoundedStreamReader.SendBufferedAsync(this.httpClient, request, token);
+                token.ThrowIfCancellationRequested();
+                if (body is null && response.StatusCode == HttpStatusCode.NotFound)
+                {
+                    return null;
+                }
+
+                if (!retry.CanRetry || !CanRetryWorkflow(response.StatusCode))
+                {
+                    return await ReadSnapshotAsync(response, token);
+                }
+
+                delay = WorkflowRetryDelay(response, policy, delay);
+            }
+            catch (HttpRequestException ex) when (retry.ShouldRetry(ex) && ex.HttpRequestError is
+                HttpRequestError.ConnectionError or HttpRequestError.ResponseEnded or HttpRequestError.NameResolutionError)
+            {
+            }
+            catch (OperationCanceledException ex) when (retry.ShouldRetry(ex) && !token.IsCancellationRequested && ex.InnerException is TimeoutException)
+            {
+            }
+
+            if (delay >= policy.Remaining())
+            {
+                throw new TimeoutException("No remaining call budget for a retry.");
+            }
+
+            await retry.DelayNextAsync(TimeSpan.FromMilliseconds(Math.Ceiling(delay.TotalMilliseconds)), token);
+        }
+    }
+
+    private static bool CanRetryWorkflow(HttpStatusCode status) =>
+        status is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests or HttpStatusCode.BadGateway
+            or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout;
+
+    private static TimeSpan WorkflowRetryDelay(HttpResponseMessage response, WorkflowCallPolicy policy, TimeSpan delay)
+    {
+        var header = response.Headers.RetryAfter;
+        var minimum = header?.Date is { } date ? date - policy.Clock.GetUtcNow() : header?.Delta;
+        if (minimum > delay)
+        {
+            delay = minimum.Value;
+        }
+
+        if (response.StatusCode != HttpStatusCode.RequestTimeout && delay >= policy.Remaining())
+        {
+            response.EnsureSuccessStatusCode();
+        }
+
+        return delay;
+    }
+
+    private static async ValueTask<ClientWorkflowSnapshot> ReadSnapshotAsync(HttpResponseMessage response, CancellationToken token)
+    {
+        response.EnsureSuccessStatusCode();
+        await using var stream = await BoundedStreamReader.OpenContentAsync(response.Content, token);
+        var snapshot = await JsonSerializer.DeserializeAsync<ClientWorkflowSnapshot>(stream, ServerWireDefaults.Options, token);
+        token.ThrowIfCancellationRequested();
+        return snapshot ?? throw new HttpRequestException("Server returned an empty workflow snapshot.");
     }
 }

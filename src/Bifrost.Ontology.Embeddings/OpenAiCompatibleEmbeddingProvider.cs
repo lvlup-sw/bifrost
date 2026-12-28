@@ -128,7 +128,7 @@ public sealed class OpenAiCompatibleEmbeddingProvider : IEmbeddingProvider
             using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
             return await ReadResponseAsync(response, deadline.Token);
         }
-        catch (OperationCanceledException exception)
+        catch (OperationCanceledException exception) when (deadline.IsTimeout(exception))
         {
             throw deadline.Translate(exception, "Embedding API request timed out.");
         }
@@ -147,8 +147,8 @@ public sealed class OpenAiCompatibleEmbeddingProvider : IEmbeddingProvider
         }
 
         var maxBytes = (int)Math.Min(_httpClient.MaxResponseContentBufferSize, BoundedStreamReader.DefaultMaxBytes);
-        await BoundedStreamReader.BufferContentAsync(response.Content, maxBytes, cancellationToken);
-        var result = await response.Content.ReadFromJsonAsync(EmbeddingsJsonContext.Default.EmbeddingResponse, cancellationToken);
+        var result = await BoundedStreamReader.ReadJsonAsync(
+            response.Content, EmbeddingsJsonContext.Default.EmbeddingResponse, maxBytes, cancellationToken);
         return result?.Data ?? [];
     }
 

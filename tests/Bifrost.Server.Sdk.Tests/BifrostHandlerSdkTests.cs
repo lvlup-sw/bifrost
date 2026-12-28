@@ -15,6 +15,7 @@ using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Bifrost.Tests.Shared;
@@ -754,10 +755,12 @@ public sealed class BifrostHandlerSdkTests
                 }
 
                 frames.Add(JsonSerializer.Deserialize<StepStreamFrameV1>(line, WireOptions) ?? throw new InvalidOperationException("Expected non-null value."));
-                if (releaseWhen(frames))
+                if (!releaseWhen(frames))
                 {
-                    releaseSignal.TrySetResult(true);
+                    continue;
                 }
+
+                releaseSignal.TrySetResult(true);
             }
         }
         finally
@@ -813,8 +816,8 @@ public sealed class BifrostHandlerSdkTests
         Guid workId,
         Guid leaseId)
     {
-        await using var conn = new NpgsqlConnection(connectionString);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var conn = connScope.Connection;
         await using (var genCmd = new NpgsqlCommand(
             """
             INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
@@ -823,9 +826,10 @@ public sealed class BifrostHandlerSdkTests
             """,
             conn))
         {
-            genCmd.Parameters.AddWithValue(tenant);
-            genCmd.Parameters.AddWithValue(scope);
-            genCmd.Parameters.AddWithValue(generation);
+            PgParamBuilder.For(genCmd.Parameters)
+                .Text(tenant)
+                .Text(scope)
+                .BigInt(generation);
             await genCmd.ExecuteNonQueryAsync();
         }
 
@@ -841,14 +845,15 @@ public sealed class BifrostHandlerSdkTests
             )
             """,
             conn);
-        intentCmd.Parameters.AddWithValue(tenant);
-        intentCmd.Parameters.AddWithValue(invocationId);
-        intentCmd.Parameters.AddWithValue(scope);
-        intentCmd.Parameters.AddWithValue(generation);
-        intentCmd.Parameters.AddWithValue("op-" + invocationId.ToString("N"));
-        intentCmd.Parameters.AddWithValue(new byte[32]);
-        intentCmd.Parameters.AddWithValue(workId);
-        intentCmd.Parameters.AddWithValue(leaseId);
+        PgParamBuilder.For(intentCmd.Parameters)
+            .Text(tenant)
+            .Uuid(invocationId)
+            .Text(scope)
+            .BigInt(generation)
+            .Text("op-" + invocationId.ToString("N"))
+            .Bytea(new byte[32])
+            .Uuid(workId)
+            .Uuid(leaseId);
         await intentCmd.ExecuteNonQueryAsync();
     }
 
@@ -906,6 +911,49 @@ public sealed class BifrostHandlerSdkTests
 
         using var badSessionResp = await disabledClient.PostAsync("/bifrost/v1/steps:session", JsonContent(new { }));
         await Assert.That(badSessionResp.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+    }
+
+    private static StepExecuteRequestV1 StandaloneSessionCommand(string deadlineUtc) =>
+        new()
+        {
+            ProtocolVersion = "1.0",
+            Tenant = "t1",
+            InvocationId = Guid.CreateVersion7().ToString("N"),
+            WorkId = Guid.CreateVersion7().ToString("D"),
+            EffectScope = Guid.CreateVersion7().ToString("N"),
+            LeaseToken = "tok-1",
+            Generation = 1,
+            Attempt = 1,
+            JobName = "standalone-echo",
+            JobVersion = 1,
+            OperationKey = "op-job-1",
+            DeadlineUtc = deadlineUtc,
+            Input = JsonSerializer.SerializeToElement(new OrderInput(10), WireOptions),
+        };
+
+    [Test]
+    public async Task ReusableStepSessionReportsJsonExceptionForMalformedFollowUpCommand()
+    {
+        await using var worker = await StartSdkWorkerAsync(
+            opts => opts.DeploymentName = "sdk-malformed-session",
+            registry => registry.AddJobHandler<OrderInput, OrderOutput>(
+                "standalone-echo", 1, (_, input, _) => ValueTask.FromResult(new OrderOutput(input.Amount * 2))),
+            resolveLateServerUri: null);
+        using var client = CreateHttp2Client(worker.BaseUri);
+        var first = StandaloneSessionCommand(DateTimeOffset.UtcNow.AddMinutes(1).ToString("O", CultureInfo.InvariantCulture));
+        using var commands = new StringContent(JsonSerializer.Serialize(first, WireOptions) + "\n{!\n", Encoding.UTF8, "application/x-ndjson");
+        using var response = await client.PostAsync("/bifrost/v1/steps:session", commands);
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        var lines = (await response.Content.ReadAsStringAsync()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        await Assert.That(lines.Length).IsEqualTo(2);
+        await Assert.That(Completion(lines[0]).Outcome).IsEqualTo(StepAttemptOutcomeKindV1.Succeeded);
+        var failed = Completion(lines[1]);
+        await Assert.That(failed.Outcome).IsEqualTo(StepAttemptOutcomeKindV1.Failed);
+        await Assert.That(failed.FailureCode).IsEqualTo(nameof(JsonException));
+        await Assert.That(TestValue.Required(failed.Retryable)).IsFalse();
+
+        static StepCompletedFrameV1 Completion(string line) =>
+            (StepCompletedFrameV1)TestValue.Required(JsonSerializer.Deserialize<StepStreamFrameV1>(line, WireOptions));
     }
 
     [Test]
@@ -978,22 +1026,7 @@ public sealed class BifrostHandlerSdkTests
             await pipe.Writer.FlushAsync(deadline.Token);
         }
 
-        await WriteCommandLineAsync(new StepExecuteRequestV1
-        {
-            ProtocolVersion = "1.0",
-            Tenant = "t1",
-            InvocationId = Guid.CreateVersion7().ToString("N"),
-            WorkId = Guid.CreateVersion7().ToString("D"),
-            EffectScope = Guid.CreateVersion7().ToString("N"),
-            LeaseToken = "tok-1",
-            Generation = 1,
-            Attempt = 1,
-            JobName = "standalone-echo",
-            JobVersion = 1,
-            OperationKey = "op-job-1",
-            DeadlineUtc = deadlineUtc,
-            Input = JsonSerializer.SerializeToElement(new OrderInput(10), WireOptions),
-        });
+        await WriteCommandLineAsync(StandaloneSessionCommand(deadlineUtc));
 
         try
         {
@@ -1126,10 +1159,7 @@ public sealed class BifrostHandlerSdkTests
                 while (true)
                 {
                     var read = await reader.ReadAsync(token);
-                    foreach (var seg in read.Buffer)
-                    {
-                        await stream.WriteAsync(seg, token);
-                    }
+                    await ProcessBufferAsync(stream, read, token);
 
                     await stream.FlushAsync(token);
                     reader.AdvanceTo(read.Buffer.End);
@@ -1143,6 +1173,14 @@ public sealed class BifrostHandlerSdkTests
             {
                 await reader.CompleteAsync();
             }
+
+            static async ValueTask ProcessBufferAsync(Stream stream, System.IO.Pipelines.ReadResult read, CancellationToken token)
+            {
+                foreach (var seg in read.Buffer)
+                {
+                    await stream.WriteAsync(seg, token);
+                }
+            }
         }
     }
 
@@ -1153,8 +1191,8 @@ public sealed class BifrostHandlerSdkTests
         Guid workId,
         Guid newLeaseId)
     {
-        await using var conn = new NpgsqlConnection(connectionString);
-        await conn.OpenAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(connectionString);
+        var conn = connScope.Connection;
         await using var cmd = new NpgsqlCommand(
             """
             UPDATE bifrost_allocation.intent
@@ -1163,10 +1201,11 @@ public sealed class BifrostHandlerSdkTests
             WHERE tenant = $1 AND invocation_id = $2 AND work_id = $3
             """,
             conn);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(invocationId);
-        cmd.Parameters.AddWithValue(workId);
-        cmd.Parameters.AddWithValue(newLeaseId);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(tenant)
+            .Uuid(invocationId)
+            .Uuid(workId)
+            .Uuid(newLeaseId);
         await cmd.ExecuteNonQueryAsync();
     }
 
@@ -1355,9 +1394,9 @@ public sealed class BifrostHandlerSdkTests
         public static async Task<PrivateDatabase> CreateAsync(string baseConnectionString)
         {
             string dbName = $"bifrost_sdk_{Guid.NewGuid():N}";
-            await using (var conn = new NpgsqlConnection(baseConnectionString))
+            await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConnectionString))
             {
-                await conn.OpenAsync();
+                var conn = connScope.Connection;
                 await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), conn);
                 await cmd.ExecuteNonQueryAsync();
             }
@@ -1371,14 +1410,11 @@ public sealed class BifrostHandlerSdkTests
 
         public async ValueTask DisposeAsync()
         {
-            using (var pooled = new NpgsqlConnection(this.ConnectionString))
-            {
-                NpgsqlConnection.ClearPool(pooled);
-            }
+            WorkflowConnectionScope.ClearPool(this.ConnectionString);
 
-            await using var conn = new NpgsqlConnection(this.adminConnectionString);
-            await conn.OpenAsync();
-            await using var cmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{this.dbName}\" WITH (FORCE)", conn);
+            await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.adminConnectionString);
+            var conn = connScope.Connection;
+            await using var cmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(this.dbName)} WITH (FORCE)", conn);
             await cmd.ExecuteNonQueryAsync();
         }
     }

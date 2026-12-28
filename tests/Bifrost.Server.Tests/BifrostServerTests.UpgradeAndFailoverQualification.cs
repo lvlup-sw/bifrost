@@ -12,6 +12,7 @@ using System.Text;
 using System.Text.Json;
 using Bifrost.Contracts.Generated;
 using Bifrost.Execution.Portable;
+using Bifrost.Postgres;
 using Bifrost.Schema;
 using Bifrost.Services.Compilation;
 using Microsoft.AspNetCore.Builder;
@@ -45,25 +46,23 @@ public sealed partial class BifrostServerTests
         await using var db = await PrivateDatabase.CreateAsync(RequireWaitProtocolDatabase());
         string direct = Unpooled(db.ConnectionString);
         await BuildReleasedStoreAsync(direct);
-        await using (var conn = new NpgsqlConnection(direct))
+        await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(direct))
         {
-            await conn.OpenAsync();
+            var conn = connScope.Connection;
             foreach (var (store, target) in ((string, string)[])[
                 ("scheduler", ReleasedSchedulerMigration),
                 ("control", ReleasedControlMigration)])
             {
                 await using var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted);
                 await SchemaMigrator.ApplyAsync(store, target, tx);
-                await tx.CommitAsync();
+                await FencedCommit.CommitOnceAsync(tx);
             }
         }
 
         await SeedReleasedRunsAsync(direct, withRunning: true);
 
-        await using (var openHostSession = new NpgsqlConnection(
-            new NpgsqlConnectionStringBuilder(direct) { ApplicationName = "bifrost-4.1.0-host" }.ConnectionString))
+        await using (var openHostSessionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(new NpgsqlConnectionStringBuilder(direct) { ApplicationName = "bifrost-4.1.0-host" }.ConnectionString))
         {
-            await openHostSession.OpenAsync();
             var (refusedCode, refusedOutput) = await RunSchemaToolAsync(direct, "apply", "workflow", SchemaMigrator.CurrentTarget("workflow"));
             await Assert.That(refusedCode).IsNotEqualTo(0);
             await Assert.That(refusedOutput).Contains("other session");
@@ -85,14 +84,14 @@ public sealed partial class BifrostServerTests
         var (controlGuardCode, controlGuardOutput) = await RunSchemaToolAsync(direct, "apply", "control", SchemaMigrator.CurrentTarget("control"));
         await Assert.That(controlGuardCode).IsNotEqualTo(0);
         await Assert.That(controlGuardOutput).Contains("BIFROST_SCHEMA_WORKLOAD_SYSTEM");
-        await using (var conn = new NpgsqlConnection(direct))
+        await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(direct))
         {
-            await conn.OpenAsync();
+            var conn = connScope.Connection;
             string lsnBefore = await ScalarOfAsync<string>(direct, "SELECT pg_current_wal_lsn()::text");
             var sw = Stopwatch.StartNew();
             await using var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted);
             await SchemaMigrator.ApplyAsync("control", SchemaMigrator.CurrentTarget("control"), tx);
-            await tx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx);
             sw.Stop();
             long walBytes = await ScalarOfAsync<long>(direct, $"SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), '{lsnBefore}'::pg_lsn)::bigint");
             migrationMetrics["control"] = (sw.ElapsedMilliseconds, walBytes);
@@ -112,13 +111,15 @@ public sealed partial class BifrostServerTests
         using var listener = new MeterListener();
         listener.InstrumentPublished = (instrument, meterListener) =>
         {
-            if (instrument.Meter.Name == "Bifrost.Dispatch.PostgreSql" &&
+            if (!(instrument.Meter.Name == "Bifrost.Dispatch.PostgreSql" &&
                 (instrument.Name == ServerAlertSignals.StaleResultsName ||
-                 instrument.Name == PortableProgramCache.EvictionsName))
+                 instrument.Name == PortableProgramCache.EvictionsName)))
             {
-                publishedInstruments.TryAdd(instrument.Name, 0);
-                meterListener.EnableMeasurementEvents(instrument);
+                return;
             }
+
+            publishedInstruments.TryAdd(instrument.Name, 0);
+            meterListener.EnableMeasurementEvents(instrument);
         };
         listener.SetMeasurementEventCallback<long>((instrument, measurement, _, _) =>
         {
@@ -210,9 +211,9 @@ public sealed partial class BifrostServerTests
         }
 
         var restoredSucceeded = new HashSet<string>(StringComparer.Ordinal);
-        await using (var conn = new NpgsqlConnection(restoredDirect))
+        await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(restoredDirect))
         {
-            await conn.OpenAsync();
+            var conn = connScope.Connection;
             await using var cmd = new NpgsqlCommand(
                 """
                 SELECT scope FROM bifrost_server.workflow_run
@@ -349,9 +350,9 @@ public sealed partial class BifrostServerTests
             await dropTriggered.Task.WaitAsync(TimeSpan.FromSeconds(30));
         }
 
-        await using (var conn = new NpgsqlConnection(direct))
+        await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(direct))
         {
-            await conn.OpenAsync();
+            var conn = connScope.Connection;
             await using var expireCmd = new NpgsqlCommand(
                 """
                 UPDATE bifrost_server.workflow_run
@@ -359,8 +360,9 @@ public sealed partial class BifrostServerTests
                 WHERE tenant = $1 AND scope = $2 AND status = 'Running'
                 """,
                 conn);
-            expireCmd.Parameters.AddWithValue(ReleasedTenant);
-            expireCmd.Parameters.AddWithValue(scope);
+            PgParamBuilder.For(expireCmd.Parameters)
+                .Text(ReleasedTenant)
+                .Text(scope);
             await expireCmd.ExecuteNonQueryAsync();
         }
 
@@ -547,14 +549,14 @@ public sealed partial class BifrostServerTests
         var searchTask = Task.Run(
             async () =>
             {
-                await using var conn = new NpgsqlConnection(direct);
-                await conn.OpenAsync(ct);
+                await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(direct, ct);
+                var conn = connScope.Connection;
                 for (int i = 0; i < 10; i++)
                 {
                     await using var cmd = new NpgsqlCommand(
                         "SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1",
                         conn);
-                    cmd.Parameters.AddWithValue(quietTenant);
+                    PgParamBuilder.For(cmd.Parameters).Text(quietTenant);
                     _ = await cmd.ExecuteScalarAsync(ct);
                     await Task.Delay(25, ct);
                 }
@@ -634,16 +636,15 @@ public sealed partial class BifrostServerTests
             }
 
             var result = ServiceCompiler.CompileJson(Encoding.UTF8.GetString(fixture.Document));
-            if (result.Service is { } service && PortableFunctions.IsPortable(service))
+            if (!(result.Service is { } service && PortableFunctions.IsPortable(service) && compiled.All(existing => !string.Equals(existing.Digest, service.Digest, StringComparison.Ordinal))))
             {
-                if (compiled.All(existing => !string.Equals(existing.Digest, service.Digest, StringComparison.Ordinal)))
-                {
-                    compiled.Add(service);
-                    if (compiled.Count == 2)
-                    {
-                        return (compiled[0], compiled[1]);
-                    }
-                }
+                continue;
+            }
+
+            compiled.Add(service);
+            if (compiled.Count == 2)
+            {
+                return (compiled[0], compiled[1]);
             }
         }
 
