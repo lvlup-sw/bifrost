@@ -4,7 +4,10 @@ using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
+using Bifrost.Buffers;
+using Bifrost.Concurrency;
 using Bifrost.Contracts.Generated;
+using Bifrost.Conventions;
 
 namespace Bifrost.Server.Sdk;
 
@@ -41,63 +44,48 @@ public sealed partial class HandlerAttemptContext
         if (this.operations is not { } state || this.serverClient is null || this.serverBaseUri is null || SendingOperation.Value)
             throw new InvalidOperationException("A metered operation requires a remote operation policy and cannot be nested.");
 
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, this.streamCancellation);
+        using var linked = DeadlineScope.Link(cancellationToken, this.streamCancellation);
         var token = linked.Token;
-        var gate = state.Enter(stepKey);
-        try
+        using var operation = state.Enter(stepKey);
+        using var gate = await operation.Steps.AcquireAsync(stepKey, token);
+        var request = new OperationCallbackRequestV1
         {
-            await gate.WaitAsync(token);
-            try
-            {
-                var request = new OperationCallbackRequestV1
-                {
-                    Tenant = this.Tenant,
-                    InvocationId = this.InvocationId,
-                    WorkId = this.WorkId,
-                    EffectScope = this.EffectScope,
-                    LeaseToken = this.LeaseToken,
-                    StepKey = stepKey,
-                    SchemaId = schemaId,
-                    Dependency = dependency.Name,
-                    Transition = "acquire",
-                };
-                var acquired = await this.AdvanceOperationAsync(request, token);
-                if (acquired.Disposition == "deferred" && acquired.Reason is "operation-rate" or "operation-capacity" &&
-                    DateTimeOffset.TryParse(acquired.RecheckAtUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var retry))
-                    throw state.Defer(new HandlerYieldException(retry, acquired.Reason));
+            Tenant = this.Tenant,
+            InvocationId = this.InvocationId,
+            WorkId = this.WorkId,
+            EffectScope = this.EffectScope,
+            LeaseToken = this.LeaseToken,
+            StepKey = stepKey,
+            SchemaId = schemaId,
+            Dependency = dependency.Name,
+            Transition = "acquire",
+        };
+        var acquired = await this.AdvanceOperationAsync(request, token);
+        if (acquired.Disposition == "deferred" && acquired.Reason is "operation-rate" or "operation-capacity" &&
+            DateTimeOffset.TryParse(acquired.RecheckAtUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var retry))
+            throw state.Defer(new HandlerYieldException(retry, acquired.Reason));
 
-                if (acquired.Disposition == "replay") return Read(acquired);
-                if (acquired.Disposition != "reserved" || !Guid.TryParseExact(acquired.GrantId, "N", out var grant) || grant == Guid.Empty)
-                    throw new InvalidOperationException("The server did not reserve an operation.");
+        if (acquired.Disposition == "replay") return Read(acquired);
+        if (acquired.Disposition != "reserved" || !Guid.TryParseExact(acquired.GrantId, "N", out var grant) || grant == Guid.Empty)
+            throw new InvalidOperationException("The server did not reserve an operation.");
 
-                request = request with { GrantId = acquired.GrantId, Transition = "dispatch" };
-                var dispatched = await this.AdvanceOperationAsync(request, token);
-                if (dispatched.GrantId != acquired.GrantId) throw new InvalidOperationException("Mismatched operation grant.");
-                if (dispatched.Disposition == "replay") return Read(dispatched);
-                if (dispatched.Disposition != "dispatched") throw new InvalidOperationException("The operation was not authorized.");
+        request = request with { GrantId = acquired.GrantId, Transition = "dispatch" };
+        var dispatched = await this.AdvanceOperationAsync(request, token);
+        if (dispatched.GrantId != acquired.GrantId) throw new InvalidOperationException("Mismatched operation grant.");
+        if (dispatched.Disposition == "replay") return Read(dispatched);
+        if (dispatched.Disposition != "dispatched") throw new InvalidOperationException("The operation was not authorized.");
 
-                token.ThrowIfCancellationRequested();
-                SendingOperation.Value = true;
-                var result = await action(token);
-                var completed = await this.AdvanceOperationAsync(request with
-                {
-                    Transition = "complete",
-                    ResultJson = JsonSerializer.Serialize(result, typeInfo),
-                }, token);
-                if (completed.GrantId != acquired.GrantId || completed.Disposition != "replay")
-                    throw new InvalidOperationException("The server did not confirm operation completion.");
-                return Read(completed);
-            }
-            finally
-            {
-                SendingOperation.Value = false;
-                gate.Release();
-            }
-        }
-        finally
+        token.ThrowIfCancellationRequested();
+        SendingOperation.Value = true;
+        var result = await action(token);
+        var completed = await this.AdvanceOperationAsync(request with
         {
-            state.Leave();
-        }
+            Transition = "complete",
+            ResultJson = JsonSerializer.Serialize(result, typeInfo),
+        }, token);
+        if (completed.GrantId != acquired.GrantId || completed.Disposition != "replay")
+            throw new InvalidOperationException("The server did not confirm operation completion.");
+        return Read(completed);
 
         T Read(OperationCallbackResponseV1 reply) =>
             JsonSerializer.Deserialize(reply.ResultJson ?? throw new InvalidOperationException("Missing operation result."), typeInfo)!;
@@ -122,11 +110,11 @@ public sealed partial class HandlerAttemptContext
         };
         message.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         BifrostHandlerSdkTelemetry.InjectTraceContext(message, activity);
-        using var response = await client.SendAsync(message, token);
+        using var response = await client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, token);
         if (response.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
             throw new BifrostLeaseLostException(response.StatusCode, "The server rejected this operation callback.");
         response.EnsureSuccessStatusCode();
-        await using var stream = await response.Content.ReadAsStreamAsync(token);
+        await using var stream = await BoundedStreamReader.OpenContentAsync(response.Content, token);
         return await JsonSerializer.DeserializeAsync<OperationCallbackResponseV1>(stream, WireOptions, token) is { ProtocolVersion: "1.0" } result
             ? result : throw new InvalidOperationException("Unsupported operation callback response.");
     }
@@ -142,7 +130,7 @@ public sealed partial class HandlerAttemptContext
     {
         private readonly Lock gate = new();
         private readonly Dictionary<string, bool> bindings = new(StringComparer.Ordinal);
-        private readonly Dictionary<string, SemaphoreSlim> steps = new(StringComparer.Ordinal);
+        private KeyedAsyncMutex<string>? steps;
         private readonly TaskCompletionSource drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private bool closed;
         private int active;
@@ -174,23 +162,49 @@ public sealed partial class HandlerAttemptContext
             }
         }
 
-        internal SemaphoreSlim Enter(string step)
+        internal ActiveOperation Enter(string step)
         {
             lock (this.gate)
             {
                 this.Bind(step, metered: true);
-                if (!this.steps.TryGetValue(step, out var mutex))
-                    this.steps.Add(step, mutex = new SemaphoreSlim(1, 1));
-                ++this.active;
-                return mutex;
+                return new ActiveOperation(this);
             }
         }
 
-        internal void Leave()
+        private void Leave()
         {
             lock (this.gate)
             {
-                if (--this.active == 0 && this.closed) this.drained.TrySetResult();
+                if (--this.active != 0) return;
+                this.steps!.Dispose();
+                this.steps = null;
+                if (this.closed) this.drained.TrySetResult();
+            }
+        }
+
+        /// <summary>
+        /// Retains the step map while a callback is queued or running. The last release also
+        /// covers contexts constructed by callers without an enclosing server attempt.
+        /// </summary>
+        [ResourcePrimitive]
+        internal readonly struct ActiveOperation : IDisposable
+        {
+            private readonly MeteredOperations owner;
+
+            internal ActiveOperation(MeteredOperations owner)
+            {
+                this.owner = owner;
+                this.Steps = owner.steps ?? new KeyedAsyncMutex<string>(StringComparer.Ordinal);
+                owner.steps = this.Steps;
+                ++owner.active;
+            }
+
+            internal KeyedAsyncMutex<string> Steps { get; }
+
+            public void Dispose()
+            {
+                SendingOperation.Value = false;
+                this.owner.Leave();
             }
         }
 

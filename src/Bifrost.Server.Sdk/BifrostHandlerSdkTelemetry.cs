@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.Diagnostics;
+using Bifrost.Concurrency;
 using Microsoft.AspNetCore.Http;
 
 namespace Bifrost.Server.Sdk;
@@ -17,7 +18,7 @@ public static class BifrostHandlerSdkTelemetry
     /// <summary>The OpenTelemetry activity source name emitted by Handler SDK worker hosts.</summary>
     public const string ActivitySourceName = "Bifrost.Server.Sdk";
 
-    internal static readonly ActivitySource Source = new(ActivitySourceName);
+    internal static readonly ActivitySource Source = ProcessLifetime.Own(new ActivitySource(ActivitySourceName)).Value;
 
     internal static Activity? StartInboundActivity(
         HttpContext httpContext,
