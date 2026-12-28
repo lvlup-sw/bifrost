@@ -17,15 +17,21 @@ namespace Bifrost.Durable.Workflow;
 
 internal sealed partial class DirectStepExecutionService
 {
+    /// <summary>Starts an admitted visit and takes responsibility for returning its slot on completion.</summary>
+    internal interface IHandoffTarget
+    {
+        void Spawn(ClaimedStepVisit item, SlotReservation reservation);
+    }
+
     /// <summary>
     /// Registers queued handoffs with the batched renewal loop even when no slot is free. A waiting lease
     /// stays registered until the executing visit replaces it or the reader gives it back during shutdown.
     /// </summary>
     [ResourcePrimitive]
     [MustScopeResource]
-    private sealed class HandoffReader(
+    internal sealed class HandoffReader(
         DirectStepExecutionService owner,
-        PoolPump pump,
+        IHandoffTarget pump,
         ChannelReader<ClaimedStepVisit> reader,
         DirectPoolSlotTracker slots,
         NpgsqlDataSource dataSource,

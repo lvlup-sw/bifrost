@@ -38,7 +38,7 @@ internal sealed partial class DirectStepExecutionService
         EmbeddedWorkflowKernelService? kernelService,
         TimeProvider clock,
         ILogger<DirectStepExecutionService> logger,
-        CancellationToken activeToken) : IAsyncDisposable
+        CancellationToken activeToken) : IAsyncDisposable, IHandoffTarget
     {
         private readonly TrackedLoopOwner handoffs = new();
         private readonly TrackedLoopOwner visits = new();
@@ -109,7 +109,7 @@ internal sealed partial class DirectStepExecutionService
             await handoff.RunAsync();
         }
 
-        internal void Spawn(ClaimedStepVisit item, SlotReservation reservation)
+        public void Spawn(ClaimedStepVisit item, SlotReservation reservation)
         {
             reservation.Transfer();
             this.visits.TrackPending(owner.ExecuteAndCompleteVisitAsync(
