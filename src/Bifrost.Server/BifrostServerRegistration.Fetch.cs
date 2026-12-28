@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Collections;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Hosting;
 using Bifrost.Durable.Workflow;
@@ -83,9 +84,9 @@ public static partial class BifrostServerRegistration
                 if (manual || routes.PoolRequiresSupervision(route.Pool, launchers, recovery, activations, customReconciler, timed))
                     throw new DeploymentPreflightException($"Embedded Fetch job '{key}' needs a direct pool. '{route.Pool}' requires supervision.");
                 if (job.Recovery != JobRecovery.Idempotent || job.InputSchema != contract.RequestSchemaId ||
-                    activations?.Activations.Any(activation => activation.Manifest.GraphDigest == route.GraphDigest &&
-                        activation.Coordinator.Jobs.Any(j => j.Key == key &&
-                            (j.InputSchema != contract.RequestSchemaId || j.ResultSchema != contract.ResultSchemaId))) == true)
+                    activations?.Activations.Any((contract, key, route), static (state, activation) => activation.Manifest.GraphDigest == state.route.GraphDigest &&
+                        activation.Coordinator.Jobs.Any(state, static (state, j) => j.Key == state.key &&
+                            (j.InputSchema != state.contract.RequestSchemaId || j.ResultSchema != state.contract.ResultSchemaId))) == true)
                     throw new DeploymentPreflightException($"Embedded Fetch job '{key}' must be idempotent and match its pinned schemas.");
             }
 

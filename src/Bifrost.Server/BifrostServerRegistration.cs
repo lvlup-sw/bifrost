@@ -13,6 +13,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
+using Bifrost.Collections;
 using Bifrost.Buffers;
 using Bifrost.Client;
 using Bifrost.Contracts;
@@ -1152,7 +1153,7 @@ public static partial class BifrostServerRegistration
 
             var service = new ProgramService(request.ServiceSchema, request.ServiceKey);
             var view = await programs.ReadCatalogAsync(principal!.TenantId, service, [digest.Value], held: null, cancellationToken);
-            var target = view.Programs.FirstOrDefault(entry => entry.Digest == digest && entry.Bytes is not null);
+            var target = view.Programs.FirstOrDefault(digest, static (digest, entry) => entry.Digest == digest && entry.Bytes is not null);
             if (target is null)
             {
                 return Results.NotFound();
