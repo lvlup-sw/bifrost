@@ -128,6 +128,17 @@ internal sealed class BfiSymbolCache
     /// <summary>Gets <c>LoggerExtensions</c>.</summary>
     public INamedTypeSymbol? LoggerExtensions => this.Get("Microsoft.Extensions.Logging.LoggerExtensions");
 
+    /// <summary>
+    /// Cached lookup of one type by its metadata name, for a rule whose well-known types have no named property here.
+    /// A rule keeps such names as constants in its own file. The result is <see langword="null"/> when no referenced
+    /// assembly declares the type, and also when more than one does; a source-shared type that several assemblies
+    /// compile is such a type, so find it with <see cref="GetTypesByMetadataName"/> or compare its
+    /// <see cref="TypeNames.FullName"/>.
+    /// </summary>
+    /// <param name="metadataName">The fully qualified metadata name, such as <c>System.Buffers.ArrayPool`1</c>.</param>
+    /// <returns>The type, or <see langword="null"/>.</returns>
+    public INamedTypeSymbol? Type(string metadataName) => this.Get(metadataName);
+
     /// <summary>Cached lookup of <see cref="Compilation.GetTypesByMetadataName(string)"/>.</summary>
     /// <param name="metadataName">The fully qualified metadata name.</param>
     /// <returns>The matching types.</returns>

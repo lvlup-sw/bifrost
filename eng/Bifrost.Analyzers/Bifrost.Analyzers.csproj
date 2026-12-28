@@ -14,7 +14,7 @@
     <IsPublishable>false</IsPublishable>
     <IncludeSymbols>false</IncludeSymbols>
     <RootNamespace>Bifrost.Analyzers</RootNamespace>
-    <Description>Repository-only Roslyn rules (BFI) that enforce the engineering convention U-10 to U-19. Never packed.</Description>
+    <Description>Repository-only Roslyn rules (BFI) that enforce the engineering conventions U-10 to U-19 and U-21. Never packed.</Description>
   </PropertyGroup>
 
   <ItemGroup>
@@ -32,6 +32,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="../../src/Shared/Analyzers/RoslynUnwrap.cs" Link="Shared/RoslynUnwrap.cs" />
+    <Compile Include="../../src/Shared/Analyzers/RoslynSymbols.cs" Link="Shared/RoslynSymbols.cs" />
     <InternalsVisibleTo Include="Bifrost.Analyzers.Tests" />
   </ItemGroup>
 

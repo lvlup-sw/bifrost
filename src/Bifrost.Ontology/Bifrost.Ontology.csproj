@@ -10,10 +10,16 @@
 
   <ItemGroup>
     <None Include="../../eng/packaging/Bifrost.Knowledge/README.md" Pack="true" PackagePath="\" />
+    <Compile Include="../Shared/Buffers/*.cs" Link="Shared/Buffers/%(Filename)%(Extension)" />
+    <Compile Include="../Shared/Collections/*.cs" Link="Shared/Collections/%(Filename)%(Extension)" />
+    <Compile Include="../Shared/Concurrency/*.cs" Link="Shared/Concurrency/%(Filename)%(Extension)" />
+    <Compile Include="../Shared/Numerics/*.cs" Link="Shared/Numerics/%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>
     <InternalsVisibleTo Include="$(AssemblyName).Tests" />
+    <InternalsVisibleTo Include="$(AssemblyName).Embeddings" />
+    <InternalsVisibleTo Include="$(AssemblyName).MCP" />
     <InternalsVisibleTo Include="$(AssemblyName).MCP.Hosting" />
     <InternalsVisibleTo Include="$(AssemblyName).Npgsql" />
     <!-- The Npgsql traversal SQL-shape tests (t10, DR-7/DR-10) construct

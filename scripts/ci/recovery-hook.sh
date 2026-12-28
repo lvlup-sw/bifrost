@@ -20,6 +20,8 @@ done
 dotnet build tests/Bifrost.Recovery.Rehearsal -c Release -o "$run/rehearsal"
 # The physical rehearsal runs one inventory fixture against the candidate packages.
 mkdir "$run/probe"
+cp Directory.Packages.props "$run/probe/"
+dotnet msbuild eng/packaging/StagePostgresConsumer.targets -nologo -p:ConsumerDirectory="$run/probe"
 cp tests/installed-schema/Archive.csproj.in "$run/probe/Recovery.InventoryProbe.csproj"
 cp tests/installed-schema/NuGet.Config.in "$run/probe/NuGet.Config"
 cp tests/Bifrost.Durable.Tests/RecoveryInventoryAssemblyTests.cs "$run/probe/"

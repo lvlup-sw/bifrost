@@ -1,0 +1,9 @@
+<Project>
+  <!-- Standalone sample and benchmark consumers use the same byte formatting as Bifrost. -->
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)Utf8Sha256.cs" Link="Shared/Buffers/Utf8Sha256.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)ValueByteBuffer.cs" Link="Shared/Buffers/ValueByteBuffer.cs" />
+  </ItemGroup>
+  <Import Project="$(MSBuildThisFileDirectory)PooledLeaseToken.props"
+          Condition="'$(_BifrostLeaseTokenImported)' != 'true'" />
+</Project>

@@ -781,7 +781,7 @@
         "Bifrost.Execution.Scheduling.LocalScheduleTargets",
         "Bifrost.Execution.Scheduling.LocalScheduleRetentionRegistration+RetentionHost",
         "Bifrost.Execution.LocalPool",
-        "Bifrost.Durable.Workflow.TrackedLoopOwner",
+        "Bifrost.Concurrency.TrackedLoopOwner",
         "Bifrost.Durable.Allocation.PostgresWorkDispatcher",
         "Bifrost.Durable.Allocation.PostgresWakeNotifier",
         "Bifrost.Durable.Workflow.EmbeddedWorkflowKernelService",
@@ -833,7 +833,7 @@
       ],
       "scopedResources": [
         "Bifrost.Durable.Workflow.SlotReservation",
-        "Bifrost.Durable.Workflow.WorkflowConnectionScope"
+        "Bifrost.Postgres.WorkflowConnectionScope"
       ],
       "entryPoint": "using var reservation = ... or pass WorkflowConnectionScope"
     },

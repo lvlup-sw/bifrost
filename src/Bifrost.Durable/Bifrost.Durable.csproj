@@ -8,6 +8,7 @@
     <Compile Include="../Shared/Compression/VersionedBlobCodec.cs" Link="Compression/VersionedBlobCodec.cs" />
     <Compile Include="../Shared/BifrostTransport/WorkSearchWindow.cs" Link="WorkSearchWindow.cs" />
     <Compile Include="../Shared/BifrostTransport/RetryTiming.cs" Link="RetryTiming.cs" />
+    <Compile Include="../Shared/Postgres/*.cs" Link="Shared/Postgres/%(Filename)%(Extension)" />
     <None Include="README.md" Pack="true" PackagePath="\" />
     <ProjectReference Include="../Bifrost.Schema/Bifrost.Schema.csproj" />
     <PackageReference Include="CommunityToolkit.HighPerformance" />
@@ -28,6 +29,9 @@
     <InternalsVisibleTo Include="Bifrost.Benchmarks" />
     <InternalsVisibleTo Include="BifrostBench" />
     <InternalsVisibleTo Include="BifrostServerBench" />
+    <InternalsVisibleTo Include="BifrostSubsystemsBench" />
+    <InternalsVisibleTo Include="BifrostWolverineBench" />
+    <InternalsVisibleTo Include="BifrostWorkflowBench" />
     <ProjectReference Include="..\Bifrost.Contracts\Bifrost.Contracts.csproj" />
     <ProjectReference Include="..\Bifrost\Bifrost.csproj" />
   </ItemGroup>

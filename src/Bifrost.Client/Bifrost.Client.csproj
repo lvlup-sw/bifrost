@@ -9,6 +9,7 @@
   </PropertyGroup>
   <ItemGroup>
     <None Include="README.md" Pack="true" PackagePath="/" />
+    <InternalsVisibleTo Include="Bifrost.Server.Sdk" />
     <ProjectReference Include="../Bifrost.Contracts/Bifrost.Contracts.csproj" />
     <ProjectReference Include="../Bifrost.Platform.Contracts/Bifrost.Platform.Contracts.csproj" PrivateAssets="all" />
     <Compile Include="../Shared/BifrostTransport/JobHttpProtocol.cs" Link="JobHttpProtocol.cs" />
@@ -16,6 +17,8 @@
     <Compile Include="../Shared/BifrostTransport/RetryTiming.cs" Link="RetryTiming.cs" />
     <Compile Include="../Shared/BifrostTransport/RerunLineageHttpProtocol.cs" Link="RerunLineageHttpProtocol.cs" />
     <Compile Include="../Shared/BifrostTransport/WorkActionAuditHttpProtocol.cs" Link="WorkActionAuditHttpProtocol.cs" />
+    <Compile Include="../Shared/Buffers/*.cs" Link="Shared/Buffers/%(Filename)%(Extension)" />
+    <Compile Include="../Shared/Concurrency/*.cs" Link="Shared/Concurrency/%(Filename)%(Extension)" />
   </ItemGroup>
 
   <PropertyGroup>

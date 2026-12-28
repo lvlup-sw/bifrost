@@ -17,6 +17,37 @@ if (GCSettings.IsServerGC || GCSettings.LatencyMode == GCLatencyMode.NoGCRegion)
     throw new InvalidOperationException("Use normal workstation GC");
 if (contendedCancellation)
 {
+    await RunContendedSuiteAsync(label, block, rounds);
+    return;
+}
+
+if (activeCancellation)
+{
+    await RunActiveSuiteAsync(label, block, rounds);
+    return;
+}
+
+string profileHeader = profileGc ? ",gc_pause_ms,allocated_bytes" : "";
+Console.WriteLine($"build,block,round,mode,workers,jobs,drain_ms,total_ms,gc0,gc1,gc2{profileHeader}");
+var cases = (from mode in new[] { "bare", "shared", "private", "none" }
+             from workers in new[] { 4, 16 }
+             select (mode, workers)).ToArray();
+for (int round = 0; round < rounds; ++round)
+{
+    var orderedCases = Shuffle(cases, new Random(block * 1987 + round * 113));
+    foreach (var (mode, workers) in orderedCases)
+    {
+        var row = mode == "bare" ? await Bare(workers, profileGc) : await Dispatch(mode, workers, profileGc);
+        string profile = profileGc ? $",{row.PauseMs:F6},{row.Bytes}" : "";
+        Console.WriteLine($"{label},{block},{round},{mode},{workers},{count},{row.Drain:F6},{row.Total:F6},{row.Gen0},{row.Gen1},{row.Gen2}{profile}");
+    }
+}
+
+static T[] Shuffle<T>(IEnumerable<T> items, Random random) =>
+    items.OrderBy(_ => random.Next()).ToArray();
+
+static async Task RunContendedSuiteAsync(string label, int block, int rounds)
+{
     Console.WriteLine("build,block,round,scenario,threads,workers,jobs,elapsed_ms,allocated_bytes,bytes_per_op");
     var contendedCases = new[]
     {
@@ -27,50 +58,30 @@ if (contendedCancellation)
     };
     for (int round = 0; round < rounds; ++round)
     {
-        var random = new Random(block * 1987 + round * 113);
-        foreach (var (scenario, ordering, threads, workers) in contendedCases.OrderBy(_ => random.Next()))
+        var ordered = Shuffle(contendedCases, new Random(block * 1987 + round * 113));
+        foreach (var (scenario, ordering, threads, workers) in ordered)
         {
             var row = await ContendedCancel(scenario, ordering, threads, workers);
             Console.WriteLine($"{label},{block},{round},{scenario},{threads},{workers},{row.Ops},{row.ElapsedMs:F6},{row.Bytes},{row.BytesPerOp:F2}");
         }
     }
-
-    return;
 }
 
-if (activeCancellation)
+static async Task RunActiveSuiteAsync(string label, int block, int rounds)
 {
     Console.WriteLine("build,block,round,mode,policy,workers,jobs,cancel_ms,cancel_bytes,cancel_gc_pause_ms,gc0,gc1,gc2,survivors,drain_ms,drain_bytes");
-    var activeCases = from activeMode in new[] { "cancel-shared", "cancel-half", "abort" }
-                      from policy in Enum.GetValues<ActivePolicy>()
-                      from workers in new[] { 4, 16 }
-                      select (activeMode, policy, workers);
+    var activeCases = (from activeMode in new[] { "cancel-shared", "cancel-half", "abort" }
+                       from policy in Enum.GetValues<ActivePolicy>()
+                       from workers in new[] { 4, 16 }
+                       select (activeMode, policy, workers)).ToArray();
     for (int round = 0; round < rounds; ++round)
     {
-        var random = new Random(block * 1987 + round * 113);
-        foreach (var (activeMode, policy, workers) in activeCases.OrderBy(_ => random.Next()))
+        var ordered = Shuffle(activeCases, new Random(block * 1987 + round * 113));
+        foreach (var (activeMode, policy, workers) in ordered)
         {
             var row = await ActiveCancel(activeMode, policy, workers);
             Console.WriteLine($"{label},{block},{round},{activeMode},{policy},{workers},{count},{row.CancelMs:F6},{row.CancelBytes},{row.CancelPauseMs:F6},{row.Gen0},{row.Gen1},{row.Gen2},{row.Survivors},{row.DrainMs:F6},{row.DrainBytes}");
         }
-    }
-
-    return;
-}
-
-string profileHeader = profileGc ? ",gc_pause_ms,allocated_bytes" : "";
-Console.WriteLine($"build,block,round,mode,workers,jobs,drain_ms,total_ms,gc0,gc1,gc2{profileHeader}");
-var cases = from mode in new[] { "bare", "shared", "private", "none" }
-            from workers in new[] { 4, 16 }
-            select (mode, workers);
-for (int round = 0; round < rounds; ++round)
-{
-    var random = new Random(block * 1987 + round * 113);
-    foreach (var (mode, workers) in cases.OrderBy(_ => random.Next()))
-    {
-        var row = mode == "bare" ? await Bare(workers, profileGc) : await Dispatch(mode, workers, profileGc);
-        string profile = profileGc ? $",{row.PauseMs:F6},{row.Bytes}" : "";
-        Console.WriteLine($"{label},{block},{round},{mode},{workers},{count},{row.Drain:F6},{row.Total:F6},{row.Gen0},{row.Gen1},{row.Gen2}{profile}");
     }
 }
 
@@ -87,7 +98,26 @@ static async Task<Timing> Bare(int workers, bool profileGc)
     for (int i = 0; i < count; ++i) queue.Enqueue(i + 1L, DispatchRank.Create(i, i + 1L, ClassFor(i), TimeSpan.FromMinutes(1)));
     using var ready = new CountdownEvent(workers);
     using var start = new ManualResetEventSlim();
-    var jobs = Enumerable.Range(0, workers).Select(worker => Task.Factory.StartNew(() =>
+    var jobs = Enumerable.Range(0, workers)
+        .Select(worker => StartBareWorker(queue, ready, start, worker, workers))
+        .ToArray();
+    ready.Wait();
+    var gc = GcSnapshot.Capture(profileGc);
+    long release = Stopwatch.GetTimestamp();
+    start.Set();
+    var results = await Task.WhenAll(jobs);
+    long end = results.Max(r => r.End);
+    if (queue.Count != 0 || results.Sum(r => r.Sum) != count * (count + 1L) / 2) throw new InvalidOperationException("Wrong drain");
+    return Timing.Measure(release, release, end, gc, profileGc);
+}
+
+static Task<(long End, long Sum)> StartBareWorker(
+    ConcurrentPriorityQueue<long, DispatchRank> queue,
+    CountdownEvent ready,
+    ManualResetEventSlim start,
+    int worker,
+    int workers) =>
+    Task.Factory.StartNew(() =>
     {
         ready.Signal();
         start.Wait();
@@ -99,15 +129,33 @@ static async Task<Timing> Bare(int workers, bool profileGc)
         }
 
         return (End: Stopwatch.GetTimestamp(), Sum: sum);
-    }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
-    ready.Wait();
-    var gc = GcSnapshot.Capture(profileGc);
-    long release = Stopwatch.GetTimestamp();
-    start.Set();
-    var results = await Task.WhenAll(jobs);
-    long end = results.Max(r => r.End);
-    if (queue.Count != 0 || results.Sum(r => r.Sum) != count * (count + 1L) / 2) throw new InvalidOperationException("Wrong drain");
-    return Timing.Measure(release, release, end, gc, profileGc);
+    }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+static CancellationToken SelectDispatchToken(
+    CancellationTokenSource[]? privateCallers,
+    string mode,
+    CancellationTokenSource sharedCaller,
+    int index)
+{
+    if (privateCallers is not null)
+    {
+        return privateCallers[index].Token;
+    }
+
+    return mode == "shared" ? sharedCaller.Token : default;
+}
+
+static void DisposeSources(CancellationTokenSource[]? sources)
+{
+    if (sources is null)
+    {
+        return;
+    }
+
+    foreach (var source in sources)
+    {
+        source.Dispose();
+    }
 }
 
 static async Task<Timing> Dispatch(string mode, int workers, bool profileGc)
@@ -127,7 +175,13 @@ static async Task<Timing> Dispatch(string mode, int workers, bool profileGc)
     var bindings = new WorkerBindings(compiled.Worker, compiled.Digest).Bind(job, "bench.worker", static (_, i, _) => ValueTask.FromResult(i + 17)).Build();
     var limits = new Dictionary<string, LocalPoolLimits>
     {
-        [pool.Key] = new(count, count, workers, TimeSpan.FromMinutes(1))
+        [pool.Key] = new()
+        {
+            Pending = count,
+            PendingPerTenant = count,
+            Concurrency = workers,
+            InteractiveBoost = TimeSpan.FromMinutes(1),
+        },
     };
     await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, bindings, compiled.Digest, limits, null, null, null, []);
     dispatcher.SetPoolConcurrencyTarget(pool.Key, 0);
@@ -135,7 +189,7 @@ static async Task<Timing> Dispatch(string mode, int workers, bool profileGc)
     long first = Stopwatch.GetTimestamp();
     for (int i = 0; i < count; ++i)
     {
-        var token = privateCallers is not null ? privateCallers[i].Token : mode == "shared" ? caller.Token : default;
+        var token = SelectDispatchToken(privateCallers, mode, caller, i);
         var admission = dispatcher.TryDispatch(job, input[i], token);
         if (admission.Outcome != LocalAdmissionOutcome.Accepted) throw new InvalidOperationException("Admission failed");
         tickets[i] = admission.Ticket!.Completion;
@@ -152,12 +206,106 @@ static async Task<Timing> Dispatch(string mode, int workers, bool profileGc)
         if (results[i] != i + 17) throw new InvalidOperationException("Wrong result");
     }
 
-    if (privateCallers is not null)
+    DisposeSources(privateCallers);
+    return timing;
+}
+
+static CancellationToken SelectActiveToken(
+    CancellationTokenSource[]? halfCallers,
+    CancellationTokenSource sharedCaller,
+    int index)
+{
+    if (halfCallers is null)
     {
-        foreach (var source in privateCallers) source.Dispose();
+        return sharedCaller.Token;
     }
 
-    return timing;
+    return index % 2 == 0 ? halfCallers[index / 2].Token : CancellationToken.None;
+}
+
+static void AssertAllCanceled(Task<int>[] tickets, string message)
+{
+    for (int i = 0; i < tickets.Length; ++i)
+    {
+        if (!tickets[i].IsCanceled) throw new InvalidOperationException(message);
+    }
+}
+
+static Task<int>[] PartitionHalfCanceledSurvivors(Task<int>[] tickets)
+{
+    var survivorTasks = new Task<int>[count / 2];
+    for (int i = 0; i < count; ++i)
+    {
+        if (i % 2 == 0)
+        {
+            if (!tickets[i].IsCanceled) throw new InvalidOperationException("Expected even ticket cancelled.");
+            continue;
+        }
+
+        survivorTasks[i / 2] = tickets[i];
+    }
+
+    return survivorTasks;
+}
+
+static void AssertHalfSurvivorResults(int[] results)
+{
+    for (int i = 0; i < results.Length; ++i)
+    {
+        int originalId = i * 2 + 1;
+        if (results[i] != originalId + 17) throw new InvalidOperationException("Wrong survivor result.");
+    }
+}
+
+static async Task<ActiveTiming> MeasureActiveCancelCoreAsync(
+    string mode,
+    LocalDispatcher dispatcher,
+    string poolKey,
+    int workers,
+    CancellationTokenSource caller,
+    CancellationTokenSource[]? halfCallers,
+    Task<int>[] tickets)
+{
+    var cancelGc = GcSnapshot.Capture(detailed: true);
+    long cancelStart = Stopwatch.GetTimestamp();
+    if (mode == "cancel-shared")
+    {
+        long cancelEnd = ActiveTiming.CancelSynchronously(caller);
+        var cancelFinish = GcSnapshot.Capture(detailed: true);
+        AssertAllCanceled(tickets, "Expected cancelled ticket.");
+        dispatcher.SetPoolConcurrencyTarget(poolKey, workers);
+        return ActiveTiming.Create(cancelStart, cancelEnd, cancelGc, cancelFinish, 0, 0, 0);
+    }
+
+    if (mode == "abort")
+    {
+        await dispatcher.AbortAsync();
+        long cancelEnd = Stopwatch.GetTimestamp();
+        var cancelFinish = GcSnapshot.Capture(detailed: true);
+        AssertAllCanceled(tickets, "Expected aborted ticket.");
+        return ActiveTiming.Create(cancelStart, cancelEnd, cancelGc, cancelFinish, 0, 0, 0);
+    }
+
+    var half = halfCallers ?? throw new InvalidOperationException("Missing half callers.");
+    long halfCancelEnd = ActiveTiming.CancelSynchronously(half);
+    var halfCancelFinish = GcSnapshot.Capture(detailed: true);
+    var survivorTasks = PartitionHalfCanceledSurvivors(tickets);
+    var allSurvivors = Task.WhenAll(survivorTasks);
+    long drainBytesStart = GC.GetTotalAllocatedBytes(precise: true);
+    long drainStart = Stopwatch.GetTimestamp();
+    dispatcher.SetPoolConcurrencyTarget(poolKey, workers);
+    var results = await allSurvivors;
+    long drainEnd = Stopwatch.GetTimestamp();
+    long drainBytes = GC.GetTotalAllocatedBytes(precise: true) - drainBytesStart;
+    AssertHalfSurvivorResults(results);
+    return ActiveTiming.Create(
+        cancelStart,
+        halfCancelEnd,
+        cancelGc,
+        halfCancelFinish,
+        survivorTasks.Length,
+        Stopwatch.GetElapsedTime(drainStart, drainEnd).TotalMilliseconds,
+        drainBytes);
 }
 
 static async Task<ActiveTiming> ActiveCancel(string mode, ActivePolicy policy, int workers)
@@ -190,9 +338,13 @@ static async Task<ActiveTiming> ActiveCancel(string mode, ActivePolicy policy, i
         .Bind(job, "bench.worker", static (_, item, _) => ValueTask.FromResult(item.Id + 17)).Build();
     var limits = new Dictionary<string, LocalPoolLimits>
     {
-        [pool.Key] = new(count, count, workers, policy == ActivePolicy.Keyed ? TimeSpan.Zero : TimeSpan.FromMinutes(1))
+        [pool.Key] = new()
         {
-            FairnessKey = keys > 0 ? new(count, workers) : null,
+            Pending = count,
+            PendingPerTenant = count,
+            Concurrency = workers,
+            InteractiveBoost = policy == ActivePolicy.Keyed ? TimeSpan.Zero : TimeSpan.FromMinutes(1),
+            FairnessKey = keys > 0 ? new() { Pending = count, Concurrency = workers } : null,
         },
     };
     await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, bindings, compiled.Digest, limits, null, null, null,
@@ -203,9 +355,7 @@ static async Task<ActiveTiming> ActiveCancel(string mode, ActivePolicy policy, i
     var tickets = new Task<int>[count];
     for (int i = 0; i < count; ++i)
     {
-        var token = halfCallers is not null
-            ? (i % 2 == 0 ? halfCallers[i / 2].Token : CancellationToken.None)
-            : caller.Token;
+        var token = SelectActiveToken(halfCallers, caller, i);
         var admission = dispatcher.TryDispatch(job, input[i], token);
         if (admission.Outcome != LocalAdmissionOutcome.Accepted) throw new InvalidOperationException("Admission failed");
         tickets[i] = admission.Ticket!.Completion;
@@ -213,88 +363,77 @@ static async Task<ActiveTiming> ActiveCancel(string mode, ActivePolicy policy, i
 
     try
     {
-        var cancelGc = GcSnapshot.Capture(detailed: true);
-        long cancelStart = Stopwatch.GetTimestamp();
-        if (mode == "cancel-shared")
-        {
-#pragma warning disable VSTHRD103
-            caller.Cancel();
-#pragma warning restore VSTHRD103
-            long cancelEnd = Stopwatch.GetTimestamp();
-            var cancelFinish = GcSnapshot.Capture(detailed: true);
-            for (int i = 0; i < count; ++i)
-            {
-                if (!tickets[i].IsCanceled) throw new InvalidOperationException("Expected cancelled ticket.");
-            }
-
-            dispatcher.SetPoolConcurrencyTarget(pool.Key, workers);
-            return ActiveTiming.Create(cancelStart, cancelEnd, cancelGc, cancelFinish, 0, 0, 0);
-        }
-
-        if (mode == "abort")
-        {
-            await dispatcher.AbortAsync();
-            long cancelEnd = Stopwatch.GetTimestamp();
-            var cancelFinish = GcSnapshot.Capture(detailed: true);
-            for (int i = 0; i < count; ++i)
-            {
-                if (!tickets[i].IsCanceled) throw new InvalidOperationException("Expected aborted ticket.");
-            }
-
-            return ActiveTiming.Create(cancelStart, cancelEnd, cancelGc, cancelFinish, 0, 0, 0);
-        }
-
-        for (int i = 0; i < halfCallers!.Length; ++i)
-        {
-#pragma warning disable VSTHRD103
-            halfCallers[i].Cancel();
-#pragma warning restore VSTHRD103
-        }
-
-        long halfCancelEnd = Stopwatch.GetTimestamp();
-        var halfCancelFinish = GcSnapshot.Capture(detailed: true);
-        var survivorTasks = new Task<int>[count / 2];
-        for (int i = 0; i < count; ++i)
-        {
-            if (i % 2 == 0)
-            {
-                if (!tickets[i].IsCanceled) throw new InvalidOperationException("Expected even ticket cancelled.");
-            }
-            else
-            {
-                survivorTasks[i / 2] = tickets[i];
-            }
-        }
-
-        var allSurvivors = Task.WhenAll(survivorTasks);
-        long drainBytesStart = GC.GetTotalAllocatedBytes(precise: true);
-        long drainStart = Stopwatch.GetTimestamp();
-        dispatcher.SetPoolConcurrencyTarget(pool.Key, workers);
-        var results = await allSurvivors;
-        long drainEnd = Stopwatch.GetTimestamp();
-        long drainBytes = GC.GetTotalAllocatedBytes(precise: true) - drainBytesStart;
-        for (int i = 0; i < results.Length; ++i)
-        {
-            int originalId = i * 2 + 1;
-            if (results[i] != originalId + 17) throw new InvalidOperationException("Wrong survivor result.");
-        }
-
-        return ActiveTiming.Create(
-            cancelStart,
-            halfCancelEnd,
-            cancelGc,
-            halfCancelFinish,
-            survivorTasks.Length,
-            Stopwatch.GetElapsedTime(drainStart, drainEnd).TotalMilliseconds,
-            drainBytes);
+        return await MeasureActiveCancelCoreAsync(mode, dispatcher, pool.Key, workers, caller, halfCallers, tickets);
     }
     finally
     {
-        if (halfCallers is not null)
-        {
-            foreach (var source in halfCallers) source.Dispose();
-        }
+        DisposeSources(halfCallers);
     }
+}
+
+static Task StartContendedProducer(
+    LocalDispatcher dispatcher,
+    TypedJob<int, int> job,
+    LocalDispatchRequest<int>[] requests,
+    CancellationTokenSource[]? sources,
+    Task<int>[] tickets,
+    CountdownEvent ready,
+    ManualResetEventSlim go,
+    int threadIndex,
+    int perThread) =>
+    Task.Factory.StartNew(() =>
+    {
+        int startIdx = threadIndex * perThread;
+        int endIdx = startIdx + perThread;
+        ready.Signal();
+        go.Wait();
+        for (int i = startIdx; i < endIdx; ++i)
+        {
+            var ct = sources is not null && (i & 1) == 0 ? sources[i >> 1].Token : CancellationToken.None;
+            var a = dispatcher.TryDispatch(job, requests[i], ct);
+            if (a.Outcome != LocalAdmissionOutcome.Accepted) throw new InvalidOperationException($"Unexpected {a.Outcome}");
+            tickets[i] = a.Ticket!.Completion;
+        }
+    }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+static List<Task<int>> CollectContendedSurvivors(Task<int>[] tickets, int ops)
+{
+    var survivors = new List<Task<int>>(ops / 2);
+    for (int i = 0; i < ops; ++i)
+    {
+        if ((i & 1) == 0)
+        {
+            if (!tickets[i].IsCanceled) throw new InvalidOperationException("Expected cancelled ticket.");
+            continue;
+        }
+
+        survivors.Add(tickets[i]);
+    }
+
+    return survivors;
+}
+
+static async Task FinishContendedPhaseAsync(
+    bool abortMode,
+    LocalDispatcher dispatcher,
+    string poolKey,
+    int workers,
+    CancellationTokenSource[]? sources,
+    Task<int>[] tickets,
+    int ops)
+{
+    if (abortMode)
+    {
+        await dispatcher.AbortAsync();
+        AssertAllCanceled(tickets, "Expected aborted ticket.");
+        return;
+    }
+
+    var activeSources = sources ?? throw new InvalidOperationException("Missing contended sources.");
+    Parallel.For(0, activeSources.Length, idx => activeSources[idx].Cancel());
+    dispatcher.SetPoolConcurrencyTarget(poolKey, workers);
+    var survivors = CollectContendedSurvivors(tickets, ops);
+    await Task.WhenAll(survivors);
 }
 
 static async Task<ContendedCancelTiming> ContendedCancel(string scenario, PoolOrdering ordering, int threads, int workers)
@@ -321,7 +460,13 @@ static async Task<ContendedCancelTiming> ContendedCancel(string scenario, PoolOr
         .Bind(job, "bench.worker", static (_, i, _) => ValueTask.FromResult(i + 17)).Build();
     var limits = new Dictionary<string, LocalPoolLimits>
     {
-        [pool.Key] = new(ops, ops, workers, ordering == PoolOrdering.FirstInFirstOut ? TimeSpan.Zero : TimeSpan.FromMinutes(1)),
+        [pool.Key] = new()
+        {
+            Pending = ops,
+            PendingPerTenant = ops,
+            Concurrency = workers,
+            InteractiveBoost = ordering == PoolOrdering.FirstInFirstOut ? TimeSpan.Zero : TimeSpan.FromMinutes(1),
+        },
     };
     await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, bindings, compiled.Digest, limits, null, null, null, []);
     dispatcher.SetPoolConcurrencyTarget(pool.Key, 0);
@@ -332,68 +477,25 @@ static async Task<ContendedCancelTiming> ContendedCancel(string scenario, PoolOr
     {
         using var ready = new CountdownEvent(threads);
         using var go = new ManualResetEventSlim();
-        var producerTasks = Enumerable.Range(0, threads).Select(t => Task.Factory.StartNew(() =>
+        var producerTasks = new Task[threads];
+        for (int t = 0; t < threads; ++t)
         {
-            int startIdx = t * perThread;
-            int endIdx = startIdx + perThread;
-            ready.Signal();
-            go.Wait();
-            for (int i = startIdx; i < endIdx; ++i)
-            {
-                var ct = sources is not null && (i & 1) == 0 ? sources[i >> 1].Token : CancellationToken.None;
-                var a = dispatcher.TryDispatch(job, requests[i], ct);
-                if (a.Outcome != LocalAdmissionOutcome.Accepted) throw new InvalidOperationException($"Unexpected {a.Outcome}");
-                tickets[i] = a.Ticket!.Completion;
-            }
-        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
+            producerTasks[t] = StartContendedProducer(dispatcher, job, requests, sources, tickets, ready, go, t, perThread);
+        }
 
         ready.Wait();
         long allocBefore = GC.GetTotalAllocatedBytes(precise: true);
         long start = Stopwatch.GetTimestamp();
         go.Set();
         await Task.WhenAll(producerTasks);
-        if (abortMode)
-        {
-            await dispatcher.AbortAsync();
-            for (int i = 0; i < ops; ++i)
-            {
-                if (!tickets[i].IsCanceled) throw new InvalidOperationException("Expected aborted ticket.");
-            }
-        }
-        else
-        {
-#pragma warning disable VSTHRD103
-            Parallel.For(0, sources!.Length, idx => sources[idx].Cancel());
-#pragma warning restore VSTHRD103
-            dispatcher.SetPoolConcurrencyTarget(pool.Key, workers);
-            var survivors = new List<Task<int>>(ops / 2);
-            for (int i = 0; i < ops; ++i)
-            {
-                if ((i & 1) == 0)
-                {
-                    if (!tickets[i].IsCanceled) throw new InvalidOperationException("Expected cancelled ticket.");
-                }
-                else
-                {
-                    survivors.Add(tickets[i]);
-                }
-            }
-
-#pragma warning disable VSTHRD003
-            await Task.WhenAll(survivors);
-#pragma warning restore VSTHRD003
-        }
-
+        await FinishContendedPhaseAsync(abortMode, dispatcher, pool.Key, workers, sources, tickets, ops);
         double elapsedMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
         long bytes = GC.GetTotalAllocatedBytes(precise: true) - allocBefore;
         return new(ops, elapsedMs, bytes, (double)bytes / ops);
     }
     finally
     {
-        if (sources is not null)
-        {
-            foreach (var s in sources) s.Dispose();
-        }
+        DisposeSources(sources);
     }
 }
 
@@ -418,6 +520,24 @@ sealed record ActiveTiming(
     double DrainMs,
     long DrainBytes)
 {
+    /// <summary>Measure callbacks on the cancelling thread and stop the clock before checking the tickets.</summary>
+    internal static long CancelSynchronously(CancellationTokenSource caller)
+    {
+        caller.Cancel();
+        return Stopwatch.GetTimestamp();
+    }
+
+    /// <summary>Cancel the even tickets in submission order, with a single end timestamp for the batch.</summary>
+    internal static long CancelSynchronously(CancellationTokenSource[] callers)
+    {
+        for (int i = 0; i < callers.Length; ++i)
+        {
+            callers[i].Cancel();
+        }
+
+        return Stopwatch.GetTimestamp();
+    }
+
     internal static ActiveTiming Create(
         long cancelStart,
         long cancelEnd,

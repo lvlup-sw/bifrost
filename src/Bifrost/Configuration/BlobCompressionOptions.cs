@@ -91,6 +91,7 @@ public sealed class BlobCompressionOptions
     /// <summary>
     /// Gets or sets an optional trained <see cref="System.IO.Compression.ZstandardDictionary"/>
     /// used for <c>0x02</c> Zstandard compression and decompression.
+    /// The caller owns the dictionary and must keep it alive while the codec uses it.
     /// </summary>
     public System.IO.Compression.ZstandardDictionary? ZstandardDictionary { get; set; }
 
@@ -104,6 +105,7 @@ public sealed class BlobCompressionOptions
     /// <summary>
     /// Gets or sets an optional resolver for looking up historical or rotated
     /// <see cref="System.IO.Compression.ZstandardDictionary"/> instances by dictionary ID during decompression.
+    /// The resolver retains ownership. A dictionary can be reused across calls.
     /// </summary>
     public Func<uint, System.IO.Compression.ZstandardDictionary?>? ZstandardDictionaryResolver { get; set; }
 #endif
