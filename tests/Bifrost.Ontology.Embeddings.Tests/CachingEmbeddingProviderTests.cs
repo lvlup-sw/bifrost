@@ -32,6 +32,27 @@ public class CachingEmbeddingProviderTests
     }
 
     [Test]
+    public async Task AProviderTimeoutFaultsSingleAndBatchRequestsWithoutPoisoningTheCache()
+    {
+        int singles = 0;
+        var provider = new DelegateEmbeddingProvider(
+            1,
+            (_, _) => Interlocked.Increment(ref singles) == 1
+                ? Task.FromException<float[]>(ProviderTimeout())
+                : Task.FromResult(new[] { 0.5f }),
+            static (_, _) => Task.FromException<IReadOnlyList<float[]>>(ProviderTimeout()));
+        var cache = new CachingEmbeddingProvider(provider);
+        await Assert.That(() => cache.EmbedAsync("first")).Throws<TimeoutException>();
+        await Assert.That(() => cache.EmbedBatchAsync(["first", "second"])).Throws<TimeoutException>();
+        await Assert.That(await cache.EmbedAsync("first")).IsEquivalentTo(new[] { 0.5f });
+        await Assert.That(await cache.EmbedAsync("second")).IsEquivalentTo(new[] { 0.5f });
+        await Assert.That(singles).IsEqualTo(3);
+
+        static TaskCanceledException ProviderTimeout() =>
+            new("HTTP operation timed out.", new TimeoutException("Provider deadline."), new CancellationToken(canceled: true));
+    }
+
+    [Test]
     public async Task EmbedAsync_UnicodeNfcEquivalentInputs_ShareCacheEntry()
     {
         var inner = Substitute.For<IEmbeddingProvider>();

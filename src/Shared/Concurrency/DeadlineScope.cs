@@ -72,6 +72,19 @@ internal readonly struct DeadlineScope : IDisposable
         ? this.effectiveToken
         : throw new ObjectDisposedException(nameof(DeadlineScope));
 
+    /// <summary>
+    /// HttpClient can signal its own timer through a TaskCanceledException before the enclosing deadline fires.
+    /// Only an explicit inner timeout proves that origin. Cancellation of the caller always takes precedence.
+    /// </summary>
+    internal static TimeoutException? ProviderTimeout(Exception failure, CancellationToken caller) =>
+        failure is OperationCanceledException { InnerException: TimeoutException timeout } && !caller.IsCancellationRequested
+            ? timeout
+            : null;
+
+    private bool IsTimeout(OperationCanceledException exception) =>
+        this.IsDeadlineExpired
+        || (!this.callerToken.IsCancellationRequested && ProviderTimeout(exception, this.effectiveToken) is not null);
+
     /// <summary>Gets a value indicating whether the deadline expired without caller cancellation.</summary>
     public bool IsDeadlineExpired
     {
@@ -196,7 +209,7 @@ internal readonly struct DeadlineScope : IDisposable
         Func<Exception>? timeoutExceptionFactory = null)
     {
         ArgumentNullException.ThrowIfNull(exception);
-        if (!this.IsDeadlineExpired)
+        if (!this.IsTimeout(exception))
         {
             return exception;
         }
@@ -216,7 +229,7 @@ internal readonly struct DeadlineScope : IDisposable
     public Exception Translate(OperationCanceledException exception, string timeoutMessage)
     {
         ArgumentNullException.ThrowIfNull(exception);
-        if (!this.IsDeadlineExpired)
+        if (!this.IsTimeout(exception))
         {
             return exception;
         }
@@ -253,7 +266,7 @@ internal readonly struct DeadlineScope : IDisposable
         }
         catch (OperationCanceledException ex)
         {
-            if (!scope.IsDeadlineExpired)
+            if (!scope.IsTimeout(ex))
             {
                 throw;
             }

@@ -772,6 +772,21 @@ public sealed class ZeroArrowPrimitivesTests
     }
 
     [Test]
+    public async Task AProviderTimeoutCanPrecedeTheOuterDeadlineButCannotOverrideCallerCancellation()
+    {
+        using var caller = new CancellationTokenSource();
+        using var deadline = DeadlineScope.Start(caller.Token, TimeSpan.FromHours(1));
+        var timeout = new TimeoutException("Provider response timed out.");
+        var failure = new TaskCanceledException("Request stopped.", timeout, new CancellationToken(canceled: true));
+        await Assert.That(deadline.IsDeadlineExpired).IsFalse();
+        await Assert.That(deadline.Translate(failure) is TimeoutException).IsTrue();
+        await Assert.That(ReferenceEquals(DeadlineScope.ProviderTimeout(failure, caller.Token), timeout)).IsTrue();
+        await caller.CancelAsync();
+        await Assert.That(ReferenceEquals(deadline.Translate(failure, "ignored"), failure)).IsTrue();
+        await Assert.That(DeadlineScope.ProviderTimeout(failure, caller.Token)).IsNull();
+    }
+
+    [Test]
     public async Task DeadlineScope_DiscriminatesClockExpiryFromCallerCancellationAndClampsLongTimeouts()
     {
         var clock = new ManualClock();

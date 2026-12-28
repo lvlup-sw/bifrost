@@ -428,16 +428,18 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
             Detach(key, entry);
             entry.Completion.TrySetResult(vector);
         }
-        catch (OperationCanceledException oce) when (entry.Token.IsCancellationRequested || oce.CancellationToken.IsCancellationRequested)
-        {
-            Detach(key, entry);
-            entry.Completion.TrySetCanceled(oce.CancellationToken);
-        }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "Embedding request failed for cache key {CacheKey}.", key);
             Detach(key, entry);
-            entry.Completion.TrySetException(ex);
+            var failure = DeadlineScope.ProviderTimeout(ex, entry.Token) ?? ex;
+            if (failure is OperationCanceledException canceled)
+            {
+                entry.Completion.TrySetCanceled(canceled.CancellationToken);
+                return;
+            }
+
+            _logger.LogDebug(failure, "Embedding request failed for cache key {CacheKey}.", key);
+            entry.Completion.TrySetException(failure);
             _ = entry.Completion.Task.Exception;
         }
     }
@@ -456,14 +458,17 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
                 await ExecuteBatchWithL2Async(hybridCache, ownedMisses, batchScope.Token);
             }
         }
-        catch (OperationCanceledException oce) when (batchScope.Token.IsCancellationRequested || oce.CancellationToken.IsCancellationRequested)
-        {
-            CancelOwnedMisses(ownedMisses, oce.CancellationToken);
-        }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "Batch embedding request failed for {Count} cache misses.", ownedMisses.Count);
-            FaultOwnedMisses(ownedMisses, ex);
+            var failure = DeadlineScope.ProviderTimeout(ex, batchScope.Token) ?? ex;
+            if (failure is OperationCanceledException canceled)
+            {
+                CancelOwnedMisses(ownedMisses, canceled.CancellationToken);
+                return;
+            }
+
+            _logger.LogDebug(failure, "Batch embedding request failed for {Count} cache misses.", ownedMisses.Count);
+            FaultOwnedMisses(ownedMisses, failure);
         }
     }
 
