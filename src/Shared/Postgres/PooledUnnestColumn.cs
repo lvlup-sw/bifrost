@@ -39,12 +39,12 @@ internal readonly struct PooledUnnestColumn<T> : IDisposable
     private readonly Ownership ownership;
     private readonly PooledLeaseToken lease;
 
-    private PooledUnnestColumn(T[] array, int count, bool returnToPool)
+    private PooledUnnestColumn(T[] array, int count, Ownership ownership)
     {
         this.array = array;
         this.count = count;
-        this.ownership = returnToPool ? Ownership.Rental : Ownership.Borrowed;
-        this.lease = returnToPool ? PooledLeaseToken.Acquire() : default;
+        this.ownership = ownership;
+        this.lease = ownership == Ownership.Borrowed ? default : PooledLeaseToken.Acquire();
     }
 
     private PooledUnnestColumn(PooledUnnestColumn<T> owner)
@@ -52,12 +52,13 @@ internal readonly struct PooledUnnestColumn<T> : IDisposable
         this.array = owner.array;
         this.count = owner.count;
         this.lease = owner.lease;
-        this.ownership = owner.ownership == Ownership.Rental ? Ownership.View : owner.ownership;
+        this.ownership = owner.ownership == Ownership.Borrowed ? Ownership.Borrowed : Ownership.View;
     }
 
     private enum Ownership
     {
         Borrowed,
+        PreparedBorrow,
         Rental,
         View,
     }
@@ -93,10 +94,10 @@ internal readonly struct PooledUnnestColumn<T> : IDisposable
         ArgumentOutOfRangeException.ThrowIfNegative(count);
         if (count == 0)
         {
-            return new PooledUnnestColumn<T>(Array.Empty<T>(), 0, returnToPool: false);
+            return new PooledUnnestColumn<T>(Array.Empty<T>(), 0, Ownership.Borrowed);
         }
 
-        return new PooledUnnestColumn<T>(ArrayPool<T>.Shared.Rent(count), count, returnToPool: true);
+        return new PooledUnnestColumn<T>(ArrayPool<T>.Shared.Rent(count), count, Ownership.Rental);
     }
 
     /// <summary>Rents a pooled <c>UNNEST</c> column and copies <paramref name="values"/> into it.</summary>
@@ -106,12 +107,12 @@ internal readonly struct PooledUnnestColumn<T> : IDisposable
     {
         if (values.IsEmpty)
         {
-            return new PooledUnnestColumn<T>(Array.Empty<T>(), 0, returnToPool: false);
+            return new PooledUnnestColumn<T>(Array.Empty<T>(), 0, Ownership.Borrowed);
         }
 
         T[] rented = ArrayPool<T>.Shared.Rent(values.Length);
         values.CopyTo(rented.AsSpan(0, values.Length));
-        return new PooledUnnestColumn<T>(rented, values.Length, returnToPool: true);
+        return new PooledUnnestColumn<T>(rented, values.Length, Ownership.Rental);
     }
 
     /// <summary>Rents a pooled <c>UNNEST</c> column and copies <paramref name="values"/> into it.</summary>
@@ -123,7 +124,7 @@ internal readonly struct PooledUnnestColumn<T> : IDisposable
         int count = values.Count;
         if (count == 0)
         {
-            return new PooledUnnestColumn<T>(Array.Empty<T>(), 0, returnToPool: false);
+            return new PooledUnnestColumn<T>(Array.Empty<T>(), 0, Ownership.Borrowed);
         }
 
         T[] rented = ArrayPool<T>.Shared.Rent(count);
@@ -134,7 +135,7 @@ internal readonly struct PooledUnnestColumn<T> : IDisposable
                 rented[i] = values[i];
             }
 
-            return new PooledUnnestColumn<T>(rented, count, returnToPool: true);
+            return new PooledUnnestColumn<T>(rented, count, Ownership.Rental);
         }
         catch
         {
@@ -147,7 +148,7 @@ internal readonly struct PooledUnnestColumn<T> : IDisposable
     public static PooledUnnestColumn<T> WrapBorrowed(T[] borrowedBuffer)
     {
         ArgumentNullException.ThrowIfNull(borrowedBuffer);
-        return new PooledUnnestColumn<T>(borrowedBuffer, borrowedBuffer.Length, returnToPool: false);
+        return new PooledUnnestColumn<T>(borrowedBuffer, borrowedBuffer.Length, Ownership.Borrowed);
     }
 
     /// <summary>Wraps a caller-owned reusable array buffer of at least <paramref name="count"/> elements without returning it to <see cref="ArrayPool{T}.Shared"/>.</summary>
@@ -159,11 +160,22 @@ internal readonly struct PooledUnnestColumn<T> : IDisposable
         ArgumentNullException.ThrowIfNull(borrowedBuffer);
         ArgumentOutOfRangeException.ThrowIfNegative(count);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(count, borrowedBuffer.Length);
-        return new PooledUnnestColumn<T>(borrowedBuffer, count, returnToPool: false);
+        return new PooledUnnestColumn<T>(borrowedBuffer, count, Ownership.Borrowed);
     }
 
     /// <summary>A batch retains ownership. Its borrowed column stops exposing the array when the batch returns it.</summary>
     internal PooledUnnestColumn<T> Borrow() => new(this);
+
+    /// <summary>A prepared slot owns its binding until disposal. Its caller keeps the underlying buffer.</summary>
+    internal PooledUnnestColumn<T> BindBorrowed()
+    {
+        if (this.ownership != Ownership.Borrowed || this.array is not { } buffer)
+        {
+            throw new InvalidOperationException("A prepared borrow requires a caller-owned column.");
+        }
+
+        return this.count == 0 ? Rent(0) : new PooledUnnestColumn<T>(buffer, this.count, Ownership.PreparedBorrow);
+    }
 
     /// <summary>Clears reference slots and returns the rented array to <see cref="ArrayPool{T}.Shared"/> when owned.</summary>
     public void Dispose() => this.Return(null);
@@ -171,7 +183,8 @@ internal readonly struct PooledUnnestColumn<T> : IDisposable
     /// <summary>Only the copy winning the return may detach a prepared command's view.</summary>
     internal void Return(NpgsqlParameter<ArraySegment<T>>? parameter)
     {
-        if (this.ownership != Ownership.Rental || this.array is not { } active || !this.lease.TryRelease())
+        if (this.ownership is not (Ownership.Rental or Ownership.PreparedBorrow) ||
+            this.array is not { } active || !this.lease.TryRelease())
         {
             return;
         }
@@ -179,6 +192,11 @@ internal readonly struct PooledUnnestColumn<T> : IDisposable
         if (parameter is not null && ReferenceEquals(parameter.TypedValue.Array, active))
         {
             parameter.TypedValue = ArraySegment<T>.Empty;
+        }
+
+        if (this.ownership == Ownership.PreparedBorrow)
+        {
+            return;
         }
 
         if (RuntimeHelpers.IsReferenceOrContainsReferences<T>())

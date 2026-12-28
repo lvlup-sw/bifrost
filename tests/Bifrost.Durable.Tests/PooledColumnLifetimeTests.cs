@@ -70,20 +70,67 @@ public sealed class PooledColumnLifetimeTests
     }
 
     [Test]
+    public async Task PreparedBorrowDetachesOnceWithoutClearingTheCallersArray()
+    {
+        await using var command = new NpgsqlCommand();
+        var parameter = PgParamBuilder.For(command.Parameters).AddReusableColumn<string?>(NpgsqlDbType.Text);
+        string?[] buffer = ["first", null, "unused"];
+        using var source = PooledUnnestColumn<string?>.WrapBorrowed(buffer, 2);
+        using var initial = PgParamBuilder.For(command.Parameters).BindColumn(0, source);
+        var stale = initial;
+        initial.Dispose();
+        await Assert.That(parameter.TypedValue.Count).IsZero();
+
+        using var live = PgParamBuilder.For(command.Parameters).BindColumn(0, source);
+        stale.Dispose();
+        await Assert.That(ReferenceEquals(parameter.TypedValue.Array, buffer)).IsTrue();
+        await Assert.That(parameter.TypedValue.Count).IsEqualTo(2);
+        await Assert.That(parameter.TypedValue[0]).IsEqualTo("first");
+        await Assert.That(parameter.TypedValue[1]).IsNull();
+        live.Dispose();
+        await Assert.That(parameter.TypedValue.Count).IsZero();
+        await Assert.That(buffer[0]).IsEqualTo("first");
+        await Assert.That(buffer[2]).IsEqualTo("unused");
+    }
+
+    [Test]
+    public async Task PreparedBorrowDoesNotRetainAnEmptyPrefixOrAcceptARental()
+    {
+        await using var command = new NpgsqlCommand();
+        var parameter = PgParamBuilder.For(command.Parameters).AddReusableColumn<int>(NpgsqlDbType.Integer);
+        int[] buffer = [33];
+        using var prefix = PooledUnnestColumn<int>.WrapBorrowed(buffer, 0);
+        using var empty = PgParamBuilder.For(command.Parameters).BindColumn(0, prefix);
+        await Assert.That(parameter.TypedValue.Count).IsZero();
+        await Assert.That(ReferenceEquals(parameter.TypedValue.Array, buffer)).IsFalse();
+        empty.Dispose();
+
+        using var rental = PooledUnnestColumn<int>.Rent(1);
+        await Assert.That(() =>
+        {
+            using var invalid = PgParamBuilder.For(command.Parameters).BindColumn(0, rental);
+        }).Throws<InvalidOperationException>();
+        await Assert.That(parameter.TypedValue.Count).IsZero();
+        await Assert.That(rental.Count).IsEqualTo(1);
+    }
+
+    [Test]
     public async Task SteadyStateColumnAndBatchRentalsAllocateZeroBytes()
     {
         await using var command = new NpgsqlCommand();
         PgParamBuilder.For(command.Parameters).AddReusableColumn<long>(NpgsqlDbType.Bigint);
-        ExerciseColumns(command, 16);
+        PgParamBuilder.For(command.Parameters).AddReusableColumn<long>(NpgsqlDbType.Bigint);
+        long[] buffer = [2];
+        ExerciseColumns(command, buffer, 16);
         long before = GC.GetAllocatedBytesForCurrentThread();
-        long total = ExerciseColumns(command, 1_000);
+        long total = ExerciseColumns(command, buffer, 1_000);
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
-        await Assert.That(total).IsEqualTo(13_000L);
+        await Assert.That(total).IsEqualTo(15_000L);
         await Assert.That(allocated).IsZero();
     }
 
-    private static long ExerciseColumns(NpgsqlCommand command, int iterations)
+    private static long ExerciseColumns(NpgsqlCommand command, long[] buffer, int iterations)
     {
         long total = 0;
         for (int i = 0; i < iterations; i++)
@@ -93,11 +140,13 @@ public sealed class PooledColumnLifetimeTests
             using var batch = PooledUnnestBatch.Open();
             using var view = batch.Rent<short>(3);
             using var prepared = PgParamBuilder.For(command.Parameters).BindColumn<long>(0, 16);
+            using var source = PooledUnnestColumn<long>.WrapBorrowed(buffer);
+            using var borrowed = PgParamBuilder.For(command.Parameters).BindColumn(1, source);
             first[1] = 2;
             second[0] = "abc";
             view[1] = 7;
             prepared[1] = 1;
-            total += first[1] + second[0].Length + view[1] + prepared[1];
+            total += first[1] + second[0].Length + view[1] + prepared[1] + borrowed[0];
         }
 
         return total;

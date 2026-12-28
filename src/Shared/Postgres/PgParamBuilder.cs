@@ -273,6 +273,10 @@ internal readonly ref struct PgParamBuilder
     public PreparedColumn<T> BindColumn<T>(int ordinal, int count) =>
         new((NpgsqlParameter<ArraySegment<T>>)this.parameters[ordinal], count);
 
+    /// <summary>Binds a caller-owned column for one execution without copying or retaining its array.</summary>
+    public PreparedColumn<T> BindColumn<T>(int ordinal, PooledUnnestColumn<T> borrowed) =>
+        new((NpgsqlParameter<ArraySegment<T>>)this.parameters[ordinal], borrowed);
+
     /// <summary>Detaches a prepared command's view before returning the backing column to the pool.</summary>
     [ResourcePrimitive]
     [MustScopeResource]
@@ -283,15 +287,22 @@ internal readonly ref struct PgParamBuilder
 
         internal PreparedColumn(NpgsqlParameter<ArraySegment<T>> parameter, int count)
         {
-            if (parameter.TypedValue.Count != 0)
-            {
-                throw new InvalidOperationException("The prepared parameter already has an active column.");
-            }
-
-            this.parameter = parameter;
+            this.parameter = RequireAvailable(parameter);
             this.column = PooledUnnestColumn<T>.Rent(count);
             this.parameter.TypedValue = this.column.Segment;
         }
+
+        internal PreparedColumn(NpgsqlParameter<ArraySegment<T>> parameter, PooledUnnestColumn<T> borrowed)
+        {
+            this.parameter = RequireAvailable(parameter);
+            this.column = borrowed.BindBorrowed();
+            this.parameter.TypedValue = this.column.Segment;
+        }
+
+        private static NpgsqlParameter<ArraySegment<T>> RequireAvailable(NpgsqlParameter<ArraySegment<T>> parameter) =>
+            parameter.TypedValue.Count == 0
+                ? parameter
+                : throw new InvalidOperationException("The prepared parameter already has an active column.");
 
         public ref T this[int index] => ref this.column.Span[index];
 
