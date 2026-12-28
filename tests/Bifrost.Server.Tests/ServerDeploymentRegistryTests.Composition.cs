@@ -760,6 +760,7 @@ public sealed partial class ServerDeploymentRegistryTests
     /// <remarks>
     /// The counter records an exchange when the client has its answer. The attach can read the committed end of the parent
     /// before that, so the test first waits for the record of the second exchange.
+    /// The measured host runs without recovery sweeps because an idle queue probe also counts as a lane call.
     /// </remarks>
     [Test]
     [Arguments("fork-flow")]
@@ -786,7 +787,8 @@ public sealed partial class ServerDeploymentRegistryTests
         }
 
         var counter = new ExchangeCounter();
-        await using var server = await StartPortableHostAsync(db.ConnectionString, counter);
+        await using var server = await StartPortableHostAsync(
+            db.ConnectionString, counter, configure: static opts => opts.EnableBackgroundRecovery = false);
         var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
         await runtime.StartWorkflowAsync(PortableTenant, PortableStart(workflow, "warm", count: 1));
         await AttachAsync(runtime, workflow, "warm");

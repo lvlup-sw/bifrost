@@ -556,7 +556,8 @@ public sealed partial class ServerDeploymentRegistryTests
         await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
         await using var worker = await StartUndoWorkerAsync([]);
         var counter = new ExchangeCounter();
-        await using var server = await StartPortableHostAsync(db.ConnectionString, counter);
+        await using var server = await StartPortableHostAsync(
+            db.ConnectionString, counter, configure: static opts => opts.EnableBackgroundRecovery = false);
         worker.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = server.BaseUri;
         await server.App.Services.GetRequiredService<ServerDeploymentRegistry>()
             .RegisterDeploymentAsync(PortableTenant, new ServerRegisterDeploymentRequest { DeploymentId = "dep-undo", BaseUri = worker.BaseUri });

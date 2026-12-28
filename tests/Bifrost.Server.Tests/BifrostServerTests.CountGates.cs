@@ -121,7 +121,8 @@ public sealed partial class BifrostServerTests
         await using var db = await PrivateDatabase.CreateAsync(RequireWaitProtocolDatabase());
         await using var workerApp = await StartLoopbackHttp2AppAsync(endpoints => MapHotThreeStepWorker(endpoints, TimeSpan.Zero));
         var counter = new ExchangeCounter();
-        await using var server = await StartLoggedServerHostAsync(db.ConnectionString, workerApp.BaseUri, counter, 64);
+        await using var server = await StartLoggedServerHostAsync(
+            db.ConnectionString, workerApp.BaseUri, counter, 64, backgroundRecovery: false);
         var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
         var dispatcher = server.App.Services.GetRequiredKeyedService<PostgresWorkDispatcher>("default");
         await runtime.InitializeAsync();
