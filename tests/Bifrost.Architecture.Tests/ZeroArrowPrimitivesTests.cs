@@ -572,6 +572,60 @@ public sealed class ZeroArrowPrimitivesTests
     }
 
     [Test]
+    public async Task AnExpiredCopyCannotCancelOrResetTheNextDeadline()
+    {
+        var clock = new ManualClock();
+        DeadlineScope stale;
+        using (var original = DeadlineScope.Start(default, TimeSpan.FromMinutes(1), clock))
+        {
+            stale = original;
+        }
+
+        using var caller = new CancellationTokenSource();
+        using var next = DeadlineScope.Start(caller.Token, TimeSpan.FromMinutes(2));
+        var token = next.Token;
+        stale.Dispose();
+        clock.FireAll();
+        bool unaffected = !token.IsCancellationRequested;
+        caller.Cancel();
+        await Assert.That(unaffected).IsTrue();
+        await Assert.That(token.IsCancellationRequested).IsTrue();
+        await Assert.That(() => stale.Token).Throws<ObjectDisposedException>();
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task AFailingClockAlwaysDetachesTheCaller(bool failOnCreate)
+    {
+        using var caller = new CancellationTokenSource();
+        var clock = new FailingClock(failOnCreate);
+        await Assert.That(() => UseDeadline(caller.Token, clock)).Throws<InvalidOperationException>();
+        caller.Cancel();
+        await Assert.That(caller.IsCancellationRequested).IsTrue();
+    }
+
+    private static void UseDeadline(CancellationToken token, TimeProvider provider)
+    {
+        using var deadline = DeadlineScope.Start(token, TimeSpan.FromSeconds(1), provider);
+    }
+
+    private sealed class FailingClock(bool failOnCreate) : TimeProvider
+    {
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+            failOnCreate ? throw new InvalidOperationException("timer creation") : new FailingTimer();
+
+        private sealed class FailingTimer : ITimer
+        {
+            public bool Change(TimeSpan dueTime, TimeSpan period) => false;
+
+            public void Dispose() => throw new InvalidOperationException("timer disposal");
+
+            public ValueTask DisposeAsync() => ValueTask.FromException(new InvalidOperationException("timer disposal"));
+        }
+    }
+
+    [Test]
     public async Task DeadlineScope_DiscriminatesClockExpiryFromCallerCancellationAndClampsLongTimeouts()
     {
         var clock = new ManualClock();

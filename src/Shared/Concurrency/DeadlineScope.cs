@@ -9,6 +9,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Bifrost.Buffers;
 using Bifrost.Conventions;
 
 namespace Bifrost.Concurrency;
@@ -20,7 +21,7 @@ namespace Bifrost.Concurrency;
 /// </summary>
 [MustScopeResource]
 [ResourcePrimitive]
-internal struct DeadlineScope : IDisposable
+internal readonly struct DeadlineScope : IDisposable
 {
     /// <summary>Maximum timer duration accepted by <see cref="Timer"/> and <see cref="CancellationTokenSource.CancelAfter(TimeSpan)"/> (<c>uint.MaxValue - 2</c> ms).</summary>
     public static readonly TimeSpan MaxTimerDuration = TimeSpan.FromMilliseconds(uint.MaxValue - 2L);
@@ -28,14 +29,15 @@ internal struct DeadlineScope : IDisposable
     [ThreadStatic]
     private static CancellationTokenSource? cachedCts;
 
-    private CancellationToken callerToken;
-    private CancellationToken effectiveToken;
-    private CancellationTokenSource? cts;
-    private CancellationTokenRegistration firstRegistration;
-    private CancellationTokenRegistration secondRegistration;
-    private ITimer? clockTimer;
-    private TimeoutFlag? timeoutFlag;
-    private bool preExpired;
+    private readonly CancellationToken callerToken;
+    private readonly CancellationToken effectiveToken;
+    private readonly CancellationTokenSource? cts;
+    private readonly CancellationTokenRegistration firstRegistration;
+    private readonly CancellationTokenRegistration secondRegistration;
+    private readonly ITimer? clockTimer;
+    private readonly TimeoutFlag? timeoutFlag;
+    private readonly bool preExpired;
+    private readonly PooledLeaseToken lease;
 
     private DeadlineScope(
         CancellationToken callerToken,
@@ -55,13 +57,16 @@ internal struct DeadlineScope : IDisposable
         this.clockTimer = clockTimer;
         this.timeoutFlag = timeoutFlag;
         this.preExpired = preExpired;
+        this.lease = cts is null ? default : PooledLeaseToken.Acquire();
     }
 
     /// <summary>Gets the effective <see cref="CancellationToken"/> for the scoped operation.</summary>
-    public readonly CancellationToken Token => this.effectiveToken;
+    public CancellationToken Token => this.cts is null || this.lease.IsActive
+        ? this.effectiveToken
+        : throw new ObjectDisposedException(nameof(DeadlineScope));
 
     /// <summary>Gets a value indicating whether the deadline expired without caller cancellation.</summary>
-    public readonly bool IsDeadlineExpired
+    public bool IsDeadlineExpired
     {
         get
         {
@@ -80,7 +85,7 @@ internal struct DeadlineScope : IDisposable
                 return true;
             }
 
-            return this.cts is { IsCancellationRequested: true };
+            return this.lease.IsActive && this.cts is { IsCancellationRequested: true };
         }
     }
 
@@ -115,16 +120,26 @@ internal struct DeadlineScope : IDisposable
         TimeSpan clamped = timeout > MaxTimerDuration ? MaxTimerDuration : timeout;
         TimeProvider clock = timeProvider ?? TimeProvider.System;
         var rented = RentCts();
-        var registration = RegisterCallerCancel(callerToken, rented);
-        if (ReferenceEquals(clock, TimeProvider.System))
+        CancellationTokenRegistration registration = default;
+        try
         {
-            rented.CancelAfter(clamped);
-            return new DeadlineScope(callerToken, rented.Token, rented, registration, default, null, null, preExpired: false);
-        }
+            registration = RegisterCallerCancel(callerToken, rented);
+            if (ReferenceEquals(clock, TimeProvider.System))
+            {
+                rented.CancelAfter(clamped);
+                return new DeadlineScope(callerToken, rented.Token, rented, registration, default, null, null, preExpired: false);
+            }
 
-        var flag = new TimeoutFlag(rented);
-        ITimer timer = clock.CreateTimer(TimeoutFlag.OnTimerElapsed, flag, clamped, Timeout.InfiniteTimeSpan);
-        return new DeadlineScope(callerToken, rented.Token, rented, registration, default, timer, flag, preExpired: false);
+            var flag = new TimeoutFlag(rented);
+            var timer = clock.CreateTimer(TimeoutFlag.OnTimerElapsed, flag, clamped, Timeout.InfiniteTimeSpan);
+            return new DeadlineScope(callerToken, rented.Token, rented, registration, default, timer, flag, preExpired: false);
+        }
+        catch
+        {
+            registration.Dispose();
+            rented.Dispose();
+            throw;
+        }
     }
 
     /// <summary>
@@ -147,9 +162,19 @@ internal struct DeadlineScope : IDisposable
         }
 
         var rented = RentCts();
-        var reg1 = RegisterCallerCancel(primaryToken, rented);
-        var reg2 = RegisterCallerCancel(secondaryToken, rented);
-        return new DeadlineScope(primaryToken, rented.Token, rented, reg1, reg2, null, null, preExpired: false);
+        CancellationTokenRegistration first = default;
+        try
+        {
+            first = RegisterCallerCancel(primaryToken, rented);
+            var second = RegisterCallerCancel(secondaryToken, rented);
+            return new DeadlineScope(primaryToken, rented.Token, rented, first, second, null, null, preExpired: false);
+        }
+        catch
+        {
+            first.Dispose();
+            rented.Dispose();
+            throw;
+        }
     }
 
     /// <summary>
@@ -159,7 +184,7 @@ internal struct DeadlineScope : IDisposable
     /// <param name="exception">The caught <see cref="OperationCanceledException"/>.</param>
     /// <param name="timeoutExceptionFactory">Optional factory producing the domain timeout exception.</param>
     /// <returns>The exception to throw or propagate.</returns>
-    public readonly Exception Translate(
+    public Exception Translate(
         OperationCanceledException exception,
         Func<Exception>? timeoutExceptionFactory = null)
     {
@@ -181,7 +206,7 @@ internal struct DeadlineScope : IDisposable
     /// <param name="exception">The caught <see cref="OperationCanceledException"/>.</param>
     /// <param name="timeoutMessage">The message for the <see cref="TimeoutException"/> when the deadline expired.</param>
     /// <returns>The <see cref="TimeoutException"/> on deadline expiry, or <paramref name="exception"/> on caller cancellation.</returns>
-    public readonly Exception Translate(OperationCanceledException exception, string timeoutMessage)
+    public Exception Translate(OperationCanceledException exception, string timeoutMessage)
     {
         ArgumentNullException.ThrowIfNull(exception);
         if (!this.IsDeadlineExpired)
@@ -331,35 +356,31 @@ internal struct DeadlineScope : IDisposable
     /// <summary>Disposes registrations and timers and returns the <see cref="CancellationTokenSource"/> to the thread-local pool when resettable.</summary>
     public void Dispose()
     {
-        var activeTimer = this.clockTimer;
-        var activeFlag = this.timeoutFlag;
-        var reg1 = this.firstRegistration;
-        var reg2 = this.secondRegistration;
-        var activeCts = this.cts;
-
-        this.clockTimer = null;
-        this.timeoutFlag = null;
-        this.firstRegistration = default;
-        this.secondRegistration = default;
-        this.cts = null;
-
-        var canReuse = activeFlag is null || activeFlag.TryDetach();
-        activeTimer?.Dispose();
-        reg1.Dispose();
-        reg2.Dispose();
-
-        if (activeCts is null)
+        if (this.cts is not { } source || !this.lease.TryRelease())
         {
             return;
         }
 
-        if (canReuse && activeCts.TryReset() && cachedCts is null)
+        bool canReuse = this.timeoutFlag is null || this.timeoutFlag.TryDetach();
+        try
         {
-            cachedCts = activeCts;
+            using var first = this.firstRegistration;
+            using var second = this.secondRegistration;
+            this.clockTimer?.Dispose();
+        }
+        catch
+        {
+            source.Dispose();
+            throw;
+        }
+
+        if (canReuse && cachedCts is null && source.TryReset())
+        {
+            cachedCts = source;
             return;
         }
 
-        activeCts.Dispose();
+        source.Dispose();
     }
 
     private static CancellationTokenSource RentCts()
