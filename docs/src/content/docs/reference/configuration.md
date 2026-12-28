@@ -15,7 +15,7 @@ title: "Configure durable execution"
 
 Apply the `workflow` and `allocator` migrations before starting `4.2.0` hosts. Finish or cancel legacy `4.1.0` document-store runs before cutover; kernel runs from `4.1.0` continue after migration.
 
-Compare completed runs, tail latency and WAL bytes on your own route mix. Verify recovery with pending work before widening deployment. See the [kernel service](https://github.com/lvlup-sw/bifrost/blob/main/src/Bifrost.Durable/Workflow/EmbeddedWorkflowKernelService.cs) and [PostgreSQL recovery procedure](https://github.com/lvlup-sw/bifrost/blob/main/docs/operations/postgresql-recovery.md).
+Compare completed runs, tail latency and WAL bytes on your own route mix. Verify recovery with pending work before widening deployment. See the [kernel service](https://github.com/lvlup-sw/bifrost/blob/main/src/Bifrost.Durable/Workflow/Kernel/EmbeddedWorkflowKernelService.cs) and [PostgreSQL recovery procedure](https://github.com/lvlup-sw/bifrost/blob/main/docs/operations/postgresql-recovery.md).
 
 ## Budget PostgreSQL connections
 

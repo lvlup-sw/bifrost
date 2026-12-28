@@ -31,8 +31,8 @@ The workflow path is the planner and evaluator in `Bifrost`, the workflow kernel
 
 ## Repo-grounded checks
 
-- `src/Bifrost.Durable/Workflow/WorkflowTransactionContext.cs`: stage and commit ownership
-- `src/Bifrost.Durable/Workflow/WorkflowTransactions.CallerOwned.cs`: caller-owned commit hint
+- `src/Bifrost.Durable/Workflow/Transactions/WorkflowTransactionContext.cs`: stage and commit ownership
+- `src/Bifrost.Durable/Workflow/Transactions/WorkflowTransactions.CallerOwned.cs`: caller-owned commit hint
 - `src/Bifrost.Ontology.Npgsql/PostgresScopedOntologyActionDispatcher.cs`: scoped action binding (second stack)
 - [`deterministic-checks.md`](deterministic-checks.md): the registration checks 10.1 to 10.5 apply to this entry
 
