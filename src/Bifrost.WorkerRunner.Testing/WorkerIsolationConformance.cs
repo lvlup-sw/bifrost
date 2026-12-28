@@ -44,11 +44,11 @@ public sealed record WorkerIsolationConformanceCase
     {
         ArgumentNullException.ThrowIfNull(target);
         using var budget = DeadlineScope.Start(cancellationToken, target.Timeout * 8);
-        var run = new ConformanceRun(this.Name, target, budget.Token);
-        IReadOnlyList<string> unresolved;
         try
         {
+            await using var run = new ConformanceRun(this.Name, target, budget.Token);
             await this.Body(run);
+            run.MarkPassed();
         }
         catch (OperationCanceledException error)
         {
@@ -61,15 +61,6 @@ public sealed record WorkerIsolationConformanceCase
                 error,
                 () => new WorkerIsolationConformanceException(
                     $"{this.Name}: a backend call did not return within the case budget of {target.Timeout * 8}.", error));
-        }
-        finally
-        {
-            unresolved = await run.CleanUpAsync();
-        }
-
-        if (unresolved.Count > 0)
-        {
-            throw new WorkerIsolationConformanceException($"{this.Name}: the clean-up did not stop {string.Join("; ", unresolved)}.");
         }
     }
 
@@ -308,7 +299,9 @@ internal sealed class AcceptanceProbe
 /// <summary>The state of one case run: its backends, launches and clean-up.</summary>
 /// <remarks>Each wait and stop has its own budget of <see cref="WorkerIsolationConformanceTarget.Timeout"/>.</remarks>
 internal sealed class ConformanceRun(string name, WorkerIsolationConformanceTarget target, CancellationToken token)
+    : IAsyncDisposable
 {
+    private bool passed;
     private readonly List<IWorkerIsolationBackend> backends = [];
     private readonly List<WorkerIsolationLaunch> launches = [];
     private readonly Dictionary<Guid, string> nonces = [];
@@ -316,6 +309,19 @@ internal sealed class ConformanceRun(string name, WorkerIsolationConformanceTarg
     internal WorkerIsolationConformanceTarget Target { get; } = target;
 
     internal CancellationToken Token { get; } = token;
+
+    /// <summary>A clean-up failure is reported only after the case itself succeeded.</summary>
+    internal void MarkPassed() => this.passed = true;
+
+    /// <inheritdoc/>
+    public async ValueTask DisposeAsync()
+    {
+        var unresolved = await this.CleanUpAsync();
+        if (this.passed && unresolved.Count != 0)
+        {
+            throw new WorkerIsolationConformanceException($"{name}: the clean-up did not stop {string.Join("; ", unresolved)}.");
+        }
+    }
 
     internal IWorkerIsolationBackend Backend(bool fresh = false)
     {
@@ -427,7 +433,7 @@ internal sealed class ConformanceRun(string name, WorkerIsolationConformanceTarg
 
     /// <summary>Stops every launch of the run with a separate budget, then disposes every backend.</summary>
     /// <returns>A description of each launch that did not stop.</returns>
-    internal async Task<IReadOnlyList<string>> CleanUpAsync()
+    private async Task<IReadOnlyList<string>> CleanUpAsync()
     {
         await using var cleanup = new BackendCleanupScope(this.backends);
         var unresolved = new List<string>();
@@ -466,9 +472,12 @@ internal sealed class ConformanceRun(string name, WorkerIsolationConformanceTarg
                 await Task.Delay(this.Target.PollInterval, limit.Token);
             }
         }
-        catch (OperationCanceledException) when (limit.IsDeadlineExpired)
+        catch (OperationCanceledException error)
         {
-            return $"no Stopped within {this.Target.Timeout}, last {state}";
+            if (limit.Translate(error) is not TimeoutException)
+            {
+                throw;
+            }
         }
         catch (Exception error) when (error is not (OutOfMemoryException or OperationCanceledException))
         {

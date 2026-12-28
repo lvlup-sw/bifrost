@@ -65,20 +65,14 @@ public static partial class JobHttpEndpoints
         }
 
         JobEffectFreeRerunRequestV1? body;
-        var pooledBody = await ReadPooledRequestAsync(context.Request, 8192, context.RequestAborted);
-        try
+        using (var pooledBody = await ReadRequestBodyAsync(context, 8192))
         {
-            if (pooledBody.IsTooLarge)
+            if (pooledBody is null)
             {
-                context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
                 return;
             }
 
-            body = ReadRerunRequest(pooledBody.Memory);
-        }
-        finally
-        {
-            pooledBody.Dispose();
+            body = ReadRerunRequest(pooledBody.WrittenMemory);
         }
 
         if (decisionId == Guid.Empty || (caseId.HasValue && (caseId == Guid.Empty || caseRevision < 1)) || !RerunLineageHttpProtocol.Valid(body))

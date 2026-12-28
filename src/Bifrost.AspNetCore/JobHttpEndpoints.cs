@@ -4,11 +4,12 @@
 // </copyright>
 // =============================================================================
 
-using System.Buffers;
 using System.Diagnostics;
 using System.Globalization;
 using System.Security.Claims;
 using System.Text.Json;
+using Bifrost.Buffers;
+using Bifrost.Concurrency;
 using Bifrost.Contracts;
 using Bifrost.Transport;
 using Microsoft.AspNetCore.Builder;
@@ -28,8 +29,7 @@ public static partial class JobHttpEndpoints
     /// <summary>The OpenTelemetry activity source name emitted by Bifrost HTTP transport endpoints.</summary>
     public const string ActivitySourceName = "Bifrost.AspNetCore";
 
-    private const int DefaultPooledChunkBytes = 4096;
-    private static readonly ActivitySource Source = new(ActivitySourceName, "1.0.0");
+    private static readonly ActivitySource Source = ProcessLifetime.Own(new ActivitySource(ActivitySourceName, "1.0.0")).Value;
     private static readonly StringValues NoStoreHeaderValue = new("no-store");
 
     /// <summary>Maps the versioned job protocol beneath a host-selected path prefix.</summary>
@@ -48,6 +48,7 @@ public static partial class JobHttpEndpoints
         {
             var http = invocationContext.HttpContext;
             using var activity = StartHttpActivity(http);
+            activity?.SetTag("http.request.method", http.Request.Method);
             try
             {
                 var result = await next(invocationContext);
@@ -181,15 +182,7 @@ public static partial class JobHttpEndpoints
         if (registered?.IsService(typeof(PoolSearchHttpRegistration)) == true &&
             registered.IsService(typeof(IRemoteWorkflowPoolWorkSearch)))
         {
-            int poolSearchLimit = Math.Min(maxBodyBytes, 4096);
-            group.MapPost(JobHttpProtocol.PoolSearch,
-                (HttpContext context) => SearchPoolAsync(context, poolSearchLimit));
-            foreach (var workClass in Enum.GetValues<WorkflowWorkClass>())
-            {
-                var capturedClass = workClass;
-                group.MapPost(JobHttpProtocol.PoolSearch + JobHttpProtocol.ClassSearchSegment(capturedClass),
-                    (HttpContext context) => SearchPoolAsync(context, poolSearchLimit, capturedClass));
-            }
+            MapPoolSearch(maxBodyBytes, group);
         }
 
         if (registered?.IsService(typeof(IRemoteTenantCounts)) == true)
@@ -210,6 +203,19 @@ public static partial class JobHttpEndpoints
         }
 
         return group;
+
+        static void MapPoolSearch(int maxBodyBytes, RouteGroupBuilder group)
+        {
+            int poolSearchLimit = Math.Min(maxBodyBytes, 4096);
+            group.MapPost(JobHttpProtocol.PoolSearch,
+                (HttpContext context) => SearchPoolAsync(context, poolSearchLimit));
+            foreach (var workClass in Enum.GetValues<WorkflowWorkClass>())
+            {
+                var capturedClass = workClass;
+                group.MapPost(JobHttpProtocol.PoolSearch + JobHttpProtocol.ClassSearchSegment(capturedClass),
+                    (HttpContext context) => SearchPoolAsync(context, poolSearchLimit, capturedClass));
+            }
+        }
     }
 
     private static JobHttpPrincipal? ResolvePrincipal(HttpContext context)
@@ -225,7 +231,6 @@ public static partial class JobHttpEndpoints
 
     private static Activity? StartHttpActivity(HttpContext http)
     {
-        Activity? activity;
         try
         {
             string? traceParent = http.Request.Headers["traceparent"].FirstOrDefault();
@@ -233,12 +238,10 @@ public static partial class JobHttpEndpoints
             if (!string.IsNullOrWhiteSpace(traceParent) &&
                 ActivityContext.TryParse(traceParent, traceState, isRemote: true, out var parentContext))
             {
-                activity = Source.StartActivity("bifrost.http.request", ActivityKind.Server, parentContext);
+                return Source.StartActivity("bifrost.http.request", ActivityKind.Server, parentContext);
             }
-            else
-            {
-                activity = Source.StartActivity("bifrost.http.request", ActivityKind.Server);
-            }
+
+            return Source.StartActivity("bifrost.http.request", ActivityKind.Server);
         }
         catch (Exception exception)
         {
@@ -247,9 +250,6 @@ public static partial class JobHttpEndpoints
                 .LogWarning(exception, "Bifrost could not start the HTTP request activity; tracing is skipped for this request.");
             return null;
         }
-
-        activity?.SetTag("http.request.method", http.Request.Method);
-        return activity;
     }
 
     private static bool HasAuthenticatedIdentity(ClaimsPrincipal user)
@@ -300,29 +300,10 @@ public static partial class JobHttpEndpoints
         }
 
         var ct = context.RequestAborted;
-        JobRequestV1 request;
-        var pooledBody = await ReadPooledRequestAsync(context.Request, maxBodyBytes, ct);
-        try
+        var request = await ReadRequestAsync<JobRequestV1>(context, maxBodyBytes);
+        if (request is null)
         {
-            if (pooledBody.IsTooLarge)
-            {
-                response.StatusCode = StatusCodes.Status413PayloadTooLarge;
-                return;
-            }
-
-            try
-            {
-                request = WireJson.Deserialize<JobRequestV1>(pooledBody.Memory);
-            }
-            catch (JsonException)
-            {
-                response.StatusCode = StatusCodes.Status400BadRequest;
-                return;
-            }
-        }
-        finally
-        {
-            pooledBody.Dispose();
+            return;
         }
 
         if (!string.Equals(request.OperationKey, operationKey, StringComparison.Ordinal))
@@ -598,123 +579,44 @@ public static partial class JobHttpEndpoints
         await response.Body.WriteAsync(body.AsMemory(), cancellationToken);
     }
 
-    private static async ValueTask<PooledRequestBody> ReadPooledRequestAsync(
-        HttpRequest request,
-        int maxBytes,
-        CancellationToken cancellationToken)
+    private static async ValueTask<T?> ReadRequestAsync<T>(HttpContext context, int maxBytes)
+        where T : class
     {
-        if (request.ContentLength is { } contentLength && (contentLength > maxBytes || contentLength < 0))
+        using var body = await ReadRequestBodyAsync(context, maxBytes);
+        if (body is null)
         {
-            return PooledRequestBody.TooLarge;
+            return null;
         }
 
-        int maxRentBytes = (int)Math.Min((long)maxBytes + 1L, Array.MaxLength);
-        int initialRent = request.ContentLength is { } knownLength
-            ? (int)Math.Min(Math.Max(knownLength + 1L, 256L), maxRentBytes)
-            : Math.Min(maxRentBytes, DefaultPooledChunkBytes);
-
-        byte[] buffer = ArrayPool<byte>.Shared.Rent(initialRent);
-        int total = 0;
         try
         {
-            while (true)
-            {
-                int limitCapacity = Math.Min(buffer.Length, maxRentBytes);
-                int space = limitCapacity - total;
-                if (space == 0)
-                {
-                    if (total > maxBytes)
-                    {
-                        ClearAndReturn(buffer, total);
-                        return PooledRequestBody.TooLarge;
-                    }
-
-                    if (buffer.Length >= maxRentBytes)
-                    {
-                        byte[] probe = ArrayPool<byte>.Shared.Rent(1);
-                        try
-                        {
-                            int extra = await request.Body.ReadAsync(probe.AsMemory(0, 1), cancellationToken);
-                            if (extra == 0)
-                            {
-                                break;
-                            }
-                        }
-                        finally
-                        {
-                            ArrayPool<byte>.Shared.Return(probe, clearArray: true);
-                        }
-
-                        ClearAndReturn(buffer, total);
-                        return PooledRequestBody.TooLarge;
-                    }
-
-                    int nextSize = (int)Math.Min(Math.Max((long)buffer.Length * 2L, DefaultPooledChunkBytes), maxRentBytes);
-                    byte[] grown = ArrayPool<byte>.Shared.Rent(nextSize);
-                    buffer.AsSpan(0, total).CopyTo(grown);
-                    ClearAndReturn(buffer, total);
-                    buffer = grown;
-                    limitCapacity = Math.Min(buffer.Length, maxRentBytes);
-                    space = limitCapacity - total;
-                }
-
-                int read = await request.Body.ReadAsync(buffer.AsMemory(total, space), cancellationToken);
-                if (read == 0)
-                {
-                    break;
-                }
-
-                total += read;
-                if (!(total > maxBytes))
-                {
-                    continue;
-                }
-
-                ClearAndReturn(buffer, total);
-                return PooledRequestBody.TooLarge;
-            }
-
-            if (total == 0)
-            {
-                ArrayPool<byte>.Shared.Return(buffer, clearArray: false);
-                return PooledRequestBody.Empty;
-            }
-
-            return new PooledRequestBody(buffer, total, isTooLarge: false);
+            return WireJson.Deserialize<T>(body.WrittenMemory);
         }
-        catch
+        catch (JsonException)
         {
-            ClearAndReturn(buffer, total);
-            throw;
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return null;
         }
     }
 
-    private static void ClearAndReturn(byte[] buffer, int writtenLength)
+    private static async ValueTask<PooledByteBufferWriter?> ReadRequestBodyAsync(HttpContext context, int maxBytes)
     {
-        if (writtenLength > 0)
+        var length = context.Request.ContentLength;
+        if (length < 0 || length > maxBytes)
         {
-            buffer.AsSpan(0, writtenLength).Clear();
+            context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+            return null;
         }
 
-        ArrayPool<byte>.Shared.Return(buffer, clearArray: false);
-    }
-
-    private readonly struct PooledRequestBody(byte[]? buffer, int length, bool isTooLarge) : IDisposable
-    {
-        public static PooledRequestBody Empty => new(null, 0, isTooLarge: false);
-
-        public static PooledRequestBody TooLarge => new(null, 0, isTooLarge: true);
-
-        public bool IsTooLarge => isTooLarge;
-
-        public ReadOnlyMemory<byte> Memory => buffer is null ? ReadOnlyMemory<byte>.Empty : buffer.AsMemory(0, length);
-
-        public void Dispose()
+        try
         {
-            if (buffer is not null)
-            {
-                ClearAndReturn(buffer, length);
-            }
+            return await BoundedStreamReader.ReadToPooledWriterAsync(
+                context.Request.Body, maxBytes, context.RequestAborted, clearOnReturn: true);
+        }
+        catch (InvalidDataException)
+        {
+            context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+            return null;
         }
     }
 }

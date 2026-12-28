@@ -42,29 +42,23 @@ public static partial class JobHttpEndpoints
         var ct = context.RequestAborted;
         JobStartV1? start;
         JobStartKeyV1 key;
-        var pooledBody = await ReadPooledRequestAsync(context.Request, maxBodyBytes, ct);
-        try
+        using (var pooledBody = await ReadRequestBodyAsync(context, maxBodyBytes))
         {
-            if (pooledBody.IsTooLarge)
+            if (pooledBody is null)
             {
-                context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
                 return;
             }
 
             try
             {
-                start = lookup ? null : WireJson.Deserialize<JobStartV1>(pooledBody.Memory);
-                key = start is null ? WireJson.Deserialize<JobStartKeyV1>(pooledBody.Memory) : new(1, start.Job, start.DeliveryKey);
+                start = lookup ? null : WireJson.Deserialize<JobStartV1>(pooledBody.WrittenMemory);
+                key = start is null ? WireJson.Deserialize<JobStartKeyV1>(pooledBody.WrittenMemory) : new(1, start.Job, start.DeliveryKey);
             }
             catch (JsonException)
             {
                 await RejectStartAsync(context, JobStartFailure.InvalidRequest);
                 return;
             }
-        }
-        finally
-        {
-            pooledBody.Dispose();
         }
 
         var store = context.RequestServices.GetRequiredService<IStandaloneJobStore>();

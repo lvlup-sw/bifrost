@@ -174,8 +174,7 @@ public sealed class DockerWorkerIsolationBackend : IWorkerIsolationBackend, IDis
 
             if (!await authorizeAcceptance(cancellationToken) || this.state.IsStopping(request.LaunchId))
             {
-                using var cleanup = DeadlineScope.Start(CancellationToken.None, DockerEngineClient.RequestTimeout);
-                await this.engine.RemoveContainerAsync(name, cleanup.Token);
+                await this.RemoveRefusedContainerAsync(name);
                 return new IsolatedWorkerObservation(IsolatedWorkerState.Unknown);
             }
 
@@ -185,6 +184,19 @@ public sealed class DockerWorkerIsolationBackend : IWorkerIsolationBackend, IDis
         catch (Exception error) when (error is DockerEngineException or LaunchStateException)
         {
             return new IsolatedWorkerObservation(IsolatedWorkerState.Unknown);
+        }
+    }
+
+    private async Task RemoveRefusedContainerAsync(string name)
+    {
+        using var cleanup = DeadlineScope.Start(CancellationToken.None, DockerEngineClient.RequestTimeout);
+        try
+        {
+            await this.engine.RemoveContainerAsync(name, cleanup.Token);
+        }
+        catch (OperationCanceledException error)
+        {
+            throw cleanup.Translate(error, () => new DockerEngineException("Removing the refused container timed out.", error));
         }
     }
 
