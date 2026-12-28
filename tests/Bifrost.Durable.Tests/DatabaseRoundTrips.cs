@@ -76,11 +76,7 @@ internal sealed class DatabaseRoundTrips : IAsyncDisposable
             {
                 while (await from.ReadAsync(buffer, stop.Token) is > 0 and var bytes)
                 {
-                    if (Interlocked.Exchange(ref sending, direction) == 0 && direction == 1)
-                        Interlocked.Increment(ref this.count);
-                    if (this.delay > TimeSpan.Zero)
-                        await Task.Delay(this.delay, stop.Token);
-                    await to.WriteAsync(buffer.AsMemory(0, bytes), stop.Token);
+                    await ProcessInterlockedAsync(to, direction, buffer, bytes, stop);
                 }
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested)
@@ -92,6 +88,20 @@ internal sealed class DatabaseRoundTrips : IAsyncDisposable
             finally
             {
                 await stop.CancelAsync();
+            }
+
+            async ValueTask ProcessInterlockedAsync(
+                Stream to,
+                int direction,
+                byte[] buffer,
+                int bytes,
+                CancellationTokenSource stop)
+            {
+                if (Interlocked.Exchange(ref sending, direction) == 0 && direction == 1)
+                    Interlocked.Increment(ref this.count);
+                if (this.delay > TimeSpan.Zero)
+                    await Task.Delay(this.delay, stop.Token);
+                await to.WriteAsync(buffer.AsMemory(0, bytes), stop.Token);
             }
         }
     }

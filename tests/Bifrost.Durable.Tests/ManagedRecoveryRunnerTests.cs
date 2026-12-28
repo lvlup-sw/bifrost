@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Npgsql;
 
 using Bifrost.Durable.Workflow.Recovery;
@@ -14,7 +15,7 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task ManagedRunner_LedgerOnWorkloadCluster_AcceptsCurrentEpochAndRefusesStaleLaunchAndStop()
     {
         var primary = Environment.GetEnvironmentVariable(ConnectionVariable)!;
-        await using var workload = NpgsqlDataSource.Create(primary);
+        await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(primary);
         var installation = $"managed-runner-{Guid.NewGuid():N}";
         var gate = ManagedRecoveryFixture.Gate(workload, installation, ManagedRecoveryFixture.HighWaterDirectory());
         var recovery = new RecoveryRuntimeSession(gate, new RecoveryEpoch(installation, 1));
@@ -31,7 +32,7 @@ public sealed partial class WorkflowCoordinatorTests
             var request = capture.CapturedRequest!;
             await Assert.That(request.RecoveryEpoch).IsEqualTo(epoch);
 
-            await using var ledger = NpgsqlDataSource.Create(ledgerConnection);
+            await using var ledger = BifrostNpgsqlDataSourceDefaults.CreatePooled(ledgerConnection);
             await TrustedWorkerRunner.MigrateAsync(ledger);
             var backend = new RunnerIsolationBackend(ledger, epoch, loseResponses: false);
             var runner = fixture.NewTrustedRunner(ledger, new RunnerDeployments(), backend, recovery);
@@ -44,7 +45,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(await fixture.Supervisor.VerifyLaunchAuthorityAsync(claim, request.LaunchId)).IsTrue();
             await using (var move = workload.CreateCommand("UPDATE bifrost_allocation.managed_epoch SET epoch = 2 WHERE installation = $1"))
             {
-                move.Parameters.AddWithValue(installation);
+                PgParamBuilder.For(move.Parameters).Text(installation);
                 await move.ExecuteNonQueryAsync();
             }
 

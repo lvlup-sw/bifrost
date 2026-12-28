@@ -3,6 +3,7 @@ using System.Diagnostics;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Hosting;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
@@ -22,7 +23,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task HostedDispatcherWarmsInStartingAsyncBeforeReadinessAndDrainsColdPod(string policy)
     {
         await using var setupDataSource = await this.StartAsync();
-        await using var setupConnection = await setupDataSource.OpenConnectionAsync();
+        await using var setupConnectionScope = await WorkflowConnectionScope.OpenAsync(setupDataSource);
+        var setupConnection = setupConnectionScope.Connection;
 
         string pool = $"cold-pod-{policy.ToLowerInvariant()}-{Guid.NewGuid():N}";
         string application = $"cold-pod-{Guid.NewGuid():N}"[..40];
@@ -37,7 +39,7 @@ public sealed partial class PostgresAllocatorTests
             MaxAutoPrepare = 64,
             AutoPrepareMinUsages = 2,
         };
-        await using var coldDataSource = NpgsqlDataSource.Create(coldBuilder.ConnectionString);
+        await using var coldDataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(coldBuilder.ConnectionString);
 
         long firstHandlerTick = 0;
         using var host = Host.CreateDefaultBuilder()
@@ -84,31 +86,12 @@ public sealed partial class PostgresAllocatorTests
             await using (var tx = await setupConnection.BeginTransactionAsync())
             {
                 await this.allocator.SetGenerationAsync(tx, "tenant-warm", scopeName, 1);
-                for (int i = 0; i < totalJobs; i++)
-                {
-                    var req = new AllocationRequest(
-                        "tenant-warm",
-                        scopeName,
-                        1,
-                        Guid.CreateVersion7(),
-                        pool,
-                        $"op-{i}",
-                        "{}",
-                        deadline);
-                    var recorded = await this.allocator.RecordWorkflowIntentAsync(
-                        tx,
-                        req,
-                        new WorkflowPendingLimits { Pool = 256, PerTenant = 256 },
-                        i % 4,
-                        limits,
-                        CancellationToken.None);
-                    await Assert.That(recorded).IsEqualTo(IntentStatus.Recorded);
-                }
+                await SeedBacklogAsync(totalJobs, pool, limits, scopeName, deadline, tx);
 
                 await PostgresWakeNotifier.NotifyInTransactionAsync(tx, pool);
                 Volatile.Write(ref firstHandlerTick, 0);
                 commitTick = Stopwatch.GetTimestamp();
-                await tx.CommitAsync();
+                await FencedCommit.CommitOnceAsync(tx);
             }
 
             using var waitCts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -121,6 +104,36 @@ public sealed partial class PostgresAllocatorTests
         {
             await host.StopAsync();
             await PostgresWakeNotifier.SharedFor(coldDataSource).DisposeAsync();
+        }
+
+        async ValueTask SeedBacklogAsync(
+            int totalJobs,
+            string pool,
+            AllocationLimits limits,
+            string scopeName,
+            DateTimeOffset deadline,
+            NpgsqlTransaction tx)
+        {
+            for (int i = 0; i < totalJobs; i++)
+            {
+                var req = new AllocationRequest(
+                    "tenant-warm",
+                    scopeName,
+                    1,
+                    Guid.CreateVersion7(),
+                    pool,
+                    $"op-{i}",
+                    "{}",
+                    deadline);
+                var recorded = await this.allocator.RecordWorkflowIntentAsync(
+                    tx,
+                    req,
+                    new WorkflowPendingLimits { Pool = 256, PerTenant = 256 },
+                    i % 4,
+                    limits,
+                    CancellationToken.None);
+                await Assert.That(recorded).IsEqualTo(IntentStatus.Recorded);
+            }
         }
     }
 }

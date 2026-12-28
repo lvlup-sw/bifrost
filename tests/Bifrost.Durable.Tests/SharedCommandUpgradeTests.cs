@@ -1,4 +1,5 @@
 using Bifrost.Durable.Allocation;
+using Bifrost.Postgres;
 using Bifrost.Schema;
 using Npgsql;
 
@@ -15,8 +16,8 @@ public sealed class SharedCommandUpgradeTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
         var token = timeout.Token;
         await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(token);
-        await using var connection = new NpgsqlConnection(db.ConnectionString);
-        await connection.OpenAsync(token);
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString, token);
+        var connection = connectionScope.Connection;
         await using (var old = await connection.BeginTransactionAsync(token))
         {
             await new PostgresAllocator().InitializeAsync(old, token);
@@ -27,7 +28,7 @@ public sealed class SharedCommandUpgradeTests
                 VALUES ('red','rooms','setup',gen_random_uuid(),'a','v1',sha256('request'),3,1,interval '1 day')
                 """, connection, old);
             await seed.ExecuteNonQueryAsync(token);
-            await old.CommitAsync(token);
+            await FencedCommit.CommitOnceAsync(old, token);
         }
 
         await using var tx = await connection.BeginTransactionAsync(token);
@@ -40,7 +41,7 @@ public sealed class SharedCommandUpgradeTests
               AND (SELECT count(*) FROM bifrost_effects.provider_authority)=1
             """, connection, tx);
         await Assert.That((int)((await check.ExecuteScalarAsync(token)) ?? throw new InvalidOperationException("Expected non-null value."))).IsEqualTo(2);
-        await tx.CommitAsync(token);
+        await FencedCommit.CommitOnceAsync(tx, token);
     }
 
     [Test]
@@ -49,8 +50,8 @@ public sealed class SharedCommandUpgradeTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
         var token = timeout.Token;
         await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(token);
-        await using var connection = new NpgsqlConnection(db.ConnectionString);
-        await connection.OpenAsync(token);
+        await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString, token);
+        var connection = connectionScope.Connection;
         await using (var old = await connection.BeginTransactionAsync(token))
         {
             await new PostgresAllocator().InitializeAsync(old, token);
@@ -59,14 +60,14 @@ public sealed class SharedCommandUpgradeTests
                 INSERT INTO bifrost_effects.agent_session(tenant,session_id,revision,payload) VALUES ('red','old',1,'{}')
                 """, connection, old);
             await seed.ExecuteNonQueryAsync(token);
-            await old.CommitAsync(token);
+            await FencedCommit.CommitOnceAsync(old, token);
         }
 
         var target = SchemaMigrator.CurrentTarget("effects");
         await using (var upgrade = await connection.BeginTransactionAsync(token))
         {
             await SchemaMigrator.ApplyAsync("effects", target, upgrade, token);
-            await upgrade.CommitAsync(token);
+            await FencedCommit.CommitOnceAsync(upgrade, token);
         }
 
         await using var check = await connection.BeginTransactionAsync(token);
@@ -81,7 +82,7 @@ public sealed class SharedCommandUpgradeTests
         await using var foreign = new NpgsqlCommand("""
             INSERT INTO bifrost_effects.shared_result VALUES ('blue',$1,sha256('result'),'result')
             """, connection, check);
-        foreign.Parameters.AddWithValue(id);
+        PgParamBuilder.For(foreign.Parameters).Uuid(id);
         var error = await Assert.ThrowsAsync<PostgresException>(() => foreign.ExecuteNonQueryAsync(token));
         await Assert.That(error!.SqlState).IsEqualTo(PostgresErrorCodes.ForeignKeyViolation);
     }

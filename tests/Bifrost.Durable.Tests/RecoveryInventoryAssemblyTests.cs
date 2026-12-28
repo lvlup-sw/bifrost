@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 
 using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.Tests;
@@ -24,9 +25,9 @@ public sealed class RecoveryInventoryAssemblyTests
         var point = new RecoveryPosition(fields[0], uint.Parse(fields[1], CultureInfo.InvariantCulture), fields[2]);
         var target = new RecoveryAssemblyTarget("physical_fixture", fields[3], point, "inventory_fixture_point",
             DateTimeOffset.Parse(fields[4], CultureInfo.InvariantCulture));
-        await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_INVENTORY_PROTECTED")!);
-        await using var isolated = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_INVENTORY_ISOLATED")!);
-        await using var independent = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_INVENTORY_CATALOG")!);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable("BIFROST_INVENTORY_PROTECTED")!);
+        await using var isolated = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable("BIFROST_INVENTORY_ISOLATED")!);
+        await using var independent = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable("BIFROST_INVENTORY_CATALOG")!);
         var authority = new FixtureAuthority();
         var catalog = new PostgresRecoveryCatalog(independent, new RecoveryInventoryVerifier(authority));
         await catalog.InitializeAsync(point);
@@ -82,25 +83,27 @@ public sealed class RecoveryInventoryAssemblyTests
         await resetResult.ExecuteNonQueryAsync();
 
         await using var readResult = source.CreateCommand("SELECT payload::text FROM bifrost_allocation.work_result WHERE service_schema = 'fixture_documents'");
+        const string UpdateResult = "UPDATE bifrost_allocation.work_result SET payload = ";
+        const string FixtureScope = " WHERE service_schema = 'fixture_documents'";
         var originalResult = (string)(await readResult.ExecuteScalarAsync())!;
-        await RejectResultAsync("jsonb_set(payload, '{Address,Scope}', '\"wrong-scope\"')", "result-activation-uncovered");
-        await RejectResultAsync("jsonb_set(payload, '{Json}', '\"43\"')", "result-digest-mismatch");
-        await RejectResultAsync("payload || jsonb_build_object('Json', '43', 'Digest', $1)", "result-outcome-uncovered",
+        await RejectResultAsync(UpdateResult + "jsonb_set(payload, '{Address,Scope}', '\"wrong-scope\"')" + FixtureScope, "result-activation-uncovered");
+        await RejectResultAsync(UpdateResult + "jsonb_set(payload, '{Json}', '\"43\"')" + FixtureScope, "result-digest-mismatch");
+        await RejectResultAsync(UpdateResult + "payload || jsonb_build_object('Json', '43', 'Digest', $1)" + FixtureScope, "result-outcome-uncovered",
             Convert.ToHexStringLower(SHA256.HashData("43"u8)));
 
         async Task RejectResultAsync(string update, string diagnostic, string? digest = null)
         {
-            await using var change = source.CreateCommand("UPDATE bifrost_allocation.work_result SET payload = " + update + " WHERE service_schema = 'fixture_documents'");
+            await using var change = source.CreateCommand(update);
             if (digest is not null)
             {
-                change.Parameters.AddWithValue(digest);
+                PgParamBuilder.For(change.Parameters).Text(digest);
             }
 
             await change.ExecuteNonQueryAsync();
             var rejected = await assembly.SealAsync(target);
             await Assert.That(rejected.Failures.Single().Code).IsEqualTo(diagnostic);
             await using var restore = source.CreateCommand("UPDATE bifrost_allocation.work_result SET payload = $1::jsonb WHERE service_schema = 'fixture_documents'");
-            restore.Parameters.AddWithValue(originalResult);
+            PgParamBuilder.For(restore.Parameters).Text(originalResult);
             await restore.ExecuteNonQueryAsync();
         }
 

@@ -10,6 +10,7 @@ using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Durable.Workflow.Scheduling;
 using Bifrost.Execution.Scheduling;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Scheduling;
 using Microsoft.Extensions.Time.Testing;
@@ -54,7 +55,7 @@ public sealed class OnDemandHostingTests
     public async Task ColdDiscoveryIncludesCommittedLockedWorkAndThePreviousOwnersLease()
     {
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
-        await using var source = NpgsqlDataSource.Create(database.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         var scope = Scope(source);
         var frames = new List<int[]>();
         await Assert.That(await WorkflowWakePlan.ReadAsync(scope, null, default)).IsTypeOf<WorkflowWakePlan.Unavailable>();
@@ -67,9 +68,10 @@ public sealed class OnDemandHostingTests
         await ExecuteAsync(source, "BEGIN; " + Seed + " ROLLBACK;");
         await ObserveAsync(0);
         await ExecuteAsync(source, Seed);
-        await using (var locked = await source.OpenConnectionAsync())
-        await using (var tx = await locked.BeginTransactionAsync())
+        await using (var lockedScope = await WorkflowConnectionScope.OpenAsync(source))
+        await using (var tx = await lockedScope.Connection.BeginTransactionAsync())
         {
+            var locked = lockedScope.Connection;
             await using var take = new NpgsqlCommand("SELECT 1 FROM bifrost_server.workflow_queue FOR UPDATE", locked, tx);
             await take.ExecuteNonQueryAsync();
             await ObserveAsync(1);
@@ -129,7 +131,7 @@ public sealed class OnDemandHostingTests
 
         async Task ObserveAsync(int expected)
         {
-            await using var fresh = NpgsqlDataSource.Create(database.ConnectionString);
+            await using var fresh = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
             var result = await WorkflowWakePlan.ReadAsync(Scope(fresh), null, default);
             int actual = result.Match(() => 1, delay => Classify(delay), () => 0, _ => 4);
             await Assert.That(actual).IsEqualTo(expected);
@@ -152,7 +154,7 @@ public sealed class OnDemandHostingTests
             var frame = new int[9];
             for (int i = 1; i <= 4; i++)
             {
-                frame[i - 1] = await row.IsDBNullAsync(i) ? 0 : Classify(row.GetDateTime(i) - sample);
+                frame[i - 1] = PgRowReader.Over(row).IsNull(i) ? 0 : Classify(row.GetDateTime(i) - sample);
             }
 
             frame[4] = actual;
@@ -177,7 +179,7 @@ public sealed class OnDemandHostingTests
     public async Task WakeUsesTheClaimantsExecutionLimits(int pending, int slots, int perTenant, string nextTenant, bool eligible)
     {
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
-        await using var source = NpgsqlDataSource.Create(database.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         await MigrateAsync(source);
         await ExecuteAsync(source, Seed);
         await Assert.That(await CountAsync(source, Claim)).IsEqualTo(1);
@@ -194,8 +196,9 @@ public sealed class OnDemandHostingTests
             VALUES ('cold',@tenant,'job',1,'second',gen_random_uuid(),clock_timestamp(),NULL,0)
             """))
         {
-            prepare.Parameters.AddWithValue("pending", pending);
-            prepare.Parameters.AddWithValue("tenant", nextTenant);
+            PgParamBuilder.For(prepare.Parameters)
+                .Int("pending", pending)
+                .Text("tenant", nextTenant);
             await prepare.ExecuteNonQueryAsync();
         }
 
@@ -216,9 +219,10 @@ public sealed class OnDemandHostingTests
         await using var claim = source.CreateCommand("""
             SELECT count(*)::int FROM bifrost_server.claim_queued_leases_v2('cold',$1,$1,$2,$3,interval '2 minutes',1,'fifo:1',false,'svc')
             """);
-        claim.Parameters.AddWithValue(pending);
-        claim.Parameters.AddWithValue(slots);
-        claim.Parameters.AddWithValue(perTenant);
+        PgParamBuilder.For(claim.Parameters)
+            .Int(pending)
+            .Int(slots)
+            .Int(perTenant);
         int active = 0;
         int owned = 0;
         if (RuntimeObservations.Directory is not null)
@@ -227,7 +231,7 @@ public sealed class OnDemandHostingTests
                 SELECT count(*)::int, (count(*) FILTER (WHERE tenant=$1))::int
                 FROM bifrost_server.workflow_slot WHERE pool='cold'
                 """);
-            occupancy.Parameters.AddWithValue(nextTenant);
+            PgParamBuilder.For(occupancy.Parameters).Text(nextTenant);
             await using var snapshot = await occupancy.ExecuteReaderAsync();
             await Assert.That(await snapshot.ReadAsync()).IsTrue();
             active = snapshot.GetInt32(0);
@@ -247,7 +251,7 @@ public sealed class OnDemandHostingTests
     public async Task AnUnknownOrConflictingSlotBudgetCannotAuthorizeSleep()
     {
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
-        await using var source = NpgsqlDataSource.Create(database.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         await MigrateAsync(source);
         foreach (WorkflowWakePool[] pools in new WorkflowWakePool[][]
         {
@@ -265,7 +269,7 @@ public sealed class OnDemandHostingTests
     public async Task AQueuedRunInAFullPoolCanStartOnceAfterAnOrphanIsSwept()
     {
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
-        await using var source = NpgsqlDataSource.Create(database.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         var scope = Scope(source);
         await MigrateAsync(source);
         await ExecuteAsync(source, Seed);
@@ -313,12 +317,17 @@ public sealed class OnDemandHostingTests
             VALUES (gen_random_uuid(),@tenant,'scope',1,'wf',1,'end',1,'msg',1,'digest','digest','{}',@service,0)
             """;
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
-        await using var source = NpgsqlDataSource.Create(database.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         await MigrateAsync(source);
 
         var template = Seed.Replace("'a'", "@tenant").Replace("'cold'", "@pool").Replace("'svc'", "@service");
         var claim = Claim.Replace("'cold'", "@pool").Replace("'svc'", "@service");
         foreach (var position in Enum.GetValues<WorkflowDurablePosition>())
+        {
+            await VerifyPositionAsync(position);
+        }
+
+        async Task VerifyPositionAsync(WorkflowDurablePosition position)
         {
             var (binding, arrange, expected) = position switch
             {
@@ -340,11 +349,28 @@ public sealed class OnDemandHostingTests
             await Assert.That(declaration.Wake).IsEqualTo(binding).Because(position.ToString());
             string pool = $"pool-{position}";
             string service = $"service-{position}";
-            await using var command = source.CreateCommand(template + "\n" + arrange);
-            command.Parameters.AddWithValue("tenant", $"tenant-{position}");
-            command.Parameters.AddWithValue("pool", pool);
-            command.Parameters.AddWithValue("service", service);
-            await command.ExecuteNonQueryAsync();
+            await using (var setup = await WorkflowConnectionScope.OpenAsync(source))
+            await using (var transaction = await setup.Connection.BeginTransactionAsync())
+            {
+                await SeedPositionAsync(template);
+                if (arrange.Length > 0)
+                {
+                    await SeedPositionAsync(arrange);
+                }
+
+                await FencedCommit.CommitOnceAsync(transaction);
+
+                async Task SeedPositionAsync(string sql)
+                {
+                    await using var command = new NpgsqlCommand(sql, setup.Connection, transaction);
+                    PgParamBuilder.For(command.Parameters)
+                        .Text("tenant", $"tenant-{position}")
+                        .Text("pool", pool)
+                        .Text("service", service);
+                    await command.ExecuteNonQueryAsync();
+                }
+            }
+
             var scope = Scope(source) with { ServiceSchema = service, Pools = () => [new(pool, 1, 1)] };
             var result = await WorkflowWakePlan.ReadAsync(scope, null, default);
             await Assert.That(result.GetType()).IsEqualTo(expected).Because(position.ToString());
@@ -355,7 +381,7 @@ public sealed class OnDemandHostingTests
     public async Task ARepeatableReadCallerCannotHideNewlyCommittedWork()
     {
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
-        await using var source = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(database.ConnectionString) { Enlist = true }.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(database.ConnectionString) { Enlist = true }.ConnectionString);
         await MigrateAsync(source);
         using var snapshot = new System.Transactions.TransactionScope(System.Transactions.TransactionScopeOption.RequiresNew,
             new System.Transactions.TransactionOptions { IsolationLevel = System.Transactions.IsolationLevel.RepeatableRead },
@@ -383,7 +409,7 @@ public sealed class OnDemandHostingTests
     public async Task EligibilityTracksGenerationCapacityServiceAndEveryWaitKind()
     {
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
-        await using var source = NpgsqlDataSource.Create(database.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         var scope = Scope(source);
         await MigrateAsync(source);
         await ExecuteAsync(source, Seed);
@@ -416,7 +442,7 @@ public sealed class OnDemandHostingTests
         foreach (var kind in new[] { 2, 4, 5, 6 })
         {
             await using var update = source.CreateCommand("UPDATE bifrost_server.workflow_queue SET queue_kind=$1");
-            update.Parameters.AddWithValue((short)kind);
+            PgParamBuilder.For(update.Parameters).SmallInt((short)kind);
             await update.ExecuteNonQueryAsync();
             await Assert.That(await WorkflowWakePlan.ReadAsync(scope, null, default)).IsTypeOf<WorkflowWakePlan.Ready>();
         }
@@ -434,12 +460,12 @@ public sealed class OnDemandHostingTests
     public async Task EmbeddedAdmissionExpiresEvenWhenAFullPoolCannotGrant(short kind)
     {
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
-        await using var source = NpgsqlDataSource.Create(database.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         var scope = Scope(source);
         await MigrateAsync(source);
         await ExecuteAsync(source, Seed);
         await using var update = source.CreateCommand("UPDATE bifrost_server.workflow_queue SET queue_kind=$1");
-        update.Parameters.AddWithValue(kind);
+        PgParamBuilder.For(update.Parameters).SmallInt(kind);
         await update.ExecuteNonQueryAsync();
         await ExecuteAsync(source, """
             UPDATE bifrost_allocation.pool SET active_count=1;
@@ -482,15 +508,16 @@ public sealed class OnDemandHostingTests
     public async Task ColdWakeRequiresEveryPrerequisiteAndCoversRelaysMessagesAndScheduledWork()
     {
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
-        await using var source = NpgsqlDataSource.Create(database.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         var scope = Scope(source);
         await MigrateAsync(source);
         await Assert.That(await WorkflowWakePlan.ReadAsync(scope, "calendar", default)).IsTypeOf<WorkflowWakePlan.Unavailable>();
-        await using (var connection = await source.OpenConnectionAsync())
+        await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(source))
         {
+            var connection = connectionScope.Connection;
             await using var tx = await connection.BeginTransactionAsync();
             await SchemaMigrator.ApplyAsync("scheduler", SchemaMigrator.CurrentTarget("scheduler"), tx);
-            await tx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx);
         }
 
         await ExecuteAsync(source, """
@@ -560,8 +587,8 @@ public sealed class OnDemandHostingTests
     {
         await using var first = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
         await using var second = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
-        await using var resident = NpgsqlDataSource.Create(first.ConnectionString);
-        await using var cold = NpgsqlDataSource.Create(second.ConnectionString);
+        await using var resident = BifrostNpgsqlDataSourceDefaults.CreatePooled(first.ConnectionString);
+        await using var cold = BifrostNpgsqlDataSourceDefaults.CreatePooled(second.ConnectionString);
         var due = await WorkflowKernel.ReadPrimaryTimeAsync(cold, default);
         var scope = new ScheduleScope("calendar", "tenant", "report");
         var schedule = new WorkflowSchedule(scope,
@@ -599,7 +626,7 @@ public sealed class OnDemandHostingTests
     public async Task MissingOrContradictoryObservationsNeverCertifyAnIdleHost()
     {
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
-        await using var source = NpgsqlDataSource.Create(database.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         await MigrateAsync(source);
         var scope = Scope(source);
         await Assert.That(await WorkflowWakePlan.ReadAsync(scope, null, default)).IsTypeOf<WorkflowWakePlan.Idle>();
@@ -697,9 +724,10 @@ public sealed class OnDemandHostingTests
     public async Task TheWakePlanIgnoresTheTypesInTheTemporarySchemaOfItsCaller()
     {
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
-        await using var source = NpgsqlDataSource.Create(database.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         await MigrateAsync(source);
-        await using var connection = await source.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source);
+        var connection = connectionScope.Connection;
         await using (var plant = new NpgsqlCommand(
             """
             CREATE FUNCTION pg_temp.leak(value pg_catalog.timestamptz) RETURNS boolean LANGUAGE plpgsql AS $$
@@ -763,7 +791,7 @@ public sealed class OnDemandHostingTests
     public async Task RejectedHandoffReopensAdmissionButAcceptedStopIsFinal()
     {
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
-        await using var source = NpgsqlDataSource.Create(database.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         await MigrateAsync(source);
         using var drain = new DurableWorkerDrain(TimeSpan.FromSeconds(5), null);
         var controller = new Controller(drain);
@@ -802,7 +830,7 @@ public sealed class OnDemandHostingTests
     public async Task LostReplyFencesDueWorkUntilTheExactDecisionIsKnown(bool committed, bool shutdown)
     {
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
-        await using var source = NpgsqlDataSource.Create(database.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         await MigrateAsync(source);
         await ExecuteAsync(source, Seed);
         await ExecuteAsync(source, "UPDATE bifrost_server.workflow_queue SET not_before = now() + interval '1 hour'");
@@ -899,11 +927,12 @@ public sealed class OnDemandHostingTests
 
     internal static async Task MigrateAsync(NpgsqlDataSource source)
     {
-        await using var connection = await source.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source);
+        var connection = connectionScope.Connection;
         await using var tx = await connection.BeginTransactionAsync();
         foreach (var store in new[] { "allocator", "effects", "workflow" })
             await SchemaMigrator.ApplyAsync(store, SchemaMigrator.CurrentTarget(store), tx);
-        await tx.CommitAsync();
+        await FencedCommit.CommitOnceAsync(tx);
     }
 
     private static long RequireIdleVersion(DurableWorkerDrain drain) =>

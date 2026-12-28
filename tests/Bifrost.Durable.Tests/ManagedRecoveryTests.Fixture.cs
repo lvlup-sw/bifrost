@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 using Bifrost.Durable.Workflow.Recovery;
@@ -23,15 +24,16 @@ internal static class ManagedRecoveryFixture
     internal static async Task<string> CreateDatabaseAsync(string cluster, bool effects = false, string? name = null)
     {
         name ??= $"managed_{Guid.NewGuid():N}";
-        await using (var admin = NpgsqlDataSource.Create(cluster))
+        await using (var admin = BifrostNpgsqlDataSourceDefaults.CreatePooled(cluster))
         await using (var create = admin.CreateCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(name)))
         {
             await create.ExecuteNonQueryAsync();
         }
 
         var connection = new NpgsqlConnectionStringBuilder(cluster) { Database = name, Pooling = false }.ConnectionString;
-        await using var workload = NpgsqlDataSource.Create(connection);
-        await using var open = await workload.OpenConnectionAsync();
+        await using var workload = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
+        await using var openScope = await WorkflowConnectionScope.OpenAsync(workload);
+        var open = openScope.Connection;
         await using var transaction = await open.BeginTransactionAsync();
         await SchemaMigrator.ApplyAsync("allocator", SchemaMigrator.CurrentTarget("allocator"), transaction);
         if (effects)
@@ -39,7 +41,7 @@ internal static class ManagedRecoveryFixture
             await SchemaMigrator.ApplyAsync("effects", SchemaMigrator.CurrentTarget("effects"), transaction);
         }
 
-        await transaction.CommitAsync();
+        await FencedCommit.CommitOnceAsync(transaction);
         return connection;
     }
 
@@ -47,10 +49,10 @@ internal static class ManagedRecoveryFixture
     internal static async Task DropDatabaseAsync(string connection)
     {
         var builder = new NpgsqlConnectionStringBuilder(connection);
-        var name = builder.Database;
+        var name = builder.Database ?? throw new InvalidOperationException("Missing test database name.");
         builder.Database = "postgres";
-        await using var admin = NpgsqlDataSource.Create(builder.ConnectionString);
-        await using var drop = admin.CreateCommand($"DROP DATABASE IF EXISTS {name} WITH (FORCE)");
+        await using var admin = BifrostNpgsqlDataSourceDefaults.CreatePooled(builder.ConnectionString);
+        await using var drop = admin.CreateCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(name)} WITH (FORCE)");
         await drop.ExecuteNonQueryAsync();
     }
 
@@ -74,7 +76,7 @@ internal static class ManagedRecoveryFixture
     /// <summary>Executes one SQL statement and returns its scalar result.</summary>
     internal static async Task<object?> ScalarAsync(string connection, string sql)
     {
-        await using var dataSource = NpgsqlDataSource.Create(connection);
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
         await using var command = dataSource.CreateCommand(sql);
         return await command.ExecuteScalarAsync();
     }

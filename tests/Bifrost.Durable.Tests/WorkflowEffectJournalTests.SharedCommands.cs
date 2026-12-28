@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 
 using Bifrost.Durable.Workflow.Effects;
 using Bifrost.Execution;
+using Bifrost.Postgres;
 
 namespace Bifrost.Durable.Tests;
 
@@ -117,7 +118,7 @@ public sealed partial class WorkflowCoordinatorTests
             await using var expire = fixture.Database.CreateCommand("""
                 UPDATE bifrost_effects.shared_command SET lease_until=clock_timestamp() WHERE command_id=$1
                 """);
-            expire.Parameters.AddWithValue(uncertain);
+            PgParamBuilder.For(expire.Parameters).Uuid(uncertain);
             await expire.ExecuteNonQueryAsync();
             await Assert.ThrowsAsync<InvalidOperationException>(() => journal.CompleteSharedAsync(actor, key.Queue, cut, lost));
         }
@@ -158,12 +159,18 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(copies.All(c => c.CommandId == identity && c.Attempts == Math.Min(round, 3))).IsTrue();
             if (round == 4)
             {
-                await Assert.That(copies.All(c => c.Status == SharedCommandStatus.Failed && !c.Owner.HasValue)).IsTrue();
+                await ProcessCopiesAsync(copies);
                 return;
             }
 
             var owner = copies.Single(r => r.Owner.HasValue);
             await journal.FailSharedAsync(actor, key.Queue, owner, SharedCommandFailure.ConfirmedNotApplied, TimeSpan.Zero);
+        }
+
+        static async ValueTask ProcessCopiesAsync(SharedCommandReceipt[] copies)
+        {
+            await Assert.That(copies.All(c => c.Status == SharedCommandStatus.Failed && !c.Owner.HasValue)).IsTrue();
+            return;
         }
     }
 

@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Text.RegularExpressions;
 
+using Bifrost.Postgres;
 using Npgsql;
 
 using Bifrost.Durable.Allocation;
@@ -30,7 +31,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task ParkedRetryFreesTenantPlaceOnEveryGrantPath(string path)
     {
         await using var database = await this.StartAsync();
-        await using var connection = await database.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database);
+        var connection = connectionScope.Connection;
         var limits = RetryPathLimits(path, perTenant: 1, keyConcurrency: null);
         var requests = await this.ReserveRetryRequestsAsync(connection, limits, 2, key: null);
 
@@ -49,7 +51,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task DueRetryHoldsItsTenantPlaceAgain(string path)
     {
         await using var database = await this.StartAsync();
-        await using var connection = await database.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database);
+        var connection = connectionScope.Connection;
         var limits = RetryPathLimits(path, perTenant: 2, keyConcurrency: null);
         var requests = await this.ReserveRetryRequestsAsync(connection, limits, 4, key: null);
 
@@ -73,7 +76,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task ParkedRetryFreesFairnessKeyPlace(string path)
     {
         await using var database = await this.StartAsync();
-        await using var connection = await database.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database);
+        var connection = connectionScope.Connection;
         var limits = RetryPathLimits(path, perTenant: 4, keyConcurrency: 1);
         var requests = await this.ReserveRetryRequestsAsync(connection, limits, 2, key: "shared");
 
@@ -89,7 +93,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task RelaxedCounterFollowsTheRetryMark()
     {
         await using var database = await this.StartAsync();
-        await using var connection = await database.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database);
+        var connection = connectionScope.Connection;
         var requests = await this.ReserveRetryRequestsAsync(connection, KeyedRelaxedRetryLimits, 1, key: "k");
         await Assert.That(await this.GrantOnceAsync(connection, "batch-relaxed", KeyedRelaxedRetryLimits, requests)).IsEqualTo(1);
         var request = requests[0];
@@ -119,7 +124,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task FirstRelaxedShardBuildSkipsParkedRetries()
     {
         await using var database = await this.StartAsync();
-        await using var connection = await database.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database);
+        var connection = connectionScope.Connection;
         var requests = await this.ReserveRetryRequestsAsync(connection, KeyedRelaxedRetryLimits, 2, key: "k");
         await Assert.That(await this.GrantOnceAsync(connection, "batch-relaxed", KeyedRelaxedRetryLimits, requests)).IsEqualTo(1);
         await ParkAsync(connection, requests[0], TimeSpan.FromMinutes(5));
@@ -163,7 +169,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task MigratedFunctionsExcludeParkedRetries(string function, int minimum)
     {
         await using var database = await this.StartAsync();
-        await using var connection = await database.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database);
+        var connection = connectionScope.Connection;
         var definition = (string)(await ExecuteAsync(connection, null, """
             SELECT string_agg(pg_get_functiondef(p.oid), E'\n')
             FROM pg_proc AS p JOIN pg_namespace AS n ON n.oid = p.pronamespace
@@ -207,24 +214,30 @@ public sealed partial class PostgresAllocatorTests
         NpgsqlConnection connection, string path, AllocationLimits limits, IReadOnlyList<AllocationRequest> requests)
     {
         string pool = requests[0].Pool;
-        switch (path)
+        if (path == "admit")
         {
-            case "admit":
-                foreach (var request in requests)
-                {
-                    var status = (await InTransactionAsync(connection, tx => this.allocator.AdmitWorkflowAsync(tx, request, limits, default))).Status;
-                    if (status == AdmissionStatus.Accepted)
-                        return 1;
-                }
+            return await AdmitFirstAcceptedAsync();
+        }
 
-                return 0;
-            case "next":
-            case "next-relaxed":
-                var next = await InTransactionAsync(connection, tx => this.allocator.GrantNextWorkflowAsync(tx, pool, limits, AuthorizeNative, default));
-                return next.Result.Status == AdmissionStatus.Accepted ? 1 : 0;
-            default:
-                var grants = await InTransactionAsync(connection, tx => this.allocator.GrantBatchAsync(tx, pool, 1, limits));
-                return grants.Count;
+        if (path is "next" or "next-relaxed")
+        {
+            var next = await InTransactionAsync(connection, tx => this.allocator.GrantNextWorkflowAsync(tx, pool, limits, AuthorizeNative, default));
+            return next.Result.Status == AdmissionStatus.Accepted ? 1 : 0;
+        }
+
+        var grants = await InTransactionAsync(connection, tx => this.allocator.GrantBatchAsync(tx, pool, 1, limits));
+        return grants.Count;
+
+        async Task<int> AdmitFirstAcceptedAsync()
+        {
+            foreach (var request in requests)
+            {
+                var status = (await InTransactionAsync(connection, tx => this.allocator.AdmitWorkflowAsync(tx, request, limits, default))).Status;
+                if (status == AdmissionStatus.Accepted)
+                    return 1;
+            }
+
+            return 0;
         }
     }
 
@@ -259,17 +272,18 @@ public sealed partial class PostgresAllocatorTests
         var limits = KeyedRelaxedRetryLimits;
         var topology = limits.RelaxedPriority!.Bind();
         await using var command = new NpgsqlCommand(PostgresAllocator.EnsurePoolShardsSql, connection);
-        command.Parameters.AddWithValue(pool);
-        command.Parameters.AddWithValue(1);
-        command.Parameters.AddWithValue(limits.Pool);
-        command.Parameters.AddWithValue(limits.PerTenant);
-        command.Parameters.AddWithValue(limits.FairnessKey!.Concurrency);
-        command.Parameters.AddWithValue(limits.FairnessKey.Pending);
-        command.Parameters.AddWithValue(limits.OrderingIdentity);
-        command.Parameters.AddWithValue(RelaxedDispatchTopology.AlgorithmVersion);
-        command.Parameters.AddWithValue(topology.SizingInput);
-        command.Parameters.AddWithValue(topology.ExplicitSizing);
-        command.Parameters.AddWithValue(topology.StripeCount);
+        PgParamBuilder.For(command.Parameters)
+            .Text(pool)
+            .Int(1)
+            .Int(limits.Pool)
+            .Int(limits.PerTenant)
+            .Int(limits.FairnessKey!.Concurrency)
+            .Int(limits.FairnessKey.Pending)
+            .Text(limits.OrderingIdentity)
+            .Int(RelaxedDispatchTopology.AlgorithmVersion)
+            .Int(topology.SizingInput)
+            .Bool(topology.ExplicitSizing)
+            .Int(topology.StripeCount);
         await command.ExecuteScalarAsync();
     }
 

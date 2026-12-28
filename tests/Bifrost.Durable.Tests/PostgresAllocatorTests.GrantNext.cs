@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Npgsql;
 
 using Bifrost.Durable.Allocation;
@@ -15,7 +16,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task IndexedTurnsRecoverFromExpiredKeyAndStripeHeads(bool relaxed)
     {
         await using var database = await this.StartAsync();
-        await using var connection = await database.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database);
+        var connection = connectionScope.Connection;
         var limits = new AllocationLimits { Pool = 4, PerTenant = 4, FairnessKey = new() { Pending = 4, Concurrency = 1 }, RelaxedPriority = relaxed ? new(4, 1) : null };
         var template = NewRequest();
         var stale = template with { FairnessKey = "a", Deadline = DateTimeOffset.UtcNow.AddMinutes(-1) };
@@ -43,8 +45,10 @@ public sealed partial class PostgresAllocatorTests
     public async Task GrantNextHonorsTenantAndKeyTurnsBusyFencesAndCapacity(bool relaxed)
     {
         await using var database = await this.StartAsync();
-        await using var connection = await database.OpenConnectionAsync();
-        await using var blocker = await database.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database);
+        var connection = connectionScope.Connection;
+        await using var blockerScope = await WorkflowConnectionScope.OpenAsync(database);
+        var blocker = blockerScope.Connection;
         var pool = Guid.NewGuid().ToString("N");
         var limits = new AllocationLimits { Pool = 3, PerTenant = 2, FairnessKey = new() { Pending = 8, Concurrency = 1 }, RelaxedPriority = relaxed ? new(2, 2) : null };
         var requests = new[] { ("a", "hot"), ("a", "hot"), ("a", "cold"), ("b", "hot"), ("b", "hot"), ("b", "cold") }
@@ -73,7 +77,7 @@ public sealed partial class PostgresAllocatorTests
             await PostgresAllocator.LockGenerationAsync(held, first.Tenant, first.Scope, default);
             using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(3)));
             var busy = await InTransactionAsync(connection, tx => this.allocator.GrantNextWorkflowAsync(tx, pool, limits,
-                (_, _) => throw new InvalidOperationException("A busy winning fence must defer the whole turn."), timeout.Token));
+                RejectUnexpectedAuthorization, timeout.Token));
             await Assert.That(busy.Result.Status).IsEqualTo(AdmissionStatus.Full);
             await held.RollbackAsync();
         }
@@ -102,6 +106,11 @@ public sealed partial class PostgresAllocatorTests
             await this.CaptureTurnsAsync(connection);
         }
 
+        static ValueTask<DateTimeOffset?> RejectUnexpectedAuthorization(
+            Bifrost.Execution.Continuation.DispatchAddress address,
+            CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("A busy winning fence must defer the whole turn.");
+
         async Task<AdmissionResult> Next(NpgsqlTransaction tx) =>
             (await this.allocator.GrantNextWorkflowAsync(tx, pool, limits, AuthorizeNative, default)).Result;
         AllocationRequest Granted(AdmissionResult result) => requests.Single(r => r.InvocationId == result.Receipt!.InvocationId);
@@ -115,7 +124,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task ConcurrentNextGrantsRespectEachActiveCap(int poolCap, int tenantCap, int keyCap, int expected)
     {
         await using var database = await this.StartAsync(minimumPoolSize: 9);
-        await using var setup = await database.OpenConnectionAsync();
+        await using var setupScope = await WorkflowConnectionScope.OpenAsync(database);
+        var setup = setupScope.Connection;
         var template = NewRequest() with { FairnessKey = "hot" };
         var limits = new AllocationLimits { Pool = poolCap, PerTenant = tenantCap, FairnessKey = new() { Pending = 8, Concurrency = keyCap }, RelaxedPriority = new(2, 2) };
         await InTransactionAsync(setup, async tx =>
@@ -142,7 +152,8 @@ public sealed partial class PostgresAllocatorTests
 
         async Task<AdmissionResult> Attempt()
         {
-            await using var connection = await database.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database);
+            var connection = connectionScope.Connection;
             if (Interlocked.Increment(ref connected) == 8) gate.SetResult();
             await gate.Task.WaitAsync(timeout.Token);
             return (await InTransactionAsync(connection, tx =>
@@ -154,7 +165,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task DeferredOwnerAndExpiredExternalCutoffDoNotMintAReceipt()
     {
         await using var database = await this.StartAsync();
-        await using var connection = await database.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(database);
+        var connection = connectionScope.Connection;
         var request = NewRequest();
         await InTransactionAsync(connection, async tx =>
         {

@@ -1,6 +1,8 @@
 using System.Text.Json;
 
+using Bifrost.Durable.EntityFrameworkCore;
 using Bifrost.Durable.RabbitMQ;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using RabbitMQ.Client;
@@ -16,7 +18,7 @@ public sealed partial class ProducerTests
     public async Task OutboxWorksWithoutInbox()
     {
         await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         var store = await CreateStoreAsync(source);
         var queue = "inbox-" + Guid.NewGuid().ToString("N");
         await using var connection = await BrokerAsync();
@@ -28,13 +30,7 @@ public sealed partial class ProducerTests
         await worker.InstallAsync();
         foreach (var deduplicate in new[] { false, true })
         {
-            await Assert.ThrowsAsync<FixtureFailure>(() => store.ExecuteAsync("red", Guid.NewGuid(), async session =>
-            {
-                await using var orders = new Orders(session.Connection);
-                await session.EnlistAsync(orders);
-                await session.PublishAsync(orders, new(queue, "order", "test", "rolled back"));
-                throw new FixtureFailure();
-            }));
+            await Assert.ThrowsAsync<FixtureFailure>(() => store.ExecuteAsync("red", Guid.NewGuid(), PublishAndFailAsync));
             await Assert.That(await worker.DispatchOneAsync()).IsFalse();
             var id = await EnqueueAsync(store, "red", queue, "order", "committed");
             await Assert.That(await worker.DispatchOneAsync()).IsTrue();
@@ -52,6 +48,15 @@ public sealed partial class ProducerTests
 
         await Assert.That(await CountsAsync(source)).IsEqualTo("3/2/2");
         await receiver.QueueDeleteAsync(queue);
+
+        async Task PublishAndFailAsync(ProducerSession session)
+        {
+            await using var orders = new Orders(session.Connection);
+            await session.EnlistAsync(orders);
+            await session.PublishAsync(orders, new(queue, "order", "test", "rolled back"));
+            throw new FixtureFailure();
+        }
+
         await host.StopAsync();
     }
 

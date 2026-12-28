@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Npgsql;
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution;
@@ -12,7 +13,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task PruningTerminalReceiptNeverAllocatesForTheSameOperationAgain()
     {
         await using var dataSource = await this.StartAsync();
-        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
         var request = NewRequest() with { Deadline = await DatabaseNowAsync(connection) + TimeSpan.FromSeconds(2) };
         await InTransactionAsync(connection, tx => this.RecordAsync(tx, request));
         var limits = Limits with { ReceiptRetention = TimeSpan.FromMinutes(15) };
@@ -67,9 +69,12 @@ public sealed partial class PostgresAllocatorTests
     public async Task SupersedingSeesAnAdmissionCommittedWhileWaitingAndFreesItsCapacity()
     {
         await using var dataSource = await this.StartAsync();
-        await using var admission = await dataSource.OpenConnectionAsync();
-        await using var supersession = await dataSource.OpenConnectionAsync();
-        await using var audit = await dataSource.OpenConnectionAsync();
+        await using var admissionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var admission = admissionScope.Connection;
+        await using var supersessionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var supersession = supersessionScope.Connection;
+        await using var auditScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var audit = auditScope.Connection;
         var first = NewRequest();
         var admittedWork = await this.AdmitAsync(admission, first);
         var lease = await InTransactionAsync(admission, tx => this.allocator.ClaimAsync(tx, first.Tenant, admittedWork, TimeSpan.FromMinutes(1)));
@@ -82,7 +87,7 @@ public sealed partial class PostgresAllocatorTests
         await using var advancing = await supersession.BeginTransactionAsync();
         var nextGeneration = this.allocator.AdvanceGenerationAsync(advancing, first.Tenant, first.Scope, 2);
         await WaitUntilBlockedAsync(audit, supersession.ProcessID);
-        await inProgress.CommitAsync();
+        await FencedCommit.CommitOnceAsync(inProgress);
 
         var advanced = await nextGeneration;
         await Assert.That(advanced.Active).IsTrue();
@@ -93,7 +98,7 @@ public sealed partial class PostgresAllocatorTests
             await Assert.That((outcome ?? throw new InvalidOperationException("Expected non-null value.")).Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Superseded);
         }
 
-        await advancing.CommitAsync();
+        await FencedCommit.CommitOnceAsync(advancing);
 
         var lateWorker = await InTransactionAsync(admission,
             tx => this.allocator.CompleteAsync(tx, first.Tenant, admittedWork, (lease ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId, Success));
@@ -115,7 +120,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task ReplacedGenerationRejectsNewDecisionsButRetainsCommittedOutcomes()
     {
         await using var dataSource = await this.StartAsync();
-        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
         var request = NewRequest();
         var work = await this.AdmitAsync(connection, request);
         var lease = await InTransactionAsync(connection,
@@ -151,7 +157,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task InterruptionAfterEachAllocationWriteLeavesNoPartialState()
     {
         await using var dataSource = await this.StartAsync();
-        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
         var request = NewRequest();
         var harness = new ExecutionHarness(DateTimeOffset.UtcNow);
         var observed = new PostgresAllocator(harness);

@@ -15,6 +15,7 @@ using Bifrost.Durable.Workflow.Scheduling;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Bifrost.Services.Scheduling;
@@ -188,8 +189,8 @@ public sealed partial class WorkflowCoordinatorTests
         var postWindow = await fixture.Effects.AuthorizeExternalAsync(claim, shortEffect);
         await Assert.That(postWindow.Disposition).IsEqualTo(WorkflowEffectDisposition.Existing);
 
-        await using (var conn = await fixture.Database.OpenConnectionAsync())
-        await using (var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        await using (var connScope = await WorkflowConnectionScope.OpenAsync(fixture.Database))
+        await using (var tx = await connScope.Connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
         {
             var allocator = new PostgresAllocator();
             var completed = await allocator.CompleteAsync(
@@ -198,15 +199,15 @@ public sealed partial class WorkflowCoordinatorTests
                 claim.WorkId,
                 claim.LeaseId,
                 new(AllocationOutcomeKind.ReviewRequired) { Reason = "post-window-uncertain" });
-            await tx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx);
             await Assert.That(completed.Status).IsEqualTo(OutcomeStatus.Applied);
         }
 
         await Assert.That(await fixture.PruneReceiptAsync(claim.Address.Tenant, claim.WorkId)).IsFalse();
 
         var (prunableIntent, prunableClaim) = await StartEffectVisitAsync(fixture);
-        await using (var conn = await fixture.Database.OpenConnectionAsync())
-        await using (var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        await using (var connScope = await WorkflowConnectionScope.OpenAsync(fixture.Database))
+        await using (var tx = await connScope.Connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
         {
             var allocator = new PostgresAllocator();
             var completed = await allocator.CompleteAsync(
@@ -215,7 +216,7 @@ public sealed partial class WorkflowCoordinatorTests
                 prunableClaim.WorkId,
                 prunableClaim.LeaseId,
                 new(AllocationOutcomeKind.Succeeded) { ResultReference = "result:prunable" });
-            await tx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx);
             await Assert.That(completed.Status).IsEqualTo(OutcomeStatus.Applied);
         }
 
@@ -257,25 +258,7 @@ public sealed partial class WorkflowCoordinatorTests
         try
         {
             WorkflowRunIdentity run;
-            await using (var host1 = await StartCarrierHostAsync(compiled, schema, async (input, context, token) =>
-            {
-                if (input == 15)
-                {
-                    outageEffectId = context.EffectId;
-                    enteredOutage.TrySetResult();
-                    try
-                    {
-                        await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        cancelledOutage.TrySetResult();
-                        throw;
-                    }
-                }
-
-                return input + 10;
-            }, useWorkflowKernel: true))
+            await using (var host1 = await StartCarrierHostAsync(compiled, schema, SimulateOutageAsync, useWorkflowKernel: true))
             {
                 run = host1.NewRun();
                 await Assert.That(await host1.Coordinator.StartAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct)).IsNotNull();
@@ -286,37 +269,11 @@ public sealed partial class WorkflowCoordinatorTests
 
             if (keepFaultPermanent)
             {
-                var reentered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                await using (var stillOut = await StartCarrierHostAsync(compiled, schema, async (input, _, token) =>
-                {
-                    if (input == 15)
-                    {
-                        reentered.TrySetResult();
-                        await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
-                    }
-
-                    return input + 10;
-                }, useWorkflowKernel: true))
-                {
-                    await reentered.Task.WaitAsync(ct);
-                    var mid = await stillOut.ReadRunAsync(run);
-                    await Assert.That(mid).IsNotNull();
-                    await Assert.That(mid!.TerminalOutcome).IsNull();
-                    await Assert.That(mid!.CurrentInvocation).IsNotNull();
-                }
-
+                await AssertOutagePersistsAsync(ct, schema, compiled, run);
                 return;
             }
 
-            await using var host2 = await StartCarrierHostAsync(compiled, schema, (input, context, _) =>
-            {
-                if (input == 15)
-                {
-                    recoveredEffectId = context.EffectId;
-                }
-
-                return ValueTask.FromResult(input + 10);
-            }, useWorkflowKernel: true);
+            await using var host2 = await StartCarrierHostAsync(compiled, schema, RecoverAsync, useWorkflowKernel: true);
 
             var finished = await WaitForSettledRunAsync(host2, run, useWorkflowKernel: true, ct);
             await Assert.That(finished.TerminalOutcome).IsEqualTo(EdgeKind.Success);
@@ -333,6 +290,66 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await DropCarrierSchemasAsync(schema);
         }
+
+        async ValueTask<int> SimulateOutageAsync(int input, JobAttemptContext context, CancellationToken token)
+        {
+            if (input != 15)
+            {
+                return input + 10;
+            }
+
+            outageEffectId = context.EffectId;
+            enteredOutage.TrySetResult();
+            try
+            {
+                await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
+            }
+            catch (OperationCanceledException)
+            {
+                cancelledOutage.TrySetResult();
+                throw;
+            }
+
+            return input + 10;
+        }
+
+        ValueTask<int> RecoverAsync(int input, JobAttemptContext context, CancellationToken _)
+        {
+            if (input == 15)
+            {
+                recoveredEffectId = context.EffectId;
+            }
+
+            return ValueTask.FromResult(input + 10);
+        }
+
+        static async ValueTask AssertOutagePersistsAsync(
+            CancellationToken ct,
+            string schema,
+            CompiledService compiled,
+            WorkflowRunIdentity run)
+        {
+            var reentered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            await using (var stillOut = await StartCarrierHostAsync(compiled, schema, async (input, _, token) =>
+            {
+                if (input == 15)
+                {
+                    reentered.TrySetResult();
+                    await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
+                }
+
+                return input + 10;
+            }, useWorkflowKernel: true))
+            {
+                await reentered.Task.WaitAsync(ct);
+                var mid = await stillOut.ReadRunAsync(run);
+                await Assert.That(mid).IsNotNull();
+                await Assert.That(mid!.TerminalOutcome).IsNull();
+                await Assert.That(mid!.CurrentInvocation).IsNotNull();
+            }
+
+            return;
+        }
     }
 
     /// <summary>
@@ -345,7 +362,7 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task ExtensionContractsHandleConcurrentReentrancyAndIdempotentDisposal()
     {
         var connString = Environment.GetEnvironmentVariable(ConnectionVariable)!;
-        await using var dataSource = NpgsqlDataSource.Create(connString);
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(connString);
         await using var notifier = new PostgresWakeNotifier(dataSource, TimeSpan.FromMilliseconds(50));
         const string pool = "reentrant-pool";
 

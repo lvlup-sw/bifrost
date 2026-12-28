@@ -5,6 +5,7 @@ using System.Net.Sockets;
 
 using Bifrost.Durable.Allocation;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -77,20 +78,20 @@ public sealed partial class PostgresAllocatorTests
         try
         {
             var config = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(DatabaseVariable)) { Pooling = false };
-            await using var admin = new NpgsqlConnection(config.ConnectionString);
-            await admin.OpenAsync(ct);
+            await using var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(config.ConnectionString, ct);
+            var admin = adminScope.Connection;
             await using (var tx = await admin.BeginTransactionAsync(ct))
             {
                 await this.allocator.InitializeAsync(tx, ct);
                 await this.allocator.SetGenerationAsync(tx, "tenant", DrainPool, 1, ct);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             config.ApplicationName = "dns-poller";
             config.Host = "p1-store.test";
             var builder = Host.CreateApplicationBuilder();
             builder.Logging.ClearProviders();
-            builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(config.ConnectionString));
+            builder.Services.AddSingleton(_ => BifrostNpgsqlDataSourceDefaults.CreatePooled(config.ConnectionString));
             builder.Services.AddBifrostPostgresWorkDispatcher(DrainPool, DrainLimits, (_, _, _) =>
             {
                 Interlocked.Increment(ref handled);
@@ -132,7 +133,7 @@ public sealed partial class PostgresAllocatorTests
             {
                 await using var tx = await admin.BeginTransactionAsync(ct);
                 await this.allocator.RecordWorkflowIntentAsync(tx, request, DrainPending, 0, DrainLimits, ct);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
         }
         finally

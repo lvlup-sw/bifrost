@@ -7,8 +7,10 @@
 using System.Data;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Kernel;
+using Bifrost.Postgres;
 using Bifrost.Schema;
 using Npgsql;
+using NpgsqlTypes;
 
 namespace Bifrost.Durable.Tests;
 
@@ -29,7 +31,7 @@ public sealed class WorkflowKernelSweeperAndQueueTests
     {
         string baseConn = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN")!;
         await using var db = await PrivateKernelDatabase.CreateAsync(baseConn);
-        await using var dataSource = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         await InitializeKernelStoresAsync(dataSource);
 
         await ExecuteSqlAsync(
@@ -40,8 +42,9 @@ public sealed class WorkflowKernelSweeperAndQueueTests
                    ('pool-b', 100, 1000, 1000, 'fifo:1');
             """);
 
-        await using (var conn = await dataSource.OpenConnectionAsync())
+        await using (var connScope = await WorkflowConnectionScope.OpenAsync(dataSource))
         {
+            var conn = connScope.Connection;
             for (int i = 0; i < 200; i++)
             {
                 string pool = i < 100 ? "pool-a" : "pool-b";
@@ -101,7 +104,7 @@ public sealed class WorkflowKernelSweeperAndQueueTests
     {
         string baseConn = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN")!;
         await using var db = await PrivateKernelDatabase.CreateAsync(baseConn);
-        await using var dataSource = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         await InitializeKernelStoresAsync(dataSource);
 
         const int pendingPoolCap = 4;
@@ -116,7 +119,8 @@ public sealed class WorkflowKernelSweeperAndQueueTests
             VALUES ('qpool', 0, {pendingPoolCap}, {pendingTenantCap}, 'fifo:1');
             """);
 
-        await using var conn = await dataSource.OpenConnectionAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var conn = connScope.Connection;
         bool firstAdmitted = await CallAdvanceStartAsync(conn, "qpool", "tenant-a", "run-a1", pendingPoolCap, pendingTenantCap, activePoolCap, activeTenantCap, maxDirect: 0, queueDenied: true);
         await Assert.That(firstAdmitted).IsFalse();
 
@@ -144,7 +148,7 @@ public sealed class WorkflowKernelSweeperAndQueueTests
             """,
             conn))
         {
-            seedIntent.Parameters.AddWithValue(pendingInvId);
+            PgParamBuilder.For(seedIntent.Parameters).Uuid(pendingInvId);
             await seedIntent.ExecuteNonQueryAsync();
         }
 
@@ -155,7 +159,7 @@ public sealed class WorkflowKernelSweeperAndQueueTests
             """,
             conn))
         {
-            seedPending.Parameters.AddWithValue(pendingInvId);
+            PgParamBuilder.For(seedPending.Parameters).Uuid(pendingInvId);
             await seedPending.ExecuteNonQueryAsync();
         }
 
@@ -170,7 +174,7 @@ public sealed class WorkflowKernelSweeperAndQueueTests
             "DELETE FROM bifrost_allocation.workflow_pending WHERE tenant = 'tenant-p' AND invocation_id = $1",
             conn))
         {
-            clearPending.Parameters.AddWithValue(pendingInvId);
+            PgParamBuilder.For(clearPending.Parameters).Uuid(pendingInvId);
             await clearPending.ExecuteNonQueryAsync();
         }
 
@@ -198,37 +202,47 @@ public sealed class WorkflowKernelSweeperAndQueueTests
     {
         string baseConn = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN")!;
         await using var db = await PrivateKernelDatabase.CreateAsync(baseConn);
-        await using var dataSource = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         await InitializeKernelStoresAsync(dataSource);
         await ExecuteSqlAsync(
             dataSource,
             "INSERT INTO bifrost_allocation.pool (pool, active_count, workflow_capacity, workflow_tenant_capacity, virtual_policy) VALUES ('pool-a', 128, 1000, 1000, 'fifo:1')");
 
-        var scopes = new string[128];
-        await using (var conn = await dataSource.OpenConnectionAsync())
+        using var scopes = PooledUnnestColumn<string>.Rent(128);
+        await using (var connScope = await WorkflowConnectionScope.OpenAsync(dataSource))
         {
-            for (int i = 0; i < scopes.Length; i++)
+            var conn = connScope.Connection;
+            for (int i = 0; i < scopes.Count; i++)
             {
                 scopes[i] = $"snap-{i:D3}";
                 await InsertKernelRunWithSlotAsync(conn, "pool-a", "tenant-snap", scopes[i], $"eff-{i:D3}", expired: false, priorAttempt: 0);
             }
         }
 
-        await using var holder = await dataSource.OpenConnectionAsync();
+        await using var holderScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var holder = holderScope.Connection;
         await using var tx = await holder.BeginTransactionAsync();
         await using (var hold = new NpgsqlCommand("SELECT 1 FROM bifrost_server.workflow_run FOR UPDATE", holder, tx))
         {
             await hold.ExecuteNonQueryAsync();
         }
 
-        await using var reader = await dataSource.OpenConnectionAsync();
+        await using var readerScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var reader = readerScope.Connection;
+        using var tenants = PooledUnnestColumn<string>.Rent(scopes.Count);
+        using var names = PooledUnnestColumn<string>.Rent(scopes.Count);
+        using var versions = PooledUnnestColumn<int>.Rent(scopes.Count);
+        tenants.Span.Fill("tenant-snap");
+        names.Span.Fill("flow");
+        versions.Span.Fill(1);
         await using var cmd = new NpgsqlCommand(WorkflowKernel.ReadSnapshotsCallSql, reader);
-        cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, Enumerable.Repeat("tenant-snap", 128).ToArray());
-        cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, Enumerable.Repeat("flow", 128).ToArray());
-        cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Integer, Enumerable.Repeat(1, 128).ToArray());
-        cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, scopes);
-        cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, Array.Empty<string>());
-        cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Integer, 16777216);
+        PgParamBuilder.For(cmd.Parameters)
+            .Array(NpgsqlDbType.Text, tenants)
+            .Array(NpgsqlDbType.Text, names)
+            .Array(NpgsqlDbType.Integer, versions)
+            .Array(NpgsqlDbType.Text, scopes)
+            .TextArray(Array.Empty<string>())
+            .Int(16777216);
 
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ords = new List<int>();
@@ -249,23 +263,24 @@ public sealed class WorkflowKernelSweeperAndQueueTests
     private static async Task InitializeKernelStoresAsync(NpgsqlDataSource dataSource)
     {
         var allocator = new PostgresAllocator();
-        await using var conn = await dataSource.OpenConnectionAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var conn = connScope.Connection;
         await using (var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted))
         {
             await allocator.InitializeAsync(tx, CancellationToken.None);
-            await tx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx);
         }
 
         await using (var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted))
         {
             await SchemaMigrator.ApplyAsync("effects", SchemaMigrator.CurrentTarget("effects"), tx, CancellationToken.None);
-            await tx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx);
         }
 
         await using (var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted))
         {
             await SchemaMigrator.ApplyAsync("workflow", SchemaMigrator.CurrentTarget("workflow"), tx, CancellationToken.None);
-            await tx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx);
         }
     }
 
@@ -314,16 +329,17 @@ public sealed class WorkflowKernelSweeperAndQueueTests
             VALUES ($1, $5, $8, $9, 'flow', 1, $2, clock_timestamp())
             """,
             conn);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(scope);
-        cmd.Parameters.AddWithValue(runId);
-        cmd.Parameters.AddWithValue(effectScope);
-        cmd.Parameters.AddWithValue(workId);
-        cmd.Parameters.AddWithValue(leaseId);
-        cmd.Parameters.AddWithValue(priorAttempt);
-        cmd.Parameters.AddWithValue(invId);
-        cmd.Parameters.AddWithValue(pool);
-        cmd.Parameters.AddWithValue(expired);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(tenant)
+            .Text(scope)
+            .Uuid(runId)
+            .Text(effectScope)
+            .Uuid(workId)
+            .Uuid(leaseId)
+            .Int(priorAttempt)
+            .Uuid(invId)
+            .Text(pool)
+            .Bool(expired);
         await cmd.ExecuteNonQueryAsync();
     }
 
@@ -342,7 +358,7 @@ public sealed class WorkflowKernelSweeperAndQueueTests
         await using var cmd = CreateAdvanceStartCommand(conn, pool, tenant, scope, pendingPoolCap, pendingTenantCap, activePoolCap, activeTenantCap, maxDirect, queueDenied);
         await using var reader = await cmd.ExecuteReaderAsync();
         await Assert.That(await reader.ReadAsync()).IsTrue();
-        return !await reader.IsDBNullAsync(3);
+        return !PgRowReader.Over(reader).IsNull(3);
     }
 
     private static async Task<short> CallAdvanceStartKindAsync(
@@ -387,15 +403,16 @@ public sealed class WorkflowKernelSweeperAndQueueTests
                 $3::text, $4::int, $5::int, $6::int, $7::int, interval '1 minute', $8::int, $9::bool)
             """,
             conn);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(scope);
-        cmd.Parameters.AddWithValue(pool);
-        cmd.Parameters.AddWithValue(pendingPoolCap);
-        cmd.Parameters.AddWithValue(pendingTenantCap);
-        cmd.Parameters.AddWithValue(activePoolCap);
-        cmd.Parameters.AddWithValue(activeTenantCap);
-        cmd.Parameters.AddWithValue(maxDirect);
-        cmd.Parameters.AddWithValue(queueDenied);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(tenant)
+            .Text(scope)
+            .Text(pool)
+            .Int(pendingPoolCap)
+            .Int(pendingTenantCap)
+            .Int(activePoolCap)
+            .Int(activeTenantCap)
+            .Int(maxDirect)
+            .Bool(queueDenied);
         return cmd;
     }
 
@@ -444,9 +461,9 @@ public sealed class WorkflowKernelSweeperAndQueueTests
         {
             string dbName = $"bifrost_wk_{Guid.NewGuid():N}";
             var adminBuilder = new NpgsqlConnectionStringBuilder(baseConn) { Database = "postgres" };
-            await using (var conn = new NpgsqlConnection(adminBuilder.ConnectionString))
+            await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(adminBuilder.ConnectionString))
             {
-                await conn.OpenAsync();
+                var conn = connScope.Connection;
                 await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), conn);
                 await cmd.ExecuteNonQueryAsync();
             }
@@ -457,14 +474,11 @@ public sealed class WorkflowKernelSweeperAndQueueTests
 
         public async ValueTask DisposeAsync()
         {
-            using (var pooled = new NpgsqlConnection(this.ConnectionString))
-            {
-                NpgsqlConnection.ClearPool(pooled);
-            }
+            WorkflowConnectionScope.ClearPool(this.ConnectionString);
 
-            await using var conn = new NpgsqlConnection(this.adminConn);
-            await conn.OpenAsync();
-            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{this.dbName}\" WITH (FORCE)", conn);
+            await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.adminConn);
+            var conn = connScope.Connection;
+            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(this.dbName)} WITH (FORCE)", conn);
             await drop.ExecuteNonQueryAsync();
         }
     }
