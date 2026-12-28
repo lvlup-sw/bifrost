@@ -564,7 +564,6 @@ public sealed partial class ServerDeploymentRegistryTests
         await PublishAndActivateAsync(server.BaseUri, PortableProgram(
             SagaFlow(2, fails: false) + "," + Flow(
                 "plain-flow", "s0", Dispatch("s0", "s1", "finish", Result()), Dispatch("s1", "last", "finish", Result()), Dispatch("last", "finish", "finish", Result()))));
-        var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
         await RunAsync("plain-flow", "warm");
         await RunAsync("saga-flow", "warm");
 
@@ -579,8 +578,7 @@ public sealed partial class ServerDeploymentRegistryTests
         async Task<long> RunAsync(string workflow, string scope)
         {
             long before = PortableLaneCalls(counter);
-            await runtime.StartWorkflowAsync(PortableTenant, PortableStart(workflow, scope, count: 1));
-            await Assert.That((await AttachAsync(runtime, workflow, scope)).Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+            await RunCountedThreeStepsAsync(server, workflow, scope, initialCount: 1);
             return PortableLaneCalls(counter) - before;
         }
     }

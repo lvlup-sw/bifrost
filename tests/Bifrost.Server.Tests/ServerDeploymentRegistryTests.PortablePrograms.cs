@@ -11,6 +11,7 @@ using System.Text;
 using System.Text.Json;
 using Bifrost.Client;
 using Bifrost.Contracts.Generated;
+using Bifrost.Durable.Allocation;
 using Bifrost.Postgres;
 using Bifrost.Server.Sdk;
 using Bifrost.Services;
@@ -124,20 +125,13 @@ public sealed partial class ServerDeploymentRegistryTests
         var registry = server.App.Services.GetRequiredService<ServerDeploymentRegistry>();
         await registry.RegisterDeploymentAsync(PortableTenant, new ServerRegisterDeploymentRequest { DeploymentId = "dep-portable-chain", BaseUri = worker.BaseUri });
         await PublishAndActivateAsync(server.BaseUri, PortableProgram(ChainFlow()));
-        await runtime.StartWorkflowAsync(PortableTenant, PortableStart("chain-flow", "warm-up", count: 0));
-        using (var warm = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
-        {
-            await runtime.AttachWorkflowAsync(PortableTenant, "chain-flow", 1, "warm-up", warm.Token);
-        }
+        await RunCountedThreeStepsAsync(server, "chain-flow", "warm-up", initialCount: 0);
 
         long mark = counter.Exchanges;
         long lanes = PortableLaneCalls(counter);
         long snapshots = counter.Count("read_workflow_snapshots_v1(");
         long evaluations = runtime.RemoteBindingBatchCount;
-        await runtime.StartWorkflowAsync(PortableTenant, PortableStart("chain-flow", "counted", count: 0));
-        using var attach = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        var finished = await runtime.AttachWorkflowAsync(PortableTenant, "chain-flow", 1, "counted", attach.Token);
-        await Assert.That(finished!.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+        var finished = await RunCountedThreeStepsAsync(server, "chain-flow", "counted", initialCount: 0);
         await Assert.That(StateCount(finished)).IsEqualTo(3);
         string log = string.Join('\n', counter.Log.Skip((int)mark).Select(static line => line.Length <= 110 ? line : line[..110]));
         await Assert.That(PortableLaneCalls(counter) - lanes).IsEqualTo(4L).Because(log);
@@ -328,6 +322,24 @@ public sealed partial class ServerDeploymentRegistryTests
     ];
 
     private static long PortableLaneCalls(ExchangeCounter counter) => PortableLaneFunctions.Sum(counter.Count);
+
+    /// <summary>
+    /// Attach can see the terminal commit before Npgsql logs the final exchange. Wait for all three dispatches
+    /// before sampling the counter at either end of a measurement.
+    /// </summary>
+    private static async Task<ServerWorkflowSnapshot> RunCountedThreeStepsAsync(
+        RunningApp server, string workflow, string scope, int initialCount)
+    {
+        var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        var dispatcher = server.App.Services.GetRequiredKeyedService<PostgresWorkDispatcher>("default");
+        long target = dispatcher.CompletedCount + 3;
+        await runtime.StartWorkflowAsync(PortableTenant, PortableStart(workflow, scope, initialCount));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var finished = TestValue.Required(await runtime.AttachWorkflowAsync(PortableTenant, workflow, 1, scope, deadline.Token));
+        await Assert.That(finished.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+        _ = await ServerWorkflowRuntime.WaitForDispatcherCompletedCountAsync(dispatcher, target, deadline.Token);
+        return finished;
+    }
 
     /// <summary>The program host of <see cref="StartClientHostAsync"/>, with each statement of its data source counted.</summary>
     /// <param name="connectionString">The database.</param>

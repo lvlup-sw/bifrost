@@ -352,24 +352,16 @@ public sealed partial class ServerDeploymentRegistryTests
                 opts.EnableBackgroundRecovery = false;
                 opts.AddPool("side", 4);
             });
-        var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
         var registry = server.App.Services.GetRequiredService<ServerDeploymentRegistry>();
         await registry.RegisterDeploymentAsync(PortableTenant, new ServerRegisterDeploymentRequest { DeploymentId = "dep-single-pool", BaseUri = worker.BaseUri });
         await PublishAndActivateAsync(server.BaseUri, PortableProgram(ChainFlow()));
-        await runtime.StartWorkflowAsync(PortableTenant, PortableStart("chain-flow", "warm-up", count: 0));
-        using (var warm = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
-        {
-            await runtime.AttachWorkflowAsync(PortableTenant, "chain-flow", 1, "warm-up", warm.Token);
-        }
+        await RunCountedThreeStepsAsync(server, "chain-flow", "warm-up", initialCount: 0);
 
         long mark = counter.Exchanges;
         long lanes = PortableLaneCalls(counter);
         long snapshots = counter.Count("read_workflow_snapshots_v1(");
         long crossPool = counter.Count("hand_off_cross_pool_v1(");
-        await runtime.StartWorkflowAsync(PortableTenant, PortableStart("chain-flow", "counted", count: 0));
-        using var attach = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        var finished = await runtime.AttachWorkflowAsync(PortableTenant, "chain-flow", 1, "counted", attach.Token);
-        await Assert.That(finished!.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+        var finished = await RunCountedThreeStepsAsync(server, "chain-flow", "counted", initialCount: 0);
         await Assert.That(StateCount(finished)).IsEqualTo(3);
         string log = string.Join('\n', counter.Log.Skip((int)mark).Select(static line => line.Length <= 110 ? line : line[..110]));
         await Assert.That(PortableLaneCalls(counter) - lanes).IsEqualTo(4L).Because(log);
