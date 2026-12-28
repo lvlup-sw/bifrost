@@ -7,6 +7,7 @@
 using System.Data;
 using System.Data.Common;
 
+using Bifrost.Concurrency;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Durable.Workflow.Registry;
@@ -323,10 +324,10 @@ public static class DurableWorkflowRegistration
     internal static Func<IServiceProvider, NpgsqlDataSource> CreateManagedDataSourceFactory(string normalizedConnectionString) =>
         provider =>
         {
-            var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(normalizedConnectionString);
+            using var source = ResourceAcquisition.Own(BifrostNpgsqlDataSourceDefaults.CreatePooled(normalizedConnectionString));
             PostgresWakeNotifier.BindDedicatedListenerDataSource(
-                source, provider.GetRequiredKeyedService<NpgsqlDataSource>(ListenerDataSource));
-            return source;
+                source.Value, provider.GetRequiredKeyedService<NpgsqlDataSource>(ListenerDataSource));
+            return source.Transfer();
         };
 
     internal static Func<IServiceProvider, NpgsqlDataSource> PrepareConfiguredDataSourceFactory(
@@ -347,13 +348,14 @@ public static class DurableWorkflowRegistration
             });
         services.AddKeyedSingleton<NpgsqlDataSource>(
             ListenerDataSource,
-            (provider, _) => provider.GetRequiredKeyedService<ConfiguredWorkflowDataSources>(ListenerDataSource).Listener);
+            (provider, _) => provider.GetRequiredKeyedService<ConfiguredWorkflowDataSources>(ListenerDataSource).TakeListener());
         return provider =>
         {
-            var source = provider.GetRequiredKeyedService<ConfiguredWorkflowDataSources>(ListenerDataSource).Primary;
-            PostgresWakeNotifier.BindDedicatedListenerDataSource(
-                source, provider.GetRequiredKeyedService<NpgsqlDataSource>(ListenerDataSource));
-            return source;
+            var configured = provider.GetRequiredKeyedService<ConfiguredWorkflowDataSources>(ListenerDataSource);
+            var listener = provider.GetRequiredKeyedService<NpgsqlDataSource>(ListenerDataSource);
+            using var source = ResourceAcquisition.Own(configured.TakePrimary());
+            PostgresWakeNotifier.BindDedicatedListenerDataSource(source.Value, listener);
+            return source.Transfer();
         };
     }
 
@@ -624,19 +626,35 @@ public static class DurableWorkflowRegistration
             this.transport?.StopAsync(cancellationToken) ?? Task.CompletedTask;
     }
 
-    private sealed class ConfiguredWorkflowDataSources
+    /// <summary>
+    /// Builds both sources with one user configuration callback. A keyed singleton takes ownership
+    /// on first resolution. The container disposes this holder to release any unresolved source.
+    /// </summary>
+    private sealed class ConfiguredWorkflowDataSources : IDisposable
     {
+        private NpgsqlDataSource? primary;
+        private NpgsqlDataSource? listener;
+
         public ConfiguredWorkflowDataSources(NpgsqlDataSourceBuilder builder)
         {
-            this.Primary = BifrostNpgsqlDataSourceDefaults.BuildConfigured(builder);
+            using var setup = ResourceAcquisition.Own(BifrostNpgsqlDataSourceDefaults.BuildConfigured(builder));
             builder.ConnectionStringBuilder.Pooling = false;
             builder.ConnectionStringBuilder.NoResetOnClose = false;
             builder.ConnectionStringBuilder.MaxAutoPrepare = 0;
-            this.Listener = BifrostNpgsqlDataSourceDefaults.BuildConfigured(builder);
+            this.listener = BifrostNpgsqlDataSourceDefaults.BuildConfigured(builder);
+            this.primary = setup.Transfer();
         }
 
-        public NpgsqlDataSource Primary { get; }
+        internal NpgsqlDataSource TakePrimary() => Interlocked.Exchange(ref this.primary, null)
+            ?? throw new InvalidOperationException("The primary workflow data source was already resolved.");
 
-        public NpgsqlDataSource Listener { get; }
+        internal NpgsqlDataSource TakeListener() => Interlocked.Exchange(ref this.listener, null)
+            ?? throw new InvalidOperationException("The workflow listener data source was already resolved.");
+
+        public void Dispose()
+        {
+            using var unusedPrimary = Interlocked.Exchange(ref this.primary, null);
+            using var unusedListener = Interlocked.Exchange(ref this.listener, null);
+        }
     }
 }
