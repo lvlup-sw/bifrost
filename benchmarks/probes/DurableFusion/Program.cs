@@ -788,7 +788,6 @@ public static class Program
 
             for (int i = -4; i < iterations; i++)
             {
-                this.server.SetEmptyGrantWaiter();
                 await using var dispatcher = new PostgresWorkDispatcher(
                     this.dataSource,
                     Pool,
@@ -804,9 +803,25 @@ public static class Program
                         PollDelay = pollDelay,
                     });
 
-                var runTask = dispatcher.RunUntilCompletedAsync(1);
-                await this.server.WaitUntilIdleGrantObservedAsync();
-                await Task.Delay(2);
+                var notifier = dispatcher.ActiveWakeNotifier as PostgresWakeNotifier
+                    ?? throw new InvalidOperationException("The wake probe requires the PostgreSQL notifier.");
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                Task<long> runTask;
+                await using (var startup = notifier.AcquireScope())
+                {
+                    await notifier.WaitUntilListeningOrDisabledAsync(TimeSpan.FromSeconds(5), timeout.Token);
+                    if (!notifier.IsListening)
+                    {
+                        throw new InvalidOperationException("The wake probe did not establish LISTEN.");
+                    }
+
+                    var idle = this.server.ExpectEmptyGrantResponse();
+                    runTask = dispatcher.RunUntilCompletedAsync(1, timeout.Token);
+                    if (await Task.WhenAny(runTask, idle) == runTask)
+                    {
+                        throw new InvalidOperationException($"Dispatcher completed {await runTask} grants before the wake.");
+                    }
+                }
 
                 long allocBefore = GC.GetTotalAllocatedBytes(precise: true);
                 long wakeStart = Stopwatch.GetTimestamp();
@@ -1110,7 +1125,7 @@ public static class Program
         private readonly ConcurrentDictionary<NetworkStream, SemaphoreSlim> listeningClients = new();
         private long queryRoundTrips;
         private int remainingBatchGrants;
-        private TaskCompletionSource<bool>? emptyGrantObserved;
+        private EmptyGrantResponse? emptyGrant;
 
         public FusionPgWireServer(string directory, Guid sampleInvocationId, Guid sampleWorkId, DateTimeOffset sampleDeadline)
         {
@@ -1154,14 +1169,35 @@ public static class Program
             return leaseId;
         }
 
-        public void SetEmptyGrantWaiter()
+        // An Execute message builds the empty result. Only Sync sends that result back to the dispatcher.
+        // Match the issuing connection so another session's Sync cannot start the timer.
+        private sealed class EmptyGrantResponse
         {
-            Volatile.Write(ref this.remainingBatchGrants, 0);
-            Volatile.Write(ref this.emptyGrantObserved, new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously));
+            public TaskCompletionSource Written { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public NetworkStream? Connection { get; set; }
         }
 
-        public Task WaitUntilIdleGrantObservedAsync() =>
-            Volatile.Read(ref this.emptyGrantObserved)?.Task ?? Task.CompletedTask;
+        public Task ExpectEmptyGrantResponse()
+        {
+            var response = new EmptyGrantResponse();
+            Volatile.Write(ref this.remainingBatchGrants, 0);
+            Volatile.Write(ref this.emptyGrant, response);
+            return response.Written.Task;
+        }
+
+        private void SignalEmptyGrantWritten(NetworkStream stream)
+        {
+            var response = Volatile.Read(ref this.emptyGrant);
+            if (response is null || response.Connection != stream)
+            {
+                return;
+            }
+
+            if (Interlocked.CompareExchange(ref this.emptyGrant, null, response) == response)
+            {
+                response.Written.TrySetResult();
+            }
+        }
 
         public void EnqueueBatchGrantsAndNotify(int count, string pool)
         {
@@ -1362,6 +1398,7 @@ public static class Program
                     WriteReady(outBuf, txState);
                     Interlocked.Increment(ref this.queryRoundTrips);
                     await SendSynchronizedAsync(stream, writeGate, outBuf, ct);
+                    this.SignalEmptyGrantWritten(stream);
                     outBuf.Clear();
                     return txState;
                 default:
@@ -1563,7 +1600,7 @@ public static class Program
                 int granted = this.TakeBatchGrants(wanted);
                 if (granted == 0)
                 {
-                    Volatile.Read(ref this.emptyGrantObserved)?.TrySetResult(true);
+                    Volatile.Read(ref this.emptyGrant)?.Connection = stream;
                     return new RowSpec(oids, [], "SELECT 0");
                 }
 
