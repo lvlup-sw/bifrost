@@ -8,7 +8,6 @@ using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Execution;
 using Bifrost.Postgres;
 using Npgsql;
-using NpgsqlTypes;
 
 namespace Bifrost.Server;
 
@@ -36,36 +35,38 @@ internal sealed partial class ServerWorkflowStore
         CancellationToken cancellationToken)
     {
         await using var cmd = new NpgsqlCommand(WorkflowKernel.RegisterWaitCallSql, transaction.Connection, transaction);
-        AddWaitScalar(cmd, NpgsqlDbType.Text, string.Empty);
-        AddWaitScalar(cmd, NpgsqlDbType.Text, tenant);
-        AddWaitScalar(cmd, NpgsqlDbType.Text, workflowName);
-        AddWaitScalar(cmd, NpgsqlDbType.Integer, workflowVersion);
-        AddWaitScalar(cmd, NpgsqlDbType.Text, scope);
-        AddWaitScalar(cmd, NpgsqlDbType.Bigint, generation);
-        AddWaitScalar(cmd, NpgsqlDbType.Integer, revision);
-        AddWaitScalar(cmd, NpgsqlDbType.Uuid, null);
-        AddWaitScalar(cmd, NpgsqlDbType.Uuid, null);
-        AddWaitScalar(cmd, NpgsqlDbType.Smallint, wait.Kind);
-        AddWaitScalar(cmd, NpgsqlDbType.Uuid, wait.Visit.Value);
-        AddWaitScalar(cmd, NpgsqlDbType.Text, nodeKey);
-        AddWaitScalar(cmd, NpgsqlDbType.Text, stateJson);
-        AddWaitScalar(cmd, NpgsqlDbType.Text, loopsJson);
-        AddWaitScalar(cmd, NpgsqlDbType.Text, string.Empty);
-        AddWaitScalar(cmd, NpgsqlDbType.Text, defaultPool);
-        AddWaitScalar(cmd, NpgsqlDbType.Interval, wait.Deadline?.Delay);
-        AddWaitScalar(cmd, NpgsqlDbType.TimestampTz, wait.Deadline?.Instant?.ToUniversalTime());
-        AddWaitScalar(cmd, NpgsqlDbType.Uuid, wait.WakeToken?.Value);
-        AddWaitScalar(cmd, NpgsqlDbType.Text, wait.SignalName);
-        AddWaitScalar(cmd, NpgsqlDbType.Text, wait.PayloadSchema);
-        AddWaitScalar(cmd, NpgsqlDbType.Text, wait.RequiredGrant);
-        AddWaitScalar(cmd, NpgsqlDbType.Text, wait.Prompt);
-        AddWaitScalar(cmd, NpgsqlDbType.Boolean, true);
-        AddWaitScalar(cmd, NpgsqlDbType.Boolean, true);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(string.Empty)
+            .Text(tenant)
+            .Text(workflowName)
+            .Int(workflowVersion)
+            .Text(scope)
+            .BigInt(generation)
+            .Int(revision)
+            .Uuid(null)
+            .Uuid(null)
+            .SmallInt(wait.Kind)
+            .Uuid(wait.Visit.Value)
+            .Text(nodeKey)
+            .Text(stateJson)
+            .Text(loopsJson)
+            .Text(string.Empty)
+            .Text(defaultPool)
+            .Interval(wait.Deadline?.Delay)
+            .TimestampTz(wait.Deadline?.Instant?.ToUniversalTime())
+            .Uuid(wait.WakeToken?.Value)
+            .Text(wait.SignalName)
+            .Text(wait.PayloadSchema)
+            .Text(wait.RequiredGrant)
+            .Text(wait.Prompt)
+            .Bool(true)
+            .Bool(true);
         using var columns = PooledUnnestBatch.Open();
         new WorkflowKernel.KernelSideArrays().AddTo(cmd, columns);
-        AddWaitScalar(cmd, NpgsqlDbType.Text, null);
-        AddWaitScalar(cmd, NpgsqlDbType.Bigint, null);
-        AddWaitScalar(cmd, NpgsqlDbType.Uuid, null);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(null)
+            .BigInt(null)
+            .Uuid(null);
 
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken) || reader.GetInt16(0) != (short)WorkflowKernel.WaitInputCode.Applied)
@@ -362,9 +363,6 @@ internal sealed partial class ServerWorkflowStore
             PgRowReader.Over(reader).StringOrNull(2),
             reader.GetString(3));
     }
-
-    private static void AddWaitScalar(NpgsqlCommand cmd, NpgsqlDbType type, object? value) =>
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = type, Value = value ?? DBNull.Value });
 
     internal readonly record struct SavedApprovalDecision(
         Guid DecisionId,

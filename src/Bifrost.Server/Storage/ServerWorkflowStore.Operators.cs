@@ -6,7 +6,6 @@
 
 using Bifrost.Postgres;
 using Npgsql;
-using NpgsqlTypes;
 
 namespace Bifrost.Server;
 
@@ -131,10 +130,10 @@ internal sealed partial class ServerWorkflowStore
             .Int(newRevision)
             .Text(targetDeploymentId)
             .Text(targetGraphDigest)
-            .Text(nextStatus.ToString());
-        updateCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)nextNode ?? DBNull.Value });
-        updateCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = string.IsNullOrWhiteSpace(nextNode) ? DBNull.Value : effectScope });
-        updateCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Jsonb, Value = (object?)stagedJson ?? DBNull.Value });
+            .Text(nextStatus.ToString())
+            .Text(nextNode)
+            .Text(string.IsNullOrWhiteSpace(nextNode) ? null : effectScope)
+            .Jsonb(stagedJson);
         return await updateCmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -202,8 +201,8 @@ internal sealed partial class ServerWorkflowStore
             .Text(targetGraphDigest)
             .Text(nextStatus.ToString())
             .Text(restoredNode)
-            .Text(effectScope);
-        updateCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Jsonb, Value = (object?)restoredStagedJson ?? DBNull.Value });
+            .Text(effectScope)
+            .Jsonb(restoredStagedJson);
         return await updateCmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -344,15 +343,14 @@ internal sealed partial class ServerWorkflowStore
             .Text(workflowName)
             .Int(workflowVersion)
             .Text(scope)
-            .Text(action);
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)actor ?? DBNull.Value });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)reason ?? DBNull.Value });
-        PgParamBuilder.For(cmd.Parameters)
+            .Text(action)
+            .Text(actor)
+            .Text(reason)
             .BigInt(priorGeneration)
             .BigInt(newGeneration)
-            .Int(revision);
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)targetNode ?? DBNull.Value });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)targetDeploymentId ?? DBNull.Value });
+            .Int(revision)
+            .Text(targetNode)
+            .Text(targetDeploymentId);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 }

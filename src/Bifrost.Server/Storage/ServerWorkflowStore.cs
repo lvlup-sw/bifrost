@@ -12,7 +12,6 @@ using Bifrost.Execution;
 using Bifrost.Postgres;
 using Bifrost.Services;
 using Npgsql;
-using NpgsqlTypes;
 
 namespace Bifrost.Server;
 
@@ -77,8 +76,6 @@ internal sealed partial class ServerWorkflowStore
         bool relaxedExplicit = topology?.ExplicitSizing ?? false;
         int relaxedStripes = topology?.StripeCount ?? 0;
         string? virtualPolicy = string.IsNullOrEmpty(poolLimits.OrderingIdentity) ? null : poolLimits.OrderingIdentity;
-        object fairnessPending = poolLimits.FairnessKey is { } fkPending ? fkPending.Pending : DBNull.Value;
-        object fairnessConcurrency = poolLimits.FairnessKey is { } fkConc ? fkConc.Concurrency : DBNull.Value;
 
         await using var poolSeed = new NpgsqlCommand(
             """
@@ -101,15 +98,14 @@ internal sealed partial class ServerWorkflowStore
         PgParamBuilder.For(poolSeed.Parameters)
             .Text(pool)
             .Int(pendingCapacity)
-            .Int(tenantPendingCapacity);
-        poolSeed.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)virtualPolicy ?? DBNull.Value });
-        PgParamBuilder.For(poolSeed.Parameters)
+            .Int(tenantPendingCapacity)
+            .Text(virtualPolicy)
             .Int(relaxedVersion)
             .Int(relaxedSizingInput)
             .Bool(relaxedExplicit)
-            .Int(relaxedStripes);
-        poolSeed.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = fairnessPending });
-        poolSeed.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = fairnessConcurrency });
+            .Int(relaxedStripes)
+            .Int(poolLimits.FairnessKey?.Pending)
+            .Int(poolLimits.FairnessKey?.Concurrency);
         if (await poolSeed.ExecuteNonQueryAsync(cancellationToken) != 0)
         {
             return;
@@ -163,8 +159,8 @@ internal sealed partial class ServerWorkflowStore
             .Text(jobScope)
             .Text(pool)
             .Text(operationKey)
-            .Bytea(expectedFingerprint);
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)fairnessKey ?? DBNull.Value });
+            .Bytea(expectedFingerprint)
+            .Text(fairnessKey);
         return await cmd.ExecuteScalarAsync(cancellationToken) is true;
     }
 
@@ -596,8 +592,8 @@ internal sealed partial class ServerWorkflowStore
         PgParamBuilder.For(cmd.Parameters)
             .Text(workflow.Name)
             .Int(workflow.Version)
-            .Int(maxRuns);
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)tenant ?? DBNull.Value });
+            .Int(maxRuns)
+            .Text(tenant);
 
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -633,8 +629,9 @@ internal sealed partial class ServerWorkflowStore
             ON CONFLICT (tenant, scope) DO NOTHING
             """,
             conn);
-        cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = tenant });
-        PgParamBuilder.For(cmd.Parameters).TextArray(scopes);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(tenant)
+            .TextArray(scopes);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -696,9 +693,9 @@ internal sealed partial class ServerWorkflowStore
             .Uuid(runId)
             .Text(deploymentId)
             .Text(graphDigest)
-            .Text(status.ToString());
-        insertCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)nextNode ?? DBNull.Value });
-        insertCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)operationKey ?? DBNull.Value });
+            .Text(status.ToString())
+            .Text(nextNode)
+            .Text(operationKey);
         return await insertCmd.ExecuteNonQueryAsync(cancellationToken) == 1;
     }
 
@@ -898,13 +895,12 @@ internal sealed partial class ServerWorkflowStore
         PgParamBuilder.For(cmd.Parameters)
             .Uuid(runId)
             .Int(revision)
-            .BigInt(generation);
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)nodeKey ?? DBNull.Value });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)effectScope ?? DBNull.Value });
-        PgParamBuilder.For(cmd.Parameters)
+            .BigInt(generation)
+            .Text(nodeKey)
+            .Text(effectScope)
             .Text(stateJson)
-            .Text(loopsJson);
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Jsonb, Value = (object?)stagedJson ?? DBNull.Value });
+            .Text(loopsJson)
+            .Jsonb(stagedJson);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -1123,8 +1119,8 @@ internal sealed partial class ServerWorkflowStore
             LIMIT $3
             """,
             conn);
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)tenant ?? DBNull.Value });
         PgParamBuilder.For(cmd.Parameters)
+            .Text(tenant)
             .Bool(includeResolved)
             .Int(maxApprovals);
 

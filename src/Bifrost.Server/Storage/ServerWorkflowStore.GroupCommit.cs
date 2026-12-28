@@ -327,21 +327,22 @@ internal sealed partial class ServerWorkflowStore
                 await using var connScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
                 var conn = connScope.Connection;
                 await using var cmd = new NpgsqlCommand(TryClaimSingleFifoSql, conn);
-                cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
-                cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = request.Tenant });
-                cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = request.Scope });
-                cmd.Parameters.Add(new NpgsqlParameter<long> { NpgsqlDbType = NpgsqlDbType.Bigint, TypedValue = request.Generation });
-                cmd.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = request.InvocationId });
-                cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = request.OperationKey });
-                cmd.Parameters.Add(new NpgsqlParameter<byte[]> { NpgsqlDbType = NpgsqlDbType.Bytea, TypedValue = fingerprint });
-                cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = request.Payload });
-                cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = pendingLimits.Pool });
-                cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = pendingLimits.PerTenant });
-                cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = poolCap });
-                cmd.Parameters.Add(new NpgsqlParameter<DateTime> { NpgsqlDbType = NpgsqlDbType.TimestampTz, TypedValue = DateTime.SpecifyKind(request.Deadline.UtcDateTime, DateTimeKind.Utc) });
-                cmd.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = workId });
-                cmd.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = leaseId });
-                cmd.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = leaseDuration });
+                PgParamBuilder.For(cmd.Parameters)
+                    .Text(pool)
+                    .Text(request.Tenant)
+                    .Text(request.Scope)
+                    .BigInt(request.Generation)
+                    .Uuid(request.InvocationId)
+                    .Text(request.OperationKey)
+                    .Bytea(fingerprint)
+                    .Text(request.Payload)
+                    .Int(pendingLimits.Pool)
+                    .Int(pendingLimits.PerTenant)
+                    .Int(poolCap)
+                    .TimestampTz(DateTime.SpecifyKind(request.Deadline.UtcDateTime, DateTimeKind.Utc))
+                    .Uuid(workId)
+                    .Uuid(leaseId)
+                    .Interval(leaseDuration);
 
                 object? scalar = await cmd.ExecuteScalarAsync(cancellationToken);
                 return scalar switch
@@ -369,10 +370,11 @@ internal sealed partial class ServerWorkflowStore
                 await using var connScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
                 var conn = connScope.Connection;
                 await using var cmd = new NpgsqlCommand(CompleteSingleFifoSucceededSql, conn);
-                cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = tenant });
-                cmd.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = workId });
-                cmd.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = leaseId });
-                cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = resultReference });
+                PgParamBuilder.For(cmd.Parameters)
+                    .Text(tenant)
+                    .Uuid(workId)
+                    .Uuid(leaseId)
+                    .Text(resultReference);
                 object? scalar = await cmd.ExecuteScalarAsync(cancellationToken);
                 return scalar is int applied && applied == 1;
             }
@@ -528,37 +530,22 @@ internal sealed partial class ServerWorkflowStore
 
             protected override void BindParameters(NpgsqlCommand cmd)
             {
-                this.poolParam = new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = string.Empty };
-                this.tenantParam = new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = string.Empty };
-                this.scopeParam = new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = string.Empty };
-                this.genParam = new NpgsqlParameter<long> { NpgsqlDbType = NpgsqlDbType.Bigint, TypedValue = 1L };
-                this.invParam = new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = Guid.Empty };
-                this.opKeyParam = new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = string.Empty };
-                this.fpParam = new NpgsqlParameter<byte[]> { NpgsqlDbType = NpgsqlDbType.Bytea, TypedValue = [] };
-                this.payloadParam = new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = string.Empty };
-                this.wfCapParam = new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = 1 };
-                this.wfTenantCapParam = new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = 1 };
-                this.poolCapParam = new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = 1 };
-                this.deadlineParam = new NpgsqlParameter<DateTime> { NpgsqlDbType = NpgsqlDbType.TimestampTz, TypedValue = DateTime.UtcNow };
-                this.workIdParam = new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = Guid.Empty };
-                this.leaseIdParam = new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = Guid.Empty };
-                this.leaseDurParam = new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = TimeSpan.FromMinutes(1) };
-
-                cmd.Parameters.Add(this.poolParam);
-                cmd.Parameters.Add(this.tenantParam);
-                cmd.Parameters.Add(this.scopeParam);
-                cmd.Parameters.Add(this.genParam);
-                cmd.Parameters.Add(this.invParam);
-                cmd.Parameters.Add(this.opKeyParam);
-                cmd.Parameters.Add(this.fpParam);
-                cmd.Parameters.Add(this.payloadParam);
-                cmd.Parameters.Add(this.wfCapParam);
-                cmd.Parameters.Add(this.wfTenantCapParam);
-                cmd.Parameters.Add(this.poolCapParam);
-                cmd.Parameters.Add(this.deadlineParam);
-                cmd.Parameters.Add(this.workIdParam);
-                cmd.Parameters.Add(this.leaseIdParam);
-                cmd.Parameters.Add(this.leaseDurParam);
+                var parameters = PgParamBuilder.For(cmd.Parameters);
+                this.poolParam = parameters.AddReusable(NpgsqlDbType.Text, string.Empty);
+                this.tenantParam = parameters.AddReusable(NpgsqlDbType.Text, string.Empty);
+                this.scopeParam = parameters.AddReusable(NpgsqlDbType.Text, string.Empty);
+                this.genParam = parameters.AddReusable(NpgsqlDbType.Bigint, 1L);
+                this.invParam = parameters.AddReusable(NpgsqlDbType.Uuid, Guid.Empty);
+                this.opKeyParam = parameters.AddReusable(NpgsqlDbType.Text, string.Empty);
+                this.fpParam = parameters.AddReusable<byte[]>(NpgsqlDbType.Bytea, []);
+                this.payloadParam = parameters.AddReusable(NpgsqlDbType.Text, string.Empty);
+                this.wfCapParam = parameters.AddReusable(NpgsqlDbType.Integer, 1);
+                this.wfTenantCapParam = parameters.AddReusable(NpgsqlDbType.Integer, 1);
+                this.poolCapParam = parameters.AddReusable(NpgsqlDbType.Integer, 1);
+                this.deadlineParam = parameters.AddReusable(NpgsqlDbType.TimestampTz, DateTime.UtcNow);
+                this.workIdParam = parameters.AddReusable(NpgsqlDbType.Uuid, Guid.Empty);
+                this.leaseIdParam = parameters.AddReusable(NpgsqlDbType.Uuid, Guid.Empty);
+                this.leaseDurParam = parameters.AddReusable(NpgsqlDbType.Interval, TimeSpan.FromMinutes(1));
             }
         }
 
@@ -610,14 +597,11 @@ internal sealed partial class ServerWorkflowStore
 
             protected override void BindParameters(NpgsqlCommand cmd)
             {
-                this.tenantParam = new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = string.Empty };
-                this.workIdParam = new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = Guid.Empty };
-                this.leaseIdParam = new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = Guid.Empty };
-                this.resultParam = new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = string.Empty };
-                cmd.Parameters.Add(this.tenantParam);
-                cmd.Parameters.Add(this.workIdParam);
-                cmd.Parameters.Add(this.leaseIdParam);
-                cmd.Parameters.Add(this.resultParam);
+                var parameters = PgParamBuilder.For(cmd.Parameters);
+                this.tenantParam = parameters.AddReusable(NpgsqlDbType.Text, string.Empty);
+                this.workIdParam = parameters.AddReusable(NpgsqlDbType.Uuid, Guid.Empty);
+                this.leaseIdParam = parameters.AddReusable(NpgsqlDbType.Uuid, Guid.Empty);
+                this.resultParam = parameters.AddReusable(NpgsqlDbType.Text, string.Empty);
             }
         }
     }
