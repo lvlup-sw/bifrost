@@ -43,7 +43,7 @@ export interface HostControllerOptions {
   enabled(): boolean;
   /** Serializes all storage and alarm mutations. I/O outside storage runs after commit. */
   transaction<T>(operation: (tx: ControllerTransaction) => Promise<T>): Promise<T>;
-  /** Uses a new uncached primary snapshot, including after every alarm. */
+  /** Uses a new uncached primary snapshot, including after every alarm. It must settle: later probes join the one in flight. */
   readWakePlan(): Promise<WakePlan>;
   /** Reports physical process presence, including startup and final drain. */
   running(): boolean;
@@ -82,7 +82,10 @@ export interface HostController {
   isCurrent(generation: string): Promise<boolean>;
   /** A fresh ticket from a resumed live process abandons any lost acknowledgement. */
   ticket(generation: string): Promise<string | null>;
-  /** Records a stop and the wake relative to ticket issuance to include return transit. */
+  /**
+   * Records a stop and the wake relative to ticket issuance to include return transit. A repeat of a
+   * committed stop returns the original decision, also after the kill switch turned off.
+   */
   suspend(generation: string, ticket: string, wakeAfterMs: number | null): Promise<boolean>;
   /** Fences a process exit and requests immediate reconciliation. */
   exited(generation: string): Promise<void>;
@@ -405,15 +408,10 @@ export function createHostController(options: HostControllerOptions): HostContro
     suspend(generation, ticket, wakeAfterMs) {
       const duration = wakeAfterMs === null ? null : delay(wakeAfterMs);
       return transaction(async (tx, state) => {
-        if (
-          !enabled() ||
-          !running() ||
-          state.generation !== generation ||
-          state.ticket === null ||
-          state.ticket.id !== ticket
-        )
+        if (state.generation !== generation || state.ticket === null || state.ticket.id !== ticket)
           return false;
         if (state.phase === "stopping") return state.ticket.delay === duration;
+        if (!enabled() || !running()) return false;
         if (state.phase !== "running" || state.pending !== 0 || duration === 0) {
           state.ticket = null;
           return false;

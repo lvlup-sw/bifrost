@@ -1744,6 +1744,7 @@ public sealed partial class ServerWorkflowRuntime
                     InputUtf8 = ReadOnlyMemory<byte>.Empty,
                     ResultSchema = contract?.ResultSchemaId ?? "bifrost.json",
                     ExecutionDeadline = currentLease.ExpiresAt,
+                    ExecutionBudget = this.options.StepLeaseDuration,
                     ExpectedRunRevision = currentPayload.ContinuationContext?.ExpectedRunRevision,
                 };
 

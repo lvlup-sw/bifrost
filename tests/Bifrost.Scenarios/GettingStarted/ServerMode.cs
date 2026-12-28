@@ -32,8 +32,13 @@ internal static class ServerMode
         ReadOnlyMemory<byte> leaseKey, ReadOnlyMemory<byte> transportKey)
     {
         #region embedded-fetch-binding
-        var binding = new FetchHandlerBinding(
-            new Uri("http://lookup.internal"), "orders", "order-status", [lookup]);
+        var binding = new FetchHandlerBinding
+        {
+            Address = new Uri("http://lookup.internal"),
+            Tenant = "orders",
+            DeploymentName = "order-status",
+            Jobs = [lookup],
+        };
         builder.Services.AddBifrostFetchHandlers(binding, options =>
         {
             options.LeaseSigningKey = leaseKey;

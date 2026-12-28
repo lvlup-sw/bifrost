@@ -645,9 +645,7 @@ public sealed partial class DurableCoordinator
             if (transactions.ManagedGate is { } gate)
             {
                 var epoch = gate.CurrentEpoch ?? throw new RecoveryGateException("The managed host has no writer epoch.");
-                await using var permit = await gate.EnterAsync(epoch, new RecoveryScope(run.Tenant, run.Scope),
-                    RecoveryMutation.Ingress, deliveryId, cancellationToken);
-                await ManagedRecoveryRuntimeGate.StageAsync(transaction, epoch, cancellationToken);
+                await using var permit = await gate.EnterStagedAsync(transaction, epoch, cancellationToken);
             }
 
             await EmbeddedWorkflowKernelStore.AcquireDeliveryLockAsync(conn, transaction, deliveryId, cancellationToken);

@@ -466,7 +466,8 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         if (fetch is null) return await InvokeAsync(cancellationToken);
 
         cancellationToken.ThrowIfCancellationRequested();
-        var remaining = request.ExecutionDeadline - this.SessionClock.GetUtcNow();
+        long startedAt = this.SessionClock.GetTimestamp();
+        var remaining = request.ExecutionBudget ?? (request.ExecutionDeadline - this.SessionClock.GetUtcNow());
         if (remaining > TimeSpan.Zero)
         {
             var limit = remaining < this.FetchTimeout ? remaining : this.FetchTimeout;
@@ -476,7 +477,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             {
                 var outcome = await InvokeAsync(linked.Token);
                 cancellationToken.ThrowIfCancellationRequested();
-                if (!deadline.IsCancellationRequested && this.SessionClock.GetUtcNow() < request.ExecutionDeadline)
+                if (!deadline.IsCancellationRequested && this.SessionClock.GetElapsedTime(startedAt) < limit)
                     return outcome;
             }
             catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)

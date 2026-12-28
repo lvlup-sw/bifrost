@@ -62,11 +62,12 @@ SELECT :'calendar' <> '' AS scheduled \gset
 \endif
 
 SET LOCAL ROLE :"owner";
+-- pg_temp comes last on purpose. Unnamed, it is searched first, and a caller's temporary table could shadow a catalog.
 -- A fixed deployment and a single text column. The login cannot choose pools or read row contents.
 SELECT format(
     'CREATE OR REPLACE FUNCTION bifrost_probe.read_wake_plan_v1()
         RETURNS TABLE(wake_after_ms text)
-        LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog AS %L',
+        LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS %L',
     format($body$
         DECLARE
             sampled timestamptz;

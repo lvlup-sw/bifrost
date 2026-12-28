@@ -105,6 +105,31 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
         throw await this.RefuseStaleAsync(epoch, cancellationToken);
     }
 
+    /// <summary>
+    /// Registers a mutation in the transaction of a caller and stages its epoch there. Every check runs on the connection of
+    /// the caller. A caller that holds the last connection of its pool would otherwise wait for a second one that never comes.
+    /// </summary>
+    /// <remarks>A refusal does not renew the epoch, because the open transaction can hold the epoch row. The next call outside it does.</remarks>
+    internal async ValueTask<IRecoveryMutationPermit> EnterStagedAsync(NpgsqlTransaction transaction, RecoveryEpoch epoch,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(transaction);
+        ArgumentNullException.ThrowIfNull(epoch);
+        await this.AdmitAsync(epoch, cancellationToken);
+        var permit = new ManagedPermit(this, epoch);
+        try
+        {
+            await StageAsync(transaction, epoch, cancellationToken);
+            await this.CheckGenerationAsync(transaction, epoch, cancellationToken);
+            return permit;
+        }
+        catch
+        {
+            permit.Release();
+            throw;
+        }
+    }
+
     /// <summary>Checks that an external send prepared under the epoch may go out now. Returns whether the restore mark is set.</summary>
     internal async Task<bool> VerifySendAsync(RecoveryEpoch epoch, CancellationToken cancellationToken)
     {

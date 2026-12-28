@@ -21,8 +21,13 @@ A `FetchHandlerBinding` pins the origin, tenant, deployment, capabilities and ty
 
 <!-- snippet: embedded-fetch-binding -->
 ```csharp
-var binding = new FetchHandlerBinding(
-    new Uri("http://lookup.internal"), "orders", "order-status", [lookup]);
+var binding = new FetchHandlerBinding
+{
+    Address = new Uri("http://lookup.internal"),
+    Tenant = "orders",
+    DeploymentName = "order-status",
+    Jobs = [lookup],
+};
 builder.Services.AddBifrostFetchHandlers(binding, options =>
 {
     options.LeaseSigningKey = leaseKey;
@@ -31,7 +36,7 @@ builder.Services.AddBifrostFetchHandlers(binding, options =>
 });
 ```
 
-Use HTTP only with a private, intercepted origin. Use HTTPS over a network. Use a separate direct pool for embedded, idempotent jobs. Startup checks every matching physical route, including retained versions and supervision required by siblings. A recovery session, a supervised pool or a callback binding disqualifies that route. Keep external writes in supervised .NET handlers. Signed memo and effect callbacks require Bifrost Server with `callbacks: true` and a private binding to the same host that owns the current stream. The embedded kernel has a different lease and recovery protocol.
+Use HTTP only with a private, intercepted origin. Use HTTPS over a network. Use a separate direct pool for embedded, idempotent jobs. Startup checks every matching physical route, including retained versions and supervision required by siblings. A recovery session, a supervised pool or a callback binding disqualifies that route. Keep external writes in supervised .NET handlers. Signed memo and effect callbacks require Bifrost Server with `Callbacks = true` and a private binding to the same host that owns the current stream. The embedded kernel has a different lease and recovery protocol.
 
 Standalone jobs and batches use the request and result schemas of the Fetch deployment selected at admission. An explicit Fetch deployment must serve the requested job version. An unknown deployment, a quarantined registration or a mismatched version rejects the batch before any job is stored. The grant records the signed binding digest. If a fresh server cannot recover the same registration and contract, it sends the job to review and never invokes a fallback handler.
 

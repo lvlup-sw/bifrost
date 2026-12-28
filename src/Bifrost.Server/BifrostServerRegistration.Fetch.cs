@@ -72,7 +72,7 @@ public static partial class BifrostServerRegistration
             services.GetService<SupervisorPollingPolicy>() is null && services.GetService<ManualSupervisionMarker>() is not null;
         bool recovery = services.GetService<RecoveryRuntimeSession>() is not null;
         bool timed = DurableDispatchRoutes.IsKernelTimedRetriesEnabled(services);
-        foreach (var contract in binding.Contracts)
+        foreach (var contract in binding.Jobs)
         {
             var key = new VersionedKey(contract.JobName, contract.JobVersion);
             bool found = false;
@@ -93,6 +93,7 @@ public static partial class BifrostServerRegistration
         }
     }
 
+    /// <remarks>The host adds its web server last and so stops it first. The stop waits for the open attempts, so a stream that is open can still end.</remarks>
     private sealed class FetchDispatcher(
         IServiceProvider services, HttpClient client, FetchHandlerBinding binding, TimeSpan timeout, ServerStepStore store,
         ServerLeaseTokenCodec codec, InProcessStepExecutor? local, DurableWorkerDrain? drain, TimeProvider clock)
@@ -138,7 +139,8 @@ public static partial class BifrostServerRegistration
 
         public Task StartedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
-        public Task StoppingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task StoppingAsync(CancellationToken cancellationToken) =>
+            drain?.DrainActivitiesAsync(cancellationToken) ?? Task.CompletedTask;
 
         public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
