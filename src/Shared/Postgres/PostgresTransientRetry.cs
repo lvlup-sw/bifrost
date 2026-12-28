@@ -13,10 +13,12 @@ using System.Threading.Tasks;
 using Npgsql;
 #if BIFROST_SCHEMA_LOCAL
 using Bifrost.Schema.Conventions;
+using Bifrost.Schema.Transport;
 
 namespace Bifrost.Schema.Postgres;
 #else
 using Bifrost.Conventions;
+using Bifrost.Transport;
 
 namespace Bifrost.Postgres;
 #endif
@@ -318,18 +320,21 @@ internal struct PostgresTransientRetry
     private readonly TimeSpan initialBackoff;
     private readonly TimeSpan maxBackoff;
     private readonly TimeProvider timeProvider;
+    private readonly Random? random;
     private int attempt;
 
     private PostgresTransientRetry(
         int maxAttempts,
         TimeSpan initialBackoff,
         TimeSpan maxBackoff,
-        TimeProvider timeProvider)
+        TimeProvider timeProvider,
+        Random? random)
     {
         this.maxAttempts = maxAttempts;
         this.initialBackoff = initialBackoff;
         this.maxBackoff = maxBackoff;
         this.timeProvider = timeProvider;
+        this.random = random;
         this.attempt = 1;
     }
 
@@ -344,12 +349,14 @@ internal struct PostgresTransientRetry
     /// <param name="timeProvider">Optional clock provider (defaults to <see cref="TimeProvider.System"/>).</param>
     /// <param name="initialBackoff">Optional initial retry backoff window.</param>
     /// <param name="maxBackoff">Optional maximum retry backoff window.</param>
+    /// <param name="random">Optional source of retry jitter. Defaults to the shared generator.</param>
     /// <returns>A stack-allocated <see cref="PostgresTransientRetry"/> policy.</returns>
     public static PostgresTransientRetry Start(
         int maxAttempts = 4,
         TimeProvider? timeProvider = null,
         TimeSpan? initialBackoff = null,
-        TimeSpan? maxBackoff = null)
+        TimeSpan? maxBackoff = null,
+        Random? random = null)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(maxAttempts, 1);
         TimeSpan init = initialBackoff ?? DefaultInitialBackoff;
@@ -364,7 +371,7 @@ internal struct PostgresTransientRetry
             max = init;
         }
 
-        return new PostgresTransientRetry(maxAttempts, init, max, timeProvider ?? TimeProvider.System);
+        return new PostgresTransientRetry(maxAttempts, init, max, timeProvider ?? TimeProvider.System, random);
     }
 
     /// <summary>Determines whether <paramref name="sqlState"/> proves PostgreSQL aborted and rolled back the transaction.</summary>
@@ -429,12 +436,7 @@ internal struct PostgresTransientRetry
     {
         int retryNumber = this.attempt;
         this.attempt = retryNumber + 1;
-        int shifts = Math.Min(retryNumber - 1, 62);
-        TimeSpan window = this.initialBackoff.Ticks > (this.maxBackoff.Ticks >> shifts)
-            ? this.maxBackoff
-            : TimeSpan.FromTicks(this.initialBackoff.Ticks << shifts);
-        long jitterTicks = Random.Shared.NextInt64(Math.Max(1L, window.Ticks));
-        TimeSpan delay = TimeSpan.FromTicks(jitterTicks);
+        var delay = RetryTiming.Delay(retryNumber, this.initialBackoff, this.maxBackoff, this.random);
         return new ValueTask(Task.Delay(delay, this.timeProvider, cancellationToken));
     }
 

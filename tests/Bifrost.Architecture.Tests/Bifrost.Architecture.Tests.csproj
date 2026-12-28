@@ -17,6 +17,7 @@
     <Compile Include="../../src/Shared/Collections/*.cs" Link="Shared/Collections/%(Filename)%(Extension)" />
     <Compile Include="../../src/Shared/Concurrency/*.cs" Link="Shared/Concurrency/%(Filename)%(Extension)" />
     <Compile Include="../../src/Shared/Numerics/*.cs" Link="Shared/Numerics/%(Filename)%(Extension)" />
+    <Compile Include="../../src/Shared/BifrostTransport/RetryTiming.cs" Link="Shared/BifrostTransport/RetryTiming.cs" />
     <Compile Include="../../src/Shared/Postgres/*.cs" Link="Shared/Postgres/%(Filename)%(Extension)" />
   </ItemGroup>
 

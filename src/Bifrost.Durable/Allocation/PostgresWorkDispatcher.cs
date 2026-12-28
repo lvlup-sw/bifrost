@@ -9,6 +9,7 @@ using Bifrost.Concurrency;
 using Bifrost.Conventions;
 using Bifrost.Execution;
 using Bifrost.Postgres;
+using Bifrost.Transport;
 
 using Npgsql;
 using NpgsqlTypes;
@@ -1886,8 +1887,8 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         if (this.options.NotificationFallback is not { } maximum)
             return this.options.PollDelay < TimeSpan.FromMilliseconds(500) ? TimeSpan.FromMilliseconds(500) : this.options.PollDelay;
 
-        long jittered = (long)(maximum.Ticks * (0.6 + (Random.Shared.NextDouble() * 0.3)));
-        return TimeSpan.FromTicks(Math.Max(this.options.PollDelay.Ticks, jittered));
+        var jittered = RetryTiming.Fraction(maximum, 0.6, 0.3);
+        return jittered < this.options.PollDelay ? this.options.PollDelay : jittered;
     }
 
     /// <summary>Runs the dispatch loop on the batch or sharded path until it drains, meets its target or is cancelled.</summary>

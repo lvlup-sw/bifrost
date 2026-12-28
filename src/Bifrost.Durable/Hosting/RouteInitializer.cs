@@ -1,4 +1,5 @@
 using Bifrost.Conventions;
+using Bifrost.Transport;
 
 namespace Bifrost.Durable.Hosting;
 
@@ -9,6 +10,8 @@ public sealed class RouteInitializer
 {
     private int active;
     private int failures;
+
+    internal TimeProvider RetryClock { get; init; } = TimeProvider.System;
 
     /// <summary>Number of transient failures since the current operation began.</summary>
     public int Failures => Volatile.Read(ref this.failures);
@@ -46,8 +49,9 @@ public sealed class RouteInitializer
         catch (Exception error) when (!cancellationToken.IsCancellationRequested && transient(error))
         {
             var count = Interlocked.Increment(ref this.failures);
-            var cap = Math.Min(5000, 100 << Math.Clamp(count - 1, 0, 6));
-            await Task.Delay(Random.Shared.Next(cap / 2, cap + 1), cancellationToken);
+            var window = RetryTiming.Window(count, TimeSpan.FromMilliseconds(100), TimeSpan.FromSeconds(5));
+            int cap = (int)window.TotalMilliseconds;
+            await RetryTiming.WaitAsync(cap / 2, cap + 1, cancellationToken, this.RetryClock);
             return (false, default);
         }
     }

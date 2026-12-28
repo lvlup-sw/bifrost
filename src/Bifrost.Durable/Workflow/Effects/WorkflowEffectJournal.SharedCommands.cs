@@ -322,7 +322,7 @@ public sealed partial class WorkflowEffectJournal
                 if (receipt.Status is not (SharedCommandStatus.Ready or SharedCommandStatus.Sending)) return receipt;
             }
 
-            await Task.Delay(Random.Shared.Next(interval / 2, interval + 1), cancellationToken);
+            await RetryTiming.WaitAsync(interval / 2, interval + 1, cancellationToken);
             interval = Math.Min(1000, interval * 2);
         }
     }

@@ -1,9 +1,68 @@
+using Bifrost.Durable.Hosting;
+using Bifrost.Postgres;
 using Bifrost.Transport;
+using Microsoft.Extensions.Time.Testing;
+using Npgsql;
 
 namespace Bifrost.Durable.Tests;
 
 public sealed class RetryTimingTests
 {
+    [Test]
+    public async Task JitterPreservesIntegerBoundsAndFractionalTicks()
+    {
+        var expected = new Random(178);
+        var actual = new Random(178);
+        var maximum = TimeSpan.FromTicks(1_345_699);
+        foreach (var (start, end) in new[] { (12, 26), (50, 151), (2500, 5001), (30_000, 31_000) })
+        {
+            var milliseconds = expected.Next(start, end);
+            await Assert.That(RetryTiming.Milliseconds(start, end, actual)).IsEqualTo(TimeSpan.FromMilliseconds(milliseconds));
+            var ticks = (long)(maximum.Ticks * (0.6 + (expected.NextDouble() * 0.3)));
+            await Assert.That(RetryTiming.Fraction(maximum, 0.6, 0.3, actual)).IsEqualTo(TimeSpan.FromTicks(ticks));
+        }
+    }
+
+    [Test]
+    public async Task RetryClockAdvancesOncePerRetryAndStopsAtAttemptLimit()
+    {
+        var clock = new FakeTimeProvider();
+        var retry = PostgresTransientRetry.Start(4, clock, TimeSpan.FromMilliseconds(20), TimeSpan.FromMilliseconds(60), new HalfWindowRandom());
+        var fault = new PostgresException("deadlock", "ERROR", "ERROR", PostgresErrorCodes.DeadlockDetected);
+        await Assert.That(retry.Attempt).IsEqualTo(1);
+        foreach (var delay in new[] { 10, 20, 30 })
+        {
+            await Assert.That(retry.ShouldRetry(fault)).IsTrue();
+            var pending = retry.DelayNextAsync().AsTask();
+            clock.Advance(TimeSpan.FromMilliseconds(delay - 1));
+            await Assert.That(pending.IsCompleted).IsFalse();
+            clock.Advance(TimeSpan.FromMilliseconds(1));
+            await Assert.That(pending.IsCompletedSuccessfully).IsTrue();
+        }
+
+        await Assert.That(retry.Attempt).IsEqualTo(4);
+        await Assert.That(retry.ShouldRetry(fault)).IsFalse();
+    }
+
+    [Test]
+    public async Task CancellationDuringRouteBackoffReleasesTheInitializer()
+    {
+        using var stop = new CancellationTokenSource();
+        var clock = new FakeTimeProvider();
+        var route = new RouteInitializer { RetryClock = clock };
+        var pending = route.OpenAsync(static _ => Task.FromException<int>(new IOException()), static error => error is IOException, stop.Token);
+        clock.Advance(TimeSpan.FromMilliseconds(49));
+        await Assert.That(route.Failures).IsEqualTo(1);
+        await Assert.That(pending.IsCompleted).IsFalse();
+
+        await stop.CancelAsync();
+        var error = await Assert.That(() => pending).Throws<OperationCanceledException>();
+        await Assert.That(error!.CancellationToken).IsEqualTo(stop.Token);
+        var value = await route.OpenAsync(static _ => Task.FromResult(123), static _ => false);
+        await Assert.That(value).IsEqualTo(123);
+        await Assert.That(route.Failures).IsEqualTo(0);
+    }
+
     [Test]
     public async Task ExponentialWindowsSaturateWithoutOverflow()
     {
@@ -18,5 +77,10 @@ public sealed class RetryTimingTests
             await Assert.That(delays.Min() >= TimeSpan.Zero && delays.Max() < window).IsTrue();
             await Assert.That(delays.Max() > window * 0.99 && delays.Min() < window * 0.01).IsTrue();
         }
+    }
+
+    private sealed class HalfWindowRandom : Random
+    {
+        public override long NextInt64(long maxValue) => maxValue / 2;
     }
 }

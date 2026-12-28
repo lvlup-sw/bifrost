@@ -82,6 +82,7 @@ public sealed class CanonicalPostgresPlumbingRuleTests
 
     private static readonly string[] SharedPostgresDependencies =
     [
+        "src/Shared/BifrostTransport/RetryTiming.cs",
         "src/Shared/Buffers/PooledLeaseToken.cs",
         "src/Shared/Concurrency/DeadlineScope.cs",
         "src/Shared/Concurrency/TrackedLoopOwner.cs",

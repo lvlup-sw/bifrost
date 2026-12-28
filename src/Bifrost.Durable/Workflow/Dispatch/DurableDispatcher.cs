@@ -8,6 +8,7 @@ using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
+using Bifrost.Transport;
 
 namespace Bifrost.Durable.Workflow;
 
@@ -728,8 +729,7 @@ public sealed class DurableDispatcher(
         }
 
         int baseMilliseconds = Math.Min(30_000, 1_000 + (backlog * 15));
-        int jitterMilliseconds = Random.Shared.Next(0, 1_000);
-        return TimeSpan.FromMilliseconds(baseMilliseconds + jitterMilliseconds);
+        return RetryTiming.Milliseconds(baseMilliseconds, baseMilliseconds + 1_000);
     }
 
     private async Task DeferAsync(

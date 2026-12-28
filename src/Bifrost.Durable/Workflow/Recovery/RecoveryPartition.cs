@@ -2,6 +2,7 @@ using System.Text.Json;
 
 using Bifrost.Concurrency;
 using Bifrost.Postgres;
+using Bifrost.Transport;
 using Npgsql;
 
 namespace Bifrost.Durable.Workflow.Recovery;
@@ -135,7 +136,7 @@ public sealed class RecoveryPartition
                 return lease;
             }
 
-            await Task.Delay(Random.Shared.Next(50, 151), cancellationToken);
+            await RetryTiming.WaitAsync(50, 151, cancellationToken);
         }
     }
 

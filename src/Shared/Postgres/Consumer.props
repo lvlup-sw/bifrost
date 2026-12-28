@@ -2,6 +2,8 @@
   <!-- Standalone probes and example applications consume the same internal SQL helpers
        without exposing them in a public package or granting the application friend access. -->
   <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)../BifrostTransport/RetryTiming.cs"
+             Link="Shared/BifrostTransport/RetryTiming.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)*.cs"
              Exclude="$(MSBuildThisFileDirectory)PostgresNotificationSession.cs"
              Link="Shared/Postgres/%(Filename)%(Extension)" />
