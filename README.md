@@ -9,11 +9,23 @@
 [![Publish NuGet](https://img.shields.io/github/actions/workflow/status/lvlup-sw/bifrost/publish.yml?label=publish)](https://github.com/lvlup-sw/bifrost/actions/workflows/publish.yml)
 [![License: BSL 1.1 / Apache-2.0](https://img.shields.io/badge/License-BSL%201.1%20%2F%20Apache--2.0-007ec6)](LICENSE)
 
-**Bifrost is a .NET library for jobs and workflows that need to outlive the process that started them.** You set limits on how much work runs at once. Bifrost saves progress in PostgreSQL so your application can pick up where it left off after a restart.
+**Bifrost lets you run durable jobs and workflows with just your .NET app and PostgreSQL.** You write the steps in C#. Bifrost queues the work, handles retries, and saves progress so a workflow can pick up where it left off after a crash or a deployment.
 
-Suppose your app sends an invoice reminder, but the ledger times out before it records the reminder. In the example below, the job reuses the saved email receipt and retries the write. **Two ledger attempts, one email.** The workflow can then wait days for payment without tying up a worker.
+- **[Queue background jobs](#cap-concurrent-work-with-a-bounded-pool)** and limit how many each customer can run at once.
+- **[Pause a workflow](docs/src/content/docs/guide/workflow-routes.md)** for a payment, a deadline, or a human decision without tying up a worker.
+- **[Run AI agents](samples/Bifrost.AgentFramework/README.md)** across many conversations in parallel while keeping each session's messages in order.
 
-[Run the invoice example](#example) · [Read the docs](https://lvlup-sw.github.io/bifrost/) · [Explore the benchmarks](https://bifrost.lvlup.software/)
+For example, the [order export workflow](samples/OrderExport/ExportWorkflows.cs) gives a reviewer 24 hours to approve a preview. If the reviewer declines or time runs out, the workflow closes without writing the CSV.
+
+```csharp
+flow.From(Preview).Then(PreviewApproval);
+flow.From(PreviewApproval).IfRejectedOrTimedOut(Closed).Then(Write);
+flow.From(Write).FinishWith(Closed);
+```
+
+Bifrost [checks these routes at build time](docs/src/content/docs/reference/diagnostics/agwf-agsr.md) and saves the [pending approval](docs/src/content/docs/guide/approvals.md) in PostgreSQL. Restart the app 23 hours later and the reviewer still has one hour left.
+
+[Install Bifrost](#install) | [Try it without a database](#example) | [Documentation](https://lvlup-sw.github.io/bifrost/) | [Benchmarks](https://bifrost.lvlup.software/)
 
 <a href="https://bifrost.lvlup.software/">
 <picture>
@@ -26,14 +38,14 @@ Suppose your app sends an invoice reminder, but the ledger times out before it r
 
 ## Cap concurrent work with a bounded pool
 
-Say 100 users request a PDF as the nightly batch starts, and your renderer handles **10 jobs at a time**. If every request calls `await RenderAsync()`, all 100 hit it at once.
+Suppose 100 users request a PDF just as the nightly batch starts. Your renderer handles **10 jobs at a time**. Put both kinds of work in the same pool and set two limits.
 
-Send both kinds of work to one bounded pool.
+- **Concurrency** limits the renderer to 10 active jobs across all tenants.
+- **Queue capacity** lets another 50 jobs wait. Once the queue fills, callers can retry later.
 
-- Run up to **10 jobs**, queue **50 more**, and ask later callers to retry.
-- With **keyed priority**, tenants take turns. Within each tenant, a PDF someone is waiting for can go ahead of queued batch work.
+With [keyed priority](#choose-a-dispatch-policy), tenants take turns. On each tenant's turn, a PDF someone is waiting for can go ahead of that tenant's queued batch work.
 
-Start in memory. When accepted work must survive a restart, add PostgreSQL. You can run the queue and store workflow progress in the same database without a separate message broker. If the connection drops after acceptance, retry with the same delivery key to [recover the original receipt](tests/bifrost-one-job-smoke/Program.cs).
+Use an in-memory pool for work you can afford to lose on exit. For work that must survive a restart, use PostgreSQL. If the connection drops after acceptance, retry with the same delivery key to [recover the original receipt](tests/bifrost-one-job-smoke/Program.cs).
 
 ## Choose a durable host
 
@@ -46,12 +58,6 @@ Both hosts store progress in PostgreSQL. Choose based on where you want your cod
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/execution-ownership-dark.svg">
   <img src="docs/images/execution-ownership.svg" alt="Embedded Bifrost admits on-demand and scheduled jobs to a bounded pool. A leased handler commits state and outbox messages together. The workflow can wait for approval or dispatch another job." width="960">
 </picture>
-
-When a job grows into a workflow, you can keep the same handlers.
-
-- **Wait for a decision.** Pause an export until a reviewer approves it, or close it when the deadline passes. [Export approval walkthrough](docs/src/content/docs/guide/approvals.md)
-- **Catch mistakes at build time.** Declare pools, jobs, and [workflow routes](docs/src/content/docs/guide/workflow-routes.md) in C#. The source generator [checks how they fit together](docs/src/content/docs/reference/diagnostics/agwf-agsr.md).
-- **Run AI agents.** Set a budget for model calls, route low-confidence results to review, and keep a record of each decision. [Agents guide](docs/src/content/docs/guide/agents.md)
 
 **What's coming in [4.2.0](CHANGELOG.md#unreleased)**
 
@@ -88,11 +94,19 @@ The [package reference](docs/src/content/docs/reference/packages.md) covers Aspi
 
 ## Choose a dispatch policy
 
-Each pool has one policy. **FIFO** starts the oldest eligible job. **Exact priority** ranks ready jobs across the pool, and **relaxed priority** samples striped queue heads for throughput. **Keyed** gives tenants or chat sessions fair turns and per-key caps, and **keyed priority** puts interactive work ahead of batch work within each key. [Dispatch policy guide](docs/src/content/docs/guide/dispatch-policy.md)
+When a worker becomes available, the pool's [dispatch policy](docs/src/content/docs/guide/dispatch-policy.md) decides which job runs next.
+
+| If you want to… | Choose |
+| --- | --- |
+| Start the oldest eligible job first | FIFO |
+| Pick the highest-ranked job across the whole pool | Exact priority |
+| Trade precise ordering for throughput by sampling a few queues | Relaxed priority |
+| Give tenants or chat sessions fair turns and limit concurrency for each | Keyed |
+| Give each tenant a turn and prioritize interactive requests within that turn | Keyed priority |
 
 ## Schedules
 
-Quartz wakes cron, interval, and one-shot schedules, and due occurrences enter the same bounded pools as on-demand jobs. You choose how missed fires and full queues behave. The [Quartz README](src/Bifrost.Quartz/README.md#schedule-behavior) covers schedule behavior, and the [scheduling sample](samples/Bifrost.RuntimeParity/README.md) runs one end to end.
+Use [Quartz](src/Bifrost.Quartz/README.md#schedule-behavior) to run a job once, at regular intervals, or on a cron schedule. Scheduled jobs share the same pool limits as work your users submit. You decide what happens if a run is missed or the queue is full. [Try the scheduling sample](samples/Bifrost.RuntimeParity/README.md).
 
 ## Example
 
@@ -102,7 +116,9 @@ Run the [invoice example](samples/Bifrost.SleepAndSignals/README.md) from a sour
 dotnet run --project samples/Bifrost.SleepAndSignals
 ```
 
-Look for `1 e-mail, 2 ledger attempts` and a final `PASS`. The [reminder handler](samples/Bifrost.SleepAndSignals/SendReminder.cs) records the email receipt with `context.RunAsync`. The [walkthrough](docs/src/content/docs/guide/first-workflow.md) also shows how the workflow handles a duplicate payment and an overdue invoice. To try recovery across processes, [reopen a saved run with PostgreSQL](docs/src/content/docs/examples/invoice-payment.md).
+The first invoice shows why it helps to save progress. The reminder email goes out, then the ledger write fails. On retry, the [handler](samples/Bifrost.SleepAndSignals/SendReminder.cs) reads the email receipt it saved with `context.RunAsync` and retries the write. Look for `1 e-mail, 2 ledger attempts` and a final `PASS`.
+
+The [walkthrough](docs/src/content/docs/guide/first-workflow.md) covers a duplicate payment and an overdue invoice. To test recovery across processes, [reopen a saved run with PostgreSQL](docs/src/content/docs/examples/invoice-payment.md).
 
 The [Agent Framework sample](samples/Bifrost.AgentFramework/README.md) runs one turn per chat session at a time while other sessions keep moving. It also runs offline.
 
@@ -110,7 +126,7 @@ The [Agent Framework sample](samples/Bifrost.AgentFramework/README.md) runs one 
 dotnet run -c Release --project samples/Bifrost.AgentFramework
 ```
 
-Switch the pool to keyed priority to put interactive turns ahead of background summarization.
+See the [agents guide](docs/src/content/docs/guide/agents.md) for model selection and session management.
 
 ## Benchmarks
 
@@ -142,7 +158,9 @@ At [1,000 jobs/s](docs/architecture/benchmarks/postgres-dispatch-2026-12-16-v4.1
 
 ### Test conditions
 
-All three comparisons use five-round medians from December 16, 2026. The harness randomized engine order on one Azure `Standard_FX8mds_v2` host with two CPUs for storage and two for workers. Bifrost v4.1.0 (`09885fca`) and DBOS Go 1.10.0 used PostgreSQL 16. Restate 1.8.1 used RocksDB. [Baseline report](docs/architecture/benchmarks/2026-12-16-v4.1.0-t2-baseline.md) · [Throughput rounds](docs/architecture/benchmarks/postgres-dispatch-2026-12-16-v4.1.0-unified.csv) · [Latency rounds](docs/architecture/benchmarks/postgres-dispatch-2026-12-16-v4.1.0-latency.csv)
+The [baseline report](docs/architecture/benchmarks/2026-12-16-v4.1.0-t2-baseline.md) gives the median of five rounds on December 16, 2026. The harness randomized engine order on one Azure `Standard_FX8mds_v2` host with two CPUs for storage and two for workers. Bifrost v4.1.0 (`09885fca`) and DBOS Go 1.10.0 used PostgreSQL 16. Restate 1.8.1 used RocksDB.
+
+Download the individual [throughput](docs/architecture/benchmarks/postgres-dispatch-2026-12-16-v4.1.0-unified.csv) and [latency](docs/architecture/benchmarks/postgres-dispatch-2026-12-16-v4.1.0-latency.csv) results as CSV files.
 
 ## Licensing
 

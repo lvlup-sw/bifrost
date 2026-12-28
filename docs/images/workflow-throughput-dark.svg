@@ -105,7 +105,7 @@
   <rect class="b-other" x="779" y="286" width="76.48" height="26" rx="2"/>
   <text class="val" x="865.48" y="304">1,529.5</text>
   <line class="hair" x1="738" y1="76" x2="738" y2="338"/>
-  <text class="axt" x="733" y="363">COMPLETED WORKFLOWS PER SECOND · HIGHER IS BETTER</text>
+  <text class="axt" x="733" y="363">COMPLETED WORKFLOWS PER SECOND (HIGHER IS BETTER)</text>
   <line class="hair" x1="16" y1="378" x2="1264" y2="378"/>
-  <text class="src" x="16" y="402">December 16, 2026 (v4.1.0) · Median of 5 randomized rounds on one host · 2 vCPUs for storage and 2 for workers · Each completion counts all 3 steps</text>
+  <text class="src" x="16" y="402">December 16, 2026 (v4.1.0). Median of 5 randomized rounds on one host with 2 vCPUs for storage and 2 for workers. Each run includes all 3 steps.</text>
 </svg>
