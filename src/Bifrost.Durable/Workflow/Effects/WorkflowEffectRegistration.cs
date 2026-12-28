@@ -20,7 +20,10 @@ public static class WorkflowEffectRegistration
         services.AddSingleton(new WorkflowEffectProtections(protections));
         services.TryAddScoped(provider => new DurableOutcomeWriter(
             provider.GetRequiredService<WorkflowTransactions>(), provider.GetRequiredService<PostgresAllocator>(),
-            provider.GetRequiredService<IDurableResultReader>(), provider.GetService<WorkflowActivationCatalog>()));
+            provider.GetRequiredService<IDurableResultReader>(), provider.GetService<WorkflowActivationCatalog>())
+        {
+            RetryClock = provider.GetService<TimeProvider>() ?? TimeProvider.System,
+        });
         services.TryAddScoped<IDurableCompensationEvidence, WorkflowOutcomeEffectEvidence>();
         services.TryAddScoped<IWorkflowPreAdmissionCloser, WorkflowPreAdmissionCloser>();
         services.TryAddScoped(provider => new WorkflowEffectJournal(

@@ -12,6 +12,7 @@ using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Durable.Workflow.Scheduling;
 using Bifrost.Execution.Scheduling;
 using Bifrost.Services.Scheduling;
+using Bifrost.Transport;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
@@ -288,23 +289,27 @@ internal sealed partial class OnDemandWorkflowHost(
         return accepted;
     }
 
+    private static readonly TimeSpan HandoffRecheckDelay = TimeSpan.FromSeconds(1);
+
     // An acknowledgement can be lost after the stop commits. Keep the pause until the same
     // ticket is resolved. A new sample or a different delay would describe a different decision.
-    [RetryPolicy]
     private async ValueTask<bool> ConfirmHandoffAsync(string ticket, TimeSpan? delay,
         CancellationToken first, CancellationToken stoppingToken)
     {
         using var stopLink = DeadlineScope.Link(stoppingToken, drain.Stopping);
         using var shutdown = DeadlineScope.Link(stopLink.Token, lifetime.ApplicationStopping);
-        for (var attempt = 0; ; attempt++)
+        var retry = BackoffRetry.Start(clock, HandoffRecheckDelay);
+        while (true)
         {
             shutdown.Token.ThrowIfCancellationRequested();
-            if (attempt > 1) await Task.Delay(TimeSpan.FromSeconds(1), clock, shutdown.Token);
-            var (resolved, accepted) = await this.TryCommitHandoffOnceAsync(ticket, delay, attempt == 0, first, shutdown.Token);
+            bool initial = retry.Attempt == 1;
+            var (resolved, accepted) = await this.TryCommitHandoffOnceAsync(ticket, delay, initial, first, shutdown.Token);
             if (resolved)
             {
                 return accepted;
             }
+
+            await retry.DelayNextAsync(initial ? TimeSpan.Zero : HandoffRecheckDelay, shutdown.Token);
         }
     }
 
