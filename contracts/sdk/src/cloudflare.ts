@@ -1,5 +1,7 @@
+import { releaseWhenSettled } from "./lifecycle.js";
 import {
   createHostController,
+  ExpiryIndexKey,
   type HostController,
   type HostControllerOptions,
   type WakePlan,
@@ -47,27 +49,38 @@ export interface CloudflareHostOptions extends Omit<
   readonly queryMs?: number;
 }
 
+/** The expiry index of the attempt reservations. Its prefix is part of the stored keys. */
+const attemptExpiryPrefix = "expire/";
+
+/** Reservations are pruned in bounded pages, so one reservation cannot hold the transaction. */
+const prunePage = 16;
+
+/** Rejects, and aborts the call, when the limit passes. `stop` disarms it. */
+function timeLimit(
+  limit: number,
+  abort: AbortController,
+): { readonly expired: Promise<never>; stop(): void } {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      const error = new Error("The call passed its time limit.");
+      reject(error);
+      abort.abort(error);
+    }, limit);
+  });
+  return { expired, stop: () => clearTimeout(timer) };
+}
+
 /**
  * Settles within the limit even if the call ignores its signal. A call that never settles would
- * hold the one probe in flight, and with it the alarm and the independent schedule.
+ * hold the one probe in flight, and with it the alarm and the independent schedule. The timer is
+ * disarmed on both outcomes.
  */
 async function bounded<T>(limit: number, call: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const abort = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      call(abort.signal),
-      new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => {
-          const expired = new Error("The call passed its time limit.");
-          reject(expired);
-          abort.abort(expired);
-        }, limit);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
+  const started = call(abort.signal);
+  const limited = timeLimit(limit, abort);
+  return releaseWhenSettled(Promise.race([started, limited.expired]), limited.stop);
 }
 
 /** Read-only, deployment-specific SQL wrapper. Never interpolate a tenant or pool from the caller. */
@@ -103,44 +116,57 @@ export function createCloudflareHost(options: CloudflareHostOptions): HostContro
     throw new RangeError("Invalid private port or time limit.");
   }
   let monitored: string | undefined;
-  const controller = createHostController({
+
+  async function launch(generation: string, canStart: () => Promise<boolean>): Promise<void> {
+    const start = await bounded(timeout, (signal) => options.prepare(generation, signal));
+    if (!(await canStart()) || !options.enabled() || container.running)
+      throw new Error("Stale or disabled host launch.");
+    start();
+  }
+
+  function watchExit(generation: string): void {
+    const exit = async (): Promise<void> => {
+      if (monitored === generation) monitored = undefined;
+      await controller.exited(generation);
+    };
+    options.waitUntil(container.monitor().then(exit, exit));
+    monitored = generation;
+  }
+
+  function askReady(signal: AbortSignal): Promise<Response | undefined> {
+    return container
+      .getTcpPort(port)
+      .fetch("http://host/bifrost/ready", {
+        method: "GET",
+        redirect: "manual",
+        signal,
+      })
+      .catch(() => undefined);
+  }
+
+  async function awaitReady(generation: string): Promise<void> {
+    const signal = AbortSignal.timeout(timeout);
+    while (options.enabled() && container.running && !signal.aborted) {
+      const response = await askReady(signal);
+      if (response?.ok === true) {
+        if (response.headers.get("bifrost-generation") !== generation)
+          throw new Error("Wrong host generation.");
+        return;
+      }
+      await new Promise<void>((resolve) => setTimeout(resolve, 100));
+    }
+    throw new Error("Application readiness failed.");
+  }
+
+  const controller: HostController = createHostController({
     ...options,
     transaction: (operation) => storage.transaction(operation),
     running: () => container.running,
     readWakePlan: () => read(options, queryTimeout),
     async ensureReady(generation, canStart) {
-      if (!container.running) {
-        const start = await bounded(timeout, (signal) => options.prepare(generation, signal));
-        if (!(await canStart()) || !options.enabled() || container.running)
-          throw new Error("Stale or disabled host launch.");
-        start();
-      }
-      if (monitored !== generation) {
-        const exit = async (): Promise<void> => {
-          if (monitored === generation) monitored = undefined;
-          await controller.exited(generation);
-        };
-        options.waitUntil(container.monitor().then(exit, exit));
-        monitored = generation;
-      }
-      const signal = AbortSignal.timeout(timeout);
-      while (options.enabled() && container.running && !signal.aborted) {
-        const response = await container
-          .getTcpPort(port)
-          .fetch("http://host/bifrost/ready", {
-            method: "GET",
-            redirect: "manual",
-            signal,
-          })
-          .catch(() => undefined);
-        if (response?.ok === true) {
-          if (response.headers.get("bifrost-generation") !== generation)
-            throw new Error("Wrong host generation.");
-          return;
-        }
-        await new Promise<void>((resolve) => setTimeout(resolve, 100));
-      }
-      throw new Error("Application readiness failed.");
+      if (!container.running) await launch(generation, canStart);
+      if (monitored !== generation) watchExit(generation);
+      await awaitReady(generation);
     },
     async forward(generation, key, delivery) {
       const response = await container.getTcpPort(port).fetch("http://host/bifrost/ingress", {
@@ -178,15 +204,18 @@ export function reserveFetchAttempt(
     const now = Date.now();
     if (!/^[a-f0-9]{64}$/u.test(key) || !Number.isSafeInteger(expiresAt) || expiresAt <= now)
       return false;
-    for (const [expiry, attempt] of await tx.list<string>({ prefix: "expire/", limit: 16 })) {
-      if (Number(expiry.slice(7, 23)) > now) break;
+    for (const [expiry, attempt] of await tx.list<string>({
+      prefix: attemptExpiryPrefix,
+      limit: prunePage,
+    })) {
+      if (ExpiryIndexKey.parseTimestamp(expiry, attemptExpiryPrefix) > now) break;
       if (((await tx.get<number>(attempt)) ?? 0) <= now) await tx.delete(attempt);
       await tx.delete(expiry);
     }
     const attempt = "attempt/" + key;
     if (((await tx.get<number>(attempt)) ?? 0) > now) return false;
     await tx.put(attempt, expiresAt);
-    await tx.put("expire/" + String(expiresAt).padStart(16, "0") + "/" + key, attempt);
+    await tx.put(ExpiryIndexKey.format(expiresAt, key, attemptExpiryPrefix), attempt);
     return true;
   });
 }

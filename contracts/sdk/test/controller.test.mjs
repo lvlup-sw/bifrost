@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { exercise, fixture, event, memory, rotate } from "./fixtures/controller.mjs";
 
-for (const cloud of [false,true]) {
+function registerControllerTests(cloud) {
   const name = cloud ? "Cloudflare" : "portable";
   test(name+" storage, crash and handoff conformance",()=>exercise(cloud,memory()));
   test(name+" delivery commit loss, pending expiry and conflicting duplicates",async()=>{
@@ -65,6 +65,9 @@ for (const cloud of [false,true]) {
     assert.equal(await storage.getAlarm(),null);
   });
 }
+
+for (const cloud of [false,true]) registerControllerTests(cloud);
+
 test("Cloudflare refuses a wrong generation, a missing row and an incompatible namespace",async()=>{
   const storage=memory(),f=fixture(true,storage),host=f.open();
   await host.accept(event());

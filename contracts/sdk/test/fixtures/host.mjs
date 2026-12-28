@@ -233,6 +233,33 @@ const runAuthor = async (command) => {
   }
 };
 
+async function startFetchWorker(options) {
+  const {createServer} = await import("node:http");
+  const {testHandler} = await import("./fetch.mjs");
+  const handler = testHandler(options.contract ? {
+    tenant: options.tenant,
+    jobs: [{ contract: options.contract, run: ({ count }) => ({ count: count + 1, tags: [] }) }],
+  } : {});
+  const server = createServer(async (incoming,outgoing) => {
+    const body = [];
+    for await (const part of incoming) body.push(part);
+    const request = new Request("http://localhost"+incoming.url, {
+      method:incoming.method, headers:incoming.headers,
+      ...(body.length > 0 ? {body:Buffer.concat(body)} : {}),
+    });
+    const result = await handler.fetch(request);
+    outgoing.writeHead(result.status,Object.fromEntries(result.headers));
+    if (result.body) {
+      for await (const chunk of result.body) outgoing.write(chunk);
+    }
+    outgoing.end();
+  });
+  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+  emit({event:"listening", url:"http://127.0.0.1:"+server.address().port+"/"});
+  process.stdin.resume();
+  process.stdin.on("end",()=>server.close(()=>process.exit(0)));
+}
+
 /** Starts a worker from its options. */
 const startWorker = async (options) => {
   const behaviour = shipBehaviours[options.behaviour ?? "echo"];
@@ -253,33 +280,7 @@ const startWorker = async (options) => {
             },
           },
         ];
-  if (options.fetch) {
-    const {createServer} = await import("node:http");
-    const {testHandler} = await import("./fetch.mjs");
-    const handler = testHandler(options.contract ? {
-      tenant: options.tenant,
-      jobs: [{ contract: options.contract, run: ({ count }) => ({ count: count + 1, tags: [] }) }],
-    } : {});
-    const server = createServer(async (incoming,outgoing) => {
-      const body = [];
-      for await (const part of incoming) body.push(part);
-      const request = new Request("http://localhost"+incoming.url, {
-        method:incoming.method, headers:incoming.headers,
-        ...(body.length > 0 ? {body:Buffer.concat(body)} : {}),
-      });
-      const result = await handler.fetch(request);
-      outgoing.writeHead(result.status,Object.fromEntries(result.headers));
-      if (result.body) {
-        for await (const chunk of result.body) outgoing.write(chunk);
-      }
-      outgoing.end();
-    });
-    await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
-    emit({event:"listening", url:"http://127.0.0.1:"+server.address().port+"/"});
-    process.stdin.resume();
-    process.stdin.on("end",()=>server.close(()=>process.exit(0)));
-    return;
-  }
+  if (options.fetch) return startFetchWorker(options);
   const worker = sdk.createWorker({
     deploymentName: options.deploymentName ?? "ts-worker",
     jobs,

@@ -45,6 +45,15 @@ test("the release manifest has the product version and an exact contracts depend
   assert.throws(() => publishableManifest(manifest, "latest", "0.31.0"), /exact versions/);
 });
 
+function checkPackedExports(names, packed) {
+  for (const entry of [".","./fetch","./controller","./cloudflare"]) {
+    for (const kind of ["types","default"]) {
+      const path = packed.exports[entry][kind];
+      assert.ok(names.includes("package/"+path.slice(2)), path);
+    }
+  }
+}
+
 test("the offline pack makes one archive that carries the licence, the notice and no link to this tree", async () => {
   const contracts = JSON.parse(await readFile(new URL("../../package.json", import.meta.url), "utf8"));
   const root = fileURLToPath(new URL("../../../", import.meta.url));
@@ -60,12 +69,7 @@ test("the offline pack makes one archive that carries the licence, the notice an
     assert.ok(read("LICENSE").equals(await readFile(new URL("../../../LICENSE-APACHE", import.meta.url))));
     assert.ok(read("NOTICE").length > 0);
     const names = execFileSync("tar", ["-tzf", archive], { encoding: "utf8" }).split("\n");
-    for (const entry of [".","./fetch","./controller","./cloudflare"]) {
-      for (const kind of ["types","default"]) {
-        const path = packed.exports[entry][kind];
-        assert.ok(names.includes("package/"+path.slice(2)), path);
-      }
-    }
+    checkPackedExports(names, packed);
     assert.ok(!names.some((name) => name.startsWith("package/node_modules/") || name.startsWith("package/test/") || name.startsWith("package/src/")));
   } finally {
     rmSync(out, { recursive: true, force: true });

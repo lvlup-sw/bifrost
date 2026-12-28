@@ -20,13 +20,15 @@ dotnet tool run lvlup-policy -- check \
   --baseline verification/policy/comment-baseline.json --report "$report"
 
 mkdir -p artifacts
-if git diff --name-only "$base" "$subject" | grep -E '(\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$|^contracts/(sdk/)?package(-lock)?\.json$|^tools/conventions/|^scripts/ci/conventions\.sh$)' >/dev/null; then
+if git diff --name-only "$base" "$subject" | grep -Ei '(\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$|^contracts/(sdk/)?(package(-lock)?|tsconfig)\.json$|^tools/conventions/|^scripts/ci/conventions\.sh$)' >/dev/null; then
   npm --prefix contracts ci --ignore-scripts --no-audit --no-fund
   npm --prefix contracts/sdk ci --ignore-scripts --no-audit --no-fund
   npm --prefix contracts run --silent conventions:check \
     | tee artifacts/conventions-typescript-wire.log
   npm --prefix contracts/sdk run --silent conventions:check \
     | tee artifacts/conventions-typescript-sdk.log
+  npm --prefix contracts run --silent conventions:scripts \
+    | tee artifacts/conventions-typescript-scripts.log
   npm --prefix contracts run --silent conventions:comments:all \
     | tee artifacts/comment-placement-typescript.log
 else

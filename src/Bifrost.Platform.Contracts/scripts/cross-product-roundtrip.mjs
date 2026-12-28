@@ -99,6 +99,37 @@ async function resolveWorkflowZod() {
   };
 }
 
+async function checkFixture(fixture, name, schema, failures) {
+  const data = JSON.parse(await readFile(fixture, "utf8"));
+  const result = schema.safeParse(data);
+  if (!result.success) failures.push(`${name}: ${JSON.stringify(result.error.issues)}`);
+}
+
+function reportFailures(failures, label = "", limit = failures.length) {
+  if (!failures.length) return;
+  console.error(`cross-product round-trip: ${failures.length} ${label}fixture(s) FAILED to parse against Zod:`);
+  for (const message of failures.slice(0, limit)) console.error("  " + message);
+  process.exit(1);
+}
+
+async function checkSmqFixture(fixture, tmpDir, failures) {
+  const typeName = path.basename(fixture, ".json");
+  const schemaPath = path.join(perModelSchemaDir, `${typeName}.json`);
+  let zodSchema;
+  try {
+    const deref = await $RefParser.dereference(schemaPath, {});
+    const code = jsonSchemaToZod(deref, { module: "esm", name: "Schema", type: false });
+    const modPath = path.join(tmpDir, `${typeName}.mjs`);
+    await writeFile(modPath, code, "utf8");
+    const mod = await import(pathToFileURL(modPath).href);
+    zodSchema = mod.Schema;
+  } catch (e) {
+    failures.push(`${typeName}: schema/Zod derivation failed: ${e.message}`);
+    return;
+  }
+  await checkFixture(fixture, typeName, zodSchema, failures);
+}
+
 /**
  * S1–S4 SMQ round-trip: each fixture file is named `<TypeName>.json` and must
  * parse against a Zod schema derived from our own emitted per-model JSON Schema
@@ -120,35 +151,9 @@ async function runSmqRoundTrip(dir) {
   const failures = [];
   try {
     for (const fixture of fixtures) {
-      const typeName = path.basename(fixture, ".json");
-      const schemaPath = path.join(perModelSchemaDir, `${typeName}.json`);
-      let zodSchema;
-      try {
-        const deref = await $RefParser.dereference(schemaPath, {});
-        const code = jsonSchemaToZod(deref, { module: "esm", name: "Schema", type: false });
-        const modPath = path.join(tmpDir, `${typeName}.mjs`);
-        await writeFile(modPath, code, "utf8");
-        const mod = await import(pathToFileURL(modPath).href);
-        zodSchema = mod.Schema;
-      } catch (e) {
-        failures.push(`${typeName}: schema/Zod derivation failed: ${e.message}`);
-        continue;
-      }
-
-      const data = JSON.parse(await readFile(fixture, "utf8"));
-      const result = zodSchema.safeParse(data);
-      if (!result.success) {
-        failures.push(`${typeName}: ${JSON.stringify(result.error.issues)}`);
-      }
+      await checkSmqFixture(fixture, tmpDir, failures);
     }
-
-    if (failures.length > 0) {
-      console.error(`cross-product round-trip: ${failures.length} SMQ fixture(s) FAILED to parse against Zod:`);
-      for (const m of failures) {
-        console.error("  " + m);
-      }
-      process.exit(1);
-    }
+    reportFailures(failures, "SMQ ");
 
     console.log(`cross-product round-trip: ${fixtures.length} SMQ fixtures parsed against Zod. OK.`);
   } finally {
@@ -189,20 +194,9 @@ async function main() {
 
     const failures = [];
     for (const f of fixtures) {
-      const data = JSON.parse(await readFile(f, "utf8"));
-      const result = schema.safeParse(data);
-      if (!result.success) {
-        failures.push(`${path.relative(fixturesDir, f)}: ${JSON.stringify(result.error.issues)}`);
-      }
+      await checkFixture(f, path.relative(fixturesDir, f), schema, failures);
     }
-
-    if (failures.length > 0) {
-      console.error(`cross-product round-trip: ${failures.length} fixture(s) FAILED to parse against Zod:`);
-      for (const m of failures.slice(0, 10)) {
-        console.error("  " + m);
-      }
-      process.exit(1);
-    }
+    reportFailures(failures, "", 10);
 
     console.log(`cross-product round-trip: ${fixtures.length} fixtures parsed against Zod. OK.`);
   } finally {
