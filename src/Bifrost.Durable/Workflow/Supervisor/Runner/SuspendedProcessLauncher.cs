@@ -1,6 +1,8 @@
 using System.ComponentModel;
 using System.Diagnostics;
 
+using Bifrost.Concurrency;
+
 namespace Bifrost.Durable.Workflow.Supervisor.Runner;
 
 /// <summary>
@@ -46,62 +48,30 @@ internal static class SuspendedProcessLauncher
             startInfo.StartSuspended = true;
             startedSuspended = true;
         }
-
-        var process = new Process { StartInfo = startInfo };
+#endif
+        using var setup = ResourceAcquisition.Own(new Process { StartInfo = startInfo });
+        var process = setup.Value;
         try
         {
             if (!process.Start())
             {
-                process.Dispose();
-                return null;
-            }
-
-            if (startedSuspended && (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()))
-            {
-                try
-                {
-                    beforeResume!(process);
-                    process.SafeHandle.Resume();
-                }
-                catch
-                {
-                    TryKill(process);
-                    throw;
-                }
-            }
-            else
-            {
-                beforeResume?.Invoke(process);
-            }
-
-            return process;
-        }
-        catch
-        {
-            TryKill(process);
-            process.Dispose();
-            throw;
-        }
-#else
-        var process = new Process { StartInfo = startInfo };
-        try
-        {
-            if (!process.Start())
-            {
-                process.Dispose();
                 return null;
             }
 
             beforeResume?.Invoke(process);
-            return process;
+#if NET11_0_OR_GREATER
+            if (startedSuspended && (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()))
+            {
+                process.SafeHandle.Resume();
+            }
+#endif
+            return setup.Transfer();
         }
         catch
         {
             TryKill(process);
-            process.Dispose();
             throw;
         }
-#endif
     }
 
     private static void TryKill(Process process)

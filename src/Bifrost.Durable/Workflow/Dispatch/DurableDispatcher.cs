@@ -56,16 +56,14 @@ public sealed class DurableDispatcher(
         ArgumentNullException.ThrowIfNull(message);
         var address = message.Address;
         ArgumentNullException.ThrowIfNull(address);
-        CallerTransactionCommit? commit = null;
-        var result = await DurableTracing.TraceAdmissionAsync(address, async () =>
-        {
-            var staged = await transactions.ExecuteInCallerTransactionAsync(ExecutionTransaction.Admit, address.InvocationId, transaction,
-                (owner: this, message),
-                static (state, context, cancellationToken) => state.owner.AdmitCoreAsync(context, state.message, null, cancellationToken), cancellationToken);
-            commit = staged.Commit;
-            return staged.Result;
-        });
-        return (result, commit!.Then(result, DurableExecutionTelemetry.RecordAdmission));
+        var staged = await DurableTracing.TraceAdmissionAsync(address,
+            (owner: this, transactions, address.InvocationId, transaction, message, cancellationToken),
+            static args => args.transactions.ExecuteInCallerTransactionAsync(ExecutionTransaction.Admit, args.InvocationId,
+                args.transaction, (args.owner, args.message),
+                static (state, context, token) => state.owner.AdmitCoreAsync(context, state.message, null, token),
+                args.cancellationToken),
+            static result => result.Result);
+        return (staged.Result, staged.Commit.Then(staged.Result, DurableExecutionTelemetry.RecordAdmission));
     }
 
     internal Task<AdmissionResult> DispatchNextAsync(DurableAdmissionMessage message, DurableMessageEnvelope? incoming, CancellationToken cancellationToken) =>
@@ -87,10 +85,19 @@ public sealed class DurableDispatcher(
         ArgumentNullException.ThrowIfNull(message);
         var address = message.Address;
         ArgumentNullException.ThrowIfNull(address);
-        return DurableTracing.TraceAdmissionAsync(address, () => DurableExecutionTelemetry.ObserveAdmissionAsync(() => transactions.ExecuteScopedAsync(
-            ExecutionTransaction.Admit, address.InvocationId, incoming, new RecoveryScope(address.Tenant, address.Scope),
-            (owner: this, message, pausedRetry, grantNext),
-            static (state, context, cancellationToken) => state.owner.AdmitCoreAsync(context, state.message, state.pausedRetry, cancellationToken, grantNext: state.grantNext), cancellationToken)));
+        return DurableTracing.TraceAdmissionAsync(address,
+            (owner: this, transactions, address, message, incoming, pausedRetry, grantNext, cancellationToken),
+            static async args =>
+            {
+                var result = await args.transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, args.address.InvocationId,
+                    args.incoming, new RecoveryScope(args.address.Tenant, args.address.Scope),
+                    (args.owner, args.message, args.pausedRetry, args.grantNext),
+                    static (state, context, token) => state.owner.AdmitCoreAsync(
+                        context, state.message, state.pausedRetry, token, grantNext: state.grantNext),
+                    args.cancellationToken);
+                DurableExecutionTelemetry.RecordAdmission(result);
+                return result;
+            });
     }
 
     // A pending scheduled visit may only be admitted together with settlement of its live occurrence claim.

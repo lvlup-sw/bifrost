@@ -192,11 +192,13 @@ internal sealed partial class SupervisorStore
                 .Uuid(waiter.WorkId)
                 .TimestampTz(now)
                 .TimestampTz(retryAt);
-            if (await wake.ExecuteScalarAsync(token) is string pool)
+            if (await wake.ExecuteScalarAsync(token) is not string pool)
             {
-                context.StagePoolWake(pool);
-                break;
+                continue;
             }
+
+            context.StagePoolWake(pool);
+            break;
         }
     }
 }

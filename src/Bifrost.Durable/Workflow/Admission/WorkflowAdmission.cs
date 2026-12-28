@@ -1,6 +1,7 @@
 using System.Text.Json;
 
 using Bifrost.Collections;
+using Bifrost.Concurrency;
 using Bifrost.Contracts;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
@@ -30,7 +31,8 @@ internal abstract record StartAudience
 
 public sealed partial class DurableCoordinator
 {
-    private static readonly SemaphoreSlim KernelDeliveryFenceGate = new(8, 8);
+    private static readonly SemaphoreSlim KernelDeliveryFenceGate =
+        new ProcessLifetime.Registration<SemaphoreSlim>(new SemaphoreSlim(8, 8)).Value;
 
     internal void ValidateStartTransaction(NpgsqlTransaction transaction) => transactions.ValidateCallerTransaction(transaction);
 
@@ -199,43 +201,9 @@ public sealed partial class DurableCoordinator
         int observedModes = await kernelService.ObserveScopeModeAsync(key, currentMode, cancellationToken);
         bool needsDeliveryFence = (observedModes & ~currentMode) != 0 || currentMode == 4 || candidateLoaded;
 
-        Task<WorkflowStartResult?> RunKernelStartAsync(NpgsqlTransaction? existingTx = null) =>
-            !DurableTracing.Source.HasListeners()
-                ? this.TryStartProducerOnKernelAsync(
-                    kernelService,
-                    request.Principal,
-                    request.Job,
-                    request.Proposed.Workflow,
-                    request.StateSchema,
-                    request.State,
-                    request.DeliveryKey,
-                    request.Grant,
-                    id,
-                    request.Proposed,
-                    cancellationToken,
-                    existingTx)
-                : DurableTracing.TraceWorkflowStartAsync(
-                    key.Name,
-                    key.Version,
-                    grant.Generation,
-                    request.Delivery,
-                    () => this.TryStartProducerOnKernelAsync(
-                        kernelService,
-                        request.Principal,
-                        request.Job,
-                        request.Proposed.Workflow,
-                        request.StateSchema,
-                        request.State,
-                        request.DeliveryKey,
-                        request.Grant,
-                        id,
-                        request.Proposed,
-                        cancellationToken,
-                        existingTx));
-
         if (!needsDeliveryFence)
         {
-            var kernelResult = await RunKernelStartAsync();
+            var kernelResult = await this.RunKernelStartAsync(kernelService, request, id, cancellationToken);
             if (kernelResult is not null)
             {
                 return kernelResult;
@@ -243,88 +211,105 @@ public sealed partial class DurableCoordinator
         }
 
         await KernelDeliveryFenceGate.WaitAsync(cancellationToken);
-        try
+        using var permit = new AsyncMutex.Lease(KernelDeliveryFenceGate);
+        await using var fenceConnScope = await WorkflowConnectionScope.OpenAsync(transactions.DataSource, cancellationToken);
+        var fenceConn = fenceConnScope.Connection;
+        await using var fenceTx = await fenceConn.BeginTransactionAsync(cancellationToken);
+        await EmbeddedWorkflowKernelStore.AcquireDeliveryLockAsync(fenceConn, fenceTx, request.Delivery, cancellationToken);
+
+        var existingReceipt = await SqlDeliveryAndEmissionStore.LoadDeliveryAsync(
+            fenceConn, fenceTx, transactions.DocumentStore.Options.DatabaseSchemaName, request.Delivery, cancellationToken);
+        if (existingReceipt is not null)
         {
-            await using var fenceConnScope = await WorkflowConnectionScope.OpenAsync(transactions.DataSource, cancellationToken);
-            var fenceConn = fenceConnScope.Connection;
-            await using var fenceTx = await fenceConn.BeginTransactionAsync(cancellationToken);
-            await EmbeddedWorkflowKernelStore.AcquireDeliveryLockAsync(fenceConn, fenceTx, request.Delivery, cancellationToken);
-
-            var existingReceipt = await SqlDeliveryAndEmissionStore.LoadDeliveryAsync(
-                fenceConn, fenceTx, transactions.DocumentStore.Options.DatabaseSchemaName, request.Delivery, cancellationToken);
-            if (existingReceipt is not null)
-            {
-                if (existingReceipt.Run.Scope != scope || existingReceipt.Run.Generation != grant.Generation)
-                {
-                    return new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
-                }
-
-                if (audience is StartAudience.Typed && !SameCandidate(existingReceipt, candidate))
-                {
-                    return null;
-                }
-
-                if (existingReceipt.InitialState is { ValueKind: not JsonValueKind.Undefined } savedInitial)
-                {
-                    bool stateMatches = JsonElement.DeepEquals(savedInitial, state);
-                    return existingReceipt.AdmissionVersion == 1 &&
-                        existingReceipt.AdmissionReceipt is { } original &&
-                        original == Receipt(existingReceipt.Run, existingReceipt.Service, original.FirstInvocation) &&
-                        existingReceipt.Id == request.Delivery &&
-                        existingReceipt.DeliveryKey == deliveryKey &&
-                        existingReceipt.StateSchema == stateSchema &&
-                        existingReceipt.Run.Tenant == principal.TenantId &&
-                        existingReceipt.Run.Workflow == key &&
-                        existingReceipt.Run.Scope == scope &&
-                        existingReceipt.Run.Generation == grant.Generation &&
-                        existingReceipt.Service == job.Service &&
-                        stateMatches
-                        ? new WorkflowStartResult.Accepted(original, true)
-                        : new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
-                }
-
-                var replay = await this.TryResolveExistingKernelProducerStartOnConnectionAsync(
-                    fenceConn, fenceTx, principal, job, key, stateSchema, state, deliveryKey, grant, scope, cancellationToken);
-                return replay ?? new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
-            }
-
-            var existingKernel = await this.TryResolveExistingKernelProducerStartOnConnectionAsync(
-                fenceConn, fenceTx, principal, job, key, stateSchema, state, deliveryKey, grant, scope, cancellationToken);
-            if (existingKernel is not null)
-            {
-                return existingKernel;
-            }
-
-            var existingByDelivery = await EmbeddedWorkflowKernelStore.TryReadKernelRunByDeliveryIdOnConnectionAsync(
-                transactions.DataSource,
-                fenceConn,
-                fenceTx,
-                transactions.DocumentStore.Options.DatabaseSchemaName,
-                principal.TenantId,
-                key.Name,
-                key.Version,
-                request.Delivery,
-                cancellationToken);
-            if (existingByDelivery is not null)
+            if (existingReceipt.Run.Scope != scope || existingReceipt.Run.Generation != grant.Generation)
             {
                 return new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
             }
 
-            var kernelResult = await RunKernelStartAsync(fenceTx);
-            if (kernelResult is not null)
+            if (audience is StartAudience.Typed && !SameCandidate(existingReceipt, candidate))
             {
-                return kernelResult;
+                return null;
             }
 
-            return await this.TryResolveExistingKernelProducerStartOnConnectionAsync(
-                fenceConn, fenceTx, principal, job, key, stateSchema, state, deliveryKey, grant, scope, cancellationToken)
-                ?? new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
+            if (existingReceipt.InitialState is { ValueKind: not JsonValueKind.Undefined } savedInitial)
+            {
+                bool stateMatches = JsonElement.DeepEquals(savedInitial, state);
+                return existingReceipt.AdmissionVersion == 1 &&
+                    existingReceipt.AdmissionReceipt is { } original &&
+                    original == Receipt(existingReceipt.Run, existingReceipt.Service, original.FirstInvocation) &&
+                    existingReceipt.Id == request.Delivery &&
+                    existingReceipt.DeliveryKey == deliveryKey &&
+                    existingReceipt.StateSchema == stateSchema &&
+                    existingReceipt.Run.Tenant == principal.TenantId &&
+                    existingReceipt.Run.Workflow == key &&
+                    existingReceipt.Run.Scope == scope &&
+                    existingReceipt.Run.Generation == grant.Generation &&
+                    existingReceipt.Service == job.Service &&
+                    stateMatches
+                    ? new WorkflowStartResult.Accepted(original, true)
+                    : new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
+            }
+
+            var replay = await this.TryResolveExistingKernelProducerStartOnConnectionAsync(
+                fenceConn, fenceTx, principal, job, key, stateSchema, state, deliveryKey, grant, scope, cancellationToken);
+            return replay ?? new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
         }
-        finally
+
+        var existingKernel = await this.TryResolveExistingKernelProducerStartOnConnectionAsync(
+            fenceConn, fenceTx, principal, job, key, stateSchema, state, deliveryKey, grant, scope, cancellationToken);
+        if (existingKernel is not null)
         {
-            KernelDeliveryFenceGate.Release();
+            return existingKernel;
         }
+
+        var existingByDelivery = await EmbeddedWorkflowKernelStore.TryReadKernelRunByDeliveryIdOnConnectionAsync(
+            transactions.DataSource,
+            fenceConn,
+            fenceTx,
+            transactions.DocumentStore.Options.DatabaseSchemaName,
+            principal.TenantId,
+            key.Name,
+            key.Version,
+            request.Delivery,
+            cancellationToken);
+        if (existingByDelivery is not null)
+        {
+            return new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
+        }
+
+        var fencedResult = await this.RunKernelStartAsync(kernelService, request, id, cancellationToken, fenceTx);
+        if (fencedResult is not null)
+        {
+            return fencedResult;
+        }
+
+        return await this.TryResolveExistingKernelProducerStartOnConnectionAsync(
+            fenceConn, fenceTx, principal, job, key, stateSchema, state, deliveryKey, grant, scope, cancellationToken)
+            ?? new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
     }
+
+    private Task<WorkflowStartResult?> RunKernelStartAsync(
+        EmbeddedWorkflowKernelService kernelService, AdmissionRequest request, Guid id,
+        CancellationToken cancellationToken, NpgsqlTransaction? existingTx = null)
+    {
+        if (!DurableTracing.Source.HasListeners())
+        {
+            return this.StartPreparedProducerAsync(kernelService, request, id, cancellationToken, existingTx);
+        }
+
+        var key = request.Proposed.Workflow;
+        return DurableTracing.TraceWorkflowStartAsync(
+            key.Name, key.Version, request.Grant.Generation, request.Delivery,
+            (owner: this, kernelService, request, id, cancellationToken, existingTx),
+            static args => args.owner.StartPreparedProducerAsync(
+                args.kernelService, args.request, args.id, args.cancellationToken, args.existingTx));
+    }
+
+    private Task<WorkflowStartResult?> StartPreparedProducerAsync(
+        EmbeddedWorkflowKernelService kernelService, AdmissionRequest request, Guid id,
+        CancellationToken cancellationToken, NpgsqlTransaction? existingTx) =>
+        this.TryStartProducerOnKernelAsync(kernelService, request.Principal, request.Job, request.Proposed.Workflow,
+            request.StateSchema, request.State, request.DeliveryKey, request.Grant, id, request.Proposed, cancellationToken, existingTx);
 
     internal async Task<(WorkflowStartResult Result, CallerTransactionCommit Commit)> StartProducerInCallerTransactionAsync(
         NpgsqlTransaction transaction, RemoteJobPrincipal principal, JobKeyV1 job, VersionedKey key, string stateSchema,
@@ -351,20 +336,21 @@ public sealed partial class DurableCoordinator
             key.Version,
             grant.Generation,
             request.Delivery,
-            () => this.TryStartProducerOnKernelInCallerTransactionAsync(
-                kernelService,
-                transaction,
-                request.Principal,
-                request.Job,
-                request.Proposed.Workflow,
-                request.StateSchema,
-                request.State,
-                request.DeliveryKey,
-                request.Grant,
-                request.Delivery,
-                runDocId,
-                request.Proposed,
-                cancellationToken));
+            (owner: this, kernelService, transaction, request, runDocId, cancellationToken),
+            static args => args.owner.TryStartProducerOnKernelInCallerTransactionAsync(
+                args.kernelService,
+                args.transaction,
+                args.request.Principal,
+                args.request.Job,
+                args.request.Proposed.Workflow,
+                args.request.StateSchema,
+                args.request.State,
+                args.request.DeliveryKey,
+                args.request.Grant,
+                args.request.Delivery,
+                args.runDocId,
+                args.request.Proposed,
+                args.cancellationToken));
         return kernelCallerResult ?? (new WorkflowStartResult.Rejected(JobStartFailure.Conflict), CallerTransactionCommit.None);
     }
 

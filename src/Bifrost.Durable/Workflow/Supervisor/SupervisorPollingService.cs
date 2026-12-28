@@ -98,11 +98,13 @@ internal sealed partial class SupervisorPollingService(
 
             await this.RunSyncedTickAsync(ownershipHolder, stoppingToken);
             progress?.Completed();
-            if (drain is { Stopping.IsCancellationRequested: true } && this.claims.Count == 0)
+            if (drain is not { Stopping.IsCancellationRequested: true } || this.claims.Count != 0)
             {
-                this.drained.TrySetResult();
-                return true;
+                return false;
             }
+
+            this.drained.TrySetResult();
+            return true;
         }
         catch (WorkflowCommitUncertainException error)
         {
@@ -181,8 +183,9 @@ internal sealed partial class SupervisorPollingService(
     {
         if (services.GetService<InProcessWorkerLauncher>() is { } inProcess)
         {
-            using var bounded = DeadlineScope.Start(cancellationToken, inProcessWait);
-            if (!await inProcess.ShutdownAsync(bounded.Token))
+            bool stopped = await DeadlineScope.ExecuteAsync(inProcess, inProcessWait, cancellationToken,
+                static (owner, token) => new ValueTask<bool>(owner.ShutdownAsync(token)));
+            if (!stopped)
             {
                 return null;
             }
@@ -236,20 +239,11 @@ internal sealed partial class SupervisorPollingService(
         var duration = provider.GetRequiredService<SupervisorLimits>().HeartbeatLease;
         var targets = await this.ReadOwnedTargetsAsync(provider, owned, cancellationToken);
 
-        var results = new System.Collections.Concurrent.ConcurrentQueue<(SupervisedClaim Previous, string Pool, bool Release, SupervisedClaim? Next)>();
-        await Parallel.ForEachAsync(owned, new ParallelOptions { MaxDegreeOfParallelism = AdvanceBatchSize, CancellationToken = cancellationToken },
-            async (item, _) =>
-            {
-                try
-                {
-                    results.Enqueue(await this.AdvanceOwnedClaimAsync(item.Lease, item.Pool, owned, targets, duration, pools, cancellationToken));
-                }
-                catch (Exception error) when (!cancellationToken.IsCancellationRequested)
-                {
-                    LogAdvanceFailure(logger, item.Lease.WorkId, error);
-                }
-            });
-        foreach (var result in results)
+        var batch = new ClaimBatch(this, owned, targets, duration, pools, logger, cancellationToken);
+        await Parallel.ForEachAsync(owned,
+            new ParallelOptions { MaxDegreeOfParallelism = AdvanceBatchSize, CancellationToken = cancellationToken },
+            batch.AdvanceAsync);
+        foreach (var result in batch.Results)
         {
             if (result.Release) this.claims.Remove(result.Previous.WorkId);
             if (result.Next is { } next) this.claims[next.WorkId] = (next, result.Pool);
@@ -261,7 +255,7 @@ internal sealed partial class SupervisorPollingService(
         }
 
         var remaining = await this.ReadRemainingCapacityAsync(provider, pools, cancellationToken);
-        var available = pools.Where(pool => remaining.GetValueOrDefault(pool, 1) > 0).ToArray();
+        var available = AvailablePools(pools, remaining);
         if (available.Length == 0)
         {
             return;
@@ -293,6 +287,40 @@ internal sealed partial class SupervisorPollingService(
         {
             int slots = Math.Min(policy.MaxOwned - this.claims.Count, remaining.GetValueOrDefault(pool, policy.MaxOwned));
             await this.FillPoolSlotsAsync(dispatcher, pool, leaseDuration, slots, cancellationToken);
+        }
+    }
+
+    private static string[] AvailablePools(string[] pools, Dictionary<string, int> remaining)
+    {
+        var available = new List<string>(pools.Length);
+        foreach (var pool in pools)
+        {
+            if (remaining.GetValueOrDefault(pool, 1) > 0)
+            {
+                available.Add(pool);
+            }
+        }
+
+        return available.Count == pools.Length ? pools : [.. available];
+    }
+
+    private sealed class ClaimBatch(
+        SupervisorPollingService owner, (SupervisedClaim Lease, string Pool)[] owned, Dictionary<string, int> targets,
+        TimeSpan duration, string[] pools, ILogger<SupervisorPollingService> logger, CancellationToken cancellationToken)
+    {
+        internal System.Collections.Concurrent.ConcurrentQueue<(SupervisedClaim Previous, string Pool, bool Release, SupervisedClaim? Next)> Results { get; } = new();
+
+        internal async ValueTask AdvanceAsync((SupervisedClaim Lease, string Pool) item, CancellationToken loopToken)
+        {
+            try
+            {
+                this.Results.Enqueue(await owner.AdvanceOwnedClaimAsync(
+                    item.Lease, item.Pool, owned, targets, duration, pools, cancellationToken));
+            }
+            catch (Exception error) when (!cancellationToken.IsCancellationRequested)
+            {
+                LogAdvanceFailure(logger, item.Lease.WorkId, error);
+            }
         }
     }
 

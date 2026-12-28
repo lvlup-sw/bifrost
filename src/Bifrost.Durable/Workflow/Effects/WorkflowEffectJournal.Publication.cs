@@ -60,59 +60,58 @@ public sealed partial class WorkflowEffectJournal
             return new(WorkflowEffectDisposition.Ineligible);
         }
 
-        RecoveryEpoch? prepared = null;
-        var result = await transactions.ExecuteScopedAsync(ExecutionTransaction.Resume, address.InvocationId, null,
-            new RecoveryScope(address.Tenant, address.Scope), async (context, cancellationToken) =>
+        return await this.AuthorizeSendAsync(ExecutionTransaction.Resume, address, (owner: this, address, anchor, intent),
+            static (state, context, token) => state.owner.ReservePublicationSendAsync(
+                context, state.address, state.anchor, state.intent, token), cancellationToken);
+    }
+
+    private async Task<WorkflowEffectResult> ReservePublicationSendAsync(
+        WorkflowTransactionContext context, DispatchAddress address, WorkflowPublicationAnchor anchor,
+        WorkflowEffectIntent intent, CancellationToken cancellationToken)
+    {
+        var tx = context.Transaction;
+        var active = await PostgresAllocator.LockGenerationAsync(tx, address.Tenant, address.Scope, cancellationToken);
+        if (active != address.Generation ||
+            await this.ReadPublicationAnchorAsync(tx, context.Documents, anchor.Run, cancellationToken) != anchor)
         {
-            prepared = transactions.RecoveryEpoch;
-            var tx = context.Transaction;
-            var active = await PostgresAllocator.LockGenerationAsync(tx, address.Tenant, address.Scope, cancellationToken);
-            if (active != address.Generation ||
-                await this.ReadPublicationAnchorAsync(tx, context.Documents, anchor.Run, cancellationToken) != anchor)
+            return new WorkflowEffectResult(WorkflowEffectDisposition.Ineligible);
+        }
+
+        var blocker = await ReadPriorPublicationAsync(tx, address, intent.Destination, cancellationToken);
+        if (blocker is not null)
+        {
+            return new(WorkflowEffectDisposition.BlockedByPriorPublication, blocker);
+        }
+
+        var caseId = Identity(address, intent.Key);
+        var existing = await ReadAsync(tx.Connection!, tx, address, caseId, true, cancellationToken);
+        if (existing is not null && (existing.Kind != Publication ||
+            await ReadSavedPublicationAsync(tx.Connection!, tx, address, caseId, cancellationToken) != anchor))
+        {
+            return new(WorkflowEffectDisposition.Conflict);
+        }
+
+        var grant = await ReserveAsync(context, address, anchor.Outcome.WorkId, null, intent, Publication, cancellationToken);
+        if (existing is null && grant.Disposition == WorkflowEffectDisposition.SendAuthorized)
+        {
+            await using (var mat = Command(tx, "SELECT bifrost_allocation.materialize_virtual_outcome($1, $2)", address.Tenant, anchor.Outcome.WorkId))
             {
-                return new WorkflowEffectResult(WorkflowEffectDisposition.Ineligible);
+                await mat.ExecuteScalarAsync(cancellationToken);
             }
 
-            var blocker = await ReadPriorPublicationAsync(tx, address, intent.Destination, cancellationToken);
-            if (blocker is not null)
-            {
-                return new(WorkflowEffectDisposition.BlockedByPriorPublication, blocker);
-            }
+            await using var insert = Command(tx, """
+                INSERT INTO bifrost_effects.publication_anchor
+                    (tenant, case_id, workflow_id, workflow_revision, workflow_name, workflow_version,
+                     graph_digest, activation_id, work_id, outcome_revision)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                """, address.Tenant, caseId, WorkflowRunDocument.Key(anchor.Run), anchor.WorkflowRevision,
+                anchor.Run.Workflow.Name, anchor.Run.Workflow.Version,
+                anchor.Run.GraphDigest, anchor.Run.ActivationId!, anchor.Outcome.WorkId, anchor.Outcome.Revision);
+            await insert.ExecuteNonQueryAsync(cancellationToken);
+            await context.ObserveWriteAsync("publication-anchor", cancellationToken);
+        }
 
-            var caseId = Identity(address, intent.Key);
-            var existing = await ReadAsync(tx.Connection!, tx, address, caseId, true, cancellationToken);
-            if (existing is not null && (existing.Kind != Publication ||
-                await ReadSavedPublicationAsync(tx.Connection!, tx, address, caseId, cancellationToken) != anchor))
-            {
-                return new(WorkflowEffectDisposition.Conflict);
-            }
-
-            var grant = await ReserveAsync(context, address, anchor.Outcome.WorkId, null, intent, Publication, cancellationToken);
-            if (existing is null && grant.Disposition == WorkflowEffectDisposition.SendAuthorized)
-            {
-                await using (var mat = Command(tx, "SELECT bifrost_allocation.materialize_virtual_outcome($1, $2)", address.Tenant, anchor.Outcome.WorkId))
-                {
-                    await mat.ExecuteScalarAsync(cancellationToken);
-                }
-
-                await using var insert = Command(tx, """
-                    INSERT INTO bifrost_effects.publication_anchor
-                        (tenant, case_id, workflow_id, workflow_revision, workflow_name, workflow_version,
-                         graph_digest, activation_id, work_id, outcome_revision)
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-                    """, address.Tenant, caseId, WorkflowRunDocument.Key(anchor.Run), anchor.WorkflowRevision,
-                    anchor.Run.Workflow.Name, anchor.Run.Workflow.Version,
-                    anchor.Run.GraphDigest, anchor.Run.ActivationId!, anchor.Outcome.WorkId, anchor.Outcome.Revision);
-                await insert.ExecuteNonQueryAsync(cancellationToken);
-                await context.ObserveWriteAsync("publication-anchor", cancellationToken);
-            }
-
-            return grant;
-        }, cancellationToken);
-
-        return result.Disposition == WorkflowEffectDisposition.SendAuthorized
-            ? await this.ReleaseSendAsync(result, prepared, cancellationToken)
-            : result;
+        return grant;
     }
 
     /// <summary>Records exact destination evidence for a publication, including after supersession.</summary>
