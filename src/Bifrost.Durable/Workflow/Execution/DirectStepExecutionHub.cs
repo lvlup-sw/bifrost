@@ -9,7 +9,7 @@ using System.Threading.Channels;
 
 namespace Bifrost.Durable.Workflow;
 
-internal sealed class DirectPoolSlotTracker
+internal sealed class DirectPoolSlotTracker : ISlotReservationOwner
 {
     private readonly Lock signalGate = new();
     private int maxInFlight;
@@ -29,6 +29,14 @@ internal sealed class DirectPoolSlotTracker
 
     public void ConfigureMaxInFlight(int configuredMaxInFlight) =>
         Volatile.Write(ref this.maxInFlight, Math.Max(1, configuredMaxInFlight));
+
+    internal SlotReservation Reserve(int wanted)
+    {
+        int count = this.TryReserve(wanted);
+        return count > 0 ? new SlotReservation(this, this, count) : default;
+    }
+
+    void ISlotReservationOwner.ReleaseReservedDirectSlots(object runToken, int count) => this.Release(count);
 
     public int TryReserve(int wanted)
     {
@@ -97,14 +105,13 @@ internal sealed class DirectPoolSlotTracker
             waitTask = this.completedSignal.Task;
         }
 
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        cts.CancelAfter(timeout);
         try
         {
-            await waitTask.WaitAsync(cts.Token);
+            await waitTask.WaitAsync(timeout, cancellationToken);
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (TimeoutException)
         {
+            cancellationToken.ThrowIfCancellationRequested();
         }
     }
 }

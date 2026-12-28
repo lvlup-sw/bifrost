@@ -29,23 +29,24 @@ internal interface ISlotReservationOwner
 internal readonly struct SlotReservation : IDisposable
 {
     private readonly SlotReservationState? state;
+    private readonly uint generation;
 
     internal SlotReservation(ISlotReservationOwner owner, object token, int count)
     {
         ArgumentNullException.ThrowIfNull(owner);
         ArgumentNullException.ThrowIfNull(token);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(count);
-        this.state = SlotReservationState.Rent(owner, token, count);
+        this.state = SlotReservationState.Rent(owner, token, count, out this.generation);
     }
 
     /// <summary>Gets the number of unconsumed reserved slots still held by this handle.</summary>
-    public int Count => this.state is { } s ? Volatile.Read(ref s.Remaining) : 0;
+    public int Count => this.state?.Available(this.generation) ?? 0;
 
     /// <summary>Gets a value indicating whether zero reserved slots remain.</summary>
-    public bool IsEmpty => this.Count <= 0 || this.state?.Token is null;
+    public bool IsEmpty => this.Count == 0;
 
     /// <summary>Gets the underlying active-run token, or <see langword="null"/> when empty.</summary>
-    public object? Token => this.Count > 0 ? this.state?.Token : null;
+    public object? Token => this.state?.ReadToken(this.generation);
 
     /// <summary>Transfers ownership of <paramref name="count"/> reserved slots to a running worker, reducing the RAII release count.</summary>
     /// <param name="count">The number of slots transferred.</param>
@@ -53,91 +54,117 @@ internal readonly struct SlotReservation : IDisposable
     public object Transfer(int count = 1)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(count);
-        var s = this.state;
-        if (s is null || s.Token is not { } activeToken)
-        {
-            throw new InvalidOperationException($"Cannot transfer {count} slot(s) from an empty reservation.");
-        }
-
-        while (true)
-        {
-            int current = Volatile.Read(ref s.Remaining);
-            if (current < count)
-            {
-                throw new InvalidOperationException($"Cannot transfer {count} slot(s); only {current} remain in reservation.");
-            }
-
-            if (Interlocked.CompareExchange(ref s.Remaining, current - count, current) == current)
-            {
-                return activeToken;
-            }
-        }
+        return this.state?.Take(this.generation, count)
+            ?? throw new InvalidOperationException($"Cannot transfer {count} slot(s); only {this.Count} remain in reservation.");
     }
 
     /// <summary>Transfers ownership of all remaining reserved slots to a caller or worker.</summary>
     /// <returns>The active-run token, or <see langword="null"/> when empty.</returns>
-    public object? TransferAll()
-    {
-        var s = this.state;
-        if (s is null)
-        {
-            return null;
-        }
-
-        int current = Interlocked.Exchange(ref s.Remaining, 0);
-        return current > 0 ? s.Token : null;
-    }
+    public object? TransferAll() => this.state?.Take(this.generation, 0);
 
     /// <summary>Releases any remaining unconsumed slots back to the owning pool.</summary>
-    public void Dispose() => this.state?.ReleaseAndReturn();
+    public void Dispose() => this.state?.ReleaseAndReturn(this.generation);
 
+    /// <summary>
+    /// Packs a rental generation and its remaining count into one compare-and-exchange word. The low word
+    /// is negative once returned. A stale copy can neither transfer nor release slots from a newer rental.
+    /// </summary>
     private sealed class SlotReservationState
     {
         [ThreadStatic]
         private static SlotReservationState? cached;
 
-        public ISlotReservationOwner? Owner;
-        public object? Token;
-        public int Remaining;
-        private int released;
+        private ISlotReservationOwner? owner;
+        private object? token;
+        private long balance;
 
-        public static SlotReservationState Rent(ISlotReservationOwner owner, object token, int count)
+        public static SlotReservationState Rent(ISlotReservationOwner owner, object token, int count, out uint generation)
         {
-            var box = cached;
-            if (box is not null)
-            {
-                cached = null;
-            }
-            else
-            {
-                box = new SlotReservationState();
-            }
-
-            box.Owner = owner;
-            box.Token = token;
-            box.Remaining = count;
-            Volatile.Write(ref box.released, 0);
+            var box = cached ?? new SlotReservationState();
+            cached = null;
+            generation = Generation(box.balance) + 1;
+            box.owner = owner;
+            box.token = token;
+            Volatile.Write(ref box.balance, Pack(generation, count));
             return box;
         }
 
-        public void ReleaseAndReturn()
+        public int Available(uint generation)
         {
-            if (Interlocked.Exchange(ref this.released, 1) != 0)
+            long snapshot = Volatile.Read(ref this.balance);
+            return Generation(snapshot) == generation ? Math.Max(0, Remaining(snapshot)) : 0;
+        }
+
+        public object? ReadToken(uint generation)
+        {
+            var current = Volatile.Read(ref this.token);
+            return this.Available(generation) > 0 ? current : null;
+        }
+
+        public object? Take(uint generation, int requested)
+        {
+            while (true)
+            {
+                long snapshot = Volatile.Read(ref this.balance);
+                int remaining = Remaining(snapshot);
+                if (Generation(snapshot) != generation || remaining <= 0 || remaining < requested)
+                {
+                    return null;
+                }
+
+                var activeToken = this.token;
+                int next = requested == 0 ? 0 : remaining - requested;
+                if (Interlocked.CompareExchange(ref this.balance, Pack(generation, next), snapshot) == snapshot)
+                {
+                    return activeToken;
+                }
+            }
+        }
+
+        public void ReleaseAndReturn(uint generation)
+        {
+            int remaining = this.Retire(generation);
+            if (remaining < 0)
             {
                 return;
             }
 
-            int toRelease = Interlocked.Exchange(ref this.Remaining, 0);
-            var activeToken = this.Token;
-            var releaser = this.Owner;
-            this.Token = null;
-            this.Owner = null;
-            if (toRelease > 0 && activeToken is not null && releaser is not null)
+            var activeToken = this.token;
+            var releaser = this.owner;
+            this.token = null;
+            this.owner = null;
+            if (remaining > 0 && activeToken is not null && releaser is not null)
             {
-                releaser.ReleaseReservedDirectSlots(activeToken, toRelease);
+                releaser.ReleaseReservedDirectSlots(activeToken, remaining);
             }
 
-            cached ??= this;
+            if (generation < uint.MaxValue)
+            {
+                cached ??= this;
+            }
         }
+
+        private int Retire(uint generation)
+        {
+            while (true)
+            {
+                long snapshot = Volatile.Read(ref this.balance);
+                if (Generation(snapshot) != generation || Remaining(snapshot) < 0)
+                {
+                    return -1;
+                }
+
+                if (Interlocked.CompareExchange(ref this.balance, Pack(generation, -1), snapshot) == snapshot)
+                {
+                    return Remaining(snapshot);
+                }
+            }
+        }
+
+        private static long Pack(uint generation, int count) => ((long)generation << 32) | unchecked((uint)count);
+
+        private static uint Generation(long value) => unchecked((uint)(value >> 32));
+
+        private static int Remaining(long value) => unchecked((int)value);
     }
 }

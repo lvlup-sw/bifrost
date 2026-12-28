@@ -44,6 +44,45 @@ public sealed class SlotReservationAndConservationTests
     }
 
     [Test]
+    public async Task AReturnedReservationCannotTouchTheNextRental()
+    {
+        var slots = new DirectPoolSlotTracker(4);
+        using var first = slots.Reserve(2);
+        var stale = first;
+        first.Dispose();
+        using var next = slots.Reserve(4);
+        stale.Dispose();
+        var transferred = stale.TransferAll();
+        var remaining = next.Count;
+        var inFlight = slots.InFlight;
+
+        await Assert.That(stale.Count).IsZero();
+        await Assert.That(stale.Token).IsNull();
+        await Assert.That(transferred).IsNull();
+        await Assert.That(remaining).IsEqualTo(4);
+        await Assert.That(inFlight).IsEqualTo(4);
+        Assert.Throws<InvalidOperationException>(() => stale.Transfer());
+        next.Dispose();
+        await Assert.That(slots.AvailableSlots).IsEqualTo(4);
+    }
+
+    [Test]
+    public async Task DirectSlotsReleaseOnlyUnstartedClaimsAndWakeBothWaiters()
+    {
+        var slots = new DirectPoolSlotTracker(3);
+        using var reserved = slots.Reserve(5);
+        var pump = slots.WaitForReleaseAsync(TimeSpan.FromSeconds(30), CancellationToken.None);
+        var handoff = slots.WaitForReleaseAsync(TimeSpan.FromSeconds(30), CancellationToken.None);
+        reserved.Transfer(2);
+        reserved.Dispose();
+        await Task.WhenAll(pump, handoff).WaitAsync(TimeSpan.FromSeconds(10));
+
+        await Assert.That(slots.InFlight).IsEqualTo(2);
+        slots.Release(2);
+        await Assert.That(slots.AvailableSlots).IsEqualTo(3);
+    }
+
+    [Test]
     public async Task SlotReservation_FullConsumptionReleasesZeroAndSteadyStateAllocatesZeroBytes()
     {
         var owner = new CountingOwner();
