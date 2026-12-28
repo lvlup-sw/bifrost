@@ -175,6 +175,29 @@ public sealed class DuplicateAttemptStepKeyAnalyzerTests
     }
 
     [Test]
+    public async Task IdentityCastOnTheSameReceiverStillReportsADuplicateKey()
+    {
+        const string source = """
+            using System.Threading.Tasks;
+            using Bifrost.Server.Sdk;
+
+            public static class Handlers
+            {
+                public static async ValueTask<int> HandleAsync(HandlerAttemptContext context)
+                {
+                    int first = await ((HandlerAttemptContext)context!).RunAsync("charge", _ => ValueTask.FromResult(1));
+                    int second = await context.RunAsync("charge", _ => ValueTask.FromResult(2));
+                    return first + second;
+                }
+            }
+            """;
+
+        var diagnostics = await RunAnalyzerAsync(source);
+        await Assert.That(diagnostics.Length).IsEqualTo(1);
+        await Assert.That(diagnostics[0].Id).IsEqualTo(AgwfCodes.DuplicateAttemptStepKey);
+    }
+
+    [Test]
     public async Task SameKeyOnDistinctConvertedContextsProducesZeroDiagnostics()
     {
         const string source = """

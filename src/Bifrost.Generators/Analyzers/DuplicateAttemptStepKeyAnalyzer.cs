@@ -359,7 +359,7 @@ public sealed class DuplicateAttemptStepKeyAnalyzer : DiagnosticAnalyzer
             return fallbackSymbol is null ? null : "this:" + SymbolKeyOf(fallbackSymbol.ContainingType ?? fallbackSymbol);
         }
 
-        var unwrapped = UnwrapReceiver(receiver);
+        var unwrapped = RoslynUnwrap.TransparentSyntax(receiver, semanticModel, cancellationToken) ?? receiver;
         if (unwrapped is ThisExpressionSyntax)
         {
             return fallbackSymbol is null ? null : "this:" + SymbolKeyOf(fallbackSymbol.ContainingType ?? fallbackSymbol);
@@ -395,9 +395,6 @@ public sealed class DuplicateAttemptStepKeyAnalyzer : DiagnosticAnalyzer
             : string.Empty;
         return symbol.Kind + ":" + symbol.ToDisplayString() + "@" + offset;
     }
-
-    private static ExpressionSyntax UnwrapReceiver(ExpressionSyntax expression) =>
-        RoslynUnwrap.TransparentSyntax(expression, includeCasts: false, includeChecked: false) ?? expression;
 
     private static string ResolveDisplayContainerName(SyntaxNode node, ISymbol? containingSymbol)
     {
