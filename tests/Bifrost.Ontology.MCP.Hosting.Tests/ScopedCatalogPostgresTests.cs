@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using global::Npgsql;
 
 using Microsoft.Extensions.DependencyInjection;
@@ -27,8 +28,8 @@ public sealed partial class ProviderBoundDispatchTests
     {
         var connection = Environment.GetEnvironmentVariable(SkipIfNoPostgresAttribute.ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
         var schema = $"mcp_scope_{Guid.NewGuid():N}";
-        await using var source = NpgsqlDataSource.Create(connection);
-        await using var create = source.CreateCommand($"CREATE SCHEMA \"{schema}\";");
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(connection);
+        await using var create = source.CreateCommand($"CREATE SCHEMA {PgIdentifier.Quote(schema)};");
         await create.ExecuteNonQueryAsync();
         try
         {
@@ -45,7 +46,7 @@ public sealed partial class ProviderBoundDispatchTests
             await SeedScopedRowsAsync(rows);
             await SeedAssociationsAsync(rows, includeHistoricalSeed: true);
             await using var expire = source.CreateCommand($"""
-                UPDATE "{schema}".test_position_order SET valid_from = now() - interval '2 days', valid_to = now() - interval '1 day'
+                UPDATE {PgIdentifier.Quote(schema)}.test_position_order SET valid_from = now() - interval '2 days', valid_to = now() - interval '1 day'
                 WHERE data->>'Id' = 'expired-edge';
                 """);
             await expire.ExecuteNonQueryAsync();
@@ -56,7 +57,7 @@ public sealed partial class ProviderBoundDispatchTests
         }
         finally
         {
-            await using var drop = source.CreateCommand($"DROP SCHEMA \"{schema}\" CASCADE;");
+            await using var drop = source.CreateCommand($"DROP SCHEMA {PgIdentifier.Quote(schema)} CASCADE;");
             await drop.ExecuteNonQueryAsync();
         }
     }

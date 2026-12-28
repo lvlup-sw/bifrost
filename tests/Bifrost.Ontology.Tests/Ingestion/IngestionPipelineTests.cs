@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using Bifrost.Ontology.Chunking;
 using Bifrost.Ontology.Embeddings;
 using Bifrost.Ontology.Ingestion;
@@ -291,5 +292,42 @@ public class IngestionPipelineTests
             Arg.Any<string>(),
             Arg.Any<IReadOnlyList<PipelineTestEntity>>(),
             Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task ExecuteAsync_SuspendingSourceUnderSynchronizationContext_DoesNotResumeOnIt()
+    {
+        var source = Channel.CreateUnbounded<string>();
+        var pipeline = IngestionPipeline<PipelineTestEntity>.Create()
+            .Chunk(CreateMockChunker(new TextChunk("hello", 0, 0, 5)))
+            .Embed(CreateMockEmbedder([1f]))
+            .Map((chunk, embedding) => new PipelineTestEntity(chunk.Content, embedding))
+            .WriteTo(Substitute.For<IObjectSetWriter>())
+            .Build();
+        var context = new PostCountingContext();
+        var previous = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(context);
+        var run = pipeline.ExecuteAsync(source.Reader.ReadAllAsync());
+        SynchronizationContext.SetSynchronizationContext(previous);
+        await Assert.That(source.Writer.TryWrite("hello")).IsTrue();
+        source.Writer.Complete();
+
+        var result = await run;
+
+        await Assert.That(result.ChunksProcessed).IsEqualTo(1);
+        await Assert.That(context.Posts).IsEqualTo(0);
+    }
+
+    private sealed class PostCountingContext : SynchronizationContext
+    {
+        private int _posts;
+
+        public int Posts => Volatile.Read(ref _posts);
+
+        public override void Post(SendOrPostCallback d, object? state)
+        {
+            Interlocked.Increment(ref _posts);
+            ThreadPool.QueueUserWorkItem(_ => d(state));
+        }
     }
 }

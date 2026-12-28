@@ -447,6 +447,11 @@ public sealed class ChunkedLedgerConcurrencyAndParityTests
 
         for (var baseCount = 0; baseCount <= 66; baseCount++)
         {
+            await CreateAsync(batchSizes, baseCount);
+        }
+
+        static async ValueTask CreateAsync(int[] batchSizes, int baseCount)
+        {
             var root = ProgressLedger.Create($"model-{baseCount}");
             var rootActions = new List<string>(baseCount);
             for (var i = 0; i < baseCount; i++)
@@ -472,38 +477,47 @@ public sealed class ChunkedLedgerConcurrencyAndParityTests
             {
                 foreach (var addCount in batchSizes)
                 {
-                    var expected = new List<string>(rootActions.Count + 1 + addCount + 1);
-                    expected.AddRange(rootActions);
-                    expected.Add(tag);
-
-                    var delta = new ProgressEntry[addCount];
-                    for (var d = 0; d < addCount; d++)
-                    {
-                        var action = $"d-{d}";
-                        delta[d] = ProgressEntry.Create("task", "exec", action, progressMade: true);
-                        expected.Add(action);
-                    }
-
-                    var combined = (ProgressLedger)candidate.WithEntries(delta);
-                    combined = (ProgressLedger)combined.WithEntry(
-                        ProgressEntry.Create("task", "exec", "tail-probe", progressMade: true));
-                    expected.Add("tail-probe");
-
-                    await Assert.That(combined.Entries.Count).IsEqualTo(expected.Count);
-                    for (var idx = 0; idx < expected.Count; idx++)
-                    {
-                        await Assert.That(combined.Entries[idx].Action).IsEqualTo(expected[idx]);
-                    }
-
-                    var enumeratedCount = 0;
-                    foreach (var item in combined.Entries)
-                    {
-                        await Assert.That(item.Action).IsEqualTo(expected[enumeratedCount]);
-                        enumeratedCount++;
-                    }
-
-                    await Assert.That(enumeratedCount).IsEqualTo(expected.Count);
+                    await ProcessAddCountAsync(rootActions, candidate, tag, addCount);
                 }
+            }
+
+            static async ValueTask ProcessAddCountAsync(
+                List<string> rootActions,
+                ProgressLedger candidate,
+                string tag,
+                int addCount)
+            {
+                var expected = new List<string>(rootActions.Count + 1 + addCount + 1);
+                expected.AddRange(rootActions);
+                expected.Add(tag);
+
+                var delta = new ProgressEntry[addCount];
+                for (var d = 0; d < addCount; d++)
+                {
+                    var action = $"d-{d}";
+                    delta[d] = ProgressEntry.Create("task", "exec", action, progressMade: true);
+                    expected.Add(action);
+                }
+
+                var combined = (ProgressLedger)candidate.WithEntries(delta);
+                combined = (ProgressLedger)combined.WithEntry(
+                    ProgressEntry.Create("task", "exec", "tail-probe", progressMade: true));
+                expected.Add("tail-probe");
+
+                await Assert.That(combined.Entries.Count).IsEqualTo(expected.Count);
+                for (var idx = 0; idx < expected.Count; idx++)
+                {
+                    await Assert.That(combined.Entries[idx].Action).IsEqualTo(expected[idx]);
+                }
+
+                var enumeratedCount = 0;
+                foreach (var item in combined.Entries)
+                {
+                    await Assert.That(item.Action).IsEqualTo(expected[enumeratedCount]);
+                    enumeratedCount++;
+                }
+
+                await Assert.That(enumeratedCount).IsEqualTo(expected.Count);
             }
         }
     }

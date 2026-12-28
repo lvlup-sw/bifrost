@@ -259,11 +259,13 @@ public sealed class SimdLoopDetectorParityTests
         {
             for (var i = 0; i < immediatelyRented.Length; i++)
             {
-                if (immediatelyRented[i] is not null
-                    && immediatelyRented[i].Contains(uniqueMarker, StringComparison.Ordinal))
+                if (!(immediatelyRented[i] is not null
+                    && immediatelyRented[i].Contains(uniqueMarker, StringComparison.Ordinal)))
                 {
-                    retainedInPool++;
+                    continue;
                 }
+
+                retainedInPool++;
             }
         }
         finally

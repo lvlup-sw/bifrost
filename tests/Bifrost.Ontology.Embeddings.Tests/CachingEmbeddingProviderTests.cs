@@ -32,6 +32,27 @@ public class CachingEmbeddingProviderTests
     }
 
     [Test]
+    public async Task AProviderTimeoutFaultsSingleAndBatchRequestsWithoutPoisoningTheCache()
+    {
+        int singles = 0;
+        var provider = new DelegateEmbeddingProvider(
+            1,
+            (_, _) => Interlocked.Increment(ref singles) == 1
+                ? Task.FromException<float[]>(ProviderTimeout())
+                : Task.FromResult(new[] { 0.5f }),
+            static (_, _) => Task.FromException<IReadOnlyList<float[]>>(ProviderTimeout()));
+        var cache = new CachingEmbeddingProvider(provider);
+        await Assert.That(() => cache.EmbedAsync("first")).Throws<TimeoutException>();
+        await Assert.That(() => cache.EmbedBatchAsync(["first", "second"])).Throws<TimeoutException>();
+        await Assert.That(await cache.EmbedAsync("first")).IsEquivalentTo(new[] { 0.5f });
+        await Assert.That(await cache.EmbedAsync("second")).IsEquivalentTo(new[] { 0.5f });
+        await Assert.That(singles).IsEqualTo(3);
+
+        static TaskCanceledException ProviderTimeout() =>
+            new("HTTP operation timed out.", new TimeoutException("Provider deadline."), new CancellationToken(canceled: true));
+    }
+
+    [Test]
     public async Task EmbedAsync_UnicodeNfcEquivalentInputs_ShareCacheEntry()
     {
         var inner = Substitute.For<IEmbeddingProvider>();
@@ -457,8 +478,7 @@ public class CachingEmbeddingProviderTests
                     var call = Interlocked.Increment(ref bBatchCalls);
                     if (call == 1)
                     {
-                        bStarted.Release();
-                        await WaitForCancellationAsync(ct, () => bCancelled.Release());
+                        await SignalStartAndAwaitCancellationAsync(bStarted, bCancelled, ct);
                     }
 
                     return [[0.25f, 0.75f]];
@@ -504,6 +524,12 @@ public class CachingEmbeddingProviderTests
 
         var retryB = await sut.EmbedAsync("B");
         await Assert.That(retryB).IsEquivalentTo(new[] { 0.25f, 0.75f });
+
+        static async ValueTask SignalStartAndAwaitCancellationAsync(SemaphoreSlim bStarted, SemaphoreSlim bCancelled, CancellationToken ct)
+        {
+            bStarted.Release();
+            await WaitForCancellationAsync(ct, () => bCancelled.Release());
+        }
     }
 
     [Test]
@@ -592,6 +618,27 @@ public class CachingEmbeddingProviderTests
         await Assert.That(await bCancelled.WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(2)))).IsTrue();
     }
 
+    [Test]
+    public async Task EmbedBatchAsync_PendingMissesUnderSynchronizationContext_DoesNotResumeOnIt()
+    {
+        var response = new TaskCompletionSource<IReadOnlyList<float[]>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var inner = Substitute.For<IEmbeddingProvider>();
+        inner.Dimensions.Returns(2);
+        inner.EmbedBatchAsync(Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>()).Returns(response.Task);
+        var sut = new CachingEmbeddingProvider(inner, new CachingEmbeddingOptions { Capacity = 16, Model = "m" });
+        var context = new PostCountingContext();
+        var previous = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(context);
+        var batch = sut.EmbedBatchAsync(["a", "b"]);
+        SynchronizationContext.SetSynchronizationContext(previous);
+        response.SetResult([[1f, 0f], [0f, 1f]]);
+
+        var results = await batch;
+
+        await Assert.That(results.Count).IsEqualTo(2);
+        await Assert.That(context.Posts).IsEqualTo(0);
+    }
+
     /// <summary>Observe cancellation in the delay itself so its continuation cannot dispose a competing callback.</summary>
     private static async Task WaitForCancellationAsync(CancellationToken token, Action observed)
     {
@@ -603,6 +650,19 @@ public class CachingEmbeddingProviderTests
         {
             observed();
             throw;
+        }
+    }
+
+    private sealed class PostCountingContext : SynchronizationContext
+    {
+        private int _posts;
+
+        public int Posts => Volatile.Read(ref _posts);
+
+        public override void Post(SendOrPostCallback d, object? state)
+        {
+            Interlocked.Increment(ref _posts);
+            ThreadPool.QueueUserWorkItem(_ => d(state));
         }
     }
 

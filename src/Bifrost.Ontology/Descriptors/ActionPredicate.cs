@@ -261,31 +261,9 @@ public abstract class ActionPredicate : IEquatable<ActionPredicate>
                 return single;
             }
 
-            if (list.Count == 2)
+            if (list.Count == 2 && TryCombinePairFast(list[0], list[1], all, nameof(operands)) is { } fastCombined)
             {
-                var first = list[0];
-                var second = list[1];
-                if (first is null || second is null)
-                {
-                    throw new ArgumentException("Predicate aggregates cannot contain null operands.", nameof(operands));
-                }
-
-                if (first is not ConstantActionPredicate
-                    && second is not ConstantActionPredicate
-                    && !(all && (first is AllPredicate || second is AllPredicate))
-                    && !(!all && (first is AnyPredicate || second is AnyPredicate)))
-                {
-                    var cmp = string.CompareOrdinal(first.CanonicalToken, second.CanonicalToken);
-                    if (cmp == 0)
-                    {
-                        return first;
-                    }
-
-                    var pair = cmp < 0
-                        ? ImmutableArray.Create(first, second)
-                        : ImmutableArray.Create(second, first);
-                    return all ? new AllPredicate(pair) : new AnyPredicate(pair);
-                }
+                return fastCombined;
             }
         }
 
@@ -315,24 +293,7 @@ public abstract class ActionPredicate : IEquatable<ActionPredicate>
                 continue;
             }
 
-            if (all && operand is AllPredicate nestedAll)
-            {
-                foreach (var nested in nestedAll.Operands)
-                {
-                    collected.Add(nested);
-                }
-            }
-            else if (!all && operand is AnyPredicate nestedAny)
-            {
-                foreach (var nested in nestedAny.Operands)
-                {
-                    collected.Add(nested);
-                }
-            }
-            else
-            {
-                collected.Add(operand);
-            }
+            AppendNormalizedOperand(collected, operand, all);
         }
 
         if (collected.Count == 0)
@@ -351,11 +312,13 @@ public abstract class ActionPredicate : IEquatable<ActionPredicate>
         for (var read = 1; read < collected.Count; read++)
         {
             var token = collected[read].CanonicalToken;
-            if (!string.Equals(prevToken, token, StringComparison.Ordinal))
+            if (string.Equals(prevToken, token, StringComparison.Ordinal))
             {
-                collected[write++] = collected[read];
-                prevToken = token;
+                continue;
             }
+
+            collected[write++] = collected[read];
+            prevToken = token;
         }
 
         if (write == 1)
@@ -371,6 +334,65 @@ public abstract class ActionPredicate : IEquatable<ActionPredicate>
 
         var normalized = builder.MoveToImmutable();
         return all ? new AllPredicate(normalized) : new AnyPredicate(normalized);
+    }
+
+    private static ActionPredicate? TryCombinePairFast(
+        ActionPredicate? first,
+        ActionPredicate? second,
+        bool all,
+        string parameterName)
+    {
+        if (first is null || second is null)
+        {
+            throw new ArgumentException("Predicate aggregates cannot contain null operands.", parameterName);
+        }
+
+        if (first is ConstantActionPredicate
+            || second is ConstantActionPredicate
+            || (all && (first is AllPredicate || second is AllPredicate))
+            || (!all && (first is AnyPredicate || second is AnyPredicate)))
+        {
+            return null;
+        }
+
+        var cmp = string.CompareOrdinal(first.CanonicalToken, second.CanonicalToken);
+        if (cmp == 0)
+        {
+            return first;
+        }
+
+        var pair = cmp < 0
+            ? ImmutableArray.Create(first, second)
+            : ImmutableArray.Create(second, first);
+        return all ? new AllPredicate(pair) : new AnyPredicate(pair);
+    }
+
+    private static void AppendNormalizedOperand(
+        List<ActionPredicate> collected,
+        ActionPredicate operand,
+        bool all)
+    {
+        if (all && operand is AllPredicate nestedAll)
+        {
+            foreach (var nested in nestedAll.Operands)
+            {
+                collected.Add(nested);
+            }
+
+            return;
+        }
+
+        if (!all && operand is AnyPredicate nestedAny)
+        {
+            foreach (var nested in nestedAny.Operands)
+            {
+                collected.Add(nested);
+            }
+
+            return;
+        }
+
+        collected.Add(operand);
     }
 
     private static void ValidateComparison(
@@ -494,18 +516,7 @@ public abstract class ActionPredicate : IEquatable<ActionPredicate>
         if (firstRefs.Length == 1)
         {
             var singleResource = firstRefs[0];
-            var allSameSingle = true;
-            for (var i = 1; i < predicates.Length; i++)
-            {
-                var currentRefs = predicates[i].ReferencedResources;
-                if (currentRefs.Length != 1 || !currentRefs[0].Equals(singleResource))
-                {
-                    allSameSingle = false;
-                    break;
-                }
-            }
-
-            if (allSameSingle)
+            if (AreAllSameSingleResource(predicates, singleResource))
             {
                 return firstRefs;
             }
@@ -550,6 +561,22 @@ public abstract class ActionPredicate : IEquatable<ActionPredicate>
         }
 
         return builder.MoveToImmutable();
+    }
+
+    private static bool AreAllSameSingleResource(
+        ImmutableArray<ActionPredicate> predicates,
+        ActionResource singleResource)
+    {
+        for (var i = 1; i < predicates.Length; i++)
+        {
+            var currentRefs = predicates[i].ReferencedResources;
+            if (currentRefs.Length != 1 || !currentRefs[0].Equals(singleResource))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     internal static int CompareCanonicalResourceOrder(ActionResource left, ActionResource right)

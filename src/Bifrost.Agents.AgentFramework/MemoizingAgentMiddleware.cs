@@ -6,11 +6,11 @@
 
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
-using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
 using Bifrost.Agents.Workers;
+using Bifrost.Buffers;
 using Bifrost.Execution;
 
 using Microsoft.Extensions.AI;
@@ -175,75 +175,104 @@ public sealed class MemoizingAgentChatClient : DelegatingChatClient
         string promptDigest = ComputePromptDigest(snapshot);
         string stepKey = $"maf-chat:{ordinal}:{promptDigest}";
 
-        if (scope.Context.StepMemoizer is { } memoizer)
+        var replayedUpdates = await TryReadReplayedUpdatesAsync(scope, stepKey, activity, cancellationToken);
+        if (replayedUpdates is not null)
         {
-            var attemptKey = new AttemptStepKey(scope.Context.Tenant, scope.Context.EffectId.ToString("N"), stepKey);
-            ChatResponse? replayed = null;
-            try
+            foreach (var replayedUpdate in replayedUpdates)
             {
-                if (await memoizer.TryReadAsync(attemptKey, ChatStepSchemaId, cancellationToken) is not null)
-                {
-                    replayed = await scope.Context.RunAsync(
-                        stepKey,
-                        ChatResponseTypeInfo,
-                        static _ => throw new InvalidOperationException("Expected memoized chat response."),
-                        ChatStepSchemaId,
-                        cancellationToken);
-                    scope.MarkChatReplayed();
-                    activity?.SetTag("bifrost.memo.replayed", true);
-                }
-            }
-            catch (Exception ex)
-            {
-                activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
-                throw;
+                cancellationToken.ThrowIfCancellationRequested();
+                yield return replayedUpdate;
             }
 
-            if (replayed is not null)
-            {
-                var replayedUpdates = replayed.ToChatResponseUpdates();
-                if (replayed.ContinuationToken is { } replayedToken && replayedUpdates.Length > 0)
-                {
-                    replayedUpdates[^1].ContinuationToken = replayedToken;
-                }
-
-                foreach (var replayedUpdate in replayedUpdates)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    yield return replayedUpdate;
-                }
-
-                yield break;
-            }
+            yield break;
         }
 
         var collected = new List<ChatResponseUpdate>();
         await using (var enumerator = base.GetStreamingResponseAsync(snapshot, options, cancellationToken).GetAsyncEnumerator(cancellationToken))
         {
-            while (true)
+            while (await MoveNextWithActivityAsync(enumerator, activity))
             {
-                bool hasNext;
-                try
-                {
-                    hasNext = await enumerator.MoveNextAsync();
-                }
-                catch (Exception ex)
-                {
-                    activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
-                    throw;
-                }
-
-                if (!hasNext)
-                {
-                    break;
-                }
-
                 var update = enumerator.Current;
                 collected.Add(update);
                 yield return update;
             }
         }
 
+        await CommitStreamedResponseAsync(scope, stepKey, collected, activity, cancellationToken);
+    }
+
+    private static async ValueTask<ChatResponseUpdate[]?> TryReadReplayedUpdatesAsync(
+        AttemptStepMemoScope scope,
+        string stepKey,
+        Activity? activity,
+        CancellationToken cancellationToken)
+    {
+        if (scope.Context.StepMemoizer is not { } memoizer)
+        {
+            return null;
+        }
+
+        var attemptKey = new AttemptStepKey(scope.Context.Tenant, scope.Context.EffectId.ToString("N"), stepKey);
+        try
+        {
+            if (await memoizer.TryReadAsync(attemptKey, ChatStepSchemaId, cancellationToken) is null)
+            {
+                return null;
+            }
+
+            var replayed = await scope.Context.RunAsync(
+                stepKey,
+                ChatResponseTypeInfo,
+                ReloadExpectedMemoizedResponseAsync,
+                ChatStepSchemaId,
+                cancellationToken);
+            scope.MarkChatReplayed();
+            activity?.SetTag("bifrost.memo.replayed", true);
+            return PrepareReplayedUpdates(replayed);
+        }
+        catch (Exception ex)
+        {
+            activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
+            throw;
+        }
+    }
+
+    private static ValueTask<ChatResponse> ReloadExpectedMemoizedResponseAsync(CancellationToken cancellationToken) =>
+        throw new InvalidOperationException("Expected memoized chat response.");
+
+    private static ChatResponseUpdate[] PrepareReplayedUpdates(ChatResponse replayed)
+    {
+        var replayedUpdates = replayed.ToChatResponseUpdates();
+        if (replayed.ContinuationToken is { } replayedToken && replayedUpdates.Length > 0)
+        {
+            replayedUpdates[^1].ContinuationToken = replayedToken;
+        }
+
+        return replayedUpdates;
+    }
+
+    private static async ValueTask<bool> MoveNextWithActivityAsync(
+        IAsyncEnumerator<ChatResponseUpdate> enumerator,
+        Activity? activity)
+    {
+        try
+        {
+            return await enumerator.MoveNextAsync();
+        }
+        catch (Exception ex)
+        {
+            activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
+            throw;
+        }
+    }
+
+    private static async ValueTask CommitStreamedResponseAsync(
+        AttemptStepMemoScope scope,
+        string stepKey,
+        List<ChatResponseUpdate> collected,
+        Activity? activity,
+        CancellationToken cancellationToken)
+    {
         try
         {
             var aggregated = collected.ToChatResponse();
@@ -279,9 +308,7 @@ public sealed class MemoizingAgentChatClient : DelegatingChatClient
     private static string ComputePromptDigest(ChatMessage[] messages)
     {
         byte[] utf8 = JsonSerializer.SerializeToUtf8Bytes(messages, ChatMessagesTypeInfo);
-        Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
-        SHA256.HashData(utf8, digest);
-        return Convert.ToHexStringLower(digest);
+        return Utf8Sha256.HexLower(utf8);
     }
 }
 
@@ -292,6 +319,9 @@ public sealed class MemoizingAgentChatClient : DelegatingChatClient
 public sealed class MemoizingAIFunction : DelegatingAIFunction
 {
     private const string ToolStepSchemaId = "bifrost.agent-framework.tool-output.v1";
+
+    private static readonly JsonElement NullJsonElement = DetachedJson.ParseElement("null"u8);
+    private static readonly string EmptyObjectSha256 = Utf8Sha256.HexLower("{}"u8);
 
     private static readonly JsonTypeInfo<JsonElement> JsonElementTypeInfo =
         (JsonTypeInfo<JsonElement>)AIJsonUtilities.DefaultOptions.GetTypeInfo(typeof(JsonElement));
@@ -353,8 +383,7 @@ public sealed class MemoizingAIFunction : DelegatingAIFunction
     {
         if (value is null)
         {
-            using var nullDoc = JsonDocument.Parse("null");
-            return nullDoc.RootElement.Clone();
+            return NullJsonElement;
         }
 
         if (value is JsonElement element)
@@ -378,9 +407,7 @@ public sealed class MemoizingAIFunction : DelegatingAIFunction
     {
         if (arguments is null || arguments.Count == 0)
         {
-            Span<byte> emptyHash = stackalloc byte[SHA256.HashSizeInBytes];
-            SHA256.HashData("{}"u8, emptyHash);
-            return Convert.ToHexStringLower(emptyHash);
+            return EmptyObjectSha256;
         }
 
         var ordered = new SortedDictionary<string, JsonElement>(StringComparer.Ordinal);
@@ -389,21 +416,17 @@ public sealed class MemoizingAIFunction : DelegatingAIFunction
             ordered[pair.Key] = SerializeToolResult(pair.Value, options);
         }
 
-        var buffer = new System.Buffers.ArrayBufferWriter<byte>(256);
-        using (var writer = new Utf8JsonWriter(buffer))
+        using var writerScope = PooledJsonWriterScope.Rent();
+        var writer = writerScope.Writer;
+        writer.WriteStartObject();
+        foreach (var pair in ordered)
         {
-            writer.WriteStartObject();
-            foreach (var pair in ordered)
-            {
-                writer.WritePropertyName(pair.Key);
-                pair.Value.WriteTo(writer);
-            }
-
-            writer.WriteEndObject();
+            writer.WritePropertyName(pair.Key);
+            pair.Value.WriteTo(writer);
         }
 
-        Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
-        SHA256.HashData(buffer.WrittenSpan, digest);
-        return Convert.ToHexStringLower(digest);
+        writer.WriteEndObject();
+        writer.Flush();
+        return Utf8Sha256.HexLower(writerScope.WrittenSpan);
     }
 }

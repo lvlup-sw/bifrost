@@ -201,8 +201,7 @@ public sealed class AgentStepBuilder<TState, TResult>
             MaxToolIterations: _maxToolIterations,
             StreamingHandler: _streamingHandler);
 
-        var composedChatClient = ComposeChatClient(chatClient, toolList, toolSources);
-        return new AgentStepBase<TState, TResult>(composedChatClient, configuration);
+        return new AgentStepBase<TState, TResult>(ComposeChatClient(chatClient, toolList, toolSources), configuration);
     }
 
     // 1. Host configurator runs FIRST so its middleware ends up OUTERMOST in the chain.
@@ -268,12 +267,9 @@ public sealed class AgentStepBuilder<TState, TResult>
             for (int i = 0; i < count; i++)
             {
                 var name = tools[i].Name;
-                for (int j = i + 1; j < count; j++)
+                if (HasFollowingToolWithName(tools, count, i + 1, name))
                 {
-                    if (string.Equals(name, tools[j].Name, StringComparison.Ordinal))
-                    {
-                        return name;
-                    }
+                    return name;
                 }
             }
 
@@ -291,5 +287,18 @@ public sealed class AgentStepBuilder<TState, TResult>
         }
 
         return null;
+    }
+
+    private static bool HasFollowingToolWithName(List<AIFunction> tools, int count, int startIndex, string name)
+    {
+        for (int j = startIndex; j < count; j++)
+        {
+            if (string.Equals(name, tools[j].Name, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

@@ -2,6 +2,7 @@ using Bifrost.Ontology.Builder;
 using Bifrost.Ontology.Descriptors;
 using Bifrost.Ontology.Npgsql.Internal;
 using Bifrost.Ontology.ObjectSets;
+using Bifrost.Postgres;
 
 namespace Bifrost.Ontology.Npgsql.Tests;
 
@@ -320,7 +321,7 @@ public class PgVectorAssociationTests
     // graph-required guard trips first.
     private static PgVectorObjectSetProvider CreateGraphlessProvider()
     {
-        var dataSource = global::Npgsql.NpgsqlDataSource.Create(
+        var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(
             "Host=localhost;Database=unused;Username=unused;Password=unused");
         var embeddingProvider = Substitute.For<IEmbeddingProvider>();
         embeddingProvider.Dimensions.Returns(3);

@@ -13,6 +13,13 @@ public sealed class ActionRefinementProofVectorTests
         var failures = new List<string>();
         foreach (var vector in ActionRefinementProofVectors.All)
         {
+            ProcessVector(failures, vector);
+        }
+
+        await Assert.That(failures).IsEmpty();
+
+        static void ProcessVector(List<string> failures, ActionRefinementProofVector vector)
+        {
             var analysis = ActionCalculus.AnalyzeRefinement(
                 Action("specification", vector.Specification),
                 Action("implementation", vector.Implementation),
@@ -34,8 +41,6 @@ public sealed class ActionRefinementProofVectorTests
                         analysis.Failures.Select(failure => failure.Obligation + ": " + failure.Message)));
             }
         }
-
-        await Assert.That(failures).IsEmpty();
     }
 
     private static ActionDescriptor Action(string name, RefinementContract contract) =>

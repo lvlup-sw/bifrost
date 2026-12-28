@@ -118,11 +118,7 @@ public sealed class AgentToolSource : IToolSource
             Volatile.Write(ref _cachedToolsTask, task);
             return task;
         }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             throw new AgentToolSourceException(
                 "In-process tool source failed to resolve its AIFunctions.",

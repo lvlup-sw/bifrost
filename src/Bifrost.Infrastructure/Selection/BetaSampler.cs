@@ -57,15 +57,17 @@ internal static class BetaSampler
             return excludedSet.Contains(agentId);
         }
 
-        if (excludedList is not null)
+        if (excludedList is null)
         {
-            var count = excludedList.Count;
-            for (var i = 0; i < count; i++)
+            return false;
+        }
+
+        var count = excludedList.Count;
+        for (var i = 0; i < count; i++)
+        {
+            if (string.Equals(excludedList[i], agentId, StringComparison.Ordinal))
             {
-                if (string.Equals(excludedList[i], agentId, StringComparison.Ordinal))
-                {
-                    return true;
-                }
+                return true;
             }
         }
 

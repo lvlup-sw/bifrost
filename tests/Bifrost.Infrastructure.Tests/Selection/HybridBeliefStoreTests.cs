@@ -160,16 +160,21 @@ public sealed class HybridBeliefStoreTests
 
         await Task.WhenAll(Enumerable.Range(0, Workers).Select(worker => Task.Run(async () =>
         {
-            for (var i = 0; i < UpdatesPerWorker; i++)
-            {
-                await store.UpdateBeliefAsync("agent-hot", $"cat-{worker % 2}", success: true);
-            }
+            await ProcessUpdatesPerWorkerAsync(store, worker);
         })));
 
         var beliefs = (await store.GetBeliefsForAgentAsync("agent-hot")).Value;
         await Assert.That(beliefs.Count).IsEqualTo(2);
         await Assert.That(beliefs.Sum(static b => b.ObservationCount)).IsEqualTo(Workers * UpdatesPerWorker);
         await Assert.That(beliefs.All(static b => b.Alpha == AgentBelief.DefaultPriorAlpha + (Workers / 2 * UpdatesPerWorker))).IsTrue();
+
+        static async ValueTask ProcessUpdatesPerWorkerAsync(HybridBeliefStore store, int worker)
+        {
+            for (var i = 0; i < UpdatesPerWorker; i++)
+            {
+                await store.UpdateBeliefAsync("agent-hot", $"cat-{worker % 2}", success: true);
+            }
+        }
     }
 
     private sealed class RecordingHybridCache(HybridCache inner) : HybridCache

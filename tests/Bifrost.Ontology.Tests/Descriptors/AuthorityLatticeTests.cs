@@ -44,6 +44,16 @@ public sealed class AuthorityLatticeTests
     }
 
     [Test]
+    public async Task UnusedDeclarationsAreReportedBeforeInvalidImplications()
+    {
+        var exception = BuildFailure<UnusedAndInconsistentOntology>();
+
+        await Assert.That(exception.Message).Contains("Authority 'writer' is not required by any action.");
+        await Assert.That(exception.Diagnostics[0].Message).Contains("not required by any action");
+        await Assert.That(exception.Diagnostics[1].Message).Contains("not at least as strong on every axis");
+    }
+
+    [Test]
     public async Task Build_ProductInconsistentImplication_FailsAont214()
     {
         var exception = BuildFailure<InconsistentImplicationOntology>();
@@ -144,6 +154,20 @@ public sealed class AuthorityLatticeTests
         {
             builder.AuthorityAxis("access", "read", "write");
             builder.Authority("reader").At("access", "read");
+            builder.Authority("writer").At("access", "write");
+            builder.ObjectTypeFromDescriptor(DocumentWithActions(
+                new ActionDescriptor(DocumentSubject, "read", "read") { RequiredAuthority = "reader" }));
+        }
+    }
+
+    private sealed class UnusedAndInconsistentOntology : DomainOntology
+    {
+        public override string DomainName => "authority-test";
+
+        protected override void Define(IOntologyBuilder builder)
+        {
+            builder.AuthorityAxis("access", "read", "write");
+            builder.Authority("reader").At("access", "read").Implies("writer");
             builder.Authority("writer").At("access", "write");
             builder.ObjectTypeFromDescriptor(DocumentWithActions(
                 new ActionDescriptor(DocumentSubject, "read", "read") { RequiredAuthority = "reader" }));

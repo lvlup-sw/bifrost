@@ -108,23 +108,25 @@ public sealed record HybridQueryOptions
                 nameof(RrfK), RrfK, "RrfK must be strictly positive.");
         }
 
-        if (SourceWeights is not null)
+        if (SourceWeights is null)
         {
-            if (SourceWeights.Count != 2)
+            return;
+        }
+
+        if (SourceWeights.Count != 2)
+        {
+            throw new ArgumentException(
+                $"SourceWeights length ({SourceWeights.Count}) must equal 2 ([denseWeight, sparseWeight]).",
+                nameof(SourceWeights));
+        }
+
+        for (int i = 0; i < SourceWeights.Count; i++)
+        {
+            if (!double.IsFinite(SourceWeights[i]) || SourceWeights[i] < 0.0)
             {
                 throw new ArgumentException(
-                    $"SourceWeights length ({SourceWeights.Count}) must equal 2 ([denseWeight, sparseWeight]).",
+                    $"SourceWeights[{i}] = {SourceWeights[i]} must be finite and ≥ 0.",
                     nameof(SourceWeights));
-            }
-
-            for (int i = 0; i < SourceWeights.Count; i++)
-            {
-                if (!double.IsFinite(SourceWeights[i]) || SourceWeights[i] < 0.0)
-                {
-                    throw new ArgumentException(
-                        $"SourceWeights[{i}] = {SourceWeights[i]} must be finite and ≥ 0.",
-                        nameof(SourceWeights));
-                }
             }
         }
     }

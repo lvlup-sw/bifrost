@@ -1,6 +1,6 @@
-using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using Bifrost.Buffers;
 using Bifrost.Execution;
 using Microsoft.Extensions.AI;
 
@@ -73,9 +73,7 @@ public sealed class ChatAgentProvider<TRequest, TEvidence, TResult> : IAgentProv
         }
 
         byte[] promptBytes = JsonSerializer.SerializeToUtf8Bytes(promptMessages, ChatMessagesTypeInfo);
-        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
-        SHA256.HashData(promptBytes, hash);
-        string promptDigest = Convert.ToHexStringLower(hash);
+        string promptDigest = Utf8Sha256.HexLower(promptBytes);
         return this.resultTypeInfo is { } typeInfo
             ? await this.InferProjectedAsync(memoizer, attempt, promptDigest, promptMessages, options, typeInfo, cancellationToken)
             : await this.InferResponseAsync(memoizer, attempt, promptDigest, promptMessages, options, cancellationToken);

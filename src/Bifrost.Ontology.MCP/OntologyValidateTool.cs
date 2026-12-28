@@ -59,19 +59,7 @@ public sealed class OntologyValidateTool
         var blastRadius = _query.EstimateBlastRadius(intent.AffectedNodes);
         var patternViolations = _query.DetectPatternViolations(intent.AffectedNodes, intent);
         var coverage = _coverage?.GetCoverage(intent);
-
-        var passed = hard.Count == 0;
-        if (passed)
-        {
-            for (var i = 0; i < patternViolations.Count; i++)
-            {
-                if (patternViolations[i].Severity != ViolationSeverity.Warning)
-                {
-                    passed = false;
-                    break;
-                }
-            }
-        }
+        var passed = hard.Count == 0 && !HasNonWarningViolation(patternViolations);
 
         return new ValidationVerdict(
             Passed: passed,
@@ -80,6 +68,19 @@ public sealed class OntologyValidateTool
             BlastRadius: blastRadius,
             PatternViolations: patternViolations,
             Coverage: coverage);
+    }
+
+    private static bool HasNonWarningViolation(IReadOnlyList<PatternViolation> patternViolations)
+    {
+        for (var i = 0; i < patternViolations.Count; i++)
+        {
+            if (patternViolations[i].Severity != ViolationSeverity.Warning)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     // Merge intent.KnownProperties with this action's Arguments so
@@ -109,18 +110,8 @@ public sealed class OntologyValidateTool
         foreach (var action in intent.Actions)
         {
             var facts = MergeKnownPropsAndArgs(intent.KnownProperties, action.Arguments);
-
             var reports = _query.GetActionConstraintReport(action.Subject, facts);
-
-            ActionConstraintReport? report = null;
-            for (var r = 0; r < reports.Count; r++)
-            {
-                if (string.Equals(reports[r].Action.Name, action.ActionName, StringComparison.Ordinal))
-                {
-                    report = reports[r];
-                    break;
-                }
-            }
+            var report = FindActionReport(reports, action.ActionName);
 
             if (report is null)
             {
@@ -128,25 +119,48 @@ public sealed class OntologyValidateTool
                 continue;
             }
 
-            foreach (var evaluation in report.Constraints)
-            {
-                if (evaluation.IsSatisfied)
-                {
-                    continue;
-                }
-
-                if (evaluation.Strength == ConstraintStrength.Hard)
-                {
-                    hard.Add(evaluation);
-                }
-                else
-                {
-                    soft.Add(evaluation);
-                }
-            }
+            PartitionUnsatisfiedConstraints(report.Constraints, hard, soft);
         }
 
         return (hard, soft);
+    }
+
+    private static ActionConstraintReport? FindActionReport(
+        IReadOnlyList<ActionConstraintReport> reports,
+        string actionName)
+    {
+        for (var r = 0; r < reports.Count; r++)
+        {
+            if (string.Equals(reports[r].Action.Name, actionName, StringComparison.Ordinal))
+            {
+                return reports[r];
+            }
+        }
+
+        return null;
+    }
+
+    private static void PartitionUnsatisfiedConstraints(
+        IReadOnlyList<ConstraintEvaluation> evaluations,
+        List<ConstraintEvaluation> hard,
+        List<ConstraintEvaluation> soft)
+    {
+        foreach (var evaluation in evaluations)
+        {
+            if (evaluation.IsSatisfied)
+            {
+                continue;
+            }
+
+            if (evaluation.Strength == ConstraintStrength.Hard)
+            {
+                hard.Add(evaluation);
+            }
+            else
+            {
+                soft.Add(evaluation);
+            }
+        }
     }
 
     private static ConstraintEvaluation BuildUnknownActionViolation(ProposedAction action)

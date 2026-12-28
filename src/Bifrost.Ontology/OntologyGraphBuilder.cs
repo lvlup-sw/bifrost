@@ -4,6 +4,8 @@ using System.Globalization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
+using Bifrost.Buffers;
+using Bifrost.Collections;
 using Bifrost.Ontology.ActionLogic;
 using Bifrost.Ontology.Builder;
 using Bifrost.Ontology.Configuration;
@@ -91,50 +93,6 @@ public sealed class OntologyGraphBuilder
     }
 
     public OntologyGraph Build() => Build(CancellationToken.None);
-
-    // Per-domain builders are kept so source-emitted deltas land in
-    // the same OntologyBuilder that the hand-authored Define() pass
-    // populated. New domains contributed exclusively by sources get
-    // their own builder created on demand below.
-    //
-    // DR-3 (Task 13): drain registered IOntologySource instances and
-    // apply their deltas via the existing per-domain OntologyBuilder.
-    // Runs after the hand-authored pass so hand descriptors are in
-    // place when ingested deltas reference them (e.g. AddProperty
-    // against a hand-defined ObjectType). Sources whose deltas
-    // reference a domain unseen by the hand pass cause a new
-    // per-domain builder to be created on demand.
-    // DR-10 (Task 17): wrap each source's drain in try/catch so the
-    // SourceId is surfaced in any propagated composition exception.
-    //
-    // Source-only domains (no DomainOntology subclass): fold into the
-    // top-level lists so AONT040 et al. see their descriptors.
-    //
-    // already handled in the hand-authored loop above
-    //
-    // AONT040 — DuplicateObjectTypeName (Track C1)
-    // Enforce per-domain uniqueness of descriptor names with an explicit diagnostic,
-    // before the ToDictionary call below would otherwise throw a cryptic ArgumentException.
-    //
-    // Track C2 — reverse index from CLR type → descriptor names in registration order.
-    // Built after the AONT040 check so callers can trust name uniqueness-per-domain,
-    // and used by C3 below to detect multi-registered types in link positions.
-    // DR-1 polyglot: descriptors with null ClrType (ingested-only) are excluded
-    // from this CLR-keyed index; the (DomainName, Name)-keyed retarget arrives
-    // with DR-8 (AONT041 retarget) in a later task.
-    //
-    // AONT041 must run before ResolveCrossDomainLinks: that resolver does a
-    // first-wins ClrType match on (sourceDomain, ClrType) which would silently
-    // bind a multi-registered source type to one descriptor without surfacing
-    // the violation. Fail fast here so the diagnostic points at the original
-    // multi-registration rather than a downstream "unresolvable" error.
-    //
-    // DR-7 + DR-10 (Tasks 23-30): graph-freeze AONT200-series checks.
-    // Pre-merge ingested originals are collected from each per-domain
-    // builder so hand vs ingested comparisons survive MergeTwo's
-    // per-name union. Error-severity diagnostics aggregate into the
-    // thrown exception; warning/info land on the returned graph and
-    // are mirrored to the structured logger.
 
     /// <summary>
     /// Composes the immutable ontology graph, threading a cancellation
@@ -260,44 +218,7 @@ public sealed class OntologyGraphBuilder
             domainLookup[dom.DomainName] = dom;
         }
 
-        var objectTypeLookup = new Dictionary<string, Dictionary<string, ObjectTypeDescriptor>>(domains.Count, StringComparer.Ordinal);
-        var namesByTypeBuilders = new Dictionary<Type, List<string>>(allObjectTypes.Count);
-        for (var i = 0; i < allObjectTypes.Count; i++)
-        {
-            var descriptor = allObjectTypes[i];
-            if (!objectTypeLookup.TryGetValue(descriptor.DomainName, out var perDomain))
-            {
-                perDomain = new Dictionary<string, ObjectTypeDescriptor>(StringComparer.Ordinal);
-                objectTypeLookup[descriptor.DomainName] = perDomain;
-            }
-
-            if (!perDomain.TryAdd(descriptor.Name, descriptor))
-            {
-                var existing = perDomain[descriptor.Name];
-                throw new OntologyCompositionException(
-                    $"AONT040: Object type name '{descriptor.Name}' is registered twice in domain '{descriptor.DomainName}'. " +
-                    $"First registration: CLR type '{existing.ClrType?.FullName ?? existing.SymbolKey ?? "<unknown>"}'. " +
-                    $"Second registration: CLR type '{descriptor.ClrType?.FullName ?? descriptor.SymbolKey ?? "<unknown>"}'. " +
-                    $"Either remove one registration, or specify distinct names via Object<T>(\"name\", ...).");
-            }
-
-            if (descriptor.ClrType is { } clrType)
-            {
-                if (!namesByTypeBuilders.TryGetValue(clrType, out var nameList))
-                {
-                    nameList = new List<string>(1);
-                    namesByTypeBuilders[clrType] = nameList;
-                }
-
-                nameList.Add(descriptor.Name);
-            }
-        }
-
-        var namesByType = new Dictionary<Type, IReadOnlyList<string>>(namesByTypeBuilders.Count);
-        foreach (var (clrType, list) in namesByTypeBuilders)
-        {
-            namesByType[clrType] = list.AsReadOnly();
-        }
+        var (objectTypeLookup, namesByType) = BuildObjectTypeIndices(allObjectTypes, domains.Count);
 
         ValidateMultiRegisteredTypesNotInLinks(
             allObjectTypes, allCrossDomainLinkDescriptors, namesByType);
@@ -349,6 +270,64 @@ public sealed class OntologyGraphBuilder
             objectTypeNamesByType: namesByType,
             warnings: warnings.AsReadOnly(),
             nonFatalDiagnostics: nonFatalDiagnostics.ToImmutable());
+    }
+
+    private static (
+        Dictionary<string, Dictionary<string, ObjectTypeDescriptor>> ObjectTypeLookup,
+        Dictionary<Type, IReadOnlyList<string>> NamesByType) BuildObjectTypeIndices(
+        List<ObjectTypeDescriptor> allObjectTypes,
+        int domainCount)
+    {
+        var objectTypeLookup = new Dictionary<string, Dictionary<string, ObjectTypeDescriptor>>(domainCount, StringComparer.Ordinal);
+        var namesByTypeBuilders = new Dictionary<Type, List<string>>(allObjectTypes.Count);
+
+        for (var i = 0; i < allObjectTypes.Count; i++)
+        {
+            var descriptor = allObjectTypes[i];
+            if (!objectTypeLookup.TryGetValue(descriptor.DomainName, out var perDomain))
+            {
+                perDomain = new Dictionary<string, ObjectTypeDescriptor>(StringComparer.Ordinal);
+                objectTypeLookup[descriptor.DomainName] = perDomain;
+            }
+
+            if (!perDomain.TryAdd(descriptor.Name, descriptor))
+            {
+                var existing = perDomain[descriptor.Name];
+                throw new OntologyCompositionException(
+                    $"AONT040: Object type name '{descriptor.Name}' is registered twice in domain '{descriptor.DomainName}'. " +
+                    $"First registration: CLR type '{existing.ClrType?.FullName ?? existing.SymbolKey ?? "<unknown>"}'. " +
+                    $"Second registration: CLR type '{descriptor.ClrType?.FullName ?? descriptor.SymbolKey ?? "<unknown>"}'. " +
+                    $"Either remove one registration, or specify distinct names via Object<T>(\"name\", ...).");
+            }
+
+            RecordClrTypeRegistration(descriptor, namesByTypeBuilders);
+        }
+
+        var namesByType = new Dictionary<Type, IReadOnlyList<string>>(namesByTypeBuilders.Count);
+        foreach (var (clrType, list) in namesByTypeBuilders)
+        {
+            namesByType[clrType] = list.AsReadOnly();
+        }
+
+        return (objectTypeLookup, namesByType);
+    }
+
+    private static void RecordClrTypeRegistration(
+        ObjectTypeDescriptor descriptor,
+        Dictionary<Type, List<string>> namesByTypeBuilders)
+    {
+        if (descriptor.ClrType is not { } clrType)
+        {
+            return;
+        }
+
+        if (!namesByTypeBuilders.TryGetValue(clrType, out var nameList))
+        {
+            nameList = new List<string>(1);
+            namesByTypeBuilders[clrType] = nameList;
+        }
+
+        nameList.Add(descriptor.Name);
     }
 
     private static void AppendDomainFromBuilder(
@@ -463,12 +442,27 @@ public sealed class OntologyGraphBuilder
         var validLattices = ValidateAuthorityLattices(domains, fatal);
         ValidateActionFrames(allObjectTypes, fatal);
         ValidateActionsAndInverses(validLattices, allObjectTypes, fatal, nonFatal);
+        ValidateReadOnlyActionsAreIdempotent(allObjectTypes, fatal);
+        ValidateIngestedPropertyDrift(allObjectTypes, ingestedOriginals, fatal, nonFatal);
+        ValidateLanguageAgreement(allObjectTypes, ingestedOriginals, fatal);
+        ValidateIngestedIntentInvariants(allObjectTypes, fatal);
+        ReportUnreferencedIngestedTypes(allObjectTypes, nonFatal);
+    }
 
+    private static void ValidateReadOnlyActionsAreIdempotent(
+        List<ObjectTypeDescriptor> allObjectTypes,
+        ImmutableArray<OntologyDiagnostic>.Builder fatal)
+    {
         foreach (var descriptor in allObjectTypes)
         {
-            foreach (var action in descriptor.Actions.Where(candidate =>
-                         candidate.IsReadOnly && !candidate.Idempotent))
+            for (var i = 0; i < descriptor.Actions.Count; i++)
             {
+                var action = descriptor.Actions[i];
+                if (!action.IsReadOnly || action.Idempotent)
+                {
+                    continue;
+                }
+
                 fatal.Add(new OntologyDiagnostic(
                     Id: "AONT213",
                     Message:
@@ -481,7 +475,14 @@ public sealed class OntologyGraphBuilder
                     PropertyName: action.Name));
             }
         }
+    }
 
+    private void ValidateIngestedPropertyDrift(
+        List<ObjectTypeDescriptor> allObjectTypes,
+        IReadOnlyDictionary<(string DomainName, string Name), ObjectTypeDescriptor> ingestedOriginals,
+        ImmutableArray<OntologyDiagnostic>.Builder fatal,
+        ImmutableArray<OntologyDiagnostic>.Builder nonFatal)
+    {
         foreach (var descriptor in allObjectTypes)
         {
             if (!ingestedOriginals.TryGetValue((descriptor.DomainName, descriptor.Name), out var ingested))
@@ -489,104 +490,159 @@ public sealed class OntologyGraphBuilder
                 continue;
             }
 
-            var ingestedByName = ingested.Properties
-                .GroupBy(p => p.Name, StringComparer.Ordinal)
-                .ToDictionary(g => g.Key, g => g.Last(), StringComparer.Ordinal);
+            var ingestedByName = BuildLastWinsPropertyMap(ingested.Properties);
+            this.CheckHandAgainstIngestedProperties(descriptor, ingestedByName, fatal, nonFatal);
+            this.CheckStrictDomainEntityProperties(descriptor, ingested, nonFatal);
+        }
+    }
 
-            foreach (var property in descriptor.Properties)
+    private static Dictionary<string, PropertyDescriptor> BuildLastWinsPropertyMap(
+        IReadOnlyList<PropertyDescriptor> properties)
+    {
+        var map = new Dictionary<string, PropertyDescriptor>(properties.Count, StringComparer.Ordinal);
+        for (var i = 0; i < properties.Count; i++)
+        {
+            var prop = properties[i];
+            map[prop.Name] = prop;
+        }
+
+        return map;
+    }
+
+    private void CheckHandAgainstIngestedProperties(
+        ObjectTypeDescriptor descriptor,
+        Dictionary<string, PropertyDescriptor> ingestedByName,
+        ImmutableArray<OntologyDiagnostic>.Builder fatal,
+        ImmutableArray<OntologyDiagnostic>.Builder nonFatal)
+    {
+        foreach (var property in descriptor.Properties)
+        {
+            if (property.Source != DescriptorSource.HandAuthored)
             {
-                if (property.Source != DescriptorSource.HandAuthored)
-                {
-                    continue;
-                }
-
-                if (!ingestedByName.TryGetValue(property.Name, out var ingestedProp))
-                {
-                    fatal.Add(new OntologyDiagnostic(
-                        Id: "AONT201",
-                        Message:
-                            $"AONT201: hand-declared property '{property.Name}' on "
-                            + $"'{descriptor.DomainName}.{descriptor.Name}' is missing from the "
-                            + $"ingested descriptor. Pass-6b rename matcher may have missed this — "
-                            + $"verify the property name on the ingested side.",
-                        Severity: OntologyDiagnosticSeverity.Error,
-                        DomainName: descriptor.DomainName,
-                        TypeName: descriptor.Name,
-                        PropertyName: property.Name));
-                    continue;
-                }
-
-                if (_options is { EnableHygieneHints: true })
-                {
-                    var hint = new OntologyDiagnostic(
-                        Id: "AONT206",
-                        Message:
-                            $"AONT206: property '{property.Name}' on "
-                            + $"'{descriptor.DomainName}.{descriptor.Name}' is declared in hand "
-                            + "Define() and also contributed by the ingested side — consider "
-                            + "removing the redundant hand declaration.",
-                        Severity: OntologyDiagnosticSeverity.Info,
-                        DomainName: descriptor.DomainName,
-                        TypeName: descriptor.Name,
-                        PropertyName: property.Name);
-
-                    nonFatal.Add(hint);
-                    LogNonFatal(hint);
-                }
-
-                if (property.Kind != ingestedProp.Kind || property.PropertyType != ingestedProp.PropertyType)
-                {
-                    var diag = new OntologyDiagnostic(
-                        Id: "AONT202",
-                        Message:
-                            $"AONT202: property '{property.Name}' on "
-                            + $"'{descriptor.DomainName}.{descriptor.Name}' has hand-declared "
-                            + $"type/kind ({property.PropertyType.Name}/{property.Kind}) that "
-                            + $"mismatches the ingested side "
-                            + $"({ingestedProp.PropertyType.Name}/{ingestedProp.Kind}).",
-                        Severity: OntologyDiagnosticSeverity.Warning,
-                        DomainName: descriptor.DomainName,
-                        TypeName: descriptor.Name,
-                        PropertyName: property.Name);
-
-                    nonFatal.Add(diag);
-                    LogNonFatal(diag);
-                }
+                continue;
             }
 
-            if (IsStrictDomainEntity(descriptor))
+            this.CheckSingleHandPropertyAgainstIngested(descriptor, property, ingestedByName, fatal, nonFatal);
+        }
+    }
+
+    private void CheckSingleHandPropertyAgainstIngested(
+        ObjectTypeDescriptor descriptor,
+        PropertyDescriptor property,
+        Dictionary<string, PropertyDescriptor> ingestedByName,
+        ImmutableArray<OntologyDiagnostic>.Builder fatal,
+        ImmutableArray<OntologyDiagnostic>.Builder nonFatal)
+    {
+        if (!ingestedByName.TryGetValue(property.Name, out var ingestedProp))
+        {
+            fatal.Add(new OntologyDiagnostic(
+                Id: "AONT201",
+                Message:
+                    $"AONT201: hand-declared property '{property.Name}' on "
+                    + $"'{descriptor.DomainName}.{descriptor.Name}' is missing from the "
+                    + $"ingested descriptor. Pass-6b rename matcher may have missed this — "
+                    + $"verify the property name on the ingested side.",
+                Severity: OntologyDiagnosticSeverity.Error,
+                DomainName: descriptor.DomainName,
+                TypeName: descriptor.Name,
+                PropertyName: property.Name));
+            return;
+        }
+
+        if (_options is { EnableHygieneHints: true })
+        {
+            var hint = new OntologyDiagnostic(
+                Id: "AONT206",
+                Message:
+                    $"AONT206: property '{property.Name}' on "
+                    + $"'{descriptor.DomainName}.{descriptor.Name}' is declared in hand "
+                    + "Define() and also contributed by the ingested side — consider "
+                    + "removing the redundant hand declaration.",
+                Severity: OntologyDiagnosticSeverity.Info,
+                DomainName: descriptor.DomainName,
+                TypeName: descriptor.Name,
+                PropertyName: property.Name);
+
+            nonFatal.Add(hint);
+            LogNonFatal(hint);
+        }
+
+        if (property.Kind == ingestedProp.Kind && property.PropertyType == ingestedProp.PropertyType)
+        {
+            return;
+        }
+
+        var diag = new OntologyDiagnostic(
+            Id: "AONT202",
+            Message:
+                $"AONT202: property '{property.Name}' on "
+                + $"'{descriptor.DomainName}.{descriptor.Name}' has hand-declared "
+                + $"type/kind ({property.PropertyType.Name}/{property.Kind}) that "
+                + $"mismatches the ingested side "
+                + $"({ingestedProp.PropertyType.Name}/{ingestedProp.Kind}).",
+            Severity: OntologyDiagnosticSeverity.Warning,
+            DomainName: descriptor.DomainName,
+            TypeName: descriptor.Name,
+            PropertyName: property.Name);
+
+        nonFatal.Add(diag);
+        LogNonFatal(diag);
+    }
+
+    private void CheckStrictDomainEntityProperties(
+        ObjectTypeDescriptor descriptor,
+        ObjectTypeDescriptor ingested,
+        ImmutableArray<OntologyDiagnostic>.Builder nonFatal)
+    {
+        if (!IsStrictDomainEntity(descriptor))
+        {
+            return;
+        }
+
+        var handPropNames = CollectHandPropertyNames(descriptor.Properties);
+        foreach (var ingestedProp in ingested.Properties)
+        {
+            if (handPropNames.Contains(ingestedProp.Name))
             {
-                var handPropNames = new HashSet<string>(
-                    descriptor.Properties
-                        .Where(p => p.Source == DescriptorSource.HandAuthored)
-                        .Select(p => p.Name),
-                    StringComparer.Ordinal);
+                continue;
+            }
 
-                foreach (var ingestedProp in ingested.Properties)
-                {
-                    if (handPropNames.Contains(ingestedProp.Name))
-                    {
-                        continue;
-                    }
+            var diag = new OntologyDiagnostic(
+                Id: "AONT203",
+                Message:
+                    $"AONT203: property '{ingestedProp.Name}' is present on the "
+                    + $"ingested descriptor of '{descriptor.DomainName}.{descriptor.Name}' "
+                    + $"but not declared in hand Define(); type is marked "
+                    + $"[DomainEntity(Strict = true)].",
+                Severity: OntologyDiagnosticSeverity.Warning,
+                DomainName: descriptor.DomainName,
+                TypeName: descriptor.Name,
+                PropertyName: ingestedProp.Name);
 
-                    var diag = new OntologyDiagnostic(
-                        Id: "AONT203",
-                        Message:
-                            $"AONT203: property '{ingestedProp.Name}' is present on the "
-                            + $"ingested descriptor of '{descriptor.DomainName}.{descriptor.Name}' "
-                            + $"but not declared in hand Define(); type is marked "
-                            + $"[DomainEntity(Strict = true)].",
-                        Severity: OntologyDiagnosticSeverity.Warning,
-                        DomainName: descriptor.DomainName,
-                        TypeName: descriptor.Name,
-                        PropertyName: ingestedProp.Name);
+            nonFatal.Add(diag);
+            LogNonFatal(diag);
+        }
+    }
 
-                    nonFatal.Add(diag);
-                    LogNonFatal(diag);
-                }
+    private static HashSet<string> CollectHandPropertyNames(IReadOnlyList<PropertyDescriptor> properties)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < properties.Count; i++)
+        {
+            if (properties[i].Source == DescriptorSource.HandAuthored)
+            {
+                names.Add(properties[i].Name);
             }
         }
 
+        return names;
+    }
+
+    private static void ValidateLanguageAgreement(
+        List<ObjectTypeDescriptor> allObjectTypes,
+        IReadOnlyDictionary<(string DomainName, string Name), ObjectTypeDescriptor> ingestedOriginals,
+        ImmutableArray<OntologyDiagnostic>.Builder fatal)
+    {
         foreach (var descriptor in allObjectTypes)
         {
             if (!ingestedOriginals.TryGetValue((descriptor.DomainName, descriptor.Name), out var ingested))
@@ -597,12 +653,8 @@ public sealed class OntologyGraphBuilder
             var handLanguage = descriptor.LanguageId;
             var ingestedLanguage = ingested.LanguageId;
 
-            if (string.Equals(handLanguage, "dotnet", StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            if (string.Equals(handLanguage, ingestedLanguage, StringComparison.Ordinal))
+            if (string.Equals(handLanguage, "dotnet", StringComparison.Ordinal)
+                || string.Equals(handLanguage, ingestedLanguage, StringComparison.Ordinal))
             {
                 continue;
             }
@@ -618,7 +670,12 @@ public sealed class OntologyGraphBuilder
                 TypeName: descriptor.Name,
                 PropertyName: null));
         }
+    }
 
+    private static void ValidateIngestedIntentInvariants(
+        List<ObjectTypeDescriptor> allObjectTypes,
+        ImmutableArray<OntologyDiagnostic>.Builder fatal)
+    {
         foreach (var descriptor in allObjectTypes)
         {
             var offending = IngestedIntentInvariant.FindOffendingField(descriptor);
@@ -640,21 +697,24 @@ public sealed class OntologyGraphBuilder
                 TypeName: descriptor.Name,
                 PropertyName: offending));
         }
+    }
 
+    private void ReportUnreferencedIngestedTypes(
+        List<ObjectTypeDescriptor> allObjectTypes,
+        ImmutableArray<OntologyDiagnostic>.Builder nonFatal)
+    {
         var handReferencedNames = CollectHandReferencedTypeNames(allObjectTypes);
+        var handReferencedBareNames = new HashSet<string>(handReferencedNames.Count, StringComparer.Ordinal);
+        foreach (var (_, name) in handReferencedNames)
+        {
+            handReferencedBareNames.Add(name);
+        }
+
         foreach (var descriptor in allObjectTypes)
         {
-            if (descriptor.Source != DescriptorSource.Ingested)
-            {
-                continue;
-            }
-
-            if (handReferencedNames.Contains((descriptor.DomainName, descriptor.Name)))
-            {
-                continue;
-            }
-
-            if (handReferencedNames.Any(k => k.Name == descriptor.Name))
+            if (descriptor.Source != DescriptorSource.Ingested
+                || handReferencedNames.Contains((descriptor.DomainName, descriptor.Name))
+                || handReferencedBareNames.Contains(descriptor.Name))
             {
                 continue;
             }
@@ -694,62 +754,82 @@ public sealed class OntologyGraphBuilder
                 continue;
             }
 
-            var actions = domain.ObjectTypes.SelectMany(objectType => objectType.Actions).ToArray();
-            var authorityNames = domain.Authorities
-                .Select(authority => authority.Name)
-                .ToHashSet(StringComparer.Ordinal);
+            ValidateDomainAuthorityReferences(domain, lattice, fatal);
+        }
 
-            foreach (var action in actions)
+        return validLattices;
+    }
+
+    // The first diagnostic also supplies the composition exception message.
+    private static void ValidateDomainAuthorityReferences(
+        DomainDescriptor domain,
+        AuthorityLattice lattice,
+        ImmutableArray<OntologyDiagnostic>.Builder fatal)
+    {
+        var actions = domain.ObjectTypes.SelectMany(objectType => objectType.Actions).ToArray();
+        var authorityNames = domain.Authorities
+            .Select(authority => authority.Name)
+            .ToHashSet(StringComparer.Ordinal);
+
+        foreach (var action in actions)
+        {
+            if (action.RequiredAuthority is { } requiredAuthority && !authorityNames.Contains(requiredAuthority))
             {
-                if (action.RequiredAuthority is { } requiredAuthority && !authorityNames.Contains(requiredAuthority))
-                {
-                    fatal.Add(AuthorityDiagnostic(
-                        domain.DomainName,
-                        $"Action '{action.Name}' requires unknown authority "
-                        + $"'{requiredAuthority}'.",
-                        action.Name));
-                }
+                fatal.Add(AuthorityDiagnostic(
+                    domain.DomainName,
+                    $"Action '{action.Name}' requires unknown authority '{requiredAuthority}'.",
+                    action.Name));
             }
+        }
 
-            var usedAuthorities = actions
-                .Select(action => action.RequiredAuthority)
-                .Where(authority => authority is not null)
-                .ToHashSet(StringComparer.Ordinal);
-            foreach (var authority in domain.Authorities.Where(authority =>
-                         !usedAuthorities.Contains(authority.Name)))
+        var usedAuthorities = actions
+            .Select(action => action.RequiredAuthority)
+            .Where(authority => authority is not null)
+            .ToHashSet(StringComparer.Ordinal);
+        foreach (var authority in domain.Authorities)
+        {
+            if (!usedAuthorities.Contains(authority.Name))
             {
                 fatal.Add(AuthorityDiagnostic(
                     domain.DomainName,
                     $"Authority '{authority.Name}' is not required by any action.",
                     authority.Name));
             }
-
-            foreach (var authority in domain.Authorities)
-            {
-                foreach (var implied in authority.ExplicitImplications)
-                {
-                    if (!authorityNames.Contains(implied))
-                    {
-                        fatal.Add(AuthorityDiagnostic(
-                            domain.DomainName,
-                            $"Authority '{authority.Name}' implies unknown authority '{implied}'.",
-                            authority.Name));
-                        continue;
-                    }
-
-                    if (!lattice.Satisfies(authority.Name, implied))
-                    {
-                        fatal.Add(AuthorityDiagnostic(
-                            domain.DomainName,
-                            $"Authority '{authority.Name}' declares that it implies '{implied}', "
-                            + "but its product coordinates are not at least as strong on every axis.",
-                            authority.Name));
-                    }
-                }
-            }
         }
 
-        return validLattices;
+        foreach (var authority in domain.Authorities)
+        {
+            ValidateExplicitAuthorityImplications(domain.DomainName, authority, authorityNames, lattice, fatal);
+        }
+    }
+
+    private static void ValidateExplicitAuthorityImplications(
+        string domainName,
+        AuthorityDescriptor authority,
+        HashSet<string> authorityNames,
+        AuthorityLattice lattice,
+        ImmutableArray<OntologyDiagnostic>.Builder fatal)
+    {
+        foreach (var implied in authority.ExplicitImplications)
+        {
+            if (!authorityNames.Contains(implied))
+            {
+                fatal.Add(AuthorityDiagnostic(
+                    domainName,
+                    $"Authority '{authority.Name}' implies unknown authority '{implied}'.",
+                    authority.Name));
+                continue;
+            }
+
+            if (!lattice.Satisfies(authority.Name, implied))
+            {
+                fatal.Add(AuthorityDiagnostic(
+                    domainName,
+                    $"Authority '{authority.Name}' declares that it implies '{implied}', "
+                    + "but its product coordinates are not at least as strong on every axis.",
+                    authority.Name));
+            }
+        }
     }
 
     // Contract-shape validation below owns malformed null entries and
@@ -764,32 +844,51 @@ public sealed class OntologyGraphBuilder
         {
             foreach (var action in objectType.Actions)
             {
-                var frame = new HashSet<ActionResource>(
-                    action.TouchedResources.Where(resource => resource is not null));
-                foreach (var resource in frame.Where(resource => string.IsNullOrWhiteSpace(resource.Name)))
-                {
-                    fatal.Add(FrameDiagnostic(
-                        objectType,
-                        action,
-                        $"The declared {resource.Kind} resource name is empty."));
-                }
+                ValidateSingleActionFrame(objectType, action, fatal);
+            }
+        }
+    }
 
-                foreach (var postcondition in action.Postconditions)
-                {
-                    if (postcondition is null)
-                    {
-                        continue;
-                    }
+    private static void ValidateSingleActionFrame(
+        ObjectTypeDescriptor objectType,
+        ActionDescriptor action,
+        ImmutableArray<OntologyDiagnostic>.Builder fatal)
+    {
+        var frame = new HashSet<ActionResource>();
+        for (var i = 0; i < action.TouchedResources.Count; i++)
+        {
+            var resource = action.TouchedResources[i];
+            if (resource is not null)
+            {
+                frame.Add(resource);
+            }
+        }
 
-                    var mutated = ResourceFor(postcondition);
-                    if (mutated is not null && !frame.Contains(mutated))
-                    {
-                        fatal.Add(FrameDiagnostic(
-                            objectType,
-                            action,
-                            $"Postcondition mutates '{mutated.Kind}:{mutated.Name}' outside the declared frame."));
-                    }
-                }
+        foreach (var resource in frame)
+        {
+            if (string.IsNullOrWhiteSpace(resource.Name))
+            {
+                fatal.Add(FrameDiagnostic(
+                    objectType,
+                    action,
+                    $"The declared {resource.Kind} resource name is empty."));
+            }
+        }
+
+        foreach (var postcondition in action.Postconditions)
+        {
+            if (postcondition is null)
+            {
+                continue;
+            }
+
+            var mutated = ResourceFor(postcondition);
+            if (mutated is not null && !frame.Contains(mutated))
+            {
+                fatal.Add(FrameDiagnostic(
+                    objectType,
+                    action,
+                    $"Postcondition mutates '{mutated.Kind}:{mutated.Name}' outside the declared frame."));
             }
         }
     }
@@ -814,73 +913,10 @@ public sealed class OntologyGraphBuilder
                 continue;
             }
 
-            Dictionary<string, ActionDescriptor>? actionsByName = null;
-            for (var i = 0; i < objectType.Actions.Count; i++)
-            {
-                var candidate = objectType.Actions[i];
-                if (candidate.CompensatingActionName is not null)
-                {
-                    actionsByName = new Dictionary<string, ActionDescriptor>(objectType.Actions.Count, StringComparer.Ordinal);
-                    for (var j = 0; j < objectType.Actions.Count; j++)
-                    {
-                        var act = objectType.Actions[j];
-                        if (act is not null)
-                        {
-                            actionsByName[act.Name] = act;
-                        }
-                    }
-
-                    break;
-                }
-            }
-
-            if (actionsByName is null)
-            {
-                continue;
-            }
-
-            var (session, proofs) = GetOrCreateProofCache(sessionsByObjectType, objectType);
-            for (var i = 0; i < objectType.Actions.Count; i++)
-            {
-                var action = objectType.Actions[i];
-                if (action.CompensatingActionName is null)
-                {
-                    continue;
-                }
-
-                var forwardProof = GetOrAnalyzeAction(session, proofs, action, materializePredicates: true);
-                if (forwardProof.Kind == ActionCalculusProofKernel.KernelProofKind.Invalid)
-                {
-                    continue;
-                }
-
-                actionsByName.TryGetValue(action.CompensatingActionName, out var authoredInverse);
-                ActionCalculusProofKernel.KernelActionProof? authoredProofOpt = authoredInverse is not null
-                    ? GetOrAnalyzeAction(session, proofs, authoredInverse, materializePredicates: authoredInverse.CompensatingActionName is not null)
-                    : null;
-                var analysis = ActionCalculus.AnalyzeInverseWithSession(
-                    session,
-                    in forwardProof,
-                    authoredInverse,
-                    authoredProofOpt,
-                    lattice);
-                if (analysis.Status == ActionInverseAnalysisStatus.Proven)
-                {
-                    continue;
-                }
-
-                var detail = analysis.Failures.IsEmpty
-                    ? "The authored inverse could not be proved."
-                    : string.Join(" ", analysis.Failures.Select(failure => failure.Message));
-                fatal.Add(CompensationDiagnostic(objectType, action, detail));
-            }
+            ValidateObjectTypeCompensations(objectType, lattice, sessionsByObjectType, fatal);
         }
 
-        var total = 0;
-        var composable = 0;
-        var opaque = 0;
-        var vacuous = 0;
-        var invalid = 0;
+        var counters = default(ActionCoverageCounters);
 
         foreach (var objectType in objectTypes)
         {
@@ -889,114 +925,296 @@ public sealed class OntologyGraphBuilder
                 continue;
             }
 
-            var expectedSubject = new ActionSubject(objectType.DomainName, objectType.Name);
-            HashSet<string>? duplicateActionNames = null;
-            if (objectType.Actions.Count > 1)
-            {
-                var seenNames = new HashSet<string>(objectType.Actions.Count, StringComparer.Ordinal);
-                for (var i = 0; i < objectType.Actions.Count; i++)
-                {
-                    if (!seenNames.Add(objectType.Actions[i].Name))
-                    {
-                        duplicateActionNames ??= new HashSet<string>(StringComparer.Ordinal);
-                        duplicateActionNames.Add(objectType.Actions[i].Name);
-                    }
-                }
-            }
-
-            if (duplicateActionNames is not null)
-            {
-                var duplicateActionGroups = objectType.Actions
-                    .Where(action => duplicateActionNames.Contains(action.Name))
-                    .GroupBy(action => action.Name, StringComparer.Ordinal)
-                    .OrderBy(group => group.Key, StringComparer.Ordinal);
-                foreach (var duplicateActionGroup in duplicateActionGroups)
-                {
-                    fatal.Add(InvalidActionContractDiagnostic(
-                        objectType,
-                        duplicateActionGroup.First(),
-                        $"Action identity '{expectedSubject}.{duplicateActionGroup.Key}' is declared "
-                        + $"{duplicateActionGroup.Count().ToString(CultureInfo.InvariantCulture)} times; "
-                        + "action names must be unique within an ActionSubject."));
-                }
-            }
-
-            var (session, proofs) = GetOrCreateProofCache(sessionsByObjectType, objectType);
-            for (var i = 0; i < objectType.Actions.Count; i++)
-            {
-                var action = objectType.Actions[i];
-                total++;
-                if (duplicateActionNames is not null && duplicateActionNames.Contains(action.Name))
-                {
-                    invalid++;
-                    continue;
-                }
-
-                if (!action.Subject.Equals(expectedSubject))
-                {
-                    invalid++;
-                    fatal.Add(InvalidActionContractDiagnostic(
-                        objectType,
-                        action,
-                        $"Subject '{action.Subject}' does not match containing object '{expectedSubject}'."));
-                    continue;
-                }
-
-                var proof = GetOrAnalyzeAction(session, proofs, action, materializePredicates: false);
-                switch (proof.Kind)
-                {
-                    case ActionCalculusProofKernel.KernelProofKind.Invalid:
-                        invalid++;
-                        fatal.Add(InvalidActionContractDiagnostic(
-                            objectType,
-                            action,
-                            proof.Reason ?? "The action contract is invalid."));
-                        break;
-                    case ActionCalculusProofKernel.KernelProofKind.Opaque:
-                    {
-                        opaque++;
-                        var diagnostic = new OntologyDiagnostic(
-                            Id: "AONT218",
-                            Message:
-                                $"AONT218: action '{action.Subject}/{action.Name}' is excluded from static "
-                                + $"composition proof by custom predicate evaluator(s): "
-                                + $"{string.Join(", ", proof.OpaqueKeys)}.",
-                            Severity: OntologyDiagnosticSeverity.Warning,
-                            DomainName: objectType.DomainName,
-                            TypeName: objectType.Name,
-                            PropertyName: action.Name);
-                        nonFatal.Add(diagnostic);
-                        LogNonFatal(diagnostic);
-                        break;
-                    }
-
-                    case ActionCalculusProofKernel.KernelProofKind.Closed when proof.HasNontrivialEffectiveGuarantee:
-                        composable++;
-                        break;
-                    case ActionCalculusProofKernel.KernelProofKind.Closed:
-                        vacuous++;
-                        break;
-                    default:
-                        throw new InvalidOperationException($"Unknown action proof kind '{proof.Kind}'.");
-                }
-            }
+            this.ValidateObjectTypeActionContracts(objectType, sessionsByObjectType, fatal, nonFatal, ref counters);
         }
 
-        if (total == 0)
+        if (counters.Total == 0)
         {
             return;
         }
 
-        var percentage = composable * 100.0 / total;
+        var percentage = counters.Composable * 100.0 / counters.Total;
         var coverage = new OntologyDiagnostic(
             Id: "AONT219",
             Message:
-                $"AONT219: action composability coverage is {composable}/{total} "
-                + $"({percentage:0.##}%): composable={composable}, opaque={opaque}, "
-                + $"vacuous={vacuous}, invalid={invalid}, statically-unresolved=0.",
+                $"AONT219: action composability coverage is {counters.Composable}/{counters.Total} "
+                + $"({percentage:0.##}%): composable={counters.Composable}, opaque={counters.Opaque}, "
+                + $"vacuous={counters.Vacuous}, invalid={counters.Invalid}, statically-unresolved=0.",
             Severity: OntologyDiagnosticSeverity.Info);
         nonFatal.Add(coverage);
         LogNonFatal(coverage);
+    }
+
+    private static void ValidateObjectTypeCompensations(
+        ObjectTypeDescriptor objectType,
+        AuthorityLattice lattice,
+        Dictionary<ObjectTypeDescriptor, (ActionCalculusProofKernel.ProofSession Session, Dictionary<ActionDescriptor, ActionCalculusProofKernel.KernelActionProof> Proofs)> sessionsByObjectType,
+        ImmutableArray<OntologyDiagnostic>.Builder fatal)
+    {
+        var actionsByName = TryBuildActionsByNameIfAnyCompensated(objectType.Actions);
+        if (actionsByName is null)
+        {
+            return;
+        }
+
+        var (session, proofs) = GetOrCreateProofCache(sessionsByObjectType, objectType);
+        for (var i = 0; i < objectType.Actions.Count; i++)
+        {
+            ValidateSingleActionCompensation(objectType, objectType.Actions[i], actionsByName, session, proofs, lattice, fatal);
+        }
+    }
+
+    private static Dictionary<string, ActionDescriptor>? TryBuildActionsByNameIfAnyCompensated(
+        IReadOnlyList<ActionDescriptor> actions)
+    {
+        var hasCompensation = false;
+        for (var i = 0; i < actions.Count; i++)
+        {
+            if (actions[i].CompensatingActionName is null)
+            {
+                continue;
+            }
+
+            hasCompensation = true;
+            break;
+        }
+
+        if (!hasCompensation)
+        {
+            return null;
+        }
+
+        var map = new Dictionary<string, ActionDescriptor>(actions.Count, StringComparer.Ordinal);
+        for (var j = 0; j < actions.Count; j++)
+        {
+            var act = actions[j];
+            if (act is not null)
+            {
+                map[act.Name] = act;
+            }
+        }
+
+        return map;
+    }
+
+    private static void ValidateSingleActionCompensation(
+        ObjectTypeDescriptor objectType,
+        ActionDescriptor action,
+        Dictionary<string, ActionDescriptor> actionsByName,
+        ActionCalculusProofKernel.ProofSession session,
+        Dictionary<ActionDescriptor, ActionCalculusProofKernel.KernelActionProof> proofs,
+        AuthorityLattice lattice,
+        ImmutableArray<OntologyDiagnostic>.Builder fatal)
+    {
+        if (action.CompensatingActionName is null)
+        {
+            return;
+        }
+
+        var forwardProof = GetOrAnalyzeAction(session, proofs, action, materializePredicates: true);
+        if (forwardProof.Kind == ActionCalculusProofKernel.KernelProofKind.Invalid)
+        {
+            return;
+        }
+
+        actionsByName.TryGetValue(action.CompensatingActionName, out var authoredInverse);
+        ActionCalculusProofKernel.KernelActionProof? authoredProofOpt = authoredInverse is not null
+            ? GetOrAnalyzeAction(session, proofs, authoredInverse, materializePredicates: authoredInverse.CompensatingActionName is not null)
+            : null;
+        var analysis = ActionCalculus.AnalyzeInverseWithSession(
+            session,
+            in forwardProof,
+            authoredInverse,
+            authoredProofOpt,
+            lattice);
+        if (analysis.Status == ActionInverseAnalysisStatus.Proven)
+        {
+            return;
+        }
+
+        var detail = FormatInverseFailureDetail(analysis.Failures);
+        fatal.Add(CompensationDiagnostic(objectType, action, detail));
+    }
+
+    private static string FormatInverseFailureDetail(ImmutableArray<ActionInverseFailure> failures)
+    {
+        if (failures.IsEmpty)
+        {
+            return "The authored inverse could not be proved.";
+        }
+
+        var messages = new string[failures.Length];
+        for (var i = 0; i < failures.Length; i++)
+        {
+            messages[i] = failures[i].Message;
+        }
+
+        return string.Join(" ", messages);
+    }
+
+    private void ValidateObjectTypeActionContracts(
+        ObjectTypeDescriptor objectType,
+        Dictionary<ObjectTypeDescriptor, (ActionCalculusProofKernel.ProofSession Session, Dictionary<ActionDescriptor, ActionCalculusProofKernel.KernelActionProof> Proofs)> sessionsByObjectType,
+        ImmutableArray<OntologyDiagnostic>.Builder fatal,
+        ImmutableArray<OntologyDiagnostic>.Builder nonFatal,
+        ref ActionCoverageCounters counters)
+    {
+        var expectedSubject = new ActionSubject(objectType.DomainName, objectType.Name);
+        var duplicateActionNames = FindDuplicateActionNames(objectType.Actions);
+        if (duplicateActionNames is not null)
+        {
+            ReportDuplicateActions(objectType, expectedSubject, duplicateActionNames, fatal);
+        }
+
+        var (session, proofs) = GetOrCreateProofCache(sessionsByObjectType, objectType);
+        for (var i = 0; i < objectType.Actions.Count; i++)
+        {
+            this.ClassifySingleActionContract(
+                objectType,
+                objectType.Actions[i],
+                expectedSubject,
+                duplicateActionNames,
+                session,
+                proofs,
+                fatal,
+                nonFatal,
+                ref counters);
+        }
+    }
+
+    private static HashSet<string>? FindDuplicateActionNames(IReadOnlyList<ActionDescriptor> actions)
+    {
+        if (actions.Count <= 1)
+        {
+            return null;
+        }
+
+        var seenNames = new HashSet<string>(actions.Count, StringComparer.Ordinal);
+        HashSet<string>? duplicates = null;
+        for (var i = 0; i < actions.Count; i++)
+        {
+            if (!seenNames.Add(actions[i].Name))
+            {
+                (duplicates ??= new HashSet<string>(StringComparer.Ordinal)).Add(actions[i].Name);
+            }
+        }
+
+        return duplicates;
+    }
+
+    private static void ReportDuplicateActions(
+        ObjectTypeDescriptor objectType,
+        ActionSubject expectedSubject,
+        HashSet<string> duplicateActionNames,
+        ImmutableArray<OntologyDiagnostic>.Builder fatal)
+    {
+        var duplicateGroups = new SortedDictionary<string, (ActionDescriptor First, int Count)>(StringComparer.Ordinal);
+        for (var i = 0; i < objectType.Actions.Count; i++)
+        {
+            var action = objectType.Actions[i];
+            if (!duplicateActionNames.Contains(action.Name))
+            {
+                continue;
+            }
+
+            if (duplicateGroups.TryGetValue(action.Name, out var existing))
+            {
+                duplicateGroups[action.Name] = (existing.First, existing.Count + 1);
+            }
+            else
+            {
+                duplicateGroups[action.Name] = (action, 1);
+            }
+        }
+
+        foreach (var (name, group) in duplicateGroups)
+        {
+            fatal.Add(InvalidActionContractDiagnostic(
+                objectType,
+                group.First,
+                $"Action identity '{expectedSubject}.{name}' is declared "
+                + $"{group.Count.ToString(CultureInfo.InvariantCulture)} times; "
+                + "action names must be unique within an ActionSubject."));
+        }
+    }
+
+    private void ClassifySingleActionContract(
+        ObjectTypeDescriptor objectType,
+        ActionDescriptor action,
+        ActionSubject expectedSubject,
+        HashSet<string>? duplicateActionNames,
+        ActionCalculusProofKernel.ProofSession session,
+        Dictionary<ActionDescriptor, ActionCalculusProofKernel.KernelActionProof> proofs,
+        ImmutableArray<OntologyDiagnostic>.Builder fatal,
+        ImmutableArray<OntologyDiagnostic>.Builder nonFatal,
+        ref ActionCoverageCounters counters)
+    {
+        counters.Total++;
+        if (duplicateActionNames is not null && duplicateActionNames.Contains(action.Name))
+        {
+            counters.Invalid++;
+            return;
+        }
+
+        if (!action.Subject.Equals(expectedSubject))
+        {
+            counters.Invalid++;
+            fatal.Add(InvalidActionContractDiagnostic(
+                objectType,
+                action,
+                $"Subject '{action.Subject}' does not match containing object '{expectedSubject}'."));
+            return;
+        }
+
+        var proof = GetOrAnalyzeAction(session, proofs, action, materializePredicates: false);
+        switch (proof.Kind)
+        {
+            case ActionCalculusProofKernel.KernelProofKind.Invalid:
+                counters.Invalid++;
+                fatal.Add(InvalidActionContractDiagnostic(
+                    objectType,
+                    action,
+                    proof.Reason ?? "The action contract is invalid."));
+                break;
+
+            case ActionCalculusProofKernel.KernelProofKind.Opaque:
+            {
+                counters.Opaque++;
+                var diagnostic = new OntologyDiagnostic(
+                    Id: "AONT218",
+                    Message:
+                        $"AONT218: action '{action.Subject}/{action.Name}' is excluded from static "
+                        + $"composition proof by custom predicate evaluator(s): "
+                        + $"{string.Join(", ", proof.OpaqueKeys)}.",
+                    Severity: OntologyDiagnosticSeverity.Warning,
+                    DomainName: objectType.DomainName,
+                    TypeName: objectType.Name,
+                    PropertyName: action.Name);
+                nonFatal.Add(diagnostic);
+                LogNonFatal(diagnostic);
+                break;
+            }
+
+            case ActionCalculusProofKernel.KernelProofKind.Closed when proof.HasNontrivialEffectiveGuarantee:
+                counters.Composable++;
+                break;
+
+            case ActionCalculusProofKernel.KernelProofKind.Closed:
+                counters.Vacuous++;
+                break;
+
+            default:
+                throw new InvalidOperationException($"Unknown action proof kind '{proof.Kind}'.");
+        }
+    }
+
+    private struct ActionCoverageCounters
+    {
+        public int Total;
+        public int Composable;
+        public int Opaque;
+        public int Vacuous;
+        public int Invalid;
     }
 
     private static (ActionCalculusProofKernel.ProofSession Session, Dictionary<ActionDescriptor, ActionCalculusProofKernel.KernelActionProof> Proofs) GetOrCreateProofCache(
@@ -1020,14 +1238,12 @@ public sealed class OntologyGraphBuilder
         ActionDescriptor action,
         bool materializePredicates)
     {
-        if (proofs.TryGetValue(action, out var existing))
-        {
-            if (!materializePredicates
+        if (proofs.TryGetValue(action, out var existing)
+            && (!materializePredicates
                 || existing.Kind != ActionCalculusProofKernel.KernelProofKind.Closed
-                || (existing.Requirement is not null && existing.EffectiveGuarantee is not null))
-            {
-                return existing;
-            }
+                || (existing.Requirement is not null && existing.EffectiveGuarantee is not null)))
+        {
+            return existing;
         }
 
         var analyzed = session.AnalyzeAction(
@@ -1264,63 +1480,113 @@ public sealed class OntologyGraphBuilder
                 continue;
             }
 
-            var incomingLinks = resolvedLinks
-                .Where(l => l.TargetObjectType.Name == objectType.Name
-                         && l.TargetDomain == objectType.DomainName)
-                .ToList();
-
-            var updatedExtensionPoints = new List<ExternalLinkExtensionPoint>();
-
-            foreach (var extensionPoint in objectType.ExternalLinkExtensionPoints)
-            {
-                var matchedNames = new List<string>();
-
-                foreach (var link in incomingLinks)
-                {
-                    var isMatch = true;
-
-                    if (extensionPoint.RequiredSourceDomain is not null
-                        && link.SourceDomain != extensionPoint.RequiredSourceDomain)
-                    {
-                        isMatch = false;
-                    }
-
-                    if (isMatch && extensionPoint.RequiredSourceInterface is not null)
-                    {
-                        var sourceImplementsInterface = link.SourceObjectType.ImplementedInterfaces
-                            .Any(iface => iface.Name == extensionPoint.RequiredSourceInterface
-                                       || iface.InterfaceType.Name == extensionPoint.RequiredSourceInterface);
-                        if (!sourceImplementsInterface)
-                        {
-                            isMatch = false;
-                            warnings.Add(
-                                $"Cross-domain link '{link.Name}' targets extension point '{extensionPoint.Name}' on '{objectType.Name}' but source type '{link.SourceObjectType.Name}' does not implement required interface '{extensionPoint.RequiredSourceInterface}'.");
-                        }
-                    }
-
-                    if (isMatch)
-                    {
-                        matchedNames.Add(link.Name);
-                    }
-                }
-
-                updatedExtensionPoints.Add(extensionPoint with
-                {
-                    MatchedLinkNames = matchedNames.AsReadOnly(),
-                });
-            }
-
-            allObjectTypes[i] = objectType with
-            {
-                ExternalLinkExtensionPoints = updatedExtensionPoints.AsReadOnly(),
-            };
+            allObjectTypes[i] = MatchObjectTypeExtensionPoints(objectType, resolvedLinks, warnings);
         }
+    }
+
+    private static ObjectTypeDescriptor MatchObjectTypeExtensionPoints(
+        ObjectTypeDescriptor objectType,
+        List<ResolvedCrossDomainLink> resolvedLinks,
+        List<string> warnings)
+    {
+        var incomingLinks = CollectIncomingLinks(objectType, resolvedLinks);
+        var updatedExtensionPoints = new List<ExternalLinkExtensionPoint>(objectType.ExternalLinkExtensionPoints.Count);
+
+        foreach (var extensionPoint in objectType.ExternalLinkExtensionPoints)
+        {
+            var matchedNames = MatchSingleExtensionPoint(objectType, extensionPoint, incomingLinks, warnings);
+            updatedExtensionPoints.Add(extensionPoint with
+            {
+                MatchedLinkNames = matchedNames.AsReadOnly(),
+            });
+        }
+
+        return objectType with
+        {
+            ExternalLinkExtensionPoints = updatedExtensionPoints.AsReadOnly(),
+        };
+    }
+
+    private static List<ResolvedCrossDomainLink> CollectIncomingLinks(
+        ObjectTypeDescriptor objectType,
+        List<ResolvedCrossDomainLink> resolvedLinks)
+    {
+        var incoming = new List<ResolvedCrossDomainLink>();
+        for (var i = 0; i < resolvedLinks.Count; i++)
+        {
+            var link = resolvedLinks[i];
+            if (link.TargetObjectType.Name == objectType.Name && link.TargetDomain == objectType.DomainName)
+            {
+                incoming.Add(link);
+            }
+        }
+
+        return incoming;
+    }
+
+    private static List<string> MatchSingleExtensionPoint(
+        ObjectTypeDescriptor objectType,
+        ExternalLinkExtensionPoint extensionPoint,
+        List<ResolvedCrossDomainLink> incomingLinks,
+        List<string> warnings)
+    {
+        var matchedNames = new List<string>();
+        foreach (var link in incomingLinks)
+        {
+            if (DoesIncomingLinkMatchExtensionPoint(objectType, extensionPoint, link, warnings))
+            {
+                matchedNames.Add(link.Name);
+            }
+        }
+
+        return matchedNames;
+    }
+
+    private static bool DoesIncomingLinkMatchExtensionPoint(
+        ObjectTypeDescriptor objectType,
+        ExternalLinkExtensionPoint extensionPoint,
+        ResolvedCrossDomainLink link,
+        List<string> warnings)
+    {
+        if (extensionPoint.RequiredSourceDomain is not null
+            && link.SourceDomain != extensionPoint.RequiredSourceDomain)
+        {
+            return false;
+        }
+
+        if (extensionPoint.RequiredSourceInterface is null)
+        {
+            return true;
+        }
+
+        if (SourceImplementsNamedInterface(link.SourceObjectType, extensionPoint.RequiredSourceInterface))
+        {
+            return true;
+        }
+
+        warnings.Add(
+            $"Cross-domain link '{link.Name}' targets extension point '{extensionPoint.Name}' on '{objectType.Name}' but source type '{link.SourceObjectType.Name}' does not implement required interface '{extensionPoint.RequiredSourceInterface}'.");
+        return false;
+    }
+
+    private static bool SourceImplementsNamedInterface(ObjectTypeDescriptor sourceType, string interfaceName)
+    {
+        for (var i = 0; i < sourceType.ImplementedInterfaces.Count; i++)
+        {
+            var iface = sourceType.ImplementedInterfaces[i];
+            if (iface.Name == interfaceName || iface.InterfaceType.Name == interfaceName)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     // Keys are (DomainName, Name) so that two domains can legally host descriptors
     // that share a simple name (enforced by the AONT040 per-domain check above).
     //
-    // Detect cycles using DFS (domain-scoped)
+    // Detect cycles using memoized walk (domain-scoped)
     private static void ValidateIsAHierarchy(List<ObjectTypeDescriptor> allObjectTypes)
     {
         var typesByKey = allObjectTypes.ToDictionary(ot => (ot.DomainName, ot.Name));
@@ -1339,6 +1605,7 @@ public sealed class OntologyGraphBuilder
             }
         }
 
+        var verifiedAcyclic = new HashSet<(string DomainName, string Name)>(allObjectTypes.Count);
         foreach (var objectType in allObjectTypes)
         {
             if (objectType.ParentTypeName is null)
@@ -1346,27 +1613,47 @@ public sealed class OntologyGraphBuilder
                 continue;
             }
 
-            var visited = new HashSet<string>();
-            var currentName = objectType.Name;
-            var currentDomain = objectType.DomainName;
+            VerifyAcyclicIsAChain(objectType, typesByKey, verifiedAcyclic);
+        }
+    }
 
-            while (currentName is not null)
+    private static void VerifyAcyclicIsAChain(
+        ObjectTypeDescriptor startType,
+        Dictionary<(string DomainName, string Name), ObjectTypeDescriptor> typesByKey,
+        HashSet<(string DomainName, string Name)> verifiedAcyclic)
+    {
+        var currentDomain = startType.DomainName;
+        if (verifiedAcyclic.Contains((currentDomain, startType.Name)))
+        {
+            return;
+        }
+
+        using var walk = BoundedGraphWalk<string>.Create(StringComparer.Ordinal);
+        string? currentName = startType.Name;
+        while (currentName is not null)
+        {
+            if (verifiedAcyclic.Contains((currentDomain, currentName)))
             {
-                if (!visited.Add(currentName))
-                {
-                    throw new OntologyCompositionException(
-                        $"IS-A hierarchy cycle detected involving type '{currentName}'.");
-                }
-
-                if (typesByKey.TryGetValue((currentDomain, currentName), out var currentType))
-                {
-                    currentName = currentType.ParentTypeName;
-                }
-                else
-                {
-                    break;
-                }
+                break;
             }
+
+            if (!walk.MarkVisited(currentName))
+            {
+                throw new OntologyCompositionException(
+                    $"IS-A hierarchy cycle detected involving type '{currentName}'.");
+            }
+
+            if (!typesByKey.TryGetValue((currentDomain, currentName), out var currentType))
+            {
+                break;
+            }
+
+            currentName = currentType.ParentTypeName;
+        }
+
+        foreach (var visitedName in walk.Visited)
+        {
+            verifiedAcyclic.Add((currentDomain, visitedName));
         }
     }
 
@@ -1383,70 +1670,134 @@ public sealed class OntologyGraphBuilder
         List<ObjectTypeDescriptor> allObjectTypes,
         List<InterfaceDescriptor> allInterfaces)
     {
-        var interfaceByName = allInterfaces
-            .GroupBy(i => i.Name)
-            .ToDictionary(g => g.Key, g => g.First());
-
-        var interfaceByType = allInterfaces
-            .GroupBy(i => i.InterfaceType)
-            .ToDictionary(g => g.Key, g => g.First());
+        var interfaceByName = BuildInterfaceByNameMap(allInterfaces);
+        var interfaceByType = BuildInterfaceByTypeMap(allInterfaces);
 
         foreach (var objectType in allObjectTypes)
         {
             foreach (var implementedInterface in objectType.ImplementedInterfaces)
             {
-                if (!interfaceByName.TryGetValue(implementedInterface.Name, out var interfaceDescriptor))
-                {
-                    if (!interfaceByType.TryGetValue(implementedInterface.InterfaceType, out interfaceDescriptor))
-                    {
-                        continue;
-                    }
-                }
-
-                var objectPropertyLookup = objectType.Properties
-                    .ToDictionary(p => p.Name, p => p.PropertyType);
-
-                if (objectType.KeyProperty is not null)
-                {
-                    objectPropertyLookup.TryAdd(objectType.KeyProperty.Name, objectType.KeyProperty.PropertyType);
-                }
-
-                var viaMappedTargets = objectType.InterfacePropertyMappings
-                    .Where(m => m.InterfaceName == implementedInterface.Name)
-                    .ToDictionary(m => m.TargetPropertyName, m => m.SourcePropertyName);
-
-                foreach (var interfaceProperty in interfaceDescriptor.Properties)
-                {
-                    if (objectPropertyLookup.TryGetValue(interfaceProperty.Name, out var objectPropertyType))
-                    {
-                        if (!interfaceProperty.PropertyType.IsAssignableFrom(objectPropertyType))
-                        {
-                            throw new OntologyCompositionException(
-                                $"Object type '{objectType.Name}' implements interface '{implementedInterface.Name}' but property '{interfaceProperty.Name}' has incompatible type. Expected '{interfaceProperty.PropertyType.Name}', found '{objectPropertyType.Name}'.");
-                        }
-
-                        continue;
-                    }
-
-                    if (viaMappedTargets.TryGetValue(interfaceProperty.Name, out var sourcePropName))
-                    {
-                        if (objectPropertyLookup.TryGetValue(sourcePropName, out var sourcePropertyType))
-                        {
-                            if (!interfaceProperty.PropertyType.IsAssignableFrom(sourcePropertyType))
-                            {
-                                throw new OntologyCompositionException(
-                                    $"Object type '{objectType.Name}' implements interface '{implementedInterface.Name}' but Via() mapped property '{sourcePropName}' has incompatible type for interface property '{interfaceProperty.Name}'. Expected '{interfaceProperty.PropertyType.Name}', found '{sourcePropertyType.Name}'.");
-                            }
-
-                            continue;
-                        }
-                    }
-
-                    throw new OntologyCompositionException(
-                        $"Object type '{objectType.Name}' implements interface '{implementedInterface.Name}' but is missing property '{interfaceProperty.Name}'.");
-                }
+                ValidateSingleImplementedInterface(objectType, implementedInterface, interfaceByName, interfaceByType);
             }
         }
+    }
+
+    private static Dictionary<string, InterfaceDescriptor> BuildInterfaceByNameMap(List<InterfaceDescriptor> allInterfaces)
+    {
+        var map = new Dictionary<string, InterfaceDescriptor>(allInterfaces.Count, StringComparer.Ordinal);
+        for (var i = 0; i < allInterfaces.Count; i++)
+        {
+            var iface = allInterfaces[i];
+            map.TryAdd(iface.Name, iface);
+        }
+
+        return map;
+    }
+
+    private static Dictionary<Type, InterfaceDescriptor> BuildInterfaceByTypeMap(List<InterfaceDescriptor> allInterfaces)
+    {
+        var map = new Dictionary<Type, InterfaceDescriptor>(allInterfaces.Count);
+        for (var i = 0; i < allInterfaces.Count; i++)
+        {
+            var iface = allInterfaces[i];
+            map.TryAdd(iface.InterfaceType, iface);
+        }
+
+        return map;
+    }
+
+    private static void ValidateSingleImplementedInterface(
+        ObjectTypeDescriptor objectType,
+        InterfaceDescriptor implementedInterface,
+        Dictionary<string, InterfaceDescriptor> interfaceByName,
+        Dictionary<Type, InterfaceDescriptor> interfaceByType)
+    {
+        if (!interfaceByName.TryGetValue(implementedInterface.Name, out var interfaceDescriptor)
+            && !interfaceByType.TryGetValue(implementedInterface.InterfaceType, out interfaceDescriptor))
+        {
+            return;
+        }
+
+        var objectPropertyLookup = BuildObjectPropertyTypeLookup(objectType);
+        var viaMappedTargets = BuildViaMappedTargetsLookup(objectType, implementedInterface.Name);
+
+        foreach (var interfaceProperty in interfaceDescriptor.Properties)
+        {
+            ValidateSingleInterfaceProperty(
+                objectType.Name,
+                implementedInterface.Name,
+                interfaceProperty,
+                objectPropertyLookup,
+                viaMappedTargets);
+        }
+    }
+
+    private static Dictionary<string, Type> BuildObjectPropertyTypeLookup(ObjectTypeDescriptor objectType)
+    {
+        var lookup = new Dictionary<string, Type>(objectType.Properties.Count + 1, StringComparer.Ordinal);
+        for (var i = 0; i < objectType.Properties.Count; i++)
+        {
+            var prop = objectType.Properties[i];
+            lookup.Add(prop.Name, prop.PropertyType);
+        }
+
+        if (objectType.KeyProperty is not null)
+        {
+            lookup.TryAdd(objectType.KeyProperty.Name, objectType.KeyProperty.PropertyType);
+        }
+
+        return lookup;
+    }
+
+    private static Dictionary<string, string> BuildViaMappedTargetsLookup(
+        ObjectTypeDescriptor objectType,
+        string interfaceName)
+    {
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (var i = 0; i < objectType.InterfacePropertyMappings.Count; i++)
+        {
+            var mapping = objectType.InterfacePropertyMappings[i];
+            if (mapping.InterfaceName == interfaceName)
+            {
+                map.Add(mapping.TargetPropertyName, mapping.SourcePropertyName);
+            }
+        }
+
+        return map;
+    }
+
+    private static void ValidateSingleInterfaceProperty(
+        string objectTypeName,
+        string implementedInterfaceName,
+        PropertyDescriptor interfaceProperty,
+        Dictionary<string, Type> objectPropertyLookup,
+        Dictionary<string, string> viaMappedTargets)
+    {
+        if (objectPropertyLookup.TryGetValue(interfaceProperty.Name, out var objectPropertyType))
+        {
+            if (!interfaceProperty.PropertyType.IsAssignableFrom(objectPropertyType))
+            {
+                throw new OntologyCompositionException(
+                    $"Object type '{objectTypeName}' implements interface '{implementedInterfaceName}' but property '{interfaceProperty.Name}' has incompatible type. Expected '{interfaceProperty.PropertyType.Name}', found '{objectPropertyType.Name}'.");
+            }
+
+            return;
+        }
+
+        if (viaMappedTargets.TryGetValue(interfaceProperty.Name, out var sourcePropName)
+            && objectPropertyLookup.TryGetValue(sourcePropName, out var sourcePropertyType))
+        {
+            if (!interfaceProperty.PropertyType.IsAssignableFrom(sourcePropertyType))
+            {
+                throw new OntologyCompositionException(
+                    $"Object type '{objectTypeName}' implements interface '{implementedInterfaceName}' but Via() mapped property '{sourcePropName}' has incompatible type for interface property '{interfaceProperty.Name}'. Expected '{interfaceProperty.PropertyType.Name}', found '{sourcePropertyType.Name}'.");
+            }
+
+            return;
+        }
+
+        throw new OntologyCompositionException(
+            $"Object type '{objectTypeName}' implements interface '{implementedInterfaceName}' but is missing property '{interfaceProperty.Name}'.");
     }
 
     // Build lookup by InterfaceType since ObjectTypeBuilder uses typeof(TInterface).Name
@@ -1455,36 +1806,40 @@ public sealed class OntologyGraphBuilder
         List<ObjectTypeDescriptor> allObjectTypes,
         List<InterfaceDescriptor> allInterfaces)
     {
-        var interfaceByType = allInterfaces
-            .GroupBy(i => i.InterfaceType)
-            .ToDictionary(g => g.Key, g => g.First());
+        var interfaceByType = BuildInterfaceByTypeMap(allInterfaces);
 
         foreach (var objectType in allObjectTypes)
         {
             foreach (var implementedInterface in objectType.ImplementedInterfaces)
             {
-                if (!interfaceByType.TryGetValue(implementedInterface.InterfaceType, out var interfaceDescriptor))
-                {
-                    continue;
-                }
+                ValidateImplementedInterfaceActions(objectType, implementedInterface, interfaceByType);
+            }
+        }
+    }
 
-                if (interfaceDescriptor.Actions.Count == 0)
-                {
-                    continue;
-                }
+    private static void ValidateImplementedInterfaceActions(
+        ObjectTypeDescriptor objectType,
+        InterfaceDescriptor implementedInterface,
+        Dictionary<Type, InterfaceDescriptor> interfaceByType)
+    {
+        if (!interfaceByType.TryGetValue(implementedInterface.InterfaceType, out var interfaceDescriptor)
+            || interfaceDescriptor.Actions.Count == 0)
+        {
+            return;
+        }
 
-                var mappedActionNames = objectType.InterfaceActionMappings
-                    .Select(m => m.InterfaceActionName)
-                    .ToHashSet();
+        var mappedActionNames = new HashSet<string>(objectType.InterfaceActionMappings.Count, StringComparer.Ordinal);
+        for (var i = 0; i < objectType.InterfaceActionMappings.Count; i++)
+        {
+            mappedActionNames.Add(objectType.InterfaceActionMappings[i].InterfaceActionName);
+        }
 
-                foreach (var interfaceAction in interfaceDescriptor.Actions)
-                {
-                    if (!mappedActionNames.Contains(interfaceAction.Name))
-                    {
-                        throw new OntologyCompositionException(
-                            $"Object type '{objectType.Name}' implements interface '{implementedInterface.Name}' but does not map interface action '{interfaceAction.Name}'. Use ActionVia() or ActionDefault() in the Implements<> mapping.");
-                    }
-                }
+        foreach (var interfaceAction in interfaceDescriptor.Actions)
+        {
+            if (!mappedActionNames.Contains(interfaceAction.Name))
+            {
+                throw new OntologyCompositionException(
+                    $"Object type '{objectType.Name}' implements interface '{implementedInterface.Name}' but does not map interface action '{interfaceAction.Name}'. Use ActionVia() or ActionDefault() in the Implements<> mapping.");
             }
         }
     }
@@ -1542,71 +1897,134 @@ public sealed class OntologyGraphBuilder
         for (var i = 0; i < allObjectTypes.Count; i++)
         {
             var objectType = allObjectTypes[i];
-            var computedProperties = objectType.Properties
-                .Where(p => p.IsComputed && p.DerivedFrom.Count > 0)
-                .ToList();
-
-            if (computedProperties.Count == 0)
+            if (!HasComputedDerivations(objectType.Properties))
             {
                 continue;
             }
 
-            var propertyLookup = objectType.Properties.ToDictionary(p => p.Name);
-            var updatedProperties = new List<PropertyDescriptor>();
-
-            foreach (var prop in objectType.Properties)
-            {
-                if (!prop.IsComputed || prop.DerivedFrom.Count == 0)
-                {
-                    updatedProperties.Add(prop);
-                    continue;
-                }
-
-                var transitive = new HashSet<DerivationSource>();
-                var visited = new HashSet<string>();
-                ComputeTransitiveSources(prop.Name, propertyLookup, transitive, visited);
-
-                updatedProperties.Add(prop with
-                {
-                    TransitiveDerivedFrom = transitive.ToList().AsReadOnly(),
-                });
-            }
-
-            allObjectTypes[i] = objectType with
-            {
-                Properties = updatedProperties.AsReadOnly(),
-            };
+            allObjectTypes[i] = ComputeObjectTypeDerivations(objectType);
         }
     }
 
-    private static void ComputeTransitiveSources(
-        string propertyName,
-        Dictionary<string, PropertyDescriptor> propertyLookup,
-        HashSet<DerivationSource> transitive,
-        HashSet<string> visited)
+    private static bool HasComputedDerivations(IReadOnlyList<PropertyDescriptor> properties)
     {
-        if (!visited.Add(propertyName))
+        for (var i = 0; i < properties.Count; i++)
         {
-            throw new OntologyCompositionException(
-                $"Derivation cycle detected involving property '{propertyName}'.");
-        }
-
-        if (!propertyLookup.TryGetValue(propertyName, out var prop))
-        {
-            return;
-        }
-
-        foreach (var source in prop.DerivedFrom)
-        {
-            transitive.Add(source);
-
-            if (source.Kind == Descriptors.DerivationSourceKind.Local && source.PropertyName is not null)
+            var prop = properties[i];
+            if (prop.IsComputed && prop.DerivedFrom.Count > 0)
             {
-                ComputeTransitiveSources(source.PropertyName, propertyLookup, transitive, visited);
+                return true;
             }
         }
 
-        visited.Remove(propertyName);
+        return false;
+    }
+
+    // A validated acyclic path can never contain more frames than there are properties.
+    private static ObjectTypeDescriptor ComputeObjectTypeDerivations(ObjectTypeDescriptor objectType)
+    {
+        var propCount = objectType.Properties.Count;
+        var propertyLookup = new Dictionary<string, PropertyDescriptor>(propCount, StringComparer.Ordinal);
+        var propertyNames = new string[propCount];
+        var maxDegree = 0;
+        for (var i = 0; i < propCount; i++)
+        {
+            var p = objectType.Properties[i];
+            propertyLookup.Add(p.Name, p);
+            propertyNames[i] = p.Name;
+            maxDegree = Math.Max(maxDegree, p.DerivedFrom.Count);
+        }
+
+        using var buffer = PooledArrayLease<string>.Rent(maxDegree);
+        var scratch = buffer.RawArray;
+        if (DirectedCycleDetector.TryFindCycle(
+                propertyNames,
+                name => LocalDerivedTargets(propertyLookup[name], scratch),
+                out var cyclePath,
+                StringComparer.Ordinal))
+        {
+            throw new OntologyCompositionException(
+                $"Derivation cycle detected involving property '{cyclePath[0]}'.");
+        }
+
+        using var path = PooledArrayLease<(PropertyDescriptor Property, int Next)>.Rent(propCount);
+        var updatedProperties = new List<PropertyDescriptor>(propCount);
+
+        for (var i = 0; i < propCount; i++)
+        {
+            var prop = objectType.Properties[i];
+            if (!prop.IsComputed || prop.DerivedFrom.Count == 0)
+            {
+                updatedProperties.Add(prop);
+                continue;
+            }
+
+            var transitive = CollectTransitiveDerivationSources(prop, propertyLookup, path.Span);
+            updatedProperties.Add(prop with
+            {
+                TransitiveDerivedFrom = transitive.AsReadOnly(),
+            });
+        }
+
+        return objectType with
+        {
+            Properties = updatedProperties.AsReadOnly(),
+        };
+    }
+
+    private static ReadOnlySpan<string> LocalDerivedTargets(PropertyDescriptor prop, string[] scratch)
+    {
+        var count = 0;
+        for (var i = 0; i < prop.DerivedFrom.Count; i++)
+        {
+            var source = prop.DerivedFrom[i];
+            if (source.Kind == DerivationSourceKind.Local && source.PropertyName is not null)
+            {
+                scratch[count++] = source.PropertyName;
+            }
+        }
+
+        return scratch.AsSpan(0, count);
+    }
+
+    // GetDerivationChain exposes first-discovery order. Visit each source before its
+    // siblings, resuming the parent at its next edge when a child is exhausted.
+    private static List<DerivationSource> CollectTransitiveDerivationSources(
+        PropertyDescriptor root,
+        Dictionary<string, PropertyDescriptor> properties,
+        Span<(PropertyDescriptor Property, int Next)> path)
+    {
+        var ordered = new List<DerivationSource>(root.DerivedFrom.Count);
+        using var walk = BoundedGraphWalk<DerivationSource>.Create();
+        path[0] = (root, 0);
+        var depth = 1;
+        while (depth > 0)
+        {
+            ref var current = ref path[depth - 1];
+            var sources = current.Property.DerivedFrom;
+            if (current.Next == sources.Count)
+            {
+                depth--;
+                continue;
+            }
+
+            var source = sources[current.Next++];
+            if (!walk.MarkVisited(source))
+            {
+                continue;
+            }
+
+            ordered.Add(source);
+            if (source.Kind != DerivationSourceKind.Local || source.PropertyName is not { } name
+                || !properties.TryGetValue(name, out var child) || child.DerivedFrom.Count == 0)
+            {
+                continue;
+            }
+
+            path[depth++] = (child, 0);
+        }
+
+        return ordered;
     }
 
     // Keyed by (DomainName, Name) because descriptor names are unique only within a
@@ -1623,98 +2041,52 @@ public sealed class OntologyGraphBuilder
         {
             foreach (var link in objectType.Links)
             {
-                if (link.InverseLinkName is null)
-                {
-                    continue;
-                }
-
-                if (!typesByKey.TryGetValue((objectType.DomainName, link.TargetTypeName), out var targetType))
-                {
-                    continue;
-                }
-
-                var inverseLink = targetType.Links.FirstOrDefault(l => l.Name == link.InverseLinkName);
-                if (inverseLink is null)
-                {
-                    throw new OntologyCompositionException(
-                        $"Link '{link.Name}' on '{objectType.Name}' declares inverse '{link.InverseLinkName}' but target type '{link.TargetTypeName}' has no link named '{link.InverseLinkName}'.");
-                }
-
-                if (inverseLink.InverseLinkName is not null && inverseLink.InverseLinkName != link.Name)
-                {
-                    throw new OntologyCompositionException(
-                        $"Asymmetric inverse declaration: '{objectType.Name}.{link.Name}' declares inverse '{link.InverseLinkName}', but '{link.TargetTypeName}.{link.InverseLinkName}' declares inverse '{inverseLink.InverseLinkName}' instead of '{link.Name}'.");
-                }
+                ValidateSingleInverseLink(objectType, link, typesByKey);
             }
         }
     }
 
-    // Polyglot identity reverse index: identity (ClrType-or-SymbolKey, as object) →
-    // list of (DomainName, Name) registrations. A descriptor is "multi-registered"
-    // when its identity bucket holds more than one entry. Ingested-only descriptors
-    // (ClrType == null) participate via SymbolKey identity; descriptors with neither
-    // a ClrType nor a SymbolKey are skipped — there is nothing to key against.
-    //
-    // Direct (DomainName, Name) → descriptor index. Replaces the prior
-    // (DomainName, ClrSimpleName) map and covers polyglot descriptors. Includes
-    // every descriptor regardless of whether ClrType is set.
-    //
-    // CLR-simple-name fallback: HasMany<TLinked>(name) writes typeof(TLinked).Name
-    // into LinkDescriptor.TargetTypeName, which need not match any registered
-    // descriptor name when the underlying type was registered under one or more
-    // explicit names (e.g., "orders" / "open_orders" for TradeOrder). To preserve
-    // the legacy multi-registered-CLR-type-as-link-target diagnostic we keep a
-    // sidecar index from CLR simple name → registered CLR type for types whose
-    // identity bucket holds more than one (Domain, Name) registration.
-    //
-    // Sidecar index for the explicit-name sub-rule: a link whose TargetTypeName is a
-    // CLR simple name that resolves to a descriptor registered under an *explicit*
-    // (non-default) name. The descriptor identity is keyed under its registered name
-    // in descriptorByDomainAndName above, but the link target — which carries the CLR
-    // simple name from HasMany<TLinked> — needs (DomainName, ClrSimpleName) to find
-    // it. Only descriptors with a non-null ClrType participate.
-    //
-    // Check: does this descriptor declare an outgoing link whose target resolves
-    // (within the same domain) to a multi-registered identity? Intra-domain links
-    // identify their target by simple name, so we resolve (descriptor.DomainName,
-    // link.TargetTypeName) and consult the polyglot identity index.
-    //
-    // CLR-simple-name fallback first: when no descriptor is registered under
-    // link.TargetTypeName in this domain, but the CLR simple name matches a
-    // multi-registered CLR type, the HasMany<TLinked>() target would resolve
-    // ambiguously at runtime — surface AONT041 instead.
-    //
-    // AONT041 extension: reject a link whose target type is registered with an
-    // explicit (non-default) descriptor name. HasMany<TLinked> writes the CLR
-    // simple name into TargetTypeName, so if the registered descriptor name
-    // differs from the CLR simple name, reads and writes would diverge silently
-    // across two table names. Enforcing single-registration with default name
-    // is the Option X minimum-invasiveness fix (see #33 Finding 1).
-    // Polyglot note: only meaningful for CLR-typed descriptors — ingested-only
-    // descriptors have no CLR-simple-name baseline to diverge from.
-    // We consult the CLR-simple-name index here because link.TargetTypeName
-    // is the CLR simple name; the explicit-name divergence shows up precisely
-    // when that name does not match any registered descriptor by name.
-    //
-    // Check: does this descriptor's own identity have multiple registrations AND
-    // declare outgoing links? The source side is just as invalid as the target side.
-    // Polyglot: works for both CLR-typed and ingested-only descriptors.
-    //
-    // Cross-domain link checks. Carries the source CLR type on the descriptor and
-    // identifies the target by (TargetDomain, TargetTypeName). We deliberately reject
-    // ANY cross-domain link whose source or target identity appears more than once
-    // in the polyglot reverse index, even if the (sourceDomain, ClrType) lookup would
-    // itself be unambiguous — Option X says multi-registered types are leaf-only,
-    // full stop.
-    //
-    // Source side: link.SourceType is the CLR type the From<T>() builder set.
-    // Cross-domain link sources are still strictly CLR-typed (the From<T>() API
-    // requires it), so the source check stays CLR-keyed via namesByType.
-    //
-    // Target side: resolve the target descriptor by (TargetDomain, TargetTypeName)
-    // and check whether its identity (CLR or SymbolKey) is multi-registered. If
-    // the target is unresolvable here, leave the diagnostic to
-    // ResolveCrossDomainLinks below.
+    private static void ValidateSingleInverseLink(
+        ObjectTypeDescriptor objectType,
+        LinkDescriptor link,
+        Dictionary<(string DomainName, string Name), ObjectTypeDescriptor> typesByKey)
+    {
+        if (link.InverseLinkName is null)
+        {
+            return;
+        }
+
+        if (!typesByKey.TryGetValue((objectType.DomainName, link.TargetTypeName), out var targetType))
+        {
+            return;
+        }
+
+        var inverseLink = FindLinkByName(targetType.Links, link.InverseLinkName);
+        if (inverseLink is null)
+        {
+            throw new OntologyCompositionException(
+                $"Link '{link.Name}' on '{objectType.Name}' declares inverse '{link.InverseLinkName}' but target type '{link.TargetTypeName}' has no link named '{link.InverseLinkName}'.");
+        }
+
+        if (inverseLink.InverseLinkName is not null && inverseLink.InverseLinkName != link.Name)
+        {
+            throw new OntologyCompositionException(
+                $"Asymmetric inverse declaration: '{objectType.Name}.{link.Name}' declares inverse '{link.InverseLinkName}', but '{link.TargetTypeName}.{link.InverseLinkName}' declares inverse '{inverseLink.InverseLinkName}' instead of '{link.Name}'.");
+        }
+    }
+
+    private static LinkDescriptor? FindLinkByName(IReadOnlyList<LinkDescriptor> links, string linkName)
+    {
+        for (var i = 0; i < links.Count; i++)
+        {
+            if (links[i].Name == linkName)
+            {
+                return links[i];
+            }
+        }
+
+        return null;
+    }
 
     /// <summary>
     /// AONT041 — MultiRegisteredTypeInLink (Track C3).
@@ -1725,28 +2097,244 @@ public sealed class OntologyGraphBuilder
     /// The Basileus happy path is a multi-registered leaf type with no links anywhere —
     /// that remains legal.
     /// </summary>
-    /// <remarks>
-    /// DR-8 (Task 31) retarget: the lookup is now polyglot-aware. The "identity" of a
-    /// descriptor is its <see cref="ObjectTypeDescriptor.ClrType"/> when non-null, else
-    /// its <see cref="ObjectTypeDescriptor.SymbolKey"/>. Link targets resolve by
-    /// <c>(DomainName, Name)</c> directly — the previous CLR-simple-name pre-filter
-    /// produced false negatives for ingested-only descriptors. Cross-domain links keep
-    /// their CLR source-type wiring because the From&lt;T&gt;() builder requires a CLR
-    /// type, but the target-side scan is now polyglot.
-    /// </remarks>
     private static void ValidateMultiRegisteredTypesNotInLinks(
         IReadOnlyList<ObjectTypeDescriptor> allObjectTypes,
         IReadOnlyList<(string SourceDomain, CrossDomainLinkDescriptor Descriptor)> crossDomainLinks,
         IReadOnlyDictionary<Type, IReadOnlyList<string>> namesByType)
     {
-        var identityByDescriptor = new Dictionary<(string DomainName, string Name), object>();
-        var registrationsByIdentity = new Dictionary<object, List<(string DomainName, string Name)>>();
-        foreach (var ot in allObjectTypes)
+        var index = MultiRegistrationIndex.Build(allObjectTypes, namesByType);
+
+        foreach (var descriptor in allObjectTypes)
+        {
+            foreach (var link in descriptor.Links)
+            {
+                ValidateIntraDomainLinkNotMultiRegistered(descriptor, link, namesByType, in index);
+            }
+
+            ValidateSourceDescriptorNotMultiRegistered(descriptor, in index);
+        }
+
+        foreach (var (sourceDomain, link) in crossDomainLinks)
+        {
+            ValidateCrossDomainLinkNotMultiRegistered(sourceDomain, link, namesByType, in index);
+        }
+    }
+
+    private static void ValidateIntraDomainLinkNotMultiRegistered(
+        ObjectTypeDescriptor descriptor,
+        LinkDescriptor link,
+        IReadOnlyDictionary<Type, IReadOnlyList<string>> namesByType,
+        in MultiRegistrationIndex index)
+    {
+        if (!index.DescriptorByDomainAndName.ContainsKey((descriptor.DomainName, link.TargetTypeName))
+            && index.MultiRegisteredClrByName.TryGetValue(link.TargetTypeName, out var multiClrType))
+        {
+            var quotedNames = FormatQuotedStrings(namesByType[multiClrType]);
+            throw new OntologyCompositionException(
+                $"AONT041: CLR type '{multiClrType.FullName}' has multiple registrations " +
+                $"({quotedNames}) but is also referenced as a link target " +
+                $"in '{descriptor.Name}.{link.Name}'. Multi-registered types cannot participate in structural " +
+                $"links. See #32 for a future relaxation path.");
+        }
+
+        if (index.DescriptorByDomainAndName.TryGetValue((descriptor.DomainName, link.TargetTypeName), out var targetDescriptor)
+            && index.IsMultiRegistered(targetDescriptor.DomainName, targetDescriptor.Name))
+        {
+            var quotedRegs = FormatQuotedRegistrations(index.RegistrationsFor(targetDescriptor.DomainName, targetDescriptor.Name));
+            var identityLabel = targetDescriptor.ClrType?.FullName
+                ?? $"SymbolKey '{targetDescriptor.SymbolKey}'";
+            throw new OntologyCompositionException(
+                $"AONT041: descriptor identity '{identityLabel}' has multiple registrations " +
+                $"({quotedRegs}) but is also " +
+                $"referenced as a link target in '{descriptor.Name}.{link.Name}'. " +
+                $"Multi-registered types cannot participate in structural links. " +
+                $"See #32 for a future relaxation path.");
+        }
+
+        if (index.DescriptorByDomainAndClrSimpleName.TryGetValue((descriptor.DomainName, link.TargetTypeName), out var explicitNameTarget)
+            && explicitNameTarget.ClrType is not null
+            && explicitNameTarget.Name != explicitNameTarget.ClrType.Name)
+        {
+            throw new OntologyCompositionException(
+                $"AONT041: Link '{descriptor.Name}.{link.Name}' targets CLR type " +
+                $"'{explicitNameTarget.ClrType.FullName}' which is registered with explicit " +
+                $"descriptor name '{explicitNameTarget.Name}' (default would be '{explicitNameTarget.ClrType.Name}'). " +
+                $"A link target registered under a non-default name causes read/write table-name " +
+                $"divergence. Either remove the explicit name or use the default registration. " +
+                $"See #33 Finding 1.");
+        }
+    }
+
+    private static void ValidateSourceDescriptorNotMultiRegistered(
+        ObjectTypeDescriptor descriptor,
+        in MultiRegistrationIndex index)
+    {
+        if (descriptor.Links.Count == 0 || !index.IsMultiRegistered(descriptor.DomainName, descriptor.Name))
+        {
+            return;
+        }
+
+        var quotedRegs = FormatQuotedRegistrations(index.RegistrationsFor(descriptor.DomainName, descriptor.Name));
+        var quotedLinks = FormatQuotedLinkNames(descriptor.Links);
+        var identityLabel = descriptor.ClrType?.FullName
+            ?? $"SymbolKey '{descriptor.SymbolKey}'";
+        throw new OntologyCompositionException(
+            $"AONT041: descriptor identity '{identityLabel}' has multiple registrations " +
+            $"({quotedRegs}) but also " +
+            $"declares outgoing links ({quotedLinks}). " +
+            $"Multi-registered types cannot participate in structural links. " +
+            $"See #32 for a future relaxation path.");
+    }
+
+    private static void ValidateCrossDomainLinkNotMultiRegistered(
+        string sourceDomain,
+        CrossDomainLinkDescriptor link,
+        IReadOnlyDictionary<Type, IReadOnlyList<string>> namesByType,
+        in MultiRegistrationIndex index)
+    {
+        if (namesByType.TryGetValue(link.SourceType, out var srcNames) && srcNames.Count > 1)
+        {
+            var quotedSrcNames = FormatQuotedStrings(srcNames);
+            throw new OntologyCompositionException(
+                $"AONT041: CLR type '{link.SourceType.FullName}' has multiple registrations " +
+                $"({quotedSrcNames}) but is declared as the source " +
+                $"of cross-domain link '{link.Name}' in domain '{sourceDomain}'. Multi-registered " +
+                $"types cannot participate in structural links. See #32 for a future relaxation path.");
+        }
+
+        if (!index.DescriptorByDomainAndName.TryGetValue((link.TargetDomain, link.TargetTypeName), out var targetDescriptor)
+            || !index.IsMultiRegistered(targetDescriptor.DomainName, targetDescriptor.Name))
+        {
+            return;
+        }
+
+        var quotedTgtRegs = FormatQuotedRegistrations(index.RegistrationsFor(targetDescriptor.DomainName, targetDescriptor.Name));
+        var identityLabel = targetDescriptor.ClrType?.FullName
+            ?? $"SymbolKey '{targetDescriptor.SymbolKey}'";
+        throw new OntologyCompositionException(
+            $"AONT041: descriptor identity '{identityLabel}' has multiple registrations " +
+            $"({quotedTgtRegs}) but is the target of cross-domain link " +
+            $"'{link.Name}' from domain '{sourceDomain}' to '{link.TargetDomain}.{link.TargetTypeName}'. " +
+            $"Multi-registered types cannot participate in structural links. See #32 for a future relaxation path.");
+    }
+
+    private static string FormatQuotedStrings(IReadOnlyList<string> values)
+    {
+        var formatted = new string[values.Count];
+        for (var i = 0; i < values.Count; i++)
+        {
+            formatted[i] = $"'{values[i]}'";
+        }
+
+        return string.Join(", ", formatted);
+    }
+
+    private static string FormatQuotedRegistrations(IReadOnlyList<(string DomainName, string Name)> registrations)
+    {
+        var formatted = new string[registrations.Count];
+        for (var i = 0; i < registrations.Count; i++)
+        {
+            var reg = registrations[i];
+            formatted[i] = $"'{reg.DomainName}.{reg.Name}'";
+        }
+
+        return string.Join(", ", formatted);
+    }
+
+    private static string FormatQuotedLinkNames(IReadOnlyList<LinkDescriptor> links)
+    {
+        var formatted = new string[links.Count];
+        for (var i = 0; i < links.Count; i++)
+        {
+            formatted[i] = $"'{links[i].Name}'";
+        }
+
+        return string.Join(", ", formatted);
+    }
+
+    private readonly struct MultiRegistrationIndex
+    {
+        private readonly Dictionary<(string DomainName, string Name), object> identityByDescriptor;
+        private readonly Dictionary<object, List<(string DomainName, string Name)>> registrationsByIdentity;
+
+        private MultiRegistrationIndex(
+            Dictionary<(string DomainName, string Name), object> identityByDescriptor,
+            Dictionary<object, List<(string DomainName, string Name)>> registrationsByIdentity,
+            Dictionary<(string DomainName, string Name), ObjectTypeDescriptor> descriptorByDomainAndName,
+            Dictionary<string, Type> multiRegisteredClrByName,
+            Dictionary<(string DomainName, string ClrSimpleName), ObjectTypeDescriptor> descriptorByDomainAndClrSimpleName)
+        {
+            this.identityByDescriptor = identityByDescriptor;
+            this.registrationsByIdentity = registrationsByIdentity;
+            this.DescriptorByDomainAndName = descriptorByDomainAndName;
+            this.MultiRegisteredClrByName = multiRegisteredClrByName;
+            this.DescriptorByDomainAndClrSimpleName = descriptorByDomainAndClrSimpleName;
+        }
+
+        public Dictionary<(string DomainName, string Name), ObjectTypeDescriptor> DescriptorByDomainAndName { get; }
+
+        public Dictionary<string, Type> MultiRegisteredClrByName { get; }
+
+        public Dictionary<(string DomainName, string ClrSimpleName), ObjectTypeDescriptor> DescriptorByDomainAndClrSimpleName { get; }
+
+        public static MultiRegistrationIndex Build(
+            IReadOnlyList<ObjectTypeDescriptor> allObjectTypes,
+            IReadOnlyDictionary<Type, IReadOnlyList<string>> namesByType)
+        {
+            var identityByDescriptor = new Dictionary<(string DomainName, string Name), object>();
+            var registrationsByIdentity = new Dictionary<object, List<(string DomainName, string Name)>>();
+            var descriptorByDomainAndName = new Dictionary<(string DomainName, string Name), ObjectTypeDescriptor>();
+            var descriptorByDomainAndClrSimpleName = new Dictionary<(string DomainName, string ClrSimpleName), ObjectTypeDescriptor>();
+
+            for (var i = 0; i < allObjectTypes.Count; i++)
+            {
+                var ot = allObjectTypes[i];
+                descriptorByDomainAndName.TryAdd((ot.DomainName, ot.Name), ot);
+                if (ot.ClrType is { } clrType)
+                {
+                    descriptorByDomainAndClrSimpleName.TryAdd((ot.DomainName, clrType.Name), ot);
+                }
+
+                RecordDescriptorIdentity(ot, identityByDescriptor, registrationsByIdentity);
+            }
+
+            var multiRegisteredClrByName = new Dictionary<string, Type>(StringComparer.Ordinal);
+            foreach (var (clrType, names) in namesByType)
+            {
+                if (names.Count > 1)
+                {
+                    multiRegisteredClrByName.TryAdd(clrType.Name, clrType);
+                }
+            }
+
+            return new MultiRegistrationIndex(
+                identityByDescriptor,
+                registrationsByIdentity,
+                descriptorByDomainAndName,
+                multiRegisteredClrByName,
+                descriptorByDomainAndClrSimpleName);
+        }
+
+        public bool IsMultiRegistered(string domain, string name) =>
+            this.identityByDescriptor.TryGetValue((domain, name), out var identity)
+            && this.registrationsByIdentity.TryGetValue(identity, out var regs)
+            && regs.Count > 1;
+
+        public IReadOnlyList<(string DomainName, string Name)> RegistrationsFor(string domain, string name) =>
+            this.identityByDescriptor.TryGetValue((domain, name), out var identity)
+            && this.registrationsByIdentity.TryGetValue(identity, out var regs)
+                ? regs
+                : Array.Empty<(string, string)>();
+
+        private static void RecordDescriptorIdentity(
+            ObjectTypeDescriptor ot,
+            Dictionary<(string DomainName, string Name), object> identityByDescriptor,
+            Dictionary<object, List<(string DomainName, string Name)>> registrationsByIdentity)
         {
             object? identity = ot.ClrType is not null ? ot.ClrType : ot.SymbolKey;
             if (identity is null)
             {
-                continue;
+                return;
             }
 
             identityByDescriptor[(ot.DomainName, ot.Name)] = identity;
@@ -1758,126 +2346,6 @@ public sealed class OntologyGraphBuilder
 
             list.Add((ot.DomainName, ot.Name));
         }
-
-        var descriptorByDomainAndName = allObjectTypes
-            .GroupBy(ot => (ot.DomainName, ot.Name))
-            .ToDictionary(g => g.Key, g => g.First());
-
-        var multiRegisteredClrByName = namesByType
-            .Where(kvp => kvp.Value.Count > 1)
-            .GroupBy(kvp => kvp.Key.Name)
-            .ToDictionary(g => g.Key, g => g.First().Key);
-
-        var descriptorByDomainAndClrSimpleName = allObjectTypes
-            .Where(ot => ot.ClrType is not null)
-            .GroupBy(ot => (ot.DomainName, ot.ClrType!.Name))
-            .ToDictionary(g => g.Key, g => g.First());
-
-        bool IsMultiRegistered(string domain, string name)
-        {
-            return identityByDescriptor.TryGetValue((domain, name), out var identity)
-                && registrationsByIdentity.TryGetValue(identity, out var regs)
-                && regs.Count > 1;
-        }
-
-        IReadOnlyList<(string DomainName, string Name)> RegistrationsFor(string domain, string name)
-        {
-            if (identityByDescriptor.TryGetValue((domain, name), out var identity)
-                && registrationsByIdentity.TryGetValue(identity, out var regs))
-            {
-                return regs;
-            }
-
-            return Array.Empty<(string, string)>();
-        }
-
-        foreach (var descriptor in allObjectTypes)
-        {
-            foreach (var link in descriptor.Links)
-            {
-                if (!descriptorByDomainAndName.ContainsKey((descriptor.DomainName, link.TargetTypeName))
-                    && multiRegisteredClrByName.TryGetValue(link.TargetTypeName, out var multiClrType))
-                {
-                    var names = namesByType[multiClrType];
-                    throw new OntologyCompositionException(
-                        $"AONT041: CLR type '{multiClrType.FullName}' has multiple registrations " +
-                        $"({string.Join(", ", names.Select(n => $"'{n}'"))}) but is also referenced as a link target " +
-                        $"in '{descriptor.Name}.{link.Name}'. Multi-registered types cannot participate in structural " +
-                        $"links. See #32 for a future relaxation path.");
-                }
-
-                if (descriptorByDomainAndName.TryGetValue(
-                        (descriptor.DomainName, link.TargetTypeName), out var targetDescriptor)
-                    && IsMultiRegistered(targetDescriptor.DomainName, targetDescriptor.Name))
-                {
-                    var regs = RegistrationsFor(targetDescriptor.DomainName, targetDescriptor.Name);
-                    var identityLabel = targetDescriptor.ClrType?.FullName
-                        ?? $"SymbolKey '{targetDescriptor.SymbolKey}'";
-                    throw new OntologyCompositionException(
-                        $"AONT041: descriptor identity '{identityLabel}' has multiple registrations " +
-                        $"({string.Join(", ", regs.Select(r => $"'{r.DomainName}.{r.Name}'"))}) but is also " +
-                        $"referenced as a link target in '{descriptor.Name}.{link.Name}'. " +
-                        $"Multi-registered types cannot participate in structural links. " +
-                        $"See #32 for a future relaxation path.");
-                }
-
-                if (descriptorByDomainAndClrSimpleName.TryGetValue(
-                        (descriptor.DomainName, link.TargetTypeName), out var explicitNameTarget)
-                    && explicitNameTarget.ClrType is not null
-                    && explicitNameTarget.Name != explicitNameTarget.ClrType.Name)
-                {
-                    throw new OntologyCompositionException(
-                        $"AONT041: Link '{descriptor.Name}.{link.Name}' targets CLR type " +
-                        $"'{explicitNameTarget.ClrType.FullName}' which is registered with explicit " +
-                        $"descriptor name '{explicitNameTarget.Name}' (default would be '{explicitNameTarget.ClrType.Name}'). " +
-                        $"A link target registered under a non-default name causes read/write table-name " +
-                        $"divergence. Either remove the explicit name or use the default registration. " +
-                        $"See #33 Finding 1.");
-                }
-            }
-
-            if (descriptor.Links.Count > 0
-                && IsMultiRegistered(descriptor.DomainName, descriptor.Name))
-            {
-                var regs = RegistrationsFor(descriptor.DomainName, descriptor.Name);
-                var identityLabel = descriptor.ClrType?.FullName
-                    ?? $"SymbolKey '{descriptor.SymbolKey}'";
-                throw new OntologyCompositionException(
-                    $"AONT041: descriptor identity '{identityLabel}' has multiple registrations " +
-                    $"({string.Join(", ", regs.Select(r => $"'{r.DomainName}.{r.Name}'"))}) but also " +
-                    $"declares outgoing links ({string.Join(", ", descriptor.Links.Select(l => $"'{l.Name}'"))}). " +
-                    $"Multi-registered types cannot participate in structural links. " +
-                    $"See #32 for a future relaxation path.");
-            }
-        }
-
-        foreach (var (sourceDomain, link) in crossDomainLinks)
-        {
-            if (namesByType.TryGetValue(link.SourceType, out var srcNames) && srcNames.Count > 1)
-            {
-                throw new OntologyCompositionException(
-                    $"AONT041: CLR type '{link.SourceType.FullName}' has multiple registrations " +
-                    $"({string.Join(", ", srcNames.Select(n => $"'{n}'"))}) but is declared as the source " +
-                    $"of cross-domain link '{link.Name}' in domain '{sourceDomain}'. Multi-registered " +
-                    $"types cannot participate in structural links. See #32 for a future relaxation path.");
-            }
-
-            var targetDescriptor = allObjectTypes.FirstOrDefault(
-                ot => ot.DomainName == link.TargetDomain && ot.Name == link.TargetTypeName);
-
-            if (targetDescriptor is not null
-                && IsMultiRegistered(targetDescriptor.DomainName, targetDescriptor.Name))
-            {
-                var tgtRegs = RegistrationsFor(targetDescriptor.DomainName, targetDescriptor.Name);
-                var identityLabel = targetDescriptor.ClrType?.FullName
-                    ?? $"SymbolKey '{targetDescriptor.SymbolKey}'";
-                throw new OntologyCompositionException(
-                    $"AONT041: descriptor identity '{identityLabel}' has multiple registrations " +
-                    $"({string.Join(", ", tgtRegs.Select(r => $"'{r.DomainName}.{r.Name}'"))}) but is the target of cross-domain link " +
-                    $"'{link.Name}' from domain '{sourceDomain}' to '{link.TargetDomain}.{link.TargetTypeName}'. " +
-                    $"Multi-registered types cannot participate in structural links. See #32 for a future relaxation path.");
-            }
-        }
     }
 
     // DR-1 polyglot: ingested-only descriptors (null ClrType) don't participate
@@ -1885,60 +2353,74 @@ public sealed class OntologyGraphBuilder
     // PropertyDescriptor.ReferenceSymbolKey instead (DR-1, Task 4+).
     private static void InferPropertyKinds(List<ObjectTypeDescriptor> allObjectTypes)
     {
-        var registeredClrTypes = allObjectTypes
-            .Select(ot => ot.ClrType)
-            .Where(t => t is not null)
-            .Select(t => t!)
-            .ToHashSet();
+        var registeredClrTypes = CollectRegisteredClrTypes(allObjectTypes);
 
         for (var i = 0; i < allObjectTypes.Count; i++)
         {
-            var objectType = allObjectTypes[i];
-            var updatedProperties = new List<PropertyDescriptor>();
-            var hasChanges = false;
-
-            foreach (var prop in objectType.Properties)
+            if (TryInferObjectTypePropertyKinds(allObjectTypes[i], registeredClrTypes, out var updated))
             {
-                if (prop.Kind == PropertyKind.Vector)
-                {
-                    updatedProperties.Add(prop);
-                    continue;
-                }
-
-                PropertyKind kind;
-
-                if (prop.IsComputed)
-                {
-                    kind = PropertyKind.Computed;
-                }
-                else if (IsReferenceType(prop.PropertyType, registeredClrTypes))
-                {
-                    kind = PropertyKind.Reference;
-                }
-                else
-                {
-                    kind = PropertyKind.Scalar;
-                }
-
-                if (kind != prop.Kind)
-                {
-                    hasChanges = true;
-                    updatedProperties.Add(prop with { Kind = kind });
-                }
-                else
-                {
-                    updatedProperties.Add(prop);
-                }
-            }
-
-            if (hasChanges)
-            {
-                allObjectTypes[i] = objectType with
-                {
-                    Properties = updatedProperties.AsReadOnly(),
-                };
+                allObjectTypes[i] = updated;
             }
         }
+    }
+
+    private static HashSet<Type> CollectRegisteredClrTypes(List<ObjectTypeDescriptor> allObjectTypes)
+    {
+        var set = new HashSet<Type>();
+        for (var i = 0; i < allObjectTypes.Count; i++)
+        {
+            if (allObjectTypes[i].ClrType is { } clrType)
+            {
+                set.Add(clrType);
+            }
+        }
+
+        return set;
+    }
+
+    private static bool TryInferObjectTypePropertyKinds(
+        ObjectTypeDescriptor objectType,
+        HashSet<Type> registeredClrTypes,
+        out ObjectTypeDescriptor updated)
+    {
+        var updatedProperties = new List<PropertyDescriptor>(objectType.Properties.Count);
+        var hasChanges = false;
+
+        foreach (var prop in objectType.Properties)
+        {
+            var inferredKind = InferSinglePropertyKind(prop, registeredClrTypes);
+            if (inferredKind != prop.Kind)
+            {
+                hasChanges = true;
+                updatedProperties.Add(prop with { Kind = inferredKind });
+            }
+            else
+            {
+                updatedProperties.Add(prop);
+            }
+        }
+
+        updated = hasChanges
+            ? objectType with { Properties = updatedProperties.AsReadOnly() }
+            : objectType;
+        return hasChanges;
+    }
+
+    private static PropertyKind InferSinglePropertyKind(PropertyDescriptor prop, HashSet<Type> registeredClrTypes)
+    {
+        if (prop.Kind == PropertyKind.Vector)
+        {
+            return PropertyKind.Vector;
+        }
+
+        if (prop.IsComputed)
+        {
+            return PropertyKind.Computed;
+        }
+
+        return IsReferenceType(prop.PropertyType, registeredClrTypes)
+            ? PropertyKind.Reference
+            : PropertyKind.Scalar;
     }
 
     // Check the direct type
@@ -2046,14 +2528,14 @@ public sealed class OntologyGraphBuilder
     {
         resolved = null!;
 
-        if (!objectTypesByDomainAndClrName.TryGetValue((domainName, typeName), out resolved!))
+        if (objectTypesByDomainAndClrName.TryGetValue((domainName, typeName), out resolved!))
         {
-            warnings.Add(
-                $"Workflow '{workflowName}' references unknown {role} type '{typeName}' in domain '{domainName}'; skipping.");
-            return false;
+            return true;
         }
 
-        return true;
+        warnings.Add(
+            $"Workflow '{workflowName}' references unknown {role} type '{typeName}' in domain '{domainName}'; skipping.");
+        return false;
     }
 
     /// <summary>
@@ -2076,15 +2558,7 @@ public sealed class OntologyGraphBuilder
             {
                 await DrainSourceCoreAsync(source, buildersByDomain, cancellationToken);
             }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (OntologyCompositionException)
-            {
-                throw;
-            }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not (OperationCanceledException or OntologyCompositionException))
             {
                 throw new OntologyCompositionException(
                     $"IOntologySource '{source.SourceId}' raised during LoadAsync: {ex.Message}",

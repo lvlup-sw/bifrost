@@ -124,7 +124,8 @@ file static class E2EFixture
             opts.AddDomain<E2ETradingDomain>();
             opts.AddDomain<E2ERiskDomain>();
         });
-        return services.BuildServiceProvider().GetRequiredService<IOntologyQuery>();
+        using var provider = services.BuildServiceProvider();
+        return provider.GetRequiredService<IOntologyQuery>();
     }
 
     public static ActionDescriptor GetReadOnlyDescriptor(IOntologyQuery query) =>

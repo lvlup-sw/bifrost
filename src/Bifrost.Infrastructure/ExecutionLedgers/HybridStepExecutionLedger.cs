@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-using CommunityToolkit.HighPerformance.Buffers;
+using Bifrost.Buffers;
 
 using Microsoft.Extensions.Caching.Hybrid;
 
@@ -94,15 +94,7 @@ public sealed class HybridStepExecutionLedger : IStepExecutionLedger
             return Task.CompletedTask;
         }
 
-        var effectiveTtl = ttl ?? _defaultExpiration;
-        HybridCacheEntryOptions? entryOptions = effectiveTtl is { } duration && duration > TimeSpan.Zero
-            ? new HybridCacheEntryOptions
-            {
-                Expiration = duration,
-                LocalCacheExpiration = duration < LocalExpiration ? duration : LocalExpiration,
-            }
-            : null;
-
+        var entryOptions = BuildEntryOptions(ttl ?? _defaultExpiration);
         return _hybridCache.SetAsync(
             FormatKey(stepName, inputHash),
             result,
@@ -116,16 +108,24 @@ public sealed class HybridStepExecutionLedger : IStepExecutionLedger
     {
         ArgumentNullException.ThrowIfNull(input, nameof(input));
 
-        using var bufferWriter = new ArrayPoolBufferWriter<byte>();
-        using (var writer = new Utf8JsonWriter(bufferWriter))
+        using var writerScope = PooledJsonWriterScope.Rent();
+        JsonSerializer.Serialize(writerScope.Writer, input);
+        writerScope.Writer.Flush();
+        return Utf8Sha256.HexLower(writerScope.WrittenSpan);
+    }
+
+    private static HybridCacheEntryOptions? BuildEntryOptions(TimeSpan? effectiveTtl)
+    {
+        if (effectiveTtl is not { } duration || duration <= TimeSpan.Zero)
         {
-            JsonSerializer.Serialize(writer, input);
+            return null;
         }
 
-        Span<byte> hashBytes = stackalloc byte[SHA256.HashSizeInBytes];
-        SHA256.HashData(bufferWriter.WrittenSpan, hashBytes);
-
-        return Convert.ToHexStringLower(hashBytes);
+        return new HybridCacheEntryOptions
+        {
+            Expiration = duration,
+            LocalCacheExpiration = duration < LocalExpiration ? duration : LocalExpiration,
+        };
     }
 
     private static string FormatKey(string stepName, string inputHash) =>

@@ -366,37 +366,21 @@ public sealed class OntologyExploreTool
                 var entry = CreateEntry(t);
                 _allTypes[i] = entry;
 
-                if (!byDomainLists.TryGetValue(t.DomainName, out var domList))
-                {
-                    domList = new List<ObjectTypeEntry>();
-                    byDomainLists[t.DomainName] = domList;
-                }
-
-                domList.Add(entry);
+                AddToDomainGroup(byDomainLists, t.DomainName, entry);
 
                 if (t.Kind == ObjectKind.Association)
                 {
                     assocList.Add(entry);
-                    if (!assocByDomainLists.TryGetValue(t.DomainName, out var domAssoc))
-                    {
-                        domAssoc = new List<ObjectTypeEntry>();
-                        assocByDomainLists[t.DomainName] = domAssoc;
-                    }
-
-                    domAssoc.Add(entry);
+                    AddToDomainGroup(assocByDomainLists, t.DomainName, entry);
                 }
 
-                if (entry.VectorProperties.Length > 0)
+                if (entry.VectorProperties.Length == 0)
                 {
-                    vecList.Add(entry);
-                    if (!vecByDomainLists.TryGetValue(t.DomainName, out var domVec))
-                    {
-                        domVec = new List<ObjectTypeEntry>();
-                        vecByDomainLists[t.DomainName] = domVec;
-                    }
-
-                    domVec.Add(entry);
+                    continue;
                 }
+
+                vecList.Add(entry);
+                AddToDomainGroup(vecByDomainLists, t.DomainName, entry);
             }
 
             _typesByDomain = ToArrayMap(byDomainLists);
@@ -414,6 +398,20 @@ public sealed class OntologyExploreTool
 
         internal ObjectTypeEntry[] GetVectorTypes(string? domain) =>
             domain is null ? _allVectorTypes : _vectorTypesByDomain.GetValueOrDefault(domain, EmptyEntries);
+
+        private static void AddToDomainGroup(
+            Dictionary<string, List<ObjectTypeEntry>> groups,
+            string domainName,
+            ObjectTypeEntry entry)
+        {
+            if (!groups.TryGetValue(domainName, out var list))
+            {
+                list = new List<ObjectTypeEntry>();
+                groups[domainName] = list;
+            }
+
+            list.Add(entry);
+        }
 
         private static Dictionary<string, ObjectTypeEntry[]> ToArrayMap(Dictionary<string, List<ObjectTypeEntry>> source)
         {

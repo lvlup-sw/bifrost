@@ -67,23 +67,23 @@ public sealed class ObjectIdentityProjector : IObjectIdentityProjector
     // Single-value keys are formatted invariantly via ToString().
     private static string Format(object keyValue)
     {
-        if (keyValue is ITuple tuple)
+        if (keyValue is not ITuple tuple)
         {
-            var builder = new StringBuilder();
-            for (var i = 0; i < tuple.Length; i++)
-            {
-                if (i > 0)
-                {
-                    builder.Append(CompositeKeySeparator);
-                }
-
-                AppendComponent(builder, tuple[i]);
-            }
-
-            return builder.ToString();
+            return FormatScalar(keyValue);
         }
 
-        return FormatScalar(keyValue);
+        var builder = new StringBuilder();
+        for (var i = 0; i < tuple.Length; i++)
+        {
+            if (i > 0)
+            {
+                builder.Append(CompositeKeySeparator);
+            }
+
+            AppendComponent(builder, tuple[i]);
+        }
+
+        return builder.ToString();
     }
 
     private static void AppendComponent(StringBuilder builder, object? value)

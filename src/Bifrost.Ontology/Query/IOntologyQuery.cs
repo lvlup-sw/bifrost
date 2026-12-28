@@ -19,6 +19,7 @@ public interface IOntologyQuery
     IReadOnlyList<ObjectTypeDescriptor> GetImplementors(string interfaceName);
 
     // Precondition & Postcondition queries (§4.14.5)
+
     /// <summary>
     /// Returns actions that are available or indeterminate using an empty fact
     /// set. Actions proven unavailable are excluded.

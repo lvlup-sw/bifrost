@@ -226,23 +226,10 @@ public sealed class AuthorityLattice
         var axes = Axes;
         for (int i = 0; i < axes.Length; i++)
         {
-            var axis = axes[i];
-            var maximumRank = -1;
-            string? maximumLevel = null;
-            foreach (var name in names)
+            var axisName = axes[i].Name;
+            if (ResolveMaximumAxisLevel(names, i, axisName) is { } maximumLevel)
             {
-                var authority = ResolveEntry(name);
-                var rank = authority.Ranks[i];
-                if (rank > maximumRank)
-                {
-                    maximumRank = rank;
-                    maximumLevel = authority.Descriptor.Coordinates[axis.Name];
-                }
-            }
-
-            if (maximumLevel is not null)
-            {
-                joined[axis.Name] = maximumLevel;
+                joined[axisName] = maximumLevel;
             }
         }
 
@@ -251,6 +238,26 @@ public sealed class AuthorityLattice
             Coordinates = joined.ToImmutable(),
             SourceAuthorities = names,
         };
+    }
+
+    private string? ResolveMaximumAxisLevel(ImmutableArray<string> names, int axisIndex, string axisName)
+    {
+        var maximumRank = -1;
+        string? maximumLevel = null;
+        foreach (var name in names)
+        {
+            var authority = ResolveEntry(name);
+            var rank = authority.Ranks[axisIndex];
+            if (rank <= maximumRank)
+            {
+                continue;
+            }
+
+            maximumRank = rank;
+            maximumLevel = authority.Descriptor.Coordinates[axisName];
+        }
+
+        return maximumLevel;
     }
 
     /// <summary>

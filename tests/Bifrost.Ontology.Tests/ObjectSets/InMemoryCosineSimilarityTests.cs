@@ -66,6 +66,22 @@ public class InMemoryCosineSimilarityTests
     }
 
     [Test]
+    [Arguments(16, 1e-30f)]
+    [Arguments(64, 1e-30f)]
+    [Arguments(67, 1e-20f)]
+    [Arguments(64, 1e-42f)]
+    public async Task CosineSimilarity_TinyVectorsOfSimdLength_DoesNotDependOnScale(int dimensions, float scale)
+    {
+        var vector = Enumerable.Range(0, dimensions).Select(index => scale * (1 + (index % 3))).ToArray();
+        var negated = vector.Select(value => -value).ToArray();
+        var unit = Enumerable.Repeat(1f, dimensions).ToArray();
+
+        await Assert.That(InMemoryObjectSetProvider.CosineSimilarity(vector, vector)).IsEqualTo(1.0).Within(1e-6);
+        await Assert.That(InMemoryObjectSetProvider.CosineSimilarity(vector, negated)).IsEqualTo(-1.0).Within(1e-6);
+        await Assert.That(InMemoryObjectSetProvider.CosineSimilarity(new float[dimensions], unit)).IsEqualTo(0.0);
+    }
+
+    [Test]
     public async Task SearchVectorAsync_SymbolKeyOnlyDescriptor_RanksWithSimdCosineWithoutClrType()
     {
         var descriptor = new ObjectTypeDescriptor
