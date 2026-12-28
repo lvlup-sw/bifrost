@@ -15,5 +15,6 @@
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
     <PackageReference Include="TUnit" />
   </ItemGroup>
+  <Import Project="../../src/Shared/Buffers/Utf8Sha256.props" />
   <Import Project="../../src/Shared/Postgres/Consumer.props" />
 </Project>
