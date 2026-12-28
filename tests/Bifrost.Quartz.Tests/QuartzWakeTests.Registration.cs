@@ -105,10 +105,11 @@ public sealed partial class QuartzWakeTests
             if (primary)
             {
                 var timer = Stopwatch.StartNew();
-                int first = await runner.WakeDueAtAsync(Service, Limit, sample, token);
+                clock.SetUtcNow(sample);
+                int first = await runner.WakeDueAsync(Service, Limit, token);
                 int backlog = (await journal.ReadDueAsync(Service, sample, Limit, token)).Count;
                 await Task.Delay(interval, TimeProvider.System, token);
-                int second = await runner.WakeDueAtAsync(Service, Limit, sample, token);
+                int second = await runner.WakeDueAsync(Service, Limit, token);
                 elapsed = timer.Elapsed;
                 await Assert.That(backlog).IsEqualTo(2);
                 await Assert.That(first + second).IsEqualTo(expected.Count);
@@ -137,7 +138,7 @@ public sealed partial class QuartzWakeTests
                 await host.StopAsync(token);
             }
 
-            await Assert.That(await runner.WakeDueAtAsync(Service, Limit, sample, token)).IsEqualTo(0);
+            await Assert.That(await runner.WakeDueAsync(Service, Limit, token)).IsEqualTo(0);
             var remaining = new Dictionary<string, DateTimeOffset>(expected, StringComparer.Ordinal);
             while (await journal.ClaimAsync(Service, sample, TimeSpan.FromSeconds(30), token) is { } claim)
             {
