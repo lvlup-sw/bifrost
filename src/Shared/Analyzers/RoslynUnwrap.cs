@@ -126,11 +126,12 @@ internal static class RoslynUnwrap
 
     /// <summary>Walks outward past parenthesized and implicit-conversion parent operations.</summary>
     /// <param name="operation">The starting operation.</param>
+    /// <param name="includeExplicitConversions">Whether to follow explicit conversions as well.</param>
     /// <returns>The first non-transparent ancestor operation, or <see langword="null"/>.</returns>
-    public static IOperation? FirstConsumingParent(IOperation? operation)
+    public static IOperation? FirstConsumingParent(IOperation? operation, bool includeExplicitConversions = false)
     {
         var current = operation?.Parent;
-        while (current is IParenthesizedOperation or IConversionOperation { IsImplicit: true })
+        while (current is IParenthesizedOperation || (current is IConversionOperation conversion && (conversion.IsImplicit || includeExplicitConversions)))
         {
             current = current.Parent;
         }
