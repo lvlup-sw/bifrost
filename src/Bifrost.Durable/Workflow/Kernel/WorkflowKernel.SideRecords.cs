@@ -119,12 +119,17 @@ internal abstract partial class WorkflowKernel
             new(6) { Uuid1 = runOfEntry, Big = stepOrdinal };
 
         /// <summary>Returns the reason for which PostgreSQL cannot store the record, or null.</summary>
-        internal string? FindFault() =>
-            HasNul(this.Text1) || HasNul(this.Text2) || HasNul(this.Text3) || HasNul(this.Text4)
-                ? "A side record has text with the NUL character."
-                : this.Text5 is { Length: > 0 } json && !IsStorableJson(json)
-                    ? "A side record has JSON that PostgreSQL cannot store."
-                    : null;
+        internal string? FindFault()
+        {
+            if (HasNul(this.Text1) || HasNul(this.Text2) || HasNul(this.Text3) || HasNul(this.Text4))
+            {
+                return "A side record has text with the NUL character.";
+            }
+
+            return this.Text5 is { Length: > 0 } json && !IsStorableJson(json)
+                ? "A side record has JSON that PostgreSQL cannot store."
+                : null;
+        }
     }
 
     /// <summary>

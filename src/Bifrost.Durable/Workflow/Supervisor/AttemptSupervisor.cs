@@ -1,6 +1,7 @@
 using System.Text.Json;
 
 using Bifrost.Contracts;
+using Bifrost.Conventions;
 
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Recovery;
@@ -168,30 +169,35 @@ public sealed class AttemptSupervisor
         int settled = 0;
         foreach (var launch in await this.store.ReadRetiredAsync(cancellationToken))
         {
-            try
+            if (await this.TrySweepRetiredLaunchAsync(launch, cancellationToken) && ++settled == limit)
             {
-                if (this.recovery is not null && !await this.store.IsRetiredAsync(launch, cancellationToken))
-                {
-                    continue;
-                }
-
-                var stop = this.StopFor(launch, null);
-                var stopped = await this.CallLauncherAsync(launch, LauncherCall.Stop, DurableTracing.Stop,
-                    (guarded, ct) => guarded.StopAsync(Handed(launch), stop, ct),
-                    observed => observed.State == IsolatedWorkerState.Stopped, cancellationToken, retired: true);
-                if (stopped is { State: IsolatedWorkerState.Stopped, ActualSpend: { } spend } &&
-                    await this.store.SettleRetiredAsync(launch, spend, cancellationToken) &&
-                    ++settled == limit)
-                {
-                    break;
-                }
-            }
-            catch (Exception error) when (error is WorkerLaunchUncertainException or RecoveryGateException)
-            {
+                break;
             }
         }
 
         return settled;
+    }
+
+    private async ValueTask<bool> TrySweepRetiredLaunchAsync(WorkflowSupervisorLaunch launch, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (this.recovery is not null && !await this.store.IsRetiredAsync(launch, cancellationToken))
+            {
+                return false;
+            }
+
+            var stop = this.StopFor(launch, null);
+            var stopped = await this.CallLauncherAsync(launch, LauncherCall.Stop, DurableTracing.Stop,
+                (guarded, ct) => guarded.StopAsync(Handed(launch), stop, ct),
+                static observed => observed.State == IsolatedWorkerState.Stopped, cancellationToken, retired: true);
+            return stopped is { State: IsolatedWorkerState.Stopped, ActualSpend: { } spend } &&
+                await this.store.SettleRetiredAsync(launch, spend, cancellationToken);
+        }
+        catch (Exception error) when (error is WorkerLaunchUncertainException or RecoveryGateException)
+        {
+            return false;
+        }
     }
 
     /// <summary>Renews the supplied dispatcher claim and advances its single existing launch.</summary>
@@ -416,27 +422,20 @@ public sealed class AttemptSupervisor
             }
         }
 
-        if (verified && request.HandlerReentryPolicy is not null)
+        var (reentered, reentryVerified, reentryReason) = await this.EvaluateReentryAsync(
+            verified, claim, launch, seen, spend, artifact, registration, reason, cancellationToken);
+        if (reentered)
         {
-            if (this.reentry is null || !this.reentry.Supports(request))
+            if (callback is not null)
             {
-                verified = false;
-                reason = "The declared handler continuation policy is unavailable.";
+                await callback.RecordCommittedAsync(CancellationToken.None);
             }
-            else if (this.reentry.ReadYield(request, seen.Result) is { } yield)
-            {
-                if (yield.Reason is { Length: > 0 and <= 256 } && launch.Request.DurableProgress?.ExternalDeadline is not null &&
-                    await this.store.WaitAsync(claim, launch.Id, seen with { RecheckAt = yield.RecheckAt, WaitReason = yield.Reason },
-                        cancellationToken, new(spend, artifact!, registration)))
-                {
-                    if (callback is not null) await callback.RecordCommittedAsync(CancellationToken.None);
-                    return new(SupervisorDisposition.ScheduledRecheck, launch.Id);
-                }
 
-                verified = false;
-                reason = "The completed handler could not commit its requested external recheck.";
-            }
+            return new(SupervisorDisposition.ScheduledRecheck, launch.Id);
         }
+
+        verified = reentryVerified;
+        reason = reentryReason;
 
         var closed = await this.store.CloseAsync(claim, launch.Id, spend,
             verified ? AllocationOutcomeKind.Succeeded : AllocationOutcomeKind.ReviewRequired, reason,
@@ -455,6 +454,49 @@ public sealed class AttemptSupervisor
         }
 
         return result;
+    }
+
+    private async Task<(bool Reentered, bool Verified, string? Reason)> EvaluateReentryAsync(
+        bool verified,
+        SupervisedClaim claim,
+        WorkflowSupervisorLaunch launch,
+        IsolatedWorkerObservation seen,
+        long spend,
+        WorkerResultArtifact? artifact,
+        RecoveryArtifactRegistration? registration,
+        string? reason,
+        CancellationToken cancellationToken)
+    {
+        var request = launch.Request;
+        if (!verified || request.HandlerReentryPolicy is null)
+        {
+            return (false, verified, reason);
+        }
+
+        if (this.reentry is null || !this.reentry.Supports(request))
+        {
+            return (false, false, "The declared handler continuation policy is unavailable.");
+        }
+
+        if (this.reentry.ReadYield(request, seen.Result) is not { } yield)
+        {
+            return (false, verified, reason);
+        }
+
+        if (yield.Reason is { Length: > 0 and <= 256 } &&
+            request.DurableProgress?.ExternalDeadline is not null &&
+            artifact is not null &&
+            await this.store.WaitAsync(
+                claim,
+                launch.Id,
+                seen with { RecheckAt = yield.RecheckAt, WaitReason = yield.Reason },
+                cancellationToken,
+                new(spend, artifact, registration)))
+        {
+            return (true, true, null);
+        }
+
+        return (false, false, "The completed handler could not commit its requested external recheck.");
     }
 
     // A launch in an external wait, or one the provider has already identified, may hold provider work, so its deferral is not
@@ -739,15 +781,15 @@ public sealed class AttemptSupervisor
         CancellationToken cancellationToken, bool retired)
     {
         var timeout = target.CallTimeout ?? this.launcherTimeout;
-        var bounded = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        bounded.CancelAfter(timeout);
-        Task<IsolatedWorkerObservation>? running = null;
+        using var deadline = AbandonedCallDeadlineScope.Start(cancellationToken, timeout);
+        var token = deadline.Token;
         try
         {
-            running = trace is null
-                ? invoke(target, bounded.Token).AsTask()
-                : DurableTracing.TraceRunnerAsync(trace, launch, () => invoke(target, bounded.Token), retired).AsTask();
-            return await running.WaitAsync(bounded.Token);
+            var running = trace is null
+                ? invoke(target, token).AsTask()
+                : DurableTracing.TraceRunnerAsync(trace, launch, () => invoke(target, token), retired).AsTask();
+            deadline.Track(running);
+            return await running.WaitAsync(token);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -761,24 +803,9 @@ public sealed class AttemptSupervisor
                 return new(IsolatedWorkerState.Unknown);
             }
 
-            throw new WorkerLaunchUncertainException(bounded.IsCancellationRequested
+            throw new WorkerLaunchUncertainException(deadline.IsCancellationRequested
                 ? $"The launcher {call} call did not finish within {timeout}."
                 : $"The launcher {call} call failed with {error.GetType().Name}.", error);
-        }
-        finally
-        {
-            if (running is null || running.IsCompleted)
-            {
-                bounded.Dispose();
-            }
-            else
-            {
-                _ = running.ContinueWith(static (abandoned, state) =>
-                {
-                    _ = abandoned.Exception;
-                    ((CancellationTokenSource)state!).Dispose();
-                }, bounded, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-            }
         }
     }
 
@@ -818,13 +845,13 @@ public sealed class AttemptSupervisor
     {
         var verifier = this.VerifierFor(launch);
         var timeout = verifier.VerificationTimeout ?? this.verificationTimeout;
-        var bounded = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        bounded.CancelAfter(timeout);
-        Task<bool>? running = null;
+        using var deadline = AbandonedCallDeadlineScope.Start(cancellationToken, timeout);
+        var token = deadline.Token;
         try
         {
-            running = verifier.VerifyAsync(launch.Request, artifact, result, bounded.Token).AsTask();
-            return await running.WaitAsync(bounded.Token);
+            var running = verifier.VerifyAsync(launch.Request, artifact, result, token).AsTask();
+            deadline.Track(running);
+            return await running.WaitAsync(token);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -833,21 +860,6 @@ public sealed class AttemptSupervisor
         catch (Exception error) when (error is not RecoveryGateException)
         {
             return null;
-        }
-        finally
-        {
-            if (running is null || running.IsCompleted)
-            {
-                bounded.Dispose();
-            }
-            else
-            {
-                _ = running.ContinueWith(static (abandoned, state) =>
-                {
-                    _ = abandoned.Exception;
-                    ((CancellationTokenSource)state!).Dispose();
-                }, bounded, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-            }
         }
     }
 
@@ -919,5 +931,66 @@ public sealed class AttemptSupervisor
         ArgumentNullException.ThrowIfNull(claim.Address);
         ArgumentOutOfRangeException.ThrowIfEqual(claim.WorkId, Guid.Empty);
         ArgumentOutOfRangeException.ThrowIfEqual(claim.LeaseId, Guid.Empty);
+    }
+
+    [MustScopeResource]
+    [ResourcePrimitive]
+    private sealed class AbandonedCallDeadlineScope : IDisposable
+    {
+        private CancellationTokenSource? bounded;
+        private Task? running;
+
+        private AbandonedCallDeadlineScope(CancellationTokenSource bounded)
+        {
+            this.bounded = bounded;
+            this.running = null;
+        }
+
+        public CancellationToken Token => this.bounded?.Token ?? CancellationToken.None;
+
+        public bool IsCancellationRequested => this.bounded is { IsCancellationRequested: true };
+
+        public static AbandonedCallDeadlineScope Start(CancellationToken callerToken, TimeSpan timeout)
+        {
+            var source = CancellationTokenSource.CreateLinkedTokenSource(callerToken);
+            source.CancelAfter(timeout);
+            return new AbandonedCallDeadlineScope(source);
+        }
+
+        public void Track(Task task) => this.running = task;
+
+        public void Dispose()
+        {
+            var source = this.bounded;
+            var activeTask = this.running;
+            this.bounded = null;
+            this.running = null;
+            if (source is null)
+            {
+                return;
+            }
+
+            if (activeTask is null || activeTask.IsCompleted)
+            {
+                source.Dispose();
+                return;
+            }
+
+            _ = activeTask.ContinueWith(
+                DisposeAbandonedSource,
+                source,
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
+
+        private static void DisposeAbandonedSource(Task abandoned, object? state)
+        {
+            _ = abandoned.Exception;
+            if (state is CancellationTokenSource source)
+            {
+                source.Dispose();
+            }
+        }
     }
 }

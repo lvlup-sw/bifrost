@@ -3,8 +3,10 @@ using System.Data;
 using System.Runtime.CompilerServices;
 using System.Threading.Tasks.Sources;
 
+using Bifrost.Concurrency;
+using Bifrost.Conventions;
+using Bifrost.Postgres;
 using Npgsql;
-using NpgsqlTypes;
 
 namespace Bifrost.Durable.Allocation;
 
@@ -127,7 +129,7 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
         }
 
         await using var command = new NpgsqlCommand(NotifySql, connection, transaction);
-        command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
+        PgParamBuilder.For(command.Parameters).Text(pool);
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -161,24 +163,7 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
             return;
         }
 
-        lock (state.Sync)
-        {
-            if (state.Disposed)
-            {
-                return;
-            }
-
-            if (!state.FlushRunning)
-            {
-                state.FlushRunning = true;
-                state.ActiveBatch = CreateSignal();
-                state.FlushTask = Task.Run(() => this.FlushNotifyBatchesAsync(pool, state), CancellationToken.None);
-            }
-            else
-            {
-                state.QueuedBatch ??= CreateSignal();
-            }
-        }
+        _ = this.TryEnqueueOrStartNotifyFlush(pool, state, throwIfDisposed: false, out _);
     }
 
     /// <summary>Pulses local waiters and executes or coalesces onto a post-commit <c>pg_notify</c> for <paramref name="pool"/>.</summary>
@@ -194,29 +179,42 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
         var state = this.GetPoolState(pool);
         this.PulsePool(state);
 
-        Task batchTask;
+        _ = this.TryEnqueueOrStartNotifyFlush(pool, state, throwIfDisposed: true, out Task? batchTask);
+        ObjectDisposedException.ThrowIf(batchTask is null, this);
+        return cancellationToken.CanBeCanceled
+            ? new ValueTask(batchTask.WaitAsync(cancellationToken))
+            : new ValueTask(batchTask);
+    }
+
+    private bool TryEnqueueOrStartNotifyFlush(string pool, PoolChannelState state, bool throwIfDisposed, out Task? batchTask)
+    {
         lock (state.Sync)
         {
-            ObjectDisposedException.ThrowIf(state.Disposed, this);
+            ObjectDisposedException.ThrowIf(state.Disposed && throwIfDisposed, this);
+            if (state.Disposed)
+            {
+                batchTask = null;
+                return false;
+            }
+
             if (!state.FlushRunning)
             {
                 state.FlushRunning = true;
                 var active = CreateSignal();
                 state.ActiveBatch = active;
+                state.FlushTask = this.StartNotifyFlushTask(pool, state);
                 batchTask = active.Task;
-                state.FlushTask = Task.Run(() => this.FlushNotifyBatchesAsync(pool, state), CancellationToken.None);
+                return true;
             }
-            else
-            {
-                var queued = state.QueuedBatch ??= CreateSignal();
-                batchTask = queued.Task;
-            }
-        }
 
-        return cancellationToken.CanBeCanceled
-            ? new ValueTask(batchTask.WaitAsync(cancellationToken))
-            : new ValueTask(batchTask);
+            var queued = state.QueuedBatch ??= CreateSignal();
+            batchTask = queued.Task;
+            return true;
+        }
     }
+
+    private Task StartNotifyFlushTask(string pool, PoolChannelState state) =>
+        Task.Run(() => this.FlushNotifyBatchesAsync(pool, state), CancellationToken.None);
 
     /// <summary>Waits until <paramref name="pool"/> advances past <paramref name="observedEpoch"/> or <paramref name="fallbackDelay"/> elapses.</summary>
     /// <param name="pool">Physical pool name.</param>
@@ -268,7 +266,7 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
     {
         CancellationTokenSource? ctsToStop;
         Task? taskToAwait;
-        List<Task>? flushTasks = null;
+        List<Task>? flushTasks;
         lock (this.lifecycleGate)
         {
             if (this.disposed)
@@ -284,19 +282,7 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
             taskToAwait = this.listenerTask;
             this.listenerCts = null;
             this.listenerTask = null;
-
-            foreach (var pair in this.pools)
-            {
-                var poolState = pair.Value;
-                lock (poolState.Sync)
-                {
-                    poolState.Disposed = true;
-                    if (poolState.FlushTask is { } activeFlush)
-                    {
-                        (flushTasks ??= []).Add(activeFlush);
-                    }
-                }
-            }
+            flushTasks = this.MarkPoolsDisposedUnderLifecycleGate();
         }
 
         await this.disposeCts.CancelAsync();
@@ -307,24 +293,12 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
 
         if (taskToAwait is not null)
         {
-            try
-            {
-                await taskToAwait;
-            }
-            catch (OperationCanceledException)
-            {
-            }
+            await AwaitAllIgnoringCancellationAsync([taskToAwait]);
         }
 
         if (flushTasks is { Count: > 0 })
         {
-            try
-            {
-                await Task.WhenAll(flushTasks);
-            }
-            catch (OperationCanceledException)
-            {
-            }
+            await AwaitAllIgnoringCancellationAsync([.. flushTasks]);
         }
 
         ctsToStop?.Dispose();
@@ -335,6 +309,41 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
             {
                 SharedInstances.Remove(this.dataSource);
             }
+        }
+    }
+
+    private List<Task>? MarkPoolsDisposedUnderLifecycleGate()
+    {
+        List<Task>? flushTasks = null;
+        foreach (var pair in this.pools)
+        {
+            if (TryMarkSinglePoolDisposed(pair.Value, out Task? activeFlush) && activeFlush is not null)
+            {
+                (flushTasks ??= []).Add(activeFlush);
+            }
+        }
+
+        return flushTasks;
+    }
+
+    private static bool TryMarkSinglePoolDisposed(PoolChannelState poolState, out Task? flushTask)
+    {
+        lock (poolState.Sync)
+        {
+            poolState.Disposed = true;
+            flushTask = poolState.FlushTask;
+            return flushTask is not null;
+        }
+    }
+
+    private static async Task AwaitAllIgnoringCancellationAsync(Task[] tasks)
+    {
+        try
+        {
+            await Task.WhenAll(tasks);
+        }
+        catch (OperationCanceledException)
+        {
         }
     }
 
@@ -422,13 +431,7 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
 
         if (taskToAwait is not null)
         {
-            try
-            {
-                await taskToAwait;
-            }
-            catch (OperationCanceledException)
-            {
-            }
+            await AwaitAllIgnoringCancellationAsync([taskToAwait]);
         }
 
         ctsToStop?.Dispose();
@@ -455,13 +458,17 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
 
             this.listenerCts?.Cancel();
             this.listenerCts?.Dispose();
-            var cts = CancellationTokenSource.CreateLinkedTokenSource(this.disposeToken);
+            var cts = new CancellationTokenSource();
             this.listenerCts = cts;
             this.listenerStartedForCurrentGeneration = true;
-            this.listenerTask = Task.Run(() => this.RunListenerLoopAsync(cts.Token), CancellationToken.None);
+            this.listenerTask = StartListenerTask(this, cts.Token);
         }
     }
 
+    private static Task StartListenerTask(PostgresWakeNotifier owner, CancellationToken token) =>
+        Task.Run(() => owner.RunListenerLoopAsync(token), CancellationToken.None);
+
+    [RetryPolicy]
     private async Task RunListenerLoopAsync(CancellationToken listenerCt)
     {
         var csBuilder = new NpgsqlConnectionStringBuilder(this.dataSource.ConnectionString);
@@ -479,35 +486,7 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
         {
             try
             {
-                using var openTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(listenerCt);
-                openTimeoutCts.CancelAfter(TimeSpan.FromSeconds(2));
-                await using var connection = await listenerSource.OpenConnectionAsync(openTimeoutCts.Token);
-                connection.Notification += this.OnNotification;
-                try
-                {
-                    await using (var listen = new NpgsqlCommand(ListenSql, connection))
-                    {
-                        await listen.ExecuteNonQueryAsync(listenerCt);
-                    }
-
-                    this.listening = true;
-                    Volatile.Read(ref this.readySignal).TrySetResult(true);
-                    this.PulseAllPools();
-                    while (!listenerCt.IsCancellationRequested)
-                    {
-                        await connection.WaitAsync(listenerCt);
-                    }
-                }
-                finally
-                {
-                    this.listening = false;
-                    Interlocked.Exchange(ref this.readySignal, CreateSignal());
-                    connection.Notification -= this.OnNotification;
-                    if (!hasDedicatedSource)
-                    {
-                        await RetirePooledListenerConnectionAsync(connection, listenerSource);
-                    }
-                }
+                await this.RunSingleListenerSessionAsync(listenerSource, hasDedicatedSource, listenerCt);
             }
             catch (OperationCanceledException) when (listenerCt.IsCancellationRequested)
             {
@@ -516,11 +495,7 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
             catch
             {
                 this.PulseAllPools();
-                try
-                {
-                    await Task.Delay(this.reconnectDelay, listenerCt);
-                }
-                catch (OperationCanceledException)
+                if (!await this.DelayReconnectAsync(listenerCt))
                 {
                     break;
                 }
@@ -528,39 +503,124 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
         }
     }
 
-    private static async Task RetirePooledListenerConnectionAsync(NpgsqlConnection connection, NpgsqlDataSource listenerSource)
+    private async Task RunSingleListenerSessionAsync(
+        NpgsqlDataSource listenerSource,
+        bool hasDedicatedSource,
+        CancellationToken listenerCt)
+    {
+        Func<NpgsqlConnection, CancellationToken, ValueTask>? unlistenHandler = hasDedicatedSource
+            ? null
+            : this.UnlistenPooledConnectionAsync;
+        await using var session = await this.OpenListenerSessionBoundedAsync(listenerSource, unlistenHandler, listenerCt);
+        using var activeState = new ActiveListenStateScope(this);
+        while (!listenerCt.IsCancellationRequested)
+        {
+            await session.WaitNextAsync(listenerCt);
+        }
+    }
+
+    private async ValueTask<PostgresNotificationSession> OpenListenerSessionBoundedAsync(
+        NpgsqlDataSource listenerSource,
+        Func<NpgsqlConnection, CancellationToken, ValueTask>? unlistenHandler,
+        CancellationToken listenerCt)
+    {
+        using var openDeadline = DeadlineScope.Start(listenerCt, TimeSpan.FromSeconds(2));
+        try
+        {
+            return await PostgresNotificationSession.ConnectAsync(
+                listenerSource,
+                ExecuteListenAsync,
+                this.OnNotificationArgs,
+                executeUnlistenAsync: unlistenHandler,
+                unlistenTimeout: TimeSpan.FromSeconds(2),
+                cancellationToken: openDeadline.Token);
+        }
+        catch (OperationCanceledException ex)
+        {
+            throw openDeadline.Translate(ex);
+        }
+    }
+
+    private static async ValueTask ExecuteListenAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await using var listen = new NpgsqlCommand(ListenSql, connection);
+        await listen.ExecuteNonQueryAsync(ct);
+    }
+
+    private async ValueTask UnlistenPooledConnectionAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         if ((connection.FullState & ConnectionState.Open) == 0 || connection.FullState.HasFlag(ConnectionState.Broken))
         {
             return;
         }
 
-        using var cleanupCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         try
         {
             await using var unlisten = new NpgsqlCommand(UnlistenSql, connection);
-            await unlisten.ExecuteNonQueryAsync(cleanupCts.Token);
+            await unlisten.ExecuteNonQueryAsync(ct);
         }
         catch
         {
-            using var breakCts = new CancellationTokenSource();
-            breakCts.CancelAfter(TimeSpan.FromMilliseconds(1));
-            try
-            {
-                await connection.WaitAsync(breakCts.Token);
-            }
-            catch
-            {
-            }
-
-            if (connection.State == ConnectionState.Open && !connection.FullState.HasFlag(ConnectionState.Broken))
-            {
-                listenerSource.Clear();
-            }
+            await ForceBreakOrClearPooledListenerAsync(connection, this.dataSource);
         }
     }
 
-    private void OnNotification(object sender, NpgsqlNotificationEventArgs args)
+    private static async ValueTask ForceBreakOrClearPooledListenerAsync(NpgsqlConnection connection, NpgsqlDataSource listenerSource)
+    {
+        using var breakDeadline = DeadlineScope.Start(CancellationToken.None, TimeSpan.FromMilliseconds(1));
+        try
+        {
+            await connection.WaitAsync(breakDeadline.Token);
+        }
+        catch (OperationCanceledException ex)
+        {
+            _ = breakDeadline.Translate(ex);
+        }
+        catch
+        {
+        }
+
+        if (connection.State == ConnectionState.Open && !connection.FullState.HasFlag(ConnectionState.Broken))
+        {
+            listenerSource.Clear();
+        }
+    }
+
+    private async ValueTask<bool> DelayReconnectAsync(CancellationToken listenerCt)
+    {
+        try
+        {
+            await Task.Delay(this.reconnectDelay, listenerCt);
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+    }
+
+    [MustScopeResource]
+    [ResourcePrimitive]
+    private readonly struct ActiveListenStateScope : IDisposable
+    {
+        private readonly PostgresWakeNotifier owner;
+
+        public ActiveListenStateScope(PostgresWakeNotifier owner)
+        {
+            this.owner = owner;
+            owner.listening = true;
+            Volatile.Read(ref owner.readySignal).TrySetResult(true);
+            owner.PulseAllPools();
+        }
+
+        public void Dispose()
+        {
+            this.owner.listening = false;
+            Interlocked.Exchange(ref this.owner.readySignal, CreateSignal());
+        }
+    }
+
+    private void OnNotificationArgs(NpgsqlNotificationEventArgs args)
     {
         if (!string.Equals(args.Channel, ChannelName, StringComparison.Ordinal))
         {
@@ -582,104 +642,122 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
 
     private async Task FlushNotifyBatchesAsync(string pool, PoolChannelState state)
     {
-        while (true)
+        while (this.TryTakeActiveNotifyBatch(state, out var currentBatch))
         {
-            TaskCompletionSource<bool>? currentBatch;
-            TaskCompletionSource<bool>? queuedOnCancel = null;
-            bool cancelledBeforeExecute = false;
-            lock (state.Sync)
+            bool keepFlushing = await this.ExecuteSingleNotifyBatchAsync(pool, state, currentBatch);
+            if (!keepFlushing)
             {
-                currentBatch = state.ActiveBatch;
-                if (currentBatch is null)
-                {
-                    state.FlushRunning = false;
-                    state.FlushTask = null;
-                    return;
-                }
-
-                if (state.Disposed || this.disposeToken.IsCancellationRequested)
-                {
-                    cancelledBeforeExecute = true;
-                    queuedOnCancel = state.QueuedBatch;
-                    state.ActiveBatch = null;
-                    state.QueuedBatch = null;
-                    state.FlushRunning = false;
-                    state.FlushTask = null;
-                }
-            }
-
-            if (cancelledBeforeExecute)
-            {
-                CancellationToken tok = this.disposeToken.IsCancellationRequested
-                    ? this.disposeToken
-                    : new CancellationToken(canceled: true);
-                currentBatch.TrySetCanceled(tok);
-                queuedOnCancel?.TrySetCanceled(tok);
                 return;
             }
-
-            try
-            {
-                await using var connection = await this.dataSource.OpenConnectionAsync(this.disposeToken);
-                await using var command = new NpgsqlCommand(NotifySql, connection);
-                command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
-                await command.ExecuteNonQueryAsync(this.disposeToken);
-                Interlocked.Increment(ref this.sentNotifyCommandCount);
-                currentBatch.TrySetResult(true);
-            }
-            catch (OperationCanceledException) when (this.disposeToken.IsCancellationRequested || Volatile.Read(ref this.disposed))
-            {
-                this.CancelRemainingBatches(state, currentBatch);
-                return;
-            }
-            catch (Exception ex)
-            {
-                if (this.disposeToken.IsCancellationRequested || Volatile.Read(ref this.disposed))
-                {
-                    this.CancelRemainingBatches(state, currentBatch);
-                    return;
-                }
-
-                currentBatch.TrySetException(ex);
-            }
-
-            TaskCompletionSource<bool>? cancelledQueued = null;
-            lock (state.Sync)
-            {
-                if (state.Disposed || this.disposeToken.IsCancellationRequested)
-                {
-                    cancelledQueued = state.QueuedBatch;
-                    state.ActiveBatch = null;
-                    state.QueuedBatch = null;
-                    state.FlushRunning = false;
-                    state.FlushTask = null;
-                }
-                else if (state.QueuedBatch is { } queued)
-                {
-                    state.ActiveBatch = queued;
-                    state.QueuedBatch = null;
-                    continue;
-                }
-                else
-                {
-                    state.ActiveBatch = null;
-                    state.FlushRunning = false;
-                    state.FlushTask = null;
-                    return;
-                }
-            }
-
-            if (cancelledQueued is not null)
-            {
-                CancellationToken tok = this.disposeToken.IsCancellationRequested
-                    ? this.disposeToken
-                    : new CancellationToken(canceled: true);
-                cancelledQueued.TrySetCanceled(tok);
-            }
-
-            return;
         }
     }
+
+    private bool TryTakeActiveNotifyBatch(PoolChannelState state, out TaskCompletionSource<bool> currentBatch)
+    {
+        TaskCompletionSource<bool>? queuedOnCancel = null;
+        bool cancelledBeforeExecute = false;
+        lock (state.Sync)
+        {
+            if (state.ActiveBatch is not { } active)
+            {
+                state.FlushRunning = false;
+                state.FlushTask = null;
+                currentBatch = null!;
+                return false;
+            }
+
+            currentBatch = active;
+            if (state.Disposed || this.disposeToken.IsCancellationRequested)
+            {
+                cancelledBeforeExecute = true;
+                queuedOnCancel = state.QueuedBatch;
+                state.ActiveBatch = null;
+                state.QueuedBatch = null;
+                state.FlushRunning = false;
+                state.FlushTask = null;
+            }
+        }
+
+        if (!cancelledBeforeExecute)
+        {
+            return true;
+        }
+
+        CancellationToken tok = this.ResolveCancellationTokenForBatch();
+        currentBatch.TrySetCanceled(tok);
+        queuedOnCancel?.TrySetCanceled(tok);
+        return false;
+    }
+
+    private async ValueTask<bool> ExecuteSingleNotifyBatchAsync(
+        string pool,
+        PoolChannelState state,
+        TaskCompletionSource<bool> currentBatch)
+    {
+        try
+        {
+            await using var scope = await WorkflowConnectionScope.OpenAsync(this.dataSource, this.disposeToken);
+            await using var command = new NpgsqlCommand(NotifySql, scope.Connection);
+            PgParamBuilder.For(command.Parameters).Text(pool);
+            await command.ExecuteNonQueryAsync(this.disposeToken);
+            Interlocked.Increment(ref this.sentNotifyCommandCount);
+            currentBatch.TrySetResult(true);
+        }
+        catch (OperationCanceledException) when (this.disposeToken.IsCancellationRequested || Volatile.Read(ref this.disposed))
+        {
+            this.CancelRemainingBatches(state, currentBatch);
+            return false;
+        }
+        catch (Exception ex)
+        {
+            if (this.disposeToken.IsCancellationRequested || Volatile.Read(ref this.disposed))
+            {
+                this.CancelRemainingBatches(state, currentBatch);
+                return false;
+            }
+
+            currentBatch.TrySetException(ex);
+        }
+
+        return this.AdvanceNotifyBatchAfterExecution(state);
+    }
+
+    private bool AdvanceNotifyBatchAfterExecution(PoolChannelState state)
+    {
+        TaskCompletionSource<bool>? cancelledQueued = null;
+        bool hasNext = false;
+        lock (state.Sync)
+        {
+            if (state.Disposed || this.disposeToken.IsCancellationRequested)
+            {
+                cancelledQueued = state.QueuedBatch;
+                state.ActiveBatch = null;
+                state.QueuedBatch = null;
+                state.FlushRunning = false;
+                state.FlushTask = null;
+            }
+            else if (state.QueuedBatch is { } queued)
+            {
+                state.ActiveBatch = queued;
+                state.QueuedBatch = null;
+                hasNext = true;
+            }
+            else
+            {
+                state.ActiveBatch = null;
+                state.FlushRunning = false;
+                state.FlushTask = null;
+            }
+        }
+
+        cancelledQueued?.TrySetCanceled(this.ResolveCancellationTokenForBatch());
+        return hasNext;
+    }
+
+    private CancellationToken ResolveCancellationTokenForBatch() =>
+        this.disposeToken.IsCancellationRequested
+            ? this.disposeToken
+            : new CancellationToken(canceled: true);
 
     private void CancelRemainingBatches(PoolChannelState state, TaskCompletionSource<bool> currentBatch)
     {
@@ -693,9 +771,7 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
             state.FlushTask = null;
         }
 
-        CancellationToken tok = this.disposeToken.IsCancellationRequested
-            ? this.disposeToken
-            : new CancellationToken(canceled: true);
+        CancellationToken tok = this.ResolveCancellationTokenForBatch();
         currentBatch.TrySetCanceled(tok);
         next?.TrySetCanceled(tok);
     }
@@ -831,18 +907,8 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
 
         public bool GetResult(short token)
         {
-            try
-            {
-                return this.core.GetResult(token);
-            }
-            finally
-            {
-                this.cancellationRegistration.Dispose();
-                this.cancellationRegistration = default;
-                this.timer.Change(Timeout.Infinite, Timeout.Infinite);
-                this.core.Reset();
-                Return(this);
-            }
+            using var cleanup = new WaiterResultCleanupScope(this);
+            return this.core.GetResult(token);
         }
 
         public ValueTaskSourceStatus GetStatus(short token) => this.core.GetStatus(token);
@@ -1020,6 +1086,20 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
             this.owner = null;
             this.prev = null;
             this.next = null;
+        }
+
+        [MustScopeResource]
+        [ResourcePrimitive]
+        private readonly struct WaiterResultCleanupScope(FallbackWaiter waiter) : IDisposable
+        {
+            public void Dispose()
+            {
+                waiter.cancellationRegistration.Dispose();
+                waiter.cancellationRegistration = default;
+                waiter.timer.Change(Timeout.Infinite, Timeout.Infinite);
+                waiter.core.Reset();
+                Return(waiter);
+            }
         }
     }
 }

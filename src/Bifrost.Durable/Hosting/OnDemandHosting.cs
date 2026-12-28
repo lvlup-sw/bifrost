@@ -3,6 +3,8 @@
 // Copyright (c) Levelup Software. All rights reserved.
 // =============================================================================
 
+using Bifrost.Concurrency;
+using Bifrost.Conventions;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Kernel;
@@ -183,103 +185,185 @@ internal sealed partial class OnDemandWorkflowHost(
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var registration = lifetime.ApplicationStarted.Register(() => started.TrySetResult());
         await started.Task.WaitAsync(stoppingToken);
-        var quietSince = clock.GetTimestamp();
-        long? last = null;
+        var state = new IdleMonitorState(clock.GetTimestamp(), null);
+        var interval = TimeSpan.FromMilliseconds(Math.Min(1000, this.policy.IdleTimeout.TotalMilliseconds));
         while (!stoppingToken.IsCancellationRequested && !drain.Stopping.IsCancellationRequested)
         {
-            try
-            {
-                if (this.schedules is not null)
-                {
-                    var sample = await WorkflowKernel.ReadPrimaryTimeAsync(this.scope.Source, stoppingToken);
-                    var service = this.scheduleService ?? throw new InvalidOperationException("Missing schedule service for wake reconciliation.");
-                    await this.schedules.WakeDueAtAsync(service, 64, sample, stoppingToken);
-                }
-
-                var version = drain.IdleVersion;
-                if (!version.HasValue || version != last || !this.scope.Quiescent())
-                {
-                    last = version;
-                    quietSince = clock.GetTimestamp();
-                }
-                else if (clock.GetElapsedTime(quietSince) >= this.policy.IdleTimeout)
-                {
-                    using var limit = new CancellationTokenSource(this.policy.HandoffTimeout, clock);
-                    using var handoff = CancellationTokenSource.CreateLinkedTokenSource(limit.Token, stoppingToken);
-                    if (await this.TrySuspendAsync(version.Value, handoff.Token, stoppingToken))
-                    {
-                        lifetime.StopApplication();
-                        return;
-                    }
-
-                    quietSince = clock.GetTimestamp();
-                }
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            var completed = await this.RunIdleCheckCycleAsync(state, stoppingToken);
+            if (completed)
             {
                 return;
             }
-            catch (Exception error) when (!stoppingToken.IsCancellationRequested)
-            {
-                LogWakeFailure(logger, error);
-                quietSince = clock.GetTimestamp();
-            }
 
-            var interval = TimeSpan.FromMilliseconds(Math.Min(1000, this.policy.IdleTimeout.TotalMilliseconds));
             await Task.Delay(interval, clock, stoppingToken);
         }
+    }
+
+    private async ValueTask<bool> RunIdleCheckCycleAsync(IdleMonitorState state, CancellationToken stoppingToken)
+    {
+        try
+        {
+            return await this.EvaluateIdleAndSuspendAsync(state, stoppingToken);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            return true;
+        }
+        catch (Exception error) when (!stoppingToken.IsCancellationRequested)
+        {
+            LogWakeFailure(logger, error);
+            state.QuietSince = clock.GetTimestamp();
+            return false;
+        }
+    }
+
+    private async ValueTask<bool> EvaluateIdleAndSuspendAsync(IdleMonitorState state, CancellationToken stoppingToken)
+    {
+        if (this.schedules is not null)
+        {
+            var sample = await WorkflowKernel.ReadPrimaryTimeAsync(this.scope.Source, stoppingToken);
+            var service = this.scheduleService ?? throw new InvalidOperationException("Missing schedule service for wake reconciliation.");
+            await this.schedules.WakeDueAtAsync(service, 64, sample, stoppingToken);
+        }
+
+        var version = drain.IdleVersion;
+        if (!version.HasValue || version != state.LastVersion || !this.scope.Quiescent())
+        {
+            state.LastVersion = version;
+            state.QuietSince = clock.GetTimestamp();
+            return false;
+        }
+
+        if (clock.GetElapsedTime(state.QuietSince) < this.policy.IdleTimeout)
+        {
+            return false;
+        }
+
+        using var handoff = DeadlineScope.Start(stoppingToken, this.policy.HandoffTimeout, clock);
+        bool suspended;
+        try
+        {
+            suspended = await this.TrySuspendAsync(version.Value, handoff.Token, stoppingToken);
+        }
+        catch (OperationCanceledException ex) when (!stoppingToken.IsCancellationRequested)
+        {
+            throw handoff.Translate(ex);
+        }
+
+        if (suspended)
+        {
+            lifetime.StopApplication();
+            return true;
+        }
+
+        state.QuietSince = clock.GetTimestamp();
+        return false;
     }
 
     internal async ValueTask<bool> TrySuspendAsync(long version, CancellationToken cancellationToken, CancellationToken stoppingToken = default)
     {
         var ticket = await controller.GetSuspensionTicketAsync(cancellationToken);
         if (string.IsNullOrWhiteSpace(ticket) || !await drain.TryPauseAsync(version, cancellationToken)) return false;
-        var resume = true;
-        try
+        using var pauseScope = new SuspensionPauseScope(drain, version);
+        if (!this.scope.Quiescent()) return false;
+        var start = clock.GetTimestamp();
+        var plan = await WorkflowWakePlan.ReadAsync(this.scope, this.scheduleService, cancellationToken);
+        var delay = plan.Match<TimeSpan?>(static () => TimeSpan.Zero,
+            due => due - clock.GetElapsedTime(start), static () => null,
+            reason => throw new InvalidOperationException(reason));
+        if (delay <= this.policy.KeepWarmFor || !this.scope.Quiescent()) return false;
+        cancellationToken.ThrowIfCancellationRequested();
+        pauseScope.MarkDrainingOnExit();
+        var accepted = await this.ConfirmHandoffAsync(ticket, delay, cancellationToken, stoppingToken);
+        if (!accepted)
         {
-            if (!this.scope.Quiescent()) return false;
-            var start = clock.GetTimestamp();
-            var plan = await WorkflowWakePlan.ReadAsync(this.scope, this.scheduleService, cancellationToken);
-            var delay = plan.Match<TimeSpan?>(static () => TimeSpan.Zero,
-                due => due - clock.GetElapsedTime(start), static () => null,
-                reason => throw new InvalidOperationException(reason));
-            if (delay <= this.policy.KeepWarmFor || !this.scope.Quiescent()) return false;
-            cancellationToken.ThrowIfCancellationRequested();
-            resume = false;
-            var accepted = await this.ConfirmHandoffAsync(ticket, delay, cancellationToken, stoppingToken);
-            resume = !accepted;
-            return accepted;
+            pauseScope.MarkResumeOnExit();
         }
-        finally
-        {
-            if (resume) drain.Resume(version);
-            else drain.BeginDrain();
-        }
+
+        return accepted;
     }
 
     // An acknowledgement can be lost after the stop commits. Keep the pause until the same
     // ticket is resolved. A new sample or a different delay would describe a different decision.
+    [RetryPolicy]
     private async ValueTask<bool> ConfirmHandoffAsync(string ticket, TimeSpan? delay,
         CancellationToken first, CancellationToken stoppingToken)
     {
-        using var shutdown = CancellationTokenSource.CreateLinkedTokenSource(
-            stoppingToken, drain.Stopping, lifetime.ApplicationStopping);
+        using var stopLink = DeadlineScope.Link(stoppingToken, drain.Stopping);
+        using var shutdown = DeadlineScope.Link(stopLink.Token, lifetime.ApplicationStopping);
         for (var attempt = 0; ; attempt++)
         {
             shutdown.Token.ThrowIfCancellationRequested();
             if (attempt > 1) await Task.Delay(TimeSpan.FromSeconds(1), clock, shutdown.Token);
-            using var limit = new CancellationTokenSource(this.policy.HandoffTimeout, clock);
-            using var attemptScope = attempt == 0
-                ? CancellationTokenSource.CreateLinkedTokenSource(first, limit.Token, shutdown.Token)
-                : CancellationTokenSource.CreateLinkedTokenSource(limit.Token, shutdown.Token);
-            try
+            var (resolved, accepted) = await this.TryCommitHandoffOnceAsync(ticket, delay, attempt == 0, first, shutdown.Token);
+            if (resolved)
             {
-                var decision = controller.TryCommitSuspensionAsync(ticket, delay, attemptScope.Token);
-                return await decision.AsTask().WaitAsync(attemptScope.Token);
+                return accepted;
             }
-            catch (Exception error) when (!shutdown.IsCancellationRequested)
+        }
+    }
+
+    private async ValueTask<(bool Resolved, bool Accepted)> TryCommitHandoffOnceAsync(
+        string ticket,
+        TimeSpan? delay,
+        bool includeFirstToken,
+        CancellationToken first,
+        CancellationToken shutdownToken)
+    {
+        using var baseLink = includeFirstToken
+            ? DeadlineScope.Link(shutdownToken, first)
+            : DeadlineScope.Link(shutdownToken, CancellationToken.None);
+        using var attemptDeadline = DeadlineScope.Start(baseLink.Token, this.policy.HandoffTimeout, clock);
+        try
+        {
+            var decision = controller.TryCommitSuspensionAsync(ticket, delay, attemptDeadline.Token);
+            return (true, await decision.AsTask().WaitAsync(attemptDeadline.Token));
+        }
+        catch (OperationCanceledException ex) when (!shutdownToken.IsCancellationRequested)
+        {
+            LogLostReply(logger, attemptDeadline.Translate(ex));
+            return (false, false);
+        }
+        catch (Exception error) when (!shutdownToken.IsCancellationRequested)
+        {
+            LogLostReply(logger, error);
+            return (false, false);
+        }
+    }
+
+    private sealed class IdleMonitorState(long quietSince, long? lastVersion)
+    {
+        public long QuietSince { get; set; } = quietSince;
+
+        public long? LastVersion { get; set; } = lastVersion;
+    }
+
+    [MustScopeResource]
+    [ResourcePrimitive]
+    private sealed class SuspensionPauseScope(DurableWorkerDrain drain, long version) : IDisposable
+    {
+        private DurableWorkerDrain? target = drain;
+        private bool drainOnExit;
+
+        public void MarkDrainingOnExit() => this.drainOnExit = true;
+
+        public void MarkResumeOnExit() => this.drainOnExit = false;
+
+        public void Dispose()
+        {
+            var active = Interlocked.Exchange(ref this.target, null);
+            if (active is null)
             {
-                LogLostReply(logger, error);
+                return;
+            }
+
+            if (this.drainOnExit)
+            {
+                active.BeginDrain();
+            }
+            else
+            {
+                active.Resume(version);
             }
         }
     }

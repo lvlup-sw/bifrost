@@ -1,7 +1,7 @@
+using Bifrost.Postgres;
 using Bifrost.Schema;
 
 using Npgsql;
-using NpgsqlTypes;
 
 namespace Bifrost.Durable.Workflow.Recovery;
 
@@ -30,7 +30,8 @@ public sealed partial class PostgresRecoveryRuntimeGate : IRecoveryRuntimeGate
     {
         ValidateId(installation, nameof(installation));
         string workloadSystem = await this.VerifyIndependentClustersAsync(cancellationToken);
-        await using var connection = await this.control.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.control, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await SchemaMigrator.ApplyAsync("control", SchemaMigrator.CurrentTarget("control"), transaction, cancellationToken);
 
@@ -38,16 +39,18 @@ public sealed partial class PostgresRecoveryRuntimeGate : IRecoveryRuntimeGate
             INSERT INTO bifrost_recovery_control.installation VALUES ($1, $2, 1, 0) ON CONFLICT DO NOTHING
             """, connection, transaction))
         {
-            install.Parameters.AddWithValue(installation);
-            install.Parameters.AddWithValue(workloadSystem);
+            PgParamBuilder.For(install.Parameters)
+                .Text(installation)
+                .Text(workloadSystem);
             await install.ExecuteNonQueryAsync(cancellationToken);
         }
 
         await using var check = new NpgsqlCommand("""
             SELECT epoch FROM bifrost_recovery_control.installation WHERE installation = $1 AND workload_system = $2
             """, connection, transaction);
-        check.Parameters.AddWithValue(installation);
-        check.Parameters.AddWithValue(workloadSystem);
+        PgParamBuilder.For(check.Parameters)
+            .Text(installation)
+            .Text(workloadSystem);
         var epoch = await check.ExecuteScalarAsync(cancellationToken) as long?;
         if (epoch is null)
         {
@@ -68,7 +71,7 @@ public sealed partial class PostgresRecoveryRuntimeGate : IRecoveryRuntimeGate
                 WHERE installation = $1 AND epoch = $2 AND workload_system = $3 AND phase IN (0,2))
             """);
         EpochParameters(command, epoch);
-        command.Parameters.AddWithValue(workloadSystem);
+        PgParamBuilder.For(command.Parameters).Text(workloadSystem);
         if (await command.ExecuteScalarAsync(cancellationToken) is not true)
         {
             throw new RecoveryGateException("The host did not establish a current usable recovery epoch.");
@@ -97,7 +100,8 @@ public sealed partial class PostgresRecoveryRuntimeGate : IRecoveryRuntimeGate
         ArgumentOutOfRangeException.ThrowIfLessThan((int)mutation, 0);
         ArgumentOutOfRangeException.ThrowIfGreaterThan((int)mutation, (int)RecoveryMutation.Callback);
         Guid id = Guid.NewGuid();
-        await using var connection = await this.control.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.control, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         var phase = await LockEpochAsync(connection, transaction, epoch, exclusive: false, cancellationToken);
         if (phase == RecoveryRuntimePhase.Paused || (phase == RecoveryRuntimePhase.Recovering && scope is null))
@@ -116,12 +120,13 @@ public sealed partial class PostgresRecoveryRuntimeGate : IRecoveryRuntimeGate
             VALUES ($3, $1, $2, $4, $5, $6, $7, $8)
             """, connection, transaction);
         EpochParameters(insert, epoch);
-        insert.Parameters.AddWithValue(id);
-        insert.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)scope?.Tenant ?? DBNull.Value);
-        insert.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)scope?.Scope ?? DBNull.Value);
-        insert.Parameters.AddWithValue(operationId);
-        insert.Parameters.AddWithValue((short)mutation);
-        insert.Parameters.AddWithValue(workloadReceipt);
+        PgParamBuilder.For(insert.Parameters)
+            .Uuid(id)
+            .Text(scope?.Tenant)
+            .Text(scope?.Scope)
+            .Uuid(operationId)
+            .SmallInt((short)mutation)
+            .Bool(workloadReceipt);
         await insert.ExecuteNonQueryAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return new MutationPermit(this, epoch, id, scope, mutation, operationId, workloadReceipt);
@@ -131,7 +136,8 @@ public sealed partial class PostgresRecoveryRuntimeGate : IRecoveryRuntimeGate
     public async Task<RecoveryRuntimeStatus> PauseClaimsAsync(RecoveryEpoch epoch, CancellationToken cancellationToken = default)
     {
         ValidateEpoch(epoch);
-        await using var connection = await this.control.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.control, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await LockEpochAsync(connection, transaction, epoch, exclusive: true, cancellationToken);
         await using var update = new NpgsqlCommand("""
@@ -148,7 +154,8 @@ public sealed partial class PostgresRecoveryRuntimeGate : IRecoveryRuntimeGate
     public async Task<RecoveryRuntimeStatus> ReadStatusAsync(RecoveryEpoch epoch, CancellationToken cancellationToken = default)
     {
         ValidateEpoch(epoch);
-        await using var connection = await this.control.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.control, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         var phase = await LockEpochAsync(connection, transaction, epoch, exclusive: false, cancellationToken);
         return await ReadStatusAsync(connection, transaction, epoch, phase, cancellationToken);
@@ -173,13 +180,14 @@ public sealed partial class PostgresRecoveryRuntimeGate : IRecoveryRuntimeGate
 
         var prior = evidence.Epoch;
         var next = new RecoveryEpoch(prior.Installation, checked(prior.Value + 1));
-        await using var connection = await this.control.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.control, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await using (var locked = new NpgsqlCommand("""
             SELECT epoch, phase FROM bifrost_recovery_control.installation WHERE installation = $1 FOR UPDATE
             """, connection, transaction))
         {
-            locked.Parameters.AddWithValue(prior.Installation);
+            PgParamBuilder.For(locked.Parameters).Text(prior.Installation);
             await using var reader = await locked.ExecuteReaderAsync(cancellationToken);
             if (!await reader.ReadAsync(cancellationToken))
             {
@@ -195,9 +203,10 @@ public sealed partial class PostgresRecoveryRuntimeGate : IRecoveryRuntimeGate
                         AND evidence_id = $3 AND restore_point_id = $4 AND restored_through = $5)
                     """, connection, transaction);
                 EpochParameters(existing, prior);
-                existing.Parameters.AddWithValue(evidence.EvidenceId);
-                existing.Parameters.AddWithValue(evidence.RestorePointId);
-                existing.Parameters.AddWithValue(evidence.RestorePoint);
+                PgParamBuilder.For(existing.Parameters)
+                    .Text(evidence.EvidenceId)
+                    .Text(evidence.RestorePointId)
+                    .TimestampTz(evidence.RestorePoint);
                 if (await existing.ExecuteScalarAsync(cancellationToken) is true)
                 {
                     return next;
@@ -229,10 +238,11 @@ public sealed partial class PostgresRecoveryRuntimeGate : IRecoveryRuntimeGate
             UPDATE bifrost_recovery_control.installation SET epoch = $4, phase = 2 WHERE installation = $1 AND epoch = $2
             """, connection, transaction);
         EpochParameters(update, prior);
-        update.Parameters.AddWithValue(evidence.EvidenceId);
-        update.Parameters.AddWithValue(next.Value);
-        update.Parameters.AddWithValue(evidence.RestorePointId);
-        update.Parameters.AddWithValue(evidence.RestorePoint);
+        PgParamBuilder.For(update.Parameters)
+            .Text(evidence.EvidenceId)
+            .BigInt(next.Value)
+            .Text(evidence.RestorePointId)
+            .TimestampTz(evidence.RestorePoint);
         await update.ExecuteNonQueryAsync(cancellationToken);
     }
 }

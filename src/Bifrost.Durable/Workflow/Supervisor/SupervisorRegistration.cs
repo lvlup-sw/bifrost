@@ -121,29 +121,7 @@ public static class SupervisorRegistration
                 ?? throw new InvalidOperationException("DurableDispatchRoutes route table could not be read.");
             foreach (var route in registeredRoutes.Values)
             {
-                if (route.Batch is not null)
-                {
-                    var batchLauncher = services.GetService<IsolatedWorkerLaunchers>()?.Find(route.Job.Name) ??
-                        services.GetRequiredService<IIsolatedWorkerLauncher>();
-                    if (batchLauncher is not InProcessWorkerLauncher)
-                        throw new InvalidOperationException("Batch routes require a supervised in-process batch handler.");
-                }
-
-                if (route.OperationBindings.Count != 0)
-                {
-                    var launcher = services.GetService<IsolatedWorkerLaunchers>()?.Find(route.Job.Name) ??
-                        services.GetRequiredService<IIsolatedWorkerLauncher>();
-                    if (launcher is not InProcessWorkerLauncher || services.GetService<IWorkerEffectPlan>() is not IWorkerHandlerReentryPlan ||
-                        !services.GetRequiredService<DurableWorkerHandlers>().SupportsOperations(route) ||
-                        route.OperationBindings.Values.Any(binding => binding.Resources.ContainsKey(limits.Budget)))
-                        throw new InvalidOperationException("Metered routes require a replay-safe in-process worker and distinct supervisor budget.");
-                }
-
-                if (route.LaunchSpend is { } routeLaunchSpend && routeLaunchSpend > limits.SpendLimit)
-                {
-                    throw new InvalidOperationException(
-                        $"Route '{route.Job}' declares LaunchSpend ({routeLaunchSpend}) exceeding SupervisorLimits.SpendLimit ({limits.SpendLimit}).");
-                }
+                ValidateRoute(services, route, limits);
             }
 
             await services.GetRequiredService<AttemptSupervisor>()
@@ -173,6 +151,37 @@ public static class SupervisorRegistration
         public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
         public Task StoppedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        private static void ValidateRoute(IServiceProvider services, DurableJobRoute route, SupervisorLimits limits)
+        {
+            if (route.Batch is not null)
+            {
+                var batchLauncher = services.GetService<IsolatedWorkerLaunchers>()?.Find(route.Job.Name) ??
+                    services.GetRequiredService<IIsolatedWorkerLauncher>();
+                if (batchLauncher is not InProcessWorkerLauncher)
+                {
+                    throw new InvalidOperationException("Batch routes require a supervised in-process batch handler.");
+                }
+            }
+
+            if (route.OperationBindings.Count != 0)
+            {
+                var launcher = services.GetService<IsolatedWorkerLaunchers>()?.Find(route.Job.Name) ??
+                    services.GetRequiredService<IIsolatedWorkerLauncher>();
+                if (launcher is not InProcessWorkerLauncher || services.GetService<IWorkerEffectPlan>() is not IWorkerHandlerReentryPlan ||
+                    !services.GetRequiredService<DurableWorkerHandlers>().SupportsOperations(route) ||
+                    route.OperationBindings.Values.Any(binding => binding.Resources.ContainsKey(limits.Budget)))
+                {
+                    throw new InvalidOperationException("Metered routes require a replay-safe in-process worker and distinct supervisor budget.");
+                }
+            }
+
+            if (route.LaunchSpend is { } routeLaunchSpend && routeLaunchSpend > limits.SpendLimit)
+            {
+                throw new InvalidOperationException(
+                    $"Route '{route.Job}' declares LaunchSpend ({routeLaunchSpend}) exceeding SupervisorLimits.SpendLimit ({limits.SpendLimit}).");
+            }
+        }
     }
 }
 

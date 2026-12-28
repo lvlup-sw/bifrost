@@ -102,8 +102,8 @@ public sealed partial class WorkflowEffectJournal
         ArgumentOutOfRangeException.ThrowIfEqual(caseId, Guid.Empty);
         ArgumentOutOfRangeException.ThrowIfEqual(decisionId, Guid.Empty);
 
-        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
-        return await ReadDecisionAuditAsync(connection, null, address, caseId, decisionId, cancellationToken);
+        await using var connectionScope = await Bifrost.Postgres.WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        return await ReadDecisionAuditAsync(connectionScope.Connection, null, address, caseId, decisionId, cancellationToken);
     }
 
     internal static async Task<WorkflowEffectCase?> ReadAdmittedCaseAsync(NpgsqlTransaction tx, DispatchAddress address,
@@ -134,11 +134,12 @@ public sealed partial class WorkflowEffectJournal
             return null;
         }
 
-        long? proofRevision = await reader.IsDBNullAsync(8, cancellationToken) ? null : reader.GetInt64(8);
-        var observation = Decode(reader.GetInt16(6), reader.GetString(7), proofRevision);
-        var recordedAt = await reader.GetFieldValueAsync<DateTimeOffset>(5, cancellationToken);
-        var receipt = await ReadDecisionReceiptAsync(reader, 0, cancellationToken);
-        return new(decisionId, caseId, reader.GetString(3), reader.GetString(4), observation, recordedAt, receipt);
+        var row = Bifrost.Postgres.PgRowReader.Over(reader);
+        long? proofRevision = row.Int64OrNull(8);
+        var observation = Decode(row.Int16(6), row.String(7), proofRevision);
+        var recordedAt = row.DateTimeOffset(5);
+        var receipt = ReadDecisionReceipt(row, 0);
+        return new(decisionId, caseId, row.String(3), row.String(4), observation, recordedAt, receipt);
     }
 
     internal Task<WorkflowEffectDecisionReceipt> DecideCoreAsync(
@@ -362,15 +363,14 @@ public sealed partial class WorkflowEffectJournal
             return new(WorkflowEffectDisposition.Conflict);
         }
 
-        return await ReadDecisionReceiptAsync(reader, 2, cancellationToken);
+        return ReadDecisionReceipt(Bifrost.Postgres.PgRowReader.Over(reader), 2);
     }
 
-    private static async Task<WorkflowEffectDecisionReceipt> ReadDecisionReceiptAsync(
-        NpgsqlDataReader reader, int start, CancellationToken cancellationToken)
+    private static WorkflowEffectDecisionReceipt ReadDecisionReceipt(Bifrost.Postgres.PgRowReader row, int start)
     {
-        long? work = await reader.IsDBNullAsync(start + 1, cancellationToken) ? null : reader.GetInt64(start + 1);
-        long? workflow = await reader.IsDBNullAsync(start + 2, cancellationToken) ? null : reader.GetInt64(start + 2);
-        return new(WorkflowEffectDisposition.Recorded, reader.GetInt64(start), work) { WorkflowRevision = workflow };
+        long? work = row.Int64OrNull(start + 1);
+        long? workflow = row.Int64OrNull(start + 2);
+        return new(WorkflowEffectDisposition.Recorded, row.Int64(start), work) { WorkflowRevision = workflow };
     }
 
     private static async Task<bool> StoreDecisionAsync(

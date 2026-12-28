@@ -2,11 +2,13 @@ using System.Text.Json;
 
 using Microsoft.Extensions.DependencyInjection;
 
+using Bifrost.Buffers;
 using Bifrost.Contracts;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
 using Bifrost.Execution.Scheduling;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Scheduling;
 
@@ -14,7 +16,7 @@ namespace Bifrost.Durable.Workflow.Scheduling;
 
 public sealed partial class PostgresWorkflowScheduleJournal
 {
-    private static readonly JsonElement NoStartFacts = JsonDocument.Parse("{}").RootElement.Clone();
+    private static readonly JsonElement NoStartFacts = DetachedJson.ParseElement("{}");
 
     /// <summary>Resolves the scoped coordinator that stages scheduled workflow starts.</summary>
     internal IServiceScopeFactory? Scopes { get; init; }
@@ -52,7 +54,8 @@ public sealed partial class PostgresWorkflowScheduleJournal
             return;
         }
 
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         if (!await CheckClaimAsync(connection, transaction, claim, now, cancellationToken, lockDelivery: false) ||
             !await IsLeaseLiveAsync(transaction, claim, cancellationToken))
@@ -121,7 +124,8 @@ public sealed partial class PostgresWorkflowScheduleJournal
         now = ScheduleOccurrenceCalculator.CanonicalUtc(now);
         await using var permit = await this.EnterRecoveryAsync(GetRecoveryScope(claim.Occurrence.Scope), RecoveryMutation.WorkflowWrite,
             OperationId(claim.Occurrence.Id), cancellationToken);
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(this.dataSource, cancellationToken);
+        var connection = connectionScope.Connection;
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         if (!await CheckClaimAsync(connection, transaction, claim, now, cancellationToken))
         {

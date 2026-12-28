@@ -183,7 +183,11 @@ internal static partial class Program
             Console.WriteLine($"{id} idle={idle} interval={minute + 1} backlog={backlog}");
         }
 
-        if (!idle) await run;
+        if (!idle)
+        {
+            Task[] runTasks = [run];
+            await Task.WhenAll(runTasks);
+        }
         var seconds = Stopwatch.GetElapsedTime(epoch).TotalSeconds;
         var end = await BenchCpu.SnapshotAsync(monitor);
         var after = await ReadCountersAsync(monitor, db);

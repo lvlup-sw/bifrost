@@ -4,6 +4,8 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Concurrency;
+using Bifrost.Postgres;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -118,11 +120,16 @@ internal abstract partial class WorkflowKernel
             }
             catch (Exception error)
             {
-                foreach (PendingChildrenStart item in batch)
-                {
-                    item.Result.TrySetException(error);
-                }
+                FailChildrenStartBatch(batch, error);
             }
+        }
+    }
+
+    private static void FailChildrenStartBatch(List<PendingChildrenStart> batch, Exception error)
+    {
+        foreach (PendingChildrenStart item in batch)
+        {
+            item.Result.TrySetException(error);
         }
     }
 
@@ -134,32 +141,36 @@ internal abstract partial class WorkflowKernel
     {
         var batch = new List<PendingChildrenStart>();
         CancellationToken lifetime = this.LifetimeToken;
-        int runs = 0;
         lock (this.childrenGate)
         {
-            while (batch.Count < ChildrenStartBatchLimit && this.childrenQueue.TryPeek(out var next))
-            {
-                CancellationToken left = next.Cancellation.IsCancellationRequested ? next.Cancellation : lifetime;
-                if (left.IsCancellationRequested)
-                {
-                    _ = this.childrenQueue.Dequeue();
-                    next.Result.TrySetCanceled(left);
-                    continue;
-                }
-
-                runs += next.Start.Children.Count;
-                if (batch.Count > 0 && runs > ChildrenStartRunLimit)
-                {
-                    break;
-                }
-
-                batch.Add(this.childrenQueue.Dequeue());
-            }
-
+            this.DequeueChildrenBatchLocked(lifetime, batch);
             this.childrenActive = batch.Count > 0;
         }
 
         return batch.Count > 0 ? batch : null;
+    }
+
+    private void DequeueChildrenBatchLocked(CancellationToken lifetime, List<PendingChildrenStart> batch)
+    {
+        int runs = 0;
+        while (batch.Count < ChildrenStartBatchLimit && this.childrenQueue.TryPeek(out var next))
+        {
+            CancellationToken left = next.Cancellation.IsCancellationRequested ? next.Cancellation : lifetime;
+            if (left.IsCancellationRequested)
+            {
+                _ = this.childrenQueue.Dequeue();
+                next.Result.TrySetCanceled(left);
+                continue;
+            }
+
+            runs += next.Start.Children.Count;
+            if (batch.Count > 0 && runs > ChildrenStartRunLimit)
+            {
+                break;
+            }
+
+            batch.Add(this.childrenQueue.Dequeue());
+        }
     }
 
     private async Task FlushChildrenStartsAsync(List<PendingChildrenStart> batch)
@@ -184,28 +195,7 @@ internal abstract partial class WorkflowKernel
         {
             for (int index = 0; index < batch.Count; index++)
             {
-                PendingChildrenStart item = batch[index];
-                using var stop = CancellationTokenSource.CreateLinkedTokenSource(item.Cancellation, this.LifetimeToken);
-                try
-                {
-                    ChildrenStartResult single = await this.SendChildrenStartAsync(item.Start with { WaitForLock = false }, stop.Token);
-                    if (single.Code == WaitInputCode.Busy && item.Start.WaitForLock)
-                    {
-                        this.TrackDetached(this.SendChildrenStartAloneAsync(item));
-                    }
-                    else
-                    {
-                        item.Result.TrySetResult(single);
-                    }
-                }
-                catch (OperationCanceledException) when (stop.IsCancellationRequested)
-                {
-                    item.Result.TrySetCanceled(item.Cancellation.IsCancellationRequested ? item.Cancellation : this.LifetimeToken);
-                }
-                catch (Exception error)
-                {
-                    item.Result.TrySetException(error);
-                }
+                await this.FallbackSendSingleChildrenStartAsync(batch[index]);
             }
 
             return;
@@ -226,18 +216,43 @@ internal abstract partial class WorkflowKernel
         }
     }
 
+    private async Task FallbackSendSingleChildrenStartAsync(PendingChildrenStart item)
+    {
+        using var stop = DeadlineScope.Link(item.Cancellation, this.LifetimeToken);
+        try
+        {
+            ChildrenStartResult single = await this.SendChildrenStartAsync(item.Start with { WaitForLock = false }, stop.Token);
+            if (single.Code == WaitInputCode.Busy && item.Start.WaitForLock)
+            {
+                this.TrackDetached(this.SendChildrenStartAloneAsync(item));
+            }
+            else
+            {
+                item.Result.TrySetResult(single);
+            }
+        }
+        catch (OperationCanceledException) when (stop.Token.IsCancellationRequested)
+        {
+            item.Result.TrySetCanceled(item.Cancellation.IsCancellationRequested ? item.Cancellation : this.LifetimeToken);
+        }
+        catch (Exception error)
+        {
+            item.Result.TrySetException(error);
+        }
+    }
+
     /// <summary>
     /// Sends one item of the lane again as a call of its own, which waits for a held run when its caller asked for that. The
     /// caller and the life of the kernel both end that wait.
     /// </summary>
     private async Task SendChildrenStartAloneAsync(PendingChildrenStart item)
     {
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(item.Cancellation, this.LifetimeToken);
+        using var stop = DeadlineScope.Link(item.Cancellation, this.LifetimeToken);
         try
         {
             item.Result.TrySetResult(await this.SendChildrenStartAsync(item.Start, stop.Token));
         }
-        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        catch (OperationCanceledException) when (stop.Token.IsCancellationRequested)
         {
             item.Result.TrySetCanceled(item.Cancellation.IsCancellationRequested ? item.Cancellation : this.LifetimeToken);
         }
@@ -261,8 +276,8 @@ internal abstract partial class WorkflowKernel
         }
 
         await using var fence = await this.EnterFenceAsync(CancellationToken.None, targetBuckets);
-        await using var connection = await this.DataSource.OpenConnectionAsync(CancellationToken.None);
-        await using var batch = new NpgsqlBatch(connection);
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(this.DataSource, CancellationToken.None);
+        await using var batch = new NpgsqlBatch(connScope.Connection);
         if (fence.BucketClaim is { } buckets)
         {
             batch.BatchCommands.Add(FencedCall.BucketEpochCommand(buckets));

@@ -25,7 +25,7 @@ namespace Bifrost.Postgres;
 /// once <c>await reader.ReadAsync(ct)</c> has received the PostgreSQL <c>DataRow</c> message.
 /// </summary>
 [ResourcePrimitive]
-internal readonly ref struct PgRowReader
+internal readonly struct PgRowReader
 {
     private readonly DbDataReader reader;
 

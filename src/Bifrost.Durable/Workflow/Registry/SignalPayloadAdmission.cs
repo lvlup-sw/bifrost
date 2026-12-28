@@ -6,6 +6,7 @@
 
 using System.Text;
 using System.Text.Json;
+using Bifrost.Conventions;
 using Bifrost.Execution.Portable;
 using Bifrost.Services.Compilation;
 using static Bifrost.Durable.Workflow.Kernel.WorkflowKernel;
@@ -116,15 +117,17 @@ internal sealed class SchemaAdapterDocument
     /// <exception cref="PortableEvaluationException">The expression gives no value for this payload.</exception>
     internal byte[] Apply(JsonElement payload)
     {
-        var frame = PortableFrame.Rent(this.counters, payload);
-        try
-        {
-            return Encoding.UTF8.GetBytes(frame.Evaluate(this.program).GetRawText());
-        }
-        finally
-        {
-            frame.Return();
-        }
+        using var frame = new PortableFrameLease(PortableFrame.Rent(this.counters, payload));
+        return Encoding.UTF8.GetBytes(frame.Value.Evaluate(this.program).GetRawText());
+    }
+
+    [MustScopeResource]
+    [ResourcePrimitive]
+    private readonly struct PortableFrameLease(PortableFrame frame) : IDisposable
+    {
+        public PortableFrame Value => frame;
+
+        public void Dispose() => frame.Return();
     }
 }
 

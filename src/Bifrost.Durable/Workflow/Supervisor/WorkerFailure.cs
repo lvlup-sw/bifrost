@@ -42,24 +42,36 @@ public sealed record WorkerFailure(int Version, Guid LaunchId, string? Code, IRe
         var causes = new List<FailureCause>();
         while (current is not null && causes.Count < 4)
         {
-            var frames = new List<string>();
-            var trace = new StackTrace(current, false);
-            truncated |= trace.FrameCount > 8;
-            for (int i = 0; i < Math.Min(trace.FrameCount, 8); i++)
-            {
-                var method = trace.GetFrame(i)?.GetMethod();
-                var symbol = method?.DeclaringType?.Name + "." + method?.Name;
-                if (ValidSymbol(symbol)) frames.Add(symbol);
-                else truncated = true;
-            }
-
+            var frames = CaptureFrames(current, ref truncated);
             var name = current.GetType().Name;
-            causes.Add(new(ValidSymbol(name) ? name : "Exception", frames.ToArray()));
+            causes.Add(new(ValidSymbol(name) ? name : "Exception", frames));
             current = current.InnerException;
         }
 
         truncated |= current is not null;
         return causes.ToArray();
+    }
+
+    private static string[] CaptureFrames(Exception current, ref bool truncated)
+    {
+        var frames = new List<string>();
+        var trace = new StackTrace(current, false);
+        truncated |= trace.FrameCount > 8;
+        int limit = Math.Min(trace.FrameCount, 8);
+        for (int i = 0; i < limit; i++)
+        {
+            var method = trace.GetFrame(i)?.GetMethod();
+            var symbol = method?.DeclaringType?.Name + "." + method?.Name;
+            if (ValidSymbol(symbol))
+            {
+                frames.Add(symbol);
+                continue;
+            }
+
+            truncated = true;
+        }
+
+        return frames.ToArray();
     }
 }
 

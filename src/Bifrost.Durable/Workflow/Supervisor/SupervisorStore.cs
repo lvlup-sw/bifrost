@@ -7,6 +7,7 @@ using Bifrost.Durable.Workflow.Effects;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services.Compilation;
 
 namespace Bifrost.Durable.Workflow.Supervisor;
@@ -216,7 +217,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
 
                 await using var gate = new NpgsqlCommand("SELECT bifrost_allocation.allow_grant($1)",
                     context.Transaction.Connection, context.Transaction);
-                gate.Parameters.AddWithValue(visit.Route.Pool);
+                PgParamBuilder.For(gate.Parameters).Text(visit.Route.Pool);
                 if (transactions.Drain is { IsAccepting: false } || await gate.ExecuteScalarAsync(cancellationToken) is false)
                 {
                     if (last is null && await PostgresAllocator.ReleaseForExternalRecheckAsync(context.Transaction,
@@ -324,6 +325,9 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                     context.Documents.Store(visit with { RerunDecisionId = rerunDecision });
                 }
 
+                DateTimeOffset? scheduleAdmissionDeadline = visit.Origin?.Schedule is not null ? intent.AdmissionDeadline : null;
+                DateTimeOffset? submittedDeadline = visit.Submission?.Deadline ?? scheduleAdmissionDeadline;
+                string? submittedScheduleKey = rerunDecision is null ? visit.Origin?.Schedule?.Key : null;
                 var request = new IsolatedWorkerRequest(id, claim.Address, effect, activation, executable,
                     intent.InputSchema, intent.ResultSchema, input, executionDeadline,
                     launchSpend)
@@ -331,13 +335,13 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                     IsBatch = intent.Node == "batch" && visit.Origin is not null,
                     SubmittedWork = visit.Origin is { } origin
                         ? new(claim.Address.Tenant, visit.FairnessKey, rerunDecision?.ToString("N") ?? origin.Key.DeliveryKey, executable.Handler, executable.Job.Version,
-                            visit.Route.AllocationClass, visit.Submission?.Deadline ?? (origin.Schedule is not null ? intent.AdmissionDeadline : null),
+                            visit.Route.AllocationClass, submittedDeadline,
                             visit.Submission?.NotBefore, visit.Route.Dependency,
                             intent.AuthoredRetry?.MaxAttempts ?? 1, visit.Submission?.ReplayExpiredClaims ?? true,
                             visit.ExternalWork?.Lifetime, visit.ExternalWork?.RetainDependencyPermit ?? false)
                             {
                                 RerunDecisionId = rerunDecision,
-                                ScheduleKey = rerunDecision is null ? origin.Schedule?.Key : null,
+                                ScheduleKey = submittedScheduleKey,
                                 FinalizeOnFull = rerunDecision is null && origin.Schedule?.RejectOnFull == true,
                             }
                         : null,
@@ -423,9 +427,10 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
             WHERE kind=1 AND lease_fingerprint=sha256(uuid_send($3))
             ORDER BY sequence DESC LIMIT 1
             """, context.Transaction.Connection, context.Transaction);
-        command.Parameters.AddWithValue(claim.Address.Tenant);
-        command.Parameters.AddWithValue(claim.WorkId);
-        command.Parameters.AddWithValue(claim.LeaseId);
+        PgParamBuilder.For(command.Parameters)
+            .Text(claim.Address.Tenant)
+            .Uuid(claim.WorkId)
+            .Uuid(claim.LeaseId);
         var grant = await command.ExecuteScalarAsync(cancellationToken);
         if (grant is null) return null;
         long attempt = Convert.ToInt64(grant, System.Globalization.CultureInfo.InvariantCulture);
@@ -433,7 +438,8 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
         if (previous.Request.DurableProgress is { } prior)
         {
             if (handlerReentry && previous.Deferred) return prior with { ExternalDeadline = horizon };
-            long waits = handlerReentry ? (previous.YieldedLease.HasValue ? 1 : 0) : previous.WaitCount;
+            long yieldedWait = previous.YieldedLease.HasValue ? 1L : 0L;
+            long waits = handlerReentry ? yieldedWait : previous.WaitCount;
             return new(handlerReentry ? checked(prior.Attempt + 1) : attempt, checked(prior.FailureCount + (previous.Outcome == AllocationOutcomeKind.Failed ? 1 : 0)),
                 checked(prior.WaitCount + waits), horizon);
         }
@@ -488,8 +494,9 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
         await using var command = new NpgsqlCommand("""
             SELECT EXISTS(SELECT FROM bifrost_allocation.attempt_event WHERE tenant=$1 AND work_id=$2 AND kind=2)
             """, tx.Connection, tx);
-        command.Parameters.AddWithValue(claim.Address.Tenant);
-        command.Parameters.AddWithValue(claim.WorkId);
+        PgParamBuilder.For(command.Parameters)
+            .Text(claim.Address.Tenant)
+            .Uuid(claim.WorkId);
         return (await command.ExecuteScalarAsync(cancellationToken)) is bool exists
             ? exists
             : throw new InvalidOperationException("Expected boolean scalar from EXISTS query.");
@@ -690,9 +697,15 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
         return committed;
     }
 
-    internal static string BoundFinalReason(string? reason) =>
-        string.IsNullOrWhiteSpace(reason) ? DefaultFinalFailureReason
-            : reason.Length <= MaxFinalFailureReason ? reason : reason[..MaxFinalFailureReason];
+    internal static string BoundFinalReason(string? reason)
+    {
+        if (string.IsNullOrWhiteSpace(reason))
+        {
+            return DefaultFinalFailureReason;
+        }
+
+        return reason.Length <= MaxFinalFailureReason ? reason : reason[..MaxFinalFailureReason];
+    }
 
     internal sealed record CompletedYield(long Spend, WorkerResultArtifact Artifact, RecoveryArtifactRegistration? Registration);
 
@@ -930,8 +943,8 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                 Deferred = !uncertain,
                 RetryAt = expired || uncertain ? null : at,
                 ActualSpend = 0,
-                Outcome = uncertain ? AllocationOutcomeKind.ReviewRequired : expired ? AllocationOutcomeKind.Failed : null,
-                Reason = uncertain ? "An operation requires reconciliation." : expired ? DeferredPastDeadline : null,
+                Outcome = ResolveDeferredOutcome(uncertain, expired),
+                Reason = ResolveDeferredReason(uncertain, expired),
                 WaitReason = reason ?? launch.WaitReason,
             };
             closed = await RecordDependencyTransitionAsync(context, closed, now.Value, cancellationToken);
@@ -951,6 +964,26 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
             await context.ObserveWriteAsync("supervisor-launch-deferred", cancellationToken);
             return closed;
         }, cancellationToken);
+
+    private static AllocationOutcomeKind? ResolveDeferredOutcome(bool uncertain, bool expired)
+    {
+        if (uncertain)
+        {
+            return AllocationOutcomeKind.ReviewRequired;
+        }
+
+        return expired ? AllocationOutcomeKind.Failed : null;
+    }
+
+    private static string? ResolveDeferredReason(bool uncertain, bool expired)
+    {
+        if (uncertain)
+        {
+            return "An operation requires reconciliation.";
+        }
+
+        return expired ? DeferredPastDeadline : null;
+    }
 
     // A deferred start consumed no provider capacity, so its start token goes back to the bucket, never above the burst.
     // The caller holds the dependency lock.
@@ -1002,24 +1035,26 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
             _ when launch.RetryAt.HasValue => "retry-pending",
             _ => "launch-closed",
         };
+        DateTimeOffset? eligible = launch.RetryAt ?? (launch.Phase == SupervisorLaunchPhase.ExternalWait ? launch.RecheckAt : null);
+        bool failedClosure = launch.Phase == SupervisorLaunchPhase.Closed && launch.Outcome == AllocationOutcomeKind.Failed;
         await using var command = new NpgsqlCommand("""
             SELECT bifrost_allocation.record_work_history($1, $2, $3, $4, jsonb_build_object(
                 'state', $3::text, 'waits', $5::bigint, 'waitReason', $6::text, 'eligible', $7::timestamptz,
                 'deadline', $8::timestamptz, 'permit', $9::boolean, 'launch', $10::integer,
                 'failureCode', CASE WHEN $11 THEN 'ExecutionFailed' END), $11)
             """, context.Transaction.Connection, context.Transaction);
-        command.Parameters.AddWithValue(launch.Request.Address.Tenant);
-        command.Parameters.AddWithValue(launch.WorkId);
-        command.Parameters.AddWithValue(state);
-        command.Parameters.AddWithValue(at);
-        command.Parameters.AddWithValue(checked((launch.Request.DurableProgress?.WaitCount ?? 0) + launch.WaitCount));
-        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, (object?)launch.WaitReason ?? DBNull.Value);
-        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.TimestampTz, (object?)(launch.RetryAt ??
-            (launch.Phase == SupervisorLaunchPhase.ExternalWait ? launch.RecheckAt : null)) ?? DBNull.Value);
-        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.TimestampTz, (object?)launch.ExternalDeadline ?? DBNull.Value);
-        command.Parameters.AddWithValue(transition.PermitHeld);
-        command.Parameters.AddWithValue(launch.Number);
-        command.Parameters.AddWithValue(launch.Phase == SupervisorLaunchPhase.Closed && launch.Outcome == AllocationOutcomeKind.Failed);
+        PgParamBuilder.For(command.Parameters)
+            .Text(launch.Request.Address.Tenant)
+            .Uuid(launch.WorkId)
+            .Text(state)
+            .TimestampTz(at)
+            .BigInt(checked((launch.Request.DurableProgress?.WaitCount ?? 0) + launch.WaitCount))
+            .Text(launch.WaitReason)
+            .TimestampTz(eligible)
+            .TimestampTz(launch.ExternalDeadline)
+            .Bool(transition.PermitHeld)
+            .Int(launch.Number)
+            .Bool(failedClosure);
         await command.ExecuteNonQueryAsync(cancellationToken);
         await SqlSupervisorAndBatchStore.InsertDependencyTransitionAsync(context, transition, cancellationToken);
         return launch with { DependencyRevision = revision };
@@ -1036,10 +1071,11 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
             WHERE tenant = $1 AND work_id = $2 AND outcome_kind IS NULL
                 AND (supervisor_waiting, supervisor_retry_at) IS DISTINCT FROM ($3, $4)
             """, transaction.Connection, transaction);
-        command.Parameters.AddWithValue(launch.Request.Address.Tenant);
-        command.Parameters.AddWithValue(launch.WorkId);
-        command.Parameters.AddWithValue(launch.Phase == SupervisorLaunchPhase.ExternalWait);
-        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.TimestampTz, (object?)launch.RetryAt ?? DBNull.Value);
+        PgParamBuilder.For(command.Parameters)
+            .Text(launch.Request.Address.Tenant)
+            .Uuid(launch.WorkId)
+            .Bool(launch.Phase == SupervisorLaunchPhase.ExternalWait)
+            .TimestampTz(launch.RetryAt);
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -1108,7 +1144,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
     {
         await using var mutex = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended($1, 76331))",
             context.Transaction.Connection, context.Transaction);
-        mutex.Parameters.AddWithValue(limits.Budget);
+        PgParamBuilder.For(mutex.Parameters).Text(limits.Budget);
         await mutex.ExecuteNonQueryAsync(cancellationToken);
     }
 

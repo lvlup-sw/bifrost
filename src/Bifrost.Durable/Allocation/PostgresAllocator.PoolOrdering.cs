@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.Allocation;
@@ -35,7 +36,7 @@ public sealed partial class PostgresAllocator
                 return PoolOrderingChange.NotConfigured;
             }
 
-            stored = await reader.IsDBNullAsync(0, cancellationToken) ? null : reader.GetString(0);
+            stored = PgRowReader.Over(reader).StringOrNull(0);
         }
 
         string identity = replacement.Identity;

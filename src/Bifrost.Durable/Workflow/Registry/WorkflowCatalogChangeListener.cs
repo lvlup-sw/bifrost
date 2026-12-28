@@ -4,6 +4,8 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Conventions;
+using Bifrost.Postgres;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -62,6 +64,7 @@ internal sealed partial class WorkflowCatalogChangeListener : BackgroundService
     internal Task WhenListening() => Volatile.Read(ref this.listening).Task;
 
     /// <inheritdoc/>
+    [RetryPolicy]
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var settings = new NpgsqlConnectionStringBuilder(this.dataSource.ConnectionString);
@@ -91,6 +94,7 @@ internal sealed partial class WorkflowCatalogChangeListener : BackgroundService
     [LoggerMessage(EventId = 1, Level = LogLevel.Warning, Message = "Failed to maintain catalog change LISTEN session; retrying after delay.")]
     private static partial void LogListenConnectionFailed(ILogger logger, Exception exception);
 
+    [ExpectedTransientException(Reason = "Shutdown during reconnect delay terminates the listener loop.")]
     private static async Task DelayAsync(CancellationToken stoppingToken)
     {
         try
@@ -102,47 +106,47 @@ internal sealed partial class WorkflowCatalogChangeListener : BackgroundService
         }
     }
 
+    private static async ValueTask ExecuteListenCommandAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        await using var listen = new NpgsqlCommand("LISTEN " + ChannelName, connection);
+        await listen.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private static async ValueTask ExecuteUnlistenCommandAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        await using var unlisten = new NpgsqlCommand("UNLISTEN *", connection);
+        await unlisten.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     /// <summary>
     /// Holds one session that listens until the host stops or the session breaks. The views of every tenant are dropped
     /// after the LISTEN, because a notification sent before it is not delivered to this session.
     /// </summary>
     private async Task ListenAsync(CancellationToken stoppingToken)
     {
-        await using var connection = await this.dataSource.OpenConnectionAsync(stoppingToken);
-        connection.Notification += this.OnNotification;
-        try
+        await using var session = await PostgresNotificationSession.ConnectAsync(
+            this.dataSource.ConnectionString,
+            ExecuteListenCommandAsync,
+            this.OnNotification,
+            ExecuteUnlistenCommandAsync,
+            this.OnSubscribedAsync,
+            cancellationToken: stoppingToken);
+        using var reset = new ListeningSignalScope(this);
+        while (!stoppingToken.IsCancellationRequested)
         {
-            await using (var listen = new NpgsqlCommand("LISTEN " + ChannelName, connection))
-            {
-                await listen.ExecuteNonQueryAsync(stoppingToken);
-            }
-
-            this.resolver.InvalidateAll();
-            Volatile.Read(ref this.listening).TrySetResult();
-            while (!stoppingToken.IsCancellationRequested)
-            {
-                await connection.WaitAsync(stoppingToken);
-            }
-        }
-        finally
-        {
-            connection.Notification -= this.OnNotification;
-            Interlocked.Exchange(ref this.listening, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
-            if (connection.FullState == System.Data.ConnectionState.Open)
-            {
-                try
-                {
-                    await using var unlisten = new NpgsqlCommand("UNLISTEN *", connection);
-                    await unlisten.ExecuteNonQueryAsync(CancellationToken.None);
-                }
-                catch (Exception)
-                {
-                }
-            }
+            await session.WaitNextAsync(stoppingToken);
         }
     }
 
-    private void OnNotification(object sender, NpgsqlNotificationEventArgs args)
+    private ValueTask OnSubscribedAsync(CancellationToken cancellationToken)
+    {
+        _ = cancellationToken;
+        this.resolver.InvalidateAll();
+        Volatile.Read(ref this.listening).TrySetResult();
+        return ValueTask.CompletedTask;
+    }
+
+    private void OnNotification(NpgsqlNotificationEventArgs args)
     {
         if (!string.Equals(args.Channel, ChannelName, StringComparison.Ordinal) || string.IsNullOrEmpty(args.Payload))
         {
@@ -151,5 +155,13 @@ internal sealed partial class WorkflowCatalogChangeListener : BackgroundService
 
         this.resolver.Invalidate(args.Payload);
         this.Invalidated?.Invoke(args.Payload);
+    }
+
+    [MustScopeResource]
+    [ResourcePrimitive]
+    private readonly struct ListeningSignalScope(WorkflowCatalogChangeListener owner) : IDisposable
+    {
+        public void Dispose() =>
+            Interlocked.Exchange(ref owner.listening, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
     }
 }

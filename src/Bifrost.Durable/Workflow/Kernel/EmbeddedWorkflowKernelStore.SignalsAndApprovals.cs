@@ -9,13 +9,13 @@ using System.Data;
 using System.Globalization;
 using System.Text.Json;
 using Bifrost.Durable.Workflow.Kernel;
+using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Durable.Workflow.Registry;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
-using Bifrost.Durable.Workflow.Recovery;
 using Npgsql;
-using NpgsqlTypes;
 
 namespace Bifrost.Durable.Workflow;
 
@@ -169,10 +169,13 @@ internal static partial class EmbeddedWorkflowKernelStore
         {
             var registered = await RegisterKernelWaitAsync(
                 kernel, defaultPool, tenant, run, expectedRevision, claim, current, callerTransaction, cancellationToken, carrierClaim, lapsedCarrier);
-            return registered is null
-                ? NotApplied
-                : new KernelAppliedTransitionOutcome(
-                    true, null, defaultPool, registered.BufferedSignal is not null ? registered.Now : registered.Deadline, false);
+            if (registered is null)
+            {
+                return NotApplied;
+            }
+
+            DateTimeOffset? wakeAt = registered.BufferedSignal is not null ? registered.Now : registered.Deadline;
+            return new KernelAppliedTransitionOutcome(true, null, defaultPool, wakeAt, false);
         }
 
         string? node = current.NextNode;
@@ -196,9 +199,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                 DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch);
         }
 
-        IReadOnlyList<WorkflowKernel.KernelSideRecord> records = current.SideRecords is { Count: > 0 } own
-            ? (extraRecords.Count > 0 ? [.. extraRecords, .. own] : own)
-            : extraRecords;
+        IReadOnlyList<WorkflowKernel.KernelSideRecord> records = MergeTransitionRecords(extraRecords, current.SideRecords);
         var result = await kernel.CommitTransitionAsync(
             new WorkflowKernel.TransitionCommit
             {
@@ -252,6 +253,18 @@ internal static partial class EmbeddedWorkflowKernelStore
         return new KernelAppliedTransitionOutcome(true, current.NextIntent, targetPool, due, node is not null && due is null, parentWake);
     }
 
+    private static IReadOnlyList<WorkflowKernel.KernelSideRecord> MergeTransitionRecords(
+        IReadOnlyList<WorkflowKernel.KernelSideRecord> extraRecords,
+        IReadOnlyList<WorkflowKernel.KernelSideRecord>? ownRecords)
+    {
+        if (ownRecords is not { Count: > 0 })
+        {
+            return extraRecords;
+        }
+
+        return extraRecords.Count > 0 ? [.. extraRecords, .. ownRecords] : ownRecords;
+    }
+
     internal sealed record PlannedContinuation(
         DurableCoordinator.EmbeddedKernelTransition Transition,
         IReadOnlyList<WorkflowKernel.KernelSideRecord> Sides,
@@ -272,32 +285,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         KernelCompositionPlan? composition = null;
         if (transition.Failure is null && EntersComposition(transition))
         {
-            try
-            {
-                composition = PlanKernelComposition(
-                    activations, routes, transactions?.TerminalMessages, pool, expectedRevision, runOriginJson, transition, nowUtc);
-            }
-            catch (Exception error) when (error is not OperationCanceledException)
-            {
-                var failure = WorkflowKernel.DecisionFailure.Of(
-                    error,
-                    WorkflowKernel.DecisionInputKind.Position,
-                    transition.NextNode ?? string.Empty,
-                    expectedRevision.ToString(CultureInfo.InvariantCulture));
-                var priorSides = transition.SideRecords;
-                transition = DurableCoordinator.ReviewEmbeddedKernelDecision(
-                    expectedRevision,
-                    transition.RunIdentity,
-                    runOriginJson,
-                    transition.StateElement,
-                    transition.LoopIterations,
-                    failure,
-                    nowUtc);
-                if (priorSides is { Count: > 0 })
-                {
-                    transition.Carry(priorSides);
-                }
-            }
+            composition = PlanContinuationCompositionOrReview(
+                pool, expectedRevision, runOriginJson, ref transition, activations, routes, transactions, nowUtc);
         }
 
         var (effective, message) = ProjectKernelTerminalMessageOrReview(
@@ -338,6 +327,46 @@ internal static partial class EmbeddedWorkflowKernelStore
         return effective.Failure is not null
             ? new(effective, commitSides, null, wakes)
             : new(transition, commitSides, composition, wakes);
+    }
+
+    private static KernelCompositionPlan? PlanContinuationCompositionOrReview(
+        string pool,
+        int expectedRevision,
+        string? runOriginJson,
+        ref DurableCoordinator.EmbeddedKernelTransition transition,
+        WorkflowActivationCatalog activations,
+        DurableDispatchRoutes? routes,
+        WorkflowTransactions? transactions,
+        DateTimeOffset nowUtc)
+    {
+        try
+        {
+            return PlanKernelComposition(
+                activations, routes, transactions?.TerminalMessages, pool, expectedRevision, runOriginJson, transition, nowUtc);
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            var failure = WorkflowKernel.DecisionFailure.Of(
+                error,
+                WorkflowKernel.DecisionInputKind.Position,
+                transition.NextNode ?? string.Empty,
+                expectedRevision.ToString(CultureInfo.InvariantCulture));
+            var priorSides = transition.SideRecords;
+            transition = DurableCoordinator.ReviewEmbeddedKernelDecision(
+                expectedRevision,
+                transition.RunIdentity,
+                runOriginJson,
+                transition.StateElement,
+                transition.LoopIterations,
+                failure,
+                nowUtc);
+            if (priorSides is { Count: > 0 })
+            {
+                transition.Carry(priorSides);
+            }
+
+            return null;
+        }
     }
 
     /// <summary>
@@ -499,8 +528,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         int maxApprovals,
         CancellationToken cancellationToken)
     {
-        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
-        if (!await IsWorkflowSchemaPresentAsync(dataSource, conn, null, cancellationToken))
+        await using var scope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        if (!await IsWorkflowSchemaPresentAsync(dataSource, scope.Connection, null, cancellationToken))
         {
             return [];
         }
@@ -522,17 +551,18 @@ internal static partial class EmbeddedWorkflowKernelStore
             ORDER BY wa.opened_at DESC
             LIMIT $4
             """,
-            conn);
-        cmd.Parameters.AddWithValue(serviceSchema);
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)tenant ?? DBNull.Value });
-        cmd.Parameters.AddWithValue(includeResolved);
-        cmd.Parameters.AddWithValue(maxApprovals);
+            scope.Connection);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(serviceSchema)
+            .Text(tenant)
+            .Bool(includeResolved)
+            .Int(maxApprovals);
 
         var items = new List<WorkflowApprovalDocument>();
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            items.Add(await ReadKernelApprovalRowAsync(reader, cancellationToken));
+            items.Add(ReadKernelApprovalRow(reader));
         }
 
         return items;
@@ -544,13 +574,13 @@ internal static partial class EmbeddedWorkflowKernelStore
         Guid approvalId,
         CancellationToken cancellationToken)
     {
-        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
-        if (!await IsWorkflowSchemaPresentAsync(dataSource, conn, null, cancellationToken))
+        await using var scope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        if (!await IsWorkflowSchemaPresentAsync(dataSource, scope.Connection, null, cancellationToken))
         {
             return null;
         }
 
-        return await TryFindKernelApprovalDocumentOnConnectionAsync(conn, null, serviceSchema, approvalId, cancellationToken);
+        return await TryFindKernelApprovalDocumentOnConnectionAsync(scope.Connection, null, serviceSchema, approvalId, cancellationToken);
     }
 
     internal static async Task<WorkflowApprovalDocument?> TryFindKernelApprovalDocumentOnConnectionAsync(
@@ -582,36 +612,36 @@ internal static partial class EmbeddedWorkflowKernelStore
             """,
             conn,
             transaction);
-        cmd.Parameters.AddWithValue(approvalId);
-        cmd.Parameters.AddWithValue(serviceSchema);
+        PgParamBuilder.For(cmd.Parameters)
+            .Uuid(approvalId)
+            .Text(serviceSchema);
 
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken)
-            ? await ReadKernelApprovalRowAsync(reader, cancellationToken)
+            ? ReadKernelApprovalRow(reader)
             : null;
     }
 
-    private static async Task<WorkflowApprovalDocument> ReadKernelApprovalRowAsync(
-        NpgsqlDataReader reader,
-        CancellationToken cancellationToken)
+    private static WorkflowApprovalDocument ReadKernelApprovalRow(NpgsqlDataReader reader)
     {
-        Guid approvalId = reader.GetGuid(0);
-        string tenant = reader.GetString(1);
-        string wfName = reader.GetString(2);
-        int wfVer = reader.GetInt32(3);
-        string scope = reader.GetString(4);
-        long generation = reader.GetInt64(5);
-        string nodeKey = reader.GetString(6);
-        DateTimeOffset openedAt = await reader.GetFieldValueAsync<DateTimeOffset>(7, cancellationToken);
-        DateTimeOffset? timeoutAt = await reader.IsDBNullAsync(8, cancellationToken) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(8, cancellationToken);
-        Guid? wakeToken = await reader.IsDBNullAsync(9, cancellationToken) ? null : reader.GetGuid(9);
-        string status = reader.GetString(10);
-        Guid? decisionId = await reader.IsDBNullAsync(11, cancellationToken) ? null : reader.GetGuid(11);
-        string? actor = await reader.IsDBNullAsync(12, cancellationToken) ? null : reader.GetString(12);
-        DateTimeOffset? decidedAt = await reader.IsDBNullAsync(13, cancellationToken) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(13, cancellationToken);
-        Guid? successorInv = await reader.IsDBNullAsync(14, cancellationToken) ? null : reader.GetGuid(14);
-        string graphDigest = reader.GetString(15);
-        string depId = reader.GetString(16);
+        var row = PgRowReader.Over(reader);
+        Guid approvalId = row.Guid(0);
+        string tenant = row.String(1);
+        string wfName = row.String(2);
+        int wfVer = row.Int32(3);
+        string scope = row.String(4);
+        long generation = row.Int64(5);
+        string nodeKey = row.String(6);
+        DateTimeOffset openedAt = row.DateTimeOffset(7);
+        DateTimeOffset? timeoutAt = row.DateTimeOffsetOrNull(8);
+        Guid? wakeToken = row.GuidOrNull(9);
+        string status = row.String(10);
+        Guid? decisionId = row.GuidOrNull(11);
+        string? actor = row.StringOrNull(12);
+        DateTimeOffset? decidedAt = row.DateTimeOffsetOrNull(13);
+        Guid? successorInv = row.GuidOrNull(14);
+        string graphDigest = row.String(15);
+        string depId = row.String(16);
 
         var run = new WorkflowRunIdentity(tenant, scope, generation, new VersionedKey(wfName, wfVer), graphDigest)
         {
@@ -691,7 +721,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             """,
             conn,
             tx);
-        cmd.Parameters.AddWithValue(cursorId);
+        PgParamBuilder.For(cmd.Parameters).Uuid(cursorId);
 
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
@@ -699,52 +729,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             return null;
         }
 
-        Guid id = reader.GetGuid(0);
-        string tenant = reader.GetString(1);
-        string wfName = reader.GetString(2);
-        int wfVer = reader.GetInt32(3);
-        string scope = reader.GetString(4);
-        long generation = reader.GetInt64(5);
-        string nodeKey = reader.GetString(6);
-        string sigName = reader.GetString(7);
-        string payloadSchema = reader.GetString(8);
-        DateTimeOffset openedAt = await reader.GetFieldValueAsync<DateTimeOffset>(9, cancellationToken);
-        DateTimeOffset? timeoutAt = await reader.IsDBNullAsync(10, cancellationToken) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(10, cancellationToken);
-        Guid? wakeToken = await reader.IsDBNullAsync(11, cancellationToken) ? null : reader.GetGuid(11);
-        string status = reader.GetString(12);
-        string? deliveryId = await reader.IsDBNullAsync(13, cancellationToken) ? null : reader.GetString(13);
-        string? actor = await reader.IsDBNullAsync(14, cancellationToken) ? null : reader.GetString(14);
-        DateTimeOffset? resolvedAt = await reader.IsDBNullAsync(15, cancellationToken) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(15, cancellationToken);
-        Guid? successorInv = await reader.IsDBNullAsync(16, cancellationToken) ? null : reader.GetGuid(16);
-        string graphDigest = reader.GetString(17);
-        string depId = reader.GetString(18);
-
-        DurableSignalOutcome? outcome = status switch
-        {
-            "Signaled" => DurableSignalOutcome.Signaled,
-            "TimedOut" => DurableSignalOutcome.TimedOut,
-            _ => null,
-        };
-        var run = new WorkflowRunIdentity(tenant, scope, generation, new VersionedKey(wfName, wfVer), graphDigest)
-        {
-            ActivationId = depId,
-        };
-        return new WorkflowSignalCursorDocument(
-            id,
-            run,
-            nodeKey,
-            sigName,
-            payloadSchema,
-            openedAt,
-            timeoutAt,
-            wakeToken,
-            outcome,
-            deliveryId,
-            actor,
-            resolvedAt)
-        {
-            SuccessorInvocation = successorInv,
-        };
+        return ReadKernelSignalCursorColumns(PgRowReader.Over(reader));
     }
 
     private static async Task<(WorkflowSignalCursorDocument? Cursor, string? StoredSchema, string? StoredSha256)> TryLoadKernelSignalCursorWithFingerprintAsync(
@@ -775,7 +760,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             """,
             conn,
             tx);
-        cmd.Parameters.AddWithValue(cursorId);
+        PgParamBuilder.For(cmd.Parameters).Uuid(cursorId);
 
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
@@ -783,27 +768,31 @@ internal static partial class EmbeddedWorkflowKernelStore
             return (null, null, null);
         }
 
-        Guid id = reader.GetGuid(0);
-        string tenant = reader.GetString(1);
-        string wfName = reader.GetString(2);
-        int wfVer = reader.GetInt32(3);
-        string scope = reader.GetString(4);
-        long generation = reader.GetInt64(5);
-        string nodeKey = reader.GetString(6);
-        string sigName = reader.GetString(7);
-        string payloadSchema = reader.GetString(8);
-        DateTimeOffset openedAt = await reader.GetFieldValueAsync<DateTimeOffset>(9, cancellationToken);
-        DateTimeOffset? timeoutAt = await reader.IsDBNullAsync(10, cancellationToken) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(10, cancellationToken);
-        Guid? wakeToken = await reader.IsDBNullAsync(11, cancellationToken) ? null : reader.GetGuid(11);
-        string status = reader.GetString(12);
-        string? deliveryId = await reader.IsDBNullAsync(13, cancellationToken) ? null : reader.GetString(13);
-        string? actor = await reader.IsDBNullAsync(14, cancellationToken) ? null : reader.GetString(14);
-        DateTimeOffset? resolvedAt = await reader.IsDBNullAsync(15, cancellationToken) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(15, cancellationToken);
-        Guid? successorInv = await reader.IsDBNullAsync(16, cancellationToken) ? null : reader.GetGuid(16);
-        string graphDigest = reader.GetString(17);
-        string depId = reader.GetString(18);
-        string? storedSchema = await reader.IsDBNullAsync(19, cancellationToken) ? null : reader.GetString(19);
-        string? storedSha256 = await reader.IsDBNullAsync(20, cancellationToken) ? null : reader.GetString(20);
+        var row = PgRowReader.Over(reader);
+        return (ReadKernelSignalCursorColumns(row), row.StringOrNull(19), row.StringOrNull(20));
+    }
+
+    private static WorkflowSignalCursorDocument ReadKernelSignalCursorColumns(PgRowReader row)
+    {
+        Guid id = row.Guid(0);
+        string tenant = row.String(1);
+        string wfName = row.String(2);
+        int wfVer = row.Int32(3);
+        string scope = row.String(4);
+        long generation = row.Int64(5);
+        string nodeKey = row.String(6);
+        string sigName = row.String(7);
+        string payloadSchema = row.String(8);
+        DateTimeOffset openedAt = row.DateTimeOffset(9);
+        DateTimeOffset? timeoutAt = row.DateTimeOffsetOrNull(10);
+        Guid? wakeToken = row.GuidOrNull(11);
+        string status = row.String(12);
+        string? deliveryId = row.StringOrNull(13);
+        string? actor = row.StringOrNull(14);
+        DateTimeOffset? resolvedAt = row.DateTimeOffsetOrNull(15);
+        Guid? successorInv = row.GuidOrNull(16);
+        string graphDigest = row.String(17);
+        string depId = row.String(18);
 
         DurableSignalOutcome? outcome = status switch
         {
@@ -815,7 +804,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         {
             ActivationId = depId,
         };
-        var cursor = new WorkflowSignalCursorDocument(
+        return new WorkflowSignalCursorDocument(
             id,
             run,
             nodeKey,
@@ -831,7 +820,6 @@ internal static partial class EmbeddedWorkflowKernelStore
         {
             SuccessorInvocation = successorInv,
         };
-        return (cursor, storedSchema, storedSha256);
     }
 
     private static async Task<DispatchIntent?> TryReconstructKernelIntentByInvocationOnConnectionAsync(
@@ -861,9 +849,10 @@ internal static partial class EmbeddedWorkflowKernelStore
             """,
             conn,
             tx);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(serviceSchema);
-        cmd.Parameters.AddWithValue(invocationId.ToString("D"));
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(tenant)
+            .Text(serviceSchema)
+            .Text(invocationId.ToString("D"));
 
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
@@ -871,30 +860,31 @@ internal static partial class EmbeddedWorkflowKernelStore
             return null;
         }
 
-        int stepRev = reader.GetInt32(0);
-        string stepNode = reader.GetString(1);
-        string stepStateJson = reader.GetString(2);
-        string? stepStagedJson = await reader.IsDBNullAsync(3, cancellationToken) ? null : reader.GetString(3);
-        Guid runId = reader.GetGuid(4);
-        string rowTenant = reader.GetString(5);
-        string wfName = reader.GetString(6);
-        int wfVer = reader.GetInt32(7);
-        string scope = reader.GetString(8);
-        string depId = reader.GetString(9);
-        string graphDigest = reader.GetString(10);
-        long generation = reader.GetInt64(11);
-        int revision = reader.GetInt32(12);
-        string status = reader.GetString(13);
-        string? currentNode = await reader.IsDBNullAsync(14, cancellationToken) ? null : reader.GetString(14);
-        string? opKey = await reader.IsDBNullAsync(15, cancellationToken) ? null : reader.GetString(15);
-        string? effScope = await reader.IsDBNullAsync(16, cancellationToken) ? null : reader.GetString(16);
-        string? wrStagedJson = await reader.IsDBNullAsync(17, cancellationToken) ? null : reader.GetString(17);
-        Guid? activeWorkId = await reader.IsDBNullAsync(18, cancellationToken) ? null : reader.GetGuid(18);
-        DateTimeOffset startedAt = await reader.GetFieldValueAsync<DateTimeOffset>(19, cancellationToken);
-        DateTimeOffset updatedAt = await reader.GetFieldValueAsync<DateTimeOffset>(20, cancellationToken);
-        string svcSchema = reader.GetString(21);
-        string? originJson = await reader.IsDBNullAsync(22, cancellationToken) ? null : reader.GetString(22);
-        Guid? stopDecId = await reader.IsDBNullAsync(23, cancellationToken) ? null : reader.GetGuid(23);
+        var row = PgRowReader.Over(reader);
+        int stepRev = row.Int32(0);
+        string stepNode = row.String(1);
+        string stepStateJson = row.String(2);
+        string? stepStagedJson = row.StringOrNull(3);
+        Guid runId = row.Guid(4);
+        string rowTenant = row.String(5);
+        string wfName = row.String(6);
+        int wfVer = row.Int32(7);
+        string scope = row.String(8);
+        string depId = row.String(9);
+        string graphDigest = row.String(10);
+        long generation = row.Int64(11);
+        int revision = row.Int32(12);
+        string status = row.String(13);
+        string? currentNode = row.StringOrNull(14);
+        string? opKey = row.StringOrNull(15);
+        string? effScope = row.StringOrNull(16);
+        string? wrStagedJson = row.StringOrNull(17);
+        Guid? activeWorkId = row.GuidOrNull(18);
+        DateTimeOffset startedAt = row.DateTimeOffset(19);
+        DateTimeOffset updatedAt = row.DateTimeOffset(20);
+        string svcSchema = row.String(21);
+        string? originJson = row.StringOrNull(22);
+        Guid? stopDecId = row.GuidOrNull(23);
 
         var origin = string.IsNullOrWhiteSpace(originJson)
             ? null
@@ -951,22 +941,20 @@ internal static partial class EmbeddedWorkflowKernelStore
         WorkflowActivationCatalog activations,
         WorkflowRunIdentity run)
     {
-        if (transactions.EmbeddedKernel is { IsReady: true } kernelService)
+        if (transactions.EmbeddedKernel is not { IsReady: true } kernelService)
         {
-            var activation = WorkflowProgramResolver.For(activations).FindPinnedActivation(run.Tenant, run.ActivationId, run.GraphDigest);
-            if (activation is not null)
-            {
-                var eligibility = kernelService.EvaluateGraphEligibility(activation, run.Workflow);
-                if (eligibility.Eligible && !string.IsNullOrEmpty(eligibility.Pool))
-                {
-                    return eligibility.Pool;
-                }
-            }
+            return "__kernel_ctrl:" + transactions.DocumentStore.Options.DatabaseSchemaName;
+        }
 
-            if (kernelService.FallbackPoolName is { Length: > 0 } fbPool)
-            {
-                return fbPool;
-            }
+        var activation = WorkflowProgramResolver.For(activations).FindPinnedActivation(run.Tenant, run.ActivationId, run.GraphDigest);
+        if (activation is not null && kernelService.EvaluateGraphEligibility(activation, run.Workflow) is { Eligible: true, Pool: { Length: > 0 } pool })
+        {
+            return pool;
+        }
+
+        if (kernelService.FallbackPoolName is { Length: > 0 } fbPool)
+        {
+            return fbPool;
         }
 
         return "__kernel_ctrl:" + transactions.DocumentStore.Options.DatabaseSchemaName;
@@ -992,60 +980,53 @@ internal static partial class EmbeddedWorkflowKernelStore
 
         if (applied.TargetPool is { Length: > 0 } targetPool)
         {
-            if (readyService is not null && readyService.TryGetPoolKernel(targetPool, out var targetKernel))
-            {
-                if (applied.ScheduledWakeAtUtc is { } dueWake)
-                {
-                    targetKernel.RecordTimedWaitParked();
-                    targetKernel.ArmLocalWakeTimer(dueWake, notifyPeers: true);
-                }
-                else if (applied.QueuedDispatch && targetKernel.NeedsCarrier)
-                {
-                    targetKernel.WakeCarrierIntake();
-                }
-                else if (applied.QueuedDispatch)
-                {
-                    targetKernel.RecordQueuedWaiterAdded();
-                    readyService.TriggerTimedPoolSweep(targetPool);
-                }
-            }
-            else if (applied.QueuedDispatch && dataSource is not null)
-            {
-                EmbeddedWorkflowKernelService.NotifyRemoteQueuedCarrierStart(dataSource, targetPool);
-            }
+            NotifySingleKernelPool(readyService, dataSource, targetPool, applied.QueuedDispatch, applied.ScheduledWakeAtUtc);
         }
 
-        if (applied.ExtraNotifications is { Count: > 0 } extras)
+        if (applied.ExtraNotifications is not { Count: > 0 } extras)
         {
-            foreach (var extra in extras)
-            {
-                if (string.IsNullOrEmpty(extra.Pool))
-                {
-                    continue;
-                }
+            return;
+        }
 
-                if (readyService is not null && readyService.TryGetPoolKernel(extra.Pool, out var extraKernel))
-                {
-                    if (extra.ScheduledWakeAtUtc is { } extraWake)
-                    {
-                        extraKernel.RecordTimedWaitParked();
-                        extraKernel.ArmLocalWakeTimer(extraWake, notifyPeers: true);
-                    }
-                    else if (extra.QueuedDispatch && extraKernel.NeedsCarrier)
-                    {
-                        extraKernel.WakeCarrierIntake();
-                    }
-                    else if (extra.QueuedDispatch)
-                    {
-                        extraKernel.RecordQueuedWaiterAdded();
-                        readyService.TriggerTimedPoolSweep(extra.Pool);
-                    }
-                }
-                else if (extra.QueuedDispatch && dataSource is not null)
-                {
-                    EmbeddedWorkflowKernelService.NotifyRemoteQueuedCarrierStart(dataSource, extra.Pool);
-                }
+        foreach (var extra in extras)
+        {
+            if (!string.IsNullOrEmpty(extra.Pool))
+            {
+                NotifySingleKernelPool(readyService, dataSource, extra.Pool, extra.QueuedDispatch, extra.ScheduledWakeAtUtc);
             }
+        }
+    }
+
+    private static void NotifySingleKernelPool(
+        EmbeddedWorkflowKernelService? readyService,
+        NpgsqlDataSource? dataSource,
+        string pool,
+        bool queuedDispatch,
+        DateTimeOffset? scheduledWakeAtUtc)
+    {
+        if (readyService is not null && readyService.TryGetPoolKernel(pool, out var targetKernel))
+        {
+            if (scheduledWakeAtUtc is { } dueWake)
+            {
+                targetKernel.RecordTimedWaitParked();
+                targetKernel.ArmLocalWakeTimer(dueWake, notifyPeers: true);
+            }
+            else if (queuedDispatch && targetKernel.NeedsCarrier)
+            {
+                targetKernel.WakeCarrierIntake();
+            }
+            else if (queuedDispatch)
+            {
+                targetKernel.RecordQueuedWaiterAdded();
+                readyService.TriggerTimedPoolSweep(pool);
+            }
+
+            return;
+        }
+
+        if (queuedDispatch && dataSource is not null)
+        {
+            EmbeddedWorkflowKernelService.NotifyRemoteQueuedCarrierStart(dataSource, pool);
         }
     }
 }

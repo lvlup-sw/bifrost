@@ -1,9 +1,10 @@
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
+using Bifrost.Buffers;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 
 using Npgsql;
 
@@ -132,9 +133,10 @@ internal sealed partial class SupervisorStore
             SELECT supervisor_retry_at <= clock_timestamp() FROM bifrost_allocation.intent
             WHERE tenant=$1 AND work_id=$2 AND lease_id=$3
             """, context.Transaction.Connection, context.Transaction);
-        command.Parameters.AddWithValue(claim.Address.Tenant);
-        command.Parameters.AddWithValue(claim.WorkId);
-        command.Parameters.AddWithValue(claim.LeaseId);
+        PgParamBuilder.For(command.Parameters)
+            .Text(claim.Address.Tenant)
+            .Uuid(claim.WorkId)
+            .Uuid(claim.LeaseId);
         return await command.ExecuteScalarAsync(token) is true;
     }
 
@@ -149,14 +151,18 @@ internal sealed partial class SupervisorStore
         return holders.Any(item => item.Phase == OperationPhase.Sending);
     }
 
-    internal static string OperationId(AttemptStepKey key) =>
-        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{key.Tenant.Length}:{key.Tenant}{key.EffectScope}:{key.StepKey}")));
+    internal static string OperationId(AttemptStepKey key)
+    {
+        Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
+        Utf8Sha256.WriteDigest($"{key.Tenant.Length}:{key.Tenant}{key.EffectScope}:{key.StepKey}", digest);
+        return Convert.ToHexString(digest);
+    }
 
     internal static async Task LockStepAsync(WorkflowTransactionContext context, string id, CancellationToken token)
     {
         await using var command = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended($1, 76333))",
             context.Transaction.Connection, context.Transaction);
-        command.Parameters.AddWithValue(id);
+        PgParamBuilder.For(command.Parameters).Text(id);
         await command.ExecuteNonQueryAsync(token);
     }
 
@@ -179,10 +185,11 @@ internal sealed partial class SupervisorStore
                         AND supervisor_retry_at=$4 AND external_recheck_at=$4 FOR UPDATE SKIP LOCKED)
                 RETURNING pool
                 """, context.Transaction.Connection, context.Transaction);
-            wake.Parameters.AddWithValue(waiter.Tenant);
-            wake.Parameters.AddWithValue(waiter.WorkId);
-            wake.Parameters.AddWithValue(now);
-            wake.Parameters.AddWithValue(retryAt);
+            PgParamBuilder.For(wake.Parameters)
+                .Text(waiter.Tenant)
+                .Uuid(waiter.WorkId)
+                .TimestampTz(now)
+                .TimestampTz(retryAt);
             if (await wake.ExecuteScalarAsync(token) is string pool)
             {
                 context.StagePoolWake(pool);

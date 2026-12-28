@@ -7,6 +7,7 @@
 using System.Data;
 
 using Bifrost.Abstractions;
+using Bifrost.Postgres;
 using Bifrost.Primitives;
 using Bifrost.Schema;
 using Bifrost.Selection;
@@ -121,8 +122,8 @@ public sealed class PostgresBeliefStore : IBeliefStore
     /// <returns>A task that completes when the schema is current.</returns>
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
-        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
-        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        await using var scope = await WorkflowConnectionScope.OpenAsync(_dataSource, cancellationToken);
+        await using var transaction = await scope.Connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         await InitializeAsync(transaction, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
     }
@@ -146,7 +147,9 @@ public sealed class PostgresBeliefStore : IBeliefStore
         ArgumentNullException.ThrowIfNull(agentId);
         ArgumentNullException.ThrowIfNull(taskCategory);
 
-        var beliefs = await QueryAsync(SelectOneSql, cancellationToken, agentId, taskCategory);
+        await using var command = _dataSource.CreateCommand(SelectOneSql);
+        PgParamBuilder.For(command.Parameters).Text(agentId).Text(taskCategory);
+        var beliefs = await ReadBeliefsAsync(command, cancellationToken);
         return Result<AgentBelief>.Success(beliefs.Count > 0 ? beliefs[0] : AgentBelief.CreatePrior(agentId, taskCategory));
     }
 
@@ -160,15 +163,14 @@ public sealed class PostgresBeliefStore : IBeliefStore
         ArgumentNullException.ThrowIfNull(agentId);
         ArgumentNullException.ThrowIfNull(taskCategory);
 
-        await ExecuteAsync(
-            IncrementSql,
-            cancellationToken,
+        await ExecuteIncrementAsync(
             agentId,
             taskCategory,
             success ? 1.0 : 0.0,
             success ? 0.0 : 1.0,
             AgentBelief.DefaultPriorAlpha,
-            AgentBelief.DefaultPriorBeta);
+            AgentBelief.DefaultPriorBeta,
+            cancellationToken);
         return Result<Unit>.Success(Unit.Value);
     }
 
@@ -197,15 +199,14 @@ public sealed class PostgresBeliefStore : IBeliefStore
             throw new ArgumentOutOfRangeException(nameof(outcome), credit, "Outcome confidence must be between 0 and 1.");
         }
 
-        await ExecuteAsync(
-            IncrementSql,
-            cancellationToken,
+        await ExecuteIncrementAsync(
             agentId,
             taskCategory,
             credit,
             1.0 - credit,
             AgentBelief.DefaultPriorAlpha,
-            AgentBelief.DefaultPriorBeta);
+            AgentBelief.DefaultPriorBeta,
+            cancellationToken);
         return Result<Unit>.Success(Unit.Value);
     }
 
@@ -215,7 +216,7 @@ public sealed class PostgresBeliefStore : IBeliefStore
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(agentId);
-        return Result<IReadOnlyList<AgentBelief>>.Success(await QueryAsync(SelectForAgentSql, cancellationToken, agentId));
+        return Result<IReadOnlyList<AgentBelief>>.Success(await QueryBySingleKeyAsync(SelectForAgentSql, agentId, cancellationToken));
     }
 
     /// <inheritdoc/>
@@ -224,7 +225,7 @@ public sealed class PostgresBeliefStore : IBeliefStore
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(taskCategory);
-        return Result<IReadOnlyList<AgentBelief>>.Success(await QueryAsync(SelectForCategorySql, cancellationToken, taskCategory));
+        return Result<IReadOnlyList<AgentBelief>>.Success(await QueryBySingleKeyAsync(SelectForCategorySql, taskCategory, cancellationToken));
     }
 
     /// <inheritdoc/>
@@ -237,14 +238,14 @@ public sealed class PostgresBeliefStore : IBeliefStore
         ThrowIfInvalidShape(belief.Beta, "belief.Beta");
         ArgumentOutOfRangeException.ThrowIfNegative(belief.ObservationCount, "belief.ObservationCount");
 
-        await ExecuteAsync(
-            ReplaceSql,
-            cancellationToken,
-            belief.AgentId,
-            belief.TaskCategory,
-            belief.Alpha,
-            belief.Beta,
-            (long)belief.ObservationCount);
+        await using var command = _dataSource.CreateCommand(ReplaceSql);
+        PgParamBuilder.For(command.Parameters)
+            .Text(belief.AgentId)
+            .Text(belief.TaskCategory)
+            .Double(belief.Alpha)
+            .Double(belief.Beta)
+            .BigInt(belief.ObservationCount);
+        await command.ExecuteNonQueryAsync(cancellationToken);
         return Result<Unit>.Success(Unit.Value);
     }
 
@@ -256,36 +257,50 @@ public sealed class PostgresBeliefStore : IBeliefStore
         }
     }
 
-    private async Task ExecuteAsync(string sql, CancellationToken cancellationToken, params object[] parameters)
+    private async Task ExecuteIncrementAsync(
+        string agentId,
+        string taskCategory,
+        double alphaDelta,
+        double betaDelta,
+        double priorAlpha,
+        double priorBeta,
+        CancellationToken cancellationToken)
     {
-        await using var command = _dataSource.CreateCommand(sql);
-        foreach (var parameter in parameters)
-        {
-            command.Parameters.AddWithValue(parameter);
-        }
-
+        await using var command = _dataSource.CreateCommand(IncrementSql);
+        PgParamBuilder.For(command.Parameters)
+            .Text(agentId)
+            .Text(taskCategory)
+            .Double(alphaDelta)
+            .Double(betaDelta)
+            .Double(priorAlpha)
+            .Double(priorBeta);
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    private async Task<IReadOnlyList<AgentBelief>> QueryAsync(string sql, CancellationToken cancellationToken, params object[] parameters)
+    private async Task<IReadOnlyList<AgentBelief>> QueryBySingleKeyAsync(
+        string sql,
+        string key,
+        CancellationToken cancellationToken)
     {
         await using var command = _dataSource.CreateCommand(sql);
-        foreach (var parameter in parameters)
-        {
-            command.Parameters.AddWithValue(parameter);
-        }
+        PgParamBuilder.For(command.Parameters).Text(key);
+        return await ReadBeliefsAsync(command, cancellationToken);
+    }
 
+    private static async Task<List<AgentBelief>> ReadBeliefsAsync(NpgsqlCommand command, CancellationToken cancellationToken)
+    {
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var beliefs = new List<AgentBelief>();
         while (await reader.ReadAsync(cancellationToken))
         {
+            var row = PgRowReader.Over(reader);
             beliefs.Add(new AgentBelief
             {
-                AgentId = reader.GetString(0),
-                TaskCategory = reader.GetString(1),
-                Alpha = reader.GetDouble(2),
-                Beta = reader.GetDouble(3),
-                ObservationCount = (int)Math.Min(reader.GetInt64(4), int.MaxValue),
+                AgentId = row.String(0),
+                TaskCategory = row.String(1),
+                Alpha = row.Double(2),
+                Beta = row.Double(3),
+                ObservationCount = (int)Math.Min(row.Int64(4), int.MaxValue),
                 UpdatedAt = new DateTimeOffset(DateTime.SpecifyKind(reader.GetDateTime(5), DateTimeKind.Utc)),
             });
         }

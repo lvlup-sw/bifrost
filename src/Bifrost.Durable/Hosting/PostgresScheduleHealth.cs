@@ -1,6 +1,7 @@
 using System.Data;
 
 using Bifrost.Durable.Workflow;
+using Bifrost.Postgres;
 using Bifrost.Services.Scheduling;
 
 using Microsoft.Extensions.DependencyInjection;
@@ -63,31 +64,33 @@ internal sealed class PostgresScheduleHealthCheck(NpgsqlDataSource database, Tim
         var data = new Dictionary<string, object>(StringComparer.Ordinal) { ["maxLag"] = maxLag.ToString("c") };
         try
         {
-            await using var connection = await database.OpenConnectionAsync(cancellationToken);
+            await using var scope = await WorkflowConnectionScope.OpenAsync(database, cancellationToken);
+            var connection = scope.Connection;
             await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
-            await using (var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, transaction))
-            {
-                await readOnly.ExecuteNonQueryAsync(cancellationToken);
-            }
+            await using var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, transaction);
+            await readOnly.ExecuteNonQueryAsync(cancellationToken);
 
             await using var command = new NpgsqlCommand(OldestDue, connection, transaction);
-            command.Parameters.AddWithValue(maxLag);
-            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = (object?)service ?? DBNull.Value });
-            command.Parameters.AddWithValue((int)ScheduleLifecycle.Active);
+            PgParamBuilder.For(command.Parameters)
+                .Interval(maxLag)
+                .Text(service)
+                .Int((int)ScheduleLifecycle.Active);
             await using var row = await command.ExecuteReaderAsync(cancellationToken);
             if (!await row.ReadAsync(cancellationToken))
             {
                 return HealthCheckResult.Healthy("Schedule delivery is within its allowed lag.", data);
             }
 
-            data["kind"] = row.GetString(0);
-            data["service"] = row.GetString(1);
-            data["tenant"] = row.GetString(2);
-            data["schedule"] = row.GetString(3);
-            data["dueAt"] = await row.GetFieldValueAsync<DateTimeOffset>(4, cancellationToken);
-            data["lag"] = (await row.GetFieldValueAsync<TimeSpan>(5, cancellationToken)).ToString("c");
+            var reader = PgRowReader.Over(row);
+            var scheduleKey = reader.String(3);
+            data["kind"] = reader.String(0);
+            data["service"] = reader.String(1);
+            data["tenant"] = reader.String(2);
+            data["schedule"] = scheduleKey;
+            data["dueAt"] = reader.DateTimeOffset(4);
+            data["lag"] = reader.TimeSpan(5).ToString("c");
             return HealthCheckResult.Degraded(
-                $"Schedule '{row.GetString(3)}' has had due work undelivered for longer than {maxLag:c}.", data: data);
+                $"Schedule '{scheduleKey}' has had due work undelivered for longer than {maxLag:c}.", data: data);
         }
         catch (Exception error) when (error is NpgsqlException or InvalidOperationException or TimeoutException)
         {

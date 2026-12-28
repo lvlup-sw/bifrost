@@ -1,6 +1,6 @@
 using Bifrost.Contracts;
-using Npgsql;
 using Bifrost.Execution.Scheduling;
+using Bifrost.Postgres;
 using Bifrost.Services.Scheduling;
 
 namespace Bifrost.Durable.Workflow.Scheduling;
@@ -32,19 +32,25 @@ public sealed partial class PostgresWorkflowScheduleJournal
             ORDER BY e.sequence
             """);
         BindScope(query, scope);
-        query.Parameters.AddWithValue(after);
-        query.Parameters.AddWithValue(limit);
-        query.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Uuid, (object?)historyId ?? DBNull.Value);
+        PgParamBuilder.For(query.Parameters)
+            .BigInt(after)
+            .Int(limit)
+            .Uuid(historyId);
         await using var reader = await query.ExecuteReaderAsync(cancellationToken);
         await reader.ReadAsync(cancellationToken);
-        long through = reader.GetInt64(0);
-        bool partial = !await reader.IsDBNullAsync(1, cancellationToken) && reader.GetBoolean(1);
-        var epoch = await reader.IsDBNullAsync(12, cancellationToken) ? (Guid?)null : reader.GetGuid(12);
+        var pg = PgRowReader.Over(reader);
+        long through = pg.Int64(0);
+        bool partial = pg.BooleanOrNull(1) == true;
+        var epoch = pg.GuidOrNull(12);
         var items = new List<ScheduleChangeV1>();
         do
         {
-            if (await reader.IsDBNullAsync(2, cancellationToken)) break;
-            var item = ReadChange(reader);
+            if (pg.IsNull(2))
+            {
+                break;
+            }
+
+            var item = ReadChange(pg);
             through = item.Sequence;
             items.Add(item);
         }
@@ -53,9 +59,16 @@ public sealed partial class PostgresWorkflowScheduleJournal
         return new(through, partial, items.ToArray(), epoch);
     }
 
-    private static ScheduleChangeV1 ReadChange(NpgsqlDataReader row) =>
-        new(row.GetInt64(2), row.GetString(3), row.GetFieldValue<DateTimeOffset>(4), row.GetInt64(5), row.GetInt64(6),
-            row.IsDBNull(7) ? null : row.GetString(7), row.IsDBNull(8) ? null : row.GetGuid(8).ToString("D"),
-            row.IsDBNull(9) ? null : ReadDisposition(row.GetInt16(9)).ToString(), row.IsDBNull(10) ? null : row.GetInt64(10),
-            row.IsDBNull(11) ? null : row.GetString(11));
+    private static ScheduleChangeV1 ReadChange(PgRowReader row) =>
+        new(
+            row.Int64(2),
+            row.String(3),
+            row.DateTimeOffset(4),
+            row.Int64(5),
+            row.Int64(6),
+            row.StringOrNull(7),
+            row.GuidOrNull(8)?.ToString("D"),
+            row.Int16OrNull(9) is { } disposition ? ReadDisposition(disposition).ToString() : null,
+            row.Int64OrNull(10),
+            row.StringOrNull(11));
 }

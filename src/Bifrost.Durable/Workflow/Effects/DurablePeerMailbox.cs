@@ -1,5 +1,8 @@
 using System.Threading.Channels;
 
+using Bifrost.Concurrency;
+using Bifrost.Conventions;
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.Workflow.Effects;
@@ -12,15 +15,15 @@ public sealed class DurablePeerMailbox : IAsyncDisposable
     private readonly Channel<Pending> mailbox;
     private readonly Task pump;
     private readonly CancellationTokenSource stopping = new();
-    private readonly NpgsqlConnection connection;
+    private readonly WorkflowConnectionScope connectionScope;
     private readonly string peer;
     private readonly Func<long, CancellationToken, ValueTask<Stream>> connect;
     private int disposed;
 
-    private DurablePeerMailbox(NpgsqlConnection connection, string peer, int capacity,
+    private DurablePeerMailbox(WorkflowConnectionScope connectionScope, string peer, int capacity,
         Func<long, CancellationToken, ValueTask<Stream>> connect)
     {
-        this.connection = connection;
+        this.connectionScope = connectionScope;
         this.peer = peer;
         this.connect = connect;
         this.mailbox = Channel.CreateBounded<Pending>(new BoundedChannelOptions(capacity) { SingleReader = true });
@@ -41,25 +44,26 @@ public sealed class DurablePeerMailbox : IAsyncDisposable
         var settings = new NpgsqlConnectionStringBuilder(store.ConnectionString);
         if (settings.Pooling || settings.Multiplexing || settings.NoResetOnClose)
             throw new ArgumentException("Peer ownership requires a dedicated, unpooled database session.", nameof(store));
-        var connection = await store.OpenConnectionAsync(cancellationToken);
+        var connectionScope = await WorkflowConnectionScope.OpenDedicatedAsync(store, cancellationToken);
         try
         {
             await using var acquire = new NpgsqlCommand("""
                 SELECT pg_try_advisory_lock(hashtextextended($1, 721035)) FROM bifrost_effects.provider_authority WHERE id=$2
-                """, connection);
-            acquire.Parameters.AddWithValue(peer);
-            acquire.Parameters.AddWithValue(authority);
+                """, connectionScope.Connection);
+            PgParamBuilder.For(acquire.Parameters)
+                .Text(peer)
+                .Uuid(authority);
             var acquired = await acquire.ExecuteScalarAsync(cancellationToken);
             if (acquired is null) throw new InvalidOperationException("Unexpected provider authority.");
-            if (acquired is true) return new(connection, peer, capacity, connect);
+            if (acquired is true) return new(connectionScope, peer, capacity, connect);
         }
         catch
         {
-            await connection.DisposeAsync();
+            await connectionScope.DisposeAsync();
             throw;
         }
 
-        await connection.DisposeAsync();
+        await connectionScope.DisposeAsync();
         return null;
     }
 
@@ -108,46 +112,88 @@ public sealed class DurablePeerMailbox : IAsyncDisposable
     // Use a fresh transaction ID after acquiring the session lock, never an ID from a waiting transaction.
     private async Task PumpAsync()
     {
-        await using var session = this.connection;
-        Stream? stream = null;
-        try
+        await using var scope = new PumpSessionScope(this);
+        await foreach (var pending in this.mailbox.Reader.ReadAllAsync())
         {
-            await foreach (var pending in this.mailbox.Reader.ReadAllAsync())
+            if (!await this.ProcessPendingExchangeAsync(scope, pending))
             {
-                using var linked = CancellationTokenSource.CreateLinkedTokenSource(pending.Token, this.stopping.Token);
-                if (linked.IsCancellationRequested)
-                {
-                    pending.Fail(new OperationCanceledException(linked.Token));
-                    continue;
-                }
-
-                try
-                {
-                    await using var check = new NpgsqlCommand(stream is null ? "SELECT pg_current_xact_id()::text::bigint" : "SELECT 1", session);
-                    var value = await check.ExecuteScalarAsync(linked.Token);
-                    stream ??= await this.connect((long)value!, linked.Token);
-                    await pending.Run(stream, linked.Token);
-                }
-                catch (Exception error)
-                {
-                    pending.Fail(error);
-                    if (stream is not null) await stream.DisposeAsync();
-                    stream = null;
-                    if (session.State != System.Data.ConnectionState.Open) break;
-                }
+                break;
             }
         }
-        finally
+    }
+
+    private async ValueTask<bool> ProcessPendingExchangeAsync(PumpSessionScope scope, Pending pending)
+    {
+        using var linked = DeadlineScope.Link(pending.Token, this.stopping.Token);
+        if (linked.Token.IsCancellationRequested)
         {
-            this.mailbox.Writer.TryComplete();
-            while (this.mailbox.Reader.TryRead(out var queued)) queued.Fail(new IOException("The peer owner has stopped."));
-            if (stream is not null) await stream.DisposeAsync();
-            if (session.State == System.Data.ConnectionState.Open)
+            pending.Fail(new OperationCanceledException(linked.Token));
+            return true;
+        }
+
+        try
+        {
+            await using var check = new NpgsqlCommand(
+                scope.Stream is null ? "SELECT pg_current_xact_id()::text::bigint" : "SELECT 1",
+                scope.Connection);
+            var value = await check.ExecuteScalarAsync(linked.Token);
+            scope.Stream ??= await this.connect(
+                (long)(value ?? throw new InvalidOperationException("Missing transaction id.")),
+                linked.Token);
+            await pending.Run(scope.Stream, linked.Token);
+            return true;
+        }
+        catch (Exception error)
+        {
+            pending.Fail(error);
+            await scope.DisposeStreamAsync();
+            return scope.Connection.State == System.Data.ConnectionState.Open;
+        }
+    }
+
+    private async ValueTask UnlockIfOpenAsync()
+    {
+        var session = this.connectionScope.Connection;
+        if (session.State != System.Data.ConnectionState.Open)
+        {
+            return;
+        }
+
+        await using var unlock = new NpgsqlCommand("SELECT pg_advisory_unlock(hashtextextended($1, 721035))", session);
+        PgParamBuilder.For(unlock.Parameters).Text(this.peer);
+        await unlock.ExecuteNonQueryAsync();
+    }
+
+    [MustScopeResource]
+    [ResourcePrimitive]
+    private sealed class PumpSessionScope(DurablePeerMailbox owner) : IAsyncDisposable
+    {
+        public Stream? Stream;
+
+        public NpgsqlConnection Connection => owner.connectionScope.Connection;
+
+        public async ValueTask DisposeStreamAsync()
+        {
+            if (this.Stream is not { } active)
             {
-                await using var unlock = new NpgsqlCommand("SELECT pg_advisory_unlock(hashtextextended($1, 721035))", session);
-                unlock.Parameters.AddWithValue(this.peer);
-                await unlock.ExecuteNonQueryAsync();
+                return;
             }
+
+            this.Stream = null;
+            await active.DisposeAsync();
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            owner.mailbox.Writer.TryComplete();
+            while (owner.mailbox.Reader.TryRead(out var queued))
+            {
+                queued.Fail(new IOException("The peer owner has stopped."));
+            }
+
+            await this.DisposeStreamAsync();
+            await owner.UnlockIfOpenAsync();
+            await owner.connectionScope.DisposeAsync();
         }
     }
 

@@ -5,6 +5,7 @@
 // =============================================================================
 
 using Bifrost.Conventions;
+using Bifrost.Postgres;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -107,16 +108,17 @@ internal abstract partial class WorkflowKernel
             return new StoredTransitionCommitResult(WaitInputCode.Invalid, null, new WaitInvalid("commit_transition_v1 returned no row."));
         }
 
-        short raw = reader.GetInt16(0);
+        var row = PgRowReader.Over(reader);
+        short raw = row.Int16(0);
         if (raw is ResultCarrierPoolMismatch or ResultCarrierPendingOverloaded || raw == (short)WaitInputCode.Conflict)
         {
-            return new StoredTransitionCommitResult(
-                WaitInputCode.Conflict,
-                null,
-                null,
-                raw == ResultCarrierPoolMismatch ? CarrierRefusal.PoolMismatch
-                    : raw == ResultCarrierPendingOverloaded ? CarrierRefusal.PendingOverloaded
-                    : CarrierRefusal.Conflict);
+            CarrierRefusal refusal = raw switch
+            {
+                ResultCarrierPoolMismatch => CarrierRefusal.PoolMismatch,
+                ResultCarrierPendingOverloaded => CarrierRefusal.PendingOverloaded,
+                _ => CarrierRefusal.Conflict,
+            };
+            return new StoredTransitionCommitResult(WaitInputCode.Conflict, null, null, refusal);
         }
 
         var code = ReadCode(raw);
@@ -126,9 +128,7 @@ internal abstract partial class WorkflowKernel
                 code, null, code == WaitInputCode.Invalid ? new WaitInvalid("The database refused the planned transition.") : null);
         }
 
-        var committed = new CommittedTransition(
-            RunRevision.From(reader.GetInt32(1)),
-            await reader.GetFieldValueAsync<DateTimeOffset>(2, cancellationToken));
+        var committed = new CommittedTransition(RunRevision.From(row.Int32(1)), row.DateTimeOffset(2));
         return new StoredTransitionCommitResult(code, committed, null);
     }
 

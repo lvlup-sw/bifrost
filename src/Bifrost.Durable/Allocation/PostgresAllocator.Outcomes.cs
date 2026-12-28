@@ -2,6 +2,7 @@ using Npgsql;
 
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 
 namespace Bifrost.Durable.Allocation;
 
@@ -268,8 +269,9 @@ public sealed partial class PostgresAllocator
                 return default;
             }
 
-            result = new(workId, leaseId, AsUtc(reader.GetDateTime(0)), reader.GetString(1));
-            delay = await reader.IsDBNullAsync(2, cancellationToken) ? null : reader.GetTimeSpan(2);
+            var row = PgRowReader.Over(reader);
+            result = new(workId, leaseId, AsUtc(reader.GetDateTime(0)), row.String(1));
+            delay = row.TimeSpanOrNull(2);
         }
 
         await this.ObserveWriteAsync(ExecutionTransaction.Admit, scope.InvocationId, "lease", cancellationToken);
@@ -472,9 +474,10 @@ public sealed partial class PostgresAllocator
             return null;
         }
 
-        var outcome = await reader.IsDBNullAsync(0, cancellationToken) ? null : ReadOutcome(reader);
-        var generation = reader.GetInt64(5);
-        Guid? workId = await reader.IsDBNullAsync(6, cancellationToken) ? null : reader.GetGuid(6);
+        var row = PgRowReader.Over(reader);
+        var outcome = row.IsNull(0) ? null : ReadOutcome(reader);
+        var generation = row.Int64(5);
+        Guid? workId = row.GuidOrNull(6);
         return new AllocationVisitSnapshot(activeGeneration, generation, workId, outcome);
     }
 
@@ -504,12 +507,18 @@ public sealed partial class PostgresAllocator
             return null;
         }
 
-        var outcome = await reader.IsDBNullAsync(4, cancellationToken)
-            ? (AllocationOutcomeKind?)null
-            : (AllocationOutcomeKind)reader.GetInt16(4);
-        return new(ReadReceipt(reader), reader.GetInt64(3), outcome, reader.GetBoolean(5), reader.GetInt64(6),
-            await reader.IsDBNullAsync(7, cancellationToken) ? null : reader.GetBoolean(7),
-            await reader.IsDBNullAsync(8, cancellationToken) ? null : reader.GetBoolean(8));
+        var row = PgRowReader.Over(reader);
+        AllocationOutcomeKind? outcome = row.Int16OrNull(4) is { } kind
+            ? (AllocationOutcomeKind)kind
+            : null;
+        return new(
+            ReadReceipt(reader),
+            row.Int64(3),
+            outcome,
+            row.Boolean(5),
+            row.Int64(6),
+            row.BooleanOrNull(7),
+            row.BooleanOrNull(8));
     }
 
     // A cancellation replaces unstarted work. Without launchFree the allocator proves that no lease was ever granted. With it the
@@ -529,26 +538,7 @@ public sealed partial class PostgresAllocator
     {
         ValidateKey(tenant, nameof(tenant));
         ValidateId(workId, nameof(workId));
-        AllocationOutcomeReceipt? applied = null;
-        Guid invocation = default;
-        await using (var write = Command(transaction, timing is null ? FirstOutcomeSql : FirstTimedOutcomeSql))
-        {
-            BindOutcome(write, tenant, workId, leaseId, outcome, null);
-            if (timing is not null)
-            {
-                AddGuidParam(write, timing.Id);
-                AddTimestampParam(write, timing.Start.ToUniversalTime());
-            }
-
-            await using var reader = await write.ExecuteReaderAsync(token);
-            if (await reader.ReadAsync(token))
-            {
-                applied = ReadOutcome(reader);
-                invocation = reader.GetGuid(5);
-                if (timing is not null && !await reader.IsDBNullAsync(6, token)) timing.Elapsed = reader.GetTimeSpan(6);
-            }
-        }
-
+        var (applied, invocation) = await TryWriteFirstWorkerOutcomeAsync(transaction, tenant, workId, leaseId, outcome, timing, token);
         if (applied is { } receipt)
         {
             await this.ObserveWriteAsync(ExecutionTransaction.Outcome, invocation, "outcome", token);
@@ -556,8 +546,45 @@ public sealed partial class PostgresAllocator
         }
 
         if (await LockWorkScopeAsync(transaction, tenant, workId, token) is not { } scope)
+        {
             return new(OutcomeStatus.UnknownWork);
+        }
+
         return await this.WriteScopedOutcomeAsync(transaction, tenant, workId, scope, leaseId, outcome, null, token, timing: timing);
+    }
+
+    private static async Task<(AllocationOutcomeReceipt? Applied, Guid InvocationId)> TryWriteFirstWorkerOutcomeAsync(
+        NpgsqlTransaction transaction,
+        string tenant,
+        Guid workId,
+        Guid leaseId,
+        AllocationOutcome outcome,
+        LogicalTiming? timing,
+        CancellationToken token)
+    {
+        await using var write = Command(transaction, timing is null ? FirstOutcomeSql : FirstTimedOutcomeSql);
+        BindOutcome(write, tenant, workId, leaseId, outcome, null);
+        if (timing is not null)
+        {
+            AddGuidParam(write, timing.Id);
+            AddTimestampParam(write, timing.Start.ToUniversalTime());
+        }
+
+        await using var reader = await write.ExecuteReaderAsync(token);
+        if (!await reader.ReadAsync(token))
+        {
+            return (null, default);
+        }
+
+        var row = PgRowReader.Over(reader);
+        var applied = ReadOutcome(reader);
+        Guid invocation = row.Guid(5);
+        if (timing is not null && row.TimeSpanOrNull(6) is { } elapsed)
+        {
+            timing.Elapsed = elapsed;
+        }
+
+        return (applied, invocation);
     }
 
     private static void BindOutcome(NpgsqlCommand write, string tenant, Guid workId, Guid leaseId, AllocationOutcome outcome,
@@ -603,28 +630,19 @@ public sealed partial class PostgresAllocator
         Guid? repeatReview = null, LogicalTiming? timing = null)
     {
         var decisionId = decision?.DecisionId ?? Guid.Empty;
-        AllocationOutcomeReceipt? applied = null;
-        await using (var write = Command(transaction, timing is null ? WriteOutcomeSql : TimedOutcomeSql))
-        {
-            BindOutcome(write, tenant, workId, leaseId, outcome, decision);
-            AddLongParam(write, scope.Generation);
-            AddBoolParam(write, stop);
-            AddShortParam(write, (short)replaceUnstarted);
-            AddGuidParam(write, repeatReview ?? Guid.Empty);
-            if (timing is not null)
-            {
-                AddGuidParam(write, timing.Id);
-                AddTimestampParam(write, timing.Start.ToUniversalTime());
-            }
-
-            await using var reader = await write.ExecuteReaderAsync(cancellationToken);
-            if (await reader.ReadAsync(cancellationToken))
-            {
-                applied = ReadOutcome(reader);
-                if (timing is not null && !await reader.IsDBNullAsync(5, cancellationToken)) timing.Elapsed = reader.GetTimeSpan(5);
-            }
-        }
-
+        var applied = await TryWriteScopedOutcomeAttemptAsync(
+            transaction,
+            tenant,
+            workId,
+            scope,
+            leaseId,
+            outcome,
+            decision,
+            stop,
+            replaceUnstarted,
+            repeatReview,
+            timing,
+            cancellationToken);
         if (applied is { } receipt)
         {
             await this.ObserveWriteAsync(ExecutionTransaction.Outcome, scope.InvocationId, "outcome", cancellationToken);
@@ -649,6 +667,48 @@ public sealed partial class PostgresAllocator
         }
 
         return new(OutcomeStatus.Stale);
+    }
+
+    private static async Task<AllocationOutcomeReceipt?> TryWriteScopedOutcomeAttemptAsync(
+        NpgsqlTransaction transaction,
+        string tenant,
+        Guid workId,
+        WorkScope scope,
+        Guid leaseId,
+        AllocationOutcome outcome,
+        AllocationDecision? decision,
+        bool stop,
+        UnstartedProof replaceUnstarted,
+        Guid? repeatReview,
+        LogicalTiming? timing,
+        CancellationToken cancellationToken)
+    {
+        await using var write = Command(transaction, timing is null ? WriteOutcomeSql : TimedOutcomeSql);
+        BindOutcome(write, tenant, workId, leaseId, outcome, decision);
+        AddLongParam(write, scope.Generation);
+        AddBoolParam(write, stop);
+        AddShortParam(write, (short)replaceUnstarted);
+        AddGuidParam(write, repeatReview ?? Guid.Empty);
+        if (timing is not null)
+        {
+            AddGuidParam(write, timing.Id);
+            AddTimestampParam(write, timing.Start.ToUniversalTime());
+        }
+
+        await using var reader = await write.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return null;
+        }
+
+        var row = PgRowReader.Over(reader);
+        var applied = ReadOutcome(reader);
+        if (timing is not null && row.TimeSpanOrNull(5) is { } elapsed)
+        {
+            timing.Elapsed = elapsed;
+        }
+
+        return applied;
     }
 
     private const string PrunableReceiptPredicate =
@@ -725,12 +785,20 @@ public sealed partial class PostgresAllocator
         AddTextParam(scope, tenant);
         AddGuidParam(scope, workId);
         await using var reader = await scope.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken)) return null;
-        var generation = reader.GetInt64(0);
-        var invocation = reader.GetGuid(1);
-        return forClaim
-            ? new WorkScope(generation, invocation, reader.GetString(2), await reader.IsDBNullAsync(3, cancellationToken) ? null : reader.GetString(3), reader.GetBoolean(4))
-            : new WorkScope(generation, invocation);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return null;
+        }
+
+        var row = PgRowReader.Over(reader);
+        long generation = row.Int64(0);
+        Guid invocation = row.Guid(1);
+        if (!forClaim)
+        {
+            return new WorkScope(generation, invocation);
+        }
+
+        return new WorkScope(generation, invocation, row.String(2), row.StringOrNull(3), row.Boolean(4));
     }
 
     private readonly record struct WorkScope(long Generation, Guid InvocationId, string Pool = "", string? Policy = null, bool HasFastLease = false);
@@ -770,9 +838,12 @@ public sealed partial class PostgresAllocator
         }
     }
 
-    private static AllocationOutcomeReceipt ReadOutcome(NpgsqlDataReader reader) =>
-        new(reader.GetInt64(0),
-            new((AllocationOutcomeKind)reader.GetInt16(1), reader.IsDBNull(2) ? null : reader.GetString(2),
-                reader.IsDBNull(3) ? null : reader.GetString(3)),
+    private static AllocationOutcomeReceipt ReadOutcome(NpgsqlDataReader reader)
+    {
+        var row = PgRowReader.Over(reader);
+        return new(
+            row.Int64(0),
+            new((AllocationOutcomeKind)row.Int16(1), row.StringOrNull(2), row.StringOrNull(3)),
             AsUtc(reader.GetDateTime(4)));
+    }
 }

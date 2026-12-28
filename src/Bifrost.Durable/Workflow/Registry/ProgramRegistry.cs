@@ -8,10 +8,10 @@ using System.Collections.Immutable;
 using System.Text;
 using Bifrost.Definitions;
 using Bifrost.Execution;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Npgsql;
-using NpgsqlTypes;
 
 namespace Bifrost.Durable.Workflow.Registry;
 
@@ -487,23 +487,24 @@ internal sealed class ProgramRegistry
 
         var unproved = UnprovedActions(program, proved);
         await using var command = this.dataSource.CreateCommand(PublishSql);
-        command.Parameters.AddWithValue(principal.TenantId);
-        command.Parameters.AddWithValue(program.Digest);
-        command.Parameters.AddWithValue(document);
-        command.Parameters.AddWithValue((short)program.Graph.FormatVersion);
-        command.Parameters.AddWithValue(Bifrost.Execution.Portable.PortableProgramCache.SemanticsVersion);
-        command.Parameters.AddWithValue(principal.ActorId);
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = unproved.ToArray() });
-        command.Parameters.AddWithValue(this.limits.MaxStoredBytes);
-        command.Parameters.AddWithValue(this.limits.MaxPublications);
-        command.Parameters.AddWithValue(this.limits.RateWindow);
+        PgParamBuilder.For(command.Parameters)
+            .Text(principal.TenantId)
+            .Text(program.Digest)
+            .Bytea(document)
+            .SmallInt((short)program.Graph.FormatVersion)
+            .Int(Bifrost.Execution.Portable.PortableProgramCache.SemanticsVersion)
+            .Text(principal.ActorId)
+            .TextArray([.. unproved])
+            .BigInt(this.limits.MaxStoredBytes)
+            .Int(this.limits.MaxPublications)
+            .Interval(this.limits.RateWindow);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
         {
             throw new InvalidOperationException("publish_program_v1 returned no row.");
         }
 
-        object?[] row = await ReadRowAsync(reader, cancellationToken);
+        object?[] row = ReadRow(reader);
         short code = (short)row[0]!;
         long stored = row[2] as long? ?? 0;
         return code switch
@@ -536,22 +537,23 @@ internal sealed class ProgramRegistry
         }
 
         await using var command = this.dataSource.CreateCommand(ActivateSql);
-        command.Parameters.AddWithValue(principal.TenantId);
-        command.Parameters.AddWithValue(activation.Service.Schema);
-        command.Parameters.AddWithValue(activation.Service.Key);
-        command.Parameters.AddWithValue(activation.Digest.Value);
-        command.Parameters.AddWithValue(activation.ActivationId);
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)activation.ExpectedDigest?.Value ?? DBNull.Value });
-        command.Parameters.AddWithValue(principal.ActorId);
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = activation.WorkflowNames.ToArray() });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)activation.ExpectedActivationId ?? DBNull.Value });
+        PgParamBuilder.For(command.Parameters)
+            .Text(principal.TenantId)
+            .Text(activation.Service.Schema)
+            .Text(activation.Service.Key)
+            .Text(activation.Digest.Value)
+            .Text(activation.ActivationId)
+            .Text(activation.ExpectedDigest?.Value)
+            .Text(principal.ActorId)
+            .TextArray([.. activation.WorkflowNames])
+            .Text(activation.ExpectedActivationId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
         {
             throw new InvalidOperationException("activate_program_v1 returned no row.");
         }
 
-        object?[] row = await ReadRowAsync(reader, cancellationToken);
+        object?[] row = ReadRow(reader);
         short code = (short)row[0]!;
         long epoch = row[1] as long? ?? 0;
         ProgramActivationOutcome.Pointer? pointer = row[2] is string active && row[3] is string activationId
@@ -584,15 +586,16 @@ internal sealed class ProgramRegistry
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
         ArgumentNullException.ThrowIfNull(workflowNames);
         await using var command = this.dataSource.CreateCommand(ClaimNamesSql);
-        command.Parameters.AddWithValue(tenant);
-        command.Parameters.AddWithValue(service.Schema);
-        command.Parameters.AddWithValue(service.Key);
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = workflowNames.ToArray() });
+        PgParamBuilder.For(command.Parameters)
+            .Text(tenant)
+            .Text(service.Schema)
+            .Text(service.Key)
+            .TextArray([.. workflowNames]);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         ProgramActivationOutcome.NameOwner? owned = null;
         while (await reader.ReadAsync(cancellationToken))
         {
-            object?[] row = await ReadRowAsync(reader, cancellationToken);
+            object?[] row = ReadRow(reader);
             if (owned is null && row[1] is false && row[2] is string ownerSchema)
             {
                 owned = new((string)row[0]!, new ProgramService(ownerSchema, (string)row[3]!));
@@ -615,15 +618,16 @@ internal sealed class ProgramRegistry
         }
 
         await using var command = this.dataSource.CreateCommand(RetireSql);
-        command.Parameters.AddWithValue(principal.TenantId);
-        command.Parameters.AddWithValue(digest.Value);
+        PgParamBuilder.For(command.Parameters)
+            .Text(principal.TenantId)
+            .Text(digest.Value);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
         {
             throw new InvalidOperationException("retire_program_v1 returned no row.");
         }
 
-        object?[] row = await ReadRowAsync(reader, cancellationToken);
+        object?[] row = ReadRow(reader);
         short code = (short)row[0]!;
         long epoch = row[1] as long? ?? 0;
         return code switch
@@ -655,25 +659,26 @@ internal sealed class ProgramRegistry
             return new SchemaAdapterPublishOutcome.Forbidden();
         }
 
-        if (SchemaAdapterDocument.TryRead(document, shapes, out var adapter, out string? fault) is false)
+        if (SchemaAdapterDocument.TryRead(document, shapes, out var adapter, out string? fault) is false || adapter is null)
         {
-            return new SchemaAdapterPublishOutcome.Invalid(fault!);
+            return new SchemaAdapterPublishOutcome.Invalid(fault ?? "Invalid schema adapter document.");
         }
 
         await using var command = this.dataSource.CreateCommand(PublishAdapterSql);
-        command.Parameters.AddWithValue(principal.TenantId);
-        command.Parameters.AddWithValue(adapter!.SourceDigest);
-        command.Parameters.AddWithValue(adapter.TargetDigest);
-        command.Parameters.AddWithValue(document);
-        command.Parameters.AddWithValue(adapter.Digest.Value);
-        command.Parameters.AddWithValue(principal.ActorId);
+        PgParamBuilder.For(command.Parameters)
+            .Text(principal.TenantId)
+            .Text(adapter.SourceDigest)
+            .Text(adapter.TargetDigest)
+            .Bytea(document)
+            .Text(adapter.Digest.Value)
+            .Text(principal.ActorId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
         {
             throw new InvalidOperationException("publish_adapter_v1 returned no row.");
         }
 
-        short code = (short)(await ReadRowAsync(reader, cancellationToken))[0]!;
+        short code = (short)ReadRow(reader)[0]!;
         return code switch
         {
             1 => new SchemaAdapterPublishOutcome.Published(adapter.Digest),
@@ -699,17 +704,18 @@ internal sealed class ProgramRegistry
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
         await using var command = this.dataSource.CreateCommand(ReadCatalogSql);
-        command.Parameters.AddWithValue(tenant);
-        command.Parameters.AddWithValue(service.Schema);
-        command.Parameters.AddWithValue(service.Key);
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = (object?)digests?.ToArray() ?? DBNull.Value });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = (object?)held?.ToArray() ?? DBNull.Value });
+        PgParamBuilder.For(command.Parameters)
+            .Text(tenant)
+            .Text(service.Schema)
+            .Text(service.Key)
+            .TextArray(digests is null ? null : [.. digests])
+            .TextArray(held is null ? null : [.. held]);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         long epoch = 0;
         var programs = ImmutableArray.CreateBuilder<ProgramCatalogEntry>();
         while (await reader.ReadAsync(cancellationToken))
         {
-            object?[] row = await ReadRowAsync(reader, cancellationToken);
+            object?[] row = ReadRow(reader);
             epoch = (long)row[0]!;
             programs.Add(new ProgramCatalogEntry(
                 ProgramDigest.From((string)row[2]!),
@@ -735,16 +741,17 @@ internal sealed class ProgramRegistry
         string tenant, string sourceSchemaDigest, string targetSchemaDigest, CancellationToken cancellationToken)
     {
         await using var command = this.dataSource.CreateCommand(ReadAdapterSql);
-        command.Parameters.AddWithValue(tenant);
-        command.Parameters.AddWithValue(sourceSchemaDigest);
-        command.Parameters.AddWithValue(targetSchemaDigest);
+        PgParamBuilder.For(command.Parameters)
+            .Text(tenant)
+            .Text(sourceSchemaDigest)
+            .Text(targetSchemaDigest);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
         {
             return null;
         }
 
-        object?[] row = await ReadRowAsync(reader, cancellationToken);
+        object?[] row = ReadRow(reader);
         return new StoredSchemaAdapter(ProgramDigest.From((string)row[0]!), (byte[])row[1]!);
     }
 
@@ -758,15 +765,16 @@ internal sealed class ProgramRegistry
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
         ArgumentException.ThrowIfNullOrWhiteSpace(workflowName);
         await using var command = this.dataSource.CreateCommand(ReadOwnerSql);
-        command.Parameters.AddWithValue(tenant);
-        command.Parameters.AddWithValue(workflowName);
+        PgParamBuilder.For(command.Parameters)
+            .Text(tenant)
+            .Text(workflowName);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
         {
             return null;
         }
 
-        object?[] row = await ReadRowAsync(reader, cancellationToken);
+        object?[] row = ReadRow(reader);
         return new ProgramService((string)row[0]!, (string)row[1]!);
     }
 
@@ -814,14 +822,13 @@ internal sealed class ProgramRegistry
         row[4] is string[] unproved ? [.. unproved] : []);
 
     /// <summary>Reads each column of the current row, with null for a database null.</summary>
-    private static async ValueTask<object?[]> ReadRowAsync(NpgsqlDataReader reader, CancellationToken cancellationToken)
+    private static object?[] ReadRow(NpgsqlDataReader reader)
     {
+        var pg = PgRowReader.Over(reader);
         var row = new object?[reader.FieldCount];
         for (int column = 0; column < row.Length; column++)
         {
-            row[column] = await reader.IsDBNullAsync(column, cancellationToken)
-                ? null
-                : await reader.GetFieldValueAsync<object>(column, cancellationToken);
+            row[column] = pg.IsNull(column) ? null : pg.Value<object>(column);
         }
 
         return row;

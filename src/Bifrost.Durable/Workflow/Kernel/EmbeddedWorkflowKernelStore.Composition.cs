@@ -10,6 +10,7 @@ using System.Text.Json;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Npgsql;
@@ -118,163 +119,250 @@ internal static partial class EmbeddedWorkflowKernelStore
         {
             if (!EntersComposition(current))
             {
-                if (carried is { Count: > 0 } && !ReferenceEquals(current, transition))
-                {
-                    current.Carry(carried);
-                }
-
-                return new KernelCompositionPlan.Folded(current, wakes ?? []);
+                return FinalizeFoldedComposition(transition, current, carried, wakes);
             }
 
             var parent = DurableCoordinator.CreateKernelExecutionStatic(activations, current.RunIdentity, runOriginJson, now);
-            if (parent is null || !parent.Table.Nodes.TryGetValue(current.NextNode!, out var node))
+            if (parent is null || current.NextNode is not { } nextNode || !parent.Table.Nodes.TryGetValue(nextNode, out var node))
             {
                 return null;
             }
 
             using var hopBudget = DurableCoordinator.BeginTransitionBudget(parent.Bindings);
-
-            if (current.WaitKind == KernelWaitKind.Subworkflow)
-            {
-                if (node.Subworkflow is not { } link)
-                {
-                    return null;
-                }
-
-                if (link.MaxOutstanding is { } limit)
-                {
-                    var set = PlanKernelChildSet(
-                        activations, routes, defaultPool, parent, current.RunIdentity, expectedRevision, idRevision, current.NextNode!, link, limit,
-                        current.StateElement, current.LoopIterations, runOriginJson, [], consumed: null, now);
-                    if (set is null)
-                    {
-                        return null;
-                    }
-
-                    if (set is KernelCompositionPlan.Folded next)
-                    {
-                        current = next.Transition;
-                        continue;
-                    }
-
-                    return Carrying(set, carried, wakes);
-                }
-
-                Guid call = DurableCoordinator.ChildCallId(current.RunIdentity, idRevision, current.NextNode!);
-                JsonElement input = parent.Bindings.Invoke(link.Input, [current.StateElement]).Clone();
-                if (input.ValueKind == JsonValueKind.Undefined)
-                {
-                    throw new InvalidOperationException("The subworkflow input must be valid state for the pinned schema.");
-                }
-
-                var child = PlanKernelChild(activations, routes, defaultPool, current.RunIdentity, link.Workflow, call, itemKey: null, input, runOriginJson, now);
-                if (child is null)
-                {
-                    return null;
-                }
-
-                return Carrying(
-                    new KernelCompositionPlan.Start(
-                        WorkflowKernel.Composition.Children(WorkflowKernel.VisitId.From(call)),
-                        current.NextNode!,
-                        current.StateJson,
-                        current.LoopsJson,
-                        [child.Value.Run],
-                        child.Value.FirstIntent,
-                        Consumed: null,
-                        MembersJson: null,
-                        parent.Activation.Manifest),
-                    carried,
-                    wakes);
-            }
-
-            var fork = DurableCoordinator.FindCachedFork(parent.Table, current.NextNode!)
-                ?? throw new InvalidOperationException("The fork does not have a compiled all-terminal join.");
-            if (fork.Arms.Length > 32)
-            {
-                throw new InvalidOperationException("A durable fork supports at most 32 declared arms.");
-            }
-
-            Guid barrier = current.PreparedInvocationId ?? Guid.CreateVersion7();
-            var arms = new List<WorkflowKernel.ChildRunStart>(fork.Arms.Length);
-            var states = ImmutableArray.CreateBuilder<KernelForkArmOutcome>(fork.Arms.Length);
-            DispatchIntent? firstIntent = null;
-            for (int index = 0; index < fork.Arms.Length; index++)
-            {
-                var resolved = DurableCoordinator.ResolveKernelCursorStatic(parent, fork.Arms[index].Entry, current.StateElement, current.LoopIterations);
-                if (EndsAtEntry(resolved.Node, fork.Join))
-                {
-                    states.Add(new KernelForkArmOutcome(
-                        fork.Arms[index].Label, resolved.State, "succeeded"));
-                    if (resolved.End is { } end
-                        && ProjectKernelArmMessage(terminalMessages, parent, current.RunIdentity, expectedRevision + 1, resolved.State, current.LoopIterations, end, fork.Arms[index].Label) is { } message)
-                    {
-                        (carried ??= []).Add(message.Record);
-                        (wakes ??= []).Add(message.Wake);
-                    }
-
-                    continue;
-                }
-
-                string scope = string.Create(CultureInfo.InvariantCulture, $"{current.RunIdentity.Scope}{ForkScopeMarker}{barrier:N}:{index}");
-                var armIdentity = current.RunIdentity with { Scope = scope, Generation = 1 };
-                var armExecution = DurableCoordinator.CreateKernelExecutionStatic(activations, armIdentity, runOriginJson, now);
-                var first = armExecution is null
-                    ? null
-                    : DurableCoordinator.PlanResolvedKernelCursorStatic(armExecution, routes, 0, armIdentity, resolved.Node, resolved.State, resolved.Iterations, now);
-                if (first is null)
-                {
-                    return null;
-                }
-
-                firstIntent ??= first.NextIntent;
-                arms.Add(PositionOf(
-                    WorkflowKernel.ChildRunStart.Arm(
-                        KeyOf(armIdentity),
-                        WorkflowRunDocument.Key(armIdentity),
-                        index,
-                        WorkflowKernel.InvocationId.From(first.HasDispatch ? first.PreparedInvocationId ?? Guid.CreateVersion7() : Guid.CreateVersion7()),
-                        armIdentity.ActivationId ?? string.Empty,
-                        armIdentity.GraphDigest,
-                        first.StateJson),
-                    first,
-                    defaultPool,
-                    runOriginJson));
-            }
-
-            if (arms.Count > 0)
-            {
-                return Carrying(
-                    new KernelCompositionPlan.Start(
-                        WorkflowKernel.Composition.Fork(WorkflowKernel.VisitId.From(barrier), fork.Join),
-                        current.NextNode!,
-                        current.StateJson,
-                        current.LoopsJson,
-                        arms,
-                        firstIntent,
-                        Consumed: null,
-                        MembersJson: null,
-                        parent.Activation.Manifest),
-                    carried,
-                    wakes);
-            }
-
-            JsonElement merged = DurableCoordinator.InvokeJoinMerge(
-                parent.Bindings, parent.Table.Nodes[fork.Join].Function!, current.StateElement, states.MoveToImmutable());
-            var afterJoin = DurableCoordinator.ResolveKernelCursorStatic(
-                parent, parent.Table.FindEdge(fork.Join, EdgeKind.Next)?.Target, merged, current.LoopIterations, stateAlreadyCloned: true);
-            var joined = DurableCoordinator.PlanResolvedKernelCursorStatic(
-                parent, routes, expectedRevision, current.RunIdentity, afterJoin.Node, afterJoin.State, afterJoin.Iterations, now,
-                terminalEndNode: afterJoin.End);
-            if (joined is null)
+            var hopPlan = current.WaitKind == KernelWaitKind.Subworkflow
+                ? PlanSubworkflowCompositionHop(
+                    activations, routes, defaultPool, parent, current, nextNode, node, expectedRevision, idRevision, runOriginJson, carried, wakes, now)
+                : PlanForkCompositionHop(
+                    activations, routes, terminalMessages, defaultPool, parent, current, nextNode, expectedRevision, runOriginJson, ref carried, ref wakes, now);
+            if (hopPlan is null)
             {
                 return null;
             }
 
-            current = joined;
+            if (hopPlan is KernelCompositionPlan.Folded next)
+            {
+                current = next.Transition;
+                continue;
+            }
+
+            return hopPlan;
         }
 
         throw new InvalidOperationException("One transition folded more compositions than the limit allows.");
+    }
+
+    private static KernelCompositionPlan.Folded FinalizeFoldedComposition(
+        DurableCoordinator.EmbeddedKernelTransition initial,
+        DurableCoordinator.EmbeddedKernelTransition current,
+        List<WorkflowKernel.KernelSideRecord>? carried,
+        List<IOutboxFlushHandle>? wakes)
+    {
+        if (carried is { Count: > 0 } && !ReferenceEquals(current, initial))
+        {
+            current.Carry(carried);
+        }
+
+        return new KernelCompositionPlan.Folded(current, wakes ?? []);
+    }
+
+    private static KernelCompositionPlan? PlanSubworkflowCompositionHop(
+        WorkflowActivationCatalog activations,
+        DurableDispatchRoutes? routes,
+        string defaultPool,
+        DurableCoordinator.CoordinatorExecution parent,
+        DurableCoordinator.EmbeddedKernelTransition current,
+        string nextNode,
+        NodeDefinition node,
+        int expectedRevision,
+        int idRevision,
+        string? runOriginJson,
+        List<WorkflowKernel.KernelSideRecord>? carried,
+        List<IOutboxFlushHandle>? wakes,
+        DateTimeOffset now)
+    {
+        if (node.Subworkflow is not { } link)
+        {
+            return null;
+        }
+
+        if (link.MaxOutstanding is { } limit)
+        {
+            var set = PlanKernelChildSet(
+                activations, routes, defaultPool, parent, current.RunIdentity, expectedRevision, idRevision, nextNode, link, limit,
+                current.StateElement, current.LoopIterations, runOriginJson, [], consumed: null, now);
+            if (set is null)
+            {
+                return null;
+            }
+
+            return set is KernelCompositionPlan.Folded ? set : Carrying(set, carried, wakes);
+        }
+
+        Guid call = DurableCoordinator.ChildCallId(current.RunIdentity, idRevision, nextNode);
+        JsonElement input = parent.Bindings.Invoke(link.Input, [current.StateElement]).Clone();
+        if (input.ValueKind == JsonValueKind.Undefined)
+        {
+            throw new InvalidOperationException("The subworkflow input must be valid state for the pinned schema.");
+        }
+
+        var child = PlanKernelChild(activations, routes, defaultPool, current.RunIdentity, link.Workflow, call, itemKey: null, input, runOriginJson, now);
+        if (child is null)
+        {
+            return null;
+        }
+
+        return Carrying(
+            new KernelCompositionPlan.Start(
+                WorkflowKernel.Composition.Children(WorkflowKernel.VisitId.From(call)),
+                nextNode,
+                current.StateJson,
+                current.LoopsJson,
+                [child.Value.Run],
+                child.Value.FirstIntent,
+                Consumed: null,
+                MembersJson: null,
+                parent.Activation.Manifest),
+            carried,
+            wakes);
+    }
+
+    private static KernelCompositionPlan? PlanForkCompositionHop(
+        WorkflowActivationCatalog activations,
+        DurableDispatchRoutes? routes,
+        DurableTerminalMessages? terminalMessages,
+        string defaultPool,
+        DurableCoordinator.CoordinatorExecution parent,
+        DurableCoordinator.EmbeddedKernelTransition current,
+        string nextNode,
+        int expectedRevision,
+        string? runOriginJson,
+        ref List<WorkflowKernel.KernelSideRecord>? carried,
+        ref List<IOutboxFlushHandle>? wakes,
+        DateTimeOffset now)
+    {
+        var fork = DurableCoordinator.FindCachedFork(parent.Table, nextNode)
+            ?? throw new InvalidOperationException("The fork does not have a compiled all-terminal join.");
+        if (fork.Arms.Length > 32)
+        {
+            throw new InvalidOperationException("A durable fork supports at most 32 declared arms.");
+        }
+
+        Guid barrier = current.PreparedInvocationId ?? Guid.CreateVersion7();
+        var arms = new List<WorkflowKernel.ChildRunStart>(fork.Arms.Length);
+        var states = ImmutableArray.CreateBuilder<KernelForkArmOutcome>(fork.Arms.Length);
+        DispatchIntent? firstIntent = null;
+        for (int index = 0; index < fork.Arms.Length; index++)
+        {
+            if (!TryPlanForkArmHop(
+                activations,
+                routes,
+                terminalMessages,
+                defaultPool,
+                parent,
+                current,
+                fork,
+                barrier,
+                index,
+                expectedRevision,
+                runOriginJson,
+                now,
+                arms,
+                states,
+                ref firstIntent,
+                ref carried,
+                ref wakes))
+            {
+                return null;
+            }
+        }
+
+        if (arms.Count > 0)
+        {
+            return Carrying(
+                new KernelCompositionPlan.Start(
+                    WorkflowKernel.Composition.Fork(WorkflowKernel.VisitId.From(barrier), fork.Join),
+                    nextNode,
+                    current.StateJson,
+                    current.LoopsJson,
+                    arms,
+                    firstIntent,
+                    Consumed: null,
+                    MembersJson: null,
+                    parent.Activation.Manifest),
+                carried,
+                wakes);
+        }
+
+        var joinFunction = parent.Table.Nodes[fork.Join].Function
+            ?? throw new InvalidOperationException("Compiled fork join node is missing its merge binding.");
+        JsonElement merged = DurableCoordinator.InvokeJoinMerge(
+            parent.Bindings, joinFunction, current.StateElement, states.MoveToImmutable());
+        var afterJoin = DurableCoordinator.ResolveKernelCursorStatic(
+            parent, parent.Table.FindEdge(fork.Join, EdgeKind.Next)?.Target, merged, current.LoopIterations, stateAlreadyCloned: true);
+        var joined = DurableCoordinator.PlanResolvedKernelCursorStatic(
+            parent, routes, expectedRevision, current.RunIdentity, afterJoin.Node, afterJoin.State, afterJoin.Iterations, now,
+            terminalEndNode: afterJoin.End);
+        return joined is null ? null : new KernelCompositionPlan.Folded(joined, []);
+    }
+
+    private static bool TryPlanForkArmHop(
+        WorkflowActivationCatalog activations,
+        DurableDispatchRoutes? routes,
+        DurableTerminalMessages? terminalMessages,
+        string defaultPool,
+        DurableCoordinator.CoordinatorExecution parent,
+        DurableCoordinator.EmbeddedKernelTransition current,
+        WorkflowForkPlan fork,
+        Guid barrier,
+        int index,
+        int expectedRevision,
+        string? runOriginJson,
+        DateTimeOffset now,
+        List<WorkflowKernel.ChildRunStart> arms,
+        ImmutableArray<KernelForkArmOutcome>.Builder states,
+        ref DispatchIntent? firstIntent,
+        ref List<WorkflowKernel.KernelSideRecord>? carried,
+        ref List<IOutboxFlushHandle>? wakes)
+    {
+        var resolved = DurableCoordinator.ResolveKernelCursorStatic(parent, fork.Arms[index].Entry, current.StateElement, current.LoopIterations);
+        if (EndsAtEntry(resolved.Node, fork.Join))
+        {
+            states.Add(new KernelForkArmOutcome(fork.Arms[index].Label, resolved.State, "succeeded"));
+            if (resolved.End is { } end
+                && ProjectKernelArmMessage(terminalMessages, parent, current.RunIdentity, expectedRevision + 1, resolved.State, current.LoopIterations, end, fork.Arms[index].Label) is { } message)
+            {
+                (carried ??= []).Add(message.Record);
+                (wakes ??= []).Add(message.Wake);
+            }
+
+            return true;
+        }
+
+        string scope = string.Create(CultureInfo.InvariantCulture, $"{current.RunIdentity.Scope}{ForkScopeMarker}{barrier:N}:{index}");
+        var armIdentity = current.RunIdentity with { Scope = scope, Generation = 1 };
+        var armExecution = DurableCoordinator.CreateKernelExecutionStatic(activations, armIdentity, runOriginJson, now);
+        var first = armExecution is null
+            ? null
+            : DurableCoordinator.PlanResolvedKernelCursorStatic(armExecution, routes, 0, armIdentity, resolved.Node, resolved.State, resolved.Iterations, now);
+        if (first is null)
+        {
+            return false;
+        }
+
+        firstIntent ??= first.NextIntent;
+        arms.Add(PositionOf(
+            WorkflowKernel.ChildRunStart.Arm(
+                KeyOf(armIdentity),
+                WorkflowRunDocument.Key(armIdentity),
+                index,
+                WorkflowKernel.InvocationId.From(first.HasDispatch ? first.PreparedInvocationId ?? Guid.CreateVersion7() : Guid.CreateVersion7()),
+                armIdentity.ActivationId ?? string.Empty,
+                armIdentity.GraphDigest,
+                first.StateJson),
+            first,
+            defaultPool,
+            runOriginJson));
+        return true;
     }
 
     /// <summary>
@@ -319,56 +407,9 @@ internal static partial class EmbeddedWorkflowKernelStore
         IReadOnlyList<WorkflowKernel.ChildRunStart> runs = plan.Runs;
         HashSet<EmbeddedWorkflowKernelService.EmbeddedPoolKernel>? overflowCarrierPools = null;
         HashSet<EmbeddedWorkflowKernelService.EmbeddedPoolKernel>? inlineCarrierPools = null;
-        if (carriers is not null && runs.Any(child => child.FirstDispatch is not null))
+        if (carriers is not null && runs.Any(static child => child.FirstDispatch is not null))
         {
-            var poolCounts = new Dictionary<string, int>(StringComparer.Ordinal);
-            var keyCounts = new Dictionary<(string Pool, string Key), int>();
-            var assigned = new WorkflowKernel.ChildRunStart[runs.Count];
-            for (int i = 0; i < runs.Count; i++)
-            {
-                var child = runs[i];
-                string childPoolName = child.Pool ?? pool;
-                if (child.FirstDispatch is { } first &&
-                    carriers.TryGetPoolKernel(childPoolName, out var childPool) &&
-                    carriers.CarrierFor(childPool, tenant, RunOf(child), first, inheritedEffectId: null, continuation: false) is { } childCarrier)
-                {
-                    int poolCeiling = childCarrier.Pending.PoolCeiling(childCarrier.Request.WorkClass);
-                    int tenantCeiling = childCarrier.Pending.TenantCeiling(childCarrier.Request.WorkClass);
-                    int nextPoolCount = poolCounts.GetValueOrDefault(childPoolName) + 1;
-                    bool fits = nextPoolCount <= poolCeiling && nextPoolCount <= tenantCeiling;
-                    if (fits && childCarrier.Limits.FairnessKey is { } fairnessLimits)
-                    {
-                        var keyPair = (childPoolName, childCarrier.Request.FairnessKey ?? string.Empty);
-                        int nextKeyCount = keyCounts.GetValueOrDefault(keyPair) + 1;
-                        if (nextKeyCount <= fairnessLimits.Pending)
-                        {
-                            keyCounts[keyPair] = nextKeyCount;
-                        }
-                        else
-                        {
-                            fits = false;
-                        }
-                    }
-
-                    if (fits)
-                    {
-                        poolCounts[childPoolName] = nextPoolCount;
-                        (inlineCarrierPools ??= []).Add(childPool);
-                        assigned[i] = child with { Carrier = childCarrier };
-                    }
-                    else
-                    {
-                        (overflowCarrierPools ??= []).Add(childPool);
-                        assigned[i] = child;
-                    }
-                }
-                else
-                {
-                    assigned[i] = child;
-                }
-            }
-
-            runs = assigned;
+            runs = AssignChildRunCarriers(carriers, pool, tenant, runs, out inlineCarrierPools, out overflowCarrierPools);
         }
 
         if (callerTransaction is { Connection: { } callerConnection })
@@ -403,15 +444,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             CallerTransaction = callerTransaction,
         };
         var result = await kernel.StartChildrenAsync(startRequest, cancellationToken);
-        if (inlineCarrierPools is { Count: > 0 } nonEmptyInlinePools && result.Match(
-            applied: static _ => false,
-            stale: static _ => false,
-            busy: static facts => facts.Revision is null,
-            conflict: static _ => false,
-            notFound: static _ => false,
-            superseded: static _ => false,
-            terminal: static _ => false,
-            invalid: static _ => false))
+        if (inlineCarrierPools is { Count: > 0 } nonEmptyInlinePools && IsCarrierCapacityBusy(result))
         {
             foreach (var inlinePool in nonEmptyInlinePools)
             {
@@ -444,22 +477,132 @@ internal static partial class EmbeddedWorkflowKernelStore
             }
         }
 
+        return new KernelAppliedTransitionOutcome(true, plan.FirstIntent, pool, null, false, BuildChildPoolHints(pool, runs, plan.Consumed));
+    }
+
+    private static WorkflowKernel.ChildRunStart[] AssignChildRunCarriers(
+        EmbeddedWorkflowKernelService carriers,
+        string defaultPool,
+        string tenant,
+        IReadOnlyList<WorkflowKernel.ChildRunStart> runs,
+        out HashSet<EmbeddedWorkflowKernelService.EmbeddedPoolKernel>? inlineCarrierPools,
+        out HashSet<EmbeddedWorkflowKernelService.EmbeddedPoolKernel>? overflowCarrierPools)
+    {
+        inlineCarrierPools = null;
+        overflowCarrierPools = null;
+        var poolCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+        var keyCounts = new Dictionary<(string Pool, string Key), int>();
+        var assigned = new WorkflowKernel.ChildRunStart[runs.Count];
+        for (int i = 0; i < runs.Count; i++)
+        {
+            assigned[i] = AssignSingleChildCarrier(
+                carriers,
+                defaultPool,
+                tenant,
+                runs[i],
+                poolCounts,
+                keyCounts,
+                ref inlineCarrierPools,
+                ref overflowCarrierPools);
+        }
+
+        return assigned;
+    }
+
+    private static WorkflowKernel.ChildRunStart AssignSingleChildCarrier(
+        EmbeddedWorkflowKernelService carriers,
+        string defaultPool,
+        string tenant,
+        WorkflowKernel.ChildRunStart child,
+        Dictionary<string, int> poolCounts,
+        Dictionary<(string Pool, string Key), int> keyCounts,
+        ref HashSet<EmbeddedWorkflowKernelService.EmbeddedPoolKernel>? inlineCarrierPools,
+        ref HashSet<EmbeddedWorkflowKernelService.EmbeddedPoolKernel>? overflowCarrierPools)
+    {
+        string childPoolName = child.Pool ?? defaultPool;
+        if (child.FirstDispatch is not { } first ||
+            !carriers.TryGetPoolKernel(childPoolName, out var childPool) ||
+            carriers.CarrierFor(childPool, tenant, RunOf(child), first, inheritedEffectId: null, continuation: false) is not { } childCarrier)
+        {
+            return child;
+        }
+
+        int poolCeiling = childCarrier.Pending.PoolCeiling(childCarrier.Request.WorkClass);
+        int tenantCeiling = childCarrier.Pending.TenantCeiling(childCarrier.Request.WorkClass);
+        int nextPoolCount = poolCounts.GetValueOrDefault(childPoolName) + 1;
+        if (!TryReserveInlineFairnessBudget(childPoolName, childCarrier, nextPoolCount, poolCeiling, tenantCeiling, keyCounts))
+        {
+            (overflowCarrierPools ??= []).Add(childPool);
+            return child;
+        }
+
+        poolCounts[childPoolName] = nextPoolCount;
+        (inlineCarrierPools ??= []).Add(childPool);
+        return child with { Carrier = childCarrier };
+    }
+
+    private static bool TryReserveInlineFairnessBudget(
+        string childPoolName,
+        CarrierIntent childCarrier,
+        int nextPoolCount,
+        int poolCeiling,
+        int tenantCeiling,
+        Dictionary<(string Pool, string Key), int> keyCounts)
+    {
+        if (nextPoolCount > poolCeiling || nextPoolCount > tenantCeiling)
+        {
+            return false;
+        }
+
+        if (childCarrier.Limits.FairnessKey is not { } fairnessLimits)
+        {
+            return true;
+        }
+
+        var keyPair = (childPoolName, childCarrier.Request.FairnessKey ?? string.Empty);
+        int nextKeyCount = keyCounts.GetValueOrDefault(keyPair) + 1;
+        if (nextKeyCount > fairnessLimits.Pending)
+        {
+            return false;
+        }
+
+        keyCounts[keyPair] = nextKeyCount;
+        return true;
+    }
+
+    private static bool IsCarrierCapacityBusy(WorkflowKernel.ChildrenStartResult result) =>
+        result.Match(
+            applied: static _ => false,
+            stale: static _ => false,
+            busy: static facts => facts.Revision is null,
+            conflict: static _ => false,
+            notFound: static _ => false,
+            superseded: static _ => false,
+            terminal: static _ => false,
+            invalid: static _ => false);
+
+    private static List<KernelPoolNotification> BuildChildPoolHints(
+        string defaultPool,
+        IReadOnlyList<WorkflowKernel.ChildRunStart> runs,
+        WorkflowKernel.ChildCallId? consumed)
+    {
         var hints = new List<KernelPoolNotification>();
+        var seenPools = new HashSet<string>(StringComparer.Ordinal);
         foreach (var child in runs)
         {
-            string childPool = child.Pool ?? pool;
-            if (!hints.Exists(hint => string.Equals(hint.Pool, childPool, StringComparison.Ordinal)))
+            string childPool = child.Pool ?? defaultPool;
+            if (seenPools.Add(childPool))
             {
                 hints.Add(new KernelPoolNotification(childPool, QueuedDispatch: true));
             }
         }
 
-        if (plan.Consumed is not null)
+        if (consumed is not null)
         {
-            hints.Add(new KernelPoolNotification(pool, QueuedDispatch: false, ScheduledWakeAtUtc: DateTimeOffset.UnixEpoch));
+            hints.Add(new KernelPoolNotification(defaultPool, QueuedDispatch: false, ScheduledWakeAtUtc: DateTimeOffset.UnixEpoch));
         }
 
-        return new KernelAppliedTransitionOutcome(true, plan.FirstIntent, pool, null, false, hints);
+        return hints;
     }
 
     /// <summary>
@@ -496,59 +639,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         bool openLedger = view.Ledger.Any(static entry => !entry.RolledBack);
         if (view.VisitKind == WorkflowKernel.WaitKindFork)
         {
-            if (view.VisitStatus == "Pending" || DurableCoordinator.FindCachedFork(execution.Table, node) is not { } fork)
-            {
-                return new KernelParentWake.Probe(WorkflowKernel.WaitInput.JoinWake(key, visit));
-            }
-
-            var arms = ImmutableArray.CreateBuilder<KernelForkArmOutcome>(fork.Arms.Length);
-            bool failed = false;
-            for (int index = 0; index < fork.Arms.Length; index++)
-            {
-                var settled = view.Arms.FirstOrDefault(arm => arm.ArmIndex == index);
-                if (settled is { StateJson: { } armState })
-                {
-                    var edge = OutcomeEdge(settled.Outcome);
-                    failed |= edge == EdgeKind.Failure;
-                    arms.Add(new KernelForkArmOutcome(
-                        fork.Arms[index].Label, ParseState(armState), DurableCoordinator.OutcomeName(edge)));
-                    continue;
-                }
-
-                if (!deriveEntryArms)
-                {
-                    continue;
-                }
-
-                var resolved = DurableCoordinator.ResolveKernelCursorStatic(execution, fork.Arms[index].Entry, state, loops);
-                if (!EndsAtEntry(resolved.Node, fork.Join))
-                {
-                    return new KernelParentWake.Probe(WorkflowKernel.WaitInput.JoinWake(key, visit));
-                }
-
-                arms.Add(new KernelForkArmOutcome(
-                    fork.Arms[index].Label, resolved.State, "succeeded"));
-            }
-
-            if (view.VisitStatus == "Quiescing" || (failed && openLedger))
-            {
-                return new KernelParentWake.Rollback(
-                    visit,
-                    node,
-                    failed ? "unhandled-fork-arm-failure" : "fork-quiesced-rollback",
-                    failed ? "Failed" : "Cancelled",
-                    Fork: true);
-            }
-
-            JsonElement merged = DurableCoordinator.InvokeJoinMerge(execution.Bindings, execution.Table.Nodes[fork.Join].Function!, state, arms.ToImmutable());
-            var afterJoin = DurableCoordinator.ResolveKernelCursorStatic(
-                execution, execution.Table.FindEdge(fork.Join, EdgeKind.Next)?.Target, merged, loops, stateAlreadyCloned: true);
-            var joined = DurableCoordinator.PlanResolvedKernelCursorStatic(
-                execution, host.Routes, view.Revision, identity, afterJoin.Node, afterJoin.State, afterJoin.Iterations, view.Now,
-                terminalEndNode: afterJoin.End);
-            return joined is null
-                ? new KernelParentWake.Nothing()
-                : new KernelParentWake.Input(WorkflowKernel.WaitInput.JoinWake(key, visit), joined);
+            return PlanForkParentWake(host, identity, view, key, visit, node, execution, state, loops, openLedger, deriveEntryArms);
         }
 
         if (view.VisitKind != WorkflowKernel.WaitKindChildren || definition.Subworkflow is not { } link)
@@ -556,6 +647,104 @@ internal static partial class EmbeddedWorkflowKernelStore
             return new KernelParentWake.Nothing();
         }
 
+        return PlanChildrenParentWake(host, identity, view, key, visit, node, link, execution, state, loops, openLedger);
+    }
+
+    private static KernelParentWake PlanForkParentWake(
+        KernelWaitHost host,
+        WorkflowRunIdentity identity,
+        WorkflowKernel.RunSnapshot view,
+        WorkflowKernel.RunKey key,
+        WorkflowKernel.VisitId visit,
+        string node,
+        DurableCoordinator.CoordinatorExecution execution,
+        JsonElement state,
+        ImmutableDictionary<string, int> loops,
+        bool openLedger,
+        bool deriveEntryArms)
+    {
+        if (view.VisitStatus == "Pending" || DurableCoordinator.FindCachedFork(execution.Table, node) is not { } fork)
+        {
+            return new KernelParentWake.Probe(WorkflowKernel.WaitInput.JoinWake(key, visit));
+        }
+
+        var arms = ImmutableArray.CreateBuilder<KernelForkArmOutcome>(fork.Arms.Length);
+        bool failed = false;
+        for (int index = 0; index < fork.Arms.Length; index++)
+        {
+            var settled = FindSettledArm(view.Arms, index);
+            if (settled is { StateJson: { } armState })
+            {
+                var edge = OutcomeEdge(settled.Outcome);
+                failed |= edge == EdgeKind.Failure;
+                arms.Add(new KernelForkArmOutcome(
+                    fork.Arms[index].Label, ParseState(armState), DurableCoordinator.OutcomeName(edge)));
+                continue;
+            }
+
+            if (!deriveEntryArms)
+            {
+                continue;
+            }
+
+            var resolved = DurableCoordinator.ResolveKernelCursorStatic(execution, fork.Arms[index].Entry, state, loops);
+            if (!EndsAtEntry(resolved.Node, fork.Join))
+            {
+                return new KernelParentWake.Probe(WorkflowKernel.WaitInput.JoinWake(key, visit));
+            }
+
+            arms.Add(new KernelForkArmOutcome(fork.Arms[index].Label, resolved.State, "succeeded"));
+        }
+
+        if (view.VisitStatus == "Quiescing" || (failed && openLedger))
+        {
+            return new KernelParentWake.Rollback(
+                visit,
+                node,
+                failed ? "unhandled-fork-arm-failure" : "fork-quiesced-rollback",
+                failed ? "Failed" : "Cancelled",
+                Fork: true);
+        }
+
+        var joinFunction = execution.Table.Nodes[fork.Join].Function
+            ?? throw new InvalidOperationException("Compiled fork join node is missing its merge binding.");
+        JsonElement merged = DurableCoordinator.InvokeJoinMerge(execution.Bindings, joinFunction, state, arms.ToImmutable());
+        var afterJoin = DurableCoordinator.ResolveKernelCursorStatic(
+            execution, execution.Table.FindEdge(fork.Join, EdgeKind.Next)?.Target, merged, loops, stateAlreadyCloned: true);
+        var joined = DurableCoordinator.PlanResolvedKernelCursorStatic(
+            execution, host.Routes, view.Revision, identity, afterJoin.Node, afterJoin.State, afterJoin.Iterations, view.Now,
+            terminalEndNode: afterJoin.End);
+        return joined is null
+            ? new KernelParentWake.Nothing()
+            : new KernelParentWake.Input(WorkflowKernel.WaitInput.JoinWake(key, visit), joined);
+    }
+
+    private static WorkflowKernel.SettledArm? FindSettledArm(IReadOnlyList<WorkflowKernel.SettledArm> arms, int armIndex)
+    {
+        for (int i = 0; i < arms.Count; i++)
+        {
+            if (arms[i].ArmIndex == armIndex)
+            {
+                return arms[i];
+            }
+        }
+
+        return null;
+    }
+
+    private static KernelParentWake PlanChildrenParentWake(
+        KernelWaitHost host,
+        WorkflowRunIdentity identity,
+        WorkflowKernel.RunSnapshot view,
+        WorkflowKernel.RunKey key,
+        WorkflowKernel.VisitId visit,
+        string node,
+        SubworkflowDefinition link,
+        DurableCoordinator.CoordinatorExecution execution,
+        JsonElement state,
+        ImmutableDictionary<string, int> loops,
+        bool openLedger)
+    {
         var winner = view.Children.FirstOrDefault(static child => child is { Outcome: not null, StateJson: not null, CanWin: true });
         if (winner is null)
         {
@@ -566,27 +755,12 @@ internal static partial class EmbeddedWorkflowKernelStore
         JsonElement childState = ParseState(winner.StateJson);
         if (link.MaxOutstanding is { } limit)
         {
-            if (winner.ItemKey is not { } winnerKey)
-            {
-                return new KernelParentWake.Nothing();
-            }
+            return PlanChildSetWinnerWake(host, identity, view, key, visit, node, link, limit, execution, state, loops, winner, outcome, childState);
+        }
 
-            JsonElement folded = ChildSelectionRules.Fold(execution.Bindings, link, state, new(winnerKey, winner.Call.Value, outcome, childState)).Clone();
-            KernelChildMemberRecord[] retained =
-            [
-                .. view.Children
-                    .Where(child => child.Call != winner.Call && child.ItemKey is not null)
-                    .Select(static child => new KernelChildMemberRecord(child.ItemKey!, child.Call.Value)),
-            ];
-            var set = PlanKernelChildSet(
-                host.Activations, host.Routes, host.Pool, execution, identity, view.Revision, checked(view.Revision + 1), node, link, limit, folded,
-                loops, view.OriginJson, retained, winner.Call, view.Now);
-            return set switch
-            {
-                KernelCompositionPlan.Start refill => new KernelParentWake.Refill(refill),
-                KernelCompositionPlan.Folded after => new KernelParentWake.Input(WorkflowKernel.WaitInput.ChildWake(key, visit, winner.Call), after.Transition),
-                _ => new KernelParentWake.Nothing(),
-            };
+        if (outcome == EdgeKind.Failure && openLedger)
+        {
+            return new KernelParentWake.Rollback(visit, node, "subworkflow-failed", "Failed", Fork: false);
         }
 
         DurableCoordinator.EmbeddedKernelTransition? next;
@@ -599,10 +773,6 @@ internal static partial class EmbeddedWorkflowKernelStore
                 execution, host.Routes, view.Revision, identity, resolved.Node, resolved.State, resolved.Iterations, view.Now,
                 terminalEndNode: resolved.End, terminalChildCall: winner.Call.Value);
         }
-        else if (outcome == EdgeKind.Failure && openLedger)
-        {
-            return new KernelParentWake.Rollback(visit, node, "subworkflow-failed", "Failed", Fork: false);
-        }
         else
         {
             next = DurableCoordinator.PlanResolvedKernelCursorStatic(
@@ -613,6 +783,48 @@ internal static partial class EmbeddedWorkflowKernelStore
         return next is null
             ? new KernelParentWake.Nothing()
             : new KernelParentWake.Input(WorkflowKernel.WaitInput.ChildWake(key, visit, winner.Call), next);
+    }
+
+    private static KernelParentWake PlanChildSetWinnerWake(
+        KernelWaitHost host,
+        WorkflowRunIdentity identity,
+        WorkflowKernel.RunSnapshot view,
+        WorkflowKernel.RunKey key,
+        WorkflowKernel.VisitId visit,
+        string node,
+        SubworkflowDefinition link,
+        int limit,
+        DurableCoordinator.CoordinatorExecution execution,
+        JsonElement state,
+        ImmutableDictionary<string, int> loops,
+        WorkflowKernel.SettledChild winner,
+        EdgeKind outcome,
+        JsonElement childState)
+    {
+        if (winner.ItemKey is not { } winnerKey)
+        {
+            return new KernelParentWake.Nothing();
+        }
+
+        JsonElement folded = ChildSelectionRules.Fold(execution.Bindings, link, state, new(winnerKey, winner.Call.Value, outcome, childState)).Clone();
+        var retained = new List<KernelChildMemberRecord>(view.Children.Count);
+        foreach (var child in view.Children)
+        {
+            if (child.Call != winner.Call && child.ItemKey is { } itemKey)
+            {
+                retained.Add(new KernelChildMemberRecord(itemKey, child.Call.Value));
+            }
+        }
+
+        var set = PlanKernelChildSet(
+            host.Activations, host.Routes, host.Pool, execution, identity, view.Revision, checked(view.Revision + 1), node, link, limit, folded,
+            loops, view.OriginJson, retained, winner.Call, view.Now);
+        return set switch
+        {
+            KernelCompositionPlan.Start refill => new KernelParentWake.Refill(refill),
+            KernelCompositionPlan.Folded after => new KernelParentWake.Input(WorkflowKernel.WaitInput.ChildWake(key, visit, winner.Call), after.Transition),
+            _ => new KernelParentWake.Nothing(),
+        };
     }
 
     /// <summary>
@@ -637,68 +849,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         TimeSpan pause = TimeSpan.FromMilliseconds(2);
         for (int attempt = 0; attempt < 12; attempt++)
         {
-            WorkflowKernel.WaitInputCode code;
-            switch (wake)
-            {
-                case KernelParentWake.Input input:
-                    var outcome = await ApplyKernelInputAsync(
-                        host, tenant, run, input.Wake, view.Revision, view.OriginJson, input.Transition, cancellationToken, waitForLock: false);
-                    if (outcome.Applied)
-                    {
-                        await CompleteKernelWaitCommitAsync(host, tenant, run, outcome, cancellationToken);
-                        if (AppliedOf(outcome.Result) is { BufferedSignal: { } buffered } applied && input.Transition.NextNode is { } nextNode)
-                        {
-                            await ConsumeBufferedKernelSignalsAsync(
-                                host, tenant, run, identity, applied.Revision.Value, nextNode, input.Transition.StateElement,
-                                input.Transition.LoopIterations, view.OriginJson, buffered, applied.Now, cancellationToken);
-                        }
-
-                        return;
-                    }
-
-                    code = outcome.Code;
-                    break;
-                case KernelParentWake.Refill refill:
-                    var started = await StartKernelChildrenAsync(
-                        host.Kernel, host.DataSource, host.ServiceSchema, host.Pool, tenant, run, view.Revision, claim: null, refill.Start,
-                        callerTransaction: null, cancellationToken, waitForLock: false, carriers: host.Service);
-                    if (started.Applied)
-                    {
-                        NotifyKernelAfterTransitionCommit(host.Service, started);
-                        return;
-                    }
-
-                    if (!started.QueuedDispatch)
-                    {
-                        return;
-                    }
-
-                    code = WorkflowKernel.WaitInputCode.Busy;
-                    break;
-                case KernelParentWake.Rollback rollback:
-                    code = await BeginKernelRollbackAtWakeAsync(host, tenant, run, identity, view, rollback, cancellationToken);
-                    if (code == WorkflowKernel.WaitInputCode.Applied)
-                    {
-                        return;
-                    }
-
-                    break;
-                case KernelParentWake.Review review:
-                    code = await ApplyKernelParentReviewAsync(host, review, cancellationToken);
-                    if (code == WorkflowKernel.WaitInputCode.Applied)
-                    {
-                        return;
-                    }
-
-                    break;
-                case KernelParentWake.Probe probe:
-                    _ = await host.Kernel.ApplyWaitInputsAsync([probe.Wake], host.Options(host.Pool, waitForLock: false), cancellationToken);
-                    return;
-                default:
-                    return;
-            }
-
-            if (code != WorkflowKernel.WaitInputCode.Busy)
+            var (done, code) = await TryDispatchParentWakeOnceAsync(host, tenant, run, identity, view, wake, cancellationToken);
+            if (done || code != WorkflowKernel.WaitInputCode.Busy)
             {
                 return;
             }
@@ -706,6 +858,82 @@ internal static partial class EmbeddedWorkflowKernelStore
             await Task.Delay(pause, cancellationToken);
             pause = pause < TimeSpan.FromMilliseconds(256) ? pause * 2 : pause;
         }
+    }
+
+    private static async Task<(bool Done, WorkflowKernel.WaitInputCode Code)> TryDispatchParentWakeOnceAsync(
+        KernelWaitHost host,
+        string tenant,
+        WorkflowKernel.Run run,
+        WorkflowRunIdentity identity,
+        WorkflowKernel.RunSnapshot view,
+        KernelParentWake wake,
+        CancellationToken cancellationToken)
+    {
+        switch (wake)
+        {
+            case KernelParentWake.Input input:
+                return await TryApplyParentWakeInputAsync(host, tenant, run, identity, view, input, cancellationToken);
+            case KernelParentWake.Refill refill:
+                return await TryApplyParentWakeRefillAsync(host, tenant, run, view, refill, cancellationToken);
+            case KernelParentWake.Rollback rollback:
+                var rbCode = await BeginKernelRollbackAtWakeAsync(host, tenant, run, identity, view, rollback, cancellationToken);
+                return (rbCode == WorkflowKernel.WaitInputCode.Applied, rbCode);
+            case KernelParentWake.Review review:
+                var revCode = await ApplyKernelParentReviewAsync(host, review, cancellationToken);
+                return (revCode == WorkflowKernel.WaitInputCode.Applied, revCode);
+            case KernelParentWake.Probe probe:
+                _ = await host.Kernel.ApplyWaitInputsAsync([probe.Wake], host.Options(host.Pool, waitForLock: false), cancellationToken);
+                return (true, WorkflowKernel.WaitInputCode.Applied);
+            default:
+                return (true, WorkflowKernel.WaitInputCode.Applied);
+        }
+    }
+
+    private static async Task<(bool Done, WorkflowKernel.WaitInputCode Code)> TryApplyParentWakeInputAsync(
+        KernelWaitHost host,
+        string tenant,
+        WorkflowKernel.Run run,
+        WorkflowRunIdentity identity,
+        WorkflowKernel.RunSnapshot view,
+        KernelParentWake.Input input,
+        CancellationToken cancellationToken)
+    {
+        var outcome = await ApplyKernelInputAsync(
+            host, tenant, run, input.Wake, view.Revision, view.OriginJson, input.Transition, cancellationToken, waitForLock: false);
+        if (!outcome.Applied)
+        {
+            return (false, outcome.Code);
+        }
+
+        await CompleteKernelWaitCommitAsync(host, tenant, run, outcome, cancellationToken);
+        if (AppliedOf(outcome.Result) is { BufferedSignal: { } buffered } applied && input.Transition.NextNode is { } nextNode)
+        {
+            await ConsumeBufferedKernelSignalsAsync(
+                host, tenant, run, identity, applied.Revision.Value, nextNode, input.Transition.StateElement,
+                input.Transition.LoopIterations, view.OriginJson, buffered, applied.Now, cancellationToken);
+        }
+
+        return (true, WorkflowKernel.WaitInputCode.Applied);
+    }
+
+    private static async Task<(bool Done, WorkflowKernel.WaitInputCode Code)> TryApplyParentWakeRefillAsync(
+        KernelWaitHost host,
+        string tenant,
+        WorkflowKernel.Run run,
+        WorkflowKernel.RunSnapshot view,
+        KernelParentWake.Refill refill,
+        CancellationToken cancellationToken)
+    {
+        var started = await StartKernelChildrenAsync(
+            host.Kernel, host.DataSource, host.ServiceSchema, host.Pool, tenant, run, view.Revision, claim: null, refill.Start,
+            callerTransaction: null, cancellationToken, waitForLock: false, carriers: host.Service);
+        if (started.Applied)
+        {
+            NotifyKernelAfterTransitionCommit(host.Service, started);
+            return (true, WorkflowKernel.WaitInputCode.Applied);
+        }
+
+        return (!started.QueuedDispatch, WorkflowKernel.WaitInputCode.Busy);
     }
 
     /// <summary>
@@ -876,21 +1104,23 @@ internal static partial class EmbeddedWorkflowKernelStore
             JOIN bifrost_server.workflow_run AS wr ON wr.run_id = rb.run_id
             WHERE wr.tenant = $1 AND wr.workflow_name = $2 AND wr.workflow_version = $3 AND wr.scope = $4
             """);
-        cmd.Parameters.AddWithValue(run.Tenant);
-        cmd.Parameters.AddWithValue(run.Workflow.Name);
-        cmd.Parameters.AddWithValue(run.Workflow.Version);
-        cmd.Parameters.AddWithValue(run.Scope);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(run.Tenant)
+            .Text(run.Workflow.Name)
+            .Int(run.Workflow.Version)
+            .Text(run.Scope);
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
         {
             return null;
         }
 
+        var row = PgRowReader.Over(reader);
         return new KernelRollbackIdentity(
-            reader.GetGuid(0),
-            await reader.IsDBNullAsync(1, cancellationToken) ? null : reader.GetString(1),
-            reader.GetString(2),
-            reader.GetString(3));
+            row.Guid(0),
+            row.StringOrNull(1),
+            row.String(2),
+            row.String(3));
     }
 
     /// <summary>Tells whether a planned transition enters a subworkflow node or a fork.</summary>
@@ -1085,8 +1315,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             return;
         }
 
-        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
-        await EnsureKernelActivationRecordedAsync(dataSource, conn, null, serviceSchema, manifest, cancellationToken);
+        await using var scope = await WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        await EnsureKernelActivationRecordedAsync(dataSource, scope.Connection, null, serviceSchema, manifest, cancellationToken);
     }
 
     /// <summary>

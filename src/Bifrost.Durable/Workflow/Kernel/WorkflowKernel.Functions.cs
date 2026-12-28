@@ -4,6 +4,7 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.Workflow.Kernel;
@@ -86,7 +87,7 @@ internal abstract partial class WorkflowKernel
     /// <returns>The open transaction that holds the locks, and the ordinals of the busy items.</returns>
     private protected static async Task<(NpgsqlTransaction Transaction, List<int> Busy)> LockCarriersAsync(NpgsqlCommand lane, int invocationsIndex, bool skipHeld = true)
     {
-        var connection = lane.Connection!;
+        var connection = lane.Connection ?? throw new InvalidOperationException("Lane command has no open connection.");
         var tx = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted);
         try
         {
@@ -94,23 +95,8 @@ internal abstract partial class WorkflowKernel
                 skipHeld ? CarrierLockSql : CarrierLockSql.Replace(" SKIP LOCKED", string.Empty, StringComparison.Ordinal),
                 connection,
                 tx);
-            foreach (int index in new[] { 0, 1, 2, 3, 4, 7, invocationsIndex })
-            {
-                cmd.Parameters.AddWithValue(lane.Parameters[index].Value!);
-            }
-
-            var busy = new List<int>();
-            await using (var reader = await cmd.ExecuteReaderAsync())
-            {
-                while (await reader.ReadAsync())
-                {
-                    if (!await reader.IsDBNullAsync(0))
-                    {
-                        busy.Add(reader.GetInt32(0));
-                    }
-                }
-            }
-
+            CopyCarrierLockParameters(lane.Parameters, cmd.Parameters, invocationsIndex);
+            List<int> busy = await ReadBusyCarrierOrdinalsAsync(cmd);
             lane.Transaction = tx;
             return (tx, busy);
         }
@@ -119,6 +105,38 @@ internal abstract partial class WorkflowKernel
             await tx.DisposeAsync();
             throw;
         }
+    }
+
+    private static void CopyCarrierLockParameters(
+        NpgsqlParameterCollection source,
+        NpgsqlParameterCollection destination,
+        int invocationsIndex)
+    {
+        ReadOnlySpan<int> indices = [0, 1, 2, 3, 4, 7, invocationsIndex];
+        for (int i = 0; i < indices.Length; i++)
+        {
+            NpgsqlParameter param = source[indices[i]];
+            destination.Add(new NpgsqlParameter
+            {
+                NpgsqlDbType = param.NpgsqlDbType,
+                Value = param.Value ?? DBNull.Value,
+            });
+        }
+    }
+
+    private static async Task<List<int>> ReadBusyCarrierOrdinalsAsync(NpgsqlCommand cmd)
+    {
+        var busy = new List<int>();
+        await using var reader = await cmd.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            if (PgRowReader.Over(reader).Int32OrNull(0) is { } ord)
+            {
+                busy.Add(ord);
+            }
+        }
+
+        return busy;
     }
 
     /// <summary>

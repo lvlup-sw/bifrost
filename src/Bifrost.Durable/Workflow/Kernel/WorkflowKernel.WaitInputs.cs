@@ -8,6 +8,7 @@ using System.Text;
 using System.Text.Json;
 using Bifrost.Conventions;
 using Bifrost.Durable.Allocation;
+using Bifrost.Postgres;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -155,8 +156,8 @@ internal abstract partial class WorkflowKernel
         await using var fence = await this.EnterCallFenceAsync(callerTransaction, cancellationToken, targetBucketIds);
         if (callerTransaction is null)
         {
-            await using var conn = await this.DataSource.OpenConnectionAsync(cancellationToken);
-            call.Connection = conn;
+            await using var connScope = await WorkflowConnectionScope.OpenAsync(this.DataSource, cancellationToken);
+            call.Connection = connScope.Connection;
             await using var owned = await fence.ReadEpochArgumentFunctionAsync(call, cancellationToken);
             return await read(owned.Reader, cancellationToken);
         }
@@ -362,11 +363,13 @@ internal abstract partial class WorkflowKernel
 
         void Publish(int position, WaitInputResult? answer)
         {
-            if (answer is not null)
+            if (answer is null)
             {
-                results[order[position]] = answer;
-                onAnswer?.Invoke(order[position], answer);
+                return;
             }
+
+            results[order[position]] = answer;
+            onAnswer?.Invoke(order[position], answer);
         }
 
         async Task<bool> TrySendAsync(IReadOnlyList<WaitInput> items, WaitInputResult?[] answers)
@@ -389,7 +392,7 @@ internal abstract partial class WorkflowKernel
 
         async Task SendOneByOneAsync(List<WaitInput> items, WaitInputResult?[] answers, int start)
         {
-            var unowned = new List<WaitInput>();
+            var unowned = new List<(WaitInput Item, Guid WorkId, Guid LeaseId)>();
             var answer = new WaitInputResult?[1];
             for (int index = 0; index < items.Count; index++)
             {
@@ -401,9 +404,10 @@ internal abstract partial class WorkflowKernel
                     Publish(start + index, answer[0]);
                 }
 
-                if (answers[index]?.Code != WaitInputCode.Applied && items[index].Proposal?.Successor.ReservedSlot is not null)
+                if (answers[index]?.Code != WaitInputCode.Applied &&
+                    items[index].Proposal?.Successor.ReservedSlot is { } reservedSlot)
                 {
-                    unowned.Add(items[index]);
+                    unowned.Add((items[index], reservedSlot.Work.Value, reservedSlot.Lease.Value));
                 }
             }
 
@@ -414,15 +418,14 @@ internal abstract partial class WorkflowKernel
 
             try
             {
-                var slots = unowned.ConvertAll(static item => item.Proposal!.Successor.ReservedSlot!.Value);
                 await EmbeddedWorkflowKernelStore.ExpireOwnedKernelLeasesAsync(
                     this.DataSource,
-                    [.. unowned.Select(static item => item.Run.Tenant)],
-                    [.. unowned.Select(static item => item.Run.WorkflowName)],
-                    [.. unowned.Select(static item => item.Run.WorkflowVersion)],
-                    [.. unowned.Select(static item => item.Run.Scope)],
-                    [.. slots.Select(static slot => slot.Work.Value)],
-                    [.. slots.Select(static slot => slot.Lease.Value)]);
+                    [.. unowned.Select(static entry => entry.Item.Run.Tenant)],
+                    [.. unowned.Select(static entry => entry.Item.Run.WorkflowName)],
+                    [.. unowned.Select(static entry => entry.Item.Run.WorkflowVersion)],
+                    [.. unowned.Select(static entry => entry.Item.Run.Scope)],
+                    [.. unowned.Select(static entry => entry.WorkId)],
+                    [.. unowned.Select(static entry => entry.LeaseId)]);
             }
             catch (Exception error)
             {
@@ -522,22 +525,7 @@ internal abstract partial class WorkflowKernel
                 ? decidedOptions
                 : options;
             WaitInputResult result = (await this.ApplyWaitInputsAsync([current], effectiveOptions, cancellationToken))[0];
-            (SignalStep step, WaitSnapshot? snapshot) = result.Match<(SignalStep, WaitSnapshot?)>(
-                applied: static _ => (SignalStep.Done, null),
-                duplicate: static _ => (SignalStep.Done, null),
-                decidedNotAdvanced: static _ => (SignalStep.Done, null),
-                buffered: static _ => (SignalStep.Done, null),
-                waitingForDecision: static fresh => (SignalStep.Decide, fresh),
-                stale: static fresh => (SignalStep.LostRace, fresh),
-                busy: static _ => (SignalStep.Busy, null),
-                conflict: static _ => (SignalStep.Done, null),
-                forbidden: static _ => (SignalStep.Done, null),
-                notFound: static _ => (SignalStep.Done, null),
-                superseded: static _ => (SignalStep.Done, null),
-                terminal: static _ => (SignalStep.Done, null),
-                expired: static _ => (SignalStep.Store, null),
-                notDue: static _ => (SignalStep.Done, null),
-                invalid: static _ => (SignalStep.Done, null));
+            (SignalStep step, WaitSnapshot? snapshot) = ClassifyDeliveredSignalStep(result);
             if (step == SignalStep.Busy)
             {
                 if (current.Store)
@@ -545,15 +533,7 @@ internal abstract partial class WorkflowKernel
                     return result;
                 }
 
-                busySince ??= this.WaitClock.GetTimestamp();
-                if (this.WaitClock.GetElapsedTime(busySince.Value) >= SignalBusyStoreAfter)
-                {
-                    current = signal.StoreRequest();
-                    continue;
-                }
-
-                await Task.Delay(pause, this.WaitClock, cancellationToken);
-                pause = pause < TimeSpan.FromMilliseconds(8) ? pause * 2 : pause;
+                (current, busySince, pause) = await this.AdvanceBusySignalRetryAsync(signal, current, busySince, pause, cancellationToken);
                 continue;
             }
 
@@ -585,6 +565,42 @@ internal abstract partial class WorkflowKernel
         }
     }
 
+    private static (SignalStep Step, WaitSnapshot? Snapshot) ClassifyDeliveredSignalStep(WaitInputResult result) =>
+        result.Match<(SignalStep, WaitSnapshot?)>(
+            applied: static _ => (SignalStep.Done, null),
+            duplicate: static _ => (SignalStep.Done, null),
+            decidedNotAdvanced: static _ => (SignalStep.Done, null),
+            buffered: static _ => (SignalStep.Done, null),
+            waitingForDecision: static fresh => (SignalStep.Decide, fresh),
+            stale: static fresh => (SignalStep.LostRace, fresh),
+            busy: static _ => (SignalStep.Busy, null),
+            conflict: static _ => (SignalStep.Done, null),
+            forbidden: static _ => (SignalStep.Done, null),
+            notFound: static _ => (SignalStep.Done, null),
+            superseded: static _ => (SignalStep.Done, null),
+            terminal: static _ => (SignalStep.Done, null),
+            expired: static _ => (SignalStep.Store, null),
+            notDue: static _ => (SignalStep.Done, null),
+            invalid: static _ => (SignalStep.Done, null));
+
+    private async ValueTask<(WaitInput NextInput, long BusySince, TimeSpan NextPause)> AdvanceBusySignalRetryAsync(
+        WaitInput originalSignal,
+        WaitInput current,
+        long? busySince,
+        TimeSpan pause,
+        CancellationToken cancellationToken)
+    {
+        long started = busySince ?? this.WaitClock.GetTimestamp();
+        if (this.WaitClock.GetElapsedTime(started) >= SignalBusyStoreAfter)
+        {
+            return (originalSignal.StoreRequest(), started, pause);
+        }
+
+        await Task.Delay(pause, this.WaitClock, cancellationToken);
+        TimeSpan nextPause = pause < TimeSpan.FromMilliseconds(8) ? pause * 2 : pause;
+        return (current, started, nextPause);
+    }
+
     /// <summary>
     /// Reads the snapshot of one run with <c>read_workflow_snapshots_v1</c>: one exchange, one statement and no row
     /// lock, so a held run does not delay it. A host decides from this snapshot with no transaction open.
@@ -607,165 +623,188 @@ internal abstract partial class WorkflowKernel
     internal async ValueTask<RunSnapshot?[]> ReadRunSnapshotsAsync(
         IReadOnlyList<RunKey> runs, NpgsqlTransaction? callerTransaction, CancellationToken cancellationToken)
     {
-        NpgsqlConnection? owned = callerTransaction is null ? await this.DataSource.OpenConnectionAsync(cancellationToken) : null;
-        try
+        await using var connectionScope = callerTransaction is null
+            ? await WorkflowConnectionScope.OpenAsync(this.DataSource, cancellationToken)
+            : WorkflowConnectionScope.Borrow(
+                callerTransaction.Connection ?? throw new InvalidOperationException("Caller transaction has no active connection."));
+
+        int count = runs.Count;
+        using var tenants = PooledUnnestColumn<string>.Rent(count);
+        using var wfNames = PooledUnnestColumn<string>.Rent(count);
+        using var wfVers = PooledUnnestColumn<int>.Rent(count);
+        using var scopes = PooledUnnestColumn<string>.Rent(count);
+        for (int index = 0; index < count; index++)
         {
-            int count = runs.Count;
-            var tenants = new string[count];
-            var wfNames = new string[count];
-            var wfVers = new int[count];
-            var scopes = new string[count];
-            for (int index = 0; index < count; index++)
-            {
-                RunKey run = runs[index];
-                tenants[index] = run.Tenant;
-                wfNames[index] = run.WorkflowName;
-                wfVers[index] = run.WorkflowVersion;
-                scopes[index] = run.Scope;
-            }
-
-            NpgsqlConnection targetConnection = owned ?? callerTransaction?.Connection
-                ?? throw new InvalidOperationException("Caller transaction has no active connection.");
-            await using var cmd = new NpgsqlCommand(ReadSnapshotsCallSql, targetConnection, callerTransaction);
-            AddArray(cmd, NpgsqlDbType.Text, tenants);
-            AddArray(cmd, NpgsqlDbType.Text, wfNames);
-            AddArray(cmd, NpgsqlDbType.Integer, wfVers);
-            AddArray(cmd, NpgsqlDbType.Text, scopes);
-            AddArray<string>(cmd, NpgsqlDbType.Text, null);
-            AddScalar(cmd, NpgsqlDbType.Integer, WaitInputByteLimit);
-            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-            var snapshots = new RunSnapshot?[runs.Count];
-            var truncated = new bool[runs.Count];
-            var children = new List<SettledChild>[runs.Count];
-            var arms = new List<SettledArm>[runs.Count];
-            var ledger = new List<LedgerFact>[runs.Count];
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                short kind = reader.GetInt16(0);
-                if (kind == SnapshotKindProgram)
-                {
-                    continue;
-                }
-
-                int at = reader.GetInt32(1) - 1;
-                if (reader.GetBoolean(30) && kind != SnapshotKindLedger)
-                {
-                    truncated[at] = true;
-                    continue;
-                }
-
-                if (kind == SnapshotKindChild)
-                {
-                    (children[at] ??= []).Add(new SettledChild(
-                        ChildCallId.From(reader.GetGuid(17)),
-                        await reader.IsDBNullAsync(21, cancellationToken) ? null : reader.GetString(21),
-                        await reader.IsDBNullAsync(27, cancellationToken) ? null : reader.GetString(27),
-                        await reader.IsDBNullAsync(3, cancellationToken) ? null : reader.GetGuid(3),
-                        await reader.IsDBNullAsync(5, cancellationToken) ? null : reader.GetInt32(5),
-                        await reader.IsDBNullAsync(13, cancellationToken) ? null : reader.GetString(13))
-                    {
-                        CanWin = await reader.IsDBNullAsync(6, cancellationToken) || string.Equals(reader.GetString(6), "Eligible", StringComparison.Ordinal),
-                    });
-                    continue;
-                }
-
-                if (kind == SnapshotKindArm)
-                {
-                    (arms[at] ??= []).Add(new SettledArm(
-                        VisitId.From(reader.GetGuid(17)),
-                        reader.GetInt32(2),
-                        reader.GetGuid(3),
-                        reader.GetString(27),
-                        await reader.IsDBNullAsync(13, cancellationToken) ? null : reader.GetString(13)));
-                    continue;
-                }
-
-                if (kind == SnapshotKindLedger)
-                {
-                    string? fork = await reader.IsDBNullAsync(22, cancellationToken) ? null : reader.GetString(22);
-                    (ledger[at] ??= []).Add(new LedgerFact(
-                        reader.GetGuid(3),
-                        reader.GetInt64(4),
-                        await reader.IsDBNullAsync(5, cancellationToken) ? 0 : reader.GetInt32(5),
-                        await reader.IsDBNullAsync(7, cancellationToken) ? string.Empty : reader.GetString(7),
-                        await reader.IsDBNullAsync(8, cancellationToken) ? string.Empty : reader.GetString(8),
-                        reader.GetGuid(17),
-                        reader.GetGuid(20),
-                        fork is null ? null : Guid.Parse(fork),
-                        await reader.IsDBNullAsync(2, cancellationToken) ? null : reader.GetInt32(2),
-                        await reader.GetFieldValueAsync<DateTimeOffset>(26, cancellationToken),
-                        string.Equals(reader.GetString(27), "RolledBack", StringComparison.Ordinal)));
-                    continue;
-                }
-
-                if (kind != SnapshotKindRun)
-                {
-                    throw new InvalidOperationException($"read_workflow_snapshots_v1 returned the unknown row kind {kind}.");
-                }
-
-                BufferedSignal? signal = null;
-                WaitSavedDecisionFacts? saved = null;
-                short visitKind = await reader.IsDBNullAsync(16, cancellationToken) ? (short)0 : reader.GetInt16(16);
-                if (!await reader.IsDBNullAsync(22, cancellationToken))
-                {
-                    string inputId = reader.GetString(22);
-                    string? actor = await reader.IsDBNullAsync(25, cancellationToken) ? null : reader.GetString(25);
-                    DateTimeOffset? inputAt = await reader.IsDBNullAsync(26, cancellationToken) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(26, cancellationToken);
-                    if (visitKind == WaitKindSignal)
-                    {
-                        signal = new BufferedSignal(
-                            SignalDeliveryId.From(inputId),
-                            await reader.IsDBNullAsync(23, cancellationToken) ? string.Empty : reader.GetString(23),
-                            await reader.IsDBNullAsync(24, cancellationToken) ? "null" : reader.GetString(24),
-                            actor,
-                            inputAt ?? default);
-                    }
-                    else if (visitKind == WaitKindApproval && Guid.TryParse(inputId, out Guid decision) && decision != Guid.Empty)
-                    {
-                        saved = new WaitSavedDecisionFacts(DecisionId.From(decision), actor, inputAt);
-                    }
-                }
-
-                snapshots[at] = new RunSnapshot(
-                    RunGeneration.From(reader.GetInt64(4)),
-                    reader.GetInt32(5),
-                    reader.GetString(6),
-                    await reader.IsDBNullAsync(7, cancellationToken) ? null : reader.GetString(7),
-                    await reader.IsDBNullAsync(9, cancellationToken) ? null : reader.GetString(9),
-                    reader.GetString(10),
-                    reader.GetString(11),
-                    reader.GetInt16(12),
-                    await reader.IsDBNullAsync(13, cancellationToken) ? null : reader.GetString(13),
-                    await reader.IsDBNullAsync(14, cancellationToken) ? null : reader.GetString(14),
-                    await reader.IsDBNullAsync(15, cancellationToken) ? null : reader.GetString(15),
-                    visitKind,
-                    await reader.IsDBNullAsync(17, cancellationToken) ? null : reader.GetGuid(17),
-                    await reader.IsDBNullAsync(18, cancellationToken) ? null : reader.GetString(18),
-                    await reader.IsDBNullAsync(19, cancellationToken) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(19, cancellationToken),
-                    await reader.IsDBNullAsync(20, cancellationToken) ? null : reader.GetGuid(20),
-                    await reader.IsDBNullAsync(21, cancellationToken) ? null : reader.GetString(21),
-                    signal,
-                    saved,
-                    await reader.GetFieldValueAsync<DateTimeOffset>(29, cancellationToken),
-                    await reader.GetFieldValueAsync<DateTimeOffset>(31, cancellationToken));
-            }
-
-            for (int index = 0; index < snapshots.Length; index++)
-            {
-                snapshots[index] = truncated[index] || snapshots[index] is not { } snapshot
-                    ? null
-                    : snapshot with { Children = children[index] ?? [], Arms = arms[index] ?? [], Ledger = ledger[index] ?? [] };
-            }
-
-            return snapshots;
+            RunKey run = runs[index];
+            tenants[index] = run.Tenant;
+            wfNames[index] = run.WorkflowName;
+            wfVers[index] = run.WorkflowVersion;
+            scopes[index] = run.Scope;
         }
-        finally
+
+        await using var cmd = new NpgsqlCommand(ReadSnapshotsCallSql, connectionScope.Connection, callerTransaction);
+        PgParamBuilder.For(cmd.Parameters)
+            .Array(NpgsqlDbType.Text, tenants)
+            .Array(NpgsqlDbType.Text, wfNames)
+            .Array(NpgsqlDbType.Integer, wfVers)
+            .Array(NpgsqlDbType.Text, scopes)
+            .TextArray(null)
+            .Int(WaitInputByteLimit);
+
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        var snapshots = new RunSnapshot?[count];
+        var truncated = new bool[count];
+        var children = new List<SettledChild>?[count];
+        var arms = new List<SettledArm>?[count];
+        var ledger = new List<LedgerFact>?[count];
+        while (await reader.ReadAsync(cancellationToken))
         {
-            if (owned is not null)
-            {
-                await owned.DisposeAsync();
-            }
+            AccumulateSnapshotRow(PgRowReader.Over(reader), snapshots, truncated, children, arms, ledger);
         }
+
+        for (int index = 0; index < snapshots.Length; index++)
+        {
+            snapshots[index] = truncated[index] || snapshots[index] is not { } snapshot
+                ? null
+                : snapshot with { Children = children[index] ?? [], Arms = arms[index] ?? [], Ledger = ledger[index] ?? [] };
+        }
+
+        return snapshots;
+    }
+
+    private static void AccumulateSnapshotRow(
+        PgRowReader row,
+        RunSnapshot?[] snapshots,
+        bool[] truncated,
+        List<SettledChild>?[] children,
+        List<SettledArm>?[] arms,
+        List<LedgerFact>?[] ledger)
+    {
+        short kind = row.Int16(0);
+        if (kind == SnapshotKindProgram)
+        {
+            return;
+        }
+
+        int at = row.Int32(1) - 1;
+        if (row.Boolean(30) && kind != SnapshotKindLedger)
+        {
+            truncated[at] = true;
+            return;
+        }
+
+        switch (kind)
+        {
+            case SnapshotKindChild:
+                (children[at] ??= []).Add(ReadSnapshotChildRow(row));
+                return;
+            case SnapshotKindArm:
+                (arms[at] ??= []).Add(ReadSnapshotArmRow(row));
+                return;
+            case SnapshotKindLedger:
+                (ledger[at] ??= []).Add(ReadSnapshotLedgerRow(row));
+                return;
+            case SnapshotKindRun:
+                snapshots[at] = ReadSnapshotRunRow(row);
+                return;
+            default:
+                throw new InvalidOperationException($"read_workflow_snapshots_v1 returned the unknown row kind {kind}.");
+        }
+    }
+
+    private static SettledChild ReadSnapshotChildRow(PgRowReader row) =>
+        new(
+            ChildCallId.From(row.Guid(17)),
+            row.StringOrNull(21),
+            row.StringOrNull(27),
+            row.GuidOrNull(3),
+            row.Int32OrNull(5),
+            row.StringOrNull(13))
+        {
+            CanWin = row.IsNull(6) || string.Equals(row.String(6), "Eligible", StringComparison.Ordinal),
+        };
+
+    private static SettledArm ReadSnapshotArmRow(PgRowReader row) =>
+        new(
+            VisitId.From(row.Guid(17)),
+            row.Int32(2),
+            row.Guid(3),
+            row.String(27),
+            row.StringOrNull(13));
+
+    private static LedgerFact ReadSnapshotLedgerRow(PgRowReader row)
+    {
+        string? fork = row.StringOrNull(22);
+        return new LedgerFact(
+            row.Guid(3),
+            row.Int64(4),
+            row.Int32OrNull(5) ?? 0,
+            row.StringOrEmpty(7),
+            row.StringOrEmpty(8),
+            row.Guid(17),
+            row.Guid(20),
+            fork is null ? null : Guid.Parse(fork),
+            row.Int32OrNull(2),
+            row.DateTimeOffset(26),
+            string.Equals(row.String(27), "RolledBack", StringComparison.Ordinal));
+    }
+
+    private static RunSnapshot ReadSnapshotRunRow(PgRowReader row)
+    {
+        short visitKind = row.Int16OrNull(16) ?? 0;
+        (BufferedSignal? signal, WaitSavedDecisionFacts? saved) = ReadSnapshotPendingInput(row, visitKind);
+        return new RunSnapshot(
+            RunGeneration.From(row.Int64(4)),
+            row.Int32(5),
+            row.String(6),
+            row.StringOrNull(7),
+            row.StringOrNull(9),
+            row.String(10),
+            row.String(11),
+            row.Int16(12),
+            row.StringOrNull(13),
+            row.StringOrNull(14),
+            row.StringOrNull(15),
+            visitKind,
+            row.GuidOrNull(17),
+            row.StringOrNull(18),
+            row.DateTimeOffsetOrNull(19),
+            row.GuidOrNull(20),
+            row.StringOrNull(21),
+            signal,
+            saved,
+            row.DateTimeOffset(29),
+            row.DateTimeOffset(31));
+    }
+
+    private static (BufferedSignal? Signal, WaitSavedDecisionFacts? Saved) ReadSnapshotPendingInput(
+        PgRowReader row,
+        short visitKind)
+    {
+        if (row.StringOrNull(22) is not { } inputId)
+        {
+            return (null, null);
+        }
+
+        string? actor = row.StringOrNull(25);
+        DateTimeOffset? inputAt = row.DateTimeOffsetOrNull(26);
+        if (visitKind == WaitKindSignal)
+        {
+            var signal = new BufferedSignal(
+                SignalDeliveryId.From(inputId),
+                row.StringOrEmpty(23),
+                row.StringOrNull(24) ?? "null",
+                actor,
+                inputAt ?? default);
+            return (signal, null);
+        }
+
+        if (visitKind == WaitKindApproval && Guid.TryParse(inputId, out Guid decision) && decision != Guid.Empty)
+        {
+            return (null, new WaitSavedDecisionFacts(DecisionId.From(decision), actor, inputAt));
+        }
+
+        return (null, null);
     }
 
     private static WaitInputResult InvalidInput(string reason) =>
@@ -887,40 +926,49 @@ internal abstract partial class WorkflowKernel
     /// <summary>Tells the host that a wake can be due at the given time in the pool. It is a hint: the queue row is the durable wake.</summary>
     private void HintWake(string pool, DateTimeOffset? wakeAt)
     {
-        if (wakeAt is { } due)
+        if (wakeAt is not { } due)
         {
-            this.RecordTimedWaitParked();
-            this.OnTimedWaitScheduled(pool, due);
+            return;
         }
+
+        this.RecordTimedWaitParked();
+        this.OnTimedWaitScheduled(pool, due);
     }
 
-    private async ValueTask<WaitRegistrationResult> ReadRegistrationAsync(NpgsqlDataReader reader, WaitTarget wait, string pool, CancellationToken cancellationToken)
+    private async ValueTask<WaitRegistrationResult> ReadRegistrationAsync(
+        NpgsqlDataReader reader,
+        WaitTarget wait,
+        string pool,
+        CancellationToken cancellationToken)
     {
         if (!await reader.ReadAsync(cancellationToken))
         {
             throw new InvalidOperationException("register_wait_v1 returned no row.");
         }
 
-        WaitInputCode code = ReadCode(reader.GetInt16(0));
-        RunRevision? revision = await reader.IsDBNullAsync(1, cancellationToken) ? null : RunRevision.From(reader.GetInt32(1));
-        DateTimeOffset now = await reader.IsDBNullAsync(2, cancellationToken) ? default : await reader.GetFieldValueAsync<DateTimeOffset>(2, cancellationToken);
+        var row = PgRowReader.Over(reader);
+        WaitInputCode code = ReadCode(row.Int16(0));
+        RunRevision? revision = row.Int32OrNull(1) is { } rev ? RunRevision.From(rev) : null;
+        DateTimeOffset now = row.DateTimeOffsetOrNull(2) ?? default;
         var facts = new WaitInputFacts(null, revision, now, null, null);
         if (code != WaitInputCode.Applied)
         {
-            return new StoredWaitRegistrationResult(code, facts, null, code == WaitInputCode.Invalid ? new WaitInvalid("The database could not read the registration.") : null);
+            return new StoredWaitRegistrationResult(
+                code,
+                facts,
+                null,
+                code == WaitInputCode.Invalid ? new WaitInvalid("The database could not read the registration.") : null);
         }
 
-        DateTimeOffset? deadline = await reader.IsDBNullAsync(3, cancellationToken) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(3, cancellationToken);
-        BufferedSignal? signal = null;
-        if (!await reader.IsDBNullAsync(4, cancellationToken))
-        {
-            signal = new BufferedSignal(
-                SignalDeliveryId.From(reader.GetString(4)),
+        DateTimeOffset? deadline = row.DateTimeOffsetOrNull(3);
+        BufferedSignal? signal = row.StringOrNull(4) is { } signalId
+            ? new BufferedSignal(
+                SignalDeliveryId.From(signalId),
                 wait.SignalName ?? string.Empty,
-                reader.GetString(6),
-                await reader.IsDBNullAsync(7, cancellationToken) ? null : reader.GetString(7),
-                await reader.GetFieldValueAsync<DateTimeOffset>(8, cancellationToken));
-        }
+                row.String(6),
+                row.StringOrNull(7),
+                row.DateTimeOffset(8))
+            : null;
 
         if (revision is not { } applied)
         {
@@ -983,46 +1031,70 @@ internal abstract partial class WorkflowKernel
     {
         int count = chunk.Count;
         string pool = options.Pool ?? this.DefaultPool;
-        int[] ord = new int[count];
-        string[] tenant = new string[count];
-        string[] name = new string[count];
-        int[] version = new int[count];
-        string[] scope = new string[count];
-        long?[] expectedGeneration = new long?[count];
-        int?[] expectedRevision = new int?[count];
-        short[] kind = new short[count];
-        Guid?[] visit = new Guid?[count];
-        string?[] inputId = new string?[count];
-        string?[] inputName = new string?[count];
-        string?[] inputSchema = new string?[count];
-        string?[] inputSha = new string?[count];
-        string?[] inputPayload = new string?[count];
-        string?[] actor = new string?[count];
-        string?[] adapterDigest = new string?[count];
-        bool[] store = new bool[count];
+        using var ord = PooledUnnestColumn<int>.Rent(count);
+        using var tenant = PooledUnnestColumn<string>.Rent(count);
+        using var name = PooledUnnestColumn<string>.Rent(count);
+        using var version = PooledUnnestColumn<int>.Rent(count);
+        using var scope = PooledUnnestColumn<string>.Rent(count);
+        using var expectedGeneration = PooledUnnestColumn<long?>.Rent(count);
+        using var expectedRevision = PooledUnnestColumn<int?>.Rent(count);
+        expectedRevision.Span.Clear();
+        using var kind = PooledUnnestColumn<short>.Rent(count);
+        using var visit = PooledUnnestColumn<Guid?>.Rent(count);
+        using var inputId = PooledUnnestColumn<string?>.Rent(count);
+        using var inputName = PooledUnnestColumn<string?>.Rent(count);
+        using var inputSchema = PooledUnnestColumn<string?>.Rent(count);
+        using var inputSha = PooledUnnestColumn<string?>.Rent(count);
+        using var inputPayload = PooledUnnestColumn<string?>.Rent(count);
+        using var actor = PooledUnnestColumn<string?>.Rent(count);
+        using var adapterDigest = PooledUnnestColumn<string?>.Rent(count);
+        using var store = PooledUnnestColumn<bool>.Rent(count);
         var grantOrd = new List<int>();
         var grant = new List<string>();
-        string?[] nextStatus = new string?[count];
-        string?[] nextNode = new string?[count];
-        string?[] nextEffectScope = new string?[count];
-        string?[] state = new string?[count];
-        string?[] loops = new string?[count];
-        string?[] staged = new string?[count];
-        short?[] waitKind = new short?[count];
-        Guid?[] waitId = new Guid?[count];
-        string?[] waitName = new string?[count];
-        string?[] waitSchema = new string?[count];
-        string?[] waitGrant = new string?[count];
-        string?[] waitPrompt = new string?[count];
-        TimeSpan?[] waitDelay = new TimeSpan?[count];
-        DateTimeOffset?[] waitDeadline = new DateTimeOffset?[count];
-        Guid?[] wakeToken = new Guid?[count];
-        Guid?[] nextInvocation = new Guid?[count];
-        Guid?[] nextWork = new Guid?[count];
-        Guid?[] nextLease = new Guid?[count];
-        bool[] reserved = new bool[count];
-        string?[] nextPool = new string?[count];
-        string?[] nextCarrier = new string?[count];
+        using var nextStatus = PooledUnnestColumn<string?>.Rent(count);
+        nextStatus.Span.Clear();
+        using var nextNode = PooledUnnestColumn<string?>.Rent(count);
+        nextNode.Span.Clear();
+        using var nextEffectScope = PooledUnnestColumn<string?>.Rent(count);
+        nextEffectScope.Span.Clear();
+        using var state = PooledUnnestColumn<string?>.Rent(count);
+        state.Span.Clear();
+        using var loops = PooledUnnestColumn<string?>.Rent(count);
+        loops.Span.Clear();
+        using var staged = PooledUnnestColumn<string?>.Rent(count);
+        staged.Span.Clear();
+        using var waitKind = PooledUnnestColumn<short?>.Rent(count);
+        waitKind.Span.Clear();
+        using var waitId = PooledUnnestColumn<Guid?>.Rent(count);
+        waitId.Span.Clear();
+        using var waitName = PooledUnnestColumn<string?>.Rent(count);
+        waitName.Span.Clear();
+        using var waitSchema = PooledUnnestColumn<string?>.Rent(count);
+        waitSchema.Span.Clear();
+        using var waitGrant = PooledUnnestColumn<string?>.Rent(count);
+        waitGrant.Span.Clear();
+        using var waitPrompt = PooledUnnestColumn<string?>.Rent(count);
+        waitPrompt.Span.Clear();
+        using var waitDelay = PooledUnnestColumn<TimeSpan?>.Rent(count);
+        waitDelay.Span.Clear();
+        using var waitDeadline = PooledUnnestColumn<DateTimeOffset?>.Rent(count);
+        waitDeadline.Span.Clear();
+        using var wakeToken = PooledUnnestColumn<Guid?>.Rent(count);
+        wakeToken.Span.Clear();
+        using var nextInvocation = PooledUnnestColumn<Guid?>.Rent(count);
+        nextInvocation.Span.Clear();
+        using var nextWork = PooledUnnestColumn<Guid?>.Rent(count);
+        nextWork.Span.Clear();
+        using var nextLease = PooledUnnestColumn<Guid?>.Rent(count);
+        nextLease.Span.Clear();
+        using var reserved = PooledUnnestColumn<bool>.Rent(count);
+        reserved.Span.Clear();
+        using var nextPool = PooledUnnestColumn<string?>.Rent(count);
+        nextPool.Span.Clear();
+        using var nextCarrier = PooledUnnestColumn<string?>.Rent(count);
+        nextCarrier.Span.Clear();
+        using var expectedDeployment = PooledUnnestColumn<string?>.Rent(count);
+        using var expectedGraphDigest = PooledUnnestColumn<string?>.Rent(count);
         bool anyCarrier = false;
         var sides = new KernelSideArrays();
         for (int position = 0; position < count; position++)
@@ -1044,6 +1116,8 @@ internal abstract partial class WorkflowKernel
             actor[position] = input.Actor;
             adapterDigest[position] = input.AdapterDigest;
             store[position] = input.Store;
+            expectedDeployment[position] = input.ExpectedDeployment;
+            expectedGraphDigest[position] = input.ExpectedGraphDigest;
             foreach (string held in input.Grants)
             {
                 grantOrd.Add(position);
@@ -1104,76 +1178,69 @@ internal abstract partial class WorkflowKernel
             }
         }
 
+        using var grantOrdCol = PooledUnnestColumn<int>.CopyFrom(grantOrd);
+        using var grantCol = PooledUnnestColumn<string>.CopyFrom(grant);
+        using var heldDigestsCol = PooledUnnestColumn<string>.CopyFrom(options.HeldDigests);
+
         await using var cmd = new NpgsqlCommand(ApplyWaitInputsCallSql);
-        AddScalar(cmd, NpgsqlDbType.Text, this.ServiceSchema);
-        AddScalar(cmd, NpgsqlDbType.Text, pool);
-        AddArray(cmd, NpgsqlDbType.Integer, ord);
-        AddArray(cmd, NpgsqlDbType.Text, tenant);
-        AddArray(cmd, NpgsqlDbType.Text, name);
-        AddArray(cmd, NpgsqlDbType.Integer, version);
-        AddArray(cmd, NpgsqlDbType.Text, scope);
-        AddArray(cmd, NpgsqlDbType.Bigint, expectedGeneration);
-        AddArray(cmd, NpgsqlDbType.Integer, expectedRevision);
-        AddArray(cmd, NpgsqlDbType.Smallint, kind);
-        AddArray(cmd, NpgsqlDbType.Uuid, visit);
-        AddArray(cmd, NpgsqlDbType.Text, inputId);
-        AddArray(cmd, NpgsqlDbType.Text, inputName);
-        AddArray(cmd, NpgsqlDbType.Text, inputSchema);
-        AddArray(cmd, NpgsqlDbType.Text, inputSha);
-        AddArray(cmd, NpgsqlDbType.Text, inputPayload);
-        AddArray(cmd, NpgsqlDbType.Text, actor);
-        AddArray(cmd, NpgsqlDbType.Text, adapterDigest);
-        AddArray(cmd, NpgsqlDbType.Boolean, store);
-        AddArray(cmd, NpgsqlDbType.Integer, grantOrd.Count == 0 ? null : grantOrd.ToArray());
-        AddArray(cmd, NpgsqlDbType.Text, grant.Count == 0 ? null : grant.ToArray());
-        AddArray(cmd, NpgsqlDbType.Text, nextStatus);
-        AddArray(cmd, NpgsqlDbType.Text, nextNode);
-        AddArray(cmd, NpgsqlDbType.Text, nextEffectScope);
-        AddArray(cmd, NpgsqlDbType.Text, state);
-        AddArray(cmd, NpgsqlDbType.Text, loops);
-        AddArray(cmd, NpgsqlDbType.Text, staged);
-        AddArray(cmd, NpgsqlDbType.Smallint, waitKind);
-        AddArray(cmd, NpgsqlDbType.Uuid, waitId);
-        AddArray(cmd, NpgsqlDbType.Text, waitName);
-        AddArray(cmd, NpgsqlDbType.Text, waitSchema);
-        AddArray(cmd, NpgsqlDbType.Text, waitGrant);
-        AddArray(cmd, NpgsqlDbType.Text, waitPrompt);
-        AddArray(cmd, NpgsqlDbType.Interval, waitDelay);
-        AddArray(cmd, NpgsqlDbType.TimestampTz, waitDeadline);
-        AddArray(cmd, NpgsqlDbType.Uuid, wakeToken);
-        AddArray(cmd, NpgsqlDbType.Uuid, nextInvocation);
-        AddArray(cmd, NpgsqlDbType.Uuid, nextWork);
-        AddArray(cmd, NpgsqlDbType.Uuid, nextLease);
-        AddArray(cmd, NpgsqlDbType.Boolean, reserved);
-        AddArray(cmd, NpgsqlDbType.Text, nextPool);
-        AddScalar(cmd, NpgsqlDbType.Integer, options.PendingLimits?.Pool ?? 0);
-        AddScalar(cmd, NpgsqlDbType.Integer, options.PendingLimits?.PerTenant ?? 0);
-        AddScalar(cmd, NpgsqlDbType.Integer, options.AllocationLimits?.Pool ?? 0);
-        AddScalar(cmd, NpgsqlDbType.Integer, options.AllocationLimits?.PerTenant ?? 0);
-        AddScalar(cmd, NpgsqlDbType.Interval, this.StepLeaseDuration);
-        AddScalar(cmd, NpgsqlDbType.Text, this.VirtualPolicy);
-        AddScalar(cmd, NpgsqlDbType.Boolean, true);
-        AddScalar(cmd, NpgsqlDbType.Boolean, options.WaitForLock || (options.CallerTransaction is not null && !options.InternallyOwnedTransaction));
-        AddArray(cmd, NpgsqlDbType.Text, options.HeldDigests.Count == 0 ? null : options.HeldDigests.ToArray());
-        AddScalar(cmd, NpgsqlDbType.Integer, options.ByteLimit);
-        string?[] expectedDeployment = new string?[count];
-        string?[] expectedGraphDigest = new string?[count];
-        for (int position = 0; position < count; position++)
-        {
-            WaitInput item = inputs[chunk[position]];
-            expectedDeployment[position] = item.ExpectedDeployment;
-            expectedGraphDigest[position] = item.ExpectedGraphDigest;
-        }
+        var p = PgParamBuilder.For(cmd.Parameters);
+        p.Text(this.ServiceSchema)
+            .Text(pool)
+            .Array(NpgsqlDbType.Integer, ord)
+            .Array(NpgsqlDbType.Text, tenant)
+            .Array(NpgsqlDbType.Text, name)
+            .Array(NpgsqlDbType.Integer, version)
+            .Array(NpgsqlDbType.Text, scope)
+            .Array(NpgsqlDbType.Bigint, expectedGeneration)
+            .Array(NpgsqlDbType.Integer, expectedRevision)
+            .Array(NpgsqlDbType.Smallint, kind)
+            .Array(NpgsqlDbType.Uuid, visit)
+            .Array(NpgsqlDbType.Text, inputId)
+            .Array(NpgsqlDbType.Text, inputName)
+            .Array(NpgsqlDbType.Text, inputSchema)
+            .Array(NpgsqlDbType.Text, inputSha)
+            .Array(NpgsqlDbType.Text, inputPayload)
+            .Array(NpgsqlDbType.Text, actor)
+            .Array(NpgsqlDbType.Text, adapterDigest)
+            .Array(NpgsqlDbType.Boolean, store);
+        AddOptionalUnnestColumn(cmd, NpgsqlDbType.Integer, grantOrdCol, grantOrdCol.Count > 0);
+        AddOptionalUnnestColumn(cmd, NpgsqlDbType.Text, grantCol, grantCol.Count > 0);
+        p.Array(NpgsqlDbType.Text, nextStatus)
+            .Array(NpgsqlDbType.Text, nextNode)
+            .Array(NpgsqlDbType.Text, nextEffectScope)
+            .Array(NpgsqlDbType.Text, state)
+            .Array(NpgsqlDbType.Text, loops)
+            .Array(NpgsqlDbType.Text, staged)
+            .Array(NpgsqlDbType.Smallint, waitKind)
+            .Array(NpgsqlDbType.Uuid, waitId)
+            .Array(NpgsqlDbType.Text, waitName)
+            .Array(NpgsqlDbType.Text, waitSchema)
+            .Array(NpgsqlDbType.Text, waitGrant)
+            .Array(NpgsqlDbType.Text, waitPrompt)
+            .Array(NpgsqlDbType.Interval, waitDelay)
+            .Array(NpgsqlDbType.TimestampTz, waitDeadline)
+            .Array(NpgsqlDbType.Uuid, wakeToken)
+            .Array(NpgsqlDbType.Uuid, nextInvocation)
+            .Array(NpgsqlDbType.Uuid, nextWork)
+            .Array(NpgsqlDbType.Uuid, nextLease)
+            .Array(NpgsqlDbType.Boolean, reserved)
+            .Array(NpgsqlDbType.Text, nextPool)
+            .Int(options.PendingLimits?.Pool ?? 0)
+            .Int(options.PendingLimits?.PerTenant ?? 0)
+            .Int(options.AllocationLimits?.Pool ?? 0)
+            .Int(options.AllocationLimits?.PerTenant ?? 0)
+            .Interval(this.StepLeaseDuration)
+            .Text(this.VirtualPolicy)
+            .Bool(true)
+            .Bool(options.WaitForLock || (options.CallerTransaction is not null && !options.InternallyOwnedTransaction));
+        AddOptionalUnnestColumn(cmd, NpgsqlDbType.Text, heldDigestsCol, heldDigestsCol.Count > 0);
+        p.Int(options.ByteLimit);
 
         sides.AddTo(cmd);
         AddRecoveryEpoch(cmd, options.RecoveryEpoch);
-        cmd.Parameters.Add(new NpgsqlParameter
-        {
-            NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Jsonb,
-            Value = anyCarrier ? nextCarrier : DBNull.Value,
-        });
-        AddArray(cmd, NpgsqlDbType.Text, expectedDeployment);
-        AddArray(cmd, NpgsqlDbType.Text, expectedGraphDigest);
+        AddOptionalUnnestColumn(cmd, NpgsqlDbType.Jsonb, nextCarrier, anyCarrier);
+        p.Array(NpgsqlDbType.Text, expectedDeployment)
+            .Array(NpgsqlDbType.Text, expectedGraphDigest);
 
         HashSet<string>? targetBuckets = null;
         if (this.IsBucketFencingActive)
@@ -1188,22 +1255,7 @@ internal abstract partial class WorkflowKernel
         StoredWaitInputResult?[] chunkResults = await this.CallAsync(
             cmd,
             options.CallerTransaction,
-            async (reader, token) =>
-            {
-                var read = new StoredWaitInputResult?[count];
-                while (await reader.ReadAsync(token))
-                {
-                    int position = reader.GetInt32(0);
-                    if ((uint)position >= (uint)count || read[position] is not null)
-                    {
-                        throw new InvalidOperationException($"apply_wait_inputs_v1 returned the ordinal {position}, which is not one item of the call.");
-                    }
-
-                    read[position] = await ReadResultAsync(reader, inputs[chunk[position]], token);
-                }
-
-                return read;
-            },
+            (reader, token) => ReadApplyChunkResultsAsync(reader, inputs, chunk, count, token),
             cancellationToken,
             targetBuckets);
 
@@ -1220,86 +1272,81 @@ internal abstract partial class WorkflowKernel
         }
     }
 
-    private static async ValueTask<StoredWaitInputResult> ReadResultAsync(NpgsqlDataReader reader, WaitInput input, CancellationToken cancellationToken)
+    private static void AddOptionalUnnestColumn<T>(
+        NpgsqlCommand cmd,
+        NpgsqlDbType elementDbType,
+        PooledUnnestColumn<T> column,
+        bool present)
     {
-        WaitInputCode code = ReadCode(reader.GetInt16(1));
-        RunGeneration? generation = await reader.IsDBNullAsync(2, cancellationToken) ? null : RunGeneration.From(reader.GetInt64(2));
-        RunRevision? revision = await reader.IsDBNullAsync(3, cancellationToken) ? null : RunRevision.From(reader.GetInt32(3));
-        DateTimeOffset now = await reader.GetFieldValueAsync<DateTimeOffset>(4, cancellationToken);
-        VisitId? visit = await reader.IsDBNullAsync(17, cancellationToken) ? null : VisitId.From(reader.GetGuid(17));
-        DateTimeOffset? visitDeadline = await reader.IsDBNullAsync(18, cancellationToken) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(18, cancellationToken);
-        WakeToken? visitWakeToken = await reader.IsDBNullAsync(19, cancellationToken) ? null : WakeToken.From(reader.GetGuid(19));
-        string? resultInputId = await reader.IsDBNullAsync(20, cancellationToken) ? null : reader.GetString(20);
-        string? resultInputName = await reader.IsDBNullAsync(21, cancellationToken) ? null : reader.GetString(21);
-        string? resultInputPayload = await reader.IsDBNullAsync(22, cancellationToken) ? null : reader.GetString(22);
-        string? resultInputActor = await reader.IsDBNullAsync(23, cancellationToken) ? null : reader.GetString(23);
-        DateTimeOffset? resultInputAt = await reader.IsDBNullAsync(24, cancellationToken) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(24, cancellationToken);
+        if (present)
+        {
+            PgParamBuilder.For(cmd.Parameters).Array(elementDbType, column);
+            return;
+        }
+
+        cmd.Parameters.Add(new NpgsqlParameter
+        {
+            NpgsqlDbType = NpgsqlDbType.Array | elementDbType,
+            Value = DBNull.Value,
+        });
+    }
+
+    private static async ValueTask<StoredWaitInputResult?[]> ReadApplyChunkResultsAsync(
+        NpgsqlDataReader reader,
+        IReadOnlyList<WaitInput> inputs,
+        IReadOnlyList<int> chunk,
+        int count,
+        CancellationToken token)
+    {
+        var read = new StoredWaitInputResult?[count];
+        while (await reader.ReadAsync(token))
+        {
+            var row = PgRowReader.Over(reader);
+            int position = row.Int32(0);
+            if ((uint)position >= (uint)count || read[position] is not null)
+            {
+                throw new InvalidOperationException($"apply_wait_inputs_v1 returned the ordinal {position}, which is not one item of the call.");
+            }
+
+            read[position] = ReadResult(row, inputs[chunk[position]]);
+        }
+
+        return read;
+    }
+
+    private static StoredWaitInputResult ReadResult(PgRowReader row, WaitInput input)
+    {
+        WaitInputCode code = ReadCode(row.Int16(1));
+        RunGeneration? generation = row.Int64OrNull(2) is { } gen ? RunGeneration.From(gen) : null;
+        RunRevision? revision = row.Int32OrNull(3) is { } rev ? RunRevision.From(rev) : null;
+        DateTimeOffset now = row.DateTimeOffset(4);
+        VisitId? visit = row.GuidOrNull(17) is { } v ? VisitId.From(v) : null;
+        DateTimeOffset? visitDeadline = row.DateTimeOffsetOrNull(18);
+        WakeToken? visitWakeToken = row.GuidOrNull(19) is { } wt ? WakeToken.From(wt) : null;
+        string? resultInputId = row.StringOrNull(20);
+        string? resultInputName = row.StringOrNull(21);
+        string? resultInputPayload = row.StringOrNull(22);
+        string? resultInputActor = row.StringOrNull(23);
+        DateTimeOffset? resultInputAt = row.DateTimeOffsetOrNull(24);
         var facts = new WaitInputFacts(generation, revision, now, visit, visitDeadline);
         BufferedSignal? signal = resultInputId is not null && resultInputPayload is not null && resultInputAt is { } recordedAt
             ? new BufferedSignal(SignalDeliveryId.From(resultInputId), resultInputName ?? string.Empty, resultInputPayload, resultInputActor, recordedAt)
             : null;
 
-        WaitSnapshot? snapshot = null;
-        if (!await reader.IsDBNullAsync(7, cancellationToken))
-        {
-            if (generation is not { } snapshotGeneration || revision is not { } snapshotRevision)
-            {
-                throw new InvalidOperationException("apply_wait_inputs_v1 returned a snapshot with no generation or no revision.");
-            }
-
-            snapshot = new WaitSnapshot(
-                snapshotGeneration,
-                snapshotRevision,
-                now,
-                reader.GetString(7),
-                await reader.IsDBNullAsync(8, cancellationToken) ? null : reader.GetString(8),
-                await reader.IsDBNullAsync(9, cancellationToken) ? null : reader.GetString(9),
-                await reader.IsDBNullAsync(10, cancellationToken) ? null : reader.GetString(10),
-                await reader.IsDBNullAsync(11, cancellationToken) ? null : reader.GetString(11),
-                await reader.IsDBNullAsync(12, cancellationToken) ? null : reader.GetString(12),
-                await reader.IsDBNullAsync(13, cancellationToken) ? null : reader.GetString(13),
-                await reader.IsDBNullAsync(14, cancellationToken) ? string.Empty : reader.GetString(14),
-                await reader.IsDBNullAsync(15, cancellationToken) ? string.Empty : reader.GetString(15),
-                await reader.IsDBNullAsync(16, cancellationToken) ? (short)0 : reader.GetInt16(16),
-                visit,
-                visitDeadline,
-                visitWakeToken,
-                signal,
-                await reader.IsDBNullAsync(25, cancellationToken) ? null : await reader.GetFieldValueAsync<byte[]>(25, cancellationToken))
-            {
-                VisitOpenedAt = await reader.IsDBNullAsync(26, cancellationToken) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(26, cancellationToken),
-            };
-        }
+        WaitSnapshot? snapshot = ReadOptionalWaitSnapshot(
+            row,
+            generation,
+            revision,
+            now,
+            visit,
+            visitDeadline,
+            visitWakeToken,
+            signal);
 
         switch (code)
         {
             case WaitInputCode.Applied:
-                if (generation is not { } appliedGeneration || revision is not { } appliedRevision)
-                {
-                    throw new InvalidOperationException("apply_wait_inputs_v1 applied an item and returned no generation or no revision.");
-                }
-
-                WaitSuccessor? successor = input.Proposal?.Successor;
-                GrantedStepLease? lease = null;
-                if (reader.GetBoolean(5))
-                {
-                    if (successor?.ReservedSlot is not { } slot || await reader.IsDBNullAsync(6, cancellationToken))
-                    {
-                        throw new InvalidOperationException("apply_wait_inputs_v1 granted a lease to an item that reserved no slot, or gave no expiry.");
-                    }
-
-                    lease = new GrantedStepLease(slot, now, await reader.GetFieldValueAsync<DateTimeOffset>(6, cancellationToken));
-                }
-
-                WaitTarget? next = successor?.Wait;
-                DateTimeOffset? nextDeadline = next?.Deadline is { } due ? due.Instant ?? AddDelayClamped(now, due.Delay) : null;
-                BufferedSignal? ready = next?.Kind == WaitKindSignal ? signal : null;
-                return new StoredWaitInputResult(
-                    code, facts, new WaitApplied(appliedGeneration, appliedRevision, now, lease, next?.Visit, nextDeadline, ready), null, null, null)
-                {
-                    WakeAt = ready is not null ? now : nextDeadline,
-                    QueuedDispatch = successor?.Invocation is not null && successor.Carrier is null && lease is null,
-                };
+                return BuildAppliedWaitInputResult(row, input, code, facts, generation, revision, now, signal);
             case WaitInputCode.DecidedNotAdvanced:
                 if (snapshot is null || resultInputName is null)
                 {
@@ -1322,6 +1369,93 @@ internal abstract partial class WorkflowKernel
             default:
                 throw new InvalidOperationException($"The result code {code} has no reader.");
         }
+    }
+
+    private static WaitSnapshot? ReadOptionalWaitSnapshot(
+        PgRowReader row,
+        RunGeneration? generation,
+        RunRevision? revision,
+        DateTimeOffset now,
+        VisitId? visit,
+        DateTimeOffset? visitDeadline,
+        WakeToken? visitWakeToken,
+        BufferedSignal? signal)
+    {
+        if (row.StringOrNull(7) is not { } status)
+        {
+            return null;
+        }
+
+        if (generation is not { } snapshotGeneration || revision is not { } snapshotRevision)
+        {
+            throw new InvalidOperationException("apply_wait_inputs_v1 returned a snapshot with no generation or no revision.");
+        }
+
+        return new WaitSnapshot(
+            snapshotGeneration,
+            snapshotRevision,
+            now,
+            status,
+            row.StringOrNull(8),
+            row.StringOrNull(9),
+            row.StringOrNull(10),
+            row.StringOrNull(11),
+            row.StringOrNull(12),
+            row.StringOrNull(13),
+            row.StringOrEmpty(14),
+            row.StringOrEmpty(15),
+            row.Int16OrNull(16) ?? 0,
+            visit,
+            visitDeadline,
+            visitWakeToken,
+            signal,
+            row.BytesOrNull(25))
+        {
+            VisitOpenedAt = row.DateTimeOffsetOrNull(26),
+        };
+    }
+
+    private static StoredWaitInputResult BuildAppliedWaitInputResult(
+        PgRowReader row,
+        WaitInput input,
+        WaitInputCode code,
+        WaitInputFacts facts,
+        RunGeneration? generation,
+        RunRevision? revision,
+        DateTimeOffset now,
+        BufferedSignal? signal)
+    {
+        if (generation is not { } appliedGeneration || revision is not { } appliedRevision)
+        {
+            throw new InvalidOperationException("apply_wait_inputs_v1 applied an item and returned no generation or no revision.");
+        }
+
+        WaitSuccessor? successor = input.Proposal?.Successor;
+        GrantedStepLease? lease = null;
+        if (row.Boolean(5))
+        {
+            if (successor?.ReservedSlot is not { } slot || row.DateTimeOffsetOrNull(6) is not { } leaseExpiresAt)
+            {
+                throw new InvalidOperationException("apply_wait_inputs_v1 granted a lease to an item that reserved no slot, or gave no expiry.");
+            }
+
+            lease = new GrantedStepLease(slot, now, leaseExpiresAt);
+        }
+
+        WaitTarget? next = successor?.Wait;
+        DateTimeOffset? nextDeadline = next?.Deadline is { } due ? due.Instant ?? AddDelayClamped(now, due.Delay) : null;
+        BufferedSignal? ready = next?.Kind == WaitKindSignal ? signal : null;
+        return new StoredWaitInputResult(
+            code,
+            facts,
+            new WaitApplied(appliedGeneration, appliedRevision, now, lease, next?.Visit, nextDeadline, ready),
+            null,
+            null,
+            null)
+        {
+            WakeAt = ready is not null ? now : nextDeadline,
+            QueuedDispatch = successor?.Invocation is not null && successor.Carrier is null && lease is null,
+        };
     }
 
     /// <summary>The decision of a host for a run that waits for an input. It gets the fresh snapshot and returns the proposal.</summary>
@@ -1710,12 +1844,17 @@ internal abstract partial class WorkflowKernel
     /// <param name="Epoch">The epoch that the caller saw.</param>
     internal readonly record struct RecoveryEpochClaim(string Installation, long Epoch);
 
-    private static DateTimeOffset? AddDelayClamped(DateTimeOffset origin, TimeSpan? delay) =>
-        delay is not { } span
-            ? null
-            : span >= DateTimeOffset.MaxValue - origin
-                ? DateTimeOffset.MaxValue
-                : origin + span;
+    private static DateTimeOffset? AddDelayClamped(DateTimeOffset origin, TimeSpan? delay)
+    {
+        if (delay is not { } span)
+        {
+            return null;
+        }
+
+        return span >= DateTimeOffset.MaxValue - origin
+            ? DateTimeOffset.MaxValue
+            : origin + span;
+    }
 
     /// <summary>
     /// The deadline of a wait: a duration that the function adds to its clock sample, or an instant that the state of
@@ -1929,12 +2068,17 @@ internal abstract partial class WorkflowKernel
         }
 
         /// <summary>Returns the reason for which PostgreSQL cannot store the wait, or null.</summary>
-        internal string? FindFault() =>
-            HasNul(this.SignalName) || HasNul(this.PayloadSchema) || HasNul(this.RequiredGrant) || HasNul(this.Prompt)
-                ? "The wait has text with the NUL character."
-                : this.Failure is { } failure
-                    ? KernelSideRecord.DecisionFailed(failure).FindFault()
-                    : null;
+        internal string? FindFault()
+        {
+            if (HasNul(this.SignalName) || HasNul(this.PayloadSchema) || HasNul(this.RequiredGrant) || HasNul(this.Prompt))
+            {
+                return "The wait has text with the NUL character.";
+            }
+
+            return this.Failure is { } failure
+                ? KernelSideRecord.DecisionFailed(failure).FindFault()
+                : null;
+        }
     }
 
     /// <summary>What a waiting run does after an input: it ends, it dispatches a node, it waits again, or it goes to review.</summary>
@@ -2061,10 +2205,22 @@ internal abstract partial class WorkflowKernel
         }
 
         /// <summary>Returns the reason for which PostgreSQL cannot store the successor, or null.</summary>
-        internal string? FindFault() =>
-            HasNul(this.Node) || HasNul(this.EffectScope) || HasNul(this.StagedJson) || HasNul(this.Pool)
-                ? "The successor has text with the NUL character."
-                : this.Wait?.FindFault() ?? (this.Failure is { } failure ? KernelSideRecord.DecisionFailed(failure).FindFault() : null);
+        internal string? FindFault()
+        {
+            if (HasNul(this.Node) || HasNul(this.EffectScope) || HasNul(this.StagedJson) || HasNul(this.Pool))
+            {
+                return "The successor has text with the NUL character.";
+            }
+
+            if (this.Wait?.FindFault() is { } waitFault)
+            {
+                return waitFault;
+            }
+
+            return this.Failure is { } failure
+                ? KernelSideRecord.DecisionFailed(failure).FindFault()
+                : null;
+        }
     }
 
     /// <summary>The decision of the host for one input: the revision that it read, the successor and the new checkpoint.</summary>

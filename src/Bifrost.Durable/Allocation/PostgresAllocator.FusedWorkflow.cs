@@ -4,8 +4,10 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Conventions;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Postgres;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -254,73 +256,21 @@ public sealed partial class PostgresAllocator
             return leased;
         }
 
-        int[] ords = new int[count];
-        string[] tenants = new string[count];
-        Guid[] invocations = new Guid[count];
-        string[] scopes = new string[count];
-        long[] generations = new long[count];
-        string[] opKeys = new string[count];
-        byte[][] fingerprints = new byte[count][];
-        string[] payloads = new string[count];
-        DateTimeOffset[] deadlines = new DateTimeOffset[count];
-        Guid[] workIds = new Guid[count];
-        Guid[] leaseIds = new Guid[count];
-
-        for (int i = 0; i < count; i++)
-        {
-            var candidate = candidates[i];
-            var req = candidate.Request;
-            ords[i] = i;
-            tenants[i] = req.Tenant;
-            invocations[i] = req.InvocationId;
-            scopes[i] = req.Scope;
-            generations[i] = req.Generation;
-            opKeys[i] = req.OperationKey;
-            fingerprints[i] = Fingerprint(req);
-            payloads[i] = req.Payload;
-            deadlines[i] = req.Deadline.ToUniversalTime();
-            workIds[i] = candidate.WorkId;
-            leaseIds[i] = candidate.LeaseId;
-        }
-
-        await using var cmd = new NpgsqlCommand();
-        AddTextParam(cmd, pool);
-        cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = ords });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenants });
-        cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = invocations });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = scopes });
-        cmd.Parameters.Add(new NpgsqlParameter<long[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, TypedValue = generations });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = opKeys });
-        cmd.Parameters.Add(new NpgsqlParameter<byte[][]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bytea, TypedValue = fingerprints });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = payloads });
-        AddIntParam(cmd, pending.Pool);
-        AddIntParam(cmd, pending.PerTenant);
-        AddIntParam(cmd, limits.Pool);
-        AddIntParam(cmd, limits.PerTenant);
-        AddBoolParam(cmd, limits.FirstInFirstOut);
-        cmd.Parameters.Add(new NpgsqlParameter<DateTimeOffset[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.TimestampTz, TypedValue = deadlines });
-        cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = workIds });
-        cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = leaseIds });
-        AddIntervalParam(cmd, leaseDuration);
-        AddTextParam(cmd, limits.OrderingIdentity);
-        AddIntervalParam(cmd, limits.ReceiptRetention ?? TimeSpan.Zero);
-
         bool releasing = releasesFirst is { Count: > 0 } && transaction is not null;
+        using var releaseColumns = releasing ? CompleteLeaseUnnestColumns.RentAndPack(releasesFirst!) : default;
+        using var directColumns = DirectLeaseUnnestColumns.RentAndPack(candidates);
+
         await using var batch = new NpgsqlBatch(connection, transaction);
         PlannerPinnedCommand.AddPin(batch);
         if (releasing)
         {
             var release = new NpgsqlBatchCommand(CompleteLeaseBatchSql);
-            AddCompleteLeaseBatchParameters(release.Parameters, releasesFirst!);
+            releaseColumns.BindTo(release.Parameters);
             batch.BatchCommands.Add(release);
         }
 
         var lease = new NpgsqlBatchCommand(TryRecordAndLeaseDirectBatchSql);
-        foreach (NpgsqlParameter parameter in cmd.Parameters)
-        {
-            lease.Parameters.Add(parameter.Clone());
-        }
-
+        directColumns.BindTryRecordAndLeaseTo(lease.Parameters, pool, pending, limits, leaseDuration);
         batch.BatchCommands.Add(lease);
         await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
         await PlannerPinnedCommand.SkipPinAsync(reader, cancellationToken);
@@ -449,36 +399,27 @@ public sealed partial class PostgresAllocator
         for (int i = 0; i < count; i++)
         {
             var r = requests[i];
-            if (!keys.Add((r.Tenant, r.InvocationId)) || !opKeySet.Add((r.Tenant, r.Scope, r.OperationKey)))
+            if (!keys.Add((r.Tenant, r.InvocationId)) || !opKeySet.Add((r.Tenant, r.Scope, r.OperationKey))
+                || r.FirstGrantAfter is not null || !string.IsNullOrEmpty(r.FairnessKey))
             {
                 return false;
             }
         }
 
-        int initialStripe = limits.FirstInFirstOut
-            ? -10002
-            : limits.VirtualPriority?.PoolWide == true
-                ? -10001
-                : 0;
-
-        int[] ords = new int[count];
-        string[] tenants = new string[count];
-        Guid[] invocations = new Guid[count];
-        string[] scopes = new string[count];
-        long[] generations = new long[count];
-        string[] opKeys = new string[count];
-        byte[][] fingerprints = new byte[count][];
-        string[] payloads = new string[count];
-        DateTimeOffset[] deadlines = new DateTimeOffset[count];
+        int initialStripe = ComputeInitialStripe(limits, stripeCount: 0);
+        using var ords = PooledUnnestColumn<int>.Rent(count);
+        using var tenants = PooledUnnestColumn<string>.Rent(count);
+        using var invocations = PooledUnnestColumn<Guid>.Rent(count);
+        using var scopes = PooledUnnestColumn<string>.Rent(count);
+        using var generations = PooledUnnestColumn<long>.Rent(count);
+        using var opKeys = PooledUnnestColumn<string>.Rent(count);
+        using var fingerprints = PooledUnnestColumn<byte[]>.Rent(count);
+        using var payloads = PooledUnnestColumn<string>.Rent(count);
+        using var deadlines = PooledUnnestColumn<DateTimeOffset>.Rent(count);
 
         for (int i = 0; i < count; i++)
         {
             var req = requests[i];
-            if (req.FirstGrantAfter is not null || !string.IsNullOrEmpty(req.FairnessKey))
-            {
-                return false;
-            }
-
             ords[i] = i;
             tenants[i] = req.Tenant;
             invocations[i] = req.InvocationId;
@@ -492,20 +433,21 @@ public sealed partial class PostgresAllocator
 
         await transaction.SaveAsync("sp_overflow_batch", cancellationToken);
         await using var cmd = Command(transaction, TryRecordOverflowPendingBatchSql);
-        AddTextParam(cmd, pool);
-        cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = ords });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenants });
-        cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = invocations });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = scopes });
-        cmd.Parameters.Add(new NpgsqlParameter<long[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, TypedValue = generations });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = opKeys });
-        cmd.Parameters.Add(new NpgsqlParameter<byte[][]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bytea, TypedValue = fingerprints });
-        AddIntParam(cmd, pending.Pool);
-        AddIntParam(cmd, pending.PerTenant);
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = payloads });
-        cmd.Parameters.Add(new NpgsqlParameter<DateTimeOffset[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.TimestampTz, TypedValue = deadlines });
-        AddTextParam(cmd, limits.OrderingIdentity);
-        AddIntParam(cmd, initialStripe);
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(pool)
+            .Array(NpgsqlDbType.Integer, ords)
+            .Array(NpgsqlDbType.Text, tenants)
+            .Array(NpgsqlDbType.Uuid, invocations)
+            .Array(NpgsqlDbType.Text, scopes)
+            .Array(NpgsqlDbType.Bigint, generations)
+            .Array(NpgsqlDbType.Text, opKeys)
+            .Array(NpgsqlDbType.Bytea, fingerprints)
+            .Int(pending.Pool)
+            .Int(pending.PerTenant)
+            .Array(NpgsqlDbType.Text, payloads)
+            .Array(NpgsqlDbType.TimestampTz, deadlines)
+            .Text(limits.OrderingIdentity)
+            .Int(initialStripe);
 
         int inserted = (await cmd.ExecuteScalarAsync(cancellationToken)) is int insertedCount
             ? insertedCount
@@ -627,47 +569,6 @@ public sealed partial class PostgresAllocator
             EXISTS (SELECT 1 FROM ins_pending)
         """;
 
-    private static void AddCompleteLeaseBatchParameters(NpgsqlParameterCollection parameters, IReadOnlyList<CompleteLeaseBatchEntry> entries)
-    {
-        int count = entries.Count;
-        int[] ords = new int[count];
-        string[] tenants = new string[count];
-        string[] scopes = new string[count];
-        long[] generations = new long[count];
-        Guid[] invocations = new Guid[count];
-        Guid[] workIds = new Guid[count];
-        Guid[] leaseIds = new Guid[count];
-        int[] kinds = new int[count];
-        string[] resultRefs = new string[count];
-        string[] reasons = new string[count];
-
-        for (int i = 0; i < count; i++)
-        {
-            var entry = entries[i];
-            ords[i] = i;
-            tenants[i] = entry.Address.Tenant;
-            scopes[i] = entry.Address.Scope;
-            generations[i] = entry.Address.Generation;
-            invocations[i] = entry.Address.InvocationId;
-            workIds[i] = entry.WorkId;
-            leaseIds[i] = entry.LeaseId;
-            kinds[i] = (int)entry.OutcomeKind;
-            resultRefs[i] = entry.ResultReference ?? string.Empty;
-            reasons[i] = entry.Reason ?? string.Empty;
-        }
-
-        parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = ords });
-        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenants });
-        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = scopes });
-        parameters.Add(new NpgsqlParameter<long[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, TypedValue = generations });
-        parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = invocations });
-        parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = workIds });
-        parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = leaseIds });
-        parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = kinds });
-        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = resultRefs });
-        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = reasons });
-    }
-
     internal static async Task<CompleteLeaseBatchRow[]> CompleteLeaseBatchAsync(
         NpgsqlTransaction transaction,
         IReadOnlyList<CompleteLeaseBatchEntry> entries,
@@ -681,20 +582,23 @@ public sealed partial class PostgresAllocator
             return [];
         }
 
+        using var columns = CompleteLeaseUnnestColumns.RentAndPack(entries);
         await using var cmd = new PlannerPinnedCommand(CompleteLeaseBatchSql, transaction.Connection!, transaction);
-        AddCompleteLeaseBatchParameters(cmd.Parameters, entries);
+        columns.BindTo(cmd.Parameters);
 
         var rows = new CompleteLeaseBatchRow[count];
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            int ord = reader.GetInt32(0);
-            long? activeGen = await reader.IsDBNullAsync(1, cancellationToken) ? null : reader.GetInt64(1);
-            long? visitGen = await reader.IsDBNullAsync(2, cancellationToken) ? null : reader.GetInt64(2);
-            Guid? actualWorkId = await reader.IsDBNullAsync(3, cancellationToken) ? null : reader.GetGuid(3);
-            long? appliedRevision = await reader.IsDBNullAsync(4, cancellationToken) ? null : reader.GetInt64(4);
-            DateTimeOffset recordedAt = await reader.IsDBNullAsync(5, cancellationToken) ? default : AsUtc(reader.GetDateTime(5));
-            rows[ord] = new CompleteLeaseBatchRow(activeGen, visitGen, actualWorkId, appliedRevision, recordedAt);
+            var row = PgRowReader.Over(reader);
+            int ord = row.Int32(0);
+            DateTimeOffset recordedAt = row.IsNull(5) ? default : AsUtc(reader.GetDateTime(5));
+            rows[ord] = new CompleteLeaseBatchRow(
+                row.Int64OrNull(1),
+                row.Int64OrNull(2),
+                row.GuidOrNull(3),
+                row.Int64OrNull(4),
+                recordedAt);
         }
 
         return rows;
@@ -719,59 +623,9 @@ public sealed partial class PostgresAllocator
             return leased;
         }
 
-        int[] ords = new int[count];
-        string[] tenants = new string[count];
-        Guid[] invocations = new Guid[count];
-        string[] scopes = new string[count];
-        long[] generations = new long[count];
-        string[] opKeys = new string[count];
-        byte[][] fingerprints = new byte[count][];
-        string[] payloads = new string[count];
-        DateTimeOffset[] deadlines = new DateTimeOffset[count];
-        Guid[] workIds = new Guid[count];
-        Guid[] leaseIds = new Guid[count];
-
-        for (int i = 0; i < count; i++)
-        {
-            var candidate = candidates[i];
-            var req = candidate.Request;
-            ords[i] = i;
-            tenants[i] = req.Tenant;
-            invocations[i] = req.InvocationId;
-            scopes[i] = req.Scope;
-            generations[i] = req.Generation;
-            opKeys[i] = req.OperationKey;
-            fingerprints[i] = Fingerprint(req);
-            payloads[i] = req.Payload;
-            deadlines[i] = req.Deadline.ToUniversalTime();
-            workIds[i] = candidate.WorkId;
-            leaseIds[i] = candidate.LeaseId;
-        }
-
-        await using var cmd = new NpgsqlCommand();
-        AddTextParam(cmd, pool);
-        cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = ords });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenants });
-        cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = invocations });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = scopes });
-        cmd.Parameters.Add(new NpgsqlParameter<long[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, TypedValue = generations });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = opKeys });
-        cmd.Parameters.Add(new NpgsqlParameter<byte[][]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bytea, TypedValue = fingerprints });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = payloads });
-        AddIntParam(cmd, pending.Pool);
-        AddIntParam(cmd, pending.PerTenant);
-        cmd.Parameters.Add(new NpgsqlParameter<DateTimeOffset[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.TimestampTz, TypedValue = deadlines });
-        cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = workIds });
-        cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = leaseIds });
-        AddIntervalParam(cmd, leaseDuration);
-        AddTextParam(cmd, limits.OrderingIdentity);
-        AddIntervalParam(cmd, limits.ReceiptRetention ?? TimeSpan.Zero);
-
+        using var columns = DirectLeaseUnnestColumns.RentAndPack(candidates);
         await using var pinned = new PlannerPinnedCommand(HandOffFreedSlotsBatchSql, transaction.Connection!, transaction);
-        foreach (NpgsqlParameter parameter in cmd.Parameters)
-        {
-            pinned.Parameters.Add(parameter.Clone());
-        }
+        columns.BindHandOffFreedSlotsTo(pinned.Parameters, pool, pending, limits, leaseDuration);
 
         await using var reader = await pinned.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -790,7 +644,11 @@ public sealed partial class PostgresAllocator
         AllocationLimits limits,
         CancellationToken cancellationToken)
     {
-        if (limits.Capacity is not null) return null;
+        if (limits.Capacity is not null)
+        {
+            return null;
+        }
+
         var topology = limits.RelaxedPriority?.Bind();
         var fairness = limits.FairnessKey;
         var rank = limits.VirtualPriority;
@@ -802,9 +660,7 @@ public sealed partial class PostgresAllocator
         int stripeCount = topology?.StripeCount ?? 0;
         string orderingIdentity = limits.OrderingIdentity;
         string laneKey = request.FairnessKey ?? string.Empty;
-        int initialStripe = limits.FirstInFirstOut ? -10002
-            : limits.VirtualPriority?.PoolWide == true ? -10001
-            : stripeCount > 1 ? -stripeCount : 0;
+        int initialStripe = ComputeInitialStripe(limits, stripeCount);
 
         await using var cmd = Command(transaction, RecordConfiguredBatchWorkflowIntentFastSql);
         AddTextParam(cmd, request.Tenant);
@@ -842,26 +698,23 @@ public sealed partial class PostgresAllocator
             return null;
         }
 
-        bool poolConfigured = reader.GetBoolean(0);
-        if (!poolConfigured)
+        var row = PgRowReader.Over(reader);
+        if (!row.Boolean(0))
         {
             return null;
         }
 
-        long? activeGen = await reader.IsDBNullAsync(1, cancellationToken) ? null : reader.GetInt64(1);
-        if (activeGen != request.Generation)
+        if (row.Int64OrNull(1) != request.Generation)
         {
             return null;
         }
 
-        bool hadCapacity = reader.GetBoolean(2);
-        if (!hadCapacity)
+        if (!row.Boolean(2))
         {
             return IntentStatus.PendingOverloaded;
         }
 
-        bool inserted = reader.GetBoolean(3);
-        return inserted ? IntentStatus.Recorded : null;
+        return row.Boolean(3) ? IntentStatus.Recorded : null;
     }
 
     private const string BatchAcquireFreshProducerGenerationsSql = """
@@ -976,10 +829,10 @@ public sealed partial class PostgresAllocator
             return results;
         }
 
-        int[] ords = new int[count];
-        string[] lockKeys = new string[count];
-        string[] tenants = new string[count];
-        string[] scopes = new string[count];
+        using var ords = PooledUnnestColumn<int>.Rent(count);
+        using var lockKeys = PooledUnnestColumn<string>.Rent(count);
+        using var tenants = PooledUnnestColumn<string>.Rent(count);
+        using var scopes = PooledUnnestColumn<string>.Rent(count);
         for (int i = 0; i < count; i++)
         {
             ords[i] = i;
@@ -989,16 +842,18 @@ public sealed partial class PostgresAllocator
         }
 
         await using var cmd = Command(transaction, BatchAcquireFreshProducerGenerationsSql);
-        cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = ords });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = lockKeys });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenants });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = scopes });
+        PgParamBuilder.For(cmd.Parameters)
+            .Array(NpgsqlDbType.Integer, ords)
+            .Array(NpgsqlDbType.Text, lockKeys)
+            .Array(NpgsqlDbType.Text, tenants)
+            .Array(NpgsqlDbType.Text, scopes);
 
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            int ord = reader.GetInt32(0);
-            results[ord] = await reader.IsDBNullAsync(1, cancellationToken) ? null : AsUtc(reader.GetDateTime(1));
+            var row = PgRowReader.Over(reader);
+            int ord = row.Int32(0);
+            results[ord] = row.IsNull(1) ? null : AsUtc(reader.GetDateTime(1));
         }
 
         return results;
@@ -1026,21 +881,21 @@ public sealed partial class PostgresAllocator
         int stripeCount = topology?.StripeCount ?? 0;
         string orderingIdentity = limits.OrderingIdentity;
 
-        int[] ords = new int[count];
-        string[] tenants = new string[count];
-        Guid[] invocations = new Guid[count];
-        string[] scopes = new string[count];
-        long[] generations = new long[count];
-        string[] opKeys = new string[count];
-        byte[][] fingerprints = new byte[count][];
-        string[] payloads = new string[count];
-        DateTimeOffset[] deadlines = new DateTimeOffset[count];
-        int[] priorities = new int[count];
-        string[] laneKeys = new string[count];
-        int[] stripes = new int[count];
-        bool[] hasRanks = new bool[count];
-        long[] rankOffsets = new long[count];
-        DateTimeOffset?[] firstGrantAfters = new DateTimeOffset?[count];
+        using var ords = PooledUnnestColumn<int>.Rent(count);
+        using var tenants = PooledUnnestColumn<string>.Rent(count);
+        using var invocations = PooledUnnestColumn<Guid>.Rent(count);
+        using var scopes = PooledUnnestColumn<string>.Rent(count);
+        using var generations = PooledUnnestColumn<long>.Rent(count);
+        using var opKeys = PooledUnnestColumn<string>.Rent(count);
+        using var fingerprints = PooledUnnestColumn<byte[]>.Rent(count);
+        using var payloads = PooledUnnestColumn<string>.Rent(count);
+        using var deadlines = PooledUnnestColumn<DateTimeOffset>.Rent(count);
+        using var priorities = PooledUnnestColumn<int>.Rent(count);
+        using var laneKeys = PooledUnnestColumn<string>.Rent(count);
+        using var stripes = PooledUnnestColumn<int>.Rent(count);
+        using var hasRanks = PooledUnnestColumn<bool>.Rent(count);
+        using var rankOffsets = PooledUnnestColumn<long>.Rent(count);
+        using var firstGrantAfters = PooledUnnestColumn<DateTimeOffset?>.Rent(count);
 
         for (int i = 0; i < count; i++)
         {
@@ -1064,31 +919,32 @@ public sealed partial class PostgresAllocator
         }
 
         await using var cmd = Command(transaction, RecordConfiguredBatchWorkflowIntentsMultiSql);
-        AddTextParam(cmd, pool);
-        cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = ords });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenants });
-        cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = invocations });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = scopes });
-        cmd.Parameters.Add(new NpgsqlParameter<long[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, TypedValue = generations });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = opKeys });
-        cmd.Parameters.Add(new NpgsqlParameter<byte[][]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bytea, TypedValue = fingerprints });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = payloads });
-        cmd.Parameters.Add(new NpgsqlParameter<DateTimeOffset[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.TimestampTz, TypedValue = deadlines });
-        cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = priorities });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = laneKeys });
-        cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = stripes });
-        AddIntParam(cmd, pending.Pool);
-        AddIntParam(cmd, pending.PerTenant);
-        AddIntParam(cmd, relaxedVersion);
-        AddIntParam(cmd, sizingInput);
-        AddBoolParam(cmd, explicitSizing);
-        AddIntParam(cmd, stripeCount);
-        AddTextParam(cmd, orderingIdentity);
-        AddIntParam(cmd, pending.Pool);
-        AddIntParam(cmd, pending.RoutePerTenant ?? pending.PerTenant);
-        cmd.Parameters.Add(new NpgsqlParameter<bool[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Boolean, TypedValue = hasRanks });
-        cmd.Parameters.Add(new NpgsqlParameter<long[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, TypedValue = rankOffsets });
-        cmd.Parameters.Add(new NpgsqlParameter<DateTimeOffset?[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.TimestampTz, TypedValue = firstGrantAfters });
+        PgParamBuilder.For(cmd.Parameters)
+            .Text(pool)
+            .Array(NpgsqlDbType.Integer, ords)
+            .Array(NpgsqlDbType.Text, tenants)
+            .Array(NpgsqlDbType.Uuid, invocations)
+            .Array(NpgsqlDbType.Text, scopes)
+            .Array(NpgsqlDbType.Bigint, generations)
+            .Array(NpgsqlDbType.Text, opKeys)
+            .Array(NpgsqlDbType.Bytea, fingerprints)
+            .Array(NpgsqlDbType.Text, payloads)
+            .Array(NpgsqlDbType.TimestampTz, deadlines)
+            .Array(NpgsqlDbType.Integer, priorities)
+            .Array(NpgsqlDbType.Text, laneKeys)
+            .Array(NpgsqlDbType.Integer, stripes)
+            .Int(pending.Pool)
+            .Int(pending.PerTenant)
+            .Int(relaxedVersion)
+            .Int(sizingInput)
+            .Bool(explicitSizing)
+            .Int(stripeCount)
+            .Text(orderingIdentity)
+            .Int(pending.Pool)
+            .Int(pending.RoutePerTenant ?? pending.PerTenant)
+            .Array(NpgsqlDbType.Boolean, hasRanks)
+            .Array(NpgsqlDbType.Bigint, rankOffsets)
+            .Array(NpgsqlDbType.TimestampTz, firstGrantAfters);
 
         bool poolConfigured = false;
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
@@ -1107,5 +963,253 @@ public sealed partial class PostgresAllocator
         }
 
         return (poolConfigured, inserted);
+    }
+
+    [MustScopeResource]
+    [ResourcePrimitive]
+    private struct CompleteLeaseUnnestColumns(
+        PooledUnnestColumn<int> ords,
+        PooledUnnestColumn<string> tenants,
+        PooledUnnestColumn<string> scopes,
+        PooledUnnestColumn<long> generations,
+        PooledUnnestColumn<Guid> invocations,
+        PooledUnnestColumn<Guid> workIds,
+        PooledUnnestColumn<Guid> leaseIds,
+        PooledUnnestColumn<int> kinds,
+        PooledUnnestColumn<string> resultRefs,
+        PooledUnnestColumn<string> reasons) : IDisposable
+    {
+        private PooledUnnestColumn<int> ords = ords;
+        private PooledUnnestColumn<string> tenants = tenants;
+        private PooledUnnestColumn<string> scopes = scopes;
+        private PooledUnnestColumn<long> generations = generations;
+        private PooledUnnestColumn<Guid> invocations = invocations;
+        private PooledUnnestColumn<Guid> workIds = workIds;
+        private PooledUnnestColumn<Guid> leaseIds = leaseIds;
+        private PooledUnnestColumn<int> kinds = kinds;
+        private PooledUnnestColumn<string> resultRefs = resultRefs;
+        private PooledUnnestColumn<string> reasons = reasons;
+
+        public static CompleteLeaseUnnestColumns RentAndPack(IReadOnlyList<CompleteLeaseBatchEntry> entries)
+        {
+            int count = entries.Count;
+            return Populate(
+                new CompleteLeaseUnnestColumns(
+                    PooledUnnestColumn<int>.Rent(count),
+                    PooledUnnestColumn<string>.Rent(count),
+                    PooledUnnestColumn<string>.Rent(count),
+                    PooledUnnestColumn<long>.Rent(count),
+                    PooledUnnestColumn<Guid>.Rent(count),
+                    PooledUnnestColumn<Guid>.Rent(count),
+                    PooledUnnestColumn<Guid>.Rent(count),
+                    PooledUnnestColumn<int>.Rent(count),
+                    PooledUnnestColumn<string>.Rent(count),
+                    PooledUnnestColumn<string>.Rent(count)),
+                entries);
+        }
+
+        private static CompleteLeaseUnnestColumns Populate(
+            CompleteLeaseUnnestColumns cols,
+            IReadOnlyList<CompleteLeaseBatchEntry> entries)
+        {
+            try
+            {
+                for (int i = 0; i < entries.Count; i++)
+                {
+                    var entry = entries[i];
+                    cols.ords[i] = i;
+                    cols.tenants[i] = entry.Address.Tenant;
+                    cols.scopes[i] = entry.Address.Scope;
+                    cols.generations[i] = entry.Address.Generation;
+                    cols.invocations[i] = entry.Address.InvocationId;
+                    cols.workIds[i] = entry.WorkId;
+                    cols.leaseIds[i] = entry.LeaseId;
+                    cols.kinds[i] = (int)entry.OutcomeKind;
+                    cols.resultRefs[i] = entry.ResultReference ?? string.Empty;
+                    cols.reasons[i] = entry.Reason ?? string.Empty;
+                }
+
+                return cols;
+            }
+            catch
+            {
+                cols.Dispose();
+                throw;
+            }
+        }
+
+        public readonly void BindTo(NpgsqlParameterCollection parameters) =>
+            PgParamBuilder.For(parameters)
+                .Array(NpgsqlDbType.Integer, this.ords)
+                .Array(NpgsqlDbType.Text, this.tenants)
+                .Array(NpgsqlDbType.Text, this.scopes)
+                .Array(NpgsqlDbType.Bigint, this.generations)
+                .Array(NpgsqlDbType.Uuid, this.invocations)
+                .Array(NpgsqlDbType.Uuid, this.workIds)
+                .Array(NpgsqlDbType.Uuid, this.leaseIds)
+                .Array(NpgsqlDbType.Integer, this.kinds)
+                .Array(NpgsqlDbType.Text, this.resultRefs)
+                .Array(NpgsqlDbType.Text, this.reasons);
+
+        public void Dispose()
+        {
+            this.ords.Dispose();
+            this.tenants.Dispose();
+            this.scopes.Dispose();
+            this.generations.Dispose();
+            this.invocations.Dispose();
+            this.workIds.Dispose();
+            this.leaseIds.Dispose();
+            this.kinds.Dispose();
+            this.resultRefs.Dispose();
+            this.reasons.Dispose();
+        }
+    }
+
+    [MustScopeResource]
+    [ResourcePrimitive]
+    private struct DirectLeaseUnnestColumns(
+        PooledUnnestColumn<int> ords,
+        PooledUnnestColumn<string> tenants,
+        PooledUnnestColumn<Guid> invocations,
+        PooledUnnestColumn<string> scopes,
+        PooledUnnestColumn<long> generations,
+        PooledUnnestColumn<string> opKeys,
+        PooledUnnestColumn<byte[]> fingerprints,
+        PooledUnnestColumn<string> payloads,
+        PooledUnnestColumn<DateTimeOffset> deadlines,
+        PooledUnnestColumn<Guid> workIds,
+        PooledUnnestColumn<Guid> leaseIds) : IDisposable
+    {
+        private PooledUnnestColumn<int> ords = ords;
+        private PooledUnnestColumn<string> tenants = tenants;
+        private PooledUnnestColumn<Guid> invocations = invocations;
+        private PooledUnnestColumn<string> scopes = scopes;
+        private PooledUnnestColumn<long> generations = generations;
+        private PooledUnnestColumn<string> opKeys = opKeys;
+        private PooledUnnestColumn<byte[]> fingerprints = fingerprints;
+        private PooledUnnestColumn<string> payloads = payloads;
+        private PooledUnnestColumn<DateTimeOffset> deadlines = deadlines;
+        private PooledUnnestColumn<Guid> workIds = workIds;
+        private PooledUnnestColumn<Guid> leaseIds = leaseIds;
+
+        public static DirectLeaseUnnestColumns RentAndPack(IReadOnlyList<DirectLeaseCandidate> candidates)
+        {
+            int count = candidates.Count;
+            return Populate(
+                new DirectLeaseUnnestColumns(
+                    PooledUnnestColumn<int>.Rent(count),
+                    PooledUnnestColumn<string>.Rent(count),
+                    PooledUnnestColumn<Guid>.Rent(count),
+                    PooledUnnestColumn<string>.Rent(count),
+                    PooledUnnestColumn<long>.Rent(count),
+                    PooledUnnestColumn<string>.Rent(count),
+                    PooledUnnestColumn<byte[]>.Rent(count),
+                    PooledUnnestColumn<string>.Rent(count),
+                    PooledUnnestColumn<DateTimeOffset>.Rent(count),
+                    PooledUnnestColumn<Guid>.Rent(count),
+                    PooledUnnestColumn<Guid>.Rent(count)),
+                candidates);
+        }
+
+        private static DirectLeaseUnnestColumns Populate(
+            DirectLeaseUnnestColumns cols,
+            IReadOnlyList<DirectLeaseCandidate> candidates)
+        {
+            try
+            {
+                for (int i = 0; i < candidates.Count; i++)
+                {
+                    var candidate = candidates[i];
+                    var req = candidate.Request;
+                    cols.ords[i] = i;
+                    cols.tenants[i] = req.Tenant;
+                    cols.invocations[i] = req.InvocationId;
+                    cols.scopes[i] = req.Scope;
+                    cols.generations[i] = req.Generation;
+                    cols.opKeys[i] = req.OperationKey;
+                    cols.fingerprints[i] = Fingerprint(req);
+                    cols.payloads[i] = req.Payload;
+                    cols.deadlines[i] = req.Deadline.ToUniversalTime();
+                    cols.workIds[i] = candidate.WorkId;
+                    cols.leaseIds[i] = candidate.LeaseId;
+                }
+
+                return cols;
+            }
+            catch
+            {
+                cols.Dispose();
+                throw;
+            }
+        }
+
+        public readonly void BindTryRecordAndLeaseTo(
+            NpgsqlParameterCollection parameters,
+            string pool,
+            WorkflowPendingLimits pending,
+            AllocationLimits limits,
+            TimeSpan leaseDuration) =>
+            PgParamBuilder.For(parameters)
+                .Text(pool)
+                .Array(NpgsqlDbType.Integer, this.ords)
+                .Array(NpgsqlDbType.Text, this.tenants)
+                .Array(NpgsqlDbType.Uuid, this.invocations)
+                .Array(NpgsqlDbType.Text, this.scopes)
+                .Array(NpgsqlDbType.Bigint, this.generations)
+                .Array(NpgsqlDbType.Text, this.opKeys)
+                .Array(NpgsqlDbType.Bytea, this.fingerprints)
+                .Array(NpgsqlDbType.Text, this.payloads)
+                .Int(pending.Pool)
+                .Int(pending.PerTenant)
+                .Int(limits.Pool)
+                .Int(limits.PerTenant)
+                .Bool(limits.FirstInFirstOut)
+                .Array(NpgsqlDbType.TimestampTz, this.deadlines)
+                .Array(NpgsqlDbType.Uuid, this.workIds)
+                .Array(NpgsqlDbType.Uuid, this.leaseIds)
+                .Interval(leaseDuration)
+                .Text(limits.OrderingIdentity)
+                .Interval(limits.ReceiptRetention ?? TimeSpan.Zero);
+
+        public readonly void BindHandOffFreedSlotsTo(
+            NpgsqlParameterCollection parameters,
+            string pool,
+            WorkflowPendingLimits pending,
+            AllocationLimits limits,
+            TimeSpan leaseDuration) =>
+            PgParamBuilder.For(parameters)
+                .Text(pool)
+                .Array(NpgsqlDbType.Integer, this.ords)
+                .Array(NpgsqlDbType.Text, this.tenants)
+                .Array(NpgsqlDbType.Uuid, this.invocations)
+                .Array(NpgsqlDbType.Text, this.scopes)
+                .Array(NpgsqlDbType.Bigint, this.generations)
+                .Array(NpgsqlDbType.Text, this.opKeys)
+                .Array(NpgsqlDbType.Bytea, this.fingerprints)
+                .Array(NpgsqlDbType.Text, this.payloads)
+                .Int(pending.Pool)
+                .Int(pending.PerTenant)
+                .Array(NpgsqlDbType.TimestampTz, this.deadlines)
+                .Array(NpgsqlDbType.Uuid, this.workIds)
+                .Array(NpgsqlDbType.Uuid, this.leaseIds)
+                .Interval(leaseDuration)
+                .Text(limits.OrderingIdentity)
+                .Interval(limits.ReceiptRetention ?? TimeSpan.Zero);
+
+        public void Dispose()
+        {
+            this.ords.Dispose();
+            this.tenants.Dispose();
+            this.invocations.Dispose();
+            this.scopes.Dispose();
+            this.generations.Dispose();
+            this.opKeys.Dispose();
+            this.fingerprints.Dispose();
+            this.payloads.Dispose();
+            this.deadlines.Dispose();
+            this.workIds.Dispose();
+            this.leaseIds.Dispose();
+        }
     }
 }

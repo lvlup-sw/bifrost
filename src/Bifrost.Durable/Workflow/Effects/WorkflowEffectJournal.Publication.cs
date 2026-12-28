@@ -17,8 +17,8 @@ public sealed partial class WorkflowEffectJournal
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(run);
-        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
-        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        await using var connectionScope = await Bifrost.Postgres.WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        await using var transaction = await connectionScope.Connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         await using var session = documents.LightweightSession(transaction);
         return await this.ReadPublicationAnchorAsync(transaction, session, run, cancellationToken);
     }
@@ -29,8 +29,8 @@ public sealed partial class WorkflowEffectJournal
     {
         Validate(address);
         ArgumentOutOfRangeException.ThrowIfEqual(caseId, Guid.Empty);
-        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
-        return await ReadSavedPublicationAsync(connection, null, address, caseId, cancellationToken);
+        await using var connectionScope = await Bifrost.Postgres.WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        return await ReadSavedPublicationAsync(connectionScope.Connection, null, address, caseId, cancellationToken);
     }
 
     /// <summary>Looks up an existing exact publication without granting a send.</summary>
@@ -40,10 +40,10 @@ public sealed partial class WorkflowEffectJournal
         var address = ValidateAnchor(anchor);
         Validate(key);
         var caseId = Identity(address, key);
-        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
-        var existing = await ReadAsync(connection, null, address, caseId, false, cancellationToken);
+        await using var connectionScope = await Bifrost.Postgres.WorkflowConnectionScope.OpenAsync(dataSource, cancellationToken);
+        var existing = await ReadAsync(connectionScope.Connection, null, address, caseId, false, cancellationToken);
         return existing?.Kind == Publication && existing.Case.Intent?.Key == key &&
-            await ReadSavedPublicationAsync(connection, null, address, caseId, cancellationToken) == anchor
+            await ReadSavedPublicationAsync(connectionScope.Connection, null, address, caseId, cancellationToken) == anchor
             ? existing.Case
             : null;
     }

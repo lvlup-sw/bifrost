@@ -172,12 +172,14 @@ public sealed partial class DurableWorkerHandlerBuilder
             var bound = new List<(IHandlerBinding Binding, WorkerJobContract Contract)>();
             foreach (var contract in served.Role.Jobs)
             {
-                if (this.registrations.TryGetValue((contract.Key, contract.InputSchema, contract.ResultSchema), out var registration) &&
-                    registration.Serves(contract))
+                if (!this.registrations.TryGetValue((contract.Key, contract.InputSchema, contract.ResultSchema), out var registration) ||
+                    !registration.Serves(contract))
                 {
-                    registration.Register(worker, contract, scopes);
-                    bound.Add((registration, contract));
+                    continue;
                 }
+
+                registration.Register(worker, contract, scopes);
+                bound.Add((registration, contract));
             }
 
             BoundWorker built;
