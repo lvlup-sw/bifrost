@@ -101,45 +101,54 @@ async function restart(bundle) {
   `);
   let installed;
   for (const action of ["accept","resume","repair"]) {
-    const child = spawn("workerd",["serve","restart.capnp","--control-fd","3"],{
-      cwd:temp,env:{PATH:process.env.PATH,HOME:temp},stdio:["ignore","inherit","inherit","pipe"],
-    });
-    const exited = once(child,"exit");
-    const control = createInterface({input:child.stdio[3]});
-    const signal = AbortSignal.timeout(20_000);
-    try {
-      const [message] = await Promise.race([once(control,"line",{signal}),
-        exited.then(()=>{ throw new Error("Restart Worker exited before readiness."); })]);
-      const {port} = JSON.parse(message);
-      assert.ok(Number.isInteger(port) && port>0 && port<65536);
-      const request = async step => {
-        const response = await fetch("http://127.0.0.1:"+port+"/"+step,{signal,redirect:"error"});
-        assert.equal(response.status,200);
-        return response.json();
-      };
-      const row = await request(action);
-      if (action==="accept") assert.deepEqual(row,{starts:0,forwards:0});
-      if (action==="resume") {
-        assert.equal(row.starts,1);
-        assert.equal(row.forwards,1);
-        assert.ok(row.alarm>Date.now());
-        installed = row.alarm;
-      }
-      if (action==="repair") {
-        assert.equal(row.original,installed);
-        assert.ok(row.alarm>0 && row.alarm<=row.due);
-        let seen;
-        do {
-          await delay(100,undefined,{signal});
-          seen = await request("observe");
-        } while (!seen.starts);
-        assert.deepEqual(seen,{starts:1,forwards:0});
-      }
-    } finally {
-      control.close();
-      if (child.exitCode===null && child.signalCode===null) child.kill("SIGKILL");
-      await exited;
-    }
+    installed = await runRestartStep(action, installed);
   }
   console.log("workerd [ PASS ] SQLite restart and alarm repair");
+}
+
+async function runRestartStep(action, installed) {
+  const child = spawn("workerd",["serve","restart.capnp","--control-fd","3"],{
+    cwd:temp,env:{PATH:process.env.PATH,HOME:temp},stdio:["ignore","inherit","inherit","pipe"],
+  });
+  const exited = once(child,"exit");
+  const control = createInterface({input:child.stdio[3]});
+  const signal = AbortSignal.timeout(20_000);
+  try {
+    const [message] = await Promise.race([once(control,"line",{signal}),
+      exited.then(()=>{ throw new Error("Restart Worker exited before readiness."); })]);
+    const {port} = JSON.parse(message);
+    assert.ok(Number.isInteger(port) && port>0 && port<65536);
+    const request = async step => {
+      const response = await fetch("http://127.0.0.1:"+port+"/"+step,{signal,redirect:"error"});
+      assert.equal(response.status,200);
+      return response.json();
+    };
+    return await checkRestart(action, request, signal, installed);
+  } finally {
+    control.close();
+    if (child.exitCode===null && child.signalCode===null) child.kill("SIGKILL");
+    await exited;
+  }
+}
+
+async function checkRestart(action, request, signal, installed) {
+  const row = await request(action);
+  if (action==="accept") assert.deepEqual(row,{starts:0,forwards:0});
+  if (action==="resume") {
+    assert.equal(row.starts,1);
+    assert.equal(row.forwards,1);
+    assert.ok(row.alarm>Date.now());
+    return row.alarm;
+  }
+  if (action==="repair") {
+    assert.equal(row.original,installed);
+    assert.ok(row.alarm>0 && row.alarm<=row.due);
+    let seen;
+    do {
+      await delay(100,undefined,{signal});
+      seen = await request("observe");
+    } while (!seen.starts);
+    assert.deepEqual(seen,{starts:1,forwards:0});
+  }
+  return installed;
 }

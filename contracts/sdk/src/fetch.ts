@@ -1,3 +1,4 @@
+import { releaseWhenSettled } from "./lifecycle.js";
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import type {
@@ -13,12 +14,14 @@ import {
   type HandlerOptions,
 } from "./handler.js";
 import {
+  bindAbort,
   BoundedUtf8StreamReader,
   checkTransportKeys,
   defaultMaxInboundBytes,
+  linkAbortController,
+  NdjsonFrameEncoder,
   RequestBodyTooLargeError,
-  transportHeaders,
-  verifyTransport,
+  verifyFetchTransport,
   type TransportKeys,
 } from "./wire.js";
 
@@ -181,15 +184,10 @@ export function createFetchHandler(options: FetchHandlerOptions): FetchHandler {
       } catch (error) {
         return refuse(error instanceof RequestBodyTooLargeError ? 413 : 400);
       }
-      const headers: Record<string, string> = {};
-      for (const name of Object.values(transportHeaders)) {
-        const value = request.headers.get(name);
-        if (value !== null) headers[name] = value;
-      }
       if (
-        !verifyTransport(
+        !verifyFetchTransport(
           options.transport,
-          headers,
+          request.headers,
           request.method,
           url.pathname + url.search,
           body,
@@ -223,22 +221,20 @@ export function createFetchHandler(options: FetchHandlerOptions): FetchHandler {
         return refuse(503);
       }
       if (deadline <= Date.now() || request.signal.aborted) return refuse(409);
-      const stop = new AbortController();
-      const cancel = (): void => stop.abort(new AttemptCancelledError());
-      request.signal.addEventListener("abort", cancel, { once: true });
+      const stop = linkAbortController(request.signal, () => new AttemptCancelledError());
+      const cancel = (): void => stop.controller.abort(new AttemptCancelledError());
       const stream = new ReadableStream<Uint8Array>({
         start(controller) {
-          const disconnected = (): void => controller.error(new AttemptCancelledError());
-          request.signal.addEventListener("abort", disconnected, { once: true });
+          const disconnected = bindAbort(stop.signal, (reason) => controller.error(reason));
           let size = 0;
-          void handler
+          const served = handler
             .attempt(
               job,
               parsed.job,
               {
                 write(frame, line) {
                   if (stop.signal.aborted) return;
-                  const bytes = new TextEncoder().encode(line ?? JSON.stringify(frame) + "\n");
+                  const bytes = NdjsonFrameEncoder.encodeBytes(frame, line);
                   size += bytes.length;
                   if (size > limit) {
                     controller.error(new RequestBodyTooLargeError(limit));
@@ -255,11 +251,11 @@ export function createFetchHandler(options: FetchHandlerOptions): FetchHandler {
                 if (!stop.signal.aborted) controller.close();
               },
               (error: unknown) => controller.error(error),
-            )
-            .finally(() => {
-              request.signal.removeEventListener("abort", disconnected);
-              request.signal.removeEventListener("abort", cancel);
-            });
+            );
+          void releaseWhenSettled(served, () => {
+            disconnected.dispose();
+            stop.dispose();
+          });
         },
         cancel,
       });

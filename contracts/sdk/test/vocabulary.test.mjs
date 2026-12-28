@@ -24,24 +24,30 @@ const violations = (entry, owned, host) => {
   const check = name => {
     if (words(name).some(word => forbidden.has(word)) || name.endsWith(table.forbiddenSuffix)) found.push(name);
   };
+  const isOwned = item => owned(item.getSourceFile().fileName);
+  const checkMembers = (type, name) => {
+    for (const member of checker.getPropertiesOfType(type)) {
+      if ((member.declarations ?? []).some(isOwned)) check(name(member.name));
+    }
+  };
+  const checkParameter = (exportName, parameter) => {
+    checkMembers(checker.getTypeOfSymbol(parameter), member => `${exportName}(${parameter.name}.${member})`);
+  };
+  const checkType = (exportName, type) => {
+    checkMembers(type, member => `${exportName}.${member}`);
+    for (const signature of type.getCallSignatures()) {
+      for (const parameter of signature.getParameters()) {
+        checkParameter(exportName, parameter);
+      }
+    }
+  };
   for (const exported of checker.getExportsOfModule(module)) {
     const symbol = exported.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exported) : exported;
-    const declarations = (symbol.declarations ?? []).filter(declaration => owned(declaration.getSourceFile().fileName));
+    const declarations = (symbol.declarations ?? []).filter(isOwned);
     if (declarations.length === 0) continue;
     check(exported.name);
     for (const declaration of declarations) {
-      const type = checker.getTypeAtLocation(declaration);
-      for (const member of checker.getPropertiesOfType(type)) {
-        if ((member.declarations ?? []).some(item => owned(item.getSourceFile().fileName))) check(`${exported.name}.${member.name}`);
-      }
-      for (const signature of type.getCallSignatures()) {
-        for (const parameter of signature.getParameters()) {
-          const parameterType = checker.getTypeOfSymbol(parameter);
-          for (const member of checker.getPropertiesOfType(parameterType)) {
-            if ((member.declarations ?? []).some(item => owned(item.getSourceFile().fileName))) check(`${exported.name}(${parameter.name}.${member.name})`);
-          }
-        }
-      }
+      checkType(exported.name, checker.getTypeAtLocation(declaration));
     }
   }
   return found;

@@ -1,3 +1,5 @@
+import { releaseWhenSettled } from "./lifecycle.js";
+
 /** The primary computes eligibility at one storage instant. Provider time can only prompt another read. */
 export type WakePlan =
   | { readonly kind: "idle" }
@@ -113,11 +115,64 @@ interface State {
   resumeAfter?: string;
 }
 
+/** The pending record that a drain is forwarding, so a failure can rotate the cursor past it. */
+interface DrainCursor {
+  attempting: string | undefined;
+}
+
 /** Cloudflare's per-value storage bound also leaves space for metadata. */
 const bodyLimit = 96 * 1024;
 
 /** Small bounded pages prevent a single deployment from monopolizing a probe. */
 const page = 16;
+
+const expiryTimestampDigits = 16;
+const expiryKeyPrefix = "expires/";
+
+/** The prefix of the records that wait for a committed forward. */
+const pendingPrefix = "pending/";
+
+/**
+ * Canonical zero-padded KV expiry index key codec (`<prefix><16-digit-ms>/<id>`, BFT007). The
+ * prefix is `expires/` unless a namespace names its own, which keeps the keys that it stored.
+ */
+export const ExpiryIndexKey = {
+  /** Key prefix used for ascending lexicographical expiry range scans. */
+  prefix: expiryKeyPrefix,
+
+  /** Formats a deterministic lexicographically-ordered expiry index key. */
+  format(expiresAtMs: number, id: string, prefix: string = expiryKeyPrefix): string {
+    if (!Number.isSafeInteger(expiresAtMs) || expiresAtMs < 0) {
+      throw new RangeError("Expiry timestamp must be a non-negative safe integer.");
+    }
+    if (id.length === 0) {
+      throw new RangeError("Expiry key id must be non-empty.");
+    }
+    return `${prefix}${String(expiresAtMs).padStart(expiryTimestampDigits, "0")}/${id}`;
+  },
+
+  /** Parses the Unix millisecond deadline from a formatted expiry index key. */
+  parseTimestamp(indexKey: string, prefix: string = expiryKeyPrefix): number {
+    if (!indexKey.startsWith(prefix)) {
+      throw new RangeError(`Invalid expiry index key '${indexKey}'.`);
+    }
+    const separatorAt = prefix.length + expiryTimestampDigits;
+    if (indexKey.length <= separatorAt + 1 || indexKey[separatorAt] !== "/") {
+      throw new RangeError(`Invalid expiry index key '${indexKey}'.`);
+    }
+    const digits = indexKey.slice(prefix.length, separatorAt);
+    if (!/^[0-9]+$/.test(digits) || !Number.isSafeInteger(Number(digits))) {
+      throw new RangeError(`Invalid expiry timestamp in '${indexKey}'.`);
+    }
+    return Number(digits);
+  },
+
+  /** Extracts the trailing receipt identifier from a formatted expiry index key. */
+  extractId(indexKey: string, prefix: string = expiryKeyPrefix): string {
+    ExpiryIndexKey.parseTimestamp(indexKey, prefix);
+    return indexKey.slice(prefix.length + expiryTimestampDigits + 1);
+  },
+} as const;
 
 /** Refuse invalid configuration instead of silently weakening retention or retry bounds. */
 function positive(value: number): number {
@@ -187,8 +242,11 @@ export function createHostController(options: HostControllerOptions): HostContro
 
   async function sweep(tx: ControllerTransaction, state: State): Promise<void> {
     if (state.receipts === state.pending) return;
-    for (const [expiry, key] of await tx.list<string>({ prefix: "expires/", limit: page })) {
-      if (Number(expiry.slice(8, 24)) > now()) break;
+    for (const [expiry, key] of await tx.list<string>({
+      prefix: ExpiryIndexKey.prefix,
+      limit: page,
+    })) {
+      if (ExpiryIndexKey.parseTimestamp(expiry) > now()) break;
       if (await tx.delete("receipt/" + key)) state.receipts--;
       await tx.delete(expiry);
     }
@@ -264,69 +322,97 @@ export function createHostController(options: HostControllerOptions): HostContro
       return state.generation;
     });
     if (start === null || !enabled()) return;
-    let attempting: string | undefined;
+    const cursor: DrainCursor = { attempting: undefined };
     try {
-      await options.ensureReady(start, () =>
-        transaction(
-          async (_tx, state) =>
-            enabled() && state.generation === start && state.phase === "starting" && !running(),
-        ),
-      );
-      const deliveries = await transaction(async (tx, state) => {
-        if (!enabled() || state.generation !== start || !running() || state.phase === "stopping")
-          return [];
-        state.phase = "running";
-        const prefix = "pending/";
-        const startAfter = state.resumeAfter;
-        const entries = await tx.list<HostDelivery>({
-          prefix,
-          limit: page,
-          ...(startAfter === undefined ? {} : { startAfter }),
-        });
-        const remaining = Math.min(state.pending, page) - entries.size;
-        if (startAfter !== undefined && remaining > 0) {
-          for (const [key, value] of await tx.list<HostDelivery>({ prefix, limit: remaining })) {
-            entries.set(key, value);
-          }
-        }
-        return Array.from(entries);
-      });
-      for (const [pending, delivery] of deliveries) {
-        if (!enabled() || !running()) return;
-        attempting = pending;
-        const key = pending.slice(8);
-        if ((await options.forward(start, key, delivery)) !== key)
-          throw new Error("Missing committed ingress receipt.");
-        await transaction(async (tx, state) => {
-          if (state.generation !== start || state.phase !== "running") return;
-          const receipt = await tx.get<Receipt>("receipt/" + key);
-          if (
-            receipt === undefined ||
-            receipt.committedAt !== undefined ||
-            !(await tx.delete(pending))
-          )
-            return;
-          const committedAt = now();
-          await tx.put("receipt/" + key, { digest: receipt.digest, committedAt });
-          await tx.put(
-            "expires/" + String(committedAt + retention).padStart(16, "0") + "/" + key,
-            key,
-          );
-          state.pending--;
-          if (state.resumeAfter === pending || state.pending === 0) delete state.resumeAfter;
-        });
-        attempting = undefined;
-      }
-      await transaction(async (tx, state) => {
-        if (state.generation !== start) return;
-        state.retryAt = state.failures = 0;
-        if (state.pending > 0) await advance(tx, now() + 1);
-      });
+      await drain(start, cursor);
     } catch (error) {
-      await failed(start, attempting);
+      await failed(start, cursor.attempting);
       throw error;
     }
   }
+
+  async function drain(start: string, cursor: DrainCursor): Promise<void> {
+    await options.ensureReady(start, () =>
+      transaction(
+        async (_tx, state) =>
+          enabled() && state.generation === start && state.phase === "starting" && !running(),
+      ),
+    );
+    const deliveries = await transaction((tx, state) => claimPage(tx, state, start));
+    for (const [pending, delivery] of deliveries) {
+      if (!enabled() || !running()) return;
+      cursor.attempting = pending;
+      await forwardOne(start, pending, delivery);
+      cursor.attempting = undefined;
+    }
+    await transaction(async (tx, state) => {
+      if (state.generation !== start) return;
+      state.retryAt = state.failures = 0;
+      if (state.pending > 0) await advance(tx, now() + 1);
+    });
+  }
+
+  async function claimPage(
+    tx: ControllerTransaction,
+    state: State,
+    start: string,
+  ): Promise<[string, HostDelivery][]> {
+    if (!enabled() || state.generation !== start || !running() || state.phase === "stopping")
+      return [];
+    state.phase = "running";
+    const startAfter = state.resumeAfter;
+    const entries = await tx.list<HostDelivery>({
+      prefix: pendingPrefix,
+      limit: page,
+      ...(startAfter === undefined ? {} : { startAfter }),
+    });
+    const remaining = Math.min(state.pending, page) - entries.size;
+    if (startAfter === undefined || remaining <= 0) return Array.from(entries);
+    for (const [key, value] of await tx.list<HostDelivery>({
+      prefix: pendingPrefix,
+      limit: remaining,
+    })) {
+      entries.set(key, value);
+    }
+    return Array.from(entries);
+  }
+
+  async function forwardOne(start: string, pending: string, delivery: HostDelivery): Promise<void> {
+    const key = pending.slice(pendingPrefix.length);
+    if ((await options.forward(start, key, delivery)) !== key)
+      throw new Error("Missing committed ingress receipt.");
+    await transaction(async (tx, state) => {
+      if (state.generation !== start || state.phase !== "running") return;
+      const receipt = await tx.get<Receipt>("receipt/" + key);
+      if (receipt === undefined || receipt.committedAt !== undefined || !(await tx.delete(pending)))
+        return;
+      const committedAt = now();
+      await tx.put("receipt/" + key, { digest: receipt.digest, committedAt });
+      const expiresAt = Math.min(Number.MAX_SAFE_INTEGER, Math.ceil(committedAt) + retention);
+      await tx.put(ExpiryIndexKey.format(expiresAt, key), key);
+      state.pending--;
+      if (state.resumeAfter === pending || state.pending === 0) delete state.resumeAfter;
+    });
+  }
+
+  async function armStop(
+    tx: ControllerTransaction,
+    issued: number,
+    duration: number | null,
+  ): Promise<boolean> {
+    if (duration === null) {
+      await tx.deleteAlarm();
+      return true;
+    }
+    const at = issued + duration;
+    if (at <= now()) return false;
+    await tx.setAlarm(at);
+    return true;
+  }
+
+  const idle = (): void => {
+    active = undefined;
+  };
 
   return {
     async accept(delivery) {
@@ -356,7 +442,7 @@ export function createHostController(options: HostControllerOptions): HostContro
         if (existing !== undefined) return existing.digest === digest ? "duplicate" : "conflict";
         if (state.pending >= pendingLimit || state.receipts >= receiptLimit) return "overloaded";
         await tx.put("receipt/" + key, { digest });
-        await tx.put("pending/" + key, copy);
+        await tx.put(pendingPrefix + key, copy);
         state.pending++;
         state.receipts++;
         if (state.phase !== "stopping") state.ticket = null;
@@ -373,9 +459,7 @@ export function createHostController(options: HostControllerOptions): HostContro
       });
     },
     probe() {
-      active ??= reconcile().finally(() => {
-        active = undefined;
-      });
+      active ??= releaseWhenSettled(reconcile(), idle);
       return active;
     },
     isCurrent(generation) {
@@ -416,14 +500,9 @@ export function createHostController(options: HostControllerOptions): HostContro
           state.ticket = null;
           return false;
         }
-        if (duration === null) await tx.deleteAlarm();
-        else {
-          const at = state.ticket.issued + duration;
-          if (at <= now()) {
-            state.ticket = null;
-            return false;
-          }
-          await tx.setAlarm(at);
+        if (!(await armStop(tx, state.ticket.issued, duration))) {
+          state.ticket = null;
+          return false;
         }
         state.phase = "stopping";
         state.ticket.delay = duration;

@@ -1,3 +1,4 @@
+import { releaseWhenSettled } from "./lifecycle.js";
 import { StepExecuteRequestV1Schema } from "@lvlup-sw/bifrost-contracts/platform/StepExecuteRequestV1";
 import { HandlerJobContractV1Schema } from "@lvlup-sw/bifrost-contracts/platform/HandlerJobContractV1";
 import { EffectObserveResponseV1Schema } from "@lvlup-sw/bifrost-contracts/platform/EffectObserveResponseV1";
@@ -15,10 +16,16 @@ import type {
   StepStreamFrameV1,
 } from "@lvlup-sw/bifrost-contracts/platform";
 import {
+  bindAbort,
+  BoundedUtf8StreamReader,
   checkTransportKeys,
   defaultMaxInboundBytes,
+  linkAbortController,
+  NdjsonFrameEncoder,
   routePath,
   signedHeaders,
+  type DisposableSubscription,
+  type LinkedAbortScope,
   type TransportKeys,
   type TransportReply,
 } from "./wire.js";
@@ -391,6 +398,12 @@ function checkCallback(status: number, what: string): void {
   }
 }
 
+/** One memo value of a visit, with the schema id that it was recorded under. */
+interface MemoEntry {
+  readonly value: unknown;
+  readonly schemaId: string | undefined;
+}
+
 /** The context of one attempt. */
 class Attempt implements AttemptContext {
   readonly tenant: string;
@@ -409,16 +422,10 @@ class Attempt implements AttemptContext {
   private readonly leaseToken: string;
 
   /** The memo values of the visit: the snapshot, then each value that this attempt wrote. */
-  private readonly memos = new Map<
-    string,
-    { readonly value: unknown; readonly schemaId: string | undefined }
-  >();
+  private readonly memos = new Map<string, MemoEntry>();
 
   /** In-flight memo computations keyed by `stepKey`, so concurrent calls share one execution. */
-  private readonly inflightMemos = new Map<
-    string,
-    Promise<{ readonly value: unknown; readonly schemaId: string | undefined }>
-  >();
+  private readonly inflightMemos = new Map<string, Promise<MemoEntry>>();
 
   /** The server callbacks, when the worker has a server address. */
   private readonly callbacks: Callbacks | undefined;
@@ -473,25 +480,35 @@ class Attempt implements AttemptContext {
       this.checkSchema(stepKey, existing.schemaId, options?.schemaId);
       return existing.value as T;
     }
-    let pending = this.inflightMemos.get(stepKey);
-    if (pending === undefined) {
-      const callbacks = this.requireCallbacks("a memo");
-      const run: Promise<{ readonly value: unknown; readonly schemaId: string | undefined }> =
-        Promise.resolve()
-          .then(() => this.computeMemo(callbacks, stepKey, compute, options?.schemaId))
-          .finally(() => {
-            if (this.inflightMemos.get(stepKey) === run) {
-              this.inflightMemos.delete(stepKey);
-            }
-          });
-      this.inflightMemos.set(stepKey, run);
-      pending = run;
-    }
+    const pending =
+      this.inflightMemos.get(stepKey) ?? this.startMemo(stepKey, compute, options?.schemaId);
     const entry = await pending;
     this.throwIfEnded();
     this.signal.throwIfAborted();
     this.checkSchema(stepKey, entry.schemaId, options?.schemaId);
     return entry.value as T;
+  }
+
+  /** Starts the one computation of a memo that concurrent calls share, and forgets it when it settles. */
+  private startMemo<T>(
+    stepKey: string,
+    compute: (signal: AbortSignal) => T | Promise<T>,
+    schemaId: string | undefined,
+  ): Promise<MemoEntry> {
+    const callbacks = this.requireCallbacks("a memo");
+    const run: Promise<MemoEntry> = releaseWhenSettled(
+      Promise.resolve().then(() => this.computeMemo(callbacks, stepKey, compute, schemaId)),
+      () => this.forgetMemo(stepKey, run),
+    );
+    this.inflightMemos.set(stepKey, run);
+    return run;
+  }
+
+  /** Removes an in-flight memo computation, unless a later one took its place. */
+  private forgetMemo(stepKey: string, run: Promise<MemoEntry>): void {
+    if (this.inflightMemos.get(stepKey) === run) {
+      this.inflightMemos.delete(stepKey);
+    }
   }
 
   /** Computes and stores one memo value on the server under the attempt lease. */
@@ -500,7 +517,7 @@ class Attempt implements AttemptContext {
     stepKey: string,
     compute: (signal: AbortSignal) => T | Promise<T>,
     schemaId: string | undefined,
-  ): Promise<{ readonly value: unknown; readonly schemaId: string | undefined }> {
+  ): Promise<MemoEntry> {
     this.throwIfEnded();
     this.signal.throwIfAborted();
     const computed = await compute(this.signal);
@@ -710,7 +727,7 @@ class Attempt implements AttemptContext {
     if (reply.body.length === 0) {
       return undefined;
     }
-    const parsed = parseJson(reply.body.toString("utf8"));
+    const parsed = parseJson(BoundedUtf8StreamReader.decodeUtf8Text(reply.body));
     if (parsed === undefined) {
       throw new TypeError(`The server answered ${what} with a body that is not JSON.`);
     }
@@ -719,39 +736,80 @@ class Attempt implements AttemptContext {
 }
 
 /**
- * Enforces pre- and post-`await` cancellation and lease fencing around user job execution (DR-28, BFT002).
+ * Owns the cancellation of one attempt: the abort scope linked to the stream of the attempt, the
+ * deadline alarm, and the pre- and post-`await` lease fence around user job execution (DR-28,
+ * BFT002). The fence releases the attempt sink, timers and abort listeners before returning
+ * the terminal frame. A stream that outlives the attempt holds nothing of it (BFT006).
  */
 class AttemptController {
-  readonly #controller: AbortController;
+  readonly #scope: LinkedAbortScope;
   readonly #stopped: Promise<never>;
+  readonly #stoppedBinding: DisposableSubscription;
+  readonly #deadline: Date;
+  readonly #deadlineAlarm: { stop(): void };
 
-  constructor(controller: AbortController) {
-    this.#controller = controller;
-    this.#stopped = new Promise<never>((_, reject) => {
-      controller.signal.addEventListener("abort", () => reject(controller.signal.reason as Error), {
-        once: true,
-      });
-      if (controller.signal.aborted) {
-        reject(controller.signal.reason as Error);
-      }
-    });
+  /** Links the attempt to `cancelled`, also when it has aborted already, and arms the deadline. */
+  constructor(cancelled: AbortSignal, deadline: Date) {
+    const scope = linkAbortController(cancelled);
+    const stopped = Promise.withResolvers<never>();
+    this.#scope = scope;
+    this.#stopped = stopped.promise;
     this.#stopped.catch(() => undefined);
+    this.#stoppedBinding = bindAbort(scope.signal, stopped.reject);
+    this.#deadline = deadline;
+    this.#deadlineAlarm = deadlineAlarm(deadline, () =>
+      scope.controller.abort(new DeadlineExceededError(deadline)),
+    );
   }
 
-  /** Executes an operation fenced before and after `await` against the attempt abort signal. */
-  async runFenced<T>(operation: (signal: AbortSignal) => Promise<T> | T): Promise<T> {
-    this.#controller.signal.throwIfAborted();
-    const value = await Promise.race([
-      Promise.resolve().then(() => {
-        this.#controller.signal.throwIfAborted();
-        return operation(this.#controller.signal);
-      }),
-      this.#stopped,
-    ]);
-    this.#controller.signal.throwIfAborted();
-    return value;
+  /** Aborts when the server cancels the attempt or when the deadline passes. */
+  get signal(): AbortSignal {
+    return this.#scope.signal;
+  }
+
+  /** Runs one job with pre- and post-await cancellation checks, then closes the attempt on every path. */
+  async runFenced(
+    request: StepExecuteRequestV1,
+    job: WorkerJob,
+    callbacks: Callbacks | undefined,
+    sink: AttemptSink,
+    heartbeat: { stop(): void },
+    failed: (error: unknown) => AttemptOutcome | undefined,
+  ): Promise<AttemptOutcome | undefined> {
+    try {
+      const context = new Attempt(request, this.#deadline, this.signal, callbacks, sink);
+      this.signal.throwIfAborted();
+      const result = await Promise.race([
+        Promise.resolve().then(() => {
+          this.signal.throwIfAborted();
+          return job.run(request.input, context);
+        }),
+        this.#stopped,
+      ]);
+      this.signal.throwIfAborted();
+      return completedOutcome(request, job, result);
+    } catch (error) {
+      return failed(error);
+    } finally {
+      sink.end();
+      heartbeat.stop();
+      this.#deadlineAlarm.stop();
+      this.#stoppedBinding.dispose();
+      this.#scope.dispose();
+    }
   }
 }
+
+/** The terminal frame of an attempt, with its NDJSON line when the frame was serialized already. */
+interface AttemptOutcome {
+  readonly frame: StepStreamFrameV1;
+  readonly line: string | undefined;
+}
+
+/** The answer of `Handler.resolveRunnableJob`: the job, or the HTTP status of the refusal. */
+export type RunnableJob =
+  | { readonly status: 200; readonly job: WorkerJob }
+  | { readonly status: 404 | 409 };
 
 /** The listener-independent job catalog, validator and attempt owner. */
 export class Handler {
@@ -828,15 +886,27 @@ export class Handler {
     };
   }
 
+  /**
+   * Resolves the job that a request names, for every binding and for each command of a session.
+   * It gives 404 for a job that this deployment does not serve, and 409 for a request of a metered
+   * operation, which this worker does not serve.
+   */
+  resolveRunnableJob(request: StepExecuteRequestV1): RunnableJob {
+    const job = this.jobs.get(jobKey(request.jobName, request.jobVersion));
+    if (job === undefined) {
+      return { status: 404 };
+    }
+    if (request.operationPolicy !== undefined || request.operationActivationId !== undefined) {
+      return { status: 409 };
+    }
+    return { status: 200, job };
+  }
+
   /** Validates one bounded request before a binding opens a response stream. */
   prepare(
     body: Uint8Array,
   ): { status: 400 | 404 | 409 } | { status: 200; request: StepExecuteRequestV1; job: WorkerJob } {
-    const parsed = parseJson(
-      Buffer.from(body)
-        .toString("utf8")
-        .replace(/^\uFEFF/, ""),
-    );
+    const parsed = parseJson(BoundedUtf8StreamReader.decodeUtf8Text(body));
     const request =
       parsed === undefined ? undefined : StepExecuteRequestV1Schema.safeParse(parsed.value);
     if (
@@ -845,15 +915,9 @@ export class Handler {
       !Number.isFinite(Date.parse(request.data.deadlineUtc))
     )
       return { status: 400 };
-    const job = this.jobs.get(jobKey(request.data.jobName, request.data.jobVersion));
-    if (job === undefined) return { status: 404 };
-    if (
-      request.data.operationPolicy !== undefined ||
-      request.data.operationActivationId !== undefined
-    ) {
-      return { status: 409 };
-    }
-    return { status: 200, request: request.data, job };
+    const resolved = this.resolveRunnableJob(request.data);
+    if (resolved.status !== 200) return { status: resolved.status };
+    return { status: 200, request: request.data, job: resolved.job };
   }
 
   /**
@@ -870,66 +934,53 @@ export class Handler {
     const deadline = new Date(
       Number.isFinite(parsedDeadline) ? parsedDeadline : Date.now() + 300_000,
     );
-    const controller = new AbortController();
-    const onCancel = (): void => controller.abort(cancelled.reason);
-    cancelled.addEventListener("abort", onCancel, { once: true });
-    if (cancelled.aborted) {
-      onCancel();
-    }
-    const deadlineTimer = deadlineAlarm(deadline, () =>
-      controller.abort(new DeadlineExceededError(deadline)),
-    );
+    const controller = new AttemptController(cancelled, deadline);
     const own = attemptSink(sink, request.jobName);
-    const interval = this.options.heartbeatIntervalMs ?? 5000;
-    const heartbeat =
-      interval > 0
-        ? setInterval(
-            () =>
-              own.write({
-                kind: "heartbeat",
-                observedAtUtc: new Date().toISOString(),
-                progressDetail: "alive",
-              }),
-            interval,
-          )
-        : undefined;
-    let frame: StepStreamFrameV1;
-    let preSerializedLine: string | undefined;
-    try {
-      const context = new Attempt(request, deadline, controller.signal, this.callbacks, own);
-      const attemptController = new AttemptController(controller);
-      const result = await attemptController.runFenced(() => job.run(request.input, context));
-      if (result === undefined) {
-        throw new TypeError(
-          `Job '${jobKey(request.jobName, request.jobVersion)}' returned undefined, which is not a JSON value.`,
-        );
-      }
-      const completed: StepCompletedFrameV1 = {
-        kind: "completed",
-        outcome: "succeeded",
-        result,
-        resultSchemaId: job.contract.resultSchemaId,
-      };
-      preSerializedLine = JSON.stringify(completed) + "\n";
-      frame = completed;
-    } catch (error) {
-      preSerializedLine = undefined;
-      const reason: unknown = controller.signal.aborted ? controller.signal.reason : undefined;
-      if (cancelled.aborted || reason instanceof AttemptCancelledError) {
-        this.tally.cancelledAttempts += 1;
-        return undefined;
-      }
-      frame = this.failure(error, reason);
-    } finally {
-      own.end();
-      deadlineTimer.stop();
-      if (heartbeat !== undefined) {
-        clearInterval(heartbeat);
-      }
-      cancelled.removeEventListener("abort", onCancel);
+    const outcome = await controller.runFenced(
+      request,
+      job,
+      this.callbacks,
+      own,
+      this.startHeartbeat(own),
+      (error) => this.failedOutcome(error, controller.signal, cancelled),
+    );
+    if (outcome === undefined) {
+      return undefined;
     }
-    sink.write(frame, preSerializedLine);
-    return frame;
+    sink.write(outcome.frame, outcome.line);
+    return outcome.frame;
+  }
+
+  /** Sends a heartbeat frame at the interval of the binding, until `stop`. An interval of 0 sends none. */
+  private startHeartbeat(own: AttemptSink): { stop(): void } {
+    const interval = this.options.heartbeatIntervalMs ?? 5000;
+    if (!(interval > 0)) {
+      return { stop: () => undefined };
+    }
+    const timer = setInterval(
+      () =>
+        own.write({
+          kind: "heartbeat",
+          observedAtUtc: new Date().toISOString(),
+          progressDetail: "alive",
+        }),
+      interval,
+    );
+    return { stop: () => clearInterval(timer) };
+  }
+
+  /** Gives the outcome of an attempt that threw, or `undefined` and one more cancelled attempt. */
+  private failedOutcome(
+    error: unknown,
+    signal: AbortSignal,
+    cancelled: AbortSignal,
+  ): AttemptOutcome | undefined {
+    const reason: unknown = signal.aborted ? signal.reason : undefined;
+    if (cancelled.aborted || reason instanceof AttemptCancelledError) {
+      this.tally.cancelledAttempts += 1;
+      return undefined;
+    }
+    return { frame: this.failure(error, reason), line: undefined };
   }
 
   /** Gives the frame of an attempt that threw. */
@@ -960,4 +1011,24 @@ export class Handler {
       retryable: !(failed instanceof LeaseLostError || failed instanceof EffectQuarantinedError),
     };
   }
+}
+
+/** Gives the frame of a result, serialized once, so a result that is not JSON fails the attempt. */
+function completedOutcome(
+  request: StepExecuteRequestV1,
+  job: WorkerJob,
+  result: unknown,
+): AttemptOutcome {
+  if (result === undefined) {
+    throw new TypeError(
+      `Job '${jobKey(request.jobName, request.jobVersion)}' returned undefined, which is not a JSON value.`,
+    );
+  }
+  const completed: StepCompletedFrameV1 = {
+    kind: "completed",
+    outcome: "succeeded",
+    result,
+    resultSchemaId: job.contract.resultSchemaId,
+  };
+  return { frame: completed, line: NdjsonFrameEncoder.encodeLine(completed) };
 }
