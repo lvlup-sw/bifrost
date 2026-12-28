@@ -515,9 +515,8 @@ public sealed class LocalPoolObserver
                 throw new InvalidOperationException("The pool has stopped or reached its configured subscriber limit.");
             }
 
-            var subscription = new LocalPoolSubscription(this, this.options.BufferPerSubscriber, tenant, invocation);
-            this.subscriptions.Add(subscription);
-            return subscription;
+            this.subscriptions.Add(new LocalPoolSubscription(this, this.options.BufferPerSubscriber, tenant, invocation));
+            return this.subscriptions[^1];
         }
     }
 }

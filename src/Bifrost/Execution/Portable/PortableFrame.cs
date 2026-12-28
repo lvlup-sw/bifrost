@@ -74,9 +74,9 @@ internal sealed class PortableBudget
     /// <returns>The scope. Dispose it on the same thread, before the next await.</returns>
     public Scope Enter()
     {
-        var scope = new Scope(this, current);
+        var previous = current;
         current = this;
-        return scope;
+        return new Scope(this, previous);
     }
 
     /// <summary>Tells whether a transition with this worst case can still run in this budget.</summary>
@@ -1054,6 +1054,7 @@ internal sealed class PortableFrame
         bool savedReplaced = this.replaced;
         int savedCount = this.count;
         Array.Copy(this.entries, 0, this.saved, 0, savedCount);
+        using var clearSaved = new LocalClearScope(this.saved, ref savedCount);
         try
         {
             this.ApplyAssignmentsCore(assignments, values);
@@ -1066,10 +1067,6 @@ internal sealed class PortableFrame
             this.replaced = savedReplaced;
             this.count = savedCount;
             throw;
-        }
-        finally
-        {
-            Array.Clear(this.saved, 0, savedCount);
         }
     }
 

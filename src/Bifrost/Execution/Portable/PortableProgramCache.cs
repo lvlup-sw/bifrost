@@ -6,6 +6,7 @@
 
 using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
+using Bifrost.Concurrency;
 using Bifrost.Services.Compilation;
 
 namespace Bifrost.Execution.Portable;
@@ -45,7 +46,8 @@ internal sealed class PortableProgramCache
 
     private const int Evicted = int.MinValue;
 
-    private static readonly Counter<long> EvictionCounter = new Meter("Bifrost.Dispatch.PostgreSql").CreateCounter<long>(EvictionsName, "{program}");
+    private static readonly Counter<long> EvictionCounter = ProcessLifetime.Own(new Meter("Bifrost.Dispatch.PostgreSql"))
+        .Value.CreateCounter<long>(EvictionsName, "{program}");
 
     private readonly ConcurrentDictionary<PortableProgramKey, Entry> entries = new();
     private readonly List<Entry> admitted = [];

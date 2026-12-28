@@ -98,10 +98,9 @@ internal sealed class WorkflowSignalCatalog
 
     // Number nodes on first encounter along sorted wire edges. Back-references close cycles
     // without a recursion cutoff or the inclusion of application type names in the digest.
-    private sealed class ReaderShape
+    private sealed class ReaderShape(BoundedGraphWalk<JsonTypeInfo> pending)
     {
         private readonly Dictionary<JsonTypeInfo, int> indices = new(ReferenceEqualityComparer.Instance);
-        private readonly Queue<JsonTypeInfo> pending = new();
 
         private static readonly FrozenDictionary<Type, string> Formats = new Dictionary<Type, string>
         {
@@ -137,12 +136,13 @@ internal sealed class WorkflowSignalCatalog
 
         internal static string Digest(JsonTypeInfo root)
         {
-            var graph = new ReaderShape();
+            using var readers = BoundedGraphWalk<JsonTypeInfo>.Create(ReferenceEqualityComparer.Instance, maxVisited: 4096);
+            var graph = new ReaderShape(readers);
             graph.Index(root);
             using var writerScope = Bifrost.Buffers.PooledJsonWriterScope.Rent();
             var writer = writerScope.Writer;
             writer.WriteStartArray();
-            while (graph.pending.TryDequeue(out var reader))
+            while (readers.TryDequeueBfs(out var reader))
             {
                 graph.WriteNode(writer, reader);
             }
@@ -159,14 +159,13 @@ internal sealed class WorkflowSignalCatalog
                 return index;
             }
 
-            if (this.indices.Count >= 4096)
+            if (!pending.TryEnqueue(reader))
             {
                 throw Unsupported();
             }
 
             index = this.indices.Count;
             this.indices.Add(reader, index);
-            this.pending.Enqueue(reader);
             return index;
         }
 

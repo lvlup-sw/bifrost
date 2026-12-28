@@ -63,7 +63,7 @@ internal static class CanonicalJson
     private static void WriteCanonicalObject(Utf8JsonWriter writer, JsonElement element, bool rejectDuplicateNames)
     {
         writer.WriteStartObject();
-        var enumerator = element.EnumerateObject();
+        using var enumerator = element.EnumerateObject();
         if (!enumerator.MoveNext())
         {
             writer.WriteEndObject();

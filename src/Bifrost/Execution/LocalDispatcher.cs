@@ -163,12 +163,16 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
                 if (quotas.TryGetValue(name, out var existing) && quota != existing)
                     throw new ArgumentException($"Pools disagree on the quota for '{name}'.", nameof(limits));
                 quotas[name] = quota;
-                dependencies.TryAdd(name, (quota.MaximumConcurrent,
+                if (dependencies.ContainsKey(name))
+                {
+                    continue;
+                }
+
+                dependencies.Add(name, (quota.MaximumConcurrent,
                     new LocalDependency(quota.MaximumConcurrent, dependencyGate, actualClock, quota)));
             }
         }
 
-        this.metered = dependencies.Values.Select(item => item.Permit).ToArray();
         var operations = quotas.Count > 0 ? new LocalOperations(sharedMemoizer) : null;
         var pools = new Dictionary<string, LocalPool>(StringComparer.Ordinal);
         foreach (var pool in manifest.Pools)
@@ -176,6 +180,7 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
             pools.Add(pool.Key, this.CreatePool(pool, limits, actualClock, dependencies, dependencyGate, sharedMemoizer));
         }
 
+        this.metered = dependencies.Values.Select(static item => item.Permit).ToArray();
         this.pools = pools.ToFrozenDictionary(StringComparer.Ordinal);
         if (this.fairness.Keys.Any(pool => !this.pools.ContainsKey(pool)))
         {
@@ -194,13 +199,7 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
             if (!job.OperationDependencies.IsDefaultOrEmpty)
             {
                 route.Operations = operations;
-                var resources = new Dictionary<string, LocalDependency>(StringComparer.Ordinal);
-                foreach (var name in job.OperationDependencies)
-                {
-                    resources[name] = dependencies[name].Permit;
-                }
-
-                route.Resources = resources.ToFrozenDictionary(StringComparer.Ordinal);
+                route.Resources = ResolveResources(job.OperationDependencies, dependencies);
             }
 
             compiledRoutes.Add(job.Key, route);
@@ -208,6 +207,18 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
 
         this.routes = compiledRoutes.ToFrozenDictionary();
         this.soleRoute = this.routes.Count == 1 && this.routes.Values[0].Operations is null ? this.routes.Values[0] : null;
+    }
+
+    private static FrozenDictionary<string, LocalDependency> ResolveResources(
+        ImmutableArray<string> names, Dictionary<string, (int Limit, LocalDependency Permit)> dependencies)
+    {
+        var resources = new Dictionary<string, LocalDependency>(names.Length, StringComparer.Ordinal);
+        foreach (var name in names)
+        {
+            resources[name] = dependencies[name].Permit;
+        }
+
+        return resources.ToFrozenDictionary(StringComparer.Ordinal);
     }
 
     private LocalPool CreatePool(
@@ -240,8 +251,8 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
 
             if (!dependencies.TryGetValue(name, out var shared))
             {
-                shared = (limit, new LocalDependency(limit, dependencyGate, actualClock, null));
-                dependencies.Add(name, shared);
+                dependencies.Add(name, (limit, new LocalDependency(limit, dependencyGate, actualClock, null)));
+                shared = dependencies[name];
             }
             else if (shared.Limit != limit)
             {
@@ -251,10 +262,15 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
             permits.Add(job.Key, shared.Permit);
         }
 
-        var local = new LocalPool(pool.PerTenantConcurrency, configured, actualClock, topology, pool.Ordering,
-            permits.Count == 0 && configured.OperationQuotas is not { Count: > 0 } ? new Lock() : dependencyGate, permits, sharedMemoizer);
         var inline = configured.OperationQuotas?.Keys.Select(dependencies, static (dependencies, name) => dependencies[name].Permit) ?? [];
-        foreach (var permit in permits.Values.Concat(inline).Distinct())
+        return RegisterPool(new LocalPool(pool.PerTenantConcurrency, configured, actualClock, topology, pool.Ordering,
+            permits.Count == 0 && configured.OperationQuotas is not { Count: > 0 } ? new Lock() : dependencyGate, permits, sharedMemoizer),
+            permits.Values.Concat(inline));
+    }
+
+    private static LocalPool RegisterPool(LocalPool local, IEnumerable<LocalDependency> dependencies)
+    {
+        foreach (var permit in dependencies.Distinct())
         {
             permit.Register(local);
         }
@@ -607,8 +623,8 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await this.DisposeBatchQueuesAsync();
-        await Task.WhenAll(this.pools.Values.Select(pool => pool.Stop().AsTask()));
-        foreach (var resource in this.metered) resource.StopTimer();
+        await Task.WhenAll(this.pools.Values.Select(static pool => pool.DisposeAsync().AsTask()));
+        foreach (var resource in this.metered) resource.Dispose();
     }
 
     internal Task WaitForIdleAsync(CancellationToken cancellationToken) =>

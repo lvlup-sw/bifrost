@@ -132,15 +132,12 @@ internal sealed class ResettableWakeSignal : IValueTaskSource
 
     private void RegisterCancellation(CancellationToken cancellationToken, short version)
     {
-        var registration = cancellationToken.UnsafeRegister(
-            static (state, ct) =>
-            {
-                if (state is ResettableWakeSignal signal)
-                {
-                    signal.TryCancelArmed(ct);
-                }
-            },
-            this);
+        this.AttachRegistration(cancellationToken.UnsafeRegister(
+            static (state, ct) => ((ResettableWakeSignal)state!).TryCancelArmed(ct), this), version);
+    }
+
+    private void AttachRegistration(CancellationTokenRegistration registration, short version)
+    {
         bool disposeNow;
         lock (this.gate)
         {

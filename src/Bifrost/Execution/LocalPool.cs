@@ -16,7 +16,7 @@ namespace Bifrost.Execution;
 /// fields are non-null whenever their governing mode/count invariant holds under the pool gate.
 /// </summary>
 internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimits limits, TimeProvider clock, RelaxedDispatchTopology? topology, PoolOrdering ordering,
-    Lock sharedGate, IReadOnlyDictionary<VersionedKey, LocalDependency> dependencies, IAttemptStepMemoizer? stepMemoizer = null)
+    Lock sharedGate, IReadOnlyDictionary<VersionedKey, LocalDependency> dependencies, IAttemptStepMemoizer? stepMemoizer = null) : IAsyncDisposable
 {
     private readonly LocalWorkHistory? history = limits.TerminalHistoryCapacity > 0 ? new(limits.TerminalHistoryCapacity) : null;
     private readonly Dictionary<Guid, Action>? queuedStops = limits.TerminalHistoryCapacity > 0 ? [] : null;
@@ -46,7 +46,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
     private int concurrencyTarget = limits.Autoscaling?.MinimumConcurrency ?? limits.Concurrency;
     private long? lastTargetChange;
     private readonly CancellationTokenSource abortSignal = new();
-    private Task? abortCompletion;
+    private TaskCompletionSource? abortCompletion;
     private bool aborting;
     private bool stopped;
     private readonly bool hasDependencies = dependencies.Count != 0;
@@ -657,23 +657,23 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
     {
         if (this.stopped)
         {
-            return Reject(LocalAdmissionOutcome.Stopped);
+            return this.Reject<TRequest, TResult>(job, request, payload, waitOnFull, LocalAdmissionOutcome.Stopped);
         }
 
         if (cancellationToken.IsCancellationRequested)
         {
-            return Reject(LocalAdmissionOutcome.Cancelled);
+            return this.Reject<TRequest, TResult>(job, request, payload, waitOnFull, LocalAdmissionOutcome.Cancelled);
         }
 
         var now = clock.GetUtcNow();
         if (now >= request.Deadline)
         {
-            return Reject(LocalAdmissionOutcome.DeadlineElapsed);
+            return this.Reject<TRequest, TResult>(job, request, payload, waitOnFull, LocalAdmissionOutcome.DeadlineElapsed);
         }
 
         if (this.pending + this.parkingReserve >= limits.Pending)
         {
-            return Reject(LocalAdmissionOutcome.PoolFull);
+            return this.Reject<TRequest, TResult>(job, request, payload, waitOnFull, LocalAdmissionOutcome.PoolFull);
         }
 
         if (limits.PriorityAdmission is not null && this.pending >= request.Class switch
@@ -683,7 +683,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
                 _ => this.defaultCeiling,
             })
         {
-            return Reject(LocalAdmissionOutcome.WatermarkExceeded);
+            return this.Reject<TRequest, TResult>(job, request, payload, waitOnFull, LocalAdmissionOutcome.WatermarkExceeded);
         }
 
         int ceiling = request.Class == PoolWorkClass.Batch ? limits.BatchPendingPerTenant ?? limits.PendingPerTenant : limits.PendingPerTenant;
@@ -696,7 +696,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         }
         else if (tenant.Pending + tenant.ParkingReserve >= ceiling)
         {
-            return Reject(LocalAdmissionOutcome.TenantFull);
+            return this.Reject<TRequest, TResult>(job, request, payload, waitOnFull, LocalAdmissionOutcome.TenantFull);
         }
 
         if (!tenant.TryResolveKeyLocked(fairnessKey, out var key))
@@ -708,7 +708,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         }
         else if (limits.FairnessKey is { } keyLimit && key.Count + key.Parked >= keyLimit.Pending)
         {
-            return Reject(LocalAdmissionOutcome.FairnessKeyFull);
+            return this.Reject<TRequest, TResult>(job, request, payload, waitOnFull, LocalAdmissionOutcome.FairnessKeyFull);
         }
 
         var timestamp = clock.GetTimestamp();
@@ -758,35 +758,58 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         }
 
         return new(LocalAdmissionOutcome.Accepted, attempt.Ticket);
+    }
 
-        LocalAdmission<TResult> Reject(LocalAdmissionOutcome outcome)
+    private LocalAdmission<TResult> Reject<TRequest, TResult>(
+        VersionedKey job, LocalDispatchRequest<TRequest> request, LocalObservedPayload payload,
+        bool waitOnFull, LocalAdmissionOutcome outcome)
+    {
+        if ((!waitOnFull || !IsFull(outcome)) && this.Observer is { } observer)
         {
-            if ((!waitOnFull || !IsFull(outcome)) && this.Observer is { } observer)
+            observer.Record(new LocalWorkNotification(clock.GetUtcNow(), request.Tenant, job, request.InvocationId,
+                null, outcome, null, payload.Value)
             {
-                observer.Record(new LocalWorkNotification(clock.GetUtcNow(), request.Tenant, job, request.InvocationId,
-                    null, outcome, null, payload.Value)
-                {
-                    PayloadCaptureFailed = payload.Failed,
-                });
-            }
-
-            return new(outcome);
+                PayloadCaptureFailed = payload.Failed,
+            });
         }
+
+        return new(outcome);
     }
 
     private void KeepRerunCommand<TRequest, TResult>(Guid workId, VersionedKey job, LocalDispatchRequest<TRequest> request,
         string fairnessKey, Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler,
         Func<LocalDispatchRequest<TRequest>> restore, LocalObservedPayload payload)
     {
-        this.RequireHistory().KeepCommand(workId, () =>
+        var command = new RerunCommand<TRequest, TResult>(this, job, request, fairnessKey, handler, restore, payload);
+        this.RequireHistory().KeepCommand(workId, command.Prepare);
+    }
+
+    /// <summary>Restores a fresh typed request outside the pool gate for each operator decision.</summary>
+    private sealed class RerunCommand<TRequest, TResult>(
+        LocalPool pool,
+        VersionedKey job,
+        LocalDispatchRequest<TRequest> request,
+        string fairnessKey,
+        Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler,
+        Func<LocalDispatchRequest<TRequest>> restore,
+        LocalObservedPayload payload)
+    {
+        internal Func<LocalWorkLineage, (LocalAdmissionOutcome Outcome, Guid? WorkId)> Prepare()
         {
             var replacement = restore() with { HandlerRetry = request.HandlerRetry, AttemptTimeout = request.AttemptTimeout };
-            return ancestry =>
-            {
-                var admitted = this.Admit(job, replacement, fairnessKey, handler, CancellationToken.None, restore, ancestry, payload);
-                return (admitted.Outcome, admitted.Ticket?.WorkId);
-            };
-        });
+            return new PreparedRerun(this, replacement).Admit;
+        }
+
+        private (LocalAdmissionOutcome, Guid?) Admit(LocalDispatchRequest<TRequest> replacement, LocalWorkLineage ancestry)
+        {
+            var admitted = pool.Admit(job, replacement, fairnessKey, handler, CancellationToken.None, restore, ancestry, payload);
+            return (admitted.Outcome, admitted.Ticket?.WorkId);
+        }
+
+        private sealed class PreparedRerun(RerunCommand<TRequest, TResult> command, LocalDispatchRequest<TRequest> replacement)
+        {
+            internal (LocalAdmissionOutcome, Guid?) Admit(LocalWorkLineage lineage) => command.Admit(replacement, lineage);
+        }
     }
 
     internal LocalWorkSnapshot? FindWork(string tenant, Guid id)
@@ -1073,13 +1096,15 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         return this.idle.Task.WaitAsync(cancellationToken);
     }
 
+    public ValueTask DisposeAsync() => this.Stop();
+
     internal ValueTask Stop()
     {
         using (this.EnterPool())
         {
             if (this.abortCompletion is not null)
             {
-                return new(this.abortCompletion);
+                return new(this.abortCompletion.Task);
             }
 
             this.stopped = true;
@@ -1098,7 +1123,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         {
             if (this.abortCompletion is not null)
             {
-                return this.abortCompletion;
+                return this.abortCompletion.Task;
             }
 
             if (this.drained.Task.IsCompleted)
@@ -1110,10 +1135,10 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             this.stopped = true;
             this.fastEngine?.MarkDrainObserver();
             this.WakeAllCapacityWaiters();
-            this.abortCompletion = this.FinishAbortAsync();
+            var stopping = TrackedLoopOwner.StopOnceAsync(ref this.abortCompletion, this, static pool => pool.FinishAbortAsync());
             this.CancelMatchingQueued(null);
             this.SignalDrained();
-            return this.abortCompletion;
+            return stopping;
         }
     }
 
@@ -1483,7 +1508,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
     {
         var starter = Interlocked.Exchange(ref this.recycledConcurrentStart, null) ?? new ConcurrentWorkerStart(this);
         starter.Turn = turn;
-        starter.Context = ExecutionContext.IsFlowSuppressed() ? null : ExecutionContext.Capture();
+        starter.Context.Capture();
         ThreadPool.UnsafeQueueUserWorkItem(starter, preferLocal: false);
     }
 
@@ -1491,23 +1516,34 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
     {
         var starter = Interlocked.Exchange(ref this.recycledOrderedStart, null) ?? new OrderedWorkerStart(this);
         starter.Prepare(tenant, key, attempt);
-        starter.Context = ExecutionContext.IsFlowSuppressed() ? null : ExecutionContext.Capture();
+        starter.Context.Capture();
         ThreadPool.UnsafeQueueUserWorkItem(starter, preferLocal: false);
+    }
+
+    /// <summary>Moves captured execution state off a recycled starter before publishing it for reuse.</summary>
+    [ResourcePrimitive]
+    private struct WorkerContext : IDisposable
+    {
+        internal ExecutionContext? Value { get; private set; }
+
+        internal void Capture() => this.Value = ExecutionContext.Capture();
+
+        public readonly void Dispose() => this.Value?.Dispose();
     }
 
     private sealed class ConcurrentWorkerStart(LocalPool pool) : IThreadPoolWorkItem
     {
         internal DequeueTurn Turn;
-        internal ExecutionContext? Context;
+        internal WorkerContext Context;
 
         public void Execute()
         {
             var turn = this.Turn;
-            var ctx = this.Context;
+            using var context = this.Context;
             this.Turn = default;
-            this.Context = null;
+            this.Context = default;
             Interlocked.CompareExchange(ref pool.recycledConcurrentStart, this, null);
-            if (ctx is not null)
+            if (context.Value is { } ctx)
             {
                 ExecutionContext.Run(ctx, static state =>
                 {
@@ -1526,7 +1562,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         private TenantQueue? tenant;
         private KeyQueue? key;
         private QueuedAttempt? attempt;
-        internal ExecutionContext? Context;
+        internal WorkerContext Context;
 
         internal void Prepare(TenantQueue targetTenant, KeyQueue targetKey, QueuedAttempt targetAttempt)
         {
@@ -1540,13 +1576,13 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             var t = this.tenant!;
             var k = this.key!;
             var a = this.attempt!;
-            var ctx = this.Context;
+            using var context = this.Context;
             this.tenant = null;
             this.key = null;
             this.attempt = null;
-            this.Context = null;
+            this.Context = default;
             Interlocked.CompareExchange(ref pool.recycledOrderedStart, this, null);
-            if (ctx is not null)
+            if (context.Value is { } ctx)
             {
                 ExecutionContext.Run(ctx, static state =>
                 {
@@ -3486,7 +3522,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
     private abstract class QueuedAttempt(LocalPool pool, object? tenantScope, KeyQueue? key, DispatchRank rank)
     {
-        private CancellationTokenRegistration cancellation;
+        private QueueRegistration cancellation;
         private int queueState;
         private LocalPool ownerPool = pool;
         private object? ownerTenantScope = tenantScope;
@@ -3575,12 +3611,23 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
                 return;
             }
 
-            var reg = cancellationToken.UnsafeRegister(OnQueuedAttemptCancellation, (this.ownerPool, this, this.WorkId));
-            this.cancellation = reg;
+            this.cancellation.Attach(cancellationToken, this);
             if (Interlocked.CompareExchange(ref this.queueState, 1, 0) != 0)
             {
-                reg.Unregister();
+                this.cancellation.Dispose();
             }
+        }
+
+        /// <summary>Unregister without blocking a callback that may need the pool gate.</summary>
+        [ResourcePrimitive]
+        private struct QueueRegistration : IDisposable
+        {
+            private CancellationTokenRegistration value;
+
+            internal void Attach(CancellationToken caller, QueuedAttempt attempt) =>
+                this.value = caller.UnsafeRegister(OnQueuedAttemptCancellation, (attempt.ownerPool, attempt, attempt.WorkId));
+
+            public void Dispose() => this.value.Unregister();
         }
 
         private static void OnQueuedAttemptCancellation(object? state)
@@ -3598,7 +3645,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             int prev = Interlocked.Exchange(ref this.queueState, 2);
             if (prev == 1 && this.CallerRelay is null)
             {
-                this.cancellation.Unregister();
+                this.cancellation.Dispose();
             }
         }
 
@@ -3891,22 +3938,30 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
                 this.Cancel();
             }
+            catch (OperationCanceledException error)
+            {
+                this.FailAttempt(attemptDeadline.Translate(error, "The local handler reached its attempt timeout."), started);
+            }
             catch (Exception failure)
             {
-                bool timedOut = attemptDeadline.IsDeadlineExpired;
-                TimeSpan? elapsed = started.HasValue ? clock.GetElapsedTime(started.Value) : null;
-                this.SetDuration(elapsed);
-                this.SetFailureType(timedOut ? typeof(TimeoutException).FullName : failure.GetType().FullName);
-                ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Failed, elapsed);
-                if (this.Pool.HasTerminalTransitions)
-                {
-                    this.Pool.RecordTerminalTransition(this, LocalWorkState.Failed);
-                }
-
-                this.completion.TrySetException(timedOut
+                this.FailAttempt(attemptDeadline.IsDeadlineExpired
                     ? new TimeoutException("The local handler reached its attempt timeout.", failure)
-                    : failure);
+                    : failure, started);
             }
+        }
+
+        private void FailAttempt(Exception failure, long? started)
+        {
+            TimeSpan? elapsed = started.HasValue ? this.Pool.Clock.GetElapsedTime(started.Value) : null;
+            this.SetDuration(elapsed);
+            this.SetFailureType(failure.GetType().FullName);
+            ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Failed, elapsed);
+            if (this.Pool.HasTerminalTransitions)
+            {
+                this.Pool.RecordTerminalTransition(this, LocalWorkState.Failed);
+            }
+
+            this.completion.TrySetException(failure);
         }
 
         /// <summary>
@@ -3960,6 +4015,10 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
                 var result = await handler(context, request.Input, perAttemptDeadline.Token);
                 perAttemptDeadline.Token.ThrowIfCancellationRequested();
                 return result;
+            }
+            catch (OperationCanceledException error)
+            {
+                throw perAttemptDeadline.Translate(error, "The local handler reached its per-attempt timeout.");
             }
             catch (Exception error) when (perAttemptDeadline.IsDeadlineExpired)
             {

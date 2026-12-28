@@ -491,9 +491,7 @@ internal sealed partial class LocalPool
         internal const int ShardCount = 16;
 
         private readonly LocalPool pool;
-        private readonly CancellationTokenSource signal = new();
-        private readonly CancellationTokenRegistration abortUpstream;
-        private CancellationTokenRegistration upstream;
+        private RelaySignal cancellation;
         private readonly PaddedRelayShard[] shards = new PaddedRelayShard[ShardCount];
         private int rootReferences;
         private int callerCancelled;
@@ -502,56 +500,50 @@ internal sealed partial class LocalPool
         {
             this.pool = pool;
             this.rootReferences = 2;
-            this.abortUpstream = pool.abortSignal.Token.UnsafeRegister(
-                static s =>
-                {
-                    if (s is CallerRelay relay)
-                    {
-                        relay.CancelFromAbort();
-                    }
-                },
-                this);
+            this.cancellation.Initialize(pool.abortSignal.Token, this);
         }
 
         internal CallerRelay(LocalPool pool, CancellationToken caller)
         {
             this.pool = pool;
             this.rootReferences = 1;
-            this.abortUpstream = pool.abortSignal.Token.UnsafeRegister(
-                static s =>
-                {
-                    if (s is CallerRelay relay)
-                    {
-                        relay.CancelFromAbort();
-                    }
-                },
-                this);
-            this.upstream = caller.UnsafeRegister(
-                static s =>
-                {
-                    if (s is CallerRelay relay)
-                    {
-                        relay.CancelFromCaller();
-                    }
-                },
-                this);
+            this.cancellation.Initialize(pool.abortSignal.Token, this);
+            this.cancellation.Attach(caller, this);
         }
 
         internal void BindUpstream(CancellationToken caller)
         {
-            this.upstream = caller.UnsafeRegister(
-                static s =>
-                {
-                    if (s is CallerRelay relay)
-                    {
-                        relay.CancelFromCaller();
-                    }
-                },
-                this);
+            this.cancellation.Attach(caller, this);
             this.ReleaseRoot();
         }
 
-        internal CancellationToken Token => this.signal.Token;
+        /// <summary>The relay retains the linked signal until every shard and synchronous callback has exited.</summary>
+        [ResourcePrimitive]
+        private struct RelaySignal : IDisposable
+        {
+            private CancellationTokenRegistration abortUpstream;
+            private CancellationTokenRegistration upstream;
+
+            internal CancellationTokenSource Source { get; private set; }
+
+            internal void Initialize(CancellationToken abort, CallerRelay relay)
+            {
+                this.Source = new();
+                this.abortUpstream = abort.UnsafeRegister(static state => ((CallerRelay)state!).CancelFromAbort(), relay);
+            }
+
+            internal void Attach(CancellationToken caller, CallerRelay relay) =>
+                this.upstream = caller.UnsafeRegister(static state => ((CallerRelay)state!).CancelFromCaller(), relay);
+
+            public void Dispose()
+            {
+                this.upstream.Unregister();
+                this.abortUpstream.Unregister();
+                this.Source.Dispose();
+            }
+        }
+
+        internal CancellationToken Token => this.cancellation.Source.Token;
 
         internal bool IsCallerCancelled => Volatile.Read(ref this.callerCancelled) != 0;
 
@@ -605,9 +597,7 @@ internal sealed partial class LocalPool
                 return;
             }
 
-            this.upstream.Unregister();
-            this.abortUpstream.Unregister();
-            this.signal.Dispose();
+            this.cancellation.Dispose();
         }
 
         private bool TryRetainForCallback()
@@ -639,7 +629,7 @@ internal sealed partial class LocalPool
 
             using var rootScope = new CallbackRootScope(this);
             Volatile.Write(ref this.callerCancelled, 1);
-            using var cancelScope = new SignalCancelScope(this.signal);
+            using var cancelScope = new SignalCancelScope(this.cancellation.Source);
             this.pool.CancelMatchingQueued(this);
         }
 
@@ -651,7 +641,7 @@ internal sealed partial class LocalPool
             }
 
             using var rootScope = new CallbackRootScope(this);
-            this.signal.Cancel();
+            this.cancellation.Source.Cancel();
         }
 
         [MustScopeResource]

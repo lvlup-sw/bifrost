@@ -9,6 +9,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using Bifrost.Collections;
 using Bifrost.Buffers;
 
 namespace Bifrost.Concurrency;
@@ -795,12 +796,11 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         for (int w = 0; w < wordCount; w++)
         {
             int word = (startWord + w) & wordMask;
-            ulong rotated = BitOperations.RotateRight(Volatile.Read(ref occupancy[word << OccupancyStrideShift]), startBit);
+            ulong snapshot = Volatile.Read(ref occupancy[word << OccupancyStrideShift]);
             int wordBase = word << 6;
 
-            while (rotated != 0)
+            foreach (int bit in BitMask64.SetBitsRotated(snapshot, startBit))
             {
-                int bit = (BitOperations.TrailingZeroCount(rotated) + startBit) & 63;
                 if (TryPopFrom(wordBase + bit, out element, out priority) == SubQueuePopStatus.Success)
                 {
 #if BIFROST_TEST_HOOKS
@@ -808,8 +808,6 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 #endif
                     return true;
                 }
-
-                rotated &= rotated - 1;
             }
         }
 
