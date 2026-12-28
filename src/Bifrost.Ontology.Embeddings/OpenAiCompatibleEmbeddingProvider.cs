@@ -1,5 +1,8 @@
 using System.Net.Http.Json;
+using System.Text;
 using System.Text.Json.Serialization;
+using Bifrost.Buffers;
+using Bifrost.Concurrency;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Bifrost.Ontology.Embeddings;
@@ -115,11 +118,25 @@ public sealed class OpenAiCompatibleEmbeddingProvider : IEmbeddingProvider
         request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", _options.ApiKey);
         request.Content = JsonContent.Create(requestBody, EmbeddingsJsonContext.Default.EmbeddingRequest);
 
-        using var response = await _httpClient.SendAsync(request, cancellationToken);
+        // ResponseHeadersRead ends HttpClient's timer when the headers arrive. Keep that
+        // timeout on the buffered body as well, including chunked and error responses.
+        using var deadline = DeadlineScope.Start(cancellationToken, _httpClient.Timeout);
+        try
+        {
+            using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+            return await ReadResponseAsync(response, deadline.Token);
+        }
+        catch (OperationCanceledException exception)
+        {
+            throw deadline.Translate(exception, "Embedding API request timed out.");
+        }
+    }
 
+    private async Task<EmbeddingData[]> ReadResponseAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
         if (!response.IsSuccessStatusCode)
         {
-            var errorBody = await response.Content.ReadAsStringAsync(cancellationToken);
+            var errorBody = await ReadErrorAsync(response, cancellationToken);
             _logger.LogWarning("Embedding API request failed with status {StatusCode}: {ErrorBody}", (int)response.StatusCode, errorBody);
             throw new HttpRequestException(
                 $"Embedding API request failed with status {(int)response.StatusCode}: {errorBody}",
@@ -127,10 +144,31 @@ public sealed class OpenAiCompatibleEmbeddingProvider : IEmbeddingProvider
                 statusCode: response.StatusCode);
         }
 
-        var result = await response.Content
-            .ReadFromJsonAsync(EmbeddingsJsonContext.Default.EmbeddingResponse, cancellationToken);
-
+        var maxBytes = (int)Math.Min(_httpClient.MaxResponseContentBufferSize, BoundedStreamReader.DefaultMaxBytes);
+        await BoundedStreamReader.BufferContentAsync(response.Content, maxBytes, cancellationToken);
+        var result = await response.Content.ReadFromJsonAsync(EmbeddingsJsonContext.Default.EmbeddingResponse, cancellationToken);
         return result?.Data ?? [];
+    }
+
+    private async Task<string> ReadErrorAsync(HttpResponseMessage response, CancellationToken token)
+    {
+        var content = response.Content;
+        var maxBytes = (int)Math.Min(_httpClient.MaxResponseContentBufferSize, 64 * 1024);
+        try
+        {
+            await using var body = await BoundedStreamReader.OpenContentAsync(content, token, maxBytes);
+            var charset = content.Headers.ContentType?.CharSet;
+            var encoding = string.IsNullOrWhiteSpace(charset) ? Encoding.UTF8 : Encoding.GetEncoding(charset.Trim('"'));
+            using var reader = new StreamReader(body, encoding, detectEncodingFromByteOrderMarks: true, leaveOpen: true);
+            return await reader.ReadToEndAsync(token);
+        }
+        catch (HttpRequestException exception)
+        {
+            throw new HttpRequestException(
+                $"Embedding API request failed with status {(int)response.StatusCode}. The error response could not be read.",
+                exception,
+                response.StatusCode);
+        }
     }
 }
 

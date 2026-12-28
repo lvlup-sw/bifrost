@@ -966,11 +966,13 @@ public sealed class OntologyGraphBuilder
         var hasCompensation = false;
         for (var i = 0; i < actions.Count; i++)
         {
-            if (actions[i].CompensatingActionName is not null)
+            if (actions[i].CompensatingActionName is null)
             {
-                hasCompensation = true;
-                break;
+                continue;
             }
+
+            hasCompensation = true;
+            break;
         }
 
         if (!hasCompensation)
@@ -1232,14 +1234,12 @@ public sealed class OntologyGraphBuilder
         ActionDescriptor action,
         bool materializePredicates)
     {
-        if (proofs.TryGetValue(action, out var existing))
-        {
-            if (!materializePredicates
+        if (proofs.TryGetValue(action, out var existing)
+            && (!materializePredicates
                 || existing.Kind != ActionCalculusProofKernel.KernelProofKind.Closed
-                || (existing.Requirement is not null && existing.EffectiveGuarantee is not null))
-            {
-                return existing;
-            }
+                || (existing.Requirement is not null && existing.EffectiveGuarantee is not null)))
+        {
+            return existing;
         }
 
         var analyzed = session.AnalyzeAction(
@@ -2539,14 +2539,14 @@ public sealed class OntologyGraphBuilder
     {
         resolved = null!;
 
-        if (!objectTypesByDomainAndClrName.TryGetValue((domainName, typeName), out resolved!))
+        if (objectTypesByDomainAndClrName.TryGetValue((domainName, typeName), out resolved!))
         {
-            warnings.Add(
-                $"Workflow '{workflowName}' references unknown {role} type '{typeName}' in domain '{domainName}'; skipping.");
-            return false;
+            return true;
         }
 
-        return true;
+        warnings.Add(
+            $"Workflow '{workflowName}' references unknown {role} type '{typeName}' in domain '{domainName}'; skipping.");
+        return false;
     }
 
     /// <summary>
@@ -2569,15 +2569,7 @@ public sealed class OntologyGraphBuilder
             {
                 await DrainSourceCoreAsync(source, buildersByDomain, cancellationToken);
             }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (OntologyCompositionException)
-            {
-                throw;
-            }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not (OperationCanceledException or OntologyCompositionException))
             {
                 throw new OntologyCompositionException(
                     $"IOntologySource '{source.SourceId}' raised during LoadAsync: {ex.Message}",

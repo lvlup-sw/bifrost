@@ -127,11 +127,13 @@ public sealed class OntologyActionTool
         ActionDescriptor? actionDescriptor = null;
         for (var i = 0; i < objectTypeDescriptor.Actions.Count; i++)
         {
-            if (string.Equals(objectTypeDescriptor.Actions[i].Name, action, StringComparison.Ordinal))
+            if (!string.Equals(objectTypeDescriptor.Actions[i].Name, action, StringComparison.Ordinal))
             {
-                actionDescriptor = objectTypeDescriptor.Actions[i];
-                break;
+                continue;
             }
+
+            actionDescriptor = objectTypeDescriptor.Actions[i];
+            break;
         }
 
         if (actionDescriptor is null)

@@ -55,11 +55,13 @@ public sealed class AuthorityAuthorizationActionDispatcher : IActionDispatcher
         var authorized = false;
         foreach (var granted in context.Principal.GrantedAuthorities)
         {
-            if (lattice.TrySatisfies(granted, descriptor.RequiredAuthority))
+            if (!lattice.TrySatisfies(granted, descriptor.RequiredAuthority))
             {
-                authorized = true;
-                break;
+                continue;
             }
+
+            authorized = true;
+            break;
         }
 
         if (!authorized)

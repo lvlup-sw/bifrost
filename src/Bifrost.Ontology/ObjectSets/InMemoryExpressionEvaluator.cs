@@ -113,17 +113,19 @@ public sealed class InMemoryExpressionEvaluator
                     nameof(graph));
             }
 
-            if (ot.SymbolKey is not null
-                && !_descriptorNameBySymbolKey.TryAdd(ot.SymbolKey, ot.Name))
+            if (ot.SymbolKey is null
+                || _descriptorNameBySymbolKey.TryAdd(ot.SymbolKey, ot.Name))
             {
-                var existingName = _descriptorNameBySymbolKey[ot.SymbolKey];
-                throw new ArgumentException(
-                    $"SymbolKey '{ot.SymbolKey}' is registered for both descriptor '{existingName}' " +
-                    $"and descriptor '{ot.Name}'. InMemoryExpressionEvaluator requires globally unique " +
-                    $"polyglot SymbolKeys so a TargetSymbolKey traversal resolves to exactly one partition. " +
-                    $"Rename one of the registrations' SymbolKey to disambiguate.",
-                    nameof(graph));
+                continue;
             }
+
+            var existingName = _descriptorNameBySymbolKey[ot.SymbolKey];
+            throw new ArgumentException(
+                $"SymbolKey '{ot.SymbolKey}' is registered for both descriptor '{existingName}' " +
+                $"and descriptor '{ot.Name}'. InMemoryExpressionEvaluator requires globally unique " +
+                $"polyglot SymbolKeys so a TargetSymbolKey traversal resolves to exactly one partition. " +
+                $"Rename one of the registrations' SymbolKey to disambiguate.",
+                nameof(graph));
         }
 
         _relationResolver = relationResolver;
@@ -429,11 +431,13 @@ public sealed class InMemoryExpressionEvaluator
         LinkDescriptor? link = null;
         for (var i = 0; i < sourceDescriptor.Links.Count; i++)
         {
-            if (string.Equals(sourceDescriptor.Links[i].Name, traverse.LinkName, StringComparison.Ordinal))
+            if (!string.Equals(sourceDescriptor.Links[i].Name, traverse.LinkName, StringComparison.Ordinal))
             {
-                link = sourceDescriptor.Links[i];
-                break;
+                continue;
             }
+
+            link = sourceDescriptor.Links[i];
+            break;
         }
 
         if (link is null)
@@ -593,13 +597,13 @@ public sealed class InMemoryExpressionEvaluator
             matches++;
         }
 
-        if (matches != 1)
+        if (matches == 1)
         {
-            associationDescriptorName = string.Empty;
-            return false;
+            return true;
         }
 
-        return true;
+        associationDescriptorName = string.Empty;
+        return false;
     }
 
     // Gathers the materialized relation rows for every selected source instance,

@@ -1096,22 +1096,18 @@ internal static partial class ActionCalculusProofKernel
         {
             var pv = p >> 1;
             var slot = varDomainSlots[pv];
-            if (slot >= 0 && (p & 1) == 0 && domainModes[slot] == 3)
+            if (slot >= 0 && (p & 1) == 0 && domainModes[slot] == 3
+                && !PropagateDomainExclusion(p, pv, slot, ref budget, out conflict))
             {
-                if (!PropagateDomainExclusion(p, pv, slot, ref budget, out conflict))
-                {
-                    return false;
-                }
+                return false;
             }
 
             ref var binList = ref binaryWatches[p];
             var count = binList.Count;
-            if (count > 0 && binList.Items is { } items)
+            if (count > 0 && binList.Items is { } items
+                && !PropagateBinaryWatches(p, items, count, ref budget, out conflict))
             {
-                if (!PropagateBinaryWatches(p, items, count, ref budget, out conflict))
-                {
-                    return false;
-                }
+                return false;
             }
 
             conflict = default;

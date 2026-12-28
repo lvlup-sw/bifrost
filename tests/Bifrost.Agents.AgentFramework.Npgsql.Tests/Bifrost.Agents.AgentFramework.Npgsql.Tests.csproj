@@ -28,6 +28,4 @@
     <ProjectReference Include="..\..\src\Bifrost.Durable\Bifrost.Durable.csproj" />
     <ProjectReference Include="..\..\src\Bifrost.Schema.Tool\Bifrost.Schema.Tool.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
-
-  <Import Project="../../src/Shared/Postgres/Consumer.props" />
 </Project>
