@@ -17,6 +17,44 @@ namespace Bifrost.Durable.Tests;
 public sealed class LifecycleAndDrainTests
 {
     [Test]
+    public async Task TrackedLoopOwner_ReclaimsSuccessesAndDrainsPendingWork()
+    {
+        await using var owner = new TrackedLoopOwner();
+        var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        owner.TrackPending(pending.Task);
+        for (int i = 0; i < 200; i++)
+        {
+            owner.TrackPending(Task.CompletedTask);
+        }
+
+        await owner.StartLoop(static _ => Task.CompletedTask);
+        await Assert.That(owner.ActiveLoopCount).IsEqualTo(1);
+        var draining = owner.StopAsync();
+        await Assert.That(draining.IsCompleted).IsFalse();
+        pending.SetResult();
+        await draining;
+        await Assert.That(owner.ActiveLoopCount).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task TrackedLoopOwner_PruningRetainsFaultsForEveryDrain()
+    {
+        await Assert.That(DrainFaultedGenerationAsync).Throws<InvalidOperationException>();
+    }
+
+    private static async Task DrainFaultedGenerationAsync()
+    {
+        await using var owner = new TrackedLoopOwner();
+        owner.TrackPending(Task.FromException(new InvalidOperationException("drain failure")));
+        for (int i = 0; i < 200; i++)
+        {
+            owner.TrackPending(Task.CompletedTask);
+        }
+
+        await Assert.That(owner.StopAsync).Throws<InvalidOperationException>();
+    }
+
+    [Test]
     public async Task TrackedLoopOwner_IncrementsGeneration_AndAwaitsCompletionOnStopAndDispose()
     {
         await using var owner = new TrackedLoopOwner();

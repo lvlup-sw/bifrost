@@ -25,6 +25,7 @@ internal sealed class TrackedLoopOwner : IAsyncDisposable
     private Task stopping = Task.CompletedTask;
     private long generation;
     private bool disposed;
+    private int pruneAt = 16;
 
     /// <summary>Gets the current monotonic lifecycle generation.</summary>
     public long Generation => Volatile.Read(ref this.generation);
@@ -36,7 +37,13 @@ internal sealed class TrackedLoopOwner : IAsyncDisposable
         {
             lock (this.gate)
             {
-                return this.loops.Count;
+                int active = 0;
+                foreach (Task task in this.loops)
+                {
+                    active += task.IsCompleted ? 0 : 1;
+                }
+
+                return active;
             }
         }
     }
@@ -72,8 +79,23 @@ internal sealed class TrackedLoopOwner : IAsyncDisposable
                 CancellationToken.None,
                 TaskCreationOptions.DenyChildAttach,
                 TaskScheduler.Default).Unwrap();
-            this.loops.Add(task);
+            this.AddTask(task);
             return task;
+        }
+    }
+
+    /// <summary>
+    /// Adopts a pending operation started inline by a producer in this generation. The producer
+    /// owns its cancellation or completion signal and must release it before draining the owner.
+    /// </summary>
+    public void TrackPending(Task task)
+    {
+        ArgumentNullException.ThrowIfNull(task);
+        lock (this.gate)
+        {
+            ObjectDisposedException.ThrowIf(this.disposed, this);
+            _ = this.GetGenerationToken(default);
+            this.AddTask(task);
         }
     }
 
@@ -95,6 +117,21 @@ internal sealed class TrackedLoopOwner : IAsyncDisposable
             this.disposed = true;
             return new ValueTask(this.StopGeneration());
         }
+    }
+
+    /// <summary>
+    /// Reclaim successful operations during admission. Retain faults and cancellations for the drain.
+    /// Grow the scan interval with the active set to keep bulk admission linear.
+    /// </summary>
+    private void AddTask(Task task)
+    {
+        if (this.loops.Count >= this.pruneAt)
+        {
+            this.loops.RemoveAll(static loop => loop.IsCompletedSuccessfully);
+            this.pruneAt = Math.Max(16, this.loops.Count * 2);
+        }
+
+        this.loops.Add(task);
     }
 
     private CancellationToken GetGenerationToken(CancellationToken outerCancellation)
@@ -127,6 +164,7 @@ internal sealed class TrackedLoopOwner : IAsyncDisposable
         this.loops.Add(this.stopping);
         var snapshot = this.loops.ToArray();
         this.loops.Clear();
+        this.pruneAt = 16;
         this.stopping = CancelAndDrainAsync(source, snapshot);
         return this.stopping;
     }
