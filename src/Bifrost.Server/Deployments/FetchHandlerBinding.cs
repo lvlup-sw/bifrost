@@ -181,6 +181,6 @@ public sealed class FetchHandlerBinding
                 job.RequestSchemaDigest, job.ResultSchemaId, job.ResultSchemaDigest]);
         }
 
-        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\0', fields))));
+        return Utf8Sha256.HexLower(string.Join('\0', fields));
     }
 }

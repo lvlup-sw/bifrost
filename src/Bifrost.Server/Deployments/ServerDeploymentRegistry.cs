@@ -9,12 +9,13 @@ using System.Data;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Bifrost.Concurrency;
 using Bifrost.Buffers;
+using Bifrost.Collections;
+using Bifrost.Concurrency;
+using Bifrost.Conventions;
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
@@ -282,7 +283,8 @@ public sealed class ServerDeploymentRegistry : IDisposable
     private readonly Dictionary<(string Tenant, string Key), long> negativeKeys = new();
     private readonly Dictionary<string, long> tenantSyncGenerations = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<(string Name, int Version), string> versionedKeys = new();
-    private readonly SemaphoreSlim syncConnGate = new(1, 1);
+    private readonly AsyncMutex syncConnGate = new();
+    private int fingerprintUsers = 1;
     private readonly Lock wakeScopeGate = new();
     private PostgresWakeNotifier.ListenerScope wakeListenerScope;
     private bool wakeScopeAcquired;
@@ -378,12 +380,14 @@ public sealed class ServerDeploymentRegistry : IDisposable
             (hydratedTenants ??= new HashSet<string>(StringComparer.Ordinal)).Add(tenant);
         }
 
-        if (hydratedTenants is not null)
+        if (hydratedTenants is null)
         {
-            foreach (string hydratedTenant in hydratedTenants)
-            {
-                this.RebuildTenantActiveJobEndpoints(hydratedTenant);
-            }
+            return;
+        }
+
+        foreach (string hydratedTenant in hydratedTenants)
+        {
+            this.RebuildTenantActiveJobEndpoints(hydratedTenant);
         }
     }
 
@@ -480,32 +484,11 @@ public sealed class ServerDeploymentRegistry : IDisposable
                 .Text(manifestJson)
                 .Text(schemasJson);
 
-            bool exists = false;
-            string? existingUri = null;
-            string? existingDigest = null;
-            DateTimeOffset existingAt = default;
-            bool sameMetadata = false;
-            string? persistedName = null;
-            string? persistedManifestJson = null;
-            string? persistedSchemasJson = null;
-            await using (var reader = await existingCmd.ExecuteReaderAsync(cancellationToken))
+            if (await ReadDeploymentAsync(existingCmd, cancellationToken) is { } stored)
             {
-                if (await reader.ReadAsync(cancellationToken))
-                {
-                    exists = true;
-                    existingUri = reader.GetString(0);
-                    existingDigest = reader.GetString(1);
-                    draining = reader.GetBoolean(2);
-                    existingAt = await reader.GetFieldValueAsync<DateTimeOffset>(3, cancellationToken);
-                    sameMetadata = reader.GetBoolean(4);
-                    persistedName = reader.GetString(5);
-                    persistedManifestJson = reader.GetString(6);
-                    persistedSchemasJson = reader.GetString(7);
-                }
-            }
-
-            if (exists)
-            {
+                string existingUri = stored.BaseUri;
+                string existingDigest = stored.Digest;
+                draining = stored.Draining;
                 if (!string.Equals(existingUri, normalizedBaseUri, StringComparison.Ordinal) ||
                     !string.Equals(existingDigest, combinedDigest, StringComparison.Ordinal))
                 {
@@ -513,25 +496,14 @@ public sealed class ServerDeploymentRegistry : IDisposable
                         $"Deployment '{deploymentId}' is immutable and is already bound to '{existingUri}' (digest {existingDigest?[..12]}). Mint a new deployment ID for a new rollout.");
                 }
 
-                if (!sameMetadata)
+                if (!stored.SameMetadata)
                 {
                     throw new DeploymentConflictException(
                         $"Deployment '{deploymentId}' is immutable and already advertises a different manifest or state schema set. Mint a new deployment ID for a new rollout.");
                 }
 
-                registeredAt = existingAt;
-                if (persistedName is not null && persistedManifestJson is not null && persistedSchemasJson is not null)
-                {
-                    var loadedManifest = JsonSerializer.Deserialize<HandlerDiscoveryManifestV1>(persistedManifestJson, WireOptions);
-                    if (loadedManifest is not null)
-                    {
-                        activatedName = persistedName;
-                        activatedManifest = loadedManifest;
-                        activatedServices = CompileAllServices(loadedManifest.ServiceDefinitionsJson, out _);
-                        activatedSchemas = JsonSerializer.Deserialize<Dictionary<string, int>>(persistedSchemasJson, WireOptions)
-                            ?? effectiveSchemas;
-                    }
-                }
+                registeredAt = stored.RegisteredAt;
+                RestoreDeployment(effectiveSchemas, stored, ref activatedName, ref activatedManifest, ref activatedServices, ref activatedSchemas);
             }
             else
             {
@@ -591,7 +563,41 @@ public sealed class ServerDeploymentRegistry : IDisposable
 
         this.wakeNotifier?.PulseLocal(GetDeploymentWakeKey(tenant));
         return (await this.GetDeploymentStatusAsync(tenant, deploymentId, cancellationToken))!;
+
+        static async ValueTask<StoredDeployment?> ReadDeploymentAsync(NpgsqlCommand command, CancellationToken token)
+        {
+            await using var reader = await command.ExecuteReaderAsync(token);
+            if (!await reader.ReadAsync(token)) return null;
+            return new StoredDeployment(reader.GetString(0), reader.GetString(1), reader.GetBoolean(2),
+                await reader.GetFieldValueAsync<DateTimeOffset>(3, token), reader.GetBoolean(4),
+                reader.GetString(5), reader.GetString(6), reader.GetString(7));
+        }
+
+        static void RestoreDeployment(
+            Dictionary<string, int> effectiveSchemas,
+            StoredDeployment stored,
+            ref string activatedName,
+            ref HandlerDiscoveryManifestV1 activatedManifest,
+            ref IReadOnlyList<CompiledService> activatedServices,
+            ref Dictionary<string, int> activatedSchemas)
+        {
+            var loadedManifest = JsonSerializer.Deserialize<HandlerDiscoveryManifestV1>(stored.ManifestJson, WireOptions);
+            if (loadedManifest is null)
+            {
+                return;
+            }
+
+            activatedName = stored.Name;
+            activatedManifest = loadedManifest;
+            activatedServices = CompileAllServices(loadedManifest.ServiceDefinitionsJson, out _);
+            activatedSchemas = JsonSerializer.Deserialize<Dictionary<string, int>>(stored.SchemasJson, WireOptions)
+                ?? effectiveSchemas;
+        }
     }
+
+    private sealed record StoredDeployment(
+        string BaseUri, string Digest, bool Draining, DateTimeOffset RegisteredAt,
+        bool SameMetadata, string Name, string ManifestJson, string SchemasJson);
 
     /// <summary>Marks an immutable deployment as draining so new starts route away while in-flight pinned runs finish.</summary>
     /// <param name="tenant">The authorized tenant.</param>
@@ -779,6 +785,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
             return;
         }
 
+        using var owner = new FingerprintUse(this, releaseOwner: true);
         lock (this.routingGate)
         {
             this.tenantCleanSync.Clear();
@@ -808,19 +815,14 @@ public sealed class ServerDeploymentRegistry : IDisposable
             this.discoveryClient.Dispose();
         }
 
-        if (this.syncConnGate.Wait(TimeSpan.FromSeconds(2)))
+        using var deadline = DeadlineScope.Start(CancellationToken.None, TimeSpan.FromSeconds(2));
+        try
         {
-            try
-            {
-                this.retainedFingerprintCmd?.Dispose();
-                this.retainedFingerprintCmd = null;
-                this.retainedSyncConn?.Dispose();
-                this.retainedSyncConn = null;
-            }
-            finally
-            {
-                this.syncConnGate.Release();
-            }
+            using var drained = this.syncConnGate.AcquireSynchronously(deadline.Token);
+        }
+        catch (OperationCanceledException error)
+        {
+            if (deadline.Translate(error) is not TimeoutException) throw;
         }
     }
 
@@ -879,14 +881,24 @@ public sealed class ServerDeploymentRegistry : IDisposable
             if (!this.IsNegativeEntryFresh(tenant, negativeKey))
             {
                 await this.SyncTenantFromDatabaseAsync(tenant, cancellationToken);
-                if (!this.HasCachedJobTarget(tenant, jobName, jobVersion, deploymentOverride))
-                {
-                    this.RecordNegativeEntry(tenant, negativeKey);
-                }
+                RecordMissIfUnavailable(tenant, jobName, jobVersion, deploymentOverride, negativeKey);
             }
         }
 
         return this.TryResolveJobDeploymentForNewStart(tenant, jobName, jobVersion, deploymentOverride);
+
+        void RecordMissIfUnavailable(
+            string tenant,
+            string jobName,
+            int jobVersion,
+            string? deploymentOverride,
+            string negativeKey)
+        {
+            if (!this.HasCachedJobTarget(tenant, jobName, jobVersion, deploymentOverride))
+            {
+                this.RecordNegativeEntry(tenant, negativeKey);
+            }
+        }
     }
 
     /// <summary>Persist the selected binding with the grant so losing its registry row cannot enable fallback.</summary>
@@ -1077,32 +1089,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
         {
             for (int i = candidates.Count - 1; i >= 0; i--)
             {
-                if (!this.byId.TryGetValue((tenant, candidates[i]), out var candidate) ||
-                    !candidate.ServedJobs.Contains(jobKey))
-                {
-                    continue;
-                }
-
-                served = true;
-                if (!candidate.Contracts.TryGetValue(jobKey, out var stated) || stated != pinned)
-                {
-                    continue;
-                }
-
-                if (!candidate.Draining)
-                {
-                    if (IsNewerDeployment(candidate, bestReady))
-                    {
-                        bestReady = candidate;
-                    }
-
-                    continue;
-                }
-
-                if (IsNewerDeployment(candidate, bestDraining))
-                {
-                    bestDraining = candidate;
-                }
+                ConsiderServingDeployment(tenant, jobKey, pinned, ref bestReady, ref bestDraining, candidates, i, ref served);
             }
         }
 
@@ -1112,6 +1099,46 @@ public sealed class ServerDeploymentRegistry : IDisposable
         }
 
         return (JobRoute?)bestDraining?.OtherRoute ?? (served ? JobRoute.Refused.ContractMismatch : JobRoute.Refused.NoDeployment);
+
+        void ConsiderServingDeployment(
+            string tenant,
+            string jobKey,
+            JobContract pinned,
+            ref CachedDeployment? bestReady,
+            ref CachedDeployment? bestDraining,
+            List<string> candidates,
+            int i,
+            ref bool served)
+        {
+            if (!this.byId.TryGetValue((tenant, candidates[i]), out var candidate) ||
+                !candidate.ServedJobs.Contains(jobKey))
+            {
+                return;
+            }
+
+            served = true;
+            if (!candidate.Contracts.TryGetValue(jobKey, out var stated) || stated != pinned)
+            {
+                return;
+            }
+
+            if (!candidate.Draining)
+            {
+                if (IsNewerDeployment(candidate, bestReady))
+                {
+                    bestReady = candidate;
+                }
+
+                return;
+            }
+
+            if (!IsNewerDeployment(candidate, bestDraining))
+            {
+                return;
+            }
+
+            bestDraining = candidate;
+        }
     }
 
     private bool IsNegativeEntryFresh(string tenant, string key)
@@ -1183,15 +1210,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
         {
             if (this.tenantRefreshes.TryGetValue(tenant, out var activeState) && activeState.Active)
             {
-                if (activeState.Collecting)
-                {
-                    waiterTcs = activeState.ActiveGeneration!;
-                }
-                else
-                {
-                    waiterTcs = activeState.NextGeneration
-                        ??= new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                }
+                UpdateWaiterTcs(activeState, out waiterTcs);
             }
             else
             {
@@ -1212,6 +1231,19 @@ public sealed class ServerDeploymentRegistry : IDisposable
         }
 
         return waiterTcs.Task.WaitAsync(cancellationToken);
+
+        static void UpdateWaiterTcs(TenantRefreshState activeState, out TaskCompletionSource<bool> waiterTcs)
+        {
+            if (activeState.Collecting)
+            {
+                waiterTcs = activeState.ActiveGeneration!;
+            }
+            else
+            {
+                waiterTcs = activeState.NextGeneration
+                    ??= new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+        }
     }
 
     // Publish the refresh state before waking a resolver. Otherwise its
@@ -1242,6 +1274,23 @@ public sealed class ServerDeploymentRegistry : IDisposable
             }
 
             bool repeat;
+            AdvanceRefreshGeneration(tenant, state, out repeat);
+
+            if (failure is null)
+            {
+                currentTcs.TrySetResult(true);
+            }
+            else
+            {
+                currentTcs.TrySetException(failure);
+                _ = currentTcs.Task.Exception;
+            }
+
+            if (!repeat) return;
+        }
+
+        void AdvanceRefreshGeneration(string tenant, TenantRefreshState state, out bool repeat)
+        {
             lock (this.refreshGate)
             {
                 if (state.NextGeneration is { } nextGen)
@@ -1258,18 +1307,6 @@ public sealed class ServerDeploymentRegistry : IDisposable
                     repeat = false;
                 }
             }
-
-            if (failure is null)
-            {
-                currentTcs.TrySetResult(true);
-            }
-            else
-            {
-                currentTcs.TrySetException(failure);
-                _ = currentTcs.Task.Exception;
-            }
-
-            if (!repeat) return;
         }
     }
 
@@ -1331,34 +1368,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
             await using var reader = await headCmd.ExecuteReaderAsync(CancellationToken.None);
             while (await reader.ReadAsync(CancellationToken.None))
             {
-                string depId = reader.GetString(0);
-                bool draining = reader.GetBoolean(1);
-                long rowHash = reader.GetInt64(2);
-                rowCount++;
-                xorHash ^= rowHash;
-                lock (this.routingGate)
-                {
-                    if (this.quarantined.ContainsKey((tenant, depId)))
-                    {
-                        continue;
-                    }
-
-                    if (this.byId.TryGetValue((tenant, depId), out var cached))
-                    {
-                        if (draining && !cached.Draining)
-                        {
-                            this.drainedIds.Add((tenant, depId));
-                            this.byId[(tenant, depId)] = cached with { Draining = true };
-                            this.dirtyEndpointTenants.Add(tenant);
-                            stateChanged = true;
-                        }
-                    }
-                    else
-                    {
-                        (missingIds ??= []).Add(depId);
-                        stateChanged = true;
-                    }
-                }
+                ApplyTenantSnapshotRow(tenant, ref missingIds, ref rowCount, ref xorHash, reader, ref stateChanged);
             }
         }
 
@@ -1411,19 +1421,64 @@ public sealed class ServerDeploymentRegistry : IDisposable
             this.RebuildTenantActiveJobEndpoints(tenant);
         }
 
-        if (loadedAllMissing)
+        if (!loadedAllMissing)
         {
-            long snapshotFingerprint = (rowCount << 48) ^ xorHash;
-            long syncedTicks = this.TimestampProvider();
+            return;
+        }
+
+        long snapshotFingerprint = (rowCount << 48) ^ xorHash;
+        long syncedTicks = this.TimestampProvider();
+        lock (this.routingGate)
+        {
+            this.tenantDbFingerprints[tenant] = snapshotFingerprint;
+            this.RecordCompletedTenantSyncLocked(
+                tenant,
+                syncedTicks,
+                preSyncListening,
+                preSyncWakeEpoch,
+                preSyncLocalEpoch);
+        }
+
+        void ApplyTenantSnapshotRow(
+            string tenant,
+            ref List<string>? missingIds,
+            ref long rowCount,
+            ref long xorHash,
+            NpgsqlDataReader reader,
+            ref bool stateChanged)
+        {
+            string depId = reader.GetString(0);
+            bool draining = reader.GetBoolean(1);
+            long rowHash = reader.GetInt64(2);
+            rowCount++;
+            xorHash ^= rowHash;
             lock (this.routingGate)
             {
-                this.tenantDbFingerprints[tenant] = snapshotFingerprint;
-                this.RecordCompletedTenantSyncLocked(
-                    tenant,
-                    syncedTicks,
-                    preSyncListening,
-                    preSyncWakeEpoch,
-                    preSyncLocalEpoch);
+                if (this.quarantined.ContainsKey((tenant, depId)))
+                {
+                    return;
+                }
+
+                UpdateKnownDeployment(tenant, ref missingIds, depId, draining, ref stateChanged);
+            }
+
+            void UpdateKnownDeployment(string tenant, ref List<string>? missingIds, string depId, bool draining, ref bool stateChanged)
+            {
+                if (this.byId.TryGetValue((tenant, depId), out var cached))
+                {
+                    if (draining && !cached.Draining)
+                    {
+                        this.drainedIds.Add((tenant, depId));
+                        this.byId[(tenant, depId)] = cached with { Draining = true };
+                        this.dirtyEndpointTenants.Add(tenant);
+                        stateChanged = true;
+                    }
+                }
+                else
+                {
+                    (missingIds ??= []).Add(depId);
+                    stateChanged = true;
+                }
             }
         }
     }
@@ -1435,6 +1490,11 @@ public sealed class ServerDeploymentRegistry : IDisposable
         Interlocked.Increment(ref this.endpointRebuildCount);
         lock (this.routingGate)
         {
+            UpdateLockedState(tenant);
+        }
+
+        void UpdateLockedState(string tenant)
+        {
             foreach (var ((jobTenant, jobKey), candidates) in this.jobDeployments)
             {
                 if (!string.Equals(jobTenant, tenant, StringComparison.Ordinal))
@@ -1444,11 +1504,13 @@ public sealed class ServerDeploymentRegistry : IDisposable
 
                 for (int i = candidates.Count - 1; i >= 0; i--)
                 {
-                    if (this.byId.TryGetValue((tenant, candidates[i]), out var dep) && !dep.Draining)
+                    if (!this.byId.TryGetValue((tenant, candidates[i]), out var dep) || dep.Draining)
                     {
-                        this.endpointRegistry.RegisterJob(tenant, jobKey, dep.BaseUri);
-                        break;
+                        continue;
                     }
+
+                    this.endpointRegistry.RegisterJob(tenant, jobKey, dep.BaseUri);
+                    break;
                 }
             }
 
@@ -1470,45 +1532,30 @@ public sealed class ServerDeploymentRegistry : IDisposable
         {
             if (!string.IsNullOrWhiteSpace(deploymentOverride))
             {
-                if (this.byId.TryGetValue((tenant, deploymentOverride), out var explicitDep))
-                {
-                    if (explicitDep.Draining)
-                    {
-                        throw new DeploymentConflictException(
-                            $"Deployment '{deploymentOverride}' is draining and does not accept new workflow activations.");
-                    }
-
-                    explicitDep.Workflows.TryGetValue(wfKey, out transitionTable);
-                    deploymentId = explicitDep.DeploymentId;
-                    graphDigest = explicitDep.GraphDigest;
-                    return true;
-                }
-
-                deploymentId = string.Empty;
-                graphDigest = string.Empty;
-                transitionTable = null;
-                return false;
+                return ResolveExplicitDeployment(tenant, deploymentOverride, wfKey, out deploymentId, out graphDigest, out transitionTable);
             }
 
-            if (this.workflowDeployments.TryGetValue((tenant, wfKey), out var candidates))
+            IReadOnlyList<string> candidates = this.workflowDeployments.TryGetValue((tenant, wfKey), out var registered)
+                ? registered
+                : Array.Empty<string>();
+            for (int i = candidates.Count - 1; i >= 0; i--)
             {
-                for (int i = candidates.Count - 1; i >= 0; i--)
+                string candidateId = candidates[i];
+                if (!this.byId.TryGetValue((tenant, candidateId), out var dep) || dep.Draining)
                 {
-                    string candidateId = candidates[i];
-                    if (this.byId.TryGetValue((tenant, candidateId), out var dep) && !dep.Draining)
-                    {
-                        dep.Workflows.TryGetValue(wfKey, out transitionTable);
-                        deploymentId = dep.DeploymentId;
-                        graphDigest = dep.GraphDigest;
-                        return true;
-                    }
+                    continue;
                 }
 
-                if (candidates.Count > 0)
-                {
-                    throw new DeploymentConflictException(
-                        $"All registered deployments for workflow '{wfKey}' in tenant '{tenant}' are currently draining.");
-                }
+                dep.Workflows.TryGetValue(wfKey, out transitionTable);
+                deploymentId = dep.DeploymentId;
+                graphDigest = dep.GraphDigest;
+                return true;
+            }
+
+            if (candidates.Count > 0)
+            {
+                throw new DeploymentConflictException(
+                    $"All registered deployments for workflow '{wfKey}' in tenant '{tenant}' are currently draining.");
             }
         }
 
@@ -1516,6 +1563,34 @@ public sealed class ServerDeploymentRegistry : IDisposable
         graphDigest = string.Empty;
         transitionTable = null;
         return false;
+
+        bool ResolveExplicitDeployment(
+            string tenant,
+            string deploymentOverride,
+            string wfKey,
+            out string deploymentId,
+            out string graphDigest,
+            out WorkflowTransitionTable? transitionTable)
+        {
+            if (this.byId.TryGetValue((tenant, deploymentOverride), out var explicitDep))
+            {
+                if (explicitDep.Draining)
+                {
+                    throw new DeploymentConflictException(
+                        $"Deployment '{deploymentOverride}' is draining and does not accept new workflow activations.");
+                }
+
+                explicitDep.Workflows.TryGetValue(wfKey, out transitionTable);
+                deploymentId = explicitDep.DeploymentId;
+                graphDigest = explicitDep.GraphDigest;
+                return true;
+            }
+
+            deploymentId = string.Empty;
+            graphDigest = string.Empty;
+            transitionTable = null;
+            return false;
+        }
     }
 
     internal string? TryResolveJobDeploymentForNewStart(string tenant, string jobName, int jobVersion, string? deploymentOverride)
@@ -1525,47 +1600,13 @@ public sealed class ServerDeploymentRegistry : IDisposable
         {
             if (!string.IsNullOrWhiteSpace(deploymentOverride))
             {
-                if (this.quarantined.ContainsKey((tenant, deploymentOverride)))
-                {
-                    throw new DeploymentConflictException(
-                        $"Deployment '{deploymentOverride}' is quarantined and does not accept new job admissions.");
-                }
-
-                if (this.byId.TryGetValue((tenant, deploymentOverride), out var explicitDep))
-                {
-                    if (explicitDep.Draining)
-                    {
-                        throw new DeploymentConflictException(
-                            $"Deployment '{deploymentOverride}' is draining and does not accept new job admissions.");
-                    }
-
-                    if (this.FetchHandler?.Matches(explicitDep.BaseUri) == true && !explicitDep.Contracts.ContainsKey(jobKey))
-                    {
-                        throw new DeploymentConflictException(
-                            $"Fetch deployment '{deploymentOverride}' does not serve job '{jobKey}'.");
-                    }
-                }
-                else if (this.FetchHandler?.Tenant == tenant)
-                {
-                    throw new DeploymentConflictException(
-                        $"Deployment '{deploymentOverride}' is not registered for tenant '{tenant}'.");
-                }
-
-                return deploymentOverride;
+                return ResolvePinnedJob(tenant, deploymentOverride, jobKey);
             }
 
             if (this.jobDeployments.TryGetValue((tenant, jobKey), out var candidates))
             {
                 CachedDeployment? best = null;
-                for (int i = candidates.Count - 1; i >= 0; i--)
-                {
-                    string candidateId = candidates[i];
-                    if (this.byId.TryGetValue((tenant, candidateId), out var dep) && !dep.Draining &&
-                        IsNewerDeployment(dep, best))
-                    {
-                        best = dep;
-                    }
-                }
+                FindNewestReadyDeployment(tenant, candidates, ref best);
 
                 if (best is not null)
                 {
@@ -1581,6 +1622,50 @@ public sealed class ServerDeploymentRegistry : IDisposable
         }
 
         return deploymentOverride;
+
+        string? ResolvePinnedJob(string tenant, string deploymentOverride, string jobKey)
+        {
+            if (this.quarantined.ContainsKey((tenant, deploymentOverride)))
+            {
+                throw new DeploymentConflictException(
+                    $"Deployment '{deploymentOverride}' is quarantined and does not accept new job admissions.");
+            }
+
+            if (this.byId.TryGetValue((tenant, deploymentOverride), out var explicitDep))
+            {
+                if (explicitDep.Draining)
+                {
+                    throw new DeploymentConflictException(
+                        $"Deployment '{deploymentOverride}' is draining and does not accept new job admissions.");
+                }
+
+                if (this.FetchHandler?.Matches(explicitDep.BaseUri) == true && !explicitDep.Contracts.ContainsKey(jobKey))
+                {
+                    throw new DeploymentConflictException(
+                        $"Fetch deployment '{deploymentOverride}' does not serve job '{jobKey}'.");
+                }
+            }
+            else if (this.FetchHandler?.Tenant == tenant)
+            {
+                throw new DeploymentConflictException(
+                    $"Deployment '{deploymentOverride}' is not registered for tenant '{tenant}'.");
+            }
+
+            return deploymentOverride;
+        }
+
+        void FindNewestReadyDeployment(string tenant, List<string> candidates, ref CachedDeployment? best)
+        {
+            for (int i = candidates.Count - 1; i >= 0; i--)
+            {
+                string candidateId = candidates[i];
+                if (this.byId.TryGetValue((tenant, candidateId), out var dep) && !dep.Draining &&
+                    IsNewerDeployment(dep, best))
+                {
+                    best = dep;
+                }
+            }
+        }
     }
 
     internal (string DeploymentId, string GraphDigest, int TargetSchemaVersion) ValidateMigrationTarget(
@@ -1751,10 +1836,12 @@ public sealed class ServerDeploymentRegistry : IDisposable
         {
             for (int i = 0; i < statuses.Count; i++)
             {
-                if (statuses[i].IsSafeToRetire && this.BlocksRetirementLocked(tenant, statuses[i].DeploymentId, positions, programContracts))
+                if (!statuses[i].IsSafeToRetire || !this.BlocksRetirementLocked(tenant, statuses[i].DeploymentId, positions, programContracts))
                 {
-                    statuses[i] = statuses[i] with { IsSafeToRetire = false };
+                    continue;
                 }
+
+                statuses[i] = statuses[i] with { IsSafeToRetire = false };
             }
         }
     }
@@ -1806,23 +1893,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
                     return true;
                 }
 
-                if (resolvedProgram.Contracts.Count == 0)
-                {
-                    continue;
-                }
-
-                var table = resolvedProgram.Program.Table(position.WorkflowName, position.WorkflowVersion);
-                foreach (string jobKey in ReachableJobs(table, resolvedProgram.Contracts.Keys, position.Node, isPublishedProgram: true))
-                {
-                    if (retiring.ServedJobs.Contains(jobKey) &&
-                        resolvedProgram.Contracts.TryGetValue(jobKey, out var pinned) &&
-                        retiring.Contracts.TryGetValue(jobKey, out var retiringPinned) &&
-                        retiringPinned == pinned &&
-                        !this.HasOtherServingDeploymentLocked(tenant, jobKey, pinned, deploymentId))
-                    {
-                        return true;
-                    }
-                }
+                if (this.RequiresProgramDeploymentLocked(tenant, retiring, position, resolvedProgram)) return true;
 
                 continue;
             }
@@ -1845,6 +1916,26 @@ public sealed class ServerDeploymentRegistry : IDisposable
                 {
                     return true;
                 }
+            }
+        }
+
+        return false;
+    }
+
+    private bool RequiresProgramDeploymentLocked(
+        string tenant, CachedDeployment retiring, RunPosition position, PinnedProgramContracts resolvedProgram)
+    {
+        if (resolvedProgram.Contracts.Count == 0) return false;
+        var table = resolvedProgram.Program.Table(position.WorkflowName, position.WorkflowVersion);
+        foreach (string jobKey in ReachableJobs(table, resolvedProgram.Contracts.Keys, position.Node, isPublishedProgram: true))
+        {
+            if (retiring.ServedJobs.Contains(jobKey) &&
+                resolvedProgram.Contracts.TryGetValue(jobKey, out var pinned) &&
+                retiring.Contracts.TryGetValue(jobKey, out var retiringPinned) &&
+                retiringPinned == pinned &&
+                !this.HasOtherServingDeploymentLocked(tenant, jobKey, pinned, retiring.DeploymentId))
+            {
+                return true;
             }
         }
 
@@ -1902,12 +1993,11 @@ public sealed class ServerDeploymentRegistry : IDisposable
             }
         }
 
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        var pending = new Stack<string>();
-        pending.Push(start);
-        while (pending.TryPop(out string? key))
+        using var pending = BoundedGraphWalk<string>.Create(StringComparer.Ordinal, maxVisited: table.Nodes.Count);
+        pending.TryEnqueue(start);
+        while (pending.TryPopDfs(out string key))
         {
-            if (!seen.Add(key) || !table.Nodes.TryGetValue(key, out var node))
+            if (!table.Nodes.TryGetValue(key, out var node))
             {
                 continue;
             }
@@ -1923,10 +2013,12 @@ public sealed class ServerDeploymentRegistry : IDisposable
 
             foreach (var edge in node.Edges)
             {
-                if (edge.Target is { } target)
+                if (edge.Target is not { } target || !table.Nodes.ContainsKey(target))
                 {
-                    pending.Push(target);
+                    continue;
                 }
+
+                pending.TryEnqueue(target);
             }
         }
 
@@ -2022,7 +2114,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
                 .Append(contract.ResultSchemaId).Append('\n').Append(contract.ResultSchemaDigest).Append('\n');
         }
 
-        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())));
+        return Utf8Sha256.HexLower(text.ToString());
     }
 
     /// <summary>
@@ -2058,17 +2150,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
         while (await reader.ReadAsync(cancellationToken))
         {
             string other = reader.GetString(0);
-            HandlerJobContractV1[]? stated;
-            try
-            {
-                stated = JsonSerializer.Deserialize<HandlerJobContractV1[]>(reader.GetString(1), WireOptions);
-            }
-            catch (JsonException)
-            {
-                continue;
-            }
-
-            foreach (var theirs in stated ?? [])
+            foreach (var theirs in ReadStoredContracts(reader.GetString(1)))
             {
                 string jobKey = FormatVersionedKey(theirs.JobName, theirs.JobVersion);
                 if (contracts.TryGetValue(jobKey, out var mine) &&
@@ -2077,6 +2159,18 @@ public sealed class ServerDeploymentRegistry : IDisposable
                     throw new DeploymentPreflightException(
                         $"The job contract of '{jobKey}' does not match the contract of deployment '{other}': request schema '{mine.RequestSchemaId}' digest {mine.RequestSchemaDigest} against '{theirs.RequestSchemaId}' digest {theirs.RequestSchemaDigest}, result schema '{mine.ResultSchemaId}' digest {mine.ResultSchemaDigest} against '{theirs.ResultSchemaId}' digest {theirs.ResultSchemaDigest}.");
                 }
+            }
+        }
+
+        static HandlerJobContractV1[] ReadStoredContracts(string json)
+        {
+            try
+            {
+                return JsonSerializer.Deserialize<HandlerJobContractV1[]>(json, WireOptions) ?? [];
+            }
+            catch (JsonException)
+            {
+                return [];
             }
         }
     }
@@ -2147,6 +2241,23 @@ public sealed class ServerDeploymentRegistry : IDisposable
         var compiled = new List<CompiledService>(serviceJsons.Count);
         for (int i = 0; i < serviceJsons.Count; i++)
         {
+            CompileService(serviceJsons, compiled, i);
+        }
+
+        if (compiled.Count == 1)
+        {
+            combinedDigest = compiled[0].Digest;
+        }
+        else
+        {
+            string joined = string.Join("\n", compiled.Select(c => c.Digest).Order(StringComparer.Ordinal));
+            combinedDigest = Utf8Sha256.HexLower(joined);
+        }
+
+        return compiled;
+
+        static void CompileService(IReadOnlyList<string> serviceJsons, List<CompiledService> compiled, int i)
+        {
             var result = ServiceCompiler.CompileJson(serviceJsons[i]);
             if (!result.IsSuccess || result.Service is null)
             {
@@ -2161,19 +2272,6 @@ public sealed class ServerDeploymentRegistry : IDisposable
 
             compiled.Add(result.Service);
         }
-
-        if (compiled.Count == 1)
-        {
-            combinedDigest = compiled[0].Digest;
-        }
-        else
-        {
-            string joined = string.Join("\n", compiled.Select(c => c.Digest).Order(StringComparer.Ordinal));
-            byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(joined));
-            combinedDigest = Convert.ToHexStringLower(hash);
-        }
-
-        return compiled;
     }
 
     private static Dictionary<(string SchemaId, int FromVersion), int> ValidateUpcasterGraph(
@@ -2221,10 +2319,12 @@ public sealed class ServerDeploymentRegistry : IDisposable
         {
             foreach (var upcaster in upcasters)
             {
-                if (!versions.TryGetValue(upcaster.SchemaId, out int current) || upcaster.ToVersion > current)
+                if (versions.TryGetValue(upcaster.SchemaId, out int current) && upcaster.ToVersion <= current)
                 {
-                    versions[upcaster.SchemaId] = upcaster.ToVersion;
+                    continue;
                 }
+
+                versions[upcaster.SchemaId] = upcaster.ToVersion;
             }
         }
 
@@ -2355,14 +2455,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
             await using var reader = await depCmd.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
-                var map = JsonSerializer.Deserialize<Dictionary<string, int>>(reader.GetString(0), WireOptions);
-                if (map is not null)
-                {
-                    foreach (var kv in map)
-                    {
-                        priorVersions.Add((kv.Key, kv.Value));
-                    }
-                }
+                CollectPriorVersions(priorVersions, reader);
             }
         }
 
@@ -2387,10 +2480,12 @@ public sealed class ServerDeploymentRegistry : IDisposable
             await using var reader = await runCmd.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
-                if (!PgRowReader.Over(reader).IsNull(0) && !PgRowReader.Over(reader).IsNull(1))
+                if (PgRowReader.Over(reader).IsNull(0) || PgRowReader.Over(reader).IsNull(1))
                 {
-                    priorVersions.Add((reader.GetString(0), reader.GetInt32(1)));
+                    continue;
                 }
+
+                priorVersions.Add((reader.GetString(0), reader.GetInt32(1)));
             }
         }
 
@@ -2410,6 +2505,20 @@ public sealed class ServerDeploymentRegistry : IDisposable
             if (targetVersion > priorVersion)
             {
                 VerifyContiguousChain(upcasterMap, schemaId, priorVersion, targetVersion);
+            }
+        }
+
+        static void CollectPriorVersions(HashSet<(string SchemaId, int Version)> priorVersions, NpgsqlDataReader reader)
+        {
+            var map = JsonSerializer.Deserialize<Dictionary<string, int>>(reader.GetString(0), WireOptions);
+            if (map is null)
+            {
+                return;
+            }
+
+            foreach (var kv in map)
+            {
+                priorVersions.Add((kv.Key, kv.Value));
             }
         }
     }
@@ -2491,10 +2600,12 @@ public sealed class ServerDeploymentRegistry : IDisposable
         {
             foreach (var binding in manifest.Bindings)
             {
-                if (!string.IsNullOrWhiteSpace(binding.JsonPointer))
+                if (string.IsNullOrWhiteSpace(binding.JsonPointer))
                 {
-                    this.remoteBindings.RegisterJsonPointerHint(tenant, deploymentId, binding.BindingId, binding.JsonPointer);
+                    continue;
                 }
+
+                this.remoteBindings.RegisterJsonPointerHint(tenant, deploymentId, binding.BindingId, binding.JsonPointer);
             }
         }
 
@@ -2547,39 +2658,55 @@ public sealed class ServerDeploymentRegistry : IDisposable
 
             foreach (string wfKey in wfTables.Keys)
             {
-                if (!this.workflowDeployments.TryGetValue((tenant, wfKey), out var list))
-                {
-                    list = [];
-                    this.workflowDeployments[(tenant, wfKey)] = list;
-                }
-
-                if (!list.Contains(deploymentId, StringComparer.Ordinal))
-                {
-                    list.Add(deploymentId);
-                }
+                RegisterWorkflowTarget(tenant, deploymentId, wfKey);
             }
 
-            if (manifest.Jobs is not null)
+            if (manifest.Jobs is null)
             {
-                foreach (string jobKey in manifest.Jobs)
-                {
-                    if (!draining)
-                    {
-                        this.endpointRegistry.RegisterJob(tenant, jobKey, baseUri);
-                    }
-
-                    if (!this.jobDeployments.TryGetValue((tenant, jobKey), out var list))
-                    {
-                        list = [];
-                        this.jobDeployments[(tenant, jobKey)] = list;
-                    }
-
-                    if (!list.Contains(deploymentId, StringComparer.Ordinal))
-                    {
-                        list.Add(deploymentId);
-                    }
-                }
+                return;
             }
+
+            foreach (string jobKey in manifest.Jobs)
+            {
+                RegisterJobTarget(tenant, deploymentId, baseUri, draining, jobKey);
+            }
+        }
+
+        void RegisterJobTarget(string tenant, string deploymentId, Uri baseUri, bool draining, string jobKey)
+        {
+            if (!draining)
+            {
+                this.endpointRegistry.RegisterJob(tenant, jobKey, baseUri);
+            }
+
+            if (!this.jobDeployments.TryGetValue((tenant, jobKey), out var list))
+            {
+                list = [];
+                this.jobDeployments[(tenant, jobKey)] = list;
+            }
+
+            if (list.Contains(deploymentId, StringComparer.Ordinal))
+            {
+                return;
+            }
+
+            list.Add(deploymentId);
+        }
+
+        void RegisterWorkflowTarget(string tenant, string deploymentId, string wfKey)
+        {
+            if (!this.workflowDeployments.TryGetValue((tenant, wfKey), out var list))
+            {
+                list = [];
+                this.workflowDeployments[(tenant, wfKey)] = list;
+            }
+
+            if (list.Contains(deploymentId, StringComparer.Ordinal))
+            {
+                return;
+            }
+
+            list.Add(deploymentId);
         }
     }
 
@@ -2622,7 +2749,9 @@ public sealed class ServerDeploymentRegistry : IDisposable
             }
         }
 
-        await this.syncConnGate.WaitAsync(CancellationToken.None);
+        using var check = new FingerprintUse(this);
+        if (Volatile.Read(ref this.disposed) != 0) return false;
+        using var lease = await this.syncConnGate.AcquireAsync();
         try
         {
             if (Volatile.Read(ref this.disposed) != 0)
@@ -2634,35 +2763,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
                 this.retainedSyncConn.FullState != ConnectionState.Open ||
                 this.retainedFingerprintCmd is null)
             {
-                if (this.retainedFingerprintCmd is not null)
-                {
-                    await this.retainedFingerprintCmd.DisposeAsync();
-                    this.retainedFingerprintCmd = null;
-                }
-
-                if (this.retainedSyncConn is not null)
-                {
-                    await this.retainedSyncConn.DisposeAsync();
-                    this.retainedSyncConn = null;
-                }
-
-                var conn = await WorkflowConnectionScope.OpenRetainedAsync(this.dataSource, CancellationToken.None);
-                var cmd = new NpgsqlCommand(TenantFingerprintSql, conn);
-                try
-                {
-                    var param = new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = string.Empty };
-                    cmd.Parameters.Add(param);
-                    await cmd.PrepareAsync(CancellationToken.None);
-                    this.retainedSyncConn = conn;
-                    this.retainedFingerprintCmd = cmd;
-                    this.retainedTenantParam = param;
-                }
-                catch (Exception)
-                {
-                    await cmd.DisposeAsync();
-                    await conn.DisposeAsync();
-                    throw;
-                }
+                await this.PrepareFingerprintAsync();
             }
 
             this.retainedTenantParam!.TypedValue = tenant;
@@ -2671,38 +2772,59 @@ public sealed class ServerDeploymentRegistry : IDisposable
         }
         catch (NpgsqlException)
         {
-            if (this.retainedFingerprintCmd is not null)
-            {
-                await this.retainedFingerprintCmd.DisposeAsync();
-                this.retainedFingerprintCmd = null;
-            }
-
-            if (this.retainedSyncConn is not null)
-            {
-                await this.retainedSyncConn.DisposeAsync();
-                this.retainedSyncConn = null;
-            }
-
+            await this.CloseFingerprintAsync();
             return false;
         }
-        finally
+    }
+
+    private async ValueTask PrepareFingerprintAsync()
+    {
+        await this.CloseFingerprintAsync();
+        this.retainedSyncConn = await WorkflowConnectionScope.OpenRetainedAsync(this.dataSource, CancellationToken.None);
+        try
         {
-            if (Volatile.Read(ref this.disposed) != 0)
-            {
-                if (this.retainedFingerprintCmd is not null)
-                {
-                    await this.retainedFingerprintCmd.DisposeAsync();
-                    this.retainedFingerprintCmd = null;
-                }
+            this.retainedFingerprintCmd = new NpgsqlCommand(TenantFingerprintSql, this.retainedSyncConn);
+            this.retainedTenantParam = new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = string.Empty };
+            this.retainedFingerprintCmd.Parameters.Add(this.retainedTenantParam);
+            await this.retainedFingerprintCmd.PrepareAsync(CancellationToken.None);
+        }
+        catch
+        {
+            await this.CloseFingerprintAsync();
+            throw;
+        }
+    }
 
-                if (this.retainedSyncConn is not null)
-                {
-                    await this.retainedSyncConn.DisposeAsync();
-                    this.retainedSyncConn = null;
-                }
-            }
+    private async ValueTask CloseFingerprintAsync()
+    {
+        await using var connection = this.retainedSyncConn;
+        await using var command = this.retainedFingerprintCmd;
+        this.retainedSyncConn = null;
+        this.retainedFingerprintCmd = null;
+        this.retainedTenantParam = null;
+    }
 
-            this.syncConnGate.Release();
+    /// <summary>
+    /// The registry and every queued or running fingerprint read own a reference. If disposal
+    /// times out, the last read closes the retained objects after releasing its mutex lease.
+    /// </summary>
+    [ResourcePrimitive]
+    private readonly struct FingerprintUse : IDisposable
+    {
+        private readonly ServerDeploymentRegistry owner;
+
+        internal FingerprintUse(ServerDeploymentRegistry owner, bool releaseOwner = false)
+        {
+            this.owner = owner;
+            if (!releaseOwner) Interlocked.Increment(ref owner.fingerprintUsers);
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Decrement(ref this.owner.fingerprintUsers) != 0) return;
+            using var gate = this.owner.syncConnGate;
+            using var connection = Interlocked.Exchange(ref this.owner.retainedSyncConn, null);
+            using var command = Interlocked.Exchange(ref this.owner.retainedFingerprintCmd, null);
         }
     }
 

@@ -6,6 +6,7 @@
 
 using System.Collections.Concurrent;
 using System.Data;
+using Bifrost.Concurrency;
 using Bifrost.Durable.Allocation;
 using Bifrost.Postgres;
 using Npgsql;
@@ -101,8 +102,8 @@ internal sealed partial class ServerWorkflowStore
         private int retainedBatchConnections;
         private int disposed;
         private readonly NpgsqlDataSource dataSource;
-        private readonly ClaimLane[] claimLanes;
-        private readonly CompleteLane[] completeLanes;
+        private readonly List<ClaimLane> claimLanes;
+        private readonly List<CompleteLane> completeLanes;
         private int claimCursor;
         private int completeCursor;
 
@@ -112,20 +113,20 @@ internal sealed partial class ServerWorkflowStore
             this.dataSource = dataSource;
             int maxPoolSize = ResolveMaxPoolSize(dataSource);
             int retainedLanes = maxPoolSize < 16 ? 0 : Math.Clamp((maxPoolSize - 8) / 4, 1, 4);
-            this.claimLanes = new ClaimLane[retainedLanes];
-            this.completeLanes = new CompleteLane[retainedLanes];
+            this.claimLanes = new(retainedLanes);
+            this.completeLanes = new(retainedLanes);
             for (int i = 0; i < retainedLanes; i++)
             {
-                this.claimLanes[i] = new ClaimLane(dataSource);
-                this.completeLanes[i] = new CompleteLane(dataSource);
+                this.claimLanes.Add(new ClaimLane(dataSource));
+                this.completeLanes.Add(new CompleteLane(dataSource));
             }
         }
 
-        public int RetainedLaneCount => this.claimLanes.Length;
+        public int RetainedLaneCount => this.claimLanes.Count;
 
         public async Task WarmAsync(CancellationToken cancellationToken)
         {
-            for (int i = 0; i < this.claimLanes.Length; i++)
+            for (int i = 0; i < this.claimLanes.Count; i++)
             {
                 await this.claimLanes[i].WarmAsync(cancellationToken);
                 await this.completeLanes[i].WarmAsync(cancellationToken);
@@ -143,7 +144,7 @@ internal sealed partial class ServerWorkflowStore
             TimeSpan leaseDuration,
             CancellationToken cancellationToken)
         {
-            int laneCount = this.claimLanes.Length;
+            int laneCount = this.claimLanes.Count;
             if (laneCount == 0)
             {
                 return this.ExecuteEphemeralClaimAsync(
@@ -162,9 +163,10 @@ internal sealed partial class ServerWorkflowStore
             for (uint offset = 0; offset < (uint)laneCount; offset++)
             {
                 var lane = this.claimLanes[(int)((start + offset) % (uint)laneCount)];
-                if (lane.TryEnter())
+                if (lane.TryEnter(out var lease))
                 {
                     return lane.ExecuteEnteredAsync(
+                        lease,
                         pool,
                         request,
                         fingerprint,
@@ -196,7 +198,7 @@ internal sealed partial class ServerWorkflowStore
             string resultReference,
             CancellationToken cancellationToken)
         {
-            int laneCount = this.completeLanes.Length;
+            int laneCount = this.completeLanes.Count;
             if (laneCount == 0)
             {
                 return this.ExecuteEphemeralCompleteAsync(tenant, workId, leaseId, resultReference, cancellationToken);
@@ -206,9 +208,9 @@ internal sealed partial class ServerWorkflowStore
             for (uint offset = 0; offset < (uint)laneCount; offset++)
             {
                 var lane = this.completeLanes[(int)((start + offset) % (uint)laneCount)];
-                if (lane.TryEnter())
+                if (lane.TryEnter(out var lease))
                 {
-                    return lane.ExecuteEnteredAsync(tenant, workId, leaseId, resultReference, cancellationToken);
+                    return lane.ExecuteEnteredAsync(lease, tenant, workId, leaseId, resultReference, cancellationToken);
                 }
             }
 
@@ -222,7 +224,7 @@ internal sealed partial class ServerWorkflowStore
 
         public async ValueTask<NpgsqlConnection> RentWorkflowBatchConnectionAsync()
         {
-            if (this.claimLanes.Length == 0)
+            if (this.claimLanes.Count == 0)
             {
                 return await WorkflowConnectionScope.OpenRetainedAsync(this.dataSource, CancellationToken.None);
             }
@@ -244,7 +246,7 @@ internal sealed partial class ServerWorkflowStore
         /// <summary>Reuse only idle connections up to the retained lane ceiling, and drain any late return that races disposal.</summary>
         public async ValueTask ReturnWorkflowBatchConnectionAsync(NpgsqlConnection connection, bool faulted)
         {
-            int maxRetained = this.claimLanes.Length;
+            int maxRetained = this.claimLanes.Count;
             if (maxRetained == 0 || faulted || connection.FullState != ConnectionState.Open || Volatile.Read(ref this.disposed) != 0)
             {
                 await connection.DisposeAsync();
@@ -268,26 +270,28 @@ internal sealed partial class ServerWorkflowStore
 
             this.workflowBatchConnections.Add(connection);
             Thread.MemoryBarrier();
-            if (Volatile.Read(ref this.disposed) != 0)
+            if (Volatile.Read(ref this.disposed) == 0)
             {
-                while (this.workflowBatchConnections.TryTake(out var conn))
-                {
-                    Interlocked.Decrement(ref this.retainedBatchConnections);
-                    await conn.DisposeAsync();
-                }
+                return;
+            }
+
+            while (this.workflowBatchConnections.TryTake(out var conn))
+            {
+                Interlocked.Decrement(ref this.retainedBatchConnections);
+                await conn.DisposeAsync();
             }
         }
 
         public async ValueTask DisposeAsync()
         {
-            Interlocked.Exchange(ref this.disposed, 1);
+            if (Interlocked.Exchange(ref this.disposed, 1) != 0) return;
             while (this.workflowBatchConnections.TryTake(out var conn))
             {
                 Interlocked.Decrement(ref this.retainedBatchConnections);
                 await conn.DisposeAsync();
             }
 
-            for (int i = 0; i < this.claimLanes.Length; i++)
+            for (int i = 0; i < this.claimLanes.Count; i++)
             {
                 await this.claimLanes[i].DisposeAsync();
                 await this.completeLanes[i].DisposeAsync();
@@ -378,11 +382,62 @@ internal sealed partial class ServerWorkflowStore
             }
         }
 
-        private sealed class ClaimLane(NpgsqlDataSource laneDataSource) : IAsyncDisposable
+        /// <summary>Serializes access to a retained connection and the command prepared on that connection.</summary>
+        private abstract class PreparedLane(NpgsqlDataSource source, string sql) : IAsyncDisposable
         {
-            private readonly SemaphoreSlim gate = new(1, 1);
             private NpgsqlConnection? connection;
             private NpgsqlCommand? command;
+
+            protected AsyncMutex Gate { get; } = new();
+
+            protected NpgsqlCommand Command => this.command ?? throw new InvalidOperationException("The lane is not prepared.");
+
+            public bool TryEnter(out AsyncMutex.Lease lease) => this.Gate.TryAcquire(out lease);
+
+            public async Task WarmAsync(CancellationToken cancellationToken)
+            {
+                using var lease = await this.Gate.AcquireAsync(cancellationToken);
+                await this.EnsurePreparedAsync(cancellationToken);
+            }
+
+            public async ValueTask DisposeAsync()
+            {
+                using var gate = this.Gate;
+                using var lease = await gate.AcquireAsync();
+                await this.CloseAsync();
+            }
+
+            protected abstract void BindParameters(NpgsqlCommand cmd);
+
+            protected async ValueTask EnsurePreparedAsync(CancellationToken cancellationToken)
+            {
+                if (this.connection?.State == ConnectionState.Open && this.command is not null) return;
+                await this.CloseAsync();
+                this.connection = await WorkflowConnectionScope.OpenRetainedAsync(source, cancellationToken);
+                try
+                {
+                    this.command = new NpgsqlCommand(sql, this.connection);
+                    this.BindParameters(this.command);
+                    await this.command.PrepareAsync(cancellationToken);
+                }
+                catch
+                {
+                    await this.CloseAsync();
+                    throw;
+                }
+            }
+
+            protected async ValueTask CloseAsync()
+            {
+                await using var connection = this.connection;
+                await using var command = this.command;
+                this.connection = null;
+                this.command = null;
+            }
+        }
+
+        private sealed class ClaimLane(NpgsqlDataSource source) : PreparedLane(source, TryClaimSingleFifoSql)
+        {
             private NpgsqlParameter<string>? poolParam;
             private NpgsqlParameter<string>? tenantParam;
             private NpgsqlParameter<string>? scopeParam;
@@ -399,24 +454,6 @@ internal sealed partial class ServerWorkflowStore
             private NpgsqlParameter<Guid>? leaseIdParam;
             private NpgsqlParameter<TimeSpan>? leaseDurParam;
 
-            public bool TryEnter() => this.gate.Wait(0);
-
-            public async Task WarmAsync(CancellationToken cancellationToken)
-            {
-                await this.gate.WaitAsync(cancellationToken);
-                try
-                {
-                    if (this.connection is null || this.connection.State != ConnectionState.Open || this.command is null)
-                    {
-                        await this.ResetAsync(cancellationToken);
-                    }
-                }
-                finally
-                {
-                    this.gate.Release();
-                }
-            }
-
             public async ValueTask<DateTimeOffset?> ExecuteQueuedAsync(
                 string pool,
                 AllocationRequest request,
@@ -428,8 +465,8 @@ internal sealed partial class ServerWorkflowStore
                 TimeSpan leaseDuration,
                 CancellationToken cancellationToken)
             {
-                await this.gate.WaitAsync(cancellationToken);
                 return await this.ExecuteEnteredAsync(
+                    await this.Gate.AcquireAsync(cancellationToken),
                     pool,
                     request,
                     fingerprint,
@@ -442,6 +479,7 @@ internal sealed partial class ServerWorkflowStore
             }
 
             public async ValueTask<DateTimeOffset?> ExecuteEnteredAsync(
+                AsyncMutex.Lease acquired,
                 string pool,
                 AllocationRequest request,
                 byte[] fingerprint,
@@ -452,12 +490,10 @@ internal sealed partial class ServerWorkflowStore
                 TimeSpan leaseDuration,
                 CancellationToken cancellationToken)
             {
+                using var lease = acquired;
                 try
                 {
-                    if (this.connection is null || this.connection.State != ConnectionState.Open || this.command is null)
-                    {
-                        await this.ResetAsync(cancellationToken);
-                    }
+                    await this.EnsurePreparedAsync(cancellationToken);
 
                     this.poolParam!.TypedValue = pool;
                     this.tenantParam!.TypedValue = request.Tenant;
@@ -475,7 +511,7 @@ internal sealed partial class ServerWorkflowStore
                     this.leaseIdParam!.TypedValue = leaseId;
                     this.leaseDurParam!.TypedValue = leaseDuration;
 
-                    object? scalar = await this.command!.ExecuteScalarAsync(cancellationToken);
+                    object? scalar = await this.Command.ExecuteScalarAsync(cancellationToken);
                     return scalar switch
                     {
                         DateTimeOffset dto => dto,
@@ -485,34 +521,13 @@ internal sealed partial class ServerWorkflowStore
                 }
                 catch (NpgsqlException)
                 {
-                    await this.CloseQuietlyAsync();
+                    await this.CloseAsync();
                     return null;
                 }
-                finally
-                {
-                    this.gate.Release();
-                }
             }
 
-            public async ValueTask DisposeAsync()
+            protected override void BindParameters(NpgsqlCommand cmd)
             {
-                await this.gate.WaitAsync();
-                try
-                {
-                    await this.CloseQuietlyAsync();
-                }
-                finally
-                {
-                    this.gate.Release();
-                    this.gate.Dispose();
-                }
-            }
-
-            private async Task ResetAsync(CancellationToken cancellationToken)
-            {
-                await this.CloseQuietlyAsync();
-                var conn = await WorkflowConnectionScope.OpenRetainedAsync(laneDataSource, cancellationToken);
-                var cmd = new NpgsqlCommand(TryClaimSingleFifoSql, conn);
                 this.poolParam = new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = string.Empty };
                 this.tenantParam = new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = string.Empty };
                 this.scopeParam = new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = string.Empty };
@@ -544,65 +559,15 @@ internal sealed partial class ServerWorkflowStore
                 cmd.Parameters.Add(this.workIdParam);
                 cmd.Parameters.Add(this.leaseIdParam);
                 cmd.Parameters.Add(this.leaseDurParam);
-
-                try
-                {
-                    await cmd.PrepareAsync(cancellationToken);
-                }
-                catch (Exception)
-                {
-                    await cmd.DisposeAsync();
-                    await conn.DisposeAsync();
-                    throw;
-                }
-
-                this.connection = conn;
-                this.command = cmd;
-            }
-
-            private async Task CloseQuietlyAsync()
-            {
-                if (this.command is { } cmd)
-                {
-                    this.command = null;
-                    await cmd.DisposeAsync();
-                }
-
-                if (this.connection is { } conn)
-                {
-                    this.connection = null;
-                    await conn.DisposeAsync();
-                }
             }
         }
 
-        private sealed class CompleteLane(NpgsqlDataSource laneDataSource) : IAsyncDisposable
+        private sealed class CompleteLane(NpgsqlDataSource source) : PreparedLane(source, CompleteSingleFifoSucceededSql)
         {
-            private readonly SemaphoreSlim gate = new(1, 1);
-            private NpgsqlConnection? connection;
-            private NpgsqlCommand? command;
             private NpgsqlParameter<string>? tenantParam;
             private NpgsqlParameter<Guid>? workIdParam;
             private NpgsqlParameter<Guid>? leaseIdParam;
             private NpgsqlParameter<string>? resultParam;
-
-            public bool TryEnter() => this.gate.Wait(0);
-
-            public async Task WarmAsync(CancellationToken cancellationToken)
-            {
-                await this.gate.WaitAsync(cancellationToken);
-                try
-                {
-                    if (this.connection is null || this.connection.State != ConnectionState.Open || this.command is null)
-                    {
-                        await this.ResetAsync(cancellationToken);
-                    }
-                }
-                finally
-                {
-                    this.gate.Release();
-                }
-            }
 
             public async ValueTask<bool> ExecuteQueuedAsync(
                 string tenant,
@@ -611,62 +576,40 @@ internal sealed partial class ServerWorkflowStore
                 string resultReference,
                 CancellationToken cancellationToken)
             {
-                await this.gate.WaitAsync(cancellationToken);
-                return await this.ExecuteEnteredAsync(tenant, workId, leaseId, resultReference, cancellationToken);
+                return await this.ExecuteEnteredAsync(
+                    await this.Gate.AcquireAsync(cancellationToken), tenant, workId, leaseId, resultReference, cancellationToken);
             }
 
             public async ValueTask<bool> ExecuteEnteredAsync(
+                AsyncMutex.Lease acquired,
                 string tenant,
                 Guid workId,
                 Guid leaseId,
                 string resultReference,
                 CancellationToken cancellationToken)
             {
+                using var lease = acquired;
                 try
                 {
-                    if (this.connection is null || this.connection.State != ConnectionState.Open || this.command is null)
-                    {
-                        await this.ResetAsync(cancellationToken);
-                    }
+                    await this.EnsurePreparedAsync(cancellationToken);
 
                     this.tenantParam!.TypedValue = tenant;
                     this.workIdParam!.TypedValue = workId;
                     this.leaseIdParam!.TypedValue = leaseId;
                     this.resultParam!.TypedValue = resultReference;
 
-                    object? scalar = await this.command!.ExecuteScalarAsync(cancellationToken);
+                    object? scalar = await this.Command.ExecuteScalarAsync(cancellationToken);
                     return scalar is int applied && applied == 1;
                 }
                 catch (NpgsqlException)
                 {
-                    await this.CloseQuietlyAsync();
+                    await this.CloseAsync();
                     return false;
                 }
-                finally
-                {
-                    this.gate.Release();
-                }
             }
 
-            public async ValueTask DisposeAsync()
+            protected override void BindParameters(NpgsqlCommand cmd)
             {
-                await this.gate.WaitAsync();
-                try
-                {
-                    await this.CloseQuietlyAsync();
-                }
-                finally
-                {
-                    this.gate.Release();
-                    this.gate.Dispose();
-                }
-            }
-
-            private async Task ResetAsync(CancellationToken cancellationToken)
-            {
-                await this.CloseQuietlyAsync();
-                var conn = await WorkflowConnectionScope.OpenRetainedAsync(laneDataSource, cancellationToken);
-                var cmd = new NpgsqlCommand(CompleteSingleFifoSucceededSql, conn);
                 this.tenantParam = new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = string.Empty };
                 this.workIdParam = new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = Guid.Empty };
                 this.leaseIdParam = new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = Guid.Empty };
@@ -675,34 +618,6 @@ internal sealed partial class ServerWorkflowStore
                 cmd.Parameters.Add(this.workIdParam);
                 cmd.Parameters.Add(this.leaseIdParam);
                 cmd.Parameters.Add(this.resultParam);
-                try
-                {
-                    await cmd.PrepareAsync(cancellationToken);
-                }
-                catch (Exception)
-                {
-                    await cmd.DisposeAsync();
-                    await conn.DisposeAsync();
-                    throw;
-                }
-
-                this.connection = conn;
-                this.command = cmd;
-            }
-
-            private async Task CloseQuietlyAsync()
-            {
-                if (this.command is { } cmd)
-                {
-                    this.command = null;
-                    await cmd.DisposeAsync();
-                }
-
-                if (this.connection is { } conn)
-                {
-                    this.connection = null;
-                    await conn.DisposeAsync();
-                }
             }
         }
     }

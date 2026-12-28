@@ -142,14 +142,7 @@ public sealed class HttpContextBifrostTenantContextAccessor : IBifrostTenantCont
         {
             if (claimTenant is not null)
             {
-                if (headerTenant is not null && !string.Equals(claimTenant, headerTenant, StringComparison.Ordinal))
-                {
-                    tenant = null;
-                    return TenantAuthorizationVerdict.Forbidden;
-                }
-
-                tenant = claimTenant;
-                return TenantAuthorizationVerdict.Authorized;
+                return AuthorizeClaimTenant(claimTenant, headerTenant, out tenant);
             }
 
             tenant = null;
@@ -164,14 +157,7 @@ public sealed class HttpContextBifrostTenantContextAccessor : IBifrostTenantCont
 
         if (claimTenant is not null)
         {
-            if (headerTenant is not null && !string.Equals(claimTenant, headerTenant, StringComparison.Ordinal))
-            {
-                tenant = null;
-                return TenantAuthorizationVerdict.Forbidden;
-            }
-
-            tenant = claimTenant;
-            return TenantAuthorizationVerdict.Authorized;
+            return AuthorizeClaimTenant(claimTenant, headerTenant, out tenant);
         }
 
         if (this.options.AllowTenantHeaderFallback && headerTenant is not null)
@@ -182,6 +168,18 @@ public sealed class HttpContextBifrostTenantContextAccessor : IBifrostTenantCont
 
         tenant = null;
         return TenantAuthorizationVerdict.Unauthorized;
+
+        static TenantAuthorizationVerdict AuthorizeClaimTenant(string claimTenant, string? headerTenant, out string? tenant)
+        {
+            if (headerTenant is not null && !string.Equals(claimTenant, headerTenant, StringComparison.Ordinal))
+            {
+                tenant = null;
+                return TenantAuthorizationVerdict.Forbidden;
+            }
+
+            tenant = claimTenant;
+            return TenantAuthorizationVerdict.Authorized;
+        }
     }
 
     private sealed class PopScope(string? prior) : IDisposable
@@ -228,9 +226,11 @@ public sealed class TenantScopedWorkflowInspectionSource : IWorkflowInspectionSo
     {
         string tenant = this.RequireAuthorizedTenant();
         var store = await this.inner.ReadPoolStoreAsync(cancellationToken);
-        var filteredSlices = store.Slices
-            .Where(slice => string.Equals(slice.Tenant, tenant, StringComparison.Ordinal))
-            .ToArray();
+        var filteredSlices = new List<WorkflowInspectedPoolSlice>();
+        foreach (var slice in store.Slices)
+        {
+            if (string.Equals(slice.Tenant, tenant, StringComparison.Ordinal)) filteredSlices.Add(slice);
+        }
         return new WorkflowInspectedPoolStore(store.Pools, filteredSlices);
     }
 

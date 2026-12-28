@@ -63,13 +63,15 @@ public static class BifrostServerTelemetry
     internal static void InjectTraceContext(HttpRequestMessage request, Activity? activity, out string? traceparent, out string? tracestate)
     {
         ExtractOutboundTraceContext(activity, out traceparent, out tracestate);
-        if (traceparent is not null)
+        if (traceparent is null)
         {
-            request.Headers.TryAddWithoutValidation("traceparent", traceparent);
-            if (tracestate is not null)
-            {
-                request.Headers.TryAddWithoutValidation("tracestate", tracestate);
-            }
+            return;
+        }
+
+        request.Headers.TryAddWithoutValidation("traceparent", traceparent);
+        if (tracestate is not null)
+        {
+            request.Headers.TryAddWithoutValidation("tracestate", tracestate);
         }
     }
 

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Bifrost.Concurrency;
 using Bifrost.Contracts.Generated;
 
 namespace Bifrost.Server;
@@ -17,18 +18,7 @@ public sealed partial class OperationsStore
         {
             if (!this.samples.TryGetValue(selector, out var sample) || sample.Expired)
             {
-                if (this.samples.Count >= 1024)
-                {
-                    foreach (var entry in this.samples.Where(item => item.Value.Expired).ToArray())
-                    {
-                        this.samples.Remove(entry.Key);
-                    }
-
-                    if (this.samples.Count >= 1024)
-                    {
-                        throw new SampleLimitException();
-                    }
-                }
+                EvictExpiredSamples();
 
                 sample = new QueueSample(this.ReadSampleAsync(tenant, pool, key));
                 this.samples[selector] = sample;
@@ -36,12 +26,37 @@ public sealed partial class OperationsStore
 
             return sample.Read.WaitAsync(token);
         }
+
+        void EvictExpiredSamples()
+        {
+            if (this.samples.Count < 1024)
+            {
+                return;
+            }
+
+            foreach (var entry in this.samples.Where(item => item.Value.Expired).ToArray())
+            {
+                this.samples.Remove(entry.Key);
+            }
+
+            if (this.samples.Count >= 1024)
+            {
+                throw new SampleLimitException();
+            }
+        }
     }
 
     private async Task<OperationsObservationV1> ReadSampleAsync(string tenant, string pool, string? key)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        return await this.CapacityAsync(tenant, pool, key, timeout.Token);
+        using var deadline = DeadlineScope.Start(CancellationToken.None, TimeSpan.FromSeconds(10));
+        try
+        {
+            return await this.CapacityAsync(tenant, pool, key, deadline.Token);
+        }
+        catch (OperationCanceledException error)
+        {
+            throw deadline.Translate(error, "Timed out reading the queue capacity sample.");
+        }
     }
 
     private sealed class QueueSample(Task<OperationsObservationV1> read)

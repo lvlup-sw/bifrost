@@ -506,17 +506,15 @@ internal sealed partial class ServerWorkflowStore
             carrierCmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = effectivePageSize });
 
             int pageRows = 0;
-            await using (var reader = await carrierCmd.ExecuteReaderAsync(cancellationToken))
+            await using var reader = await carrierCmd.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
             {
-                while (await reader.ReadAsync(cancellationToken))
-                {
-                    pageRows++;
-                    var (candidate, _, _) = await ReadRecoverableCandidateRowAsync(reader, cancellationToken);
-                    afterCarrierTenant = candidate.Tenant;
-                    afterCarrierWorkId = candidate.WorkId ?? Guid.Empty;
-                    (seenRunKeys ??= []).Add((candidate.Tenant, candidate.WorkflowName, candidate.WorkflowVersion, candidate.Scope));
-                    candidates.Add(candidate);
-                }
+                pageRows++;
+                var (candidate, _, _) = await ReadRecoverableCandidateRowAsync(reader, cancellationToken);
+                afterCarrierTenant = candidate.Tenant;
+                afterCarrierWorkId = candidate.WorkId ?? Guid.Empty;
+                (seenRunKeys ??= []).Add((candidate.Tenant, candidate.WorkflowName, candidate.WorkflowVersion, candidate.Scope));
+                candidates.Add(candidate);
             }
 
             if (pageRows < effectivePageSize)
@@ -525,59 +523,48 @@ internal sealed partial class ServerWorkflowStore
             }
         }
 
-        if (shouldScanUnadmitted)
+        if (!shouldScanUnadmitted) return (candidates, false);
+
+        string? afterTenant = null;
+        string? afterWfName = null;
+        int? afterWfVer = null;
+        string? afterScope = null;
+
+        while (true)
         {
-            string? afterTenant = null;
-            string? afterWfName = null;
-            int? afterWfVer = null;
-            string? afterScope = null;
+            cancellationToken.ThrowIfCancellationRequested();
+            await using var cmd = new PlannerPinnedCommand(ScanUnadmittedCheckpointsSql, conn);
+            PgParamBuilder.For(cmd.Parameters).TextArray(pools);
+            cmd.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = checkpointGrace });
+            cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)afterTenant ?? DBNull.Value });
+            cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)afterWfName ?? DBNull.Value });
+            cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = afterWfVer is { } v ? v : DBNull.Value });
+            cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)afterScope ?? DBNull.Value });
+            cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = effectivePageSize });
+            cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = unadmittedStartedBeforeUtc is { } cutoff ? cutoff : DBNull.Value });
 
-            while (true)
+            int pageRows = 0;
+            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                await using var cmd = new PlannerPinnedCommand(ScanUnadmittedCheckpointsSql, conn);
-                PgParamBuilder.For(cmd.Parameters).TextArray(pools);
-                cmd.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = checkpointGrace });
-                cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)afterTenant ?? DBNull.Value });
-                cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)afterWfName ?? DBNull.Value });
-                cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = afterWfVer is { } v ? v : DBNull.Value });
-                cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)afterScope ?? DBNull.Value });
-                cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = effectivePageSize });
-                cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = unadmittedStartedBeforeUtc is { } cutoff ? cutoff : DBNull.Value });
+                pageRows++;
+                var (candidate, checkpointStale, hasOpenIntent) = await ReadRecoverableCandidateRowAsync(reader, cancellationToken);
+                afterTenant = candidate.Tenant;
+                afterWfName = candidate.WorkflowName;
+                afterWfVer = candidate.WorkflowVersion;
+                afterScope = candidate.Scope;
 
-                int pageRows = 0;
-                await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken))
-                {
-                    while (await reader.ReadAsync(cancellationToken))
-                    {
-                        pageRows++;
-                        var (candidate, checkpointStale, hasOpenIntent) = await ReadRecoverableCandidateRowAsync(reader, cancellationToken);
-                        afterTenant = candidate.Tenant;
-                        afterWfName = candidate.WorkflowName;
-                        afterWfVer = candidate.WorkflowVersion;
-                        afterScope = candidate.Scope;
+                bool stillActive = hasOpenIntent || !checkpointStale;
+                sawFreshUnadmitted |= stillActive;
+                if (stillActive) continue;
+                if (seenRunKeys is not null &&
+                    !seenRunKeys.Add((candidate.Tenant, candidate.WorkflowName, candidate.WorkflowVersion, candidate.Scope)))
+                    continue;
 
-                        if (hasOpenIntent || !checkpointStale)
-                        {
-                            sawFreshUnadmitted = true;
-                            continue;
-                        }
-
-                        if (seenRunKeys is not null &&
-                            !seenRunKeys.Add((candidate.Tenant, candidate.WorkflowName, candidate.WorkflowVersion, candidate.Scope)))
-                        {
-                            continue;
-                        }
-
-                        candidates.Add(candidate);
-                    }
-                }
-
-                if (pageRows < effectivePageSize)
-                {
-                    break;
-                }
+                candidates.Add(candidate);
             }
+
+            if (pageRows < effectivePageSize) break;
         }
 
         return (candidates, sawFreshUnadmitted);

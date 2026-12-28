@@ -112,9 +112,8 @@ public sealed partial class OperationsStore
             do
             {
                 if (PgRowReader.Over(rows).IsNull(0)) break;
-                if (runs.Count == request.Limit)
+                if (TrySealNextCursor(request, context, cursor, runs, ref next))
                 {
-                    next = this.SealCursor(cursor, context);
                     break;
                 }
 
@@ -134,6 +133,22 @@ public sealed partial class OperationsStore
         }
 
         return new() { ObservedAt = FormatTime(cursor.At), Runs = runs, Cursor = next, Total = total };
+
+        bool TrySealNextCursor(
+            RunSearchV1 request,
+            byte[] context,
+            SearchPosition cursor,
+            List<RunObservationV1> runs,
+            ref string? next)
+        {
+            if (runs.Count != request.Limit)
+            {
+                return false;
+            }
+
+            next = this.SealCursor(cursor, context);
+            return true;
+        }
     }
 
     private static string FormatTime(DateTimeOffset time) => time.ToString("O", CultureInfo.InvariantCulture);
