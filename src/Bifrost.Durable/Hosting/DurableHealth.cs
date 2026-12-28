@@ -34,7 +34,7 @@ public static class DurableHealthChecks
                     ?? provider.GetRequiredService<NpgsqlDataSource>();
                 var notifier = provider.GetService<PostgresWakeNotifier>()
                     ?? (PostgresWorkDispatcherRegistration.HasHostedDispatchers(provider)
-                        ? PostgresWakeNotifier.SharedFor(dataSource)
+                        ? PostgresWakeNotifier.Shared(dataSource).Notifier
                         : null);
                 return new DurableHealthCheck(
                     dataSource,

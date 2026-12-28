@@ -238,7 +238,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
         this.handler = this.CreateEffectiveHandler(handler, resolved.Drain);
         this.options = resolved;
         this.wakeNotifier = resolved.EnableListenNotifyWake && resolved.PollDelay > TimeSpan.Zero
-            ? (resolved.WakeNotifier ?? PostgresWakeNotifier.SharedFor(dataSource))
+            ? (resolved.WakeNotifier ?? PostgresWakeNotifier.Shared(dataSource).Notifier)
             : null;
         long desiredWindow = (long)resolved.WorkerCount * (1L + resolved.PrefetchPerWorker);
         this.targetWindow = (int)Math.Clamp(limits.Capacity is null ? desiredWindow : resolved.WorkerCount, 1L, limits.Pool);

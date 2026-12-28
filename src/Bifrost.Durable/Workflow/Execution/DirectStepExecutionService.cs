@@ -148,7 +148,7 @@ internal sealed partial class DirectStepExecutionService(
             ?? 128;
 
         var dataSource = DurableWorkflowRegistration.DataSource(rootServices);
-        var wakeNotifier = rootServices.GetService<IPoolWakeNotifier>() ?? PostgresWakeNotifier.SharedFor(dataSource);
+        var wakeNotifier = rootServices.GetService<IPoolWakeNotifier>() ?? PostgresWakeNotifier.Shared(dataSource).Notifier;
         var directHub = rootServices.GetService<DirectStepExecutionHub>();
         await using var listenerScope = wakeNotifier.AcquireScope();
 
