@@ -1342,11 +1342,13 @@ internal static class PortableTypeChecker
             string? schema = null;
             foreach (var candidate in program.RootElement.GetProperty("workflows").EnumerateArray())
             {
-                if (Key(candidate.GetProperty("key")) == workflow)
+                if (Key(candidate.GetProperty("key")) != workflow)
                 {
-                    schema = candidate.GetProperty("stateSchema").GetString();
-                    break;
+                    continue;
                 }
+
+                schema = candidate.GetProperty("stateSchema").GetString();
+                break;
             }
 
             foreach (var pinned in program.RootElement.GetProperty("schemas").EnumerateArray())

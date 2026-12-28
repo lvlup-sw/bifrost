@@ -47,11 +47,7 @@ internal static class WorkflowBindingProofAnalyzer
                 workflows,
                 requireLocalBindings);
         }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (Exception exception)
+        catch (Exception exception) when (exception is not OperationCanceledException)
         {
             if (!HasSomethingToProveFromSnapshot(proofInputs, workflows))
             {
@@ -78,11 +74,7 @@ internal static class WorkflowBindingProofAnalyzer
             ProofFaultInjection?.Invoke(compilation);
             Analyze(context, compilation, workflows, requireLocalBindings);
         }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (Exception exception)
+        catch (Exception exception) when (exception is not OperationCanceledException)
         {
             if (!HasSomethingToProve(compilation, workflows, context.CancellationToken))
             {
@@ -131,11 +123,7 @@ internal static class WorkflowBindingProofAnalyzer
         {
             return workflows.Any(WorkflowRequiresProof);
         }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (Exception)
+        catch (Exception exception) when (exception is not OperationCanceledException)
         {
             return true;
         }
@@ -155,11 +143,7 @@ internal static class WorkflowBindingProofAnalyzer
         {
             return workflows.Any(WorkflowRequiresProof);
         }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (Exception)
+        catch (Exception exception) when (exception is not OperationCanceledException)
         {
             return true;
         }
@@ -183,11 +167,7 @@ internal static class WorkflowBindingProofAnalyzer
             return compilation.SyntaxTrees.Any(tree =>
                 tree.GetText(cancellationToken).ToString().IndexOf(BindingMethodName, StringComparison.Ordinal) >= 0);
         }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (Exception)
+        catch (Exception exception) when (exception is not OperationCanceledException)
         {
             return true;
         }
@@ -1324,17 +1304,19 @@ internal static class WorkflowBindingProofAnalyzer
                 inverse,
                 inverseProof,
                 cancellationToken);
-            if (disagreement is not null)
+            if (disagreement is null)
             {
-                ReportInverseDisagreement(
-                    context,
-                    workflow,
-                    occurrence.Action,
-                    pair.Key,
-                    inverseIdentity.ToString(),
-                    disagreement);
-                return false;
+                continue;
             }
+
+            ReportInverseDisagreement(
+                context,
+                workflow,
+                occurrence.Action,
+                pair.Key,
+                inverseIdentity.ToString(),
+                disagreement);
+            return false;
         }
 
         var hasRollbackClaim = hasBoundRollbackClaim

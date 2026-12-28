@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.Collections.Immutable;
+using Bifrost.Collections;
 #if BIFROST_ANALYZER
 using Bifrost.Generators.ServiceModel;
 #else
@@ -313,15 +314,16 @@ internal static partial class GraphValidator
         string wfPrefix,
         List<CompilerDiagnostic> errors)
     {
-        var visited = ReachableNodes(entry, nodes);
-        if (visited.Count == nodes.Count)
+        using var visited = BoundedGraphWalk<string>.Create(StringComparer.Ordinal, initialCapacity: Math.Max(1, nodes.Count));
+        CollectReachableNodes(entry, nodes, visited);
+        if (visited.VisitedCount == nodes.Count)
         {
             return;
         }
 
         foreach (var key in nodes.Keys)
         {
-            if (!visited.Contains(key))
+            if (!visited.HasVisited(key))
             {
                 Add(errors, "BF106", $"{wfPrefix}/nodes/{DisplayId(key)}", "The node is unreachable from the workflow entry.");
             }
@@ -507,16 +509,18 @@ internal static partial class GraphValidator
             Add(errors, "BF103", edgePath, "The transition disposition is unsupported.");
         }
 
-        if (edge.Target is { } target)
+        if (edge.Target is not { } target)
         {
-            if (!nodes.TryGetValue(target, out var destination))
-            {
-                Add(errors, "BF104", edgePath, "The transition targets a node that was not declared.");
-            }
-            else if (edge.Kind == EdgeKind.ReviewRequired && destination.Kind != NodeKind.Approval)
-            {
-                Add(errors, "BF103", edgePath, "A review-required transition must stay suspended or lead to a review approval.");
-            }
+            return;
+        }
+
+        if (!nodes.TryGetValue(target, out var destination))
+        {
+            Add(errors, "BF104", edgePath, "The transition targets a node that was not declared.");
+        }
+        else if (edge.Kind == EdgeKind.ReviewRequired && destination.Kind != NodeKind.Approval)
+        {
+            Add(errors, "BF103", edgePath, "A review-required transition must stay suspended or lead to a review approval.");
         }
     }
 
@@ -533,11 +537,13 @@ internal static partial class GraphValidator
         var hasNullEdge = false;
         for (var i = 0; i < rawEdges.Length; i++)
         {
-            if (rawEdges[i] is null)
+            if (rawEdges[i] is not null)
             {
-                hasNullEdge = true;
-                break;
+                continue;
             }
+
+            hasNullEdge = true;
+            break;
         }
 
         var edges = hasNullEdge
@@ -864,35 +870,33 @@ internal static partial class GraphValidator
         }
     }
 
-    private static HashSet<string> ReachableNodes(string entry, Dictionary<string, NodeDefinition> nodes)
+    private static void CollectReachableNodes(
+        string entry,
+        Dictionary<string, NodeDefinition> nodes,
+        BoundedGraphWalk<string> pending)
     {
-        var seen = CreateStringHashSet(nodes.Count);
-        var pending = new Stack<string>(nodes.Count);
-        pending.Push(entry);
-        while (pending.Count > 0)
+        pending.TryEnqueue(entry);
+        while (pending.TryPopDfs(out var current))
         {
-            var current = pending.Pop();
-            if (!seen.Add(current) || !nodes.TryGetValue(current, out var node))
+            if (!nodes.TryGetValue(current, out var node))
             {
                 continue;
             }
 
             PushReachableTargets(Items(node.Edges), nodes, pending);
         }
-
-        return seen;
     }
 
     private static void PushReachableTargets(
         ImmutableArray<EdgeDefinition> edges,
         Dictionary<string, NodeDefinition> nodes,
-        Stack<string> pending)
+        BoundedGraphWalk<string> pending)
     {
         for (var i = 0; i < edges.Length; i++)
         {
             if (edges[i]?.Target is { } target && nodes.ContainsKey(target))
             {
-                pending.Push(target);
+                pending.TryEnqueue(target);
             }
         }
     }

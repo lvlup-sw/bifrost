@@ -5,6 +5,8 @@
 // =============================================================================
 
 using Bifrost.Analyzers.Shared;
+using Bifrost.Collections;
+using Bifrost.Generators.Conventions;
 using Microsoft.CodeAnalysis.Operations;
 
 namespace Bifrost.Generators.Services;
@@ -37,13 +39,11 @@ internal sealed partial class DeclarationInterpreter
         }
 
         var nodes = ctx.Nodes.ToDictionary(node => node.Key, StringComparer.Ordinal);
-        var reached = new HashSet<string>(StringComparer.Ordinal);
-        var pending = new Stack<string>();
-        pending.Push(entry);
-        while (pending.Count != 0)
+        using var pending = BoundedGraphWalk<string>.Create(StringComparer.Ordinal);
+        pending.TryEnqueue(entry);
+        while (pending.TryPopDfs(out var key))
         {
-            var key = pending.Pop();
-            if (!reached.Add(key) || !nodes.TryGetValue(key, out var node))
+            if (!nodes.TryGetValue(key, out var node))
             {
                 continue;
             }
@@ -55,13 +55,13 @@ internal sealed partial class DeclarationInterpreter
                     continue;
                 }
 
-                pending.Push(target);
+                pending.TryEnqueue(target);
             }
         }
 
         foreach (var tail in ctx.Tails)
         {
-            if (!reached.Contains(tail.Key))
+            if (!pending.HasVisited(tail.Key))
             {
                 throw FragmentError(tail.Use, "Unreachable item after Finish or Emit. Move the terminal or declare an explicit route.", tail.Terminal);
             }
@@ -103,6 +103,7 @@ internal sealed partial class DeclarationInterpreter
             }
         }
 
+        using var restore = new FragmentScope(ctx, parent);
         try
         {
             for (var i = 0; i < elements.Count; i++)
@@ -118,12 +119,14 @@ internal sealed partial class DeclarationInterpreter
             error.RelatedLocation ??= ctx.Fragment.Use;
             throw;
         }
-        finally
-        {
-            ctx.Fragment = parent;
-        }
 
         return keys[0];
+    }
+
+    [ResourcePrimitive]
+    private readonly struct FragmentScope(ServiceFlowContext context, FragmentTrace? parent) : IDisposable
+    {
+        public void Dispose() => context.Fragment = parent;
     }
 
     private static string ApplyElementScope(FlowElement element, IOperation value, string scope, string key)
@@ -192,15 +195,7 @@ internal sealed partial class DeclarationInterpreter
                     throw FragmentError(use, "Remove the empty fragment spread.", propertyLocation);
                 }
 
-                this.expandedEntries.TryGetValue(ctx.WorkflowType, out var count);
-                if (nested.Length > MaxFragmentEntries - count)
-                {
-                    throw FragmentError(use,
-                        $"Fragment expansion exceeds {MaxFragmentEntries} entries per workflow, including nested spreads. Reduce repeated spreads.",
-                        propertyLocation);
-                }
-
-                this.expandedEntries[ctx.WorkflowType] = count + nested.Length;
+                this.ChargeFragment(ctx.WorkflowType, nested.Length, use, propertyLocation);
                 this.ExpandFragments(nested, ctx, new(property, use, trace), prefix, output);
             }
             catch (DeclarationException error)
@@ -209,6 +204,19 @@ internal sealed partial class DeclarationInterpreter
                 throw;
             }
         }
+    }
+
+    private void ChargeFragment(INamedTypeSymbol workflow, int length, Location use, Location? propertyLocation)
+    {
+        this.expandedEntries.TryGetValue(workflow, out var count);
+        if (length > MaxFragmentEntries - count)
+        {
+            throw FragmentError(use,
+                $"Fragment expansion exceeds {MaxFragmentEntries} entries per workflow, including nested spreads. Reduce repeated spreads.",
+                propertyLocation);
+        }
+
+        this.expandedEntries[workflow] = count + length;
     }
 
     private static void PortableScope(string name, Location use)

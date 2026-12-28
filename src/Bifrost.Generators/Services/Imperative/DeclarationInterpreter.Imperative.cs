@@ -353,12 +353,10 @@ internal sealed partial class DeclarationInterpreter
             return this.LowerImperativeAwaitCall(call, continuation, ictx);
         }
 
-        if (op is IInvocationOperation syncCall && this.IsWorkflowContextCall(syncCall, ictx))
+        if (op is IInvocationOperation syncCall && this.IsWorkflowContextCall(syncCall, ictx)
+            && syncCall.TargetMethod.Name == "Step")
         {
-            if (syncCall.TargetMethod.Name == "Step")
-            {
-                return this.LowerImperativeStepCall(syncCall, continuation, ictx);
-            }
+            return this.LowerImperativeStepCall(syncCall, continuation, ictx);
         }
 
         throw ImperativeUnsupported(stmt);
@@ -1429,23 +1427,23 @@ internal sealed partial class DeclarationInterpreter
                 Constant: ictx.ReducerParameter("payload"));
         }
 
-        if (op is ILocalReferenceOperation localRef && ictx.PersistedSlots.TryGetValue(localRef.Local, out var slotProp))
+        if (op is not ILocalReferenceOperation localRef || !ictx.PersistedSlots.TryGetValue(localRef.Local, out var slotProp))
         {
-            var stateNode = new CheckedInlineExpression.Node(
-                OperationKind.ParameterReference,
-                ictx.StateParameter.Type,
-                [],
-                Symbol: ictx.StateParameter,
-                Constant: ictx.StateParameter.Name);
-            return new CheckedInlineExpression.Node(
-                OperationKind.PropertyReference,
-                slotProp.Type,
-                [stateNode],
-                Symbol: slotProp,
-                SuppressNullableWarning: slotProp.NullableAnnotation == NullableAnnotation.Annotated);
+            return null;
         }
 
-        return null;
+        var stateNode = new CheckedInlineExpression.Node(
+            OperationKind.ParameterReference,
+            ictx.StateParameter.Type,
+            [],
+            Symbol: ictx.StateParameter,
+            Constant: ictx.StateParameter.Name);
+        return new CheckedInlineExpression.Node(
+            OperationKind.PropertyReference,
+            slotProp.Type,
+            [stateNode],
+            Symbol: slotProp,
+            SuppressNullableWarning: slotProp.NullableAnnotation == NullableAnnotation.Annotated);
     }
 
     private Dictionary<string, IOperation> TryReadOutcomeHandlers(IInvocationOperation dispatchCall)

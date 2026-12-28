@@ -409,12 +409,9 @@ internal static class MinimalJsonReader
             throw cursor.Error("expected a digit in number");
         }
 
-        if (cursor.TryConsume('.'))
+        if (cursor.TryConsume('.') && !ConsumeDigits(ref cursor))
         {
-            if (!ConsumeDigits(ref cursor))
-            {
-                throw cursor.Error("expected a digit after '.' in number");
-            }
+            throw cursor.Error("expected a digit after '.' in number");
         }
 
         if (!cursor.AtEnd && (cursor.Peek() == 'e' || cursor.Peek() == 'E'))
@@ -617,13 +614,13 @@ internal static class MinimalJsonReader
 
         public bool TryConsume(char c)
         {
-            if (this._pos < this._text.Length && this._text[this._pos] == c)
+            if (this._pos >= this._text.Length || this._text[this._pos] != c)
             {
-                this._pos++;
-                return true;
+                return false;
             }
 
-            return false;
+            this._pos++;
+            return true;
         }
 
         public void Expect(string literal)

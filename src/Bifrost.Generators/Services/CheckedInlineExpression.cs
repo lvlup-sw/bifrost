@@ -228,16 +228,15 @@ internal sealed partial class DeclarationInterpreter
 
             internal object Lower(Node node, SpecialType checkedWidth = SpecialType.None)
             {
-                var previous = this.at;
+                using var restore = new LocationScope(this, this.at);
                 this.at = node.Location ?? this.at;
-                try
-                {
-                    return this.LowerNode(node, checkedWidth);
-                }
-                finally
-                {
-                    this.at = previous;
-                }
+                return this.LowerNode(node, checkedWidth);
+            }
+
+            [Bifrost.Generators.Conventions.ResourcePrimitive]
+            private readonly struct LocationScope(PortableWriter writer, Location? previous) : IDisposable
+            {
+                public void Dispose() => writer.at = previous;
             }
 
             internal bool TryFoldRouteSwitch(Node root, object route, out object? folded)

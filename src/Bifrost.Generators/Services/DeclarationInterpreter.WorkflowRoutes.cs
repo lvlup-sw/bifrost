@@ -278,6 +278,23 @@ internal sealed partial class DeclarationInterpreter
             this.RecordNodeLocation(flow.Key, key, propLocation);
         }
 
+        this.ReadRouteTransitions(method, definition, nodes, flow);
+        foreach (var node in nodes.Values)
+        {
+            var lowered = this.LowerRouteNode(node, flow.Key, type, flow.State.Id);
+            if (lowered.Kind == NodeKind.Approval && lowered.ApprovalGrant is { } approvalGrant)
+            {
+                this.ReadApprovalReview(serviceKey, flow.Key, node, approvalGrant);
+            }
+
+            flow.Add(lowered);
+        }
+    }
+
+    private void ReadRouteTransitions(
+        IMethodSymbol method, MethodDeclarationSyntax definition,
+        Dictionary<ISymbol, RouteNode> nodes, WorkflowBuilder<object> flow)
+    {
         string? entry = null;
         foreach (var expression in Expressions(definition, method))
         {
@@ -316,17 +333,6 @@ internal sealed partial class DeclarationInterpreter
         if (entry is null)
         {
             throw Invalid(method, "Select the workflow entry with StartWith.");
-        }
-
-        foreach (var node in nodes.Values)
-        {
-            var lowered = this.LowerRouteNode(node, flow.Key, type, flow.State.Id);
-            if (lowered.Kind == NodeKind.Approval && lowered.ApprovalGrant is { } approvalGrant)
-            {
-                this.ReadApprovalReview(serviceKey, flow.Key, node, approvalGrant);
-            }
-
-            flow.Add(lowered);
         }
     }
 

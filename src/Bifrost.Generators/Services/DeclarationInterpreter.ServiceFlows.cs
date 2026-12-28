@@ -5,6 +5,7 @@
 // =============================================================================
 
 using Bifrost.Analyzers.Shared;
+using Bifrost.Generators.Conventions;
 using Bifrost.Generators.Models;
 using Bifrost.Generators.ServiceModel;
 using Microsoft.CodeAnalysis.Operations;
@@ -155,25 +156,30 @@ internal sealed partial class DeclarationInterpreter
         };
     }
 
+    [ResourcePrimitive]
+    private readonly struct PropertyScope(ServiceFlowContext context, IPropertySymbol property) : IDisposable
+    {
+        public void Dispose() => context.ExpandingProperties.Remove(property);
+    }
+
+    private static PropertyScope EnterProperty(ServiceFlowContext context, IPropertySymbol property)
+    {
+        if (!context.ExpandingProperties.Add(property))
+        {
+            throw Invalid(property, "A workflow descriptor property cannot reference itself recursively.");
+        }
+
+        return new PropertyScope(context, property);
+    }
+
     private string ResolveServiceItemEntryKey(IOperation operation, ServiceFlowContext ctx)
     {
         var current = UnwrapServiceConversion(operation);
         if (TryGetWorkflowProperty(current, ctx.WorkflowType, out var property))
         {
-            if (!ctx.ExpandingProperties.Add(property))
-            {
-                throw Invalid(property, "A workflow descriptor property cannot reference itself recursively.");
-            }
-
-            try
-            {
-                var body = this.ServicePropertyOperation(property, allowStatic: true);
-                return this.ResolveServiceItemEntryKey(body, ctx);
-            }
-            finally
-            {
-                ctx.ExpandingProperties.Remove(property);
-            }
+            using var expansion = EnterProperty(ctx, property);
+            var body = this.ServicePropertyOperation(property, allowStatic: true);
+            return this.ResolveServiceItemEntryKey(body, ctx);
         }
 
         var call = this.RequireServiceFactoryCall(current, ctx.WorkflowType);
@@ -205,23 +211,12 @@ internal sealed partial class DeclarationInterpreter
             return existing.Key;
         }
 
-        if (!ctx.ExpandingProperties.Add(property))
-        {
-            throw Invalid(property, "A workflow descriptor property cannot reference itself recursively.");
-        }
-
-        try
-        {
-            var body = this.ServicePropertyOperation(property, allowStatic: true);
-            var key = this.ResolveServiceItemEntryKey(body, ctx);
-            ctx.LoweredProperties.Add(property, (key, continuation));
-            var call = this.RequireServiceFactoryCall(UnwrapServiceConversion(body), ctx.WorkflowType);
-            return this.LowerServiceFactoryCall(call, continuation, ctx, RoslynSymbols.SourceLocationOrNone(property));
-        }
-        finally
-        {
-            ctx.ExpandingProperties.Remove(property);
-        }
+        using var expansion = EnterProperty(ctx, property);
+        var body = this.ServicePropertyOperation(property, allowStatic: true);
+        var key = this.ResolveServiceItemEntryKey(body, ctx);
+        ctx.LoweredProperties.Add(property, (key, continuation));
+        var call = this.RequireServiceFactoryCall(UnwrapServiceConversion(body), ctx.WorkflowType);
+        return this.LowerServiceFactoryCall(call, continuation, ctx, RoslynSymbols.SourceLocationOrNone(property));
     }
 
     private IInvocationOperation RequireServiceFactoryCall(IOperation operation, INamedTypeSymbol workflowType)

@@ -134,14 +134,16 @@ internal sealed partial class DeclarationInterpreter
                 throw ImperativeFlowError(section.Labels[0], $"Duplicate DispatchOutcome case '{edgeKind}'.");
             }
 
-            var armStatements = section.Statements.ToList();
-            if (armStatements.Count > 0 && armStatements[armStatements.Count - 1] is BreakStatementSyntax)
+            var armStatements = section.Statements;
+            var start = 0;
+            var end = armStatements.Count;
+            if (end > 0 && armStatements[end - 1] is BreakStatementSyntax)
             {
-                armStatements.RemoveAt(armStatements.Count - 1);
+                end--;
             }
 
             BindingReference? edgeReducer = null;
-            if (armStatements.Count > 0 &&
+            if (end > 0 &&
                 armStatements[0] is ExpressionStatementSyntax firstExpr &&
                 Unwrap(this.Operation(firstExpr.Expression)) is ISimpleAssignmentOperation assign &&
                 assign.Target is IParameterReferenceOperation targetParam &&
@@ -150,7 +152,7 @@ internal sealed partial class DeclarationInterpreter
             {
                 edgeReducer = this.LowerImperativeDispatchOutcomeReducer(
                     ictx, key, roleName, assign.Value, state, payloadSchema, payloadType, patternLocal, edgeKind == EdgeKind.Success);
-                armStatements.RemoveAt(0);
+                start++;
             }
 
             var target = this.LowerDispatchOutcomeArmTarget(
@@ -162,7 +164,7 @@ internal sealed partial class DeclarationInterpreter
                 payloadType,
                 patternLocal,
                 edgeKind,
-                armStatements,
+                armStatements.Skip(start).Take(end - start).ToList(),
                 continuation,
                 ref edgeReducer);
 
@@ -314,20 +316,18 @@ internal sealed partial class DeclarationInterpreter
             unwrapped.Type ?? throw ImperativeUnsupported(unwrapped.Syntax),
             op =>
             {
-                if (patternLocal is not null)
+                if (patternLocal is not null
+                    && op is IPropertyReferenceOperation { Instance: ILocalReferenceOperation localRef } prop
+                    && AuthoringSymbols.Is(localRef.Local, patternLocal)
+                    && ((isSucceeded && prop.Property.Name is "Result" or "Value") ||
+                        (!isSucceeded && prop.Property.Name is "Failure" or "Cancellation" or "Supersession" or "Review")))
                 {
-                    if (op is IPropertyReferenceOperation { Instance: ILocalReferenceOperation localRef } prop &&
-                        AuthoringSymbols.Is(localRef.Local, patternLocal) &&
-                        ((isSucceeded && prop.Property.Name is "Result" or "Value") ||
-                         (!isSucceeded && prop.Property.Name is "Failure" or "Cancellation" or "Supersession" or "Review")))
-                    {
-                        return new CheckedInlineExpression.Node(
-                            OperationKind.ParameterReference,
-                            payloadType,
-                            [],
-                            Symbol: patternLocal,
-                            Constant: ictx.ReducerParameter("outcome"));
-                    }
+                    return new CheckedInlineExpression.Node(
+                        OperationKind.ParameterReference,
+                        payloadType,
+                        [],
+                        Symbol: patternLocal,
+                        Constant: ictx.ReducerParameter("outcome"));
                 }
 
                 return this.SubstituteImperativeOperation(op, ictx, signalLocal: null);

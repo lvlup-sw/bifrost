@@ -1032,8 +1032,7 @@ internal sealed class OntologyActionCatalog
             : RoslynUnwrap.AllConversions(semanticModel.GetOperation(unwrapped, cancellationToken));
 
         if (operation is not ILocalReferenceOperation reference
-            || reference.Local.DeclaringSyntaxReferences.Length != 1
-            || reference.Local.DeclaringSyntaxReferences[0].GetSyntax(cancellationToken)
+            || RoslynSymbols.SingleDeclaration(reference.Local, cancellationToken)
                 is not VariableDeclaratorSyntax declarator
             || declarator.Parent?.Parent is not LocalDeclarationStatementSyntax declaration
             || !ReferenceEquals(declaration.Parent, define.Body)
@@ -1093,14 +1092,11 @@ internal sealed class OntologyActionCatalog
     {
         foreach (var propertySymbol in type.GetMembers("DomainName")
             .OfType<IPropertySymbol>()
-            .OrderBy(item => item.Locations.FirstOrDefault()?.SourceTree?.FilePath, StringComparer.Ordinal)
-            .ThenBy(item => item.Locations.FirstOrDefault()?.SourceSpan.Start ?? int.MaxValue))
+            .OrderBy(static item => RoslynSymbols.SourceLocationOrNone(item).SourceTree?.FilePath, StringComparer.Ordinal)
+            .ThenBy(static item => RoslynSymbols.SourceLocationOrNone(item) is { IsInSource: true } location
+                ? location.SourceSpan.Start : int.MaxValue))
         {
-            var property = propertySymbol.DeclaringSyntaxReferences
-                .Select(reference => reference.GetSyntax(cancellationToken))
-                .OfType<PropertyDeclarationSyntax>()
-                .FirstOrDefault();
-            if (property is null)
+            if (!RoslynSymbols.TryGetFirstSyntax(propertySymbol, cancellationToken, out PropertyDeclarationSyntax property))
             {
                 continue;
             }
@@ -1113,12 +1109,14 @@ internal sealed class OntologyActionCatalog
 
             var semanticModel = compilation.GetSemanticModel(property.SyntaxTree);
             var value = semanticModel.GetConstantValue(expression, cancellationToken);
-            if (value is { HasValue: true, Value: string text }
-                && !string.IsNullOrWhiteSpace(text))
+            if (value is not { HasValue: true, Value: string text }
+                || string.IsNullOrWhiteSpace(text))
             {
-                domainName = text;
-                return true;
+                continue;
             }
+
+            domainName = text;
+            return true;
         }
 
         domainName = null!;
@@ -1370,8 +1368,7 @@ internal sealed class OntologyActionCatalog
             || model.GetSymbolInfo(member.Expression, cancellationToken).Symbol is not IPropertySymbol
                 { IsStatic: true, SetMethod: null } declaration
             || declaration.ContainingType.StaticConstructors.Any(ctor => !ctor.IsImplicitlyDeclared)
-            || declaration.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(cancellationToken)
-                is not PropertyDeclarationSyntax property)
+            || !RoslynSymbols.TryGetFirstSyntax(declaration, cancellationToken, out PropertyDeclarationSyntax property))
         {
             return null;
         }
@@ -1629,14 +1626,13 @@ internal sealed class OntologyActionCatalog
         out string value)
     {
         var argument = operation.Arguments.FirstOrDefault(item => item.Parameter?.Name == parameterName);
-        if (argument is null
-            || !TryGetConstantString(argument.Value, out value))
+        if (argument is not null && TryGetConstantString(argument.Value, out value))
         {
-            value = null!;
-            return false;
+            return true;
         }
 
-        return true;
+        value = null!;
+        return false;
     }
 
     private static bool TryGetConstantStringArguments(
@@ -1647,11 +1643,13 @@ internal sealed class OntologyActionCatalog
         var builder = ImmutableArray.CreateBuilder<string>();
         foreach (var argument in operation.Arguments.Where(item => item.Parameter?.Name == parameterName))
         {
-            if (!TryAppendConstantStrings(argument.Value, builder))
+            if (TryAppendConstantStrings(argument.Value, builder))
             {
-                values = default;
-                return false;
+                continue;
             }
+
+            values = default;
+            return false;
         }
 
         values = builder.ToImmutable();
@@ -2051,12 +2049,14 @@ internal sealed class OntologyAuthorityLattice
         {
             var candidateRank = candidatesResolved.Max(item => axis.Value.IndexOf(item[axis.Key]));
             var boundRank = axis.Value.IndexOf(bound[axis.Key]);
-            if (candidateRank > boundRank)
+            if (candidateRank <= boundRank)
             {
-                isAtMost = false;
-                failureReason = null;
-                return true;
+                continue;
             }
+
+            isAtMost = false;
+            failureReason = null;
+            return true;
         }
 
         isAtMost = true;

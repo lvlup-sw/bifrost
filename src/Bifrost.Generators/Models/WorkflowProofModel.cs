@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Collections;
 using Bifrost.Generators.ServiceModel;
 using Bifrost.Generators.ServiceModel.Compilation;
 
@@ -180,18 +181,12 @@ internal sealed record WorkflowProofModel(
         string entryKey,
         string joinKey)
     {
-        var visited = new HashSet<string>(StringComparer.Ordinal);
         var ordered = new List<string>();
-        var queue = new Queue<string>();
-        queue.Enqueue(entryKey);
-        while (queue.Count > 0)
+        using var queue = BoundedGraphWalk<string>.Create(StringComparer.Ordinal);
+        queue.MarkVisited(joinKey);
+        queue.TryEnqueue(entryKey);
+        while (queue.TryDequeueBfs(out var current))
         {
-            var current = queue.Dequeue();
-            if (string.Equals(current, joinKey, StringComparison.Ordinal) || !visited.Add(current))
-            {
-                continue;
-            }
-
             if (!nodes.TryGetValue(current, out var node))
             {
                 continue;
@@ -204,13 +199,13 @@ internal sealed record WorkflowProofModel(
         return ordered.ToImmutableArray();
     }
 
-    private static void EnqueueArmTargets(Queue<string> queue, NodeDefinition node, string joinKey)
+    private static void EnqueueArmTargets(BoundedGraphWalk<string> queue, NodeDefinition node, string joinKey)
     {
         foreach (var edge in node.Edges)
         {
             if (edge.Target is { } target && !string.Equals(target, joinKey, StringComparison.Ordinal))
             {
-                queue.Enqueue(target);
+                queue.TryEnqueue(target);
             }
         }
     }
@@ -226,17 +221,11 @@ internal sealed record WorkflowProofModel(
             StringComparer.Ordinal);
 
         string? lastSeen = null;
-        var visited = new HashSet<string>(StringComparer.Ordinal);
-        var queue = new Queue<string>();
-        queue.Enqueue(entryKey);
-        while (queue.Count > 0)
+        using var queue = BoundedGraphWalk<string>.Create(StringComparer.Ordinal);
+        queue.MarkVisited(joinKey);
+        queue.TryEnqueue(entryKey);
+        while (queue.TryDequeueBfs(out var current))
         {
-            var current = queue.Dequeue();
-            if (string.Equals(current, joinKey, StringComparison.Ordinal) || !visited.Add(current))
-            {
-                continue;
-            }
-
             if (occurrenceSet.Contains(current))
             {
                 lastSeen = current;
@@ -257,7 +246,7 @@ internal sealed record WorkflowProofModel(
     }
 
     private static bool TryFindImmediateArmJoinTail(
-        Queue<string> queue,
+        BoundedGraphWalk<string> queue,
         HashSet<string> occurrenceSet,
         NodeDefinition node,
         string current,
@@ -277,7 +266,7 @@ internal sealed record WorkflowProofModel(
 
             if (!string.Equals(target, joinKey, StringComparison.Ordinal))
             {
-                queue.Enqueue(target);
+                queue.TryEnqueue(target);
             }
         }
 

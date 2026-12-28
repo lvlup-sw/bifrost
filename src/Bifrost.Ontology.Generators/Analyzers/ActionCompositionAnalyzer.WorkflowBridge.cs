@@ -894,16 +894,18 @@ internal static partial class ActionCompositionAnalyzer
         foreach (var operationArgument in operation!.Arguments.Where(argument =>
             argument.Parameter?.Name == "linkPath"))
         {
-            if (!TryAppendRelationPathArgument(
+            if (TryAppendRelationPathArgument(
                 operationArgument,
                 semanticModel,
                 cancellationToken,
                 pathNames))
             {
-                predicate = null!;
-                failureReason = "a relation path must contain only static non-empty link names";
-                return false;
+                continue;
             }
+
+            predicate = null!;
+            failureReason = "a relation path must contain only static non-empty link names";
+            return false;
         }
 
         var token = "relation|relation:" + Segment(relationName) + ":"
@@ -952,13 +954,13 @@ internal static partial class ActionCompositionAnalyzer
             argument.Expression,
             semanticModel,
             cancellationToken,
-            out var pathName) == StaticParseKind.Success)
+            out var pathName) != StaticParseKind.Success)
         {
-            pathNames.Add(pathName);
-            return true;
+            return false;
         }
 
-        return false;
+        pathNames.Add(pathName);
+        return true;
     }
 
     private static bool TryParseFluentPropertySelector(

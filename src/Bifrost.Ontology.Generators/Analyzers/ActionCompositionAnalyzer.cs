@@ -1265,16 +1265,18 @@ internal static partial class ActionCompositionAnalyzer
         var operands = new List<StaticPredicate>();
         foreach (var argument in arguments)
         {
-            if (!TryAppendJunctionArgument(
+            if (TryAppendJunctionArgument(
                 argument.Expression,
                 semanticModel,
                 cancellationToken,
                 resolving,
                 operands))
             {
-                predicate = null!;
-                return false;
+                continue;
             }
+
+            predicate = null!;
+            return false;
         }
 
         predicate = all
@@ -1354,11 +1356,13 @@ internal static partial class ActionCompositionAnalyzer
                 return false;
             }
 
-            if (pathStatus == StaticParseKind.Invalid)
+            if (pathStatus != StaticParseKind.Invalid)
             {
-                predicate = StaticPredicate.Invalid("a relation path cannot contain an empty link name");
-                return true;
+                continue;
             }
+
+            predicate = StaticPredicate.Invalid("a relation path cannot contain an empty link name");
+            return true;
         }
 
         var token = "relation|relation:" + Segment(relationName) + ":"

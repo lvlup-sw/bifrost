@@ -1212,11 +1212,13 @@ internal static class FiniteDomainSolver
                 return false;
             }
 
-            if (!Collect(formula, builders, out failureReason, cancellationToken))
+            if (Collect(formula, builders, out failureReason, cancellationToken))
             {
-                domains = null!;
-                return false;
+                continue;
             }
+
+            domains = null!;
+            return false;
         }
 
         domains = new Dictionary<string, LogicDomain>(StringComparer.Ordinal);
@@ -1259,12 +1261,10 @@ internal static class FiniteDomainSolver
                 builders.Add(resource.Key, existing);
             }
 
-            if (formula.Kind == LogicFormulaKind.Comparison)
+            if (formula.Kind == LogicFormulaKind.Comparison
+                && !existing.TryAdd(formula.ComparisonOperator, formula.Literal!, out failureReason))
             {
-                if (!existing.TryAdd(formula.ComparisonOperator, formula.Literal!, out failureReason))
-                {
-                    return false;
-                }
+                return false;
             }
 
             failureReason = null;
@@ -3093,22 +3093,18 @@ internal static class FiniteDomainSolver
         {
             var pv = p >> 1;
             var slot = varDomainSlots[pv];
-            if (slot >= 0 && (p & 1) == 0 && domainModes[slot] == 3)
+            if (slot >= 0 && (p & 1) == 0 && domainModes[slot] == 3
+                && !PropagateDomainExclusion(p, pv, slot, out conflict))
             {
-                if (!PropagateDomainExclusion(p, pv, slot, out conflict))
-                {
-                    return false;
-                }
+                return false;
             }
 
             ref var binList = ref binaryWatches[p];
             var count = binList.Count;
-            if (count > 0 && binList.Items is { } items)
+            if (count > 0 && binList.Items is { } items
+                && !PropagateBinaryWatches(p, items, count, out conflict))
             {
-                if (!PropagateBinaryWatches(p, items, count, out conflict))
-                {
-                    return false;
-                }
+                return false;
             }
 
             conflict = default;

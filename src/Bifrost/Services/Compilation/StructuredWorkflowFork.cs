@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.Collections.Immutable;
+using Bifrost.Collections;
 
 #if BIFROST_ANALYZER
 using Bifrost.Generators.ServiceModel;
@@ -63,61 +64,71 @@ internal static class StructuredWorkflowFork
             return null;
         }
 
-        var reached = new HashSet<(string Join, string Source)>();
-        var visited = new HashSet<string>(StringComparer.Ordinal);
-        var paths = new Stack<(string Node, string Source)>();
-        paths.Push((entry, forkKey));
-        while (paths.Count > 0)
+        using var paths = BoundedGraphWalk<string>.Create(StringComparer.Ordinal);
+        (string Join, string Source)? terminal = null;
+        if (!TryQueue(nodes, entry, forkKey, paths, ref terminal))
         {
-            var path = paths.Pop();
-            if (!nodes.TryGetValue(path.Node, out var node))
-            {
-                return null;
-            }
+            return null;
+        }
 
-            if (node.Kind == NodeKind.Join)
-            {
-                reached.Add((node.Key, path.Source));
-                continue;
-            }
-
-            if (node.Kind == NodeKind.End || !visited.Add(path.Node))
+        while (paths.TryPopDfs(out var current))
+        {
+            var node = nodes[current];
+            if (node.Kind == NodeKind.End)
             {
                 continue;
             }
 
             if (node.Kind is NodeKind.Fork or NodeKind.Subworkflow or NodeKind.Approval or NodeKind.Sleep or NodeKind.Signal
-                || !occupied.Add(path.Node))
+                || !occupied.Add(current))
             {
                 return null;
             }
 
-            PushOutgoingTargets(node, paths);
-        }
-
-        if (reached.Count != 1)
-        {
-            return null;
-        }
-
-        var terminal = reached.Single();
-        join ??= terminal.Join;
-        if (join != terminal.Join)
-        {
-            return null;
-        }
-
-        return new(edge.Label, entry, terminal.Source);
-    }
-
-    private static void PushOutgoingTargets(NodeDefinition node, Stack<(string Node, string Source)> paths)
-    {
-        foreach (var outgoing in node.Edges)
-        {
-            if (outgoing?.Target is { } target)
+            foreach (var outgoing in node.Edges)
             {
-                paths.Push((target, node.Key));
+                if (outgoing?.Target is { } target && !TryQueue(nodes, target, node.Key, paths, ref terminal))
+                {
+                    return null;
+                }
             }
         }
+
+        if (terminal is not { } reached)
+        {
+            return null;
+        }
+
+        join ??= reached.Join;
+        if (join != reached.Join)
+        {
+            return null;
+        }
+
+        return new(edge.Label, entry, reached.Source);
+    }
+
+    // A join reached from two different sources is ambiguous. Check each incoming edge
+    // before deduplicating ordinary nodes in the arm traversal.
+    private static bool TryQueue(
+        IReadOnlyDictionary<string, NodeDefinition> nodes,
+        string key,
+        string source,
+        BoundedGraphWalk<string> paths,
+        ref (string Join, string Source)? terminal)
+    {
+        if (!nodes.TryGetValue(key, out var node))
+        {
+            return false;
+        }
+
+        if (node.Kind == NodeKind.Join)
+        {
+            terminal ??= (node.Key, source);
+            return terminal.Value == (node.Key, source);
+        }
+
+        paths.TryEnqueue(key);
+        return true;
     }
 }
