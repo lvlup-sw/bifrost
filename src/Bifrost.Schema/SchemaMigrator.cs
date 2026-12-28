@@ -133,8 +133,14 @@ public static class SchemaMigrator
 
         var adopt = steps.Skip(applied.Length).Take(known - applied.Length).Select(step => step.Id).ToArray();
         var pending = steps.Skip(known).Take(end - known).Select(step => step.Id).ToArray();
-        var state = renaming ? "rename"
-            : pending.Length + adopt.Length == 0 ? "current" : known == 0 ? "empty" : recorded is null ? "legacy" : "pending";
+        var state = known switch
+        {
+            _ when renaming => "rename",
+            _ when pending.Length == 0 && adopt.Length == 0 => "current",
+            0 => "empty",
+            _ when recorded is null => "legacy",
+            _ => "pending",
+        };
         var plan = new SchemaPlan(store.Name, state, requested, adopt, pending) { RenameFrom = renaming ? legacy.Schema : null };
         if (target is null || state == "current")
         {
