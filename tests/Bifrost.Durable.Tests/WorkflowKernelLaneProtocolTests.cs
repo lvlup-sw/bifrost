@@ -11,6 +11,7 @@ using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Execution;
+using Bifrost.Postgres;
 using Bifrost.Schema;
 using Npgsql;
 
@@ -93,7 +94,8 @@ public sealed class WorkflowKernelLaneProtocolTests
         using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
         var ct = timeout.Token;
         var kernel = new LaneKernel(db.Lanes, "p1", Wide, new LanePool(8, releaseTwice: false));
-        await using var writer = await db.Direct.OpenConnectionAsync(ct);
+        await using var writerScope = await WorkflowConnectionScope.OpenAsync(db.Direct, ct);
+        var writer = writerScope.Connection;
         await using var tx = await writer.BeginTransactionAsync(ct);
         await using (var hold = new NpgsqlCommand("SELECT pg_advisory_xact_lock(1201)", writer, tx))
         {
@@ -120,7 +122,7 @@ public sealed class WorkflowKernelLaneProtocolTests
             await replace.ExecuteNonQueryAsync(ct);
         }
 
-        await tx.CommitAsync(ct);
+        await FencedCommit.CommitOnceAsync(tx, ct);
         var earlier = await claim;
         var next = await kernel.ClaimDueWaitsAsync("p1", 1, ct);
         if (brokenStore)
@@ -148,7 +150,7 @@ public sealed class WorkflowKernelLaneProtocolTests
     [Test]
     public async Task DepthTestReadsOneCounterAndTakesNoLaneLock()
     {
-        await using var unused = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1");
+        await using var unused = BifrostNpgsqlDataSourceDefaults.CreatePooled("Host=127.0.0.1;Port=1");
         var kernel = new LaneKernel(unused, "p1", Wide, new LanePool(8, releaseTwice: false));
         string[] gates = ["workflowPoolSlotGate", "fusedHandoffGate", "continuationGate", "crossPoolGate"];
         var locks = new List<Lock>();
@@ -348,6 +350,33 @@ public sealed class WorkflowKernelLaneProtocolTests
         await Assert.That(kernel.QueuedLaneDepth).IsEqualTo(0);
     }
 
+    /// <summary>A failed connection return must never retry the return or obscure the first error.</summary>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task AFailedReturnReleasesTheLaneConnectionOnce(bool failCarrierRetry)
+    {
+        await using var db = await LaneDatabase.CreateAsync();
+        await db.ExecuteAsync("SELECT kt.start('a', 100)");
+        var kernel = new LaneKernel(db.Lanes, "p1", Wide, new LanePool(8, releaseTwice: false))
+        {
+            FailConnectionReturn = true,
+        };
+        if (failCarrierRetry)
+        {
+            await db.ExecuteAsync("ALTER FUNCTION bifrost_server.finish_carriers_v2 RENAME TO missing_carrier_retry");
+        }
+
+        var run = new LeasedRun("a", 1, 1, U(102), U(failCarrierRetry ? 999 : 103));
+        var error = await Assert.ThrowsAsync<IOException>(() => failCarrierRetry
+            ? (Task)kernel.FinishAsync(run, sideRecords: null)
+            : kernel.CrossPoolAsync(run, "p2", reserved: true));
+
+        await Assert.That(kernel.ReturnCount).IsEqualTo(1);
+        await Assert.That(kernel.ReturnedFaulted).IsEqualTo(failCarrierRetry);
+        await Assert.That(error!.Message).IsEqualTo("Return 1 failed.");
+    }
+
     /// <summary>
     /// Two steps whose successors run in pool <c>p2</c> go to the store as one exchange. The step with a reserved place
     /// gets the lease of <c>p2</c> in that commit. The other gets a queue row there. Both free their place in
@@ -409,7 +438,8 @@ public sealed class WorkflowKernelLaneProtocolTests
         var kernel = new LaneKernel(db.Lanes, "p1", Wide, new LanePool(8, releaseTwice: false));
         using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(60)));
 
-        await using var holder = await db.Direct.OpenConnectionAsync(timeout.Token);
+        await using var holderScope = await WorkflowConnectionScope.OpenAsync(db.Direct, timeout.Token);
+        var holder = holderScope.Connection;
 
         async Task<NpgsqlTransaction> HoldRunAsync()
         {
@@ -429,17 +459,19 @@ public sealed class WorkflowKernelLaneProtocolTests
             while (!freeHandOff.IsCompleted && !blocked)
             {
                 blocked = await db.IsBlockingAsync(holder.ProcessID, timeout.Token);
-                if (!blocked)
+                if (blocked)
                 {
-                    await Task.Delay(10, timeout.Token);
+                    continue;
                 }
+
+                await Task.Delay(10, timeout.Token);
             }
 
             if (brokenStore)
             {
                 await Assert.That(blocked).IsTrue();
                 await Assert.That(freeHandOff.IsCompleted).IsFalse();
-                await held.CommitAsync(timeout.Token);
+                await FencedCommit.CommitOnceAsync(held, timeout.Token);
                 await Assert.That(await heldHandOff.WaitAsync(timeout.Token)).IsNotNull();
                 await Assert.That(await freeHandOff.WaitAsync(timeout.Token)).IsNotNull();
                 await Assert.That(kernel.BusyRetryCount).IsEqualTo(0L);
@@ -458,7 +490,7 @@ public sealed class WorkflowKernelLaneProtocolTests
             await Assert.That(await db.TextAsync(
                 "SELECT string_agg(scope || '=' || status || '/' || revision, ',' ORDER BY scope) FROM bifrost_server.workflow_run"))
                 .IsEqualTo("a=Running/1,b=Completed/3");
-            await held.CommitAsync(timeout.Token);
+            await FencedCommit.CommitOnceAsync(held, timeout.Token);
         }
 
         AllocatedWorkGrant? heldNext = await heldHandOff.WaitAsync(timeout.Token);
@@ -471,7 +503,7 @@ public sealed class WorkflowKernelLaneProtocolTests
             var heldCrossPool = kernel.CrossPoolAsync(new LeasedRun("a", 1, 2, U(102), heldNext!.Lease!.LeaseId), "p2", reserved: true);
             await kernel.WaitForBusyRetriesAsync(retries + 1, timeout.Token);
             await Assert.That(heldCrossPool.IsCompleted).IsFalse();
-            await held.CommitAsync(timeout.Token);
+            await FencedCommit.CommitOnceAsync(held, timeout.Token);
             var crossed = await heldCrossPool.WaitAsync(timeout.Token);
             await Assert.That(Describe(crossed)).IsEqualTo("admitted");
             inSecondPool = crossed.Match<AllocatedWorkGrant?>(static next => next.NextGrant, static () => null, static _ => null, static _ => null, static () => null)!;
@@ -485,7 +517,7 @@ public sealed class WorkflowKernelLaneProtocolTests
                 sideRecords: null);
             await second.WaitForBusyRetriesAsync(1, timeout.Token);
             await Assert.That(heldFinish.IsCompleted).IsFalse();
-            await held.CommitAsync(timeout.Token);
+            await FencedCommit.CommitOnceAsync(held, timeout.Token);
             await Assert.That(await heldFinish.WaitAsync(timeout.Token)).IsTrue();
         }
 
@@ -523,7 +555,8 @@ public sealed class WorkflowKernelLaneProtocolTests
         LeasedRun held = (await db.ReadLeasedRunsAsync("a")).Single();
         LeasedRun free = (await db.ReadLeasedRunsAsync("b")).Single();
 
-        await using var holder = await db.Direct.OpenConnectionAsync(timeout.Token);
+        await using var holderScope = await WorkflowConnectionScope.OpenAsync(db.Direct, timeout.Token);
+        var holder = holderScope.Connection;
         await using var hold = await holder.BeginTransactionAsync(timeout.Token);
         await using (var lockRun = new NpgsqlCommand("SELECT 1 FROM bifrost_server.workflow_run WHERE scope = 'a' FOR UPDATE", holder, hold))
         {
@@ -546,7 +579,7 @@ public sealed class WorkflowKernelLaneProtocolTests
         {
             await Assert.That(blocked).IsTrue();
             await Assert.That(freeCommit.IsCompleted).IsFalse();
-            await hold.CommitAsync(timeout.Token);
+            await FencedCommit.CommitOnceAsync(hold, timeout.Token);
             await Assert.That(await heldCommit.WaitAsync(timeout.Token)).IsTrue();
             await Assert.That(await freeCommit.WaitAsync(timeout.Token)).IsTrue();
             await Assert.That(kernel.BusyRetryCount).IsEqualTo(0L);
@@ -560,7 +593,7 @@ public sealed class WorkflowKernelLaneProtocolTests
         await Assert.That(await db.TextAsync(
             "SELECT string_agg(tenant || '/' || scope || '=' || status || '/' || revision, ',' ORDER BY scope) FROM bifrost_server.workflow_run"))
             .IsEqualTo("t/a=Running/1,u/b=Completed/2");
-        await hold.CommitAsync(timeout.Token);
+        await FencedCommit.CommitOnceAsync(hold, timeout.Token);
 
         await Assert.That(await heldCommit.WaitAsync(timeout.Token)).IsTrue();
         await Assert.That(await db.TextAsync(
@@ -658,7 +691,8 @@ public sealed class WorkflowKernelLaneProtocolTests
         using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(60)));
         var carried = new LeasedRun("a", 1, 1, U(102), U(103));
 
-        await using var holder = await db.Direct.OpenConnectionAsync(timeout.Token);
+        await using var holderScope = await WorkflowConnectionScope.OpenAsync(db.Direct, timeout.Token);
+        var holder = holderScope.Connection;
 
         async Task<NpgsqlTransaction> HoldRunAsync()
         {
@@ -694,7 +728,7 @@ public sealed class WorkflowKernelLaneProtocolTests
             {
                 await Assert.That(blocked).IsTrue();
                 await Assert.That(freeHandOff.IsCompleted).IsFalse();
-                await held.CommitAsync(timeout.Token);
+                await FencedCommit.CommitOnceAsync(held, timeout.Token);
                 await Assert.That(await heldHandOff.WaitAsync(timeout.Token)).IsNotNull();
                 await Assert.That(await freeHandOff.WaitAsync(timeout.Token)).IsNotNull();
                 await Assert.That(kernel.BusyRetryCount).IsEqualTo(0L);
@@ -706,7 +740,7 @@ public sealed class WorkflowKernelLaneProtocolTests
             await Assert.That(freeNext).IsNotNull();
             await kernel.WaitForBusyRetriesAsync(1, timeout.Token);
             await Assert.That(heldHandOff.IsCompleted).IsFalse();
-            await held.CommitAsync(timeout.Token);
+            await FencedCommit.CommitOnceAsync(held, timeout.Token);
         }
 
         AllocatedWorkGrant? carriedNext = await heldHandOff.WaitAsync(timeout.Token);
@@ -722,7 +756,7 @@ public sealed class WorkflowKernelLaneProtocolTests
             await Assert.That(await freeFinish.WaitAsync(timeout.Token)).IsTrue();
             await kernel.WaitForBusyRetriesAsync(retries + 1, timeout.Token);
             await Assert.That(heldFinish.IsCompleted).IsFalse();
-            await held.CommitAsync(timeout.Token);
+            await FencedCommit.CommitOnceAsync(held, timeout.Token);
             await Assert.That(await heldFinish.WaitAsync(timeout.Token)).IsTrue();
         }
 
@@ -827,8 +861,9 @@ public sealed class WorkflowKernelLaneProtocolTests
 
         await Assert.That(firstPlaces.TryReserveDirectSlots(1, out _)).IsEqualTo(1);
         List<WorkflowKernel.RecoveredStep> claimed;
-        await using (var connection = await db.Lanes.OpenConnectionAsync(timeout.Token))
+        await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(db.Lanes, timeout.Token))
         {
+            var connection = connectionScope.Connection;
             claimed = await first.ClaimQueuedLeasesOnConnectionAsync(connection, "p1", Pending, one, 3, timeout.Token);
         }
 
@@ -944,12 +979,12 @@ public sealed class WorkflowKernelLaneProtocolTests
         await db.ExecuteAsync($"INSERT INTO bifrost_allocation.pool (pool) VALUES ('{pool}'); SELECT kt.start('a', 100);");
         var allocator = new PostgresAllocator();
         var control = new AllocationRequest(Tenant, "control", 1, U(900), pool, "control-op", "{}", deadline) { FairnessKey = fairnessKey };
-        await using (var connection = await db.Direct.OpenConnectionAsync())
-        await using (var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(db.Direct))
+        await using (var tx = await connectionScope.Connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
         {
             await allocator.SetGenerationAsync(tx, Tenant, "control", 1);
             await Assert.That(await allocator.RecordWorkflowIntentAsync(tx, control, Pending, 0, limits)).IsEqualTo(IntentStatus.Recorded);
-            await tx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx);
         }
 
         var kernel = new LaneKernel(db.Lanes, "p1", Wide, new LanePool(8, releaseTwice: false));
@@ -1030,19 +1065,19 @@ public sealed class WorkflowKernelLaneProtocolTests
 
         await db.ExecuteAsync("INSERT INTO bifrost_allocation.pool (pool) VALUES ('r'); SELECT kt.start('a', 100);");
         var allocator = new PostgresAllocator();
-        await using (var connection = await db.Direct.OpenConnectionAsync())
-        await using (var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(db.Direct))
+        await using (var tx = await connectionScope.Connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
         {
             await allocator.SetGenerationAsync(tx, Tenant, "control", 1);
             var control = new AllocationRequest(Tenant, "control", 1, U(900), "r", "control-op", "{}", deadline) { FairnessKey = key };
             await Assert.That(await allocator.RecordWorkflowIntentAsync(tx, control, configured, 0, configuredLimits)).IsEqualTo(IntentStatus.Recorded);
-            await tx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx);
         }
 
         var request = new AllocationRequest(Tenant, "wf:flow@1:a", 1, U(901), "r", "carried-op", "{}", deadline) { FairnessKey = key, WorkClass = workClass };
         string allocatorDecision;
-        await using (var connection = await db.Direct.OpenConnectionAsync())
-        await using (var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(db.Direct))
+        await using (var tx = await connectionScope.Connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
         {
             try
             {
@@ -1182,13 +1217,13 @@ public sealed class WorkflowKernelLaneProtocolTests
         var deadline = new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero);
         await db.ExecuteAsync("INSERT INTO bifrost_allocation.pool (pool) VALUES ('q'); SELECT kt.start('a', 100);");
         var allocator = new PostgresAllocator();
-        await using (var connection = await db.Direct.OpenConnectionAsync())
-        await using (var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(db.Direct))
+        await using (var tx = await connectionScope.Connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
         {
             await allocator.SetGenerationAsync(tx, Tenant, "document", 1);
             var document = new AllocationRequest(Tenant, "document", 1, U(900), "q", "document-op", "{\"visit\":\"document\"}", deadline);
             await Assert.That(await allocator.RecordWorkflowIntentAsync(tx, document, Pending, 0, fifo)).IsEqualTo(IntentStatus.Recorded);
-            await tx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx);
         }
 
         var run = new WorkflowKernel.Run(Workflow, 1, "a", "dep", "digest", 1);
@@ -1212,13 +1247,13 @@ public sealed class WorkflowKernelLaneProtocolTests
         await Assert.That(none.Count).IsEqualTo(0);
         await Assert.That(granted).IsEqualTo($"{U(110)}=false,{U(900)}=false").Because("the head of the pool is a document intent");
 
-        await using (var connection = await db.Direct.OpenConnectionAsync())
-        await using (var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(db.Direct))
+        await using (var tx = await connectionScope.Connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
         {
             var (_, result) = await allocator.GrantNextWorkflowAsync(
                 tx, "q", fifo, static (_, _) => ValueTask.FromResult<DateTimeOffset?>(DateTimeOffset.MaxValue), CancellationToken.None);
             await Assert.That(result.Receipt?.InvocationId).IsEqualTo(U(900));
-            await tx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx);
         }
 
         var taken = (await first.ClaimCarriedStepsAsync("q", fifo, 4, TimeSpan.FromMinutes(1), 4, CancellationToken.None)).Steps;
@@ -1284,12 +1319,12 @@ public sealed class WorkflowKernelLaneProtocolTests
 
         var fifo = new AllocationLimits { Pool = 4, PerTenant = 4, FirstInFirstOut = true };
         var deadline = new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero);
-        await using (var connection = await db.Direct.OpenConnectionAsync())
-        await using (var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(db.Direct))
+        await using (var tx = await connectionScope.Connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
         {
             await new PostgresAllocator().ConfigureWorkflowPoolAsync(
                 tx, "q", Pending, mode == "started" ? fifo : new AllocationLimits { Pool = 4, PerTenant = 4 }, CancellationToken.None);
-            await tx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx);
         }
 
         const string StartCensus = """
@@ -1360,8 +1395,8 @@ public sealed class WorkflowKernelLaneProtocolTests
         var deadline = new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero);
         await db.ExecuteAsync("INSERT INTO bifrost_allocation.pool (pool) VALUES ('q'); SELECT kt.start('a', 100);");
         var allocator = new PostgresAllocator();
-        await using (var connection = await db.Direct.OpenConnectionAsync())
-        await using (var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(db.Direct))
+        await using (var tx = await connectionScope.Connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
         {
             await allocator.SetGenerationAsync(tx, Tenant, "document", 1);
             var document = new AllocationRequest(Tenant, "document", 1, U(900), "q", "document-op", "{\"visit\":\"document\"}", deadline);
@@ -1369,7 +1404,7 @@ public sealed class WorkflowKernelLaneProtocolTests
             var (_, granted) = await allocator.GrantNextWorkflowAsync(
                 tx, "q", fifo, static (_, _) => ValueTask.FromResult<DateTimeOffset?>(DateTimeOffset.MaxValue), CancellationToken.None);
             await Assert.That(granted.Receipt?.InvocationId).IsEqualTo(U(900)).Because("the allocator reservation configures pool q");
-            await tx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx);
         }
 
         var run = new WorkflowKernel.Run(Workflow, 1, "a", "dep", "digest", 1);
@@ -1495,8 +1530,8 @@ public sealed class WorkflowKernelLaneProtocolTests
         var deadline = new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero);
         await db.ExecuteAsync("INSERT INTO bifrost_allocation.pool (pool) VALUES ('q'); SELECT kt.start('a', 100);");
         var allocator = new PostgresAllocator();
-        await using (var connection = await db.Direct.OpenConnectionAsync())
-        await using (var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(db.Direct))
+        await using (var tx = await connectionScope.Connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
         {
             await allocator.SetGenerationAsync(tx, Tenant, "document", 1);
             var document = new AllocationRequest(Tenant, "document", 1, U(900), "q", "document-op", "{\"visit\":\"document\"}", deadline);
@@ -1504,7 +1539,7 @@ public sealed class WorkflowKernelLaneProtocolTests
             var (_, granted) = await allocator.GrantNextWorkflowAsync(
                 tx, "q", fifo, static (_, _) => ValueTask.FromResult<DateTimeOffset?>(DateTimeOffset.MaxValue), CancellationToken.None);
             await Assert.That(granted.Receipt?.InvocationId).IsEqualTo(U(900)).Because("the allocator reservation configures pool q");
-            await tx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx);
         }
 
         TimeSpan lifetime = mode == "bounded" ? TimeSpan.FromMinutes(5) : TimeSpan.FromDays(365.0 * 9000);
@@ -1605,7 +1640,8 @@ public sealed class WorkflowKernelLaneProtocolTests
 
         async Task<(Guid Work, Guid Lease)> GrantAsync(string pool, AllocationLimits limits, Guid invocation)
         {
-            await using var connection = await db.Direct.OpenConnectionAsync();
+            await using var connectionScope = await WorkflowConnectionScope.OpenAsync(db.Direct);
+            var connection = connectionScope.Connection;
             await using var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
             var (_, result) = await allocator.GrantNextWorkflowAsync(
                 tx, pool, limits, static (_, _) => ValueTask.FromResult<DateTimeOffset?>(DateTimeOffset.MaxValue), CancellationToken.None);
@@ -1616,7 +1652,7 @@ public sealed class WorkflowKernelLaneProtocolTests
             }
 
             AllocationLease? lease = await allocator.ClaimAsync(tx, Tenant, receipt.WorkId, TimeSpan.FromMinutes(1));
-            await tx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx);
             return (receipt.WorkId, lease!.LeaseId);
         }
 
@@ -1827,11 +1863,13 @@ public sealed class WorkflowKernelLaneProtocolTests
 
         public void RecordInlineDispatcherCompletion(object? directRunToken, bool fromDispatcherWorker)
         {
-            if (directRunToken is not null || fromDispatcherWorker)
+            if (directRunToken is null && !fromDispatcherWorker)
             {
-                this.ReleaseHeldPlace();
-                Interlocked.Increment(ref this.completed);
+                return;
             }
+
+            this.ReleaseHeldPlace();
+            Interlocked.Increment(ref this.completed);
         }
 
         public void RecordFusedCompletions(long count) => Interlocked.Add(ref this.completed, count);
@@ -1866,6 +1904,14 @@ public sealed class WorkflowKernelLaneProtocolTests
         private TaskCompletionSource<bool>? gate;
         private TaskCompletionSource<bool> atGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int flushCount;
+
+        private int returnCount;
+
+        internal int ReturnCount => Volatile.Read(ref this.returnCount);
+
+        internal bool FailConnectionReturn { get; init; }
+
+        internal bool ReturnedFaulted { get; private set; }
 
         internal int FlushCount => Volatile.Read(ref this.flushCount);
 
@@ -2097,11 +2143,19 @@ public sealed class WorkflowKernelLaneProtocolTests
             }
 
             Interlocked.Increment(ref this.flushCount);
-            return (await dataSource.OpenConnectionAsync(), false);
+            return (await WorkflowConnectionScope.OpenRetainedAsync(dataSource), false);
         }
 
-        protected override ValueTask ReturnWorkflowBatchConnectionAsync(NpgsqlConnection connection, bool rented, bool faulted) =>
-            connection.DisposeAsync();
+        protected override async ValueTask ReturnWorkflowBatchConnectionAsync(NpgsqlConnection connection, bool rented, bool faulted)
+        {
+            int attempt = Interlocked.Increment(ref this.returnCount);
+            this.ReturnedFaulted = faulted;
+            await connection.DisposeAsync();
+            if (this.FailConnectionReturn)
+            {
+                throw new IOException($"Return {attempt} failed.");
+            }
+        }
 
         protected override void CacheResidentGrantPayload(Guid invocationId, LanePayload payload)
         {
@@ -2173,9 +2227,9 @@ public sealed class WorkflowKernelLaneProtocolTests
             }
 
             string name = $"bifrost_kl_{Guid.NewGuid():N}";
-            await using (var admin = new NpgsqlConnection(baseConnection))
+            await using (var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConnection))
             {
-                await admin.OpenAsync();
+                var admin = adminScope.Connection;
                 await using var create = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(name), admin);
                 await create.ExecuteNonQueryAsync();
             }
@@ -2186,31 +2240,21 @@ public sealed class WorkflowKernelLaneProtocolTests
             LaneDatabase? database = null;
             try
             {
-                direct = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConnection) { Database = name }.ConnectionString);
+                direct = BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(baseConnection) { Database = name }.ConnectionString);
                 var relayed = new NpgsqlConnectionStringBuilder(baseConnection) { Database = name, MaxPoolSize = 8, Pooling = true };
                 DurableWorkflowRegistration.ApplyDefaultDataSourceSettings(relayed);
                 relay = new DatabaseRoundTrips(relayed);
-                lanes = NpgsqlDataSource.Create(relayed.ConnectionString);
+                lanes = BifrostNpgsqlDataSourceDefaults.CreatePooled(relayed.ConnectionString);
                 database = new LaneDatabase(baseConnection, name, direct, lanes, relay);
-                await using (var connection = await direct.OpenConnectionAsync())
+                await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(direct))
                 {
-                    await using (var allocatorTransaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
-                    {
-                        await new PostgresAllocator().InitializeAsync(allocatorTransaction, CancellationToken.None);
-                        await allocatorTransaction.CommitAsync();
-                    }
-
-                    foreach (string store in new[] { "effects", "workflow" })
-                    {
-                        await using var storeTransaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
-                        await SchemaMigrator.ApplyAsync(store, SchemaMigrator.CurrentTarget(store), storeTransaction, CancellationToken.None);
-                        await storeTransaction.CommitAsync();
-                    }
+                    await ProcessConnectionAsync(connectionScope);
                 }
 
                 await database.ExecuteAsync(Fixture);
-                await using (var warm = await lanes.OpenConnectionAsync())
+                await using (var warmScope = await WorkflowConnectionScope.OpenAsync(lanes))
                 {
+                    var warm = warmScope.Connection;
                     await using var ping = new NpgsqlCommand("SELECT 1", warm);
                     await ping.ExecuteScalarAsync();
                 }
@@ -2225,28 +2269,55 @@ public sealed class WorkflowKernelLaneProtocolTests
                 }
                 else
                 {
-                    if (lanes is not null)
-                    {
-                        await lanes.DisposeAsync();
-                    }
-
-                    if (direct is not null)
-                    {
-                        await direct.DisposeAsync();
-                    }
-
-                    if (relay is not null)
-                    {
-                        await relay.DisposeAsync();
-                    }
-
-                    await using var admin = new NpgsqlConnection(baseConnection);
-                    await admin.OpenAsync();
-                    await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)", admin);
-                    await drop.ExecuteNonQueryAsync();
+                    await ReleasePartialLaneDatabaseAsync(baseConnection, name, direct, relay, lanes);
                 }
 
                 throw;
+            }
+
+            static async ValueTask ReleasePartialLaneDatabaseAsync(
+                string baseConnection,
+                string name,
+                NpgsqlDataSource? direct,
+                DatabaseRoundTrips? relay,
+                NpgsqlDataSource? lanes)
+            {
+                if (lanes is not null)
+                {
+                    await lanes.DisposeAsync();
+                }
+
+                if (direct is not null)
+                {
+                    await direct.DisposeAsync();
+                }
+
+                if (relay is not null)
+                {
+                    await relay.DisposeAsync();
+                }
+
+                await using var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConnection);
+                var admin = adminScope.Connection;
+                await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(name)} WITH (FORCE)", admin);
+                await drop.ExecuteNonQueryAsync();
+            }
+
+            static async ValueTask ProcessConnectionAsync(WorkflowConnectionScope connectionScope)
+            {
+                var connection = connectionScope.Connection;
+                await using (var allocatorTransaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+                {
+                    await new PostgresAllocator().InitializeAsync(allocatorTransaction, CancellationToken.None);
+                    await FencedCommit.CommitOnceAsync(allocatorTransaction);
+                }
+
+                foreach (string store in new[] { "effects", "workflow" })
+                {
+                    await using var storeTransaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+                    await SchemaMigrator.ApplyAsync(store, SchemaMigrator.CurrentTarget(store), storeTransaction, CancellationToken.None);
+                    await FencedCommit.CommitOnceAsync(storeTransaction);
+                }
             }
         }
 
@@ -2287,7 +2358,7 @@ public sealed class WorkflowKernelLaneProtocolTests
                 WHERE scope LIKE $1 AND lease_id IS NOT NULL
                 ORDER BY scope COLLATE "C"
                 """);
-            command.Parameters.AddWithValue(scopePattern);
+            PgParamBuilder.For(command.Parameters).Text(scopePattern);
             await using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync())
             {
@@ -2304,7 +2375,8 @@ public sealed class WorkflowKernelLaneProtocolTests
         public async Task<bool> RunBehindRenewalAsync(Func<Task<bool>> write)
         {
             using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(60)));
-            await using var holder = await this.Direct.OpenConnectionAsync(timeout.Token);
+            await using var holderScope = await WorkflowConnectionScope.OpenAsync(this.Direct, timeout.Token);
+            var holder = holderScope.Connection;
             await using var renewal = await holder.BeginTransactionAsync(timeout.Token);
             await using (var renew = new NpgsqlCommand(
                 "UPDATE bifrost_server.workflow_run SET lease_expires_at = clock_timestamp() + interval '2 minutes'", holder, renewal))
@@ -2321,7 +2393,7 @@ public sealed class WorkflowKernelLaneProtocolTests
                 }
             }
 
-            await renewal.CommitAsync(timeout.Token);
+            await FencedCommit.CommitOnceAsync(renewal, timeout.Token);
             return await pending.WaitAsync(timeout.Token);
         }
 
@@ -2330,7 +2402,7 @@ public sealed class WorkflowKernelLaneProtocolTests
         {
             await using var command = this.Direct.CreateCommand(
                 "SELECT EXISTS (SELECT 1 FROM pg_stat_activity AS a WHERE $1 = ANY(pg_blocking_pids(a.pid)))");
-            command.Parameters.AddWithValue(holderProcess);
+            PgParamBuilder.For(command.Parameters).Int(holderProcess);
             return await command.ExecuteScalarAsync(cancellationToken) is true;
         }
 
@@ -2351,7 +2423,7 @@ public sealed class WorkflowKernelLaneProtocolTests
                 FROM bifrost_allocation.pool AS p
                 WHERE p.pool = $1
                 """);
-            command.Parameters.AddWithValue(pool);
+            PgParamBuilder.For(command.Parameters).Text(pool);
             await using var reader = await command.ExecuteReaderAsync();
             if (!await reader.ReadAsync())
             {
@@ -2374,9 +2446,9 @@ public sealed class WorkflowKernelLaneProtocolTests
             await this.Lanes.DisposeAsync();
             await this.Direct.DisposeAsync();
             await this.relay.DisposeAsync();
-            await using var admin = new NpgsqlConnection(this.adminConnectionString);
-            await admin.OpenAsync();
-            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{this.name}\" WITH (FORCE)", admin);
+            await using var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(this.adminConnectionString);
+            var admin = adminScope.Connection;
+            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(this.name)} WITH (FORCE)", admin);
             await drop.ExecuteNonQueryAsync();
         }
     }

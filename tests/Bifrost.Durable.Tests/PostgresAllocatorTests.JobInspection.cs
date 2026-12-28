@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using Bifrost.Client;
 using Bifrost.Contracts.Generated;
+using Bifrost.Postgres;
 using Bifrost.Server;
 
 namespace Bifrost.Durable.Tests;
@@ -12,7 +13,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task JobTagsAreScoped()
     {
         await using var source = await this.StartAsync();
-        await using var connection = await source.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source);
+        var connection = connectionScope.Connection;
         var store = new OperationsStore(source, "public", RandomNumberGenerator.GetBytes(32));
         await store.InstallJobsAsync();
         var first = NewRequest();
@@ -26,7 +28,7 @@ public sealed partial class PostgresAllocatorTests
             await Assert.ThrowsAsync<ArgumentException>(() =>
                 store.DescribeJobAsync(tx, request.Tenant, request.InvocationId, "import", ["sys:pool=spoof"]));
             await store.DescribeJobAsync(tx, request.Tenant, request.InvocationId, "import", ["app:west"]);
-            await tx.CommitAsync();
+            await FencedCommit.CommitOnceAsync(tx);
         }
 
         await using var host = await WorkflowCoordinatorTests.OperationsHostAsync(store, first.Tenant);
@@ -48,7 +50,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task QueueSamplesAreShared()
     {
         await using var source = await this.StartAsync();
-        await using var connection = await source.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(source);
+        var connection = connectionScope.Connection;
         var store = new OperationsStore(source, "public", RandomNumberGenerator.GetBytes(32));
         var first = NewRequest();
         var query = new OperationsQueryV1 { View = "CapacitySample", Pool = first.Pool };

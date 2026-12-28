@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using Bifrost.Durable.EntityFrameworkCore;
+using Bifrost.Postgres;
 using Npgsql;
 
 namespace Bifrost.Durable.Tests;
@@ -32,13 +33,13 @@ public sealed partial class ProducerTests
             ConnectionIdleLifetime = 1,
             ConnectionPruningInterval = 1,
         };
-        await using var source = NpgsqlDataSource.Create(settings.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(settings.ConnectionString);
         var store = await CreateStoreAsync(source);
         using var admission = new ProducerAdmission(source, reservedConnections: 2, queueLimit);
         admission.ValidateDeployment(3, 2, 20);
         await Assert.ThrowsAsync<InvalidOperationException>(() => Task.Run(() => admission.ValidateDeployment(4, 2, 20), token));
-        await using var observer = new NpgsqlConnection(db.ConnectionString);
-        await observer.OpenAsync(token);
+        await using var observerScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString, token);
+        var observer = observerScope.Connection;
         await using var count = new NpgsqlCommand("""
             SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND application_name='admission-probe'
             """, observer);
@@ -46,13 +47,18 @@ public sealed partial class ProducerTests
         var accepted = new HashSet<Guid>();
         foreach (var size in levels)
         {
+            await ExerciseLoadAsync(size);
+        }
+
+        async Task ExerciseLoadAsync(int size)
+        {
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var full = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var active = new ConcurrentDictionary<int, Guid>();
             var submissions = Enumerable.Range(0, size).Select(_ => SubmitAsync(Guid.NewGuid())).ToArray();
             await full.Task.WaitAsync(token);
-            await using (var renewal = await source.OpenConnectionAsync(token))
-            await using (var recovery = await source.OpenConnectionAsync(token))
+            await using (var renewalScope = await WorkflowConnectionScope.OpenAsync(source, token))
+            await using (var recoveryScope = await WorkflowConnectionScope.OpenAsync(source, token))
             {
                 await Assert.That((long)((await count.ExecuteScalarAsync(token)) ?? throw new InvalidOperationException("Expected non-null value."))).IsEqualTo(6L);
                 await Assert.That(active.Count).IsEqualTo(4);
@@ -70,13 +76,7 @@ public sealed partial class ProducerTests
                 """, observer);
             await using (var reader = await census.ExecuteReaderAsync(token))
             {
-                var seen = new HashSet<Guid>();
-                while (await reader.ReadAsync(token))
-                {
-                    if (!seen.Add(reader.GetGuid(0))) throw new InvalidOperationException("Duplicate durable receipt.");
-                }
-
-                await Assert.That(seen.SetEquals(accepted)).IsTrue();
+                await VerifyReceiptsAsync(token, accepted, reader);
             }
 
             await Assert.That(await store.ExecuteBoundedAsync(admission, "red", accepted.First(),
@@ -104,6 +104,17 @@ public sealed partial class ProducerTests
                 }, token);
                 return (id, result);
             }
+        }
+
+        static async ValueTask VerifyReceiptsAsync(CancellationToken token, HashSet<Guid> accepted, NpgsqlDataReader reader)
+        {
+            var seen = new HashSet<Guid>();
+            while (await reader.ReadAsync(token))
+            {
+                if (!seen.Add(reader.GetGuid(0))) throw new InvalidOperationException("Duplicate durable receipt.");
+            }
+
+            await Assert.That(seen.SetEquals(accepted)).IsTrue();
         }
     }
 }

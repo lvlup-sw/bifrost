@@ -3,6 +3,7 @@ using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Bifrost.Durable.Tests;
@@ -43,11 +44,12 @@ public sealed partial class WorkflowCoordinatorTests
                         """,
                         context.Transaction.Connection,
                         context.Transaction);
-                    insert.Parameters.AddWithValue(run.Tenant);
-                    insert.Parameters.AddWithValue(run.Workflow.Name);
-                    insert.Parameters.AddWithValue(run.Workflow.Version);
-                    insert.Parameters.AddWithValue(run.Scope);
-                    insert.Parameters.AddWithValue(run.Generation);
+                    PgParamBuilder.For(insert.Parameters)
+                        .Text(run.Tenant)
+                        .Text(run.Workflow.Name)
+                        .Int(run.Workflow.Version)
+                        .Text(run.Scope)
+                        .BigInt(run.Generation);
                     await insert.ExecuteNonQueryAsync(ct);
                 }
 

@@ -1,7 +1,6 @@
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Bifrost.Buffers;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
@@ -78,23 +77,7 @@ public sealed class TerminalWireExampleTests
             await Assert.That((int?)(workflow ?? throw new InvalidOperationException("Expected non-null value."))["key"]!["version"]).IsEqualTo(1);
             foreach (var node in workflow["nodes"]!.AsArray().Select(item => (item ?? throw new InvalidOperationException("Expected non-null value.")).AsObject()))
             {
-                if ((string?)node["kind"] != "End")
-                {
-                    await Assert.That(node.ContainsKey("emit")).IsFalse();
-                    continue;
-                }
-
-                var emit = node["emit"]!;
-                var projection = emit["projection"]!;
-                var key = (string)node["key"]!;
-                string message = expected[key];
-                expected.Remove(key);
-                await Assert.That((int?)emit["messageVersion"]).IsEqualTo(1);
-                await Assert.That((string?)projection["id"]).IsEqualTo("assurance.emit-" + message);
-                await Assert.That((string?)projection["outputSchema"]).IsEqualTo("assurance." + message + ".v1");
-                await Assert.That(projection["inputSchemas"]!.AsArray().Select(schema => (string?)schema)
-                    .SequenceEqual([(string?)workflow["stateSchema"], "bifrost.terminal-receipt.v1"])).IsTrue();
-                node.Remove("emit");
+                await ProcessNodeAsync(expected, workflow, node);
             }
         }
 
@@ -110,7 +93,7 @@ public sealed class TerminalWireExampleTests
             RoleArtifacts.Write(RoleArtifacts.Requirements(plain.Coordinator)), RoleArtifacts.Write(RoleArtifacts.Requirements(plain.Dispatcher)),
             RoleArtifacts.Write(RoleArtifacts.Requirements(plain.Worker)),
         ];
-        var hashes = artifacts.Select(artifact => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(artifact))));
+        var hashes = artifacts.Select(artifact => Utf8Sha256.HexLower(artifact));
         await Assert.That(hashes.SequenceEqual([
             "72dfbffce331b5b714af3ad490c6e37c69219eef051c36d5e665a07d0e9958d5",
             "561d508c9e6866168918360dd94fe1d8b93d9660b85ec6d153e59958aef9f495",
@@ -121,5 +104,26 @@ public sealed class TerminalWireExampleTests
         ])).IsTrue();
         var original = RoleArtifacts.Write(plain.Coordinator);
         await Assert.That(RoleArtifacts.Write(RoleArtifacts.ReadCoordinator(original, 1, plain.Digest))).IsEqualTo(original);
+
+        static async ValueTask ProcessNodeAsync(Dictionary<string, string> expected, JsonNode workflow, JsonObject node)
+        {
+            if ((string?)node["kind"] != "End")
+            {
+                await Assert.That(node.ContainsKey("emit")).IsFalse();
+                return;
+            }
+
+            var emit = node["emit"]!;
+            var projection = emit["projection"]!;
+            var key = (string)node["key"]!;
+            string message = expected[key];
+            expected.Remove(key);
+            await Assert.That((int?)emit["messageVersion"]).IsEqualTo(1);
+            await Assert.That((string?)projection["id"]).IsEqualTo("assurance.emit-" + message);
+            await Assert.That((string?)projection["outputSchema"]).IsEqualTo("assurance." + message + ".v1");
+            await Assert.That(projection["inputSchemas"]!.AsArray().Select(schema => (string?)schema)
+                .SequenceEqual([(string?)workflow["stateSchema"], "bifrost.terminal-receipt.v1"])).IsTrue();
+            node.Remove("emit");
+        }
     }
 }

@@ -1,5 +1,6 @@
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Effects;
+using Bifrost.Postgres;
 
 namespace Bifrost.Durable.Tests;
 
@@ -86,7 +87,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var read = a.Database.CreateCommand("""
             SELECT floor(tokens)::int FROM bifrost_effects.provider_budget WHERE resource=ANY($1) ORDER BY resource
             """);
-        read.Parameters.AddWithValue(new[] { project.Resource, alice.Resource, bob.Resource });
+        PgParamBuilder.For(read.Parameters).TextArray(new[] { project.Resource, alice.Resource, bob.Resource });
         await using var rows = await read.ExecuteReaderAsync();
         var balances = new List<int>();
         while (await rows.ReadAsync()) balances.Add(rows.GetInt32(0));

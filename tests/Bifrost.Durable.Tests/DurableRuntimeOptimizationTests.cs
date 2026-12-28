@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Bifrost.Buffers;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Effects;
 using Bifrost.Durable.Workflow.Recovery;
@@ -156,7 +157,7 @@ public sealed class DurableRuntimeOptimizationTests
             workers = Array.Empty<object>(),
             settings = new { path = "a/b", env = "prod" },
         });
-        string identity = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(manifestJson)));
+        string identity = Utf8Sha256.HexLower(manifestJson);
         string rowStandard = JsonSerializer.Serialize(new
         {
             run = new { tenant = "tenant-cache", graphDigest, activationId = identity },
@@ -225,7 +226,7 @@ public sealed class DurableRuntimeOptimizationTests
     public async Task InventoryVerifierResetsIncrementalHashAfterOversizedAndThrowingStreams()
     {
         byte[] validBytes = Encoding.UTF8.GetBytes("clean-artifact-payload-after-partial-hash-failures");
-        string validSha = Convert.ToHexStringLower(SHA256.HashData(validBytes));
+        string validSha = Utf8Sha256.HexLower(validBytes);
 
         var refOversized = new RecoveryReference("01-oversized", RecoveryReferenceKind.Object, "loc-1", "v1", 4, validSha);
         var refIoThrow = new RecoveryReference("02-io-throw", RecoveryReferenceKind.Object, "loc-2", "v1", 1024, validSha);
@@ -311,8 +312,7 @@ public sealed class DurableRuntimeOptimizationTests
     }
 
     private static Guid ReferenceCompensationIdentity(string kind, string tenant, Guid identity) =>
-        new(SHA256.HashData(Encoding.UTF8.GetBytes(
-            string.Create(CultureInfo.InvariantCulture, $"bifrost-compensation:{kind}:{tenant.Length}:{tenant}:{identity:N}"))).AsSpan(0, 16));
+        Utf8Sha256.DeterministicGuid(string.Create(CultureInfo.InvariantCulture, $"bifrost-compensation:{kind}:{tenant.Length}:{tenant}:{identity:N}"));
 
     private static RecoveryScopeEvidence BuildRewindEvidence(
         string[] requiredDestinations,

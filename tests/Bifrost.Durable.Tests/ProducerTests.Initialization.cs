@@ -7,6 +7,7 @@ using System.Xml.Linq;
 using Bifrost.Durable.Hosting;
 using Bifrost.Durable.RabbitMQ;
 
+using Bifrost.Postgres;
 using Npgsql;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Exceptions;
@@ -26,7 +27,7 @@ public sealed partial class ProducerTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         var token = timeout.Token;
         await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(token);
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         var store = await CreateStoreAsync(source);
         var queue = "initialize-" + Guid.NewGuid().ToString("N");
         var pending = await EnqueueAsync(store, "red", queue, "key", "payload");
@@ -49,7 +50,7 @@ public sealed partial class ProducerTests
                 await channel.QueueDeclarePassiveAsync(queue, ct);
                 return await StartSenderAsync(queue);
             }, e => e is BrokerUnreachableException, token);
-            await Assert.ThrowsAsync<InvalidOperationException>(() => route.OpenAsync(_ => Task.FromResult(1), _ => true, token));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => OpenConcurrentlyAsync(route));
             using var host = await opening;
             await Assert.That(route.Failures).IsEqualTo(3);
             await Assert.That(times.Count).IsEqualTo(4);
@@ -76,6 +77,9 @@ public sealed partial class ProducerTests
         {
             await broker.QueueDeleteAsync(queue);
         }
+
+        Task<int> OpenConcurrentlyAsync(RouteInitializer route) =>
+            route.OpenAsync(_ => Task.FromResult(1), _ => true, token);
     }
 
     [Test]

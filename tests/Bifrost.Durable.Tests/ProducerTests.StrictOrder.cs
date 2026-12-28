@@ -3,6 +3,7 @@ using System.Text.Json;
 
 using Bifrost.Durable.EntityFrameworkCore;
 using Bifrost.Durable.RabbitMQ;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using RabbitMQ.Client;
@@ -37,9 +38,9 @@ public sealed partial class ProducerTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var ct = timeout.Token;
         await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(ct);
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         await using var ledgerDb = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(ct);
-        await using var ledger = NpgsqlDataSource.Create(ledgerDb.ConnectionString);
+        await using var ledger = BifrostNpgsqlDataSourceDefaults.CreatePooled(ledgerDb.ConnectionString);
         var inbox = new DeliveryReceiver(ledger, "red", true);
         await inbox.InstallAsync(ct);
         await using var table = ledger.CreateCommand("CREATE TABLE effects(id bigint GENERATED ALWAYS AS IDENTITY, recipient text, body text)");
@@ -80,7 +81,8 @@ public sealed partial class ProducerTests
         try
         {
             await using var blocked = source.CreateCommand("SELECT cardinality(pg_blocking_pids($1)) > 0");
-            blocked.Parameters.AddWithValue(await waiting.Task.WaitAsync(ct));
+            var processId = await waiting.Task.WaitAsync(ct);
+            PgParamBuilder.For(blocked.Parameters).Int(processId);
             while (await blocked.ExecuteScalarAsync(ct) is not true) await Task.Delay(10, ct);
             await Assert.That(await worker.DispatchOneAsync(ct)).IsFalse();
         }
@@ -108,7 +110,7 @@ public sealed partial class ProducerTests
             await worker.ReleaseAsync(principal, head, "route restored", ct);
         }
 
-        await using var restarted = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var restarted = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
         var successor = new DeliveryWorker(restarted, "red", publisher, 1, TimeSpan.Zero, TimeSpan.FromSeconds(15));
         if (delay)
         {
@@ -162,8 +164,9 @@ public sealed partial class ProducerTests
         Task<bool> ApplyAsync(ProducerDelivery message) => inbox.ApplyAsync(message, async tx =>
         {
             await using var command = new NpgsqlCommand("INSERT INTO effects(recipient,body) VALUES ($1,$2)", tx.Connection, tx);
-            command.Parameters.AddWithValue(message.OrderingKey);
-            command.Parameters.AddWithValue(message.Payload);
+            PgParamBuilder.For(command.Parameters)
+                .Text(message.OrderingKey)
+                .Text(message.Payload);
             await command.ExecuteNonQueryAsync(ct);
         }, ct);
     }

@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Bifrost.Schema;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
@@ -16,7 +17,8 @@ public sealed class StoreMigrationModelTests
     [Arguments("workflow")]
     public async Task StoreModelMatchesItsMigrationSnapshotAndTarget(string store)
     {
-        using var connection = new NpgsqlConnection();
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled("Host=localhost;Database=unused");
+        using var connection = WorkflowConnectionScope.CreateForProvider(source);
         using var context = StoreDefinition.Get(store).Open(connection);
         await Assert.That(context.Database.HasPendingModelChanges()).IsFalse();
         await Assert.That(context.Database.GetMigrations().Last()).IsEqualTo(SchemaMigrator.CurrentTarget(store));

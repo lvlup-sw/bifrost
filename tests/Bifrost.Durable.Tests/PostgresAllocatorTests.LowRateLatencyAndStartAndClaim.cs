@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using Bifrost.Durable.Allocation;
+using Bifrost.Postgres;
 using Npgsql;
 using TUnit.Core;
 
@@ -8,26 +9,97 @@ namespace Bifrost.Durable.Tests;
 
 public sealed partial class PostgresAllocatorTests
 {
+    /// <summary>
+    /// An idle pump holds its whole window while its claim is in PostgreSQL. The end of that claim gives the places back
+    /// and wakes a caller that found no free place, before the time limit of the caller ends.
+    /// </summary>
+    /// <remarks>
+    /// The window is also empty for a moment after a claim returns. The test therefore first sees the next claim wait for the
+    /// table lock, because the pump sends one claim at a time.
+    /// </remarks>
+    [Test]
+    public async Task AnEmptyPumpClaimWakesTheCallerThatWaitsForAPlace()
+    {
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
+        string pool = $"pump-window-{Guid.NewGuid():N}";
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
+        await InTransactionAsync(connection, async tx =>
+        {
+            await this.allocator.InitializeAsync(tx);
+            return true;
+        });
+        await using var dispatcher = new PostgresWorkDispatcher(
+            dataSource,
+            pool,
+            new AllocationLimits { Pool = 4, PerTenant = 4, FirstInFirstOut = true },
+            static (_, _) => ValueTask.FromResult(Success),
+            new PostgresWorkDispatcherOptions { WorkerCount = 2, PrefetchPerWorker = 1, PollDelay = TimeSpan.FromMilliseconds(20) });
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var stop = new CancellationTokenSource();
+        Task run = dispatcher.RunAsync(stop.Token);
+        while (dispatcher.AvailableDirectSlots <= 0)
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(5), limit.Token);
+        }
+
+        Task released;
+        await using (var held = await connection.BeginTransactionAsync(limit.Token))
+        {
+            await using var hold = new NpgsqlCommand("LOCK TABLE bifrost_allocation.workflow_pending IN ACCESS EXCLUSIVE MODE", connection, held);
+            await hold.ExecuteNonQueryAsync(limit.Token);
+            await DeterministicLatch.PollUntilAsync(_ => ClaimWaitsForThePendingTableAsync(dataSource), TimeSpan.FromSeconds(20), limit.Token);
+            await Assert.That(dispatcher.AvailableDirectSlots).IsEqualTo(0);
+
+            released = dispatcher.WaitForDirectSlotReleaseAsync(TimeSpan.FromMinutes(5), limit.Token);
+            await Assert.That(released.IsCompleted).IsFalse();
+            await held.RollbackAsync(limit.Token);
+        }
+
+        await released.WaitAsync(TimeSpan.FromSeconds(10));
+
+        await stop.CancelAsync();
+        await run;
+    }
+
+    /// <summary>Tells if another session of this database waits for the lock on the table of the pending work.</summary>
+    private static async Task<bool> ClaimWaitsForThePendingTableAsync(NpgsqlDataSource dataSource)
+    {
+        await using var observerScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        return await ExecuteAsync(
+            observerScope.Connection,
+            null,
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM pg_locks
+                WHERE NOT granted AND locktype = 'relation'
+                  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                  AND relation = 'bifrost_allocation.workflow_pending'::regclass)
+            """) is true;
+    }
+
     [Test]
     public async Task WakeClaimFusesSynchronousHandlerIntoSingleCommitAndSupportsAsyncHandlers()
     {
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
-        await using var dataSource = NpgsqlDataSource.Create(database.ConnectionString);
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         string pool = $"w4-wake-{Guid.NewGuid():N}";
         string scopeName = $"scope-{pool}";
         var limits = new AllocationLimits { Pool = 16, PerTenant = 16, FirstInFirstOut = true };
         var pendingLimits = new WorkflowPendingLimits { Pool = 64, PerTenant = 64 };
         var deadline = DateTimeOffset.UtcNow.AddHours(1);
 
-        await using (var conn = await dataSource.OpenConnectionAsync())
+        await using (var connScope = await WorkflowConnectionScope.OpenAsync(dataSource))
         {
+            var conn = connScope.Connection;
             await using (var setup = await conn.BeginTransactionAsync())
             {
                 await this.allocator.InitializeAsync(setup);
                 await this.allocator.SetGenerationAsync(setup, "tenant", scopeName, 1);
                 var seedReq = new AllocationRequest("tenant", scopeName, 1, Guid.NewGuid(), pool, "seed-0", "{}", deadline);
                 await this.allocator.RecordWorkflowIntentAsync(setup, seedReq, pendingLimits, 0, limits);
-                await setup.CommitAsync();
+                await FencedCommit.CommitOnceAsync(setup);
             }
         }
 
@@ -66,14 +138,15 @@ public sealed partial class PostgresAllocatorTests
         }
 
         Guid syncWakeId = Guid.NewGuid();
-        await using (var producer = await dataSource.OpenConnectionAsync(cts.Token))
+        await using (var producerScope = await WorkflowConnectionScope.OpenAsync(dataSource, cts.Token))
         {
+            var producer = producerScope.Connection;
             await using var tx = await producer.BeginTransactionAsync(cts.Token);
             var req = new AllocationRequest("tenant", scopeName, 1, syncWakeId, pool, "sync-1", "{}", deadline);
             var status = await this.allocator.RecordWorkflowIntentAsync(tx, req, pendingLimits, 0, limits, cts.Token);
             await Assert.That(status).IsEqualTo(IntentStatus.Recorded);
             await PostgresWakeNotifier.NotifyInTransactionAsync(tx, pool, cts.Token);
-            await tx.CommitAsync(cts.Token);
+            await FencedCommit.CommitOnceAsync(tx, cts.Token);
         }
 
         while (dispatcher.CompletedCount < 2)
@@ -81,14 +154,15 @@ public sealed partial class PostgresAllocatorTests
             await Task.Delay(10, cts.Token);
         }
 
-        await using (var producer = await dataSource.OpenConnectionAsync(cts.Token))
+        await using (var producerScope = await WorkflowConnectionScope.OpenAsync(dataSource, cts.Token))
         {
+            var producer = producerScope.Connection;
             await using var tx = await producer.BeginTransactionAsync(cts.Token);
             var req = new AllocationRequest("tenant", scopeName, 1, asyncInvocationId, pool, "async-2", "{}", deadline);
             var status = await this.allocator.RecordWorkflowIntentAsync(tx, req, pendingLimits, 0, limits, cts.Token);
             await Assert.That(status).IsEqualTo(IntentStatus.Recorded);
             await PostgresWakeNotifier.NotifyInTransactionAsync(tx, pool, cts.Token);
-            await tx.CommitAsync(cts.Token);
+            await FencedCommit.CommitOnceAsync(tx, cts.Token);
         }
 
         while (!seen.Contains(asyncInvocationId))
@@ -100,8 +174,9 @@ public sealed partial class PostgresAllocatorTests
         long totalCompleted = await runTask;
         await Assert.That(totalCompleted).IsEqualTo(3L);
 
-        await using (var verifyConn = await dataSource.OpenConnectionAsync(cts.Token))
+        await using (var verifyConnScope = await WorkflowConnectionScope.OpenAsync(dataSource, cts.Token))
         {
+            var verifyConn = verifyConnScope.Connection;
             await using var verifyTx = await verifyConn.BeginTransactionAsync(cts.Token);
             var syncObs = await this.allocator.ObserveVisitAsync(verifyTx, "tenant", scopeName, syncWakeId, cts.Token);
             var asyncObs = await this.allocator.ObserveVisitAsync(verifyTx, "tenant", scopeName, asyncInvocationId, cts.Token);
@@ -118,21 +193,22 @@ public sealed partial class PostgresAllocatorTests
     public async Task StartAndClaimCommitsNewWorkAlreadyLeasedAndSpillsOverflowToPending()
     {
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
-        await using var dataSource = NpgsqlDataSource.Create(database.ConnectionString);
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         string pool = $"w4-colocated-{Guid.NewGuid():N}";
         string scopeName = $"scope-{pool}";
         var limits = new AllocationLimits { Pool = 2, PerTenant = 2, FirstInFirstOut = true };
         var pendingLimits = new WorkflowPendingLimits { Pool = 32, PerTenant = 32 };
         var deadline = DateTimeOffset.UtcNow.AddHours(1);
 
-        await using (var conn = await dataSource.OpenConnectionAsync())
+        await using (var connScope = await WorkflowConnectionScope.OpenAsync(dataSource))
         {
+            var conn = connScope.Connection;
             await using var setup = await conn.BeginTransactionAsync();
             await this.allocator.InitializeAsync(setup);
             await this.allocator.SetGenerationAsync(setup, "tenant", scopeName, 1);
             var seedReq = new AllocationRequest("tenant", scopeName, 1, Guid.NewGuid(), pool, "warm-0", "{}", deadline);
             await this.allocator.RecordWorkflowIntentAsync(setup, seedReq, pendingLimits, 0, limits);
-            await setup.CommitAsync();
+            await FencedCommit.CommitOnceAsync(setup);
         }
 
         using var holdFirstWave = new SemaphoreSlim(0, 8);
@@ -184,12 +260,13 @@ public sealed partial class PostgresAllocatorTests
             await Task.Delay(10, cts.Token);
         }
 
-        await using (var inspect = await dataSource.OpenConnectionAsync(cts.Token))
+        await using (var inspectScope = await WorkflowConnectionScope.OpenAsync(dataSource, cts.Token))
         {
+            var inspect = inspectScope.Connection;
             await using var countPending = new NpgsqlCommand(
                 "SELECT count(*) FROM bifrost_allocation.workflow_pending WHERE pool = $1",
                 inspect);
-            countPending.Parameters.AddWithValue(pool);
+            PgParamBuilder.For(countPending.Parameters).Text(pool);
             long pendingRows = (long)(await countPending.ExecuteScalarAsync(cts.Token))!;
             await Assert.That(pendingRows).IsEqualTo(2L);
         }
@@ -207,7 +284,7 @@ public sealed partial class PostgresAllocatorTests
     public async Task ContinuousShardedDispatcherParksEmptyShardsWithoutGrantCommitsAndWakesOnNotify()
     {
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
-        await using var dataSource = NpgsqlDataSource.Create(database.ConnectionString);
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         string pool = $"d2-sharded-{Guid.NewGuid():N}";
         string scopeName = $"scope-{pool}";
         var limits = new AllocationLimits
@@ -219,14 +296,15 @@ public sealed partial class PostgresAllocatorTests
         var pendingLimits = new WorkflowPendingLimits { Pool = 128, PerTenant = 128 };
         var deadline = DateTimeOffset.UtcNow.AddHours(1);
 
-        await using (var conn = await dataSource.OpenConnectionAsync())
+        await using (var connScope = await WorkflowConnectionScope.OpenAsync(dataSource))
         {
+            var conn = connScope.Connection;
             await using var setup = await conn.BeginTransactionAsync();
             await this.allocator.InitializeAsync(setup);
             await this.allocator.SetGenerationAsync(setup, "tenant", scopeName, 1);
             var warmReq = new AllocationRequest("tenant", scopeName, 1, Guid.NewGuid(), pool, "hold-0", "{\"hold\":1}", deadline);
             await this.allocator.RecordWorkflowIntentAsync(setup, warmReq, pendingLimits, 0, limits);
-            await setup.CommitAsync();
+            await FencedCommit.CommitOnceAsync(setup);
         }
 
         using var holdGate = new SemaphoreSlim(0, 4);
@@ -307,8 +385,9 @@ public sealed partial class PostgresAllocatorTests
         await Task.Delay(160, cts.Token);
         await Assert.That(Volatile.Read(ref commands) - beforeFullIdle).IsLessThanOrEqualTo(3);
 
-        await using (var producer = await dataSource.OpenConnectionAsync(cts.Token))
+        await using (var producerScope = await WorkflowConnectionScope.OpenAsync(dataSource, cts.Token))
         {
+            var producer = producerScope.Connection;
             await using var tx = await producer.BeginTransactionAsync(cts.Token);
             for (int i = 0; i < 4; i++)
             {
@@ -318,7 +397,7 @@ public sealed partial class PostgresAllocatorTests
             }
 
             await PostgresWakeNotifier.NotifyInTransactionAsync(tx, pool, cts.Token);
-            await tx.CommitAsync(cts.Token);
+            await FencedCommit.CommitOnceAsync(tx, cts.Token);
         }
 
         long total = await runTask;
@@ -329,19 +408,20 @@ public sealed partial class PostgresAllocatorTests
     public async Task LiveArrivalFifoDispatcherSustainsSyncAndAsyncArrivalWavesInFifoOrder()
     {
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
-        await using var dataSource = NpgsqlDataSource.Create(database.ConnectionString);
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         string pool = $"d1-fifo-live-{Guid.NewGuid():N}";
         string scopeName = $"scope-{pool}";
         var limits = new AllocationLimits { Pool = 32, PerTenant = 32, FirstInFirstOut = true };
         var pendingLimits = new WorkflowPendingLimits { Pool = 256, PerTenant = 256 };
         var deadline = DateTimeOffset.UtcNow.AddHours(1);
 
-        await using (var conn = await dataSource.OpenConnectionAsync())
+        await using (var connScope = await WorkflowConnectionScope.OpenAsync(dataSource))
         {
+            var conn = connScope.Connection;
             await using var setup = await conn.BeginTransactionAsync();
             await this.allocator.InitializeAsync(setup);
             await this.allocator.SetGenerationAsync(setup, "tenant", scopeName, 1);
-            await setup.CommitAsync();
+            await FencedCommit.CommitOnceAsync(setup);
         }
 
         var observed = new ConcurrentQueue<string>();
@@ -373,39 +453,53 @@ public sealed partial class PostgresAllocatorTests
         const int perWave = 10;
         Task<long> runTask = dispatcher.RunUntilCompletedAsync(waves * perWave, cts.Token);
 
-        await using (var producer = await dataSource.OpenConnectionAsync(cts.Token))
+        await using (var producerScope = await WorkflowConnectionScope.OpenAsync(dataSource, cts.Token))
         {
+            var producer = producerScope.Connection;
             for (int w = 0; w < waves; w++)
             {
-                bool isAsyncWave = w >= 3;
-                await using var tx = await producer.BeginTransactionAsync(cts.Token);
-                for (int j = 0; j < perWave; j++)
-                {
-                    int seq = (w * perWave) + j;
-                    string payload = isAsyncWave
-                        ? $"{{\"seq\":{seq},\"async\":true}}"
-                        : $"{{\"seq\":{seq},\"async\":false}}";
-                    var req = new AllocationRequest("tenant", scopeName, 1, Guid.NewGuid(), pool, $"item-{seq}", payload, deadline);
-                    var status = await this.allocator.RecordWorkflowIntentAsync(tx, req, pendingLimits, 0, limits, cts.Token);
-                    await Assert.That(status).IsEqualTo(IntentStatus.Recorded);
-                }
-
-                await PostgresWakeNotifier.NotifyInTransactionAsync(tx, pool, cts.Token);
-                await tx.CommitAsync(cts.Token);
-                await Task.Delay(1, cts.Token);
+                await ProcessWavesAsync(pool, scopeName, limits, pendingLimits, deadline, cts, producer, w);
             }
         }
 
         long completed = await runTask;
         await Assert.That(completed).IsEqualTo(waves * perWave);
         await Assert.That(observed.Count).IsEqualTo(waves * perWave);
+
+        async ValueTask ProcessWavesAsync(
+            string pool,
+            string scopeName,
+            AllocationLimits limits,
+            WorkflowPendingLimits pendingLimits,
+            DateTimeOffset deadline,
+            CancellationTokenSource cts,
+            NpgsqlConnection producer,
+            int w)
+        {
+            bool isAsyncWave = w >= 3;
+            await using var tx = await producer.BeginTransactionAsync(cts.Token);
+            for (int j = 0; j < perWave; j++)
+            {
+                int seq = (w * perWave) + j;
+                string payload = isAsyncWave
+                    ? $"{{\"seq\":{seq},\"async\":true}}"
+                    : $"{{\"seq\":{seq},\"async\":false}}";
+                var req = new AllocationRequest("tenant", scopeName, 1, Guid.NewGuid(), pool, $"item-{seq}", payload, deadline);
+                var status = await this.allocator.RecordWorkflowIntentAsync(tx, req, pendingLimits, 0, limits, cts.Token);
+                await Assert.That(status).IsEqualTo(IntentStatus.Recorded);
+            }
+
+            await PostgresWakeNotifier.NotifyInTransactionAsync(tx, pool, cts.Token);
+            await FencedCommit.CommitOnceAsync(tx, cts.Token);
+            await Task.Delay(1, cts.Token);
+        }
     }
 
     [Test]
     public async Task StrictSmallCapFifoDispatcherCoalescesConcurrentSlotCompletionsIntoBatchHandoffs()
     {
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
-        await using var dataSource = NpgsqlDataSource.Create(database.ConnectionString);
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         string pool = $"d3-strict4-{Guid.NewGuid():N}";
         string scopeName = $"scope-{pool}";
         var limits = new AllocationLimits { Pool = 4, PerTenant = 4, FirstInFirstOut = true };
@@ -413,8 +507,9 @@ public sealed partial class PostgresAllocatorTests
         var deadline = DateTimeOffset.UtcNow.AddHours(1);
         const int totalJobs = 64;
 
-        await using (var conn = await dataSource.OpenConnectionAsync())
+        await using (var connScope = await WorkflowConnectionScope.OpenAsync(dataSource))
         {
+            var conn = connScope.Connection;
             await using var setup = await conn.BeginTransactionAsync();
             await this.allocator.InitializeAsync(setup);
             await this.allocator.SetGenerationAsync(setup, "tenant", scopeName, 1);
@@ -424,7 +519,7 @@ public sealed partial class PostgresAllocatorTests
                 await this.allocator.RecordWorkflowIntentAsync(setup, req, pendingLimits, 0, limits);
             }
 
-            await setup.CommitAsync();
+            await FencedCommit.CommitOnceAsync(setup);
         }
 
         await using var dispatcher = new PostgresWorkDispatcher(

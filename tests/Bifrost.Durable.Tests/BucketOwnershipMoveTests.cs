@@ -8,6 +8,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Kernel;
+using Bifrost.Postgres;
 using Bifrost.Schema;
 using Npgsql;
 
@@ -40,14 +41,15 @@ public sealed class BucketOwnershipMoveTests
             await CreateDatabaseAsync(baseConn, dbTarget, ct);
             createdTarget = true;
 
-            dsDir = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbDir }.ConnectionString);
-            dsTarget = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbTarget }.ConnectionString);
+            dsDir = BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbDir }.ConnectionString);
+            dsTarget = BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbTarget }.ConnectionString);
             foreach (NpgsqlDataSource ds in new[] { dsDir, dsTarget })
             {
-                await using var conn = await ds.OpenConnectionAsync(ct);
+                await using var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct);
+                var conn = connScope.Connection;
                 await using var tx = await conn.BeginTransactionAsync(ct);
                 await SchemaMigrator.ApplyAsync("control", SchemaMigrator.CurrentTarget("control"), tx, ct);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             const string bucket = "bucket-07";
@@ -55,8 +57,8 @@ public sealed class BucketOwnershipMoveTests
             const string cellB = "cell-b";
             var frames = new List<int[]>();
 
-            await using (var conn = await dsDir.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(dsDir, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
                 await WorkflowKernel.InitializeBucketAsync(tx, bucket, cellA, """{"cursor":10}""", uncertainWorkCharges: 2, ct);
                 Guid w1Id = Guid.CreateVersion7();
@@ -70,48 +72,48 @@ public sealed class BucketOwnershipMoveTests
                 await Assert.That(w1Conflict.Accepted).IsFalse();
                 await Assert.That(w1Conflict.Duplicate).IsTrue();
                 await Assert.That(w2.Accepted).IsTrue();
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             frames.Add([1, 0, 1, 0, 2, 2]);
 
-            await using (var conn = await dsDir.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(dsDir, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
                 await Assert.That(await WorkflowKernel.PrepareBucketMoveAsync(tx, bucket, 1, cellB, ct)).IsTrue();
                 await Assert.That(await WorkflowKernel.PrepareBucketMoveAsync(tx, bucket, 1, cellB, ct)).IsTrue();
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             BucketSnapshotBundle snapshot;
-            await using (var conn = await dsDir.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(dsDir, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
                 snapshot = await WorkflowKernel.SealBucketSourceAsync(tx, bucket, cellA, 1, ct);
                 BucketFencedWriteResult delayedOld = await WorkflowKernel.BucketFencedWriteAsync(tx, cellA, bucket, 1, Guid.CreateVersion7(), "late-old", ct);
                 await Assert.That(delayedOld.Accepted).IsFalse();
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             frames.Add([1, 2, 0, 0, snapshot.Writes.Count, snapshot.UncertainWorkCharges]);
 
-            await using (var connTarget = await dsTarget.OpenConnectionAsync(ct))
-            await using (var txTarget = await connTarget.BeginTransactionAsync(ct))
-            await using (var connDir = await dsDir.OpenConnectionAsync(ct))
-            await using (var txDir = await connDir.BeginTransactionAsync(ct))
+            await using (var connTargetScope = await WorkflowConnectionScope.OpenAsync(dsTarget, ct))
+            await using (var txTarget = await connTargetScope.Connection.BeginTransactionAsync(ct))
+            await using (var connDirScope = await WorkflowConnectionScope.OpenAsync(dsDir, ct))
+            await using (var txDir = await connDirScope.Connection.BeginTransactionAsync(ct))
             {
                 await WorkflowKernel.CopyVerifiedBucketSnapshotAsync(txTarget, txDir, cellB, snapshot, ct);
                 BucketFencedWriteResult prematureTarget = await WorkflowKernel.BucketFencedWriteAsync(txTarget, cellB, bucket, 2, Guid.CreateVersion7(), "too-early", ct);
                 await Assert.That(prematureTarget.Accepted).IsFalse();
-                await txTarget.CommitAsync(ct);
-                await txDir.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(txTarget, ct);
+                await FencedCommit.CommitOnceAsync(txDir, ct);
             }
 
             frames.Add([1, 3, 0, 0, 2, 2]);
 
             CommittedMoveReceipt moveReceipt;
-            await using (var connDir = await dsDir.OpenConnectionAsync(ct))
-            await using (var txDir = await connDir.BeginTransactionAsync(ct))
+            await using (var connDirScope = await WorkflowConnectionScope.OpenAsync(dsDir, ct))
+            await using (var txDir = await connDirScope.Connection.BeginTransactionAsync(ct))
             {
                 (bool decided, long newEpoch, string newOwner, CommittedMoveReceipt? receipt) =
                     await WorkflowKernel.DecideBucketMoveCasAsync(txDir, bucket, 1, cellB, snapshot.SnapshotDigest, ct);
@@ -126,15 +128,15 @@ public sealed class BucketOwnershipMoveTests
                 await Assert.That(staleReplay).IsFalse();
                 await Assert.That(stillEpoch).IsEqualTo(2L);
                 await Assert.That(staleReceipt.HasValue).IsFalse();
-                await txDir.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(txDir, ct);
             }
 
             frames.Add([2, 4, 0, 0, 2, 2]);
 
-            await using (var connTarget = await dsTarget.OpenConnectionAsync(ct))
-            await using (var txTarget = await connTarget.BeginTransactionAsync(ct))
-            await using (var connDir = await dsDir.OpenConnectionAsync(ct))
-            await using (var txDir = await connDir.BeginTransactionAsync(ct))
+            await using (var connTargetScope = await WorkflowConnectionScope.OpenAsync(dsTarget, ct))
+            await using (var txTarget = await connTargetScope.Connection.BeginTransactionAsync(ct))
+            await using (var connDirScope = await WorkflowConnectionScope.OpenAsync(dsDir, ct))
+            await using (var txDir = await connDirScope.Connection.BeginTransactionAsync(ct))
             {
                 await WorkflowKernel.EnableBucketTargetAsync(txTarget, txDir, moveReceipt, ct);
 
@@ -168,19 +170,21 @@ public sealed class BucketOwnershipMoveTests
                 BucketFencedWriteResult stillOpen = await WorkflowKernel.BucketFencedWriteAsync(txTarget, cellB, bucket, 2, Guid.CreateVersion7(), "ack-4", ct);
                 await Assert.That(stillOpen.Accepted).IsTrue();
 
-                await txTarget.CommitAsync(ct);
-                await txDir.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(txTarget, ct);
+                await FencedCommit.CommitOnceAsync(txDir, ct);
             }
 
             frames.Add([2, 0, 0, 1, 3, 0]);
 
             string? captureDir = Environment.GetEnvironmentVariable("BIFROST_MODEL_CAPTURE");
-            if (!string.IsNullOrWhiteSpace(captureDir))
+            if (string.IsNullOrWhiteSpace(captureDir))
             {
-                Directory.CreateDirectory(captureDir);
-                string json = JsonSerializer.Serialize(new { kind = "bucket_move_r14", frames });
-                await File.WriteAllTextAsync(Path.Combine(captureDir, "bucket_move_r14.json"), json, ct);
+                return;
             }
+
+            Directory.CreateDirectory(captureDir);
+            string json = JsonSerializer.Serialize(new { kind = "bucket_move_r14", frames });
+            await File.WriteAllTextAsync(Path.Combine(captureDir, "bucket_move_r14.json"), json, ct);
         }
         finally
         {
@@ -230,6 +234,37 @@ public sealed class BucketOwnershipMoveTests
 
         try
         {
+            await HandleRunDockerAsync(ct, netName, primaryName, standbyName, primaryPort, standbyPort);
+        }
+        catch (Exception ex)
+        {
+            primaryFailure = ex;
+            throw;
+        }
+        finally
+        {
+            var cleanupFailures = new List<string>();
+            await CleanupDockerResourceAsync($"rm -f -v {standbyName} {primaryName}", cleanupFailures);
+            await CleanupDockerResourceAsync($"network rm {netName}", cleanupFailures);
+            if (cleanupFailures.Count > 0)
+            {
+                string summary = string.Join("; ", cleanupFailures);
+                await Console.Error.WriteLineAsync($"Docker cleanup diagnostics: {summary}");
+                if (primaryFailure is null)
+                {
+                    throw new InvalidOperationException($"Docker cleanup failed: {summary}");
+                }
+            }
+        }
+
+        static async ValueTask HandleRunDockerAsync(
+            CancellationToken ct,
+            string netName,
+            string primaryName,
+            string standbyName,
+            int primaryPort,
+            int standbyPort)
+        {
             await RunDockerAsync($"network create {netName}", ct);
             await RunDockerAsync(
                 $"run -d --name {primaryName} --network {netName} -p 127.0.0.1:{primaryPort}:5432 " +
@@ -243,14 +278,14 @@ public sealed class BucketOwnershipMoveTests
                 ct);
 
             string priConn = $"Host=127.0.0.1;Port={primaryPort};Database=postgres;Username=postgres;Password=postgres";
-            await using (var conn = new NpgsqlConnection(priConn))
+            await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(priConn, ct))
             {
-                await conn.OpenAsync(ct);
+                var conn = connScope.Connection;
                 await using var tx = await conn.BeginTransactionAsync(ct);
                 await SchemaMigrator.ApplyAsync("control", SchemaMigrator.CurrentTarget("control"), tx, ct);
                 await WorkflowKernel.InitializeBucketAsync(tx, "repl-bucket", "cell-primary", """{"v":1}""", uncertainWorkCharges: 0, ct);
                 await WorkflowKernel.BucketFencedWriteAsync(tx, "cell-primary", "repl-bucket", 1, Guid.CreateVersion7(), "before-backup", ct);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             await RunDockerAsync(
@@ -263,20 +298,20 @@ public sealed class BucketOwnershipMoveTests
                 ct);
             await WaitForPostgresAsync(standbyPort, ct);
 
-            await using (var conn = new NpgsqlConnection(priConn))
+            await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(priConn, ct))
             {
-                await conn.OpenAsync(ct);
+                var conn = connScope.Connection;
                 await using var tx = await conn.BeginTransactionAsync(ct);
                 await WorkflowKernel.BucketFencedWriteAsync(tx, "cell-primary", "repl-bucket", 1, Guid.CreateVersion7(), "streamed-ack", ct);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             string stbConn = $"Host=127.0.0.1;Port={standbyPort};Database=postgres;Username=postgres;Password=postgres";
             bool standbyCaughtUp = false;
             for (int i = 0; i < 40; i++)
             {
-                await using var conn = new NpgsqlConnection(stbConn);
-                await conn.OpenAsync(ct);
+                await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(stbConn, ct);
+                var conn = connScope.Connection;
                 await using var cmd = new NpgsqlCommand("SELECT pg_is_in_recovery(), count(*)::integer FROM bifrost_recovery_control.bucket_write_log WHERE bucket_id = 'repl-bucket'", conn);
                 await using var r = await cmd.ExecuteReaderAsync(ct);
                 await r.ReadAsync(ct);
@@ -296,9 +331,9 @@ public sealed class BucketOwnershipMoveTests
                 throw new TimeoutException("Standby did not replay the streamed write within the wait budget.");
             }
 
-            await using (var conn = new NpgsqlConnection(stbConn))
+            await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(stbConn, ct))
             {
-                await conn.OpenAsync(ct);
+                var conn = connScope.Connection;
                 await using var tx = await conn.BeginTransactionAsync(ct);
                 BucketRecoveryResult stillStandby = await WorkflowKernel.RecoverBucketFromProtectedPrefixAsync(
                     tx, "repl-bucket", "cell-standby", authorityPromotedReplica: true, uncertainPhysicalWorkCount: 3, ct);
@@ -312,8 +347,8 @@ public sealed class BucketOwnershipMoveTests
             bool promotionObserved = false;
             for (int i = 0; i < 40; i++)
             {
-                await using var conn = new NpgsqlConnection(stbConn);
-                await conn.OpenAsync(ct);
+                await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(stbConn, ct);
+                var conn = connScope.Connection;
                 await using var cmd = new NpgsqlCommand("SELECT pg_is_in_recovery()", conn);
                 bool inRecovery = await cmd.ExecuteScalarAsync(ct) is not false;
                 if (!inRecovery)
@@ -330,9 +365,9 @@ public sealed class BucketOwnershipMoveTests
                 throw new TimeoutException("Standby did not leave recovery within the wait budget.");
             }
 
-            await using (var conn = new NpgsqlConnection(stbConn))
+            await using (var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(stbConn, ct))
             {
-                await conn.OpenAsync(ct);
+                var conn = connScope.Connection;
                 await using var tx = await conn.BeginTransactionAsync(ct);
                 BucketRecoveryResult promoted = await WorkflowKernel.RecoverBucketFromProtectedPrefixAsync(
                     tx, "repl-bucket", "cell-standby", authorityPromotedReplica: true, uncertainPhysicalWorkCount: 3, ct);
@@ -358,27 +393,7 @@ public sealed class BucketOwnershipMoveTests
                 await Assert.That(fencedOld.Accepted).IsFalse();
                 BucketFencedWriteResult freshNew = await WorkflowKernel.BucketFencedWriteAsync(tx, "cell-standby", "repl-bucket", 2, Guid.CreateVersion7(), "post-promote", ct);
                 await Assert.That(freshNew.Accepted).IsTrue();
-                await tx.CommitAsync(ct);
-            }
-        }
-        catch (Exception ex)
-        {
-            primaryFailure = ex;
-            throw;
-        }
-        finally
-        {
-            var cleanupFailures = new List<string>();
-            await CleanupDockerResourceAsync($"rm -f -v {standbyName} {primaryName}", cleanupFailures);
-            await CleanupDockerResourceAsync($"network rm {netName}", cleanupFailures);
-            if (cleanupFailures.Count > 0)
-            {
-                string summary = string.Join("; ", cleanupFailures);
-                await Console.Error.WriteLineAsync($"Docker cleanup diagnostics: {summary}");
-                if (primaryFailure is null)
-                {
-                    throw new InvalidOperationException($"Docker cleanup failed: {summary}");
-                }
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
         }
     }
@@ -407,13 +422,13 @@ public sealed class BucketOwnershipMoveTests
             await CreateDatabaseAsync(baseConn, dbName, ct);
             created = true;
             string dbConn = new NpgsqlConnectionStringBuilder(baseConn) { Database = dbName }.ConnectionString;
-            ds = NpgsqlDataSource.Create(dbConn);
-            await using (var conn = await ds.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            ds = BifrostNpgsqlDataSourceDefaults.CreatePooled(dbConn);
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
                 await SchemaMigrator.ApplyAsync("control", SchemaMigrator.CurrentTarget("control"), tx, ct);
                 await WorkflowKernel.InitializeBucketAsync(tx, bucketId, "cell-a", "{}", 0, ct);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             var cache = new BucketEpochDirectoryCache();
@@ -429,12 +444,12 @@ public sealed class BucketOwnershipMoveTests
             await Assert.That(acceptedValue).IsEqualTo(42);
 
             BucketSnapshotBundle snap;
-            await using (var conn = await ds.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
                 _ = await WorkflowKernel.PrepareBucketMoveAsync(tx, bucketId, 1, "cell-b", ct);
                 snap = await WorkflowKernel.SealBucketSourceAsync(tx, bucketId, "cell-a", 1, ct);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             bool rejectedWithBucketFence = false;
@@ -449,13 +464,13 @@ public sealed class BucketOwnershipMoveTests
 
             await Assert.That(rejectedWithBucketFence).IsTrue();
 
-            await using (var conn = await ds.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
                 await WorkflowKernel.CopyVerifiedBucketSnapshotAsync(tx, tx, "cell-b", snap, ct);
                 var (_, _, _, receipt) = await WorkflowKernel.DecideBucketMoveCasAsync(tx, bucketId, 1, "cell-b", snap.SnapshotDigest, ct);
                 await WorkflowKernel.EnableBucketTargetAsync(tx, tx, receipt ?? throw new InvalidOperationException("Expected non-null value."), ct);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             await cache.RefreshAsync(ds, ct);
@@ -474,11 +489,11 @@ public sealed class BucketOwnershipMoveTests
             await Assert.That(rejectedWhenZeroBucketsOwned).IsTrue();
 
             const string stayingBucketId = "bkt-0007";
-            await using (var conn = await ds.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
                 await WorkflowKernel.InitializeBucketAsync(tx, stayingBucketId, "cell-a", "{}", 0, ct);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             await cache.RefreshAsync(ds, ct);
@@ -528,31 +543,16 @@ public sealed class BucketOwnershipMoveTests
         {
             await CreateDatabaseAsync(baseConn, dbName, ct);
             created = true;
-            ds = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbName }.ConnectionString);
+            ds = BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbName }.ConnectionString);
             const string bucketId = "bkt-0099";
-            await using (var conn = await ds.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
-                await SchemaMigrator.ApplyAsync("control", SchemaMigrator.CurrentTarget("control"), tx, ct);
-                await WorkflowKernel.InitializeBucketAsync(tx, bucketId, "cell-a", """{"seq":7}""", uncertainWorkCharges: 2, ct);
-                await using (var seedStale = new NpgsqlCommand(
-                    """
-                    INSERT INTO bifrost_recovery_control.local_bucket_gate
-                        (cell_id, bucket_id, epoch, accepting_writes, state_payload, uncertain_work_charges)
-                    VALUES ('cell-b', $1, 1, false, '{"seq":1}'::jsonb, 9)
-                    """,
-                    conn,
-                    tx))
-                {
-                    seedStale.Parameters.AddWithValue(bucketId);
-                    await seedStale.ExecuteNonQueryAsync(ct);
-                }
-
-                await tx.CommitAsync(ct);
+                await SeedBucketMoveAsync(bucketId, ct, connScope, tx);
             }
 
-            await using (var conn = await ds.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(ds, ct))
+            await using (var tx = await connScope.Connection.BeginTransactionAsync(ct))
             {
                 BucketRecoveryResult promotedToExisting = await WorkflowKernel.RecoverBucketFromProtectedPrefixAsync(
                     tx,
@@ -581,7 +581,7 @@ public sealed class BucketOwnershipMoveTests
                 await Assert.That(promotedToFresh.UncertainWorkChargesRemaining).IsEqualTo(6);
                 int storedC = await WorkflowKernel.ReadBucketUncertainChargesAsync(tx, "cell-c", bucketId, ct);
                 await Assert.That(storedC).IsEqualTo(6);
-                await tx.CommitAsync(ct);
+                await FencedCommit.CommitOnceAsync(tx, ct);
             }
 
             var cache = new BucketEpochDirectoryCache();
@@ -606,6 +606,31 @@ public sealed class BucketOwnershipMoveTests
             {
                 await DropDatabaseAsync(baseConn, dbName);
             }
+        }
+
+        static async ValueTask SeedBucketMoveAsync(
+            string bucketId,
+            CancellationToken ct,
+            WorkflowConnectionScope connScope,
+            NpgsqlTransaction tx)
+        {
+            var conn = connScope.Connection;
+            await SchemaMigrator.ApplyAsync("control", SchemaMigrator.CurrentTarget("control"), tx, ct);
+            await WorkflowKernel.InitializeBucketAsync(tx, bucketId, "cell-a", """{"seq":7}""", uncertainWorkCharges: 2, ct);
+            await using (var seedStale = new NpgsqlCommand(
+                """
+                INSERT INTO bifrost_recovery_control.local_bucket_gate
+                    (cell_id, bucket_id, epoch, accepting_writes, state_payload, uncertain_work_charges)
+                VALUES ('cell-b', $1, 1, false, '{"seq":1}'::jsonb, 9)
+                """,
+                conn,
+                tx))
+            {
+                PgParamBuilder.For(seedStale.Parameters).Text(bucketId);
+                await seedStale.ExecuteNonQueryAsync(ct);
+            }
+
+            await FencedCommit.CommitOnceAsync(tx, ct);
         }
     }
 
@@ -692,8 +717,8 @@ public sealed class BucketOwnershipMoveTests
         {
             try
             {
-                await using var conn = new NpgsqlConnection(cs);
-                await conn.OpenAsync(ct);
+                await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(cs, ct);
+                var conn = connScope.Connection;
                 await using var cmd = new NpgsqlCommand("SELECT 1", conn);
                 await cmd.ExecuteScalarAsync(ct);
                 return;
@@ -709,22 +734,22 @@ public sealed class BucketOwnershipMoveTests
 
     private static async Task CreateDatabaseAsync(string baseConn, string dbName, CancellationToken ct)
     {
-        await using var admin = new NpgsqlConnection(baseConn);
-        await admin.OpenAsync(ct);
+        await using var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConn, ct);
+        var admin = adminScope.Connection;
         await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), admin);
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
     private static async Task DropDatabaseAsync(string baseConn, string dbName)
     {
-        await using var admin = new NpgsqlConnection(baseConn);
-        await admin.OpenAsync();
+        await using var adminScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(baseConn);
+        var admin = adminScope.Connection;
         await using var term = new NpgsqlCommand(
             "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
             admin);
-        term.Parameters.AddWithValue(dbName);
+        PgParamBuilder.For(term.Parameters).Text(dbName);
         await term.ExecuteNonQueryAsync();
-        await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{dbName}\"", admin);
+        await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {PgIdentifier.Quote(dbName)}", admin);
         await drop.ExecuteNonQueryAsync();
     }
 
@@ -740,20 +765,22 @@ public sealed class BucketOwnershipMoveTests
 
         internal async Task<int> ExecuteFencedProbeAsync(int value, CancellationToken ct)
         {
-            await using var conn = await dataSource.OpenConnectionAsync(ct);
+            await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, ct);
+            var conn = connScope.Connection;
             await using var call = await this.EnterFenceAsync(ct);
             await using var cmd = new NpgsqlCommand("SELECT $1::integer", conn);
-            cmd.Parameters.AddWithValue(value);
+            PgParamBuilder.For(cmd.Parameters).Int(value);
             object? res = await call.ScalarStatementAsync(cmd, ct);
             return Convert.ToInt32(res, System.Globalization.CultureInfo.InvariantCulture);
         }
 
         internal async Task<int> ExecuteFencedProbeForBucketAsync(int value, string bucketId, CancellationToken ct)
         {
-            await using var conn = await dataSource.OpenConnectionAsync(ct);
+            await using var connScope = await WorkflowConnectionScope.OpenAsync(dataSource, ct);
+            var conn = connScope.Connection;
             await using var call = await this.EnterFenceAsync(ct, [bucketId]);
             await using var cmd = new NpgsqlCommand("SELECT $1::integer", conn);
-            cmd.Parameters.AddWithValue(value);
+            PgParamBuilder.For(cmd.Parameters).Int(value);
             object? res = await call.ScalarStatementAsync(cmd, ct);
             return Convert.ToInt32(res, System.Globalization.CultureInfo.InvariantCulture);
         }

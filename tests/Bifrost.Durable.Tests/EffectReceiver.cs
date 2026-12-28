@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 
+using Bifrost.Postgres;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -22,7 +23,7 @@ internal sealed class EffectReceiver : IAsyncDisposable
     private EffectReceiver(WorkflowTransactionTests.OwnedDatabase database)
     {
         this.database = database;
-        this.source = NpgsqlDataSource.Create(database.ConnectionString);
+        this.source = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.ConnectionString);
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(server => server.Listen(IPAddress.Loopback, 0));
@@ -54,7 +55,7 @@ internal sealed class EffectReceiver : IAsyncDisposable
     internal async Task<byte[]?> LookupAsync(string tenant, Guid key, CancellationToken token)
     {
         await using var query = this.source.CreateCommand("SELECT EXISTS(SELECT FROM writes WHERE id=$1)");
-        query.Parameters.AddWithValue(key);
+        PgParamBuilder.For(query.Parameters).Uuid(key);
         return await query.ExecuteScalarAsync(token) is true
             ? System.Text.Encoding.UTF8.GetBytes("accepted:" + key.ToString("N")) : null;
     }
@@ -108,7 +109,7 @@ internal sealed class EffectReceiver : IAsyncDisposable
         }
 
         await using var insert = this.source.CreateCommand("INSERT INTO writes VALUES ($1) ON CONFLICT DO NOTHING");
-        insert.Parameters.AddWithValue(action == "unkeyed" ? Guid.NewGuid() : key);
+        PgParamBuilder.For(insert.Parameters).Uuid(action == "unkeyed" ? Guid.NewGuid() : key);
         await insert.ExecuteNonQueryAsync(token);
         this.committed.TrySetResult();
         if (action == "large") return Results.Bytes(System.Security.Cryptography.RandomNumberGenerator.GetBytes(4 * 1024 * 1024));

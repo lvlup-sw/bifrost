@@ -8,6 +8,7 @@ using Bifrost.Contracts;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
+using Bifrost.Postgres;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -48,26 +49,10 @@ public sealed partial class WorkflowCoordinatorTests
                 .ConfigureServices(services =>
                 {
                     services.AddSingleton<IDurableWorkflowStartPolicy>(new KernelTestAllowAllStartPolicy());
-                    services.AddScoped(_ => new RemoteJobPrincipal { TenantId = tenant, ActorId = actor });
+                    RegisterPrincipal(tenant, actor, services);
                     services.AddSingleton<IDurableResultReader>((FixtureBindings)deployment.Bindings);
                     services.AddSingleton<IWorkerEffectReconciler>(new SupervisorRunner());
-                    services.AddBifrost(service, FixtureFairnessJson.Default.Options)
-                        .UsePostgres(database.ConnectionString, schemas)
-                        .AddAllRoles<RunGrants>(
-                            deployment,
-                            routes,
-                            NewSupervisorLimits(),
-                            new() { Interval = TimeSpan.FromMilliseconds(10), MaxOwned = 128, ScanBatch = 128 })
-                        .Bind(HostJob(service), async (_, input, _, token) =>
-                        {
-                            if (input == 99)
-                            {
-                                started.TrySetResult();
-                                await release.Task.WaitAsync(token);
-                            }
-
-                            return input + 10;
-                        });
+                    RegisterWorkflowRoles(service, deployment, schemas, routes, database, started, release, services);
                 })
                 .Build();
 
@@ -97,26 +82,18 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(replay.Run.Id).IsEqualTo(admitted.Run.Id);
 
             WorkflowRunId committedTxRunId;
-            await using (var conn = await DurableWorkflowRegistration.DataSource(host.Services).OpenConnectionAsync(ct))
+            await using (var connScope = await WorkflowConnectionScope.OpenAsync(DurableWorkflowRegistration.DataSource(host.Services), ct))
             {
-                await using (var rollbackTx = await conn.BeginTransactionAsync(ct))
-                {
-                    var stagedRb = (StagedWorkflowStart<int>.Accepted)await second.ServiceProvider
-                        .GetRequiredService<DurableWorkflowClient>()
-                        .StageStartAsync(handle, 12, "pure-sql-tx-rb", rollbackTx, ct);
-                    await rollbackTx.RollbackAsync(ct);
-                    await Assert.That(await other.GetRunAsync(handle, stagedRb.Id, ct)).IsNull();
-                }
+                var conn = connScope.Connection;
+                await VerifyRolledBackStartAsync(ct, handle, second, other, conn);
 
-                await using (var commitTx = await conn.BeginTransactionAsync(ct))
-                {
-                    var stagedOk = (StagedWorkflowStart<int>.Accepted)await second.ServiceProvider
-                        .GetRequiredService<DurableWorkflowClient>()
-                        .StageStartAsync(handle, 12, "pure-sql-tx-ok", commitTx, ct);
-                    committedTxRunId = stagedOk.Id;
-                    await commitTx.CommitAsync(ct);
-                    await stagedOk.AfterCommitAsync();
-                }
+                await using var commitTx = await conn.BeginTransactionAsync(ct);
+                var stagedOk = (StagedWorkflowStart<int>.Accepted)await second.ServiceProvider
+                    .GetRequiredService<DurableWorkflowClient>()
+                    .StageStartAsync(handle, 12, "pure-sql-tx-ok", commitTx, ct);
+                committedTxRunId = stagedOk.Id;
+                await FencedCommit.CommitOnceAsync(commitTx, ct);
+                await stagedOk.AfterCommitAsync();
             }
 
             var txRun = (await other.GetRunAsync(handle, committedTxRunId, ct))!;
@@ -136,6 +113,57 @@ public sealed partial class WorkflowCoordinatorTests
         finally
         {
             release.TrySetResult();
+        }
+
+        static void RegisterPrincipal(string tenant, string actor, IServiceCollection services)
+        {
+            services.AddScoped(_ => new RemoteJobPrincipal { TenantId = tenant, ActorId = actor });
+        }
+
+        static void RegisterWorkflowRoles(
+            Services.Compilation.CompiledService service,
+            WorkflowDeployment deployment,
+            DurableWorkflowSchemas schemas,
+            DurableDispatchRoutes routes,
+            WorkflowTransactionTests.OwnedDatabase database,
+            TaskCompletionSource started,
+            TaskCompletionSource release,
+            IServiceCollection services)
+        {
+            services.AddBifrost(service, FixtureFairnessJson.Default.Options)
+                .UsePostgres(database.ConnectionString, schemas)
+                .AddAllRoles<RunGrants>(
+                    deployment,
+                    routes,
+                    NewSupervisorLimits(),
+                    new() { Interval = TimeSpan.FromMilliseconds(10), MaxOwned = 128, ScanBatch = 128 })
+                .Bind(HostJob(service), async (_, input, _, token) =>
+                {
+                    if (input == 99)
+                    {
+                        started.TrySetResult();
+                        await release.Task.WaitAsync(token);
+                    }
+
+                    return input + 10;
+                });
+        }
+
+        static async ValueTask VerifyRolledBackStartAsync(
+            CancellationToken ct,
+            WorkflowHandle<int> handle,
+            AsyncServiceScope second,
+            IWorkflowRunClient other,
+            NpgsqlConnection conn)
+        {
+            await using (var rollbackTx = await conn.BeginTransactionAsync(ct))
+            {
+                var stagedRb = (StagedWorkflowStart<int>.Accepted)await second.ServiceProvider
+                    .GetRequiredService<DurableWorkflowClient>()
+                    .StageStartAsync(handle, 12, "pure-sql-tx-rb", rollbackTx, ct);
+                await rollbackTx.RollbackAsync(ct);
+                await Assert.That(await other.GetRunAsync(handle, stagedRb.Id, ct)).IsNull();
+            }
         }
     }
 

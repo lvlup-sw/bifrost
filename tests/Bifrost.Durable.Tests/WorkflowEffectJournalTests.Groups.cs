@@ -1,6 +1,6 @@
-using System.Security.Cryptography;
-using System.Text;
+using Bifrost.Buffers;
 using Bifrost.Durable.Workflow.Effects;
+using Bifrost.Postgres;
 using Bifrost.Services;
 
 namespace Bifrost.Durable.Tests;
@@ -21,7 +21,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var receiver = await EffectReceiver.StartAsync(token);
         async ValueTask<GroupMemberResult> InvokeAsync(GroupInvocation invocation, CancellationToken ct)
         {
-            var key = new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(invocation.EffectKey)).AsSpan(0, 16));
+            var key = Utf8Sha256.DeterministicGuid(invocation.EffectKey);
             if (invocation is { Member: "pay", Attempt: 1 })
             {
                 await receiver.SendAsync(key, ct, "reject");
@@ -45,7 +45,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(first.Successor).IsNull();
             await Assert.That(await receiver.CountAsync(token)).IsEqualTo(1L);
             await using var rows = fixture.Database.CreateCommand("SELECT count(*) FROM bifrost_effects.shared_command WHERE queue=$1");
-            rows.Parameters.AddWithValue(group.Queue);
+            PgParamBuilder.For(rows.Parameters).Text(group.Queue);
             await Assert.That((long)((await rows.ExecuteScalarAsync(token)) ?? throw new InvalidOperationException("Expected non-null value."))).IsEqualTo(1L);
         }
 
@@ -71,17 +71,17 @@ public sealed partial class WorkflowCoordinatorTests
         await using var census = restarted.Database.CreateCommand("""
             SELECT count(*) FROM bifrost_effects.shared_command WHERE queue=$1 AND status='succeeded'
             """);
-        census.Parameters.AddWithValue(group.Queue);
+        PgParamBuilder.For(census.Parameters).Text(group.Queue);
         await Assert.That((long)((await census.ExecuteScalarAsync(token)) ?? throw new InvalidOperationException("Expected non-null value."))).IsEqualTo(2L);
         await using var checkpoints = restarted.Database.CreateCommand("""
             SELECT count(*) FROM bifrost_effects.attempt_step_memo WHERE tenant='red' AND effect_scope=$1
             """);
-        checkpoints.Parameters.AddWithValue($"group/{first.Group.CommandId:D}");
+        PgParamBuilder.For(checkpoints.Parameters).Text($"group/{first.Group.CommandId:D}");
         await Assert.That((long)((await checkpoints.ExecuteScalarAsync(token)) ?? throw new InvalidOperationException("Expected non-null value."))).IsEqualTo(3L);
         await using var expire = restarted.Database.CreateCommand("""
             UPDATE bifrost_effects.shared_command SET expires_at=clock_timestamp() WHERE command_id=$1
             """);
-        expire.Parameters.AddWithValue(first.Group.CommandId);
+        PgParamBuilder.For(expire.Parameters).Uuid(first.Group.CommandId);
         await expire.ExecuteNonQueryAsync(token);
         await Assert.That(await replay.PruneSharedAsync(actor, group.Queue, 1, token)).IsEqualTo(1);
         await Assert.That((long)TestValue.Required(await checkpoints.ExecuteScalarAsync(token))).IsEqualTo(0L);

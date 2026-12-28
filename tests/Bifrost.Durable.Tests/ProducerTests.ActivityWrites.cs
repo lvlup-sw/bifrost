@@ -1,6 +1,7 @@
 using System.Data.Common;
 using System.Diagnostics;
 
+using Bifrost.Postgres;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Npgsql;
@@ -19,7 +20,7 @@ public sealed partial class ProducerTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromHours(1));
         var ct = timeout.Token;
         await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(ct);
-        await using var source = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(db.ConnectionString)
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(db.ConnectionString)
         {
             Pooling = true, MaxPoolSize = 4,
         }.ConnectionString);

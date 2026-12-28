@@ -7,10 +7,69 @@ using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
+
 namespace Bifrost.Durable.Tests;
 
 public sealed class IsolatedWorkerStartTrackerTests
 {
+    [Test]
+    public async Task StopDuringInProcessVerificationBarsTheLateStartUntilTheLaunchDeadline()
+    {
+        var clock = new FakeTimeProvider();
+        var launch = NewLaunch(clock.GetUtcNow().AddDays(60));
+        var authority = NewClaim(launch);
+        var stop = new IsolatedWorkerStop { Scope = new(launch.Request.Address.Tenant, launch.Request.Address.Scope) };
+        using var services = new ServiceCollection().BuildServiceProvider();
+        using var launcher = new InProcessWorkerLauncher(new DurableWorkerHandlers([]),
+            services.GetRequiredService<IServiceScopeFactory>(), clock: clock);
+
+        var stopped = await launcher.StopAsync(launch, stop, CancellationToken.None);
+        await Assert.That(stopped.State).IsEqualTo(IsolatedWorkerState.Stopped);
+        await Assert.That(launcher.AdmitVerified(launch.Request, authority).State).IsEqualTo(IsolatedWorkerState.Stopped);
+
+        clock.Advance(TimeSpan.FromDays(2));
+        var replay = await launcher.StartAsync(launch, authority, CancellationToken.None);
+        await Assert.That(replay.State).IsEqualTo(IsolatedWorkerState.Stopped);
+    }
+
+    [Test]
+    public async Task InProcessDeadlineIncludesVerificationAndRearmsBeyondOneTimerWindow()
+    {
+        var clock = new FakeTimeProvider();
+        var launch = NewLaunch(clock.GetUtcNow().AddDays(60));
+        var request = launch.Request with { WorkId = Guid.NewGuid(), OperationKey = "work" };
+        var claim = new SupervisedClaim(request.Address, request.WorkId, Guid.NewGuid());
+        var entered = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var contract = new WorkerJobContract(request.Executable.Job, request.InputSchema, request.ResultSchema,
+            new BindingReference("handler", [request.InputSchema], request.ResultSchema));
+        var job = new DurableJobInvoker(contract, null, async (_, input, token) =>
+        {
+            Interlocked.Increment(ref calls);
+            entered.TrySetResult(token);
+            await DeterministicLatch.WaitUntilCanceledAsync(token);
+            return input;
+        });
+        using var services = new ServiceCollection().BuildServiceProvider();
+        using var launcher = new InProcessWorkerLauncher(new DurableWorkerHandlers([(request.ActivationId, job)]),
+            services.GetRequiredService<IServiceScopeFactory>(), clock: clock);
+
+        clock.Advance(TimeSpan.FromHours(1));
+        var expired = request with { ExecutionDeadline = clock.GetUtcNow() };
+        await Assert.That(launcher.AdmitVerified(expired, claim).State).IsEqualTo(IsolatedWorkerState.Unknown);
+        await Assert.That(launcher.AdmitVerified(request, claim).State).IsEqualTo(IsolatedWorkerState.Running);
+        var token = await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await Assert.That(launcher.AdmitVerified(request, claim).State).IsEqualTo(IsolatedWorkerState.Running);
+        clock.Advance(TimeSpan.FromDays(59));
+        await Assert.That(token.IsCancellationRequested).IsFalse();
+        clock.Advance(TimeSpan.FromHours(23));
+        await Assert.That(token.IsCancellationRequested).IsTrue();
+        await Assert.That(await launcher.ShutdownAsync(CancellationToken.None)).IsTrue();
+        await Assert.That(Volatile.Read(ref calls)).IsEqualTo(1);
+    }
+
     [Test]
     public async Task SlowCreateHandsOffOnceDeliversLateReferenceAndFallsBackToProviderRecovery()
     {

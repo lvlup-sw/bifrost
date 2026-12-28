@@ -1,6 +1,7 @@
 using System.Security.Claims;
 
 using Bifrost.Durable.EntityFrameworkCore;
+using Bifrost.Postgres;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
@@ -17,8 +18,8 @@ public sealed partial class ProducerTests
     {
         await using var red = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
         await using var blue = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
-        await using var first = NpgsqlDataSource.Create(red.ConnectionString);
-        await using var second = NpgsqlDataSource.Create(blue.ConnectionString);
+        await using var first = BifrostNpgsqlDataSourceDefaults.CreatePooled(red.ConnectionString);
+        await using var second = BifrostNpgsqlDataSourceDefaults.CreatePooled(blue.ConnectionString);
         await CreateStoreAsync(first);
         await CreateStoreAsync(second);
         var builder = WebApplication.CreateBuilder();

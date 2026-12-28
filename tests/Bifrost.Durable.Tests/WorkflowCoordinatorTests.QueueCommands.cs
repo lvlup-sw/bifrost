@@ -7,12 +7,14 @@ using Bifrost.Client;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
 using Bifrost.Inspector;
+using Bifrost.Postgres;
 using Bifrost.Server;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
+using NpgsqlTypes;
 
 namespace Bifrost.Durable.Tests;
 
@@ -95,7 +97,8 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static async Task<Guid[]> FailuresAsync(Fixture fixture, OperatorQueuePolicy queue, int count, string scope = "incident")
     {
-        await using var conn = await fixture.Database.OpenConnectionAsync();
+        await using var connScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
+        var conn = connScope.Connection;
         await using var tx = await conn.BeginTransactionAsync();
         await new PostgresAllocator().SetGenerationAsync(tx, queue.Tenant, scope, 1);
         await using var seed = new NpgsqlCommand("""
@@ -108,22 +111,55 @@ public sealed partial class WorkflowCoordinatorTests
             INSERT INTO bifrost_allocation.outcome(tenant,work_id,revision,outcome_kind,reason,recorded_at)
             SELECT tenant,work_id,1,2,'API outage',now() FROM inserted RETURNING work_id
             """, conn, tx);
-        seed.Parameters.AddWithValue(queue.Tenant);
-        seed.Parameters.AddWithValue(scope);
-        seed.Parameters.AddWithValue(queue.Pool);
-        seed.Parameters.AddWithValue(count);
+        PgParamBuilder.For(seed.Parameters)
+            .Text(queue.Tenant)
+            .Text(scope)
+            .Text(queue.Pool)
+            .Int(count);
         var ids = new List<Guid>();
         await using (var rows = await seed.ExecuteReaderAsync())
             while (await rows.ReadAsync()) ids.Add(rows.GetGuid(0));
-        await tx.CommitAsync();
+        await FencedCommit.CommitOnceAsync(tx);
         return ids.Order().ToArray();
     }
 
-    private static async Task<long> CountJobsAsync(Fixture fixture, OperatorQueuePolicy queue, string predicate)
+    private enum JobSelection
     {
-        await using var check = fixture.Database.CreateCommand($"SELECT count(*) FROM bifrost_allocation.intent WHERE pool=$1 AND {predicate}");
-        check.Parameters.AddWithValue(queue.Pool);
+        Failed,
+        Operator,
+        Leased,
+        Recheck,
+        Succeeded,
+        LiveLease,
+        Unchanged,
+        Cleared,
+    }
+
+    private static async Task<long> CountJobsAsync(Fixture fixture, OperatorQueuePolicy queue, JobSelection selection)
+    {
+        const string Count = "SELECT count(*) FROM bifrost_allocation.intent WHERE pool=$1 AND ";
+        string sql = selection switch
+        {
+            JobSelection.Failed => Count + "outcome_kind=2",
+            JobSelection.Operator => Count + "operation_key LIKE 'operator-%'",
+            JobSelection.Leased => Count + "lease_id IS NOT NULL",
+            JobSelection.Recheck => Count + "external_recheck_at IS NOT NULL",
+            JobSelection.Succeeded => Count + "outcome_kind=1",
+            JobSelection.LiveLease => Count + "lease_expires_at > clock_timestamp() AND outcome_kind IS NULL",
+            JobSelection.Unchanged => Count + "revision=0",
+            JobSelection.Cleared => Count + "outcome_kind=3",
+            _ => throw new ArgumentOutOfRangeException(nameof(selection)),
+        };
+        await using var check = fixture.Database.CreateCommand(sql);
+        PgParamBuilder.For(check.Parameters).Text(queue.Pool);
         return (long)((await check.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
+    }
+
+    /// <summary>Each bulk queue needs its own generation row because every decision locks the tenant and scope.</summary>
+    private static OperatorQueuePolicy BulkQueue()
+    {
+        var queue = Dedicated();
+        return queue with { Tenant = $"incident-team-{queue.Environment:N}" };
     }
 
     [Test]
@@ -131,7 +167,7 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task BulkClearPreservesAudit()
     {
         await using var fixture = await Fixture.StartAsync();
-        var queue = Dedicated();
+        var queue = BulkQueue();
         await using var host = await QueueHostAsync(fixture, queue);
         using var http = QueueHttp(host);
         var client = new BifrostClient(http);
@@ -146,7 +182,7 @@ public sealed partial class WorkflowCoordinatorTests
         for (int i = 0; i < 100; i++) await client.ManageQueueAsync(confirm);
         await Assert.That((await client.ManageQueueAsync(confirm)).Succeeded).IsEqualTo(10000);
         await Assert.That((await client.ManageQueueAsync(CommandFor(queue))).Total).IsEqualTo(2);
-        await Assert.That(await CountJobsAsync(fixture, queue, "outcome_kind=2")).IsEqualTo(10002L);
+        await Assert.That(await CountJobsAsync(fixture, queue, JobSelection.Failed)).IsEqualTo(10002L);
     }
 
     [Test]
@@ -154,7 +190,7 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task BulkRetryResumesAfterCrash()
     {
         await using var fixture = await Fixture.StartAsync();
-        var queue = Dedicated();
+        var queue = BulkQueue();
         var ids = await FailuresAsync(fixture, queue, 10000);
         var allowed = ids.Take(5000).ToHashSet();
         var denied = ids.Skip(5000).Take(2000).ToHashSet();
@@ -166,8 +202,8 @@ public sealed partial class WorkflowCoordinatorTests
         var query = CommandFor(queue, "Retry");
         var confirm = query with { Confirmation = (await client.ManageQueueAsync(query)).Confirmation };
         await using var change = fixture.Database.CreateCommand("UPDATE bifrost_allocation.intent SET revision=2 WHERE tenant=$1 AND work_id=ANY($2)");
-        change.Parameters.AddWithValue(queue.Tenant);
-        change.Parameters.AddWithValue(ids[^1000..]);
+        PgParamBuilder.For(change.Parameters).Text(queue.Tenant);
+        PgParamBuilder.For(change.Parameters).Array(NpgsqlDbType.Uuid, PooledUnnestColumn<Guid>.WrapBorrowed(ids[^1000..]));
         await change.ExecuteNonQueryAsync();
         http.DefaultRequestHeaders.Add("revoke", "1");
         await Assert.ThrowsAsync<HttpRequestException>(() => client.ManageQueueAsync(confirm));
@@ -202,6 +238,6 @@ public sealed partial class WorkflowCoordinatorTests
         var result = await resumed.ManageQueueAsync(confirm);
         await Assert.That((result.Succeeded, result.Denied, result.Stale, result.UnsafeCount, result.Pending))
             .IsEqualTo((5000, 2000, 1000, 2000, 0));
-        await Assert.That(await CountJobsAsync(fixture, queue, "operation_key LIKE 'operator-%'")).IsEqualTo(5000L);
+        await Assert.That(await CountJobsAsync(fixture, queue, JobSelection.Operator)).IsEqualTo(5000L);
     }
 }

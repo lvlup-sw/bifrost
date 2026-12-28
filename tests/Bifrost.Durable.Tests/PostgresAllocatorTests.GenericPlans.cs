@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Npgsql;
 
 using Bifrost.Durable.Allocation;
@@ -20,7 +21,8 @@ public sealed partial class PostgresAllocatorTests
     public async Task FifoClaimFunctionsRunOnCachedGenericPlans(string function)
     {
         await using var dataSource = await this.StartAsync();
-        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource);
+        var connection = connectionScope.Connection;
         await using var read = new NpgsqlCommand(
             """
             SELECT p.proconfig
@@ -28,18 +30,20 @@ public sealed partial class PostgresAllocatorTests
             WHERE p.pronamespace = 'bifrost_allocation'::regnamespace AND p.proname = $1
             """,
             connection);
-        read.Parameters.Add(new NpgsqlParameter<string> { TypedValue = function });
+        PgParamBuilder.For(read.Parameters).Text(function);
 
         var config = (string[]?)await read.ExecuteScalarAsync();
 
         await Assert.That(config).IsNotNull();
         await Assert.That(config!).Contains("plan_cache_mode=force_generic_plan");
         await Assert.That(config!).Contains("enable_seqscan=off");
-        if (function == "finish_wake_fifo")
+        if (function != "finish_wake_fifo")
         {
-            await Assert.That(config!).Contains("enable_mergejoin=off");
-            await Assert.That(config!).Contains("enable_hashjoin=off");
+            return;
         }
+
+        await Assert.That(config!).Contains("enable_mergejoin=off");
+        await Assert.That(config!).Contains("enable_hashjoin=off");
     }
 
     /// <remarks>
@@ -60,12 +64,13 @@ public sealed partial class PostgresAllocatorTests
         };
         DurableWorkflowRegistration.ApplyDefaultDataSourceSettings(builder);
         await Assert.That(builder.NoResetOnClose).IsTrue();
-        await using var dataSource = NpgsqlDataSource.Create(builder.ConnectionString);
+        await using var dataSource = BifrostNpgsqlDataSourceDefaults.CreatePooled(builder.ConnectionString);
         string pool = $"generic-{policy.ToLowerInvariant()}-{Guid.NewGuid():N}";
         var limits = WarmLimits(policy);
         int backendPid;
-        await using (var connection = await dataSource.OpenConnectionAsync())
+        await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(dataSource))
         {
+            var connection = connectionScope.Connection;
             backendPid = connection.ProcessID;
             if (policy == "Fifo")
             {
@@ -90,8 +95,9 @@ public sealed partial class PostgresAllocatorTests
             await Assert.That(await ShowPlanCacheModeAsync(connection)).IsEqualTo("auto");
         }
 
-        await using (var reused = await dataSource.OpenConnectionAsync())
+        await using (var reusedScope = await WorkflowConnectionScope.OpenAsync(dataSource))
         {
+            var reused = reusedScope.Connection;
             await Assert.That(reused.ProcessID).IsEqualTo(backendPid);
             await Assert.That(await ShowPlanCacheModeAsync(reused)).IsEqualTo("auto");
         }
@@ -101,17 +107,18 @@ public sealed partial class PostgresAllocatorTests
     {
         var topology = (limits.RelaxedPriority ?? throw new InvalidOperationException("Expected non-null value.")).Bind();
         await using var command = new NpgsqlCommand(PostgresAllocator.EnsurePoolShardsSql, connection);
-        command.Parameters.AddWithValue(pool);
-        command.Parameters.AddWithValue(1);
-        command.Parameters.AddWithValue(limits.Pool);
-        command.Parameters.AddWithValue(limits.PerTenant);
-        command.Parameters.AddWithValue(limits.FairnessKey?.Concurrency ?? 0);
-        command.Parameters.AddWithValue(limits.FairnessKey?.Pending ?? 0);
-        command.Parameters.AddWithValue(limits.OrderingIdentity);
-        command.Parameters.AddWithValue(Bifrost.Execution.RelaxedDispatchTopology.AlgorithmVersion);
-        command.Parameters.AddWithValue(topology.SizingInput);
-        command.Parameters.AddWithValue(topology.ExplicitSizing);
-        command.Parameters.AddWithValue(topology.StripeCount);
+        PgParamBuilder.For(command.Parameters)
+            .Text(pool)
+            .Int(1)
+            .Int(limits.Pool)
+            .Int(limits.PerTenant)
+            .Int(limits.FairnessKey?.Concurrency ?? 0)
+            .Int(limits.FairnessKey?.Pending ?? 0)
+            .Text(limits.OrderingIdentity)
+            .Int(Bifrost.Execution.RelaxedDispatchTopology.AlgorithmVersion)
+            .Int(topology.SizingInput)
+            .Bool(topology.ExplicitSizing)
+            .Int(topology.StripeCount);
         await command.ExecuteScalarAsync();
     }
 

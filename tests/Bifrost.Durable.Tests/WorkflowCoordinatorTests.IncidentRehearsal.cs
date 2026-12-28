@@ -6,6 +6,7 @@ using Bifrost.Durable.Allocation;
 using Bifrost.Durable.RabbitMQ;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Postgres;
 using Bifrost.Server;
 using Npgsql;
 using RabbitMQ.Client;
@@ -21,16 +22,17 @@ public sealed partial class ProducerTests
             int accepting = 1;
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
             var run = route.RunAsync(WriteEffectAsync, () => Volatile.Read(ref accepting) == 1, stop.Token);
+            var watch = new SubscriptionWatch(run, token);
             try
             {
-                await UntilAsync(() => route.Health.Ready, run, token);
+                await watch.UntilAsync(() => route.Health.Ready);
                 Volatile.Write(ref accepting, 0);
-                await UntilAsync(() => route.Health.Paused, run, token);
+                await watch.UntilAsync(() => route.Health.Paused);
                 var key = await SendAsync(broker, queue, token);
                 await whilePaused();
                 await Assert.That(await broker.MessageCountAsync(queue, token)).IsEqualTo(1u);
                 Volatile.Write(ref accepting, 1);
-                await UntilAsync(() => route.Health.LastDelivery.HasValue, run, token);
+                await watch.UntilAsync(() => route.Health.LastDelivery.HasValue);
                 await afterRestore(key);
                 await Assert.That(await EffectCountAsync(source, token)).IsEqualTo(1);
             }
@@ -122,8 +124,9 @@ public sealed partial class WorkflowCoordinatorTests
         var confirm = query with { Confirmation = preview.Confirmation };
         revoked = ids[^1];
         await using var stale = fixture.Database.CreateCommand("UPDATE bifrost_allocation.intent SET revision=2 WHERE tenant=$1 AND work_id=$2");
-        stale.Parameters.AddWithValue(queue.Tenant);
-        stale.Parameters.AddWithValue(ids[^2]);
+        PgParamBuilder.For(stale.Parameters)
+            .Text(queue.Tenant)
+            .Uuid(ids[^2]);
         await stale.ExecuteNonQueryAsync(token);
         var start = new ProcessStartInfo("python3") { RedirectStandardOutput = true };
         start.ArgumentList.Add("-c");
@@ -154,16 +157,17 @@ public sealed partial class WorkflowCoordinatorTests
         await client.ManageQueueAsync(confirm);
         var result = await client.ManageQueueAsync(confirm);
         await Assert.That((result.Succeeded, result.Stale, result.Denied, result.Pending)).IsEqualTo((100, 1, 1, 0));
-        await Assert.That(await CountJobsAsync(fixture, queue, "operation_key LIKE 'operator-%'")).IsEqualTo(100L);
-        await Assert.That(await CountJobsAsync(fixture, other, "lease_id IS NOT NULL")).IsEqualTo(1L);
-        await using var effects = await fixture.Database.OpenConnectionAsync(token);
+        await Assert.That(await CountJobsAsync(fixture, queue, JobSelection.Operator)).IsEqualTo(100L);
+        await Assert.That(await CountJobsAsync(fixture, other, JobSelection.Leased)).IsEqualTo(1L);
+        await using var effectsScope = await WorkflowConnectionScope.OpenAsync(fixture.Database, token);
+        var effects = effectsScope.Connection;
         await using var create = new NpgsqlCommand("CREATE TEMP TABLE downstream(business_key uuid PRIMARY KEY)", effects);
         await create.ExecuteNonQueryAsync(token);
         await using var receipts = new NpgsqlCommand($"""
-            SELECT m.work,m.successor FROM "{schema}".operator_member m
-            JOIN "{schema}".operator_batch b ON b.id=m.batch WHERE b.environment=$1 AND m.result='Succeeded'
+            SELECT m.work,m.successor FROM {PgIdentifier.Quote(schema)}.operator_member m
+            JOIN {PgIdentifier.Quote(schema)}.operator_batch b ON b.id=m.batch WHERE b.environment=$1 AND m.result='Succeeded'
             """, effects);
-        receipts.Parameters.AddWithValue(queue.Environment);
+        PgParamBuilder.For(receipts.Parameters).Uuid(queue.Environment);
         var successors = new Dictionary<Guid, Guid>();
         await using (var reader = await receipts.ExecuteReaderAsync(token))
         {
@@ -177,12 +181,12 @@ public sealed partial class WorkflowCoordinatorTests
             await using var tx = await effects.BeginTransactionAsync(token);
             var lease = await allocator.ClaimAsync(tx, queue.Tenant, successor, TimeSpan.FromMinutes(1), token);
             await using var apply = new NpgsqlCommand("INSERT INTO downstream VALUES ($1)", effects, tx);
-            apply.Parameters.AddWithValue(businessKey);
+            PgParamBuilder.For(apply.Parameters).Uuid(businessKey);
             await apply.ExecuteNonQueryAsync(token);
             var completed = await allocator.CompleteAsync(tx, queue.Tenant, successor, (lease ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId,
                 new(AllocationOutcomeKind.Succeeded, "{}"), token);
             await Assert.That(completed.Status).IsEqualTo(OutcomeStatus.Applied);
-            await tx.CommitAsync(token);
+            await FencedCommit.CommitOnceAsync(tx, token);
         }
 
         await using var count = new NpgsqlCommand("SELECT count(*) FROM downstream", effects);
