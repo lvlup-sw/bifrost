@@ -1086,6 +1086,31 @@ public sealed class ZeroArrowPrimitivesTests
     }
 
     [Test]
+    [Arguments(DateTimeKind.Unspecified, NpgsqlDbType.Timestamp)]
+    [Arguments(DateTimeKind.Local, NpgsqlDbType.Timestamp)]
+    [Arguments(DateTimeKind.Utc, NpgsqlDbType.TimestampTz)]
+    public async Task DynamicDateTimePreservesInferredTypeAndExplicitTimestampRemainsUtc(DateTimeKind kind, NpgsqlDbType type)
+    {
+        var input = new DateTime(2025, 1, 1, 12, 0, 0, kind);
+        await using var command = new NpgsqlCommand();
+        PgParamBuilder.For(command.Parameters)
+            .Dynamic(input)
+            .Dynamic("@at", input)
+            .TimestampTz(input);
+
+        await Assert.That(command.Parameters[0].NpgsqlDbType).IsEqualTo(type);
+        await Assert.That(command.Parameters[0].Value).IsEqualTo(input);
+        await Assert.That(command.Parameters[1].NpgsqlDbType).IsEqualTo(type);
+        await Assert.That(command.Parameters[1].ParameterName).IsEqualTo("at");
+        await Assert.That(command.Parameters[1].Value).IsEqualTo(input);
+        await Assert.That(command.Parameters[2].NpgsqlDbType).IsEqualTo(NpgsqlDbType.TimestampTz);
+        var utc = (DateTime)(command.Parameters[2].Value ?? throw new InvalidOperationException("Missing instant."));
+        await Assert.That(utc.Kind).IsEqualTo(DateTimeKind.Utc);
+        var expected = kind == DateTimeKind.Local ? input.ToUniversalTime() : DateTime.SpecifyKind(input, DateTimeKind.Utc);
+        await Assert.That(utc).IsEqualTo(expected);
+    }
+
+    [Test]
     public async Task PostgresPrimitives_QuoteIdentifiersBindTypedParametersAndConfigureDataSource()
     {
         QuotedPgIdentifier quoted = PgIdentifier.Quote("weird\"table");

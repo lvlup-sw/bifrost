@@ -354,7 +354,7 @@ internal readonly ref struct PgParamBuilder
             bool b => this.Bool(b),
             Guid g => this.Uuid(g),
             DateTimeOffset dto => this.TimestampTz(dto),
-            DateTime dt => this.TimestampTz(dt),
+            DateTime dt => this.AddDynamicDateTime(null, dt),
             TimeSpan ts => this.Interval(ts),
             double d => this.Double(d),
             float f => this.Real(f),
@@ -381,7 +381,7 @@ internal readonly ref struct PgParamBuilder
             bool b => this.Bool(name, b),
             Guid g => this.Uuid(name, g),
             DateTimeOffset dto => this.TimestampTz(name, dto),
-            DateTime dt => this.TimestampTz(name, dt),
+            DateTime dt => this.AddDynamicDateTime(name, dt),
             TimeSpan ts => this.Interval(name, ts),
             double d => this.Double(name, d),
             float f => this.Real(name, f),
@@ -391,6 +391,11 @@ internal readonly ref struct PgParamBuilder
             _ => this.AddUntypedObject(name, value),
         };
     }
+
+    // Preserve Npgsql's inference for predicates. A wall-clock value must be
+    // interpreted in the database session's time zone when compared to timestamptz.
+    private PgParamBuilder AddDynamicDateTime(string? name, DateTime value) =>
+        this.AddStruct(name, value.Kind == DateTimeKind.Utc ? NpgsqlDbType.TimestampTz : NpgsqlDbType.Timestamp, value);
 
     private static DateTime NormalizeUtc(DateTime value) =>
         value.Kind switch
