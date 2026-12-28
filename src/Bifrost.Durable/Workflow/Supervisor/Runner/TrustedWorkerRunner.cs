@@ -70,6 +70,7 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
 
     // A managed epoch lives in the workload database, and the coordinator can renew it before this host notices.
     // Refresh once from the epoch row, then compare.
+    [Bifrost.Conventions.RetryPolicy]
     private async ValueTask<bool> IsCurrentEpochAsync(RecoveryEpoch? epoch, CancellationToken cancellationToken)
     {
         if (this.recovery is not { Gate: ManagedRecoveryRuntimeGate managed })
@@ -201,17 +202,12 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
                 return observed;
             }
 
-            bool DeploymentStillApproved() => owner.deployments.Resolve(entry.Request) == deployment;
-
-            if (!DeploymentStillApproved())
+            if (owner.deployments.Resolve(entry.Request) != deployment)
             {
                 return Unknown();
             }
 
-            return await owner.InvokeAsync(canonical, authority, start: true, null,
-                (acceptance, token) => owner.backend.StartAsync(new WorkerIsolationLaunch(entry.Request, deployment),
-                    acceptToken => DeploymentStillApproved() ? acceptance(acceptToken) : ValueTask.FromResult(false), token),
-                ct);
+            return await owner.InvokeAsync(canonical, authority, new WorkerIsolationLaunch(entry.Request, deployment), null, null, ct);
         }, cancellationToken);
     }
 
@@ -289,8 +285,7 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
                 return prior;
             }
 
-            var stopped = await owner.InvokeAsync(canonical, claim, start: false, retirement,
-                (acceptance, token) => owner.backend.StopAsync(launchId, epoch, acceptance, token), ct);
+            var stopped = await owner.InvokeAsync(canonical, claim, null, retirement, epoch, ct);
             if (stopped is not { State: IsolatedWorkerState.Stopped, ActualSpend: { } spend } ||
                 spend < 0 || spend > canonical.Request.SpendLimit)
             {
@@ -305,19 +300,18 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
     // A timed start deferral without a provider identity passes even when the backend never asked for acceptance: the provider ran
     // nothing, so a permit taken for it records a known refusal instead of an uncertain mutation. Every other answer needs acceptance and the current epoch.
     private async ValueTask<IsolatedWorkerObservation> InvokeAsync(WorkflowSupervisorLaunch launch, SupervisedClaim? claim,
-        bool start, RecoveryScope? retirement,
-        Func<Func<CancellationToken, ValueTask<bool>>, CancellationToken, ValueTask<IsolatedWorkerObservation>> invoke,
-        CancellationToken cancellationToken)
+        WorkerIsolationLaunch? startRequest, RecoveryScope? retirement, RecoveryEpoch? stopEpoch, CancellationToken cancellationToken)
     {
+        bool start = startRequest is not null;
         if (!await this.authority.ValidateAsync(launch, claim, start, retirement, cancellationToken))
         {
             return Unknown();
         }
 
-        await using var permitBox = new RecoveryPermitBox();
-        var observed = await invoke(
-            ct => this.TryAcceptInvocationAsync(launch, claim, start, retirement, permitBox, ct),
-            cancellationToken);
+        await using var permitBox = new RecoveryPermitBox(this, launch, claim, startRequest, retirement);
+        var observed = startRequest is not null
+            ? await this.backend.StartAsync(startRequest, permitBox.AcceptAsync, cancellationToken)
+            : await this.backend.StopAsync(launch.Id, stopEpoch, permitBox.AcceptAsync, cancellationToken);
         if (start && observed is { State: IsolatedWorkerState.Deferred, RecheckAt: not null } &&
             (!permitBox.Requested ||
                 (observed.ExternalReference is null && observed.RecoveryEpoch == this.recovery?.Epoch)))
@@ -367,7 +361,9 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
 
     [Bifrost.Conventions.MustScopeResource]
     [Bifrost.Conventions.ResourcePrimitive]
-    private sealed class RecoveryPermitBox : IAsyncDisposable
+    private sealed class RecoveryPermitBox(
+        TrustedWorkerRunner owner, WorkflowSupervisorLaunch launch, SupervisedClaim? claim,
+        WorkerIsolationLaunch? startRequest, RecoveryScope? retirement) : IAsyncDisposable
     {
         private int requested;
 
@@ -376,6 +372,16 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
         public bool Accepted { get; set; }
 
         public bool Requested => Volatile.Read(ref this.requested) != 0;
+
+        public ValueTask<bool> AcceptAsync(CancellationToken cancellationToken)
+        {
+            if (startRequest is not null && owner.deployments.Resolve(startRequest.Request) != startRequest.Deployment)
+            {
+                return ValueTask.FromResult(false);
+            }
+
+            return owner.TryAcceptInvocationAsync(launch, claim, startRequest is not null, retirement, this, cancellationToken);
+        }
 
         public bool TryMarkRequested() => Interlocked.Exchange(ref this.requested, 1) == 0;
 

@@ -19,8 +19,7 @@ public sealed partial class DurableWorkerHandlerBuilder
     {
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(handler);
-        var contract = this.activations.Select(served => Declared(served.Role, job.Key.Job, job.Key.Version, job.InputSchema, job.ResultSchema))
-            .FirstOrDefault(found => found is not null);
+        var contract = this.FindDeclared(job);
         if (job.Key.Service != this.activations[0].Role.Header.ServiceKey || contract?.Batch is null ||
             contract.OperationDependencies.IsDefaultOrEmpty != (operationPolicy is null))
             throw new ArgumentException("Batch binding requires the declared job, exact schemas and a policy only when metered.", nameof(job));
@@ -42,25 +41,43 @@ public sealed partial class DurableWorkerHandlerBuilder
 
         public void Register(WorkerBindings worker, WorkerJobContract contract, IServiceScopeFactory scopes)
         {
-            worker.BindLocal(Job, contract.Handler.Id, ExecuteAsync, null, resumable: Policy is not null, batch: true);
+            var scoped = new ScopedBatch(this, scopes);
+            worker.BindLocal(Job, contract.Handler.Id, scoped.ExecuteAsync, null, resumable: Policy is not null, batch: true);
+        }
 
-            async ValueTask<JsonElement> ExecuteAsync(JobAttemptContext attempt, JsonElement value, CancellationToken token)
+        private sealed class ScopedBatch(BatchHandler<T, TResult> binding, IServiceScopeFactory scopes)
+        {
+            internal async ValueTask<JsonElement> ExecuteAsync(JobAttemptContext attempt, JsonElement value, CancellationToken token)
             {
                 await using var scope = scopes.CreateAsyncScope();
                 var batch = value.Deserialize(DurableDefaultJsonContext.Default.BatchInput)
                     ?? throw new InvalidOperationException("Batch input deserialized to null.");
-                var typed = new BatchRequest<T>(batch.Id, batch.Key,
-                    [.. batch.Members.Select(member => new BatchMember<T>(
-                        member.Id,
-                        member.Input.Deserialize(Input) ?? throw new InvalidOperationException("Batch member input deserialized to null.")))]);
-                var results = await Handler(scope.ServiceProvider, typed, attempt, token);
-                if (!BatchRules.Valid(batch.Members.Select(member => member.Id), results)) return JsonElement.Parse("null");
-                var wire = results.Select(item => new BatchOutcome<JsonElement>(item.Id, item.Disposition,
-                    item.Disposition == BatchDisposition.Succeeded
+                var members = ImmutableArray.CreateBuilder<BatchMember<T>>(batch.Members.Length);
+                foreach (var member in batch.Members)
+                {
+                    var input = member.Input.Deserialize(binding.Input)
+                        ?? throw new InvalidOperationException("Batch member input deserialized to null.");
+                    members.Add(new(member.Id, input));
+                }
+
+                var typed = new BatchRequest<T>(batch.Id, batch.Key, members.MoveToImmutable());
+                var results = await binding.Handler(scope.ServiceProvider, typed, attempt, token);
+                if (!BatchRules.Valid(batch.Members.Select(static member => member.Id), results))
+                {
+                    return JsonElement.Parse("null");
+                }
+
+                var wire = ImmutableArray.CreateBuilder<BatchOutcome<JsonElement>>(results.Length);
+                foreach (var item in results)
+                {
+                    var output = item.Disposition == BatchDisposition.Succeeded
                         ? JsonSerializer.SerializeToElement(
-                            item.Value ?? throw new InvalidOperationException("Succeeded batch outcome had null value."), Output)
-                        : JsonElement.Parse("null"), item.Reason)).ToImmutableArray();
-                return JsonSerializer.SerializeToElement(wire, DurableDefaultJsonContext.Default.BatchOutputs);
+                            item.Value ?? throw new InvalidOperationException("Succeeded batch outcome had null value."), binding.Output)
+                        : JsonElement.Parse("null");
+                    wire.Add(new(item.Id, item.Disposition, output, item.Reason));
+                }
+
+                return JsonSerializer.SerializeToElement(wire.MoveToImmutable(), DurableDefaultJsonContext.Default.BatchOutputs);
             }
         }
 
