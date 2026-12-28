@@ -190,6 +190,7 @@ internal static partial class Program
             Task[] runTasks = [run];
             await Task.WhenAll(runTasks);
         }
+
         var seconds = Stopwatch.GetElapsedTime(epoch).TotalSeconds;
         var end = await BenchCpu.SnapshotAsync(monitor);
         var after = await ReadCountersAsync(monitor, db);
