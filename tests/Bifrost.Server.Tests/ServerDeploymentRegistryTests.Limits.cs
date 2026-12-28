@@ -287,6 +287,7 @@ public sealed partial class ServerDeploymentRegistryTests
     {
         await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var refund = new TaskCompletionSource<Task<int>>(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var worker = await StartRetryWorkerAsync(async (context, stop) =>
         {
             if (context.Attempt == 1)
@@ -296,7 +297,7 @@ public sealed partial class ServerDeploymentRegistryTests
             }
 
             var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            _ = context.ExecuteExternalEffectAsync(
+            var observation = context.ExecuteExternalEffectAsync(
                 "refund",
                 "account",
                 null,
@@ -307,6 +308,7 @@ public sealed partial class ServerDeploymentRegistryTests
                     return 1;
                 },
                 CancellationToken.None).AsTask();
+            refund.SetResult(observation);
             await opened.Task.WaitAsync(TimeSpan.FromSeconds(10));
             await WaitForLeaseEndAsync(db.ConnectionString, stop);
         });
@@ -318,11 +320,20 @@ public sealed partial class ServerDeploymentRegistryTests
             ? throw new NpgsqlException("The connection broke.")
             : ValueTask.CompletedTask;
 
-        await runtime.StartWorkflowAsync(PortableTenant, PortableStart("retry-flow", "open", count: 5));
-        var finished = await AttachAsync(runtime, "retry-flow", "open", seconds: 20);
+        try
+        {
+            await runtime.StartWorkflowAsync(PortableTenant, PortableStart("retry-flow", "open", count: 5));
+            var finished = await AttachAsync(runtime, "retry-flow", "open", seconds: 20);
+            await Assert.That(finished.Status).IsEqualTo(ServerWorkflowRunStatus.ReviewRequired);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
 
-        await Assert.That(finished.Status).IsEqualTo(ServerWorkflowRunStatus.ReviewRequired);
-        release.TrySetResult();
+        var rejected = await Assert.ThrowsAsync<BifrostLeaseLostException>(
+            () => refund.Task.Unwrap().WaitAsync(TimeSpan.FromSeconds(10)));
+        await Assert.That(rejected!.StatusCode).IsEqualTo(System.Net.HttpStatusCode.Conflict);
     }
 
     /// <summary>
