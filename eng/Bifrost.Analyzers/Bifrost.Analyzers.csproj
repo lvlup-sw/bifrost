@@ -32,6 +32,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="../../src/Shared/Analyzers/RoslynUnwrap.cs" Link="Shared/RoslynUnwrap.cs" />
+    <Compile Include="../../src/Shared/Analyzers/RoslynSymbols.cs" Link="Shared/RoslynSymbols.cs" />
     <InternalsVisibleTo Include="Bifrost.Analyzers.Tests" />
   </ItemGroup>
 

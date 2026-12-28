@@ -10,7 +10,11 @@ using System;
 using System.Collections.Immutable;
 using System.Threading;
 
+#if BIFROST_SCHEMA_LOCAL
+namespace Bifrost.Schema.Conventions;
+#else
 namespace Bifrost.Conventions.Shared;
+#endif
 
 /// <summary>
 /// Tracks open pooled connections per async execution flow and throws

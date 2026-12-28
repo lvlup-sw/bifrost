@@ -13,6 +13,11 @@
     <Compile Include="../../src/Bifrost.Durable/Concurrency/MonotonicWakeSignal.cs" Link="Shared/MonotonicWakeSignal.cs" />
     <Compile Include="../../src/Bifrost.Durable/Concurrency/EpochStampedCache.cs" Link="Shared/EpochStampedCache.cs" />
     <Compile Include="../../src/Bifrost.Durable/Concurrency/PoolReentrancyDetector.cs" Link="Shared/PoolReentrancyDetector.cs" />
+    <Compile Include="../../src/Shared/Buffers/*.cs" Link="Shared/Buffers/%(Filename)%(Extension)" />
+    <Compile Include="../../src/Shared/Collections/*.cs" Link="Shared/Collections/%(Filename)%(Extension)" />
+    <Compile Include="../../src/Shared/Concurrency/*.cs" Link="Shared/Concurrency/%(Filename)%(Extension)" />
+    <Compile Include="../../src/Shared/Numerics/*.cs" Link="Shared/Numerics/%(Filename)%(Extension)" />
+    <Compile Include="../../src/Shared/Postgres/*.cs" Link="Shared/Postgres/%(Filename)%(Extension)" />
   </ItemGroup>
 
   <!-- The symbol tests verify that every public API inventory has a corresponding compiled assembly. -->

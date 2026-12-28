@@ -6,10 +6,7 @@
 
 using System;
 using System.Threading;
-using System.Threading.Tasks;
 using Bifrost.Conventions;
-using Bifrost.Conventions.Shared;
-using Npgsql;
 
 namespace Bifrost.Durable.Workflow;
 
@@ -28,6 +25,7 @@ internal interface ISlotReservationOwner
 /// while supporting <c>using var</c> across <c>await</c> without defensive-copy drift.
 /// </summary>
 [MustScopeResource]
+[ResourcePrimitive]
 internal readonly struct SlotReservation : IDisposable
 {
     private readonly SlotReservationState? state;
@@ -91,13 +89,7 @@ internal readonly struct SlotReservation : IDisposable
     }
 
     /// <summary>Releases any remaining unconsumed slots back to the owning pool.</summary>
-    public void Dispose()
-    {
-        if (this.state is { } s)
-        {
-            s.ReleaseAndReturn();
-        }
-    }
+    public void Dispose() => this.state?.ReleaseAndReturn();
 
     private sealed class SlotReservationState
     {
@@ -146,77 +138,6 @@ internal readonly struct SlotReservation : IDisposable
             }
 
             cached ??= this;
-        }
-    }
-}
-
-/// <summary>
-/// Zero-allocation RAII connection scope carrying an active <see cref="NpgsqlConnection"/> and
-/// participating in <see cref="PoolReentrancyDetector"/> checks to prevent pool-starvation deadlocks (DR-27, BFI011).
-/// </summary>
-[MustScopeResource]
-internal struct WorkflowConnectionScope : IAsyncDisposable
-{
-    private readonly NpgsqlConnection? connection;
-    private readonly bool ownsConnection;
-    private PoolReentrancyDetector.PoolHoldScope reentrancyHold;
-
-    private WorkflowConnectionScope(NpgsqlConnection connection, bool ownsConnection, PoolReentrancyDetector.PoolHoldScope reentrancyHold)
-    {
-        this.connection = connection;
-        this.ownsConnection = ownsConnection;
-        this.reentrancyHold = reentrancyHold;
-    }
-
-    /// <summary>Gets the open connection held by this scope.</summary>
-    public readonly NpgsqlConnection Connection =>
-        this.connection ?? throw new InvalidOperationException("WorkflowConnectionScope was not initialized.");
-
-    /// <summary>Opens a new pooled connection under <see cref="PoolReentrancyDetector"/> tracking.</summary>
-    /// <param name="dataSource">The data source to open from.</param>
-    /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>An owning <see cref="WorkflowConnectionScope"/>.</returns>
-    public static async ValueTask<WorkflowConnectionScope> OpenAsync(
-        NpgsqlDataSource dataSource,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(dataSource);
-        var hold = PoolReentrancyDetector.Enter(dataSource.ConnectionString);
-        try
-        {
-            var conn = await dataSource.OpenConnectionAsync(cancellationToken);
-            return new WorkflowConnectionScope(conn, ownsConnection: true, hold);
-        }
-        catch
-        {
-            hold.Dispose();
-            throw;
-        }
-    }
-
-    /// <summary>Wraps an already-open caller connection without taking ownership of its lifetime.</summary>
-    /// <param name="connection">The existing open connection.</param>
-    /// <returns>A non-owning <see cref="WorkflowConnectionScope"/>.</returns>
-    public static WorkflowConnectionScope Borrow(NpgsqlConnection connection)
-    {
-        ArgumentNullException.ThrowIfNull(connection);
-        return new WorkflowConnectionScope(connection, ownsConnection: false, default);
-    }
-
-    /// <summary>Disposes the connection (when owned) and releases the reentrancy detector frame.</summary>
-    /// <returns>A task representing the asynchronous dispose operation.</returns>
-    public async ValueTask DisposeAsync()
-    {
-        try
-        {
-            if (this.ownsConnection && this.connection is not null)
-            {
-                await this.connection.DisposeAsync();
-            }
-        }
-        finally
-        {
-            this.reentrancyHold.Dispose();
         }
     }
 }

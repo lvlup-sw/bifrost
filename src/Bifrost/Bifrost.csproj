@@ -11,6 +11,10 @@
 
   <ItemGroup>
     <Compile Include="../Shared/Telemetry/BifrostTelemetryNames.cs" Link="Diagnostics/BifrostTelemetryNames.cs" />
+    <Compile Include="../Shared/Buffers/*.cs" Link="Shared/Buffers/%(Filename)%(Extension)" />
+    <Compile Include="../Shared/Collections/*.cs" Link="Shared/Collections/%(Filename)%(Extension)" />
+    <Compile Include="../Shared/Concurrency/*.cs" Link="Shared/Concurrency/%(Filename)%(Extension)" />
+    <Compile Include="../Shared/Numerics/*.cs" Link="Shared/Numerics/%(Filename)%(Extension)" />
     <PackageReference Include="BitFaster.Caching" />
     <PackageReference Include="Cronos" />
     <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" />
@@ -19,11 +23,28 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="$(AssemblyName).Tests" />
+    <InternalsVisibleTo Include="Bifrost.Concurrency.Tests" />
     <InternalsVisibleTo Include="Bifrost.AspNetCore" />
     <InternalsVisibleTo Include="Bifrost.Durable" />
+    <InternalsVisibleTo Include="Bifrost.Durable.EntityFrameworkCore" />
+    <InternalsVisibleTo Include="Bifrost.Durable.RabbitMQ" />
+    <InternalsVisibleTo Include="Bifrost.Durable.Redis" />
     <InternalsVisibleTo Include="Bifrost.Durable.Wolverine" />
     <InternalsVisibleTo Include="Bifrost.Durable.Wolverine.Tests" />
+    <InternalsVisibleTo Include="Bifrost.Quartz" />
+    <InternalsVisibleTo Include="Bifrost.Server" />
+    <InternalsVisibleTo Include="Bifrost.Inspector" />
+    <InternalsVisibleTo Include="Bifrost.Infrastructure" />
+    <InternalsVisibleTo Include="Bifrost.Agents" />
+    <InternalsVisibleTo Include="Bifrost.Agents.AgentFramework" />
+    <InternalsVisibleTo Include="Bifrost.Agents.AgentFramework.Npgsql" />
+    <InternalsVisibleTo Include="Bifrost.Agents.Mcp" />
     <InternalsVisibleTo Include="Bifrost.Testing" />
+    <InternalsVisibleTo Include="Bifrost.WorkerRunner.Docker" />
+    <InternalsVisibleTo Include="Bifrost.WorkerRunner.Hosting" />
+    <InternalsVisibleTo Include="Bifrost.WorkerRunner.Testing" />
+    <InternalsVisibleTo Include="BifrostBench" />
+    <InternalsVisibleTo Include="BifrostServerBench" />
     <!-- Internal graph assembly helpers construct runtime test fixtures without a public fluent API. -->
     <InternalsVisibleTo Include="Bifrost.SampleCatalogs.Tests" />
     <InternalsVisibleTo Include="Bifrost.Agents.Tests" />
