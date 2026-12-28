@@ -6,7 +6,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using Bifrost.Analyzers.Configuration;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -17,15 +16,12 @@ using Microsoft.CodeAnalysis.Operations;
 namespace Bifrost.Analyzers.Rules;
 
 /// <summary>
-/// BFI011 (U-14, U-18): rejects (1) any call returning <c>SlotReservation</c> or a
-/// <c>[MustScopeResource]</c> type that is neither bound to <c>using</c>/<c>await using</c> nor
-/// directly returned/transferred, and (2) lexical nested <c>OpenConnectionAsync</c> /
+/// BFI011 (U-14, U-18, U-21): checks the ownership of every disposable or marked resource with
+/// <see cref="ResourceOwnership"/> and rejects lexically nested <c>OpenConnectionAsync</c> /
 /// <c>OpenConnection</c> calls while an outer <c>NpgsqlConnection</c> local is live in scope.
 /// </summary>
 internal static class ReservationAndConnectionScopeRule
 {
-    private const string MustScopeAttribute = "Bifrost.Conventions.MustScopeResourceAttribute";
-
     /// <summary>Registers BFI011 for one compilation.</summary>
     /// <param name="start">The compilation start context.</param>
     /// <param name="scope">The rule scope.</param>
@@ -41,129 +37,46 @@ internal static class ReservationAndConnectionScopeRule
     {
         _ = problems;
         var scopedTypes = new HashSet<string>(scope.ScopedResources, StringComparer.Ordinal);
+        var ownership = new ResourceOwnership(symbols, scopedTypes, reporter, scope.EntryPoint);
         start.RegisterOperationAction(
-            context => CheckInvocation(context, (IInvocationOperation)context.Operation, scopedTypes, symbols, scope.EntryPoint, reporter),
+            ownership.Check,
+            OperationKind.Invocation,
+            OperationKind.ObjectCreation,
+            OperationKind.TypeParameterObjectCreation,
+            OperationKind.Await);
+        start.RegisterOperationAction(
+            context => CheckConnection(context, (IInvocationOperation)context.Operation, symbols, reporter),
             OperationKind.Invocation);
-        start.RegisterOperationAction(
-            context => CheckObjectCreation(context, (IObjectCreationOperation)context.Operation, scopedTypes, scope.EntryPoint, reporter),
-            OperationKind.ObjectCreation);
     }
 
-    private static void CheckInvocation(
+    private static void CheckConnection(
         OperationAnalysisContext context,
         IInvocationOperation invocation,
-        HashSet<string> scopedTypes,
         BfiSymbolCache symbols,
-        string entryPoint,
         RuleReporter reporter)
     {
-        if (IsMustScopeType(invocation.Type, scopedTypes) && !IsProperlyScopedOrTransferred(invocation))
+        if (invocation.TargetMethod.Name is not ("OpenConnectionAsync" or "OpenConnection")
+            || invocation.SemanticModel is not { } model
+            || !OpensConnection(invocation, symbols)
+            || !HasLiveOuterConnectionLocal(invocation.Syntax, model, symbols))
         {
-            reporter.Report(
-                context.ReportDiagnostic,
-                BfiCatalog.ReservationAndConnectionScope,
-                invocation.Syntax.GetLocation(),
-                invocation.Type!.Name,
-                context.ContainingSymbol?.Name ?? "caller",
-                entryPoint);
+            return;
         }
 
-        if ((invocation.TargetMethod.Name == "OpenConnectionAsync" || invocation.TargetMethod.Name == "OpenConnection")
-            && (BfiSymbolCache.IsOriginal(invocation.TargetMethod.ContainingType, symbols.NpgsqlDataSource)
-                || BfiSymbolCache.IsOriginal(invocation.Type, symbols.NpgsqlConnection)
-                || (invocation.Type is INamedTypeSymbol taskType && taskType.TypeArguments.Length == 1
-                    && BfiSymbolCache.IsOriginal(taskType.TypeArguments[0], symbols.NpgsqlConnection))))
-        {
-            if (HasLiveOuterConnectionLocal(invocation.Syntax, invocation.SemanticModel!, symbols))
-            {
-                reporter.Report(
-                    context.ReportDiagnostic,
-                    BfiCatalog.ReservationAndConnectionScope,
-                    invocation.Syntax.GetLocation(),
-                    invocation.TargetMethod.Name,
-                    context.ContainingSymbol?.Name ?? "caller",
-                    "pass the existing WorkflowConnectionScope instead of opening a nested pooled connection");
-            }
-        }
+        reporter.Report(
+            context.ReportDiagnostic,
+            BfiCatalog.ReservationAndConnectionScope,
+            invocation.Syntax.GetLocation(),
+            invocation.TargetMethod.Name,
+            context.ContainingSymbol?.Name ?? "caller",
+            "pass the existing WorkflowConnectionScope instead of opening a nested pooled connection");
     }
 
-    private static void CheckObjectCreation(
-        OperationAnalysisContext context,
-        IObjectCreationOperation creation,
-        HashSet<string> scopedTypes,
-        string entryPoint,
-        RuleReporter reporter)
-    {
-        if (IsMustScopeType(creation.Type, scopedTypes) && !IsProperlyScopedOrTransferred(creation))
-        {
-            reporter.Report(
-                context.ReportDiagnostic,
-                BfiCatalog.ReservationAndConnectionScope,
-                creation.Syntax.GetLocation(),
-                creation.Type!.Name,
-                context.ContainingSymbol?.Name ?? "caller",
-                entryPoint);
-        }
-    }
-
-    private static bool IsMustScopeType(ITypeSymbol? type, HashSet<string> scopedTypes)
-    {
-        if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable)
-        {
-            type = nullable.TypeArguments[0];
-        }
-
-        if (type is not INamedTypeSymbol named)
-        {
-            return false;
-        }
-
-        var def = named.OriginalDefinition;
-        return def.Name == "SlotReservation"
-            || scopedTypes.Contains(TypeNames.FullName(def))
-            || TypeNames.Attribute(def, MustScopeAttribute) is not null;
-    }
-
-    private static bool IsProperlyScopedOrTransferred(IOperation operation)
-    {
-        var current = operation.Parent;
-        while (current is IConversionOperation or IAwaitOperation or IConditionalOperation)
-        {
-            current = current.Parent;
-        }
-
-        switch (current)
-        {
-            case IReturnOperation:
-            case IArgumentOperation:
-            case IFieldInitializerOperation:
-            case IPropertyInitializerOperation:
-            case IUsingOperation:
-            case IUsingDeclarationOperation:
-                return true;
-            case IVariableInitializerOperation initializer:
-                var declarator = initializer.Parent;
-                var declaration = declarator?.Parent;
-                if (declaration?.Parent is IUsingDeclarationOperation or IUsingOperation)
-                {
-                    return true;
-                }
-
-                if (declaration?.Syntax.Parent is LocalDeclarationStatementSyntax localDecl && !localDecl.UsingKeyword.IsKind(SyntaxKind.None))
-                {
-                    return true;
-                }
-
-                if (declaration?.Syntax.Parent is UsingStatementSyntax)
-                {
-                    return true;
-                }
-
-                return false;
-            default:
-                return false;
-        }
-    }
+    private static bool OpensConnection(IInvocationOperation invocation, BfiSymbolCache symbols) =>
+        BfiSymbolCache.IsOriginal(invocation.TargetMethod.ContainingType, symbols.NpgsqlDataSource)
+        || BfiSymbolCache.IsOriginal(invocation.Type, symbols.NpgsqlConnection)
+        || (invocation.Type is INamedTypeSymbol { TypeArguments.Length: 1 } taskType
+            && BfiSymbolCache.IsOriginal(taskType.TypeArguments[0], symbols.NpgsqlConnection));
 
     private static bool HasLiveOuterConnectionLocal(SyntaxNode openCall, SemanticModel model, BfiSymbolCache symbols)
     {
@@ -184,23 +97,35 @@ internal static class ReservationAndConnectionScopeRule
                 return true;
             }
 
-            if (node is BlockSyntax block)
+            if (node is BlockSyntax block && HasEarlierConnection(block, openCall, innerReceiver, model, symbols))
             {
-                foreach (var statement in block.Statements)
-                {
-                    if (statement.SpanStart >= openCall.SpanStart || statement.Span.Contains(openCall.Span))
-                    {
-                        break;
-                    }
+                return true;
+            }
+        }
 
-                    if (statement is LocalDeclarationStatementSyntax localDecl
-                        && !localDecl.UsingKeyword.IsKind(SyntaxKind.None)
-                        && IsConnectionType(model.GetTypeInfo(localDecl.Declaration.Type).Type, symbols)
-                        && MatchesOuterReceiver(localDecl.Declaration, innerReceiver, model))
-                    {
-                        return true;
-                    }
-                }
+        return false;
+    }
+
+    private static bool HasEarlierConnection(
+        BlockSyntax block,
+        SyntaxNode openCall,
+        ISymbol? innerReceiver,
+        SemanticModel model,
+        BfiSymbolCache symbols)
+    {
+        foreach (var statement in block.Statements)
+        {
+            if (statement.SpanStart >= openCall.SpanStart || statement.Span.Contains(openCall.Span))
+            {
+                break;
+            }
+
+            if (statement is LocalDeclarationStatementSyntax localDecl
+                && !localDecl.UsingKeyword.IsKind(SyntaxKind.None)
+                && IsConnectionType(model.GetTypeInfo(localDecl.Declaration.Type).Type, symbols)
+                && MatchesOuterReceiver(localDecl.Declaration, innerReceiver, model))
+            {
+                return true;
             }
         }
 

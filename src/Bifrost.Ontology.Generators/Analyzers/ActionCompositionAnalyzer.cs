@@ -1265,16 +1265,18 @@ internal static partial class ActionCompositionAnalyzer
         var operands = new List<StaticPredicate>();
         foreach (var argument in arguments)
         {
-            if (!TryAppendJunctionArgument(
+            if (TryAppendJunctionArgument(
                 argument.Expression,
                 semanticModel,
                 cancellationToken,
                 resolving,
                 operands))
             {
-                predicate = null!;
-                return false;
+                continue;
             }
+
+            predicate = null!;
+            return false;
         }
 
         predicate = all
@@ -1354,11 +1356,13 @@ internal static partial class ActionCompositionAnalyzer
                 return false;
             }
 
-            if (pathStatus == StaticParseKind.Invalid)
+            if (pathStatus != StaticParseKind.Invalid)
             {
-                predicate = StaticPredicate.Invalid("a relation path cannot contain an empty link name");
-                return true;
+                continue;
             }
+
+            predicate = StaticPredicate.Invalid("a relation path cannot contain an empty link name");
+            return true;
         }
 
         var token = "relation|relation:" + Segment(relationName) + ":"
@@ -2546,8 +2550,7 @@ internal static partial class ActionCompositionAnalyzer
             return false;
         }
 
-        var declaration = local.DeclaringSyntaxReferences[0].GetSyntax(cancellationToken)
-            as VariableDeclaratorSyntax;
+        var declaration = RoslynSymbols.SingleDeclaration(local, cancellationToken) as VariableDeclaratorSyntax;
         if (declaration?.Initializer?.Value is not ExpressionSyntax value
             || IsWrittenAfterDeclaration(local, declaration, semanticModel, cancellationToken)
             || value.DescendantNodesAndSelf()
@@ -2894,20 +2897,9 @@ internal static partial class ActionCompositionAnalyzer
         out IPropertySymbol property,
         out bool conversionIsInvalid)
     {
-        expression = UnwrapParentheses(expression);
+        expression = RoslynUnwrap.ScalarExpression(expression, out var cast);
         conversionIsInvalid = false;
-        if (expression is CheckedExpressionSyntax checkedExpression)
-        {
-            return TryGetDirectProperty(
-                checkedExpression.Expression,
-                parameter,
-                semanticModel,
-                cancellationToken,
-                out property,
-                out conversionIsInvalid);
-        }
-
-        if (expression is CastExpressionSyntax cast)
+        if (cast is not null)
         {
             var conversion = semanticModel.GetOperation(cast, cancellationToken)
                 as IConversionOperation;
@@ -3125,16 +3117,9 @@ internal static partial class ActionCompositionAnalyzer
 
     private static ITypeSymbol UnwrapNullable(ITypeSymbol type, out bool nullable)
     {
-        if (type is INamedTypeSymbol named
-            && named.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T
-            && named.TypeArguments.Length == 1)
-        {
-            nullable = true;
-            return named.TypeArguments[0];
-        }
-
-        nullable = false;
-        return type;
+        var underlying = RoslynSymbols.NullableValueType(type);
+        nullable = underlying is not null;
+        return underlying ?? type;
     }
 
     private static bool IsCompatibleNullableConversion(bool sourceNullable, bool targetNullable) =>
@@ -3145,16 +3130,8 @@ internal static partial class ActionCompositionAnalyzer
         out LogicScalarKind scalarKind,
         out bool nullable)
     {
-        nullable = false;
-        var type = propertyType;
-        if (type is INamedTypeSymbol named
-            && named.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T
-            && named.TypeArguments.Length == 1)
-        {
-            nullable = true;
-            type = named.TypeArguments[0];
-        }
-        else if (type.IsReferenceType)
+        var type = UnwrapNullable(propertyType, out nullable);
+        if (type.IsReferenceType)
         {
             nullable = type.NullableAnnotation != NullableAnnotation.NotAnnotated;
         }
@@ -3227,21 +3204,8 @@ internal static partial class ActionCompositionAnalyzer
         System.Threading.CancellationToken cancellationToken,
         out string? failureReason)
     {
-        expression = UnwrapParentheses(expression);
-        if (expression is CheckedExpressionSyntax checkedExpression)
-        {
-            return IsCompatibleExpressionLiteral(
-                checkedExpression.Expression,
-                propertyType,
-                scalarKind,
-                nullable,
-                comparisonKind,
-                semanticModel,
-                cancellationToken,
-                out failureReason);
-        }
-
-        if (expression is CastExpressionSyntax cast)
+        expression = RoslynUnwrap.ScalarExpression(expression, out var cast);
+        if (cast is not null)
         {
             var conversion = semanticModel.GetOperation(cast, cancellationToken) as IConversionOperation;
             if (conversion is not null
@@ -3389,11 +3353,7 @@ internal static partial class ActionCompositionAnalyzer
             return false;
         }
 
-        var expected = propertyType is INamedTypeSymbol named
-            && named.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T
-            && named.TypeArguments.Length == 1
-                ? named.TypeArguments[0]
-                : propertyType;
+        var expected = RoslynSymbols.NullableValueType(propertyType) ?? propertyType;
         var field = semanticModel.GetSymbolInfo(expression, cancellationToken).Symbol as IFieldSymbol;
         return field is { HasConstantValue: true }
             && field.ContainingType.TypeKind == TypeKind.Enum
@@ -3406,11 +3366,7 @@ internal static partial class ActionCompositionAnalyzer
         SemanticModel semanticModel,
         System.Threading.CancellationToken cancellationToken)
     {
-        var expected = propertyType is INamedTypeSymbol named
-            && named.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T
-            && named.TypeArguments.Length == 1
-                ? named.TypeArguments[0]
-                : propertyType;
+        var expected = RoslynSymbols.NullableValueType(propertyType) ?? propertyType;
         if (expected is not INamedTypeSymbol { TypeKind: TypeKind.Enum } enumType)
         {
             return false;

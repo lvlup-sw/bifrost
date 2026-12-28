@@ -9,6 +9,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Bifrost.Analyzers.Shared;
+using Bifrost.Collections;
 using Bifrost.Generators.Helpers;
 using Bifrost.Generators.ServiceModel.Compilation;
 
@@ -29,22 +30,15 @@ internal sealed class SerializedContractWalker(Compilation compilation)
 
     internal IEnumerable<INamedTypeSymbol> Walk(IEnumerable<ITypeSymbol> roots, INamedTypeSymbol union)
     {
-        var visited = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
-        var pending = new Queue<(ITypeSymbol Symbol, int Depth)>();
+        using var pending = BoundedGraphWalk<ITypeSymbol>.Create(SymbolEqualityComparer.Default, maxVisited: 4096, maxDepth: 64);
         foreach (var root in roots)
         {
-            pending.Enqueue((root, 0));
+            this.Enqueue(pending, root, 0);
         }
 
-        while (pending.Count > 0)
+        while (pending.TryDequeueBfs(out var symbol, out int depth))
         {
-            var (symbol, depth) = pending.Dequeue();
-            if (!visited.Add(symbol))
-            {
-                continue;
-            }
-
-            if (depth > 64 || visited.Count > 4096 || symbol.TypeKind is TypeKind.Pointer or TypeKind.FunctionPointer or TypeKind.TypeParameter)
+            if (symbol.TypeKind is TypeKind.Pointer or TypeKind.FunctionPointer or TypeKind.TypeParameter)
             {
                 Unsupported = symbol;
                 yield break;
@@ -52,7 +46,7 @@ internal sealed class SerializedContractWalker(Compilation compilation)
 
             if (symbol is IArrayTypeSymbol array)
             {
-                pending.Enqueue((array.ElementType, depth + 1));
+                this.Enqueue(pending, array.ElementType, depth + 1);
                 continue;
             }
 
@@ -71,15 +65,25 @@ internal sealed class SerializedContractWalker(Compilation compilation)
         }
     }
 
+    private void Enqueue(BoundedGraphWalk<ITypeSymbol> pending, ITypeSymbol type, int depth)
+    {
+        // The first rejected node is the one the previous FIFO walk would encounter beyond its limits.
+        // Finish yielding the already queued nodes, but never grow the frontier after that rejection.
+        if (Unsupported is null && !pending.TryEnqueue(type, depth) && !pending.HasVisited(type))
+        {
+            Unsupported = type;
+        }
+    }
+
     private void EnqueueNamedTypeChildren(
         INamedTypeSymbol type,
         int depth,
-        Queue<(ITypeSymbol Symbol, int Depth)> pending)
+        BoundedGraphWalk<ITypeSymbol> pending)
     {
-        if (type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T ||
+        if (RoslynSymbols.NullableValueType(type) is not null ||
             AuthoringSymbols.Is(type.OriginalDefinition, memory) || AuthoringSymbols.Is(type.OriginalDefinition, readOnlyMemory))
         {
-            pending.Enqueue((type.TypeArguments[0], depth + 1));
+            this.Enqueue(pending, type.TypeArguments[0], depth + 1);
             return;
         }
 
@@ -91,9 +95,9 @@ internal sealed class SerializedContractWalker(Compilation compilation)
         foreach (var attribute in type.GetAttributes())
         {
             if (AuthoringSymbols.Is(attribute.AttributeClass, derived) &&
-                attribute.ConstructorArguments.FirstOrDefault().Value is ITypeSymbol subtype)
+                RoslynSymbols.ConstructorValue(attribute, 0) is ITypeSymbol subtype)
             {
-                pending.Enqueue((subtype, depth + 1));
+                this.Enqueue(pending, subtype, depth + 1);
             }
         }
 
@@ -104,14 +108,14 @@ internal sealed class SerializedContractWalker(Compilation compilation)
 
         if (type.BaseType is { } parent)
         {
-            pending.Enqueue((parent, depth + 1));
+            this.Enqueue(pending, parent, depth + 1);
         }
 
         if (type.TypeKind == TypeKind.Interface)
         {
             foreach (var inherited in type.Interfaces)
             {
-                pending.Enqueue((inherited, depth + 1));
+                this.Enqueue(pending, inherited, depth + 1);
             }
         }
 
@@ -119,7 +123,7 @@ internal sealed class SerializedContractWalker(Compilation compilation)
         {
             if (!member.IsStatic && (member is IPropertySymbol or IFieldSymbol) && SerializedType(member) is { } child)
             {
-                pending.Enqueue((child, depth + 1));
+                this.Enqueue(pending, child, depth + 1);
             }
         }
     }
@@ -127,7 +131,7 @@ internal sealed class SerializedContractWalker(Compilation compilation)
     private bool TryEnqueueCollectionElements(
         INamedTypeSymbol type,
         int depth,
-        Queue<(ITypeSymbol Symbol, int Depth)> pending)
+        BoundedGraphWalk<ITypeSymbol> pending)
     {
         var collection = false;
         foreach (var candidate in type.AllInterfaces.Prepend(type))
@@ -139,7 +143,7 @@ internal sealed class SerializedContractWalker(Compilation compilation)
             }
 
             collection = true;
-            pending.Enqueue((candidate.TypeArguments[0], depth + 1));
+            this.Enqueue(pending, candidate.TypeArguments[0], depth + 1);
         }
 
         return collection;
@@ -175,10 +179,12 @@ internal sealed class SerializedContractWalker(Compilation compilation)
     /// <summary>Gives the JSON name of a member under the declared profile: <c>JsonPropertyName</c>, or else the camel case rule.</summary>
     /// <param name="member">The property or the field.</param>
     /// <returns>The name that the serializer writes.</returns>
-    internal static string JsonName(ISymbol member) =>
-        member.GetAttributes().FirstOrDefault(static a =>
-            a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonPropertyNameAttribute")?
-            .ConstructorArguments.FirstOrDefault().Value as string ?? CamelCase(member.Name);
+    internal static string JsonName(ISymbol member)
+    {
+        var attribute = member.GetAttributes().FirstOrDefault(static a =>
+            a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonPropertyNameAttribute");
+        return RoslynSymbols.ConstructorValue(attribute, 0) as string ?? CamelCase(member.Name);
+    }
 
     /// <summary>The camel case rule of <c>JsonNamingPolicy.CamelCase</c>.</summary>
     /// <param name="name">The name of the member.</param>
@@ -244,10 +250,10 @@ internal sealed class SerializedContractWalker(Compilation compilation)
     private string? WriteShape(Utf8JsonWriter writer, ITypeSymbol type, List<ITypeSymbol> path, int depth)
     {
         var nullable = type.NullableAnnotation == NullableAnnotation.Annotated && type.IsReferenceType;
-        if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } wrapped)
+        if (RoslynSymbols.NullableValueType(type) is { } wrapped)
         {
             nullable = true;
-            type = wrapped.TypeArguments[0];
+            type = wrapped;
         }
 
         if (depth > MaximumShapeDepth || path.Any(seen => SymbolEqualityComparer.Default.Equals(seen, type)))
@@ -520,19 +526,19 @@ internal sealed class SerializedContractWalker(Compilation compilation)
             return false;
         }
 
-        var conditionArg = ignored.NamedArguments.FirstOrDefault(static pair => pair.Key == nameof(JsonIgnoreAttribute.Condition));
-        if (conditionArg.Key is null || conditionArg.Value.Value is int and (int)JsonIgnoreCondition.Always)
+        if (!RoslynSymbols.TryGetNamedArg(ignored, nameof(JsonIgnoreAttribute.Condition), out var condition)
+            || condition.Value is (int)JsonIgnoreCondition.Always)
         {
             return true;
         }
 
-        if (conditionArg.Value.Value is not (int and (int)JsonIgnoreCondition.Never))
+        if (condition.Value is (int)JsonIgnoreCondition.Never)
         {
-            failure = $"'{ownerTypeName}.{memberName}' is ignored under a condition";
-            return true;
+            return false;
         }
 
-        return false;
+        failure = $"'{ownerTypeName}.{memberName}' is ignored under a condition";
+        return true;
     }
 
     private static ITypeSymbol? ElementOf(ITypeSymbol type)
@@ -587,9 +593,7 @@ internal sealed class SerializedContractWalker(Compilation compilation)
             return false;
         }
 
-        var underlying = memberType is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } wrapped
-            ? wrapped.TypeArguments[0]
-            : memberType;
+        var underlying = RoslynSymbols.NullableValueType(memberType) ?? memberType;
         return (converterType.ToDisplayString(), underlying.ToDisplayString()) switch
         {
             ("Bifrost.Services.Compilation.PortableInstantConverter", "System.DateTimeOffset") => true,

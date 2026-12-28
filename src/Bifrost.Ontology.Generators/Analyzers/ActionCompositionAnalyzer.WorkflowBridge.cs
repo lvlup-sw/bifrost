@@ -562,34 +562,8 @@ internal static partial class ActionCompositionAnalyzer
         }
     }
 
-    private static ExpressionSyntax SkipTransparentFluentWrappers(ExpressionSyntax expression)
-    {
-        var current = expression;
-        while (true)
-        {
-            switch (current.Parent)
-            {
-                case ParenthesizedExpressionSyntax parenthesized
-                    when parenthesized.Expression == current:
-                    current = parenthesized;
-                    continue;
-                case CastExpressionSyntax cast when cast.Expression == current:
-                    current = cast;
-                    continue;
-                case PostfixUnaryExpressionSyntax suppress
-                    when suppress.IsKind(SyntaxKind.SuppressNullableWarningExpression)
-                        && suppress.Operand == current:
-                    current = suppress;
-                    continue;
-                case CheckedExpressionSyntax checkedExpression
-                    when checkedExpression.Expression == current:
-                    current = checkedExpression;
-                    continue;
-                default:
-                    return current;
-            }
-        }
-    }
+    private static ExpressionSyntax SkipTransparentFluentWrappers(ExpressionSyntax expression) =>
+        (ExpressionSyntax)RoslynUnwrap.OutwardTransparentRoot(expression);
 
     private static bool IsWorkflowActionBuilderMethod(IMethodSymbol? method)
     {
@@ -920,16 +894,18 @@ internal static partial class ActionCompositionAnalyzer
         foreach (var operationArgument in operation!.Arguments.Where(argument =>
             argument.Parameter?.Name == "linkPath"))
         {
-            if (!TryAppendRelationPathArgument(
+            if (TryAppendRelationPathArgument(
                 operationArgument,
                 semanticModel,
                 cancellationToken,
                 pathNames))
             {
-                predicate = null!;
-                failureReason = "a relation path must contain only static non-empty link names";
-                return false;
+                continue;
             }
+
+            predicate = null!;
+            failureReason = "a relation path must contain only static non-empty link names";
+            return false;
         }
 
         var token = "relation|relation:" + Segment(relationName) + ":"
@@ -978,13 +954,13 @@ internal static partial class ActionCompositionAnalyzer
             argument.Expression,
             semanticModel,
             cancellationToken,
-            out var pathName) == StaticParseKind.Success)
+            out var pathName) != StaticParseKind.Success)
         {
-            pathNames.Add(pathName);
-            return true;
+            return false;
         }
 
-        return false;
+        pathNames.Add(pathName);
+        return true;
     }
 
     private static bool TryParseFluentPropertySelector(

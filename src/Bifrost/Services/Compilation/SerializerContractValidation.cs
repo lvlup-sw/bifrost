@@ -13,6 +13,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 
+using Bifrost.Collections;
 using Bifrost.Contracts;
 
 namespace Bifrost.Services.Compilation;
@@ -71,34 +72,31 @@ public static partial class HostPreflight
         }
     }
 
-    private static HashSet<JsonTypeInfo> WalkContracts(JsonTypeInfo reader)
+    private static IReadOnlySet<JsonTypeInfo> WalkContracts(JsonTypeInfo reader)
     {
-        var pending = new Queue<(JsonTypeInfo Reader, int Depth)>();
-        var visited = new HashSet<JsonTypeInfo>(ReferenceEqualityComparer.Instance);
-        pending.Enqueue((reader, 0));
-        while (pending.TryDequeue(out var item))
+        using var pending = BoundedGraphWalk<JsonTypeInfo>.Create(
+            ReferenceEqualityComparer.Instance, maxVisited: 4096, maxDepth: 64);
+        pending.TryEnqueue(reader);
+        while (pending.TryDequeueBfs(out var contract, out var depth))
         {
-            var contract = item.Reader;
-            if (!visited.Add(contract))
-            {
-                continue;
-            }
-
-            if (item.Depth > 64 || visited.Count > 4096)
-            {
-                throw UnsupportedReader();
-            }
-
-            ExpandContract(contract, item.Depth + 1, pending);
+            ExpandContract(contract, depth + 1, pending);
         }
 
-        return visited;
+        return pending.Visited;
+    }
+
+    private static void EnqueueContract(BoundedGraphWalk<JsonTypeInfo> pending, JsonTypeInfo reader, int depth)
+    {
+        if (!pending.TryEnqueue(reader, depth) && !pending.HasVisited(reader))
+        {
+            throw UnsupportedReader();
+        }
     }
 
     private static void ExpandContract(
         JsonTypeInfo contract,
         int childDepth,
-        Queue<(JsonTypeInfo Reader, int Depth)> pending)
+        BoundedGraphWalk<JsonTypeInfo> pending)
     {
         contract.Options.MakeReadOnly();
         contract.MakeReadOnly();
@@ -155,11 +153,11 @@ public static partial class HostPreflight
     private static void EnqueueCaseReaders(
         IWorkflowUnionReader union,
         int childDepth,
-        Queue<(JsonTypeInfo Reader, int Depth)> pending)
+        BoundedGraphWalk<JsonTypeInfo> pending)
     {
         foreach (var payload in union.CaseReaders)
         {
-            pending.Enqueue((payload, childDepth));
+            EnqueueContract(pending, payload, childDepth);
         }
     }
 
@@ -167,11 +165,11 @@ public static partial class HostPreflight
         JsonSerializerOptions options,
         Type? type,
         int childDepth,
-        Queue<(JsonTypeInfo Reader, int Depth)> pending)
+        BoundedGraphWalk<JsonTypeInfo> pending)
     {
         if (type is not null)
         {
-            pending.Enqueue((options.GetTypeInfo(type), childDepth));
+            EnqueueContract(pending, options.GetTypeInfo(type), childDepth);
         }
     }
 
@@ -179,7 +177,7 @@ public static partial class HostPreflight
         JsonTypeInfo contract,
         JsonPropertyInfo member,
         int childDepth,
-        Queue<(JsonTypeInfo Reader, int Depth)> pending)
+        BoundedGraphWalk<JsonTypeInfo> pending)
     {
         if (member.Get is null && member.Set is null)
         {
@@ -211,7 +209,7 @@ public static partial class HostPreflight
         Type propertyType,
         JsonConverter custom,
         int childDepth,
-        Queue<(JsonTypeInfo Reader, int Depth)> pending)
+        BoundedGraphWalk<JsonTypeInfo> pending)
     {
         var underlying = Nullable.GetUnderlyingType(propertyType) ?? propertyType;
         if (custom is PortableInstantConverter && underlying == typeof(DateTimeOffset))

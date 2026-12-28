@@ -139,11 +139,13 @@ public sealed class DuplicateAttemptStepKeyAnalyzer : DiagnosticAnalyzer
         SyntaxNode? firstGlobal = null;
         foreach (var member in unit.Members)
         {
-            if (member is GlobalStatementSyntax)
+            if (member is not GlobalStatementSyntax)
             {
-                firstGlobal = member;
-                break;
+                continue;
             }
+
+            firstGlobal = member;
+            break;
         }
 
         if (!ReferenceEquals(firstGlobal, context.Node))
@@ -394,25 +396,8 @@ public sealed class DuplicateAttemptStepKeyAnalyzer : DiagnosticAnalyzer
         return symbol.Kind + ":" + symbol.ToDisplayString() + "@" + offset;
     }
 
-    private static ExpressionSyntax UnwrapReceiver(ExpressionSyntax expression)
-    {
-        while (true)
-        {
-            if (expression is ParenthesizedExpressionSyntax paren)
-            {
-                expression = paren.Expression;
-            }
-            else if (expression is PostfixUnaryExpressionSyntax postfix &&
-                     postfix.IsKind(SyntaxKind.SuppressNullableWarningExpression))
-            {
-                expression = postfix.Operand;
-            }
-            else
-            {
-                return expression;
-            }
-        }
-    }
+    private static ExpressionSyntax UnwrapReceiver(ExpressionSyntax expression) =>
+        RoslynUnwrap.TransparentSyntax(expression) ?? expression;
 
     private static string ResolveDisplayContainerName(SyntaxNode node, ISymbol? containingSymbol)
     {

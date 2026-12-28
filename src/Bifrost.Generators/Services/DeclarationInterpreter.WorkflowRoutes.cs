@@ -125,7 +125,7 @@ internal sealed partial class DeclarationInterpreter
 
         var method = this.ReadMethod(reference);
         if (method.IsAsync || method.IsGenericMethod ||
-            method.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax() is not MethodDeclarationSyntax { ExpressionBody: not null } declaration ||
+            RoslynSymbols.SingleDeclaration(method) is not MethodDeclarationSyntax { ExpressionBody: not null } declaration ||
             this.Operation(declaration) is not IMethodBodyOperation { ExpressionBody: { } body })
         {
             throw RouteError(selector, "Supply a static expression selector declared in this compilation.");
@@ -187,11 +187,10 @@ internal sealed partial class DeclarationInterpreter
         {
             if (this.FindDurableBody(type) is { } durable)
             {
-                var durableArgs = durable.Attribute.ConstructorArguments;
                 var durableFlow = service.Workflow(
-                    durableArgs[0].Value as string ?? throw Invalid(type, "Workflow name must be a string."),
-                    durableArgs[1].Value is int durableVersion ? durableVersion : throw Invalid(type, "Workflow version must be an integer."),
-                    new Schema<object>(durableArgs[2].Value as string ?? throw Invalid(type, "Workflow state schema must be a string.")));
+                    RoslynSymbols.ConstructorValue(durable.Attribute, 0) as string ?? throw Invalid(type, "Workflow name must be a string."),
+                    RoslynSymbols.ConstructorValue(durable.Attribute, 1) is int durableVersion ? durableVersion : throw Invalid(type, "Workflow version must be an integer."),
+                    new Schema<object>(RoslynSymbols.ConstructorValue(durable.Attribute, 2) as string ?? throw Invalid(type, "Workflow state schema must be a string.")));
                 this.workflowLocations[durableFlow.Key] = EquatableLocation.FromLocation(RoslynSymbols.SourceLocationOrNone(type));
                 this.routeWorkflows[type] = durableFlow;
                 this.HandleTypes[("Workflow", durableFlow.Key)] = durable.WorkflowInterface.TypeArguments;
@@ -243,7 +242,7 @@ internal sealed partial class DeclarationInterpreter
     private void ReadWorkflowRoute(INamedTypeSymbol type, string serviceKey, WorkflowBuilder<object> flow)
     {
         var method = type.GetMembers("Define").OfType<IMethodSymbol>().SingleOrDefault(m => m.IsOverride);
-        if (method?.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax() is not MethodDeclarationSyntax definition)
+        if (RoslynSymbols.SingleDeclaration(method) is not MethodDeclarationSyntax definition)
         {
             throw Invalid(type, "Override Define to declare the workflow's entry and transitions.");
         }
@@ -279,6 +278,23 @@ internal sealed partial class DeclarationInterpreter
             this.RecordNodeLocation(flow.Key, key, propLocation);
         }
 
+        this.ReadRouteTransitions(method, definition, nodes, flow);
+        foreach (var node in nodes.Values)
+        {
+            var lowered = this.LowerRouteNode(node, flow.Key, type, flow.State.Id);
+            if (lowered.Kind == NodeKind.Approval && lowered.ApprovalGrant is { } approvalGrant)
+            {
+                this.ReadApprovalReview(serviceKey, flow.Key, node, approvalGrant);
+            }
+
+            flow.Add(lowered);
+        }
+    }
+
+    private void ReadRouteTransitions(
+        IMethodSymbol method, MethodDeclarationSyntax definition,
+        Dictionary<ISymbol, RouteNode> nodes, WorkflowBuilder<object> flow)
+    {
         string? entry = null;
         foreach (var expression in Expressions(definition, method))
         {
@@ -317,17 +333,6 @@ internal sealed partial class DeclarationInterpreter
         if (entry is null)
         {
             throw Invalid(method, "Select the workflow entry with StartWith.");
-        }
-
-        foreach (var node in nodes.Values)
-        {
-            var lowered = this.LowerRouteNode(node, flow.Key, type, flow.State.Id);
-            if (lowered.Kind == NodeKind.Approval && lowered.ApprovalGrant is { } approvalGrant)
-            {
-                this.ReadApprovalReview(serviceKey, flow.Key, node, approvalGrant);
-            }
-
-            flow.Add(lowered);
         }
     }
 

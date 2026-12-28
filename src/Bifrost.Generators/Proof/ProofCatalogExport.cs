@@ -266,13 +266,15 @@ internal static class ProofCatalogExport
                 continue;
             }
 
-            if (attribute.ConstructorArguments.Length == 1
-                && RoslynSymbols.TryGetConstructorArg(attribute, 0, out var arg)
-                && arg.Value is string value)
+            if (attribute.ConstructorArguments.Length != 1
+                || !RoslynSymbols.TryGetConstructorArg(attribute, 0, out var arg)
+                || arg.Value is not string value)
             {
-                json = value;
-                return true;
+                continue;
             }
+
+            json = value;
+            return true;
         }
 
         json = string.Empty;

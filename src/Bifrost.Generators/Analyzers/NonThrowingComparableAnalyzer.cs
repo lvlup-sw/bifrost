@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Analyzers.Shared;
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
@@ -88,7 +89,7 @@ public sealed class NonThrowingComparableAnalyzer : DiagnosticAnalyzer
         }
 
         INamedTypeSymbol? selfComparable = FindSelfComparableInterface(type, genericComparable);
-        Location typeLoc = type.Locations.FirstOrDefault() ?? Location.None;
+        Location typeLoc = RoslynSymbols.SourceLocationOrNone(type);
         if (selfComparable is null)
         {
             context.ReportDiagnostic(Diagnostic.Create(

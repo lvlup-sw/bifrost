@@ -10,7 +10,11 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using Bifrost.Buffers;
+#if NETSTANDARD2_0
+using Bifrost.Generators.Conventions;
+#else
 using Bifrost.Conventions;
+#endif
 
 namespace Bifrost.Collections;
 
@@ -40,7 +44,11 @@ internal sealed class BoundedGraphWalk<TNode> : IDisposable
         int maxVisited,
         int maxDepth)
     {
+#if NETSTANDARD2_0
+        this.visited = new HashSet<TNode>(comparer);
+#else
         this.visited = new HashSet<TNode>(initialCapacity, comparer);
+#endif
         this.maxVisited = maxVisited;
         this.maxDepth = maxDepth;
         this.frontier = PooledArrayLease<FrontierEntry>.Rent(Math.Max(initialCapacity, 8));
@@ -50,8 +58,13 @@ internal sealed class BoundedGraphWalk<TNode> : IDisposable
         this.depthLimitExceeded = false;
     }
 
+#if NETSTANDARD2_0
+    /// <summary>Gets the unique nodes discovered so far.</summary>
+    public IReadOnlyCollection<TNode> Visited => this.visited;
+#else
     /// <summary>Gets the set of unique nodes discovered so far.</summary>
     public IReadOnlySet<TNode> Visited => this.visited;
+#endif
 
     /// <summary>Gets the number of unique nodes discovered so far.</summary>
     public int VisitedCount => this.visited.Count;
@@ -77,9 +90,26 @@ internal sealed class BoundedGraphWalk<TNode> : IDisposable
         int maxVisited = int.MaxValue,
         int maxDepth = int.MaxValue)
     {
+#if NETSTANDARD2_0
+        if (initialCapacity <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(initialCapacity));
+        }
+
+        if (maxVisited <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxVisited));
+        }
+
+        if (maxDepth < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxDepth));
+        }
+#else
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(initialCapacity);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxVisited);
         ArgumentOutOfRangeException.ThrowIfNegative(maxDepth);
+#endif
         return new BoundedGraphWalk<TNode>(comparer, initialCapacity, maxVisited, maxDepth);
     }
 
@@ -268,11 +298,12 @@ internal sealed class BoundedGraphWalk<TNode> : IDisposable
     {
         int oldCapacity = this.frontier.Length;
         int nextCapacity = oldCapacity == 0 ? 16 : oldCapacity * 2;
-        var next = PooledArrayLease<FrontierEntry>.Rent(nextCapacity);
+        var previous = this.frontier;
+        this.frontier = PooledArrayLease<FrontierEntry>.Rent(nextCapacity);
         if (this.count > 0)
         {
-            var src = this.frontier.Span;
-            var dst = next.Span;
+            var src = previous.Span;
+            var dst = this.frontier.Span;
             int firstRun = Math.Min(this.count, oldCapacity - this.head);
             src.Slice(this.head, firstRun).CopyTo(dst);
             int remaining = this.count - firstRun;
@@ -282,8 +313,7 @@ internal sealed class BoundedGraphWalk<TNode> : IDisposable
             }
         }
 
-        this.frontier.Dispose();
-        this.frontier = next;
+        previous.Dispose();
         this.head = 0;
     }
 

@@ -1454,11 +1454,13 @@ internal static class PortableCostModel
                 }
 
                 done = tested.Then(returns);
-                if (done.Nodes > PortableLimits.MaximumNodes)
+                if (done.Nodes <= PortableLimits.MaximumNodes)
                 {
-                    Merge(result, new Dictionary<int, PathCost> { [End] = done });
-                    return result;
+                    continue;
                 }
+
+                Merge(result, new Dictionary<int, PathCost> { [End] = done });
+                return result;
             }
 
             Merge(result, Prefix(done.Then(PathCost.Visit), exit));

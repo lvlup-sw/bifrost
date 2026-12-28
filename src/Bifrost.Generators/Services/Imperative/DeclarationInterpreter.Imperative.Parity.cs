@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Analyzers.Shared;
 using Bifrost.Generators.ServiceModel;
 using Bifrost.Generators.ServiceModel.Compilation;
 using Microsoft.CodeAnalysis;
@@ -133,14 +134,16 @@ internal sealed partial class DeclarationInterpreter
                 throw ImperativeFlowError(section.Labels[0], $"Duplicate DispatchOutcome case '{edgeKind}'.");
             }
 
-            var armStatements = section.Statements.ToList();
-            if (armStatements.Count > 0 && armStatements[armStatements.Count - 1] is BreakStatementSyntax)
+            var armStatements = section.Statements;
+            var start = 0;
+            var end = armStatements.Count;
+            if (end > 0 && armStatements[end - 1] is BreakStatementSyntax)
             {
-                armStatements.RemoveAt(armStatements.Count - 1);
+                end--;
             }
 
             BindingReference? edgeReducer = null;
-            if (armStatements.Count > 0 &&
+            if (end > 0 &&
                 armStatements[0] is ExpressionStatementSyntax firstExpr &&
                 Unwrap(this.Operation(firstExpr.Expression)) is ISimpleAssignmentOperation assign &&
                 assign.Target is IParameterReferenceOperation targetParam &&
@@ -149,7 +152,7 @@ internal sealed partial class DeclarationInterpreter
             {
                 edgeReducer = this.LowerImperativeDispatchOutcomeReducer(
                     ictx, key, roleName, assign.Value, state, payloadSchema, payloadType, patternLocal, edgeKind == EdgeKind.Success);
-                armStatements.RemoveAt(0);
+                start++;
             }
 
             var target = this.LowerDispatchOutcomeArmTarget(
@@ -161,7 +164,7 @@ internal sealed partial class DeclarationInterpreter
                 payloadType,
                 patternLocal,
                 edgeKind,
-                armStatements,
+                armStatements.Skip(start).Take(end - start).ToList(),
                 continuation,
                 ref edgeReducer);
 
@@ -313,20 +316,18 @@ internal sealed partial class DeclarationInterpreter
             unwrapped.Type ?? throw ImperativeUnsupported(unwrapped.Syntax),
             op =>
             {
-                if (patternLocal is not null)
+                if (patternLocal is not null
+                    && op is IPropertyReferenceOperation { Instance: ILocalReferenceOperation localRef } prop
+                    && AuthoringSymbols.Is(localRef.Local, patternLocal)
+                    && ((isSucceeded && prop.Property.Name is "Result" or "Value") ||
+                        (!isSucceeded && prop.Property.Name is "Failure" or "Cancellation" or "Supersession" or "Review")))
                 {
-                    if (op is IPropertyReferenceOperation { Instance: ILocalReferenceOperation localRef } prop &&
-                        AuthoringSymbols.Is(localRef.Local, patternLocal) &&
-                        ((isSucceeded && prop.Property.Name is "Result" or "Value") ||
-                         (!isSucceeded && prop.Property.Name is "Failure" or "Cancellation" or "Supersession" or "Review")))
-                    {
-                        return new CheckedInlineExpression.Node(
-                            OperationKind.ParameterReference,
-                            payloadType,
-                            [],
-                            Symbol: patternLocal,
-                            Constant: ictx.ReducerParameter("outcome"));
-                    }
+                    return new CheckedInlineExpression.Node(
+                        OperationKind.ParameterReference,
+                        payloadType,
+                        [],
+                        Symbol: patternLocal,
+                        Constant: ictx.ReducerParameter("outcome"));
                 }
 
                 return this.SubstituteImperativeOperation(op, ictx, signalLocal: null);
@@ -449,7 +450,7 @@ internal sealed partial class DeclarationInterpreter
         {
             IAnonymousFunctionOperation lambda => lambda.Body,
             IMethodReferenceOperation methodRef when
-                methodRef.Method.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax(this.cancellationToken) is MethodDeclarationSyntax mSyntax =>
+                RoslynSymbols.SingleDeclaration(methodRef.Method, this.cancellationToken) is MethodDeclarationSyntax mSyntax =>
                 this.compilation.GetSemanticModel(mSyntax.SyntaxTree).GetOperation(mSyntax, this.cancellationToken),
             _ => null,
         };
@@ -488,13 +489,7 @@ internal sealed partial class DeclarationInterpreter
             return true;
         }
 
-        if (propertyType is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable &&
-            AuthoringSymbols.Is(nullable.TypeArguments[0], localType))
-        {
-            return true;
-        }
-
-        return false;
+        return RoslynSymbols.NullableValueType(propertyType) is { } underlying && AuthoringSymbols.Is(underlying, localType);
     }
 
     private bool TryEvaluateConstantTimeSpan(IOperation operation, out TimeSpan value)
@@ -579,7 +574,7 @@ internal sealed partial class DeclarationInterpreter
         }
         else if (target is IMethodReferenceOperation methodRef &&
             methodRef.Method is { IsStatic: true, Parameters.Length: 2 } method &&
-            method.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax(this.cancellationToken) is MethodDeclarationSyntax { Body: { } methodBlock })
+            RoslynSymbols.SingleDeclaration(method, this.cancellationToken) is MethodDeclarationSyntax { Body: { } methodBlock })
         {
             bodySymbol = method;
             bodyBlock = methodBlock;

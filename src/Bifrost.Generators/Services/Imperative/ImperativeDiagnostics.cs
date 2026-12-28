@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Analyzers.Shared;
 using Microsoft.CodeAnalysis;
 
 namespace Bifrost.Generators.Services;
@@ -22,7 +23,7 @@ internal sealed partial class DeclarationInterpreter
         };
 
     private static DeclarationException ImperativeSignatureError(ISymbol target, string message) =>
-        ImperativeError("BF128", "durable-body", target.Locations.FirstOrDefault() ?? Location.None, message);
+        ImperativeError("BF128", "durable-body", RoslynSymbols.SourceLocationOrNone(target), message);
 
     private static DeclarationException ImperativeUnsupported(SyntaxNode node, string? message = null, Location? related = null) =>
         ImperativeError(
@@ -41,7 +42,7 @@ internal sealed partial class DeclarationInterpreter
             "determinism",
             node.GetLocation(),
             reason + " Record the value as an immutable fact or dispatch the work to a job.",
-            body.Locations.FirstOrDefault());
+            RoslynSymbols.SourceLocationOrNone(body));
 
     private static DeclarationException ImperativeControlFlowError(SyntaxNode node, IMethodSymbol body, string? reason = null) =>
         ImperativeError(
@@ -49,5 +50,5 @@ internal sealed partial class DeclarationInterpreter
             "control-flow",
             node.GetLocation(),
             reason ?? "Use explicit durable operations, finite choices and terminal returns. Dispatch other work to a job.",
-            body.Locations.FirstOrDefault());
+            RoslynSymbols.SourceLocationOrNone(body));
 }

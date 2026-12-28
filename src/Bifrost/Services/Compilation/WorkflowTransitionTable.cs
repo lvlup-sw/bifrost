@@ -222,7 +222,7 @@ public sealed class WorkflowTransitionTable
             return slot.OtherwiseEdge!;
         }
 
-        return SelectBranchSlow(slot.Definition, evaluate);
+        return SelectBranchSlow(slot.Definition, ref evaluate, EvaluatePredicate);
     }
 
     /// <summary>Selects a bounded iteration or exits without evaluating the guard when the budget is exhausted.</summary>
@@ -244,7 +244,7 @@ public sealed class WorkflowTransitionTable
                 : slot.ExitEdge!;
         }
 
-        return SelectLoopSlow(slot.Definition, completedIterations, evaluate);
+        return SelectLoopSlow(slot.Definition, completedIterations, ref evaluate, EvaluatePredicate);
     }
 
 #if !BIFROST_ANALYZER
@@ -277,11 +277,13 @@ public sealed class WorkflowTransitionTable
         for (int i = 0; i < cases.Length; i++)
         {
             var candidate = cases[i];
-            if (functions.Guard(candidate.Function!, node, i, in state))
+            if (!functions.Guard(candidate.Function!, node, i, in state))
             {
-                targetIndex = targets[i];
-                return candidate;
+                continue;
             }
+
+            targetIndex = targets[i];
+            return candidate;
         }
 
         targetIndex = slot.OtherwiseTarget;
@@ -321,30 +323,25 @@ public sealed class WorkflowTransitionTable
         return selected;
     }
 
-    /// <summary>
-    /// Selects a branch edge of a node that was not checked when the table was built.
-    /// It is a method of its own so that only this rare path makes the delegate that reads the functions of the walk.
-    /// </summary>
+    private static bool EvaluateWalkGuard(ref (WalkFunctions Functions, int Node, JsonElement State) context, BindingReference guard) =>
+        context.Functions.Guard(guard, context.Node, -1, in context.State);
+
+    /// <summary>Selects a branch edge of a node that was not checked when the table was built.</summary>
     private static EdgeDefinition SelectBranchUnvalidated(NodeDefinition branch, int node, ref WalkFunctions functions, in JsonElement state)
     {
-        var copy = functions;
-        var read = state;
-        var selected = SelectBranchSlow(branch, guard => copy.Guard(guard, node, -1, in read));
-        functions = copy;
+        var context = (functions, node, state);
+        var selected = SelectBranchSlow(branch, ref context, EvaluateWalkGuard);
+        functions = context.functions;
         return selected;
     }
 
-    /// <summary>
-    /// Selects a loop edge of a node that was not checked when the table was built.
-    /// It is a method of its own so that only this rare path makes the delegate that reads the functions of the walk.
-    /// </summary>
+    /// <summary>Selects a loop edge of a node that was not checked when the table was built.</summary>
     private static EdgeDefinition SelectLoopUnvalidated(
         NodeDefinition loop, int node, int completedIterations, ref WalkFunctions functions, in JsonElement state)
     {
-        var copy = functions;
-        var read = state;
-        var selected = SelectLoopSlow(loop, completedIterations, guard => copy.Guard(guard, node, -1, in read));
-        functions = copy;
+        var context = (functions, node, state);
+        var selected = SelectLoopSlow(loop, completedIterations, ref context, EvaluateWalkGuard);
+        functions = context.functions;
         return selected;
     }
 #endif
@@ -407,7 +404,13 @@ public sealed class WorkflowTransitionTable
         return new(this.Key, node, compensation.Key, visit.InvocationId, visit.EffectId, compensation.Function, compensation.Dispatch);
     }
 
-    private static EdgeDefinition SelectBranchSlow(NodeDefinition branch, Func<BindingReference, bool> evaluate)
+    private delegate bool GuardEvaluator<TContext>(ref TContext context, BindingReference guard);
+
+    private static bool EvaluatePredicate(ref Func<BindingReference, bool> predicate, BindingReference guard) =>
+        predicate(guard);
+
+    private static EdgeDefinition SelectBranchSlow<TContext>(
+        NodeDefinition branch, ref TContext context, GuardEvaluator<TContext> evaluate)
     {
         if (branch.Edges.IsDefault)
         {
@@ -436,7 +439,7 @@ public sealed class WorkflowTransitionTable
                 throw new InvalidOperationException($"Branch case edge '{edge.Label}' is missing a guard binding.");
             }
 
-            if (evaluate(edge.Function))
+            if (evaluate(ref context, edge.Function))
             {
                 return edge;
             }
@@ -445,7 +448,8 @@ public sealed class WorkflowTransitionTable
         throw new InvalidOperationException("Branch node is missing a fallback edge.");
     }
 
-    private static EdgeDefinition SelectLoopSlow(NodeDefinition loop, int completedIterations, Func<BindingReference, bool> evaluate)
+    private static EdgeDefinition SelectLoopSlow<TContext>(
+        NodeDefinition loop, int completedIterations, ref TContext context, GuardEvaluator<TContext> evaluate)
     {
         if (loop.MaxIterations is not > 0)
         {
@@ -496,7 +500,7 @@ public sealed class WorkflowTransitionTable
             throw new InvalidOperationException($"Loop iterate edge '{iterate.Label}' is missing a guard binding.");
         }
 
-        return completedIterations < loop.MaxIterations.Value && evaluate(iterate.Function)
+        return completedIterations < loop.MaxIterations.Value && evaluate(ref context, iterate.Function)
             ? iterate
             : exit;
     }

@@ -37,7 +37,7 @@ internal sealed partial class DeclarationInterpreter
         {
             var includedSymbol = include.AttributeClass is { IsGenericType: true, TypeArguments.Length: 1 } genericInclude
                 ? genericInclude.TypeArguments[0] as INamedTypeSymbol
-                : include.ConstructorArguments.FirstOrDefault().Value as INamedTypeSymbol;
+                : RoslynSymbols.ConstructorValue(include, 0) as INamedTypeSymbol;
             if (includedSymbol is not { TypeKind: not TypeKind.Error } type ||
                 !AuthoringSymbols.Is(type.ContainingAssembly, catalog.ContainingAssembly))
             {
@@ -95,7 +95,7 @@ internal sealed partial class DeclarationInterpreter
     private IObjectCreationOperation Initializer(IPropertySymbol property, bool isStatic)
     {
         if (property.IsStatic != isStatic || property.SetMethod is not null ||
-            property.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax() is not PropertyDeclarationSyntax
+            RoslynSymbols.SingleDeclaration(property) is not PropertyDeclarationSyntax
                 { Initializer.Value: { } value, AccessorList: { } accessors } ||
             accessors.Accessors.Count != 1 || accessors.Accessors[0] is not { Body: null, ExpressionBody: null } ||
             this.Operation(value) is not IObjectCreationOperation creation ||

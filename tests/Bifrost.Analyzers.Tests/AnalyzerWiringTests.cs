@@ -206,18 +206,23 @@ public sealed class AnalyzerWiringTests
             await Assert.That(packages).IsNotEmpty();
             foreach (var package in packages)
             {
-                using var archive = ZipFile.OpenRead(package);
-                var entries = archive.Entries.Select(entry => entry.FullName).ToList();
-                await Assert.That(entries).DoesNotContain(entry => entry.EndsWith(AnalyzerAssembly, StringComparison.OrdinalIgnoreCase));
-                var nuspec = archive.Entries.Single(entry => entry.FullName.EndsWith(".nuspec", StringComparison.Ordinal));
-                using var reader = new StreamReader(nuspec.Open());
-                await Assert.That(await reader.ReadToEndAsync()).DoesNotContain("Bifrost.Analyzers");
+                await AssertPackageDoesNotShipAnalyzerAsync(package);
             }
         }
         finally
         {
             Directory.Delete(output, recursive: true);
         }
+    }
+
+    private static async Task AssertPackageDoesNotShipAnalyzerAsync(string package)
+    {
+        using var archive = ZipFile.OpenRead(package);
+        var entries = archive.Entries.Select(entry => entry.FullName).ToList();
+        await Assert.That(entries).DoesNotContain(entry => entry.EndsWith(AnalyzerAssembly, StringComparison.OrdinalIgnoreCase));
+        var nuspec = archive.Entries.Single(entry => entry.FullName.EndsWith(".nuspec", StringComparison.Ordinal));
+        using var reader = new StreamReader(nuspec.Open());
+        await Assert.That(await reader.ReadToEndAsync()).DoesNotContain("Bifrost.Analyzers");
     }
 
     [Test]

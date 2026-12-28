@@ -122,7 +122,7 @@ internal sealed partial class DeclarationInterpreter
         string serviceKey,
         WorkflowBuilder<object> flow)
     {
-        if (body.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax(this.cancellationToken) is not MethodDeclarationSyntax { Body: { } block } syntax)
+        if (RoslynSymbols.SingleDeclaration(body, this.cancellationToken) is not MethodDeclarationSyntax { Body: { } block } syntax)
         {
             throw ImperativeSignatureError(body, "Provide a block body for the [DurableBody] workflow method.");
         }
@@ -353,12 +353,10 @@ internal sealed partial class DeclarationInterpreter
             return this.LowerImperativeAwaitCall(call, continuation, ictx);
         }
 
-        if (op is IInvocationOperation syncCall && this.IsWorkflowContextCall(syncCall, ictx))
+        if (op is IInvocationOperation syncCall && this.IsWorkflowContextCall(syncCall, ictx)
+            && syncCall.TargetMethod.Name == "Step")
         {
-            if (syncCall.TargetMethod.Name == "Step")
-            {
-                return this.LowerImperativeStepCall(syncCall, continuation, ictx);
-            }
+            return this.LowerImperativeStepCall(syncCall, continuation, ictx);
         }
 
         throw ImperativeUnsupported(stmt);
@@ -1267,7 +1265,7 @@ internal sealed partial class DeclarationInterpreter
 
     private void ValidateImperativeSelectorMethodBody(IMethodSymbol method)
     {
-        var syntax = method.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax(this.cancellationToken);
+        var syntax = RoslynSymbols.SingleDeclaration(method, this.cancellationToken);
         if (syntax is not MethodDeclarationSyntax)
         {
             return;
@@ -1303,7 +1301,7 @@ internal sealed partial class DeclarationInterpreter
         {
             var bindingAttr = method.GetAttributes().FirstOrDefault(a =>
                 a.AttributeClass is { } attrType && this.IsType(attrType, Routes + "BindingAttribute"));
-            if (bindingAttr?.ConstructorArguments.FirstOrDefault().Value is string bindingId)
+            if (RoslynSymbols.ConstructorValue(bindingAttr, 0) is string bindingId)
             {
                 return ServiceBuilder.DeclareBinding(
                     this.RegisterBinding(bindingId, new BindingImplementation.Named(method), ServiceRole.Coordinator, call),
@@ -1347,7 +1345,7 @@ internal sealed partial class DeclarationInterpreter
         {
             var bindingAttr = method.GetAttributes().FirstOrDefault(a =>
                 a.AttributeClass is { } attrType && this.IsType(attrType, Routes + "BindingAttribute"));
-            if (bindingAttr?.ConstructorArguments.FirstOrDefault().Value is string bindingId)
+            if (RoslynSymbols.ConstructorValue(bindingAttr, 0) is string bindingId)
             {
                 return ServiceBuilder.DeclareBinding(
                     this.RegisterBinding(bindingId, new BindingImplementation.Named(method), ServiceRole.Coordinator, call),
@@ -1429,23 +1427,23 @@ internal sealed partial class DeclarationInterpreter
                 Constant: ictx.ReducerParameter("payload"));
         }
 
-        if (op is ILocalReferenceOperation localRef && ictx.PersistedSlots.TryGetValue(localRef.Local, out var slotProp))
+        if (op is not ILocalReferenceOperation localRef || !ictx.PersistedSlots.TryGetValue(localRef.Local, out var slotProp))
         {
-            var stateNode = new CheckedInlineExpression.Node(
-                OperationKind.ParameterReference,
-                ictx.StateParameter.Type,
-                [],
-                Symbol: ictx.StateParameter,
-                Constant: ictx.StateParameter.Name);
-            return new CheckedInlineExpression.Node(
-                OperationKind.PropertyReference,
-                slotProp.Type,
-                [stateNode],
-                Symbol: slotProp,
-                SuppressNullableWarning: slotProp.NullableAnnotation == NullableAnnotation.Annotated);
+            return null;
         }
 
-        return null;
+        var stateNode = new CheckedInlineExpression.Node(
+            OperationKind.ParameterReference,
+            ictx.StateParameter.Type,
+            [],
+            Symbol: ictx.StateParameter,
+            Constant: ictx.StateParameter.Name);
+        return new CheckedInlineExpression.Node(
+            OperationKind.PropertyReference,
+            slotProp.Type,
+            [stateNode],
+            Symbol: slotProp,
+            SuppressNullableWarning: slotProp.NullableAnnotation == NullableAnnotation.Annotated);
     }
 
     private Dictionary<string, IOperation> TryReadOutcomeHandlers(IInvocationOperation dispatchCall)
@@ -1509,7 +1507,7 @@ internal sealed partial class DeclarationInterpreter
         }
 
         if (unwrapped is not IPropertyReferenceOperation { Instance: null, Property: { } prop } ||
-            prop.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax(this.cancellationToken) is not PropertyDeclarationSyntax propSyntax)
+            RoslynSymbols.SingleDeclaration(prop, this.cancellationToken) is not PropertyDeclarationSyntax propSyntax)
         {
             return null;
         }

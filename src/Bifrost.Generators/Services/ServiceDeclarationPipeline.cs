@@ -360,7 +360,7 @@ internal static partial class ServiceDeclarationPipeline
         {
             var includedType = include.AttributeClass is { IsGenericType: true, TypeArguments.Length: 1 } genericInclude
                 ? genericInclude.TypeArguments[0] as INamedTypeSymbol
-                : include.ConstructorArguments.FirstOrDefault().Value as INamedTypeSymbol;
+                : RoslynSymbols.ConstructorValue(include, 0) as INamedTypeSymbol;
             if (includedType is not null)
             {
                 AddDeclaringTrees(includedType, ref declaringTreeList);
@@ -707,7 +707,7 @@ internal static partial class ServiceDeclarationPipeline
         {
             var includedSymbol = include.AttributeClass is { IsGenericType: true, TypeArguments.Length: 1 } genericInclude
                 ? genericInclude.TypeArguments[0] as INamedTypeSymbol
-                : include.ConstructorArguments.FirstOrDefault().Value as INamedTypeSymbol;
+                : RoslynSymbols.ConstructorValue(include, 0) as INamedTypeSymbol;
             if (includedSymbol is null)
             {
                 continue;

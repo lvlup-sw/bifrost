@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System;
+using Bifrost.Analyzers.Shared;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -134,26 +135,23 @@ internal static class SyncOverAsyncChecker
 
     private static (ISymbol Symbol, ExpressionSyntax Expression)? UnwrapAwaitableReceiver(IOperation? instance)
     {
-        if (instance is IInvocationOperation { TargetMethod.Name: "GetAwaiter" } getAwaiter)
+        if (instance is not IInvocationOperation { TargetMethod.Name: "GetAwaiter" } getAwaiter)
         {
-            var awaitable = getAwaiter.Instance;
-            if (awaitable is IInvocationOperation { TargetMethod.Name: "ConfigureAwait" } configureAwait)
-            {
-                awaitable = configureAwait.Instance;
-            }
-
-            return ExtractReceiver(awaitable);
+            return null;
         }
 
-        return null;
+        var awaitable = getAwaiter.Instance;
+        if (awaitable is IInvocationOperation { TargetMethod.Name: "ConfigureAwait" } configureAwait)
+        {
+            awaitable = configureAwait.Instance;
+        }
+
+        return ExtractReceiver(awaitable);
     }
 
     private static (ISymbol Symbol, ExpressionSyntax Expression)? ExtractReceiver(IOperation? operation)
     {
-        while (operation is IConversionOperation conversion)
-        {
-            operation = conversion.Operand;
-        }
+        operation = RoslynUnwrap.AllConversions(operation) ?? operation;
 
         if (operation?.Syntax is not ExpressionSyntax expr)
         {
@@ -226,34 +224,47 @@ internal static class SyncOverAsyncChecker
                 }
             }
 
-            if (current is BlockSyntax block)
+            if (current is BlockSyntax block && HasPriorCompletionGuard(block, usage, receiver, model))
             {
-                var statements = block.Statements;
-                var usageIndex = -1;
-                for (var i = 0; i < statements.Count; i++)
-                {
-                    if (statements[i].Span.Contains(usage.Span))
-                    {
-                        usageIndex = i;
-                        break;
-                    }
-                }
+                return true;
+            }
+        }
 
-                for (var i = usageIndex - 1; i >= 0; i--)
-                {
-                    if (AssignsReceiverChain(statements[i], receiver, model))
-                    {
-                        break;
-                    }
+        return false;
+    }
 
-                    if (statements[i] is IfStatementSyntax guardIf
-                        && guardIf.Else is null
-                        && AlwaysExits(guardIf.Statement)
-                        && IsNegatedCompletionGuard(guardIf.Condition, receiver, model))
-                    {
-                        return true;
-                    }
-                }
+    private static bool HasPriorCompletionGuard(
+        BlockSyntax block,
+        SyntaxNode usage,
+        (ISymbol Symbol, ExpressionSyntax Expression) receiver,
+        SemanticModel model)
+    {
+        var statements = block.Statements;
+        var usageIndex = -1;
+        for (var i = 0; i < statements.Count; i++)
+        {
+            if (!statements[i].Span.Contains(usage.Span))
+            {
+                continue;
+            }
+
+            usageIndex = i;
+            break;
+        }
+
+        for (var i = usageIndex - 1; i >= 0; i--)
+        {
+            if (AssignsReceiverChain(statements[i], receiver, model))
+            {
+                break;
+            }
+
+            if (statements[i] is IfStatementSyntax guardIf
+                && guardIf.Else is null
+                && AlwaysExits(guardIf.Statement)
+                && IsNegatedCompletionGuard(guardIf.Condition, receiver, model))
+            {
+                return true;
             }
         }
 
@@ -428,15 +439,7 @@ internal static class SyncOverAsyncChecker
         return false;
     }
 
-    private static ExpressionSyntax UnwrapParens(ExpressionSyntax expr)
-    {
-        while (expr is ParenthesizedExpressionSyntax parens)
-        {
-            expr = parens.Expression;
-        }
-
-        return expr;
-    }
+    private static ExpressionSyntax UnwrapParens(ExpressionSyntax expr) => RoslynUnwrap.Parens(expr) ?? expr;
 
     private static string DescribePlace(ISymbol? symbol) =>
         symbol?.ToDisplayString(SymbolDisplayFormat.CSharpShortErrorMessageFormat) ?? "this compilation";

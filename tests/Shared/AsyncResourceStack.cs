@@ -159,8 +159,8 @@ internal sealed partial class AsyncResourceStack : IAsyncDisposable
         }
 
         if (errors is { Count: > 1 })
-   {
-       throw new AggregateException("One or more test fixture teardown actions failed.", errors);
-   }
+        {
+            throw new AggregateException("One or more test fixture teardown actions failed.", errors);
+        }
     }
 }

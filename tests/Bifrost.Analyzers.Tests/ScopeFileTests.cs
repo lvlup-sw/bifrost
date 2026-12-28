@@ -19,34 +19,42 @@ namespace Bifrost.Analyzers.Tests;
 /// </summary>
 public sealed class ScopeFileTests
 {
+    /// <summary>Every scopable rule has a real target and each target names a known assembly.</summary>
     [Test]
-    public async Task RepositoryScopeFileIsValidAndActivatesOnlyTheRulesOfThisStack()
+    public async Task RepositoryScopeFileIsValidAndActivatesEveryRule()
     {
         var problems = ScopeFile.TryParse(RepositoryScope.Text, RepositoryScope.ProductProjects, out var scope);
-
         await Assert.That(problems).IsEmpty();
+        await Assert.That(scope).IsNotNull();
         await Assert.That(scope!.Rules.Keys.Order(StringComparer.Ordinal)).IsEquivalentTo(BfiCatalog.ScopableIds().ToList());
-        await Assert.That(scope.Rules.Where(rule => rule.Value.Projects.Length != 0).Select(rule => rule.Key))
-            .IsEquivalentTo([
-                BfiCatalog.Bfi001,
-                BfiCatalog.Bfi002,
-                BfiCatalog.Bfi003,
-                BfiCatalog.Bfi004,
-                BfiCatalog.Bfi005,
-                BfiCatalog.Bfi006,
-                BfiCatalog.Bfi007,
-                BfiCatalog.Bfi008,
-                BfiCatalog.Bfi009,
-                BfiCatalog.Bfi010,
-                BfiCatalog.Bfi011,
-                BfiCatalog.Bfi012,
-                BfiCatalog.Bfi013,
-                BfiCatalog.Bfi014,
-                BfiCatalog.Bfi015,
-                BfiCatalog.Bfi016,
-                BfiCatalog.Bfi017,
-                BfiCatalog.Bfi018,
-            ]);
+        var inactive = scope.Rules.Where(rule => rule.Value.Projects.IsEmpty).Select(rule => rule.Key).ToList();
+        await Assert.That(inactive).IsEmpty();
+    }
+
+    /// <summary>Only the compiler can see all transitive NuGet references, including those brought by other packages.</summary>
+    [Test]
+    [Arguments("Product")]
+    [Arguments("Test")]
+    [Arguments("Tool")]
+    public async Task NpgsqlReferenceRequiresPostgresRuleInEveryRing(string ring)
+    {
+        var settings = new BuildSettings
+        {
+            GlobalOptions = new Dictionary<string, string> { ["build_property.BifrostConventionRing"] = ring },
+        };
+        string scope = AnalyzerHarness.Scope(BfiCatalog.Bfi019, string.Empty);
+        var result = await AnalyzerHarness.RunAsync(
+            "class Consumer { }",
+            scope,
+            settings: settings,
+            productReferences: true);
+        var control = await AnalyzerHarness.RunAsync("class Consumer { }", scope, settings: settings);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi000]);
+        await Assert.That(result.Diagnostics.Single().GetMessage()).Contains("references Npgsql");
+        await Assert.That(control.CompilerErrors).IsEmpty();
+        await Assert.That(control.Diagnostics).IsEmpty();
     }
 
     [Test]
@@ -801,30 +809,7 @@ public sealed class ScopeFileTests
                 continue;
             }
 
-            var countsByTable = new SortedDictionary<string, int>(StringComparer.Ordinal);
-            foreach (Match match in KernelTableWrite.Matches(text))
-            {
-                string table = match.Groups[1].Value.ToLowerInvariant();
-                if (table == "bifrost_allocation.intent" && IntentWriterFiles.Contains(relative, StringComparer.Ordinal))
-                {
-                    observedIntentWriters.Add(relative);
-                    continue;
-                }
-
-                countsByTable.TryGetValue(table, out int count);
-                countsByTable[table] = count + 1;
-            }
-
-            foreach (var (table, count) in countsByTable)
-            {
-                for (int ordinal = 1; ordinal <= count; ordinal++)
-                {
-                    string suffix = ordinal == 1
-                        ? string.Empty
-                        : " (#" + ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture) + ")";
-                    problems.Add(relative + " writes " + table + suffix + " and declares no owner");
-                }
-            }
+            CheckKernelWrites(relative, text, observedIntentWriters, problems);
         }
 
         if (sources.Keys.Any(file => Relative(file).StartsWith("src/" + DurableProject + "/", StringComparison.Ordinal)))
@@ -836,6 +821,34 @@ public sealed class ScopeFileTests
         }
 
         return problems;
+    }
+
+    private static void CheckKernelWrites(string relative, string text, HashSet<string> observedIntentWriters, List<string> problems)
+    {
+        var countsByTable = new SortedDictionary<string, int>(StringComparer.Ordinal);
+        foreach (Match match in KernelTableWrite.Matches(text))
+        {
+            string table = match.Groups[1].Value.ToLowerInvariant();
+            if (table == "bifrost_allocation.intent" && IntentWriterFiles.Contains(relative, StringComparer.Ordinal))
+            {
+                observedIntentWriters.Add(relative);
+                continue;
+            }
+
+            countsByTable.TryGetValue(table, out int count);
+            countsByTable[table] = count + 1;
+        }
+
+        foreach (var (table, count) in countsByTable)
+        {
+            for (int ordinal = 1; ordinal <= count; ordinal++)
+            {
+                string suffix = ordinal == 1
+                    ? string.Empty
+                    : " (#" + ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture) + ")";
+                problems.Add(relative + " writes " + table + suffix + " and declares no owner");
+            }
+        }
     }
 
     private static string Relative(string file) => Path.GetRelativePath(RepoRoot.Path, file).Replace(Path.DirectorySeparatorChar, '/');
@@ -852,6 +865,9 @@ public sealed class ScopeFileTests
         return sources.Where(pair => declaration.IsMatch(pair.Value) && inSpace.IsMatch(pair.Value)).Select(pair => pair.Key);
     }
 
+    private static IEnumerable<string> TablesNamedIn(string text) =>
+        TableToken.Matches(text).Select(match => match.Value);
+
     /// <summary>
     /// Compares the tables of each owner with its source: the files that declare the owner type in its namespace. A
     /// generic owner such as <c>WorkflowKernel`2</c> is matched by its generic declaration only.
@@ -861,21 +877,14 @@ public sealed class ScopeFileTests
         var problems = new List<string>();
         foreach (var (owner, listed) in tables.OrderBy(pair => pair.Key, StringComparer.Ordinal))
         {
-            int dot = owner.LastIndexOf('.');
-            string space = owner[..dot];
-            string name = owner[(dot + 1)..];
-            bool generic = name.Contains('`', StringComparison.Ordinal);
-            string simple = generic ? name[..name.IndexOf('`', StringComparison.Ordinal)] : name;
-            var declaration = new Regex(@"\b(class|record|struct|interface)\s+" + Regex.Escape(simple) + (generic ? "<" : @"(?![<\w])"), RegexOptions.CultureInvariant);
-            var inSpace = new Regex(@"\bnamespace\s+" + Regex.Escape(space) + @"\s*[;{]", RegexOptions.CultureInvariant);
-            var files = sources.Values.Where(text => declaration.IsMatch(text) && inSpace.IsMatch(text)).ToList();
+            var files = FilesDeclaring(owner, sources).ToList();
             if (files.Count == 0)
             {
                 problems.Add(owner + " is declared by no source file of " + DurableProject + " or " + ServerProject);
                 continue;
             }
 
-            var named = files.SelectMany(text => TableToken.Matches(text).Select(match => match.Value)).ToHashSet(StringComparer.Ordinal);
+            var named = files.SelectMany(file => TablesNamedIn(sources[file])).ToHashSet(StringComparer.Ordinal);
             problems.AddRange(named.Except(listed, StringComparer.Ordinal).Order(StringComparer.Ordinal)
                 .Select(table => owner + " names " + table + " in its source, and the scope file does not list it"));
             problems.AddRange(listed.Except(named, StringComparer.Ordinal).Order(StringComparer.Ordinal)

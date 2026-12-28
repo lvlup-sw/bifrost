@@ -276,14 +276,16 @@ public static class RoleArtifacts
             return true;
         }
 
-        if (header.FormatVersion == 2 && header.Role == ServiceRole.Coordinator && !header.RequiredCapabilities.IsDefault)
+        if (header.FormatVersion != 2 || header.Role != ServiceRole.Coordinator || header.RequiredCapabilities.IsDefault)
         {
-            foreach (var cap in header.RequiredCapabilities)
+            return false;
+        }
+
+        foreach (var cap in header.RequiredCapabilities)
+        {
+            if (StringComparer.Ordinal.Equals(cap, TerminalEmission.Capability))
             {
-                if (StringComparer.Ordinal.Equals(cap, TerminalEmission.Capability))
-                {
-                    return true;
-                }
+                return true;
             }
         }
 
@@ -591,11 +593,13 @@ public static class RoleArtifacts
         var alreadySortedUnique = true;
         for (var i = 1; i < bindings.Length; i++)
         {
-            if (StringComparer.Ordinal.Compare(bindings[i - 1].Id, bindings[i].Id) >= 0)
+            if (StringComparer.Ordinal.Compare(bindings[i - 1].Id, bindings[i].Id) < 0)
             {
-                alreadySortedUnique = false;
-                break;
+                continue;
             }
+
+            alreadySortedUnique = false;
+            break;
         }
 
         if (alreadySortedUnique)
@@ -682,11 +686,13 @@ public static class RoleArtifacts
         RoleContractDefinition? contract = null;
         foreach (var candidate in graph.RoleContracts)
         {
-            if (candidate.Role == role)
+            if (candidate.Role != role)
             {
-                contract = candidate;
-                break;
+                continue;
             }
+
+            contract = candidate;
+            break;
         }
 
         var emitsPortable = role == ServiceRole.Coordinator && IsPortable(graph) && graph.Workflows.Any(w => w.Nodes.Any(n => n.Emit is not null));

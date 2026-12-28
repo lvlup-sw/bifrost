@@ -9,6 +9,7 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 using Bifrost.Analyzers.Configuration;
+using Bifrost.Analyzers.Shared;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 
@@ -81,7 +82,7 @@ internal static class ContentCheckedReplayRule
                 continue;
             }
 
-            var location = param.Locations.FirstOrDefault() ?? Location.None;
+            var location = RoslynSymbols.SourceLocationOrNone(param);
             reporter.Report(
                 context.ReportDiagnostic,
                 BfiCatalog.ContentCheckedReplay,
@@ -103,10 +104,7 @@ internal static class ContentCheckedReplayRule
         }
 
         var type = parameter.Type;
-        if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable)
-        {
-            type = nullable.TypeArguments[0];
-        }
+        type = RoslynSymbols.UnwrapNullable(type) ?? type;
 
         return type.SpecialType == SpecialType.System_String
             || (type is INamedTypeSymbol named && TypeNames.FullName(named) == "System.Guid");

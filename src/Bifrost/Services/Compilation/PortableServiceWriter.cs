@@ -141,7 +141,14 @@ internal static class PortableServiceWriter
             json.WriteStartObject();
             json.WriteString("serviceKey", graph.ServiceKey);
             json.WriteNumber("formatVersion", FormatVersion);
-            this.Array("schemas", RequiredSchemas(graph), id => this.Schema(id, shapes));
+            json.WritePropertyName("schemas");
+            json.WriteStartArray();
+            foreach (var id in RequiredSchemas(graph))
+            {
+                this.Schema(id, shapes);
+            }
+
+            json.WriteEndArray();
             this.Array("pools", graph.Pools, this.Pool);
             this.Array("jobs", graph.Jobs, this.Job);
             this.Array("workflows", graph.Workflows, this.Workflow);

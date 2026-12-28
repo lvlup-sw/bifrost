@@ -228,16 +228,15 @@ internal sealed partial class DeclarationInterpreter
 
             internal object Lower(Node node, SpecialType checkedWidth = SpecialType.None)
             {
-                var previous = this.at;
+                using var restore = new LocationScope(this, this.at);
                 this.at = node.Location ?? this.at;
-                try
-                {
-                    return this.LowerNode(node, checkedWidth);
-                }
-                finally
-                {
-                    this.at = previous;
-                }
+                return this.LowerNode(node, checkedWidth);
+            }
+
+            [Bifrost.Generators.Conventions.ResourcePrimitive]
+            private readonly struct LocationScope(PortableWriter writer, Location? previous) : IDisposable
+            {
+                public void Dispose() => writer.at = previous;
             }
 
             internal bool TryFoldRouteSwitch(Node root, object route, out object? folded)
@@ -439,7 +438,7 @@ internal sealed partial class DeclarationInterpreter
                 or SpecialType.System_UInt16 or SpecialType.System_UInt32 or SpecialType.System_UInt64;
 
             private static ITypeSymbol? Underlying(ITypeSymbol? type) =>
-                type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable ? nullable.TypeArguments[0] : type;
+                RoslynSymbols.NullableValueType(type) ?? type;
 
             private static string Duration(long milliseconds)
             {
@@ -953,13 +952,12 @@ internal sealed partial class DeclarationInterpreter
                     return false;
                 }
 
-                var conditionArg = ignore.NamedArguments.FirstOrDefault(static pair => pair.Key == "Condition");
-                if (conditionArg.Key is null || conditionArg.Value.Value is 1)
+                if (!RoslynSymbols.TryGetNamedArg(ignore, "Condition", out var condition) || condition.Value is 1)
                 {
                     return true;
                 }
 
-                if (conditionArg.Value.Value is not 0)
+                if (condition.Value is not 0)
                 {
                     throw this.Refuse("a member that the serializer writes only under a condition");
                 }
@@ -1133,7 +1131,7 @@ internal sealed partial class DeclarationInterpreter
             case IObjectCreationOperation { Constructor: { } ctor } creation when this.IsDataRecord(ctor.ContainingType)
                 && this.compilation.IsSymbolAccessibleWithin(ctor, this.compilation.Assembly)
                 && (this.IsFrameworkValueRecord(ctor.ContainingType)
-                    || ctor.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax() is RecordDeclarationSyntax):
+                    || RoslynSymbols.SingleDeclaration(ctor) is RecordDeclarationSyntax):
                 return new(kind, result, [.. creation.ChildOperations.Select(Lower)], ctor);
             case IArgumentOperation argument when argument.Parameter is not null
                 && BuiltIn(argument.InConversion) && BuiltIn(argument.OutConversion):
