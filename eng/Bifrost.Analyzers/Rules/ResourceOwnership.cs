@@ -19,7 +19,8 @@ namespace Bifrost.Analyzers.Rules;
 /// Checks ownership at the acquisition, including the result of an await. Task implements IDisposable for its
 /// optional wait handle. Awaiting a task never transfers ownership of the task itself. Its result is checked
 /// independently, including after ConfigureAwait. A service resolved from a dependency injection container
-/// remains owned by the container.
+/// remains owned by the container. An argument transfers ownership, except the receiver of an extension method
+/// and the request of an HTTP send, which the callee only borrows.
 /// </summary>
 internal sealed class ResourceOwnership
 {
@@ -537,7 +538,7 @@ internal sealed class ResourceOwnership
             }
 
             if (current.Parent is not IArgumentOperation { Parameter.Ordinal: 0, Parent: IInvocationOperation call }
-                || !this.IsOptionsReceiver(call.TargetMethod, context))
+                || !(this.IsOptionsReceiver(call.TargetMethod, context) || this.IsAsyncScope(call.TargetMethod)))
             {
                 break;
             }
@@ -547,7 +548,8 @@ internal sealed class ResourceOwnership
 
         return current.Parent switch
         {
-            IReturnOperation or IArgumentOperation or IUsingDeclarationOperation => true,
+            IReturnOperation or IUsingDeclarationOperation => true,
+            IArgumentOperation argument => !IsBorrowedArgument(argument),
             IUsingOperation scope => scope.Resources == current,
             IForEachLoopOperation loop => loop.Collection == current && IsDisposableEnumerator(value.Type),
             IFieldInitializerOperation initializer => this.OwnedBy(initializer.InitializedFields[0]),
@@ -557,6 +559,20 @@ internal sealed class ResourceOwnership
             _ => false,
         };
     }
+
+    /// <summary>The configured awaitable disposes its receiver, so the receiver is owned when the awaitable is.</summary>
+    private bool IsAsyncScope(IMethodSymbol method) =>
+        method.Name == "ConfigureAwait" && method.IsExtensionMethod
+        && BfiSymbolCache.IsOriginal(method.Parameters[0].Type, this.asyncDisposable)
+        && TypeNames.FullName(method.ContainingType) == "System.Threading.Tasks.TaskAsyncEnumerableExtensions";
+
+    private static bool IsBorrowedArgument(IArgumentOperation argument) =>
+        argument is { Parameter.Ordinal: 0, Parent: IInvocationOperation { TargetMethod: var callee } }
+        && (callee.IsExtensionMethod || IsHttpSend(callee));
+
+    private static bool IsHttpSend(IMethodSymbol method) =>
+        method.Name is "Send" or "SendAsync"
+        && TypeNames.FullName(method.ContainingType) is "System.Net.Http.HttpClient" or "System.Net.Http.HttpMessageInvoker";
 
     private bool OwnedStorage(IOperation? target) =>
         target switch

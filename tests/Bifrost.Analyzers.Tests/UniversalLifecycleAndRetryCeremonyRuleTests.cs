@@ -14,6 +14,7 @@ public sealed class UniversalLifecycleAndRetryCeremonyRuleTests
     private const string Prelude = """
         using System;
         using System.IO;
+        using System.Net.Http;
         using System.Threading;
         using System.Threading.Tasks;
         using Bifrost.Conventions;
@@ -63,6 +64,69 @@ public sealed class UniversalLifecycleAndRetryCeremonyRuleTests
         await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi011]);
         await Assert.That(result.Diagnostics.Single().GetMessage()).Contains("using var");
     }
+
+    /// <summary>An extension receiver and an HTTP request are borrowed, so the acquisition still needs an owner.</summary>
+    [Test]
+    [Arguments("Lease.Open().Touch();")]
+    [Arguments("LeaseExtensions.Touch(Lease.Open());")]
+    [Arguments("_ = Lease.Open()?.Name();")]
+    [Arguments("using var scope = Lease.Open().Wrap();")]
+    [Arguments("using var response = await client.SendAsync(new HttpRequestMessage(HttpMethod.Get, \"/\"), token);")]
+    [Arguments("using var response = client.Send(new HttpRequestMessage(HttpMethod.Get, \"/\"), token);")]
+    [Arguments("using var response = await invoker.SendAsync(new HttpRequestMessage(HttpMethod.Get, \"/\"), token);")]
+    public async Task ABorrowingCallDoesNotOwnItsArgument(string statement)
+    {
+        var result = await CheckArgumentAsync(statement);
+
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi011]);
+    }
+
+    /// <summary>A constructor, a factory and another method take ownership of their argument.</summary>
+    [Test]
+    [Arguments("using var holder = new Holder(Lease.Open());")]
+    [Arguments("using var holder = Holder.Create(Lease.Open());")]
+    [Arguments("holders.Add(Lease.Open());")]
+    [Arguments("holders.Adopt(Lease.Open());")]
+    [Arguments("using var lease = Lease.Open(); lease.Touch();")]
+    [Arguments("await using var scope = Lease.Open().ConfigureAwait(true);")]
+    [Arguments("await using (Lease.Open().ConfigureAwait(true)) { }")]
+    [Arguments("using var request = new HttpRequestMessage(HttpMethod.Get, \"/\"); using var response = await client.SendAsync(request, token);")]
+    public async Task AnOwningCallTakesItsArgument(string statement)
+    {
+        var result = await CheckArgumentAsync(statement);
+
+        await Assert.That(result.Diagnostics).IsEmpty();
+    }
+
+    private static Task<FixtureResult> CheckArgumentAsync(string statement) =>
+        CheckAsync(BfiCatalog.Bfi011, $$"""
+            public sealed class Holder(Lease lease) : IDisposable
+            {
+                public static Holder Create(Lease lease) => new(lease);
+                public void Dispose() => lease.Dispose();
+            }
+
+            public static class LeaseExtensions
+            {
+                public static void Touch(this Lease lease) { }
+                public static string Name(this Lease lease) => string.Empty;
+                public static Holder Wrap(this Lease lease) => new(lease);
+                public static void Adopt(this System.Collections.Generic.List<Lease> leases, Lease lease) => leases.Add(lease);
+            }
+
+            public sealed class Service
+            {
+                internal async Task Attempt(
+                    HttpClient client,
+                    HttpMessageInvoker invoker,
+                    System.Collections.Generic.List<Lease> holders,
+                    CancellationToken token)
+                {
+                    {{statement}}
+                    await Task.Yield();
+                }
+            }
+            """);
 
     [Test]
     [Arguments("TryAcquire(out _);")]
