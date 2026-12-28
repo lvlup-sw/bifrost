@@ -217,9 +217,9 @@ internal static class BfiCatalog
     public static BfiRule ReservationAndConnectionScope { get; } = new(
         Bfi011,
         "U-14",
-        "Un-scoped reservation resource or nested pooled connection checkout",
-        "'{0}' leaks a scoped reservation or nests a pooled connection in {1}; use {2} instead",
-        "using var reservation = ... (or immediate transfer) and a single WorkflowConnectionScope",
+        "Unscoped disposable or reservation, or nested pooled connection checkout",
+        "'{0}' leaks a resource or nests a pooled connection in {1}; use {2} instead",
+        "using var, await using var, transfer to a disposable owner, or a single WorkflowConnectionScope",
         implemented: true);
 
     /// <summary>Gets BFI012, the rule for U-15 and U-19.</summary>
