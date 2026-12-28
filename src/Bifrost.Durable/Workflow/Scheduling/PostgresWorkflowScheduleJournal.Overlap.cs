@@ -78,9 +78,9 @@ public sealed partial class PostgresWorkflowScheduleJournal
         bool workflow = false;
         var status = WorkflowOccurrenceStatus.Pending;
         await using var reader = await read.ExecuteReaderAsync(token);
-        var pg = PgRowReader.Over(reader);
         while (await reader.ReadAsync(token))
         {
+            var pg = PgRowReader.Over(reader);
             var occurrence = JsonSerializer.Deserialize(pg.String(1), ScheduleJsonContext.Default.WorkflowOccurrence)
                 ?? throw new InvalidOperationException("Corrupt scheduled occurrence payload.");
             if (pg.IsNull(3))

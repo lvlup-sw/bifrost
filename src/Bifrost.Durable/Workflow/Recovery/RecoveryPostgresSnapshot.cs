@@ -258,8 +258,13 @@ internal static partial class RecoveryPostgresSnapshot
 
     private static async Task ValidatePositionRowAsync(NpgsqlDataReader row, RecoverySnapshotWitness witness, CancellationToken cancellationToken)
     {
+        if (!await row.ReadAsync(cancellationToken))
+        {
+            throw new RecoveryAssemblyFailure("snapshot-position-mismatch");
+        }
+
         var pg = PgRowReader.Over(row);
-        if (!await row.ReadAsync(cancellationToken) || pg.String(0) != witness.Target.Position.SystemIdentifier
+        if (pg.String(0) != witness.Target.Position.SystemIdentifier
             || pg.String(1) != witness.Instance || !pg.Boolean(2) || pg.IsNull(5))
         {
             throw new RecoveryAssemblyFailure("snapshot-position-mismatch");
