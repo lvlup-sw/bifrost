@@ -1,5 +1,5 @@
 {
-  "purpose": "The closed world of the authored JavaScript and TypeScript files that are not sources of a typed project. tools/conventions/bifrost-ts-rules.mjs --scripts checks each script with BFT000 and BFT005, and reports a tracked file that is in no list and an entry that matches no file. tests/Bifrost.Architecture.Tests/TypeScriptEnrollmentInventoryTests.cs pins the exclusions.",
+  "purpose": "The closed world of the authored JavaScript and TypeScript files that are not sources of a typed project. tools/conventions/bifrost-ts-rules.mjs --scripts checks each script with BFT000 and BFT005, and reports a tracked file that is in no list and an entry that matches no file. tests/Bifrost.Architecture.Tests/TypeScriptEnrollmentInventoryTests.cs pins the exclusions. Scope limit: the closed world holds JavaScript and TypeScript files by extension, so the inline <script> blocks of .astro components, the client code of benchmarks/site, are outside it. No BFT rule reads them, because the tool parses whole JS or TS files and has no .astro extractor. They are benchmark website code, not product code.",
   "scripts": [
     "benchmarks/engines/postgres-dispatch/BifrostServerBench/fetch-arm.mjs",
     "benchmarks/engines/postgres-dispatch/BifrostServerBench/portable-arms.mjs",
