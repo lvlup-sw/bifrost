@@ -544,6 +544,8 @@ Expected: zero `BFI019` and `BFT005` diagnostics. The rule tests hold a valid an
 | `BFI024` | Every Ring 1 project | A `while (... != 0)` loop that calls `BitOperations.TrailingZeroCount`, except an `Interlocked` compare-and-swap loop, and a `Queue` or `Stack` with a `HashSet`, or a recursive visited set, over a model type (`NodeDefinition`, `ServiceDefinition`, `WorkflowDefinition`, `ObjectTypeDescriptor`, `OntologyNodeRef`, `ITypeSymbol`, `JsonTypeInfo`) | `BitMask64`, `BoundedGraphWalk<TNode>`, `DirectedCycleDetector` |
 | `BFI025` | `Bifrost.Generators`, `Bifrost.Ontology.Generators` | `symbol.Locations[0]`, an inline `SpecialType.System_Nullable_T` unwrap, a `while` loop over `ParenthesizedExpressionSyntax` or `IConversionOperation`, and an unchecked `AttributeData.ConstructorArguments[i]` | `RoslynUnwrap`, `RoslynSymbols` |
 
+`BFI020` does not report a fresh array that reaches a command through `PooledUnnestColumn<T>.WrapBorrowed` or `PgParamBuilder.TextArray`. These two are the borrow path for an array that the caller owns, and review covers them.
+
 Five existing rules are tightened for the same owners:
 
 | Rule | Added restriction | Owners |
