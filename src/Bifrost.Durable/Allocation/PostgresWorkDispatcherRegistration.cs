@@ -99,10 +99,6 @@ public static partial class PostgresWorkDispatcherRegistration
                     "without linking their workflow documents. Set DurableWorkflowOptions.BatchDispatch to grant durable pools in batches.");
             }
 
-            var dataSource = dataSourceResolver is not null
-                ? dataSourceResolver(provider)
-                : DurableWorkflowRegistration.TryGetDataSource(provider)
-                    ?? provider.GetRequiredService<NpgsqlDataSource>();
             var effectiveOptions = resolved with { Drain = provider.GetService<DurableWorkerDrain>() };
             if (effectiveOptions.WakeNotifier is null && provider.GetService<IPoolWakeNotifier>() is { } registeredWakeNotifier)
             {
@@ -126,7 +122,10 @@ public static partial class PostgresWorkDispatcherRegistration
             }
 
             return new PostgresWorkDispatcher(
-                dataSource,
+                dataSourceResolver is not null
+                    ? dataSourceResolver(provider)
+                    : DurableWorkflowRegistration.TryGetDataSource(provider)
+                        ?? provider.GetRequiredService<NpgsqlDataSource>(),
                 pool,
                 limits,
                 boundHandler,
