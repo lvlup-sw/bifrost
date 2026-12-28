@@ -147,18 +147,17 @@ internal static class IntervalScheduleJitter
 #else
     private static ulong SampleDigestUInt64(WorkflowSchedule schedule, DateTimeOffset nominal, long period)
     {
-        byte[] identity = schedule.PortableIntervalSeed is { } seed
-            ? PortableIdentity(seed, (nominal - schedule.Anchor).Ticks / period)
-            : NativeIdentity(schedule, nominal);
-        string digest = PortablePlatform.Sha256Hex(identity);
+        string digest = schedule.PortableIntervalSeed is { } seed
+            ? PortablePlatform.Sha256Hex(PortableIdentity(seed, (nominal - schedule.Anchor).Ticks / period))
+            : Bifrost.Buffers.Utf8Sha256.HexLower(NativeIdentity(schedule, nominal));
         return ulong.Parse(digest.Substring(0, 16), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture);
     }
 
-    private static byte[] NativeIdentity(WorkflowSchedule schedule, DateTimeOffset nominal)
+    private static string NativeIdentity(WorkflowSchedule schedule, DateTimeOffset nominal)
     {
         var scope = schedule.Scope;
-        return Encoding.UTF8.GetBytes(FormattableString.Invariant(
-            $"bifrost-schedule-jitter-v1\0{scope.Service}\0{scope.Tenant}\0{scope.Key}\0{schedule.Definition.Generation}\0{nominal.UtcTicks}"));
+        return FormattableString.Invariant(
+            $"bifrost-schedule-jitter-v1\0{scope.Service}\0{scope.Tenant}\0{scope.Key}\0{schedule.Definition.Generation}\0{nominal.UtcTicks}");
     }
 
     private static byte[] PortableIdentity(Guid seed, long ordinal)
