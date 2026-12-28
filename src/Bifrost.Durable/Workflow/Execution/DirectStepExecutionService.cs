@@ -1040,7 +1040,6 @@ internal sealed partial class DirectStepExecutionService(
         {
         }
 
-        [Bifrost.Conventions.RetryPolicy]
         async ValueTask<bool> RenewActiveLeasesAsync(
             NpgsqlDataSource dataSource,
             TimeSpan leaseDuration,

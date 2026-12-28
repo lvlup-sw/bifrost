@@ -36,7 +36,6 @@ public sealed class RetryAfterHandler : DelegatingHandler
         }
     }
 
-    [Bifrost.Conventions.RetryPolicy]
     private async Task<HttpResponseMessage> SendWithinBudgetAsync(HttpRequestMessage request, CancellationToken token)
     {
         var started = this.clock.GetTimestamp();

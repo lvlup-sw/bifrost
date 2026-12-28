@@ -183,7 +183,6 @@ public static partial class LocalExecutionRegistration
             }
         }
 
-        [Bifrost.Conventions.RetryPolicy]
         private async Task<PollOutcome> RunPollIterationAsync(
             TimeProvider clock,
             Queue<long> restarts,
@@ -201,7 +200,6 @@ public static partial class LocalExecutionRegistration
             }
         }
 
-        [Bifrost.Conventions.RetryPolicy]
         private async Task<PollOutcome> HandleHostFaultAsync(
             Exception error,
             TimeProvider clock,

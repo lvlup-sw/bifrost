@@ -734,7 +734,6 @@ public sealed partial class WorkflowCoordinatorTests
         /// <summary>Makes each open timer of the tenant due with its queue row, in one statement.</summary>
         public Task<int> MakeDueAsync() => this.MakeDueAsync(this.Host.Database);
 
-        [Bifrost.Conventions.RetryPolicy]
         public async Task<int> MakeDueAsync(NpgsqlDataSource source, string? pool = null)
         {
             var retry = PostgresTransientRetry.Start(3);
