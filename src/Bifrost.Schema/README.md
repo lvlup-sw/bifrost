@@ -16,7 +16,11 @@ if (plan.State != "current")
 }
 ```
 
-Call `await transaction.CommitAsync(cancellationToken)` to commit the migration. Disposing the transaction before commit rolls it back.
+Then commit the migration. Disposing the transaction before the commit rolls it back.
+
+```csharp
+await transaction.CommitAsync(cancellationToken);
+```
 
 A database created by 4.0.0 holds its stores under `strategos_*` schemas. `plan` reports state `rename` with the old schema in `RenameFrom`, and `apply` renames the store, its objects and routine bodies, verifies the result against the 4.0.0 digests and then runs the pending migrations in one transaction. Stop every 4.0.0 host first, and apply the allocator before effects. A database that holds both the old and the new schema for one store is refused.
 

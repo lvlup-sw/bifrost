@@ -69,31 +69,31 @@ internal static class WorkflowConsumption
     #endregion
 
     #region payments-stage
-    internal static async Task<WorkflowRunId> SaveAndStartAsync(
-        DurableWorkflowClient client, NpgsqlConnection connection, Invoice invoice, CancellationToken ct)
+    internal static async Task<StagedWorkflowStart<Invoice>.Accepted> StageInvoiceAsync(
+        DurableWorkflowClient client, NpgsqlTransaction transaction, Invoice invoice, CancellationToken ct)
     {
-        await using var transaction = await connection.BeginTransactionAsync(ct);
         var start = await client.StageStartAsync(Payments.Workflows.CollectV1, invoice, invoice.Id, transaction, ct);
         if (start is not StagedWorkflowStart<Invoice>.Accepted accepted)
         {
             throw new InvalidOperationException("Invoice admission failed.");
         }
 
-        await InsertAndCommitAsync(connection, transaction, invoice.Id, accepted.Id.Value, ct);
-        await accepted.AfterCommitAsync();
-        return accepted.Id;
+        await using var insert = new NpgsqlCommand(
+            "INSERT INTO invoices (id, run_id) VALUES ($1, $2)", transaction.Connection, transaction);
+        insert.Parameters.Add(new NpgsqlParameter<string> { TypedValue = invoice.Id });
+        insert.Parameters.Add(new NpgsqlParameter<string> { TypedValue = accepted.Id.Value });
+        await insert.ExecuteNonQueryAsync(ct);
+        return accepted;
     }
     #endregion
 
-    private static async Task InsertAndCommitAsync(
-        NpgsqlConnection connection, NpgsqlTransaction transaction, string invoiceId, string runId, CancellationToken ct)
+    internal static async Task<WorkflowRunId> SaveAndStartAsync(
+        DurableWorkflowClient client, NpgsqlConnection connection, Invoice invoice, CancellationToken ct)
     {
-        await using var insert = new NpgsqlCommand(
-            "INSERT INTO invoices (id, run_id) VALUES ($1, $2)", connection, transaction);
-        PgParamBuilder.For(insert.Parameters)
-            .Text(invoiceId)
-            .Text(runId);
-        await insert.ExecuteNonQueryAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        var accepted = await StageInvoiceAsync(client, transaction, invoice, ct);
         await FencedCommit.CommitOnceAsync(transaction, ct);
+        await accepted.AfterCommitAsync();
+        return accepted.Id;
     }
 }
