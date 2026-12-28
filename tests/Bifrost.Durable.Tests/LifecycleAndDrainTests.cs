@@ -92,6 +92,33 @@ public sealed class LifecycleAndDrainTests
     }
 
     [Test]
+    public async Task TrackedLoopOwner_ConcurrentStopAndDisposeAwaitTheSameWorkers()
+    {
+        await using var owner = new TrackedLoopOwner();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var leave = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var worker = owner.StartLoop((Entered: entered, Leave: leave), static async (state, token) =>
+        {
+            state.Entered.TrySetResult();
+            await state.Leave.Task;
+            if (!token.IsCancellationRequested)
+            {
+                throw new InvalidOperationException("Stop did not cancel the admitted generation.");
+            }
+        });
+
+        await entered.Task;
+        var firstStop = owner.StopAsync();
+        var secondStop = owner.DisposeAsync();
+        bool stoppedEarly = firstStop.IsCompleted || secondStop.IsCompleted;
+        leave.TrySetResult();
+        await Task.WhenAll(worker, firstStop, secondStop.AsTask());
+        await Assert.That(stoppedEarly).IsFalse();
+        await Assert.That(owner.ActiveLoopCount).IsEqualTo(0);
+        await Assert.That(() => owner.StartLoop(static _ => Task.CompletedTask)).Throws<ObjectDisposedException>();
+    }
+
+    [Test]
     public async Task BatchDrainRunner_IsolatesPoisonItems_AndContinuesProcessingHealthyItems()
     {
         var items = new[] { 1, 2, 3, 4, 5 };
@@ -116,7 +143,7 @@ public sealed class LifecycleAndDrainTests
         await Assert.That(okCount).IsEqualTo(4);
         await Assert.That(failCount).IsEqualTo(1);
         await Assert.That(succeeded).IsEquivalentTo([1, 2, 4, 5]);
-        await Assert.That(faults).HasCount().EqualTo(1);
+        await Assert.That(faults).Count().IsEqualTo(1);
         await Assert.That(faults[0].Item).IsEqualTo(3);
         await Assert.That(faults[0].Message).IsEqualTo("poison item 3");
     }
@@ -147,10 +174,10 @@ public sealed class LifecycleAndDrainTests
         await Assert.That(faults).IsEmpty();
     }
 
-    private static Task WaitUntilCanceledAsync(CancellationToken ct)
+    private static async Task WaitUntilCanceledAsync(CancellationToken ct)
     {
         var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        ct.Register(() => tcs.TrySetCanceled(ct));
-        return tcs.Task;
+        using var registration = ct.Register(static state => ((TaskCompletionSource)state!).TrySetCanceled(), tcs);
+        await tcs.Task;
     }
 }

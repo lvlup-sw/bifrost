@@ -1321,8 +1321,8 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             contStatePayload = stateEl;
         }
 
-        using var scope = PooledJsonWriterScope.RentForTarget(bufferWriter);
-        var writer = scope.Writer;
+        using var jsonScope = PooledJsonWriterScope.RentForTarget(bufferWriter);
+        var writer = jsonScope.Writer;
         Span<byte> invBytes = stackalloc byte[32];
         _ = Utf8Formatter.TryFormat(request.Address.InvocationId, invBytes, out _, 'N');
         Span<byte> workBytes = stackalloc byte[36];
@@ -2309,26 +2309,26 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 
     internal static void SerializeToBuffer<T>(IBufferWriter<byte> bufferWriter, T value)
     {
-        using var scope = PooledJsonWriterScope.RentForTarget(bufferWriter);
-        var writer = scope.Writer;
+        using var jsonScope = PooledJsonWriterScope.RentForTarget(bufferWriter);
+        var writer = jsonScope.Writer;
         JsonSerializer.Serialize(writer, value, WireOptions);
         writer.Flush();
     }
 
     internal static void SerializeToBuffer<T>(IBufferWriter<byte> bufferWriter, T value, JsonTypeInfo<T> typeInfo)
     {
-        using var scope = PooledJsonWriterScope.RentForTarget(bufferWriter);
-        var writer = scope.Writer;
+        using var jsonScope = PooledJsonWriterScope.RentForTarget(bufferWriter);
+        var writer = jsonScope.Writer;
         JsonSerializer.Serialize(writer, value, typeInfo);
         writer.Flush();
     }
 
     internal static string SerializeToString<T>(T value, JsonTypeInfo<T> typeInfo)
     {
-        using var scope = PooledJsonWriterScope.Rent();
-        JsonSerializer.Serialize(scope.Writer, value, typeInfo);
-        scope.Writer.Flush();
-        return Encoding.UTF8.GetString(scope.WrittenSpan);
+        using var jsonScope = PooledJsonWriterScope.Rent();
+        JsonSerializer.Serialize(jsonScope.Writer, value, typeInfo);
+        jsonScope.Writer.Flush();
+        return Encoding.UTF8.GetString(jsonScope.WrittenSpan);
     }
 
     internal static void WriteLeaseTokenClaimsToBuffer(
@@ -2342,8 +2342,8 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         long generation,
         DateTimeOffset expiresAtUtc, Guid? meteredLaunch = null, string? fetchAttempt = null)
     {
-        using var scope = PooledJsonWriterScope.RentForTarget(bufferWriter);
-        var writer = scope.Writer;
+        using var jsonScope = PooledJsonWriterScope.RentForTarget(bufferWriter);
+        var writer = jsonScope.Writer;
         writer.WriteStartObject();
         writer.WriteString("t"u8, tenant);
         writer.WriteString("s"u8, scope);
@@ -2385,8 +2385,8 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             return;
         }
 
-        using var scope = PooledJsonWriterScope.RentForTarget(bufferWriter);
-        var writer = scope.Writer;
+        using var jsonScope = PooledJsonWriterScope.RentForTarget(bufferWriter);
+        var writer = jsonScope.Writer;
         var st = snapshot.State;
         writer.WriteStartObject();
         writer.WriteString("runId"u8, snapshot.RunId);
@@ -2583,8 +2583,8 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             }
         }
 
-        using var scope = PooledJsonWriterScope.RentForTarget(bufferWriter);
-        var writer = scope.Writer;
+        using var jsonScope = PooledJsonWriterScope.RentForTarget(bufferWriter);
+        var writer = jsonScope.Writer;
         writer.WriteStartObject();
         writer.WriteString("protocolVersion"u8, "1.0"u8);
         writer.WriteString("deploymentId"u8, request.DeploymentId);
@@ -3526,8 +3526,8 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             contStatePayload = stateEl;
         }
 
-        using var scope = PooledJsonWriterScope.RentForTarget(bufferWriter);
-        var writer = scope.Writer;
+        using var jsonScope = PooledJsonWriterScope.RentForTarget(bufferWriter);
+        var writer = jsonScope.Writer;
         Span<byte> scratch = stackalloc byte[36];
         writer.WriteStartObject();
         writer.WriteString("protocolVersion"u8, "1.0"u8);

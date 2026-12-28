@@ -14,6 +14,7 @@ using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Threading.Channels;
 
+using Bifrost.Durable.Workflow;
 using Bifrost.Buffers;
 using Bifrost.Concurrency;
 using Bifrost.Contracts;
@@ -40,8 +41,7 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
     private readonly ConcurrentDictionary<(string Tenant, string DeploymentId, string GraphDigest), Channel<PendingItem>> lanes = new();
     private readonly ConcurrentDictionary<(string Tenant, string DeploymentId, string BindingId), string> pointerHints = new();
     private readonly ConcurrentDictionary<(string Tenant, string DeploymentId, string WorkflowName, int WorkflowVersion), CachedWorkflowStartDescriptor> workflowStartDescriptors = new();
-    private readonly CancellationTokenSource shutdownCts = new();
-    private readonly ConcurrentBag<Task> pumpTasks = [];
+    private readonly TrackedLoopOwner pumps = new();
     private readonly object admissionGate = new();
     private int disposed;
     private int clientStripeCursor;
@@ -312,19 +312,7 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
         lock (this.admissionGate)
         {
             ObjectDisposedException.ThrowIf(this.disposed != 0, this);
-            var channel = this.lanes.GetOrAdd(
-                laneKey,
-                key =>
-                {
-                    var created = Channel.CreateUnbounded<PendingItem>(new UnboundedChannelOptions
-                    {
-                        SingleReader = true,
-                        SingleWriter = false,
-                    });
-                    this.pumpTasks.Add(this.RunBatchPumpAsync(key.Tenant, key.DeploymentId, key.GraphDigest, created.Reader));
-                    return created;
-                });
-
+            var channel = this.lanes.GetOrAdd(laneKey, static (key, owner) => owner.CreateLane(key), this);
             ObjectDisposedException.ThrowIf(!channel.Writer.TryWrite(pending), this);
         }
 
@@ -414,190 +402,212 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
             }
         }
 
-        await this.shutdownCts.CancelAsync();
-
         try
         {
-            await Task.WhenAll(this.pumpTasks);
+            await this.pumps.DisposeAsync();
         }
-        catch (OperationCanceledException)
+        finally
         {
-        }
-
-        this.shutdownCts.Dispose();
-        if (this.ownsHttpClient)
-        {
-            for (int i = 0; i < this.httpClients.Length; i++)
-            {
-                this.httpClients[i].Dispose();
-            }
+            this.DisposeOwnedClients();
         }
     }
 
     private const int MaxConcurrentInFlightBatchesPerLane = 4;
 
-    private async Task RunBatchPumpAsync(string tenant, string deploymentId, string graphDigest, ChannelReader<PendingItem> reader)
+    private void DisposeOwnedClients()
+    {
+        if (!this.ownsHttpClient)
+        {
+            return;
+        }
+
+        foreach (var client in this.httpClients)
+        {
+            client.Dispose();
+        }
+    }
+
+    private Channel<PendingItem> CreateLane((string Tenant, string DeploymentId, string GraphDigest) key)
+    {
+        var channel = Channel.CreateUnbounded<PendingItem>(new UnboundedChannelOptions
+        {
+            SingleReader = true,
+            SingleWriter = false,
+        });
+        _ = this.pumps.StartLoop(
+            (Owner: this, Key: key, channel.Reader),
+            static (lane, token) => lane.Owner.RunBatchPumpAsync(lane.Key, lane.Reader, token));
+        return channel;
+    }
+
+    private async Task RunBatchPumpAsync(
+        (string Tenant, string DeploymentId, string GraphDigest) key,
+        ChannelReader<PendingItem> reader,
+        CancellationToken token)
     {
         var batch = new List<PendingItem>(this.maxBatchSize);
-        var inFlightGate = new SemaphoreSlim(MaxConcurrentInFlightBatchesPerLane, MaxConcurrentInFlightBatchesPerLane);
-        var token = this.shutdownCts.Token;
+        var inFlight = new Task[MaxConcurrentInFlightBatchesPerLane];
+        Array.Fill(inFlight, Task.CompletedTask);
         try
         {
             while (await reader.WaitToReadAsync(CancellationToken.None))
             {
-                await inFlightGate.WaitAsync(CancellationToken.None);
-                batch.Clear();
-                while (batch.Count < this.maxBatchSize && reader.TryRead(out var next))
-                {
-                    batch.Add(next);
-                }
-
-                if (batch.Count == 0)
-                {
-                    inFlightGate.Release();
-                    continue;
-                }
-
-                if (batch.Count < 8 && !token.IsCancellationRequested)
-                {
-                    await Task.Yield();
-                    while (batch.Count < this.maxBatchSize && reader.TryRead(out var more))
-                    {
-                        batch.Add(more);
-                    }
-                }
-
-                if (token.IsCancellationRequested)
-                {
-                    inFlightGate.Release();
-                    var disposedError = new ObjectDisposedException(nameof(HttpRemoteContinuationBindings));
-                    foreach (var entry in batch)
-                    {
-                        entry.Completion.TrySetException(disposedError);
-                    }
-
-                    continue;
-                }
-
-                var snapshot = batch.ToArray();
-                _ = this.DispatchBindingBatchAsync(tenant, deploymentId, graphDigest, snapshot, inFlightGate, token);
+                int slot = await AvailableSlotAsync(inFlight);
+                await this.FillBatchAsync(reader, batch, token);
+                inFlight[slot] = this.DispatchBindingBatchAsync(key, batch.ToArray(), token);
             }
         }
         finally
         {
-            for (int i = 0; i < MaxConcurrentInFlightBatchesPerLane; i++)
-            {
-                await inFlightGate.WaitAsync(CancellationToken.None);
-            }
+            RejectRemaining(reader);
+            await Task.WhenAll(inFlight);
+        }
+    }
 
-            inFlightGate.Dispose();
-            var disposedError = new ObjectDisposedException(nameof(HttpRemoteContinuationBindings));
-            while (reader.TryRead(out var leftover))
-            {
-                leftover.Completion.TrySetException(disposedError);
-            }
+    private static async ValueTask<int> AvailableSlotAsync(Task[] inFlight)
+    {
+        int slot = Array.FindIndex(inFlight, static task => task.IsCompleted);
+        if (slot < 0)
+        {
+            var completed = await Task.WhenAny(inFlight);
+            slot = Array.IndexOf(inFlight, completed);
+        }
+
+        await inFlight[slot];
+        return slot;
+    }
+
+    private async ValueTask FillBatchAsync(ChannelReader<PendingItem> reader, List<PendingItem> batch, CancellationToken token)
+    {
+        batch.Clear();
+        ChannelCoalesceReader.DrainImmediatelyAvailable(reader, batch, this.maxBatchSize);
+        if (batch.Count >= 8 || batch.Count >= this.maxBatchSize || token.IsCancellationRequested)
+        {
+            return;
+        }
+
+        await Task.Yield();
+        ChannelCoalesceReader.DrainImmediatelyAvailable(reader, batch, this.maxBatchSize);
+    }
+
+    private static void RejectRemaining(ChannelReader<PendingItem> reader)
+    {
+        var error = new ObjectDisposedException(nameof(HttpRemoteContinuationBindings));
+        while (reader.TryRead(out var leftover))
+        {
+            leftover.Completion.TrySetException(error);
         }
     }
 
     private async Task DispatchBindingBatchAsync(
-        string tenant,
-        string deploymentId,
-        string graphDigest,
+        (string Tenant, string DeploymentId, string GraphDigest) key,
         PendingItem[] snapshot,
-        SemaphoreSlim inFlightGate,
         CancellationToken token)
     {
         try
         {
-            int itemCount = snapshot.Length;
-            var wireItems = new BindingEvaluateItemV1[itemCount];
-            for (int i = 0; i < itemCount; i++)
-            {
-                string wireId = WireItemId(i);
-                var src = snapshot[i].Item;
-                wireItems[i] = string.Equals(src.ItemId, wireId, StringComparison.Ordinal)
-                    ? src
-                    : src with { ItemId = wireId };
-            }
-
+            token.ThrowIfCancellationRequested();
+            var wireItems = CreateWireItems(snapshot);
             var request = new BindingEvaluateBatchRequestV1
             {
                 ProtocolVersion = "1.0",
-                DeploymentId = deploymentId,
-                GraphDigest = graphDigest,
+                DeploymentId = key.DeploymentId,
+                GraphDigest = key.GraphDigest,
                 Items = wireItems,
             };
-            var response = await this.SendBatchAsync(tenant, request, token);
-            var results = response.Results;
-            bool positionalMatch = results.Count == itemCount;
-            if (positionalMatch)
-            {
-                for (int i = 0; i < itemCount; i++)
-                {
-                    if (!string.Equals(results[i].ItemId, wireItems[i].ItemId, StringComparison.Ordinal))
-                    {
-                        positionalMatch = false;
-                        break;
-                    }
-                }
-            }
-
-            if (positionalMatch)
-            {
-                for (int index = 0; index < itemCount; index++)
-                {
-                    var entry = snapshot[index];
-                    var res = results[index];
-                    entry.Completion.TrySetResult(
-                        string.Equals(res.ItemId, entry.Item.ItemId, StringComparison.Ordinal)
-                            ? res
-                            : res with { ItemId = entry.Item.ItemId });
-                }
-            }
-            else
-            {
-                var byId = new Dictionary<string, BindingEvaluateResultV1>(results.Count, StringComparer.Ordinal);
-                foreach (var result in results)
-                {
-                    byId.TryAdd(result.ItemId, result);
-                }
-
-                for (int index = 0; index < itemCount; index++)
-                {
-                    var entry = snapshot[index];
-                    if (byId.TryGetValue(wireItems[index].ItemId, out var matched))
-                    {
-                        entry.Completion.TrySetResult(
-                            string.Equals(matched.ItemId, entry.Item.ItemId, StringComparison.Ordinal)
-                                ? matched
-                                : matched with { ItemId = entry.Item.ItemId });
-                    }
-                    else
-                    {
-                        entry.Completion.TrySetException(
-                            new InvalidOperationException($"Handler omitted bindings:evaluate result for item '{entry.Item.ItemId}'."));
-                    }
-                }
-            }
+            var response = await this.SendBatchAsync(key.Tenant, request, token);
+            CompleteBatch(snapshot, wireItems, response.Results);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            var disposedError = new ObjectDisposedException(nameof(HttpRemoteContinuationBindings));
-            foreach (var entry in snapshot)
-            {
-                entry.Completion.TrySetException(disposedError);
-            }
+            FailBatch(snapshot, new ObjectDisposedException(nameof(HttpRemoteContinuationBindings)));
         }
         catch (Exception error)
         {
-            foreach (var entry in snapshot)
+            FailBatch(snapshot, error);
+        }
+    }
+
+    private static BindingEvaluateItemV1[] CreateWireItems(PendingItem[] snapshot)
+    {
+        var items = new BindingEvaluateItemV1[snapshot.Length];
+        for (int i = 0; i < snapshot.Length; i++)
+        {
+            string wireId = WireItemId(i);
+            var src = snapshot[i].Item;
+            items[i] = string.Equals(src.ItemId, wireId, StringComparison.Ordinal)
+                ? src
+                : src with { ItemId = wireId };
+        }
+
+        return items;
+    }
+
+    private static bool InRequestOrder(BindingEvaluateItemV1[] items, IReadOnlyList<BindingEvaluateResultV1> results)
+    {
+        if (results.Count != items.Length)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < items.Length; i++)
+        {
+            if (!string.Equals(results[i].ItemId, items[i].ItemId, StringComparison.Ordinal))
             {
-                entry.Completion.TrySetException(error);
+                return false;
             }
         }
-        finally
+
+        return true;
+    }
+
+    private static void CompleteBatch(
+        PendingItem[] snapshot,
+        BindingEvaluateItemV1[] items,
+        IReadOnlyList<BindingEvaluateResultV1> results)
+    {
+        if (InRequestOrder(items, results))
         {
-            inFlightGate.Release();
+            for (int i = 0; i < snapshot.Length; i++)
+            {
+                CompleteItem(snapshot[i], results[i]);
+            }
+
+            return;
+        }
+
+        var byId = new Dictionary<string, BindingEvaluateResultV1>(results.Count, StringComparer.Ordinal);
+        foreach (var result in results)
+        {
+            byId.TryAdd(result.ItemId, result);
+        }
+
+        for (int index = 0; index < snapshot.Length; index++)
+        {
+            CompleteItem(snapshot[index], byId.GetValueOrDefault(items[index].ItemId));
+        }
+    }
+
+    private static void CompleteItem(PendingItem entry, BindingEvaluateResultV1? result)
+    {
+        if (result is null)
+        {
+            entry.Completion.TrySetException(
+                new InvalidOperationException($"Handler omitted bindings:evaluate result for item '{entry.Item.ItemId}'."));
+            return;
+        }
+
+        entry.Completion.TrySetResult(
+            string.Equals(result.ItemId, entry.Item.ItemId, StringComparison.Ordinal)
+                ? result
+                : result with { ItemId = entry.Item.ItemId });
+    }
+
+    private static void FailBatch(PendingItem[] snapshot, Exception error)
+    {
+        foreach (var entry in snapshot)
+        {
+            entry.Completion.TrySetException(error);
         }
     }
 

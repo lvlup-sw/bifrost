@@ -110,7 +110,8 @@ internal static class ChannelCoalesceReader
         return false;
     }
 
-    private static void DrainImmediatelyAvailable<T>(ChannelReader<T> reader, List<T> destination, int maxBatchSize)
+    /// <summary>Appends already queued items up to the batch limit, without starting a timer.</summary>
+    internal static void DrainImmediatelyAvailable<T>(ChannelReader<T> reader, List<T> destination, int maxBatchSize)
     {
         while (destination.Count < maxBatchSize && reader.TryRead(out T? item))
         {
