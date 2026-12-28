@@ -585,25 +585,31 @@ internal abstract partial class WorkflowKernel
 
         try
         {
-            using var deadline = DeadlineScope.Start(CancellationToken.None, TimeSpan.FromSeconds(2));
-            await using var lockCmd = new NpgsqlCommand(LockUnusedRunSql);
-            PgParamBuilder.For(lockCmd.Parameters)
-                .Text(grant.Tenant)
-                .Uuid(grant.WorkId)
-                .Uuid(lease.LeaseId);
-
-            await using var writeCmd = new NpgsqlCommand(ReleaseUnusedKernelLeaseSql);
-            PgParamBuilder.For(writeCmd.Parameters)
-                .Text(grant.Tenant)
-                .Uuid(grant.WorkId)
-                .Uuid(lease.LeaseId);
-
-            await using var call = await this.EnterFenceAsync(deadline.Token);
-            _ = await this.LockThenWriteAsync(call, lockCmd, writeCmd, deadline.Token);
+            _ = await DeadlineScope.ExecuteAsync(
+                (kernel: this, grant, lease.LeaseId), TimeSpan.FromSeconds(2), CancellationToken.None,
+                static (state, token) => state.kernel.TryReleaseUnusedLeaseAsync(state.grant, state.LeaseId, token));
         }
         catch (Exception error) when (error is NpgsqlException or TimeoutException or OperationCanceledException or InvalidOperationException)
         {
         }
+    }
+
+    private async ValueTask<bool> TryReleaseUnusedLeaseAsync(AllocatedWorkGrant grant, Guid leaseId, CancellationToken token)
+    {
+        await using var lockCmd = new NpgsqlCommand(LockUnusedRunSql);
+        PgParamBuilder.For(lockCmd.Parameters)
+            .Text(grant.Tenant)
+            .Uuid(grant.WorkId)
+            .Uuid(leaseId);
+
+        await using var writeCmd = new NpgsqlCommand(ReleaseUnusedKernelLeaseSql);
+        PgParamBuilder.For(writeCmd.Parameters)
+            .Text(grant.Tenant)
+            .Uuid(grant.WorkId)
+            .Uuid(leaseId);
+
+        await using var call = await this.EnterFenceAsync(token);
+        return await this.LockThenWriteAsync(call, lockCmd, writeCmd, token);
     }
 
     /// <summary>
