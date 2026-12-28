@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Threading.Channels;
+using Bifrost.Concurrency;
 using Bifrost.Conventions;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
@@ -17,15 +18,14 @@ public sealed partial class LocalWorkflowRunner
     {
         var owner = ChildSelectionRules.Id(Guid.Empty,
             FormattableString.Invariant($"{tenant.Length}:{tenant}:{scope.Length}:{scope}:{generation}:{node}:{visit}"));
-        var active = new Dictionary<string, Task<ChildWaitOutcome>>(StringComparer.Ordinal);
         var ready = new List<string>();
         var queue = Channel.CreateBounded<string>(limit);
-        await using var children = new ActiveChildrenDrainScope(active, token);
+        await using var children = new ActiveChildrenDrainScope(token);
         long occurrence = 0;
         while (true)
         {
             token.ThrowIfCancellationRequested();
-            var selection = ReadChildSelection(child, link, state, active.Keys, limit, meter);
+            var selection = ReadChildSelection(child, link, state, children.Keys, limit, meter);
             if (selection.Complete)
             {
                 return (state, ReviewRequired: false, ReviewReason: null);
@@ -35,7 +35,8 @@ public sealed partial class LocalWorkflowRunner
             foreach (var start in selection.Starts)
             {
                 var call = ChildSelectionRules.Id(wait, start.Key);
-                active.Add(start.Key, this.ExecuteChildCallAsync(child, tenant, workClass, start, call, queue.Writer, children.Token));
+                children.Track(start.Key,
+                    this.ExecuteChildCallAsync(child, tenant, workClass, start, call, queue.Writer, children.Token));
             }
 
             var eligible = selection.Eligible.ToHashSet(StringComparer.Ordinal);
@@ -47,9 +48,7 @@ public sealed partial class LocalWorkflowRunner
 
             string key = ready[index];
             ready.RemoveAt(index);
-            var winner = active[key];
-            active.Remove(key);
-            var winnerOutcome = await winner;
+            var winnerOutcome = await children.Take(key);
             if (winnerOutcome.Completion.Outcome == EdgeKind.ReviewRequired)
             {
                 return (state, ReviewRequired: true, winnerOutcome.ReviewReason);
@@ -111,49 +110,33 @@ public sealed partial class LocalWorkflowRunner
 
     [MustScopeResource]
     [ResourcePrimitive]
-    private readonly struct ActiveChildrenDrainScope : IAsyncDisposable
+    private readonly struct ActiveChildrenDrainScope(CancellationToken parentToken) : IAsyncDisposable
     {
-        private readonly Dictionary<string, Task<ChildWaitOutcome>> active;
-        private readonly CancellationTokenSource stop;
-        private readonly CancellationTokenRegistration parentLink;
-
-        public ActiveChildrenDrainScope(Dictionary<string, Task<ChildWaitOutcome>> active, CancellationToken parentToken)
-        {
-            this.active = active;
-            this.stop = new CancellationTokenSource();
-            this.parentLink = parentToken.CanBeCanceled
-                ? parentToken.UnsafeRegister(
-                    static state =>
-                    {
-                        if (state is CancellationTokenSource cts)
-                        {
-                            cts.Cancel();
-                        }
-                    },
-                    this.stop)
-                : default;
-        }
+        private readonly Dictionary<string, Task<ChildWaitOutcome>> active = new(StringComparer.Ordinal);
+        private readonly DeadlineScope.Cutoff stop = new(parentToken);
 
         public CancellationToken Token => this.stop.Token;
 
+        public IEnumerable<string> Keys => this.active.Keys;
+
+        public void Track(string key, Task<ChildWaitOutcome> child) => this.active.Add(key, child);
+
+        public Task<ChildWaitOutcome> Take(string key) =>
+            this.active.Remove(key, out var task) ? task : throw new KeyNotFoundException(key);
+
+        /// <summary>Join every losing child before releasing the shared token, even if a cancellation callback faults.</summary>
         public async ValueTask DisposeAsync()
         {
-            try
+            using var lifetime = this.stop;
+            if (this.active.Count == 0)
             {
-                if (this.active.Count == 0)
-                {
-                    return;
-                }
+                return;
+            }
 
-                await this.stop.CancelAsync();
-                Task drain = Task.WhenAll(this.active.Values);
-                await drain.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-            }
-            finally
-            {
-                await this.parentLink.DisposeAsync();
-                this.stop.Dispose();
-            }
+            var cancellation = lifetime.CancelAsync();
+            Task drain = Task.WhenAll(this.active.Values);
+            await drain.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            await cancellation;
         }
     }
 }

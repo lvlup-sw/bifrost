@@ -603,7 +603,10 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
             throw new ArgumentException("Initial workflow state must be a defined JSON value.", nameof(initialState));
         }
 
-        using var lease = this.AcquireProgramLease(scope.Tenant, out var planners);
+        using var lease = this.planners is null
+            ? this.programs!.Acquire(new PortableProgramKey(scope.Tenant, this.service.Digest, PortableProgramCache.SemanticsVersion), this.service)
+            : default;
+        var planners = this.planners ?? lease.Functions.Planners;
         if (!planners.TryGetValue(workflow, out var planner))
         {
             throw new ArgumentException($"Workflow '{workflow.Name}@{workflow.Version}' is not part of the compiled service.", nameof(workflow));
@@ -668,24 +671,6 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
         }
 
         return result;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private PortableProgramCache.Lease AcquireProgramLease(
-        string tenant,
-        out FrozenDictionary<VersionedKey, WorkflowPlanner> planners)
-    {
-        if (this.planners is { } prebuilt)
-        {
-            planners = prebuilt;
-            return default;
-        }
-
-        var lease = this.programs!.Acquire(
-            new PortableProgramKey(tenant, this.service.Digest, PortableProgramCache.SemanticsVersion),
-            this.service);
-        planners = lease.Functions.Planners;
-        return lease;
     }
 
     internal enum ReplayId
@@ -2116,13 +2101,6 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
         public readonly void Dispose() => this.effect?.EndEffect(this.Succeeded);
     }
 
-    [MustScopeResource]
-    [ResourcePrimitive]
-    private readonly struct SignalWaiterDeadlineScope(SignalWaiter waiter) : IDisposable
-    {
-        public void Dispose() => waiter.DisposeDeadline();
-    }
-
     /// <summary>
     /// Deduplicates deliveries per signal name and keeps one FIFO buffer per payload schema, so a delivery is only
     /// ever handed to a waiter or buffer of its own contract and can never block another contract.
@@ -2249,6 +2227,31 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
             }
         }
 
+        private SignalWaiter? RegisterWaiter(string expectedPayloadSchema, CancellationToken cancellationToken,
+            out (bool Evicted, SignalEntry? Entry) immediate)
+        {
+            lock (this.gate)
+            {
+                if (this.evicted)
+                {
+                    immediate = (true, null);
+                    return null;
+                }
+
+                if (this.buffered.TryGetValue(expectedPayloadSchema, out var queue) && queue.TryDequeue(out var next))
+                {
+                    this.bufferedCount--;
+                    immediate = (false, next);
+                    return null;
+                }
+
+                immediate = default;
+                this.waiters.Add(new SignalWaiter(this, expectedPayloadSchema, cancellationToken));
+                this.initialized = true;
+                return this.waiters[^1];
+            }
+        }
+
         /// <summary>Waits for a signal and disposes its deadline before callers observe the result in virtual time.</summary>
         public async Task<(bool Evicted, SignalEntry? Entry)> WaitForDeliveryAsync(
             string expectedPayloadSchema,
@@ -2257,26 +2260,13 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
             Action? untimedSignalWaiting,
             CancellationToken cancellationToken)
         {
-            var completion = new TaskCompletionSource<SignalEntry?>(TaskCreationOptions.RunContinuationsAsynchronously);
-            SignalWaiter waiter;
-            lock (this.gate)
+            using var waiter = this.RegisterWaiter(expectedPayloadSchema, cancellationToken, out var immediate);
+            if (waiter is null)
             {
-                if (this.evicted)
-                {
-                    return (true, null);
-                }
-
-                if (this.buffered.TryGetValue(expectedPayloadSchema, out var queue) && queue.TryDequeue(out var next))
-                {
-                    this.bufferedCount--;
-                    return (false, next);
-                }
-
-                waiter = new SignalWaiter(this, expectedPayloadSchema, completion, cancellationToken);
-                this.waiters.Add(waiter);
-                this.initialized = true;
+                return immediate;
             }
 
+            var completion = waiter.Completion;
             using var reg = cancellationToken.CanBeCanceled
                 ? cancellationToken.UnsafeRegister(static state => ((SignalWaiter)state!).Expire(), waiter)
                 : default;
@@ -2301,7 +2291,6 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
                 waiter.ArmDeadline(clock, limit);
             }
 
-            using var deadlineScope = new SignalWaiterDeadlineScope(waiter);
             return (false, await completion.Task);
         }
     }
@@ -2311,8 +2300,7 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
     private sealed class SignalWaiter(
         SignalMailbox owner,
         string expectedPayloadSchema,
-        TaskCompletionSource<SignalEntry?> completion,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) : IDisposable
     {
         private readonly Lock timerGate = new();
         private ITimer? timer;
@@ -2323,7 +2311,7 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
 
         public string ExpectedPayloadSchema { get; } = expectedPayloadSchema;
 
-        public TaskCompletionSource<SignalEntry?> Completion { get; } = completion;
+        public TaskCompletionSource<SignalEntry?> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public CancellationToken CancellationToken { get; } = cancellationToken;
 
@@ -2346,8 +2334,13 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
             }
         }
 
-        public void DisposeDeadline()
+        public void Dispose()
         {
+            if (!this.Completion.Task.IsCompleted)
+            {
+                this.Expire();
+            }
+
             ITimer? active;
             lock (this.timerGate)
             {
