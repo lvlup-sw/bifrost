@@ -419,6 +419,56 @@ public sealed class ActionCalculusProofKernelTests
         }
     }
 
+    /// <summary>
+    /// A cancellation during an analysis surfaces as a cancellation, and the scratch buffers that it returns to the
+    /// pool leave no trace: the same analysis then gives its verdict. The formula has more resources than one mask
+    /// word holds and thousands of literals, so most of the work is the collection of the domains.
+    /// </summary>
+    [Test]
+    public async Task CancellationDuringDomainCollection_KeepsTheNextAnalysisExact()
+    {
+        const int resources = 80;
+        const int values = 12;
+        var clauses = Enumerable.Range(0, resources - 1)
+            .SelectMany(index => Enumerable.Range(0, values).Select(value => ActionPredicate.Any(
+                IntProp($"C{index:D2}", PredicateComparisonOperator.NotEqual, value),
+                IntProp($"C{index + 1:D2}", PredicateComparisonOperator.NotEqual, value))))
+            .ToArray();
+        var upstream = new ActionDescriptor(Subject, "produce-chain", "produce-chain")
+        {
+            Ensures = [new ActionGuarantee(ActionPredicate.All(clauses))],
+            TouchedResources = [.. Enumerable.Range(0, resources).Select(index => ActionResource.Property($"C{index:D2}"))],
+        };
+        var downstream = new ActionDescriptor(Subject, "consume-chain", "consume-chain")
+        {
+            Preconditions = [new ActionPrecondition(clauses[^1], "last-link")],
+        };
+
+        var canceled = 0;
+        for (var attempt = 0; attempt < 200 && canceled < 5; attempt++)
+        {
+            using var source = new CancellationTokenSource(TimeSpan.FromMilliseconds(1 + (attempt % 5)));
+            canceled += IsCanceled(source.Token) ? 1 : 0;
+            var verdict = ActionCalculus.AnalyzeSequential(EmptyLattice, upstream, downstream);
+            await Assert.That(verdict.Status).IsEqualTo(ActionCompositionAnalysisStatus.Proven);
+        }
+
+        await Assert.That(canceled).IsEqualTo(5);
+
+        bool IsCanceled(CancellationToken token)
+        {
+            try
+            {
+                ActionCalculus.AnalyzeSequential(EmptyLattice, [upstream, downstream], token);
+                return false;
+            }
+            catch (OperationCanceledException)
+            {
+                return true;
+            }
+        }
+    }
+
     private static ActionPredicate IntProp(
         string name,
         PredicateComparisonOperator op,

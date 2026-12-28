@@ -64,6 +64,27 @@ public sealed class RetryAfterTests
         await Assert.That(inner.Calls).IsEqualTo(1);
     }
 
+    /// <summary>A cancellation that is not a timeout reaches the caller with the stack of the code that threw it.</summary>
+    [Test]
+    public async Task CallerCancellationKeepsItsOriginalStack()
+    {
+        using var caller = new CancellationTokenSource();
+        var inner = new Upstream(() => CancelInTheTransport(caller));
+        using var handler = new RetryAfterHandler(TimeSpan.FromSeconds(10), clock: new FakeTimeProvider()) { InnerHandler = inner };
+        using var invoker = new HttpMessageInvoker(handler);
+        using var request = new HttpRequestMessage(HttpMethod.Get, "https://example.invalid/poll");
+
+        var canceled = await Assert.ThrowsAsync<OperationCanceledException>(() => invoker.SendAsync(request, caller.Token));
+
+        await Assert.That(canceled?.StackTrace ?? string.Empty).Contains(nameof(CancelInTheTransport));
+    }
+
+    private static HttpResponseMessage CancelInTheTransport(CancellationTokenSource caller)
+    {
+        caller.Cancel();
+        throw new OperationCanceledException(caller.Token);
+    }
+
     private static HttpClient Client(TimeProvider clock, HttpMessageHandler transport) =>
         new(new RetryAfterHandler(TimeSpan.FromSeconds(10), clock: clock) { InnerHandler = transport })
         { Timeout = Timeout.InfiniteTimeSpan };

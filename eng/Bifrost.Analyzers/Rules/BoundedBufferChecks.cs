@@ -43,7 +43,7 @@ internal sealed class BoundedBufferChecks
     private const string CosineDropIn = "VectorMath.CosineSimilarity(left, right) or VectorMath.CosineSimilarityOrZero(left, right)";
 
     private const string HttpBodyDropIn =
-        "BoundedIngress.ReadAsync<T>, Http2RelayClient, or BoundedStreamReader.ReadToPooledWriterAsync(stream, maxBytes, cancellationToken)";
+        "BoundedIngress.ReadAsync<T>, Http2RelayClient, BoundedStreamReader.ReadJsonAsync(content, typeInfo, maxBytes, cancellationToken), or BoundedStreamReader.ReadToPooledWriterAsync(stream, maxBytes, cancellationToken)";
 
     private const string OverTextConversion = " over Encoding.GetBytes";
 
@@ -122,6 +122,13 @@ internal sealed class BoundedBufferChecks
             case "ReadAsStringAsync":
                 this.CheckHttpContent(context, method);
                 return;
+            case "ReadFromJsonAsync":
+            case "GetStringAsync":
+            case "GetByteArrayAsync":
+            case "GetStreamAsync":
+            case "GetFromJsonAsync":
+                this.CheckHttpShortcut(context, method);
+                return;
         }
     }
 
@@ -148,6 +155,13 @@ internal sealed class BoundedBufferChecks
             case "ReadAsByteArrayAsync":
             case "ReadAsStringAsync":
                 this.CheckHttpContent(context, method);
+                return;
+            case "ReadFromJsonAsync":
+            case "GetStringAsync":
+            case "GetByteArrayAsync":
+            case "GetStreamAsync":
+            case "GetFromJsonAsync":
+                this.CheckHttpShortcut(context, method);
                 return;
         }
     }
@@ -429,6 +443,16 @@ internal sealed class BoundedBufferChecks
         }
 
         this.ReportHttpBody(context, "HttpContent." + method.Name);
+    }
+
+    private void CheckHttpShortcut(OperationAnalysisContext context, IMethodSymbol method)
+    {
+        if (!this.checksHttpBody || !BoundedBufferNames.IsHttpBodyShortcut(method))
+        {
+            return;
+        }
+
+        this.ReportHttpBody(context, (method.Name == "ReadFromJsonAsync" ? "HttpContent." : "HttpClient.") + method.Name);
     }
 
     private void ReportBuffer(OperationAnalysisContext context, Location location, string symbol, string dropIn) =>

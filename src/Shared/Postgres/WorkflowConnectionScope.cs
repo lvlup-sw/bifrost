@@ -66,9 +66,6 @@ internal readonly struct WorkflowConnectionScope : IAsyncDisposable
     /// <summary>Creates a connection for a provider that owns the open, close and dispose calls.</summary>
     internal static NpgsqlConnection CreateForProvider(NpgsqlDataSource dataSource) => dataSource.CreateConnection();
 
-    /// <summary>Creates an unopened connection for a provider that needs metadata only.</summary>
-    internal static NpgsqlConnection CreateForProvider() => new();
-
     /// <summary>
     /// Checks a checkout before ownership passes to a long-lived lane, transaction participant
     /// or connection cache. The receiving owner disposes the connection on eviction or failure.

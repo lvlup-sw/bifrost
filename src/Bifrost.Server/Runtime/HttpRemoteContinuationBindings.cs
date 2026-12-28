@@ -365,7 +365,7 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
             using var body = await BoundedStreamReader.ReadToPooledWriterAsync(response.Content, BoundedStreamReader.DefaultMaxBytes, deadline.Token);
             return ReadBatchResponse(BoundedStreamReader.StripUtf8Bom(body.WrittenSpan));
         }
-        catch (OperationCanceledException ex)
+        catch (OperationCanceledException ex) when (deadline.IsTimeout(ex))
         {
             throw deadline.Translate(ex, $"Handler unary bindings:evaluate request for deployment '{request.DeploymentId}' exceeded timeout ({this.unaryTimeout}).");
         }

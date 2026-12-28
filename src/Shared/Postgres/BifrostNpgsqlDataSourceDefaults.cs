@@ -86,8 +86,11 @@ internal static class BifrostNpgsqlDataSourceDefaults
         return settings.ConnectionString;
     }
 
-    /// <summary>Starts caller configuration of a data source, preserving all supplied settings.</summary>
-    internal static NpgsqlDataSourceBuilder CreateBuilder(string connectionString) => new(connectionString);
+    /// <summary>
+    /// Starts caller configuration of a data source from the pooled-workload defaults, preserving all supplied
+    /// settings. A dedicated session replaces the defaults with <see cref="ConfigureDedicatedSession"/>.
+    /// </summary>
+    internal static NpgsqlDataSourceBuilder CreateBuilder(string connectionString) => ConfigurePooledWorkload(new(connectionString));
 
     /// <summary>Builds a data source after its owner has supplied all settings and credential providers.</summary>
     internal static NpgsqlDataSource BuildConfigured(NpgsqlDataSourceBuilder builder) => builder.Build();

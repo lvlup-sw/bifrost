@@ -34,6 +34,20 @@ internal static class RoslynUnwrap
         return current;
     }
 
+    /// <summary>Walks outward through enclosing <see cref="ParenthesizedExpressionSyntax"/> wrappers only.</summary>
+    /// <param name="node">The starting syntax node.</param>
+    /// <returns>The outermost parenthesized form of <paramref name="node"/>, or the node itself.</returns>
+    public static SyntaxNode OutwardParens(SyntaxNode node)
+    {
+        var current = node;
+        while (current.Parent is ParenthesizedExpressionSyntax parenthesized)
+        {
+            current = parenthesized;
+        }
+
+        return current;
+    }
+
     /// <summary>
     /// Strips transparent syntax wrappers (<c>(x)</c>, <c>x!</c>, <c>(T)x</c>, <c>checked(x)</c>, <c>unchecked(x)</c>).
     /// </summary>

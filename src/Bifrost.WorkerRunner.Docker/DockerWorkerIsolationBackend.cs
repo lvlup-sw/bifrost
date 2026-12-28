@@ -194,7 +194,7 @@ public sealed class DockerWorkerIsolationBackend : IWorkerIsolationBackend, IDis
         {
             await this.engine.RemoveContainerAsync(name, cleanup.Token);
         }
-        catch (OperationCanceledException error)
+        catch (OperationCanceledException error) when (cleanup.IsTimeout(error))
         {
             throw cleanup.Translate(error, () => new DockerEngineException("Removing the refused container timed out.", error));
         }

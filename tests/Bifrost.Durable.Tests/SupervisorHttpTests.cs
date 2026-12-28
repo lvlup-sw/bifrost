@@ -57,6 +57,29 @@ public sealed class SupervisorHttpTests
             await launcher.LookupAsync(launch, CancellationToken.None));
     }
 
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task ARunnerReplyOverTheClientLimitLeavesTheLaunchUncertain(bool chunked)
+    {
+        using var handler = new RunnerHandler { Observation = """{"state":"Running"}""" + new string(' ', 4096), Chunked = chunked };
+        using var client = new HttpClient(handler, disposeHandler: false)
+        {
+            BaseAddress = new Uri("https://runner.example.test/"),
+            MaxResponseContentBufferSize = 1024,
+        };
+        var launcher = new HttpIsolatedWorkerLauncher(client, enforcesLaunchAuthority: true);
+        var launch = new IsolatedWorkerLaunch(NewWorker(Guid.NewGuid()));
+
+        var uncertain = await Assert.ThrowsAsync<WorkerLaunchUncertainException>(async () =>
+            await launcher.LookupAsync(launch, CancellationToken.None));
+        await Assert.That(uncertain?.InnerException).IsTypeOf<HttpRequestException>();
+
+        using var roomy = new HttpClient(handler, disposeHandler: false) { BaseAddress = new Uri("https://runner.example.test/") };
+        var observed = await new HttpIsolatedWorkerLauncher(roomy, enforcesLaunchAuthority: true).LookupAsync(launch, CancellationToken.None);
+        await Assert.That(observed.State).IsEqualTo(IsolatedWorkerState.Running);
+    }
+
     private static IsolatedWorkerRequest NewWorker(Guid launchId)
     {
         const string digest = "25fd98b1d2ec33aa4b9d96d38a614e6b5a2b3eaebbaed3d625a3dc4a92ed3ce8";
@@ -71,13 +94,21 @@ public sealed class SupervisorHttpTests
 
         public string Observation { get; set; } = """{"state":"Running"}""";
 
+        public bool Chunked { get; set; }
+
         public List<(HttpMethod Method, string Path, string? Body)> Calls { get; } = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             string? body = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
             this.Calls.Add((request.Method, (request.RequestUri ?? throw new InvalidOperationException("Expected non-null value.")).AbsolutePath, body));
-            return new HttpResponseMessage(this.Response) { Content = new StringContent(this.Observation) };
+            var content = new StringContent(this.Observation);
+            if (this.Chunked)
+            {
+                content.Headers.ContentLength = null;
+            }
+
+            return new HttpResponseMessage(this.Response) { Content = content };
         }
     }
 }

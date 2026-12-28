@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
+using Bifrost.Buffers;
 using Bifrost.Durable.Workflow.Recovery;
 
 namespace Bifrost.Durable.Workflow.Supervisor;
@@ -97,7 +98,9 @@ public sealed class HttpIsolatedWorkerLauncher : IIsolatedWorkerLauncher
             }
 
             response.EnsureSuccessStatusCode();
-            var observed = await response.Content.ReadFromJsonAsync(SupervisorWireContext.Default.IsolatedWorkerObservation, cancellationToken);
+            var maxBytes = (int)Math.Min(this.client.MaxResponseContentBufferSize, BoundedStreamReader.DefaultMaxBytes);
+            var observed = await BoundedStreamReader.ReadJsonAsync(
+                response.Content, SupervisorWireContext.Default.IsolatedWorkerObservation, maxBytes, cancellationToken);
             return observed is not null && Enum.IsDefined(observed.State) ? observed : new(IsolatedWorkerState.Unknown);
         }
         catch (HttpRequestException error) when (error.StatusCode is null)

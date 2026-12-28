@@ -2416,6 +2416,7 @@ internal sealed class StripeStorage<TPayload, TPriority>
 #endif
     }
 
+    [Bifrost.Conventions.MustScopeResource]
     [Bifrost.Conventions.ResourcePrimitive]
     internal readonly ref struct LockScope(StripeStorage<TPayload, TPriority> owner)
     {

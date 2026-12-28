@@ -30,7 +30,7 @@ public sealed class RetryAfterHandler : DelegatingHandler
         {
             return await this.SendWithinBudgetAsync(request, deadline.Token);
         }
-        catch (OperationCanceledException error)
+        catch (OperationCanceledException error) when (deadline.IsTimeout(error))
         {
             throw deadline.Translate(error);
         }

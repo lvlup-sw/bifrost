@@ -207,11 +207,8 @@ internal sealed partial class DeclarationInterpreter
             }
 
             RequireInitializerOnly(type);
-            var args = this.WorkflowIdentityArguments(type);
-            var flow = service.Workflow(
-                args[0].Value as string ?? throw Invalid(type, "Workflow name must be a string."),
-                args[1].Value is int flowVersion ? flowVersion : throw Invalid(type, "Workflow version must be an integer."),
-                new Schema<object>(args[2].Value as string ?? throw Invalid(type, "Workflow state schema must be a string.")));
+            var identity = this.WorkflowIdentity(type);
+            var flow = service.Workflow(identity.Name, identity.Version, new Schema<object>(identity.Schema));
             this.workflowLocations[flow.Key] = EquatableLocation.FromLocation(RoslynSymbols.SourceLocationOrNone(type));
             this.routeWorkflows[type] = flow;
             this.HandleTypes[("Workflow", flow.Key)] = parent.TypeArguments;
@@ -235,9 +232,15 @@ internal sealed partial class DeclarationInterpreter
         }
     }
 
-    private ImmutableArray<TypedConstant> WorkflowIdentityArguments(INamedTypeSymbol type) =>
-        this.FindDurableBody(type)?.Attribute.ConstructorArguments
-            ?? this.Attribute(type, "Bifrost.Services.WorkflowAttribute", 3).ConstructorArguments;
+    private (string Name, int Version, string Schema) WorkflowIdentity(INamedTypeSymbol type)
+    {
+        var identity = this.FindDurableBody(type)?.Attribute ?? this.Attribute(type, "Bifrost.Services.WorkflowAttribute", 3);
+        return RoslynSymbols.ConstructorValue(identity, 0) is string name
+            && RoslynSymbols.ConstructorValue(identity, 1) is int version
+            && RoslynSymbols.ConstructorValue(identity, 2) is string schema
+            ? (name, version, schema)
+            : throw Invalid(type, "Declare the workflow identity as a name string, a version integer and a state schema string.");
+    }
 
     private void ReadWorkflowRoute(INamedTypeSymbol type, string serviceKey, WorkflowBuilder<object> flow)
     {

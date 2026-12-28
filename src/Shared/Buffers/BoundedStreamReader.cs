@@ -9,6 +9,8 @@
 using System;
 using System.IO;
 using System.Net.Http;
+using System.Net.Http.Json;
+using System.Text.Json.Serialization.Metadata;
 using System.Threading;
 using System.Threading.Tasks;
 using Bifrost.Concurrency;
@@ -76,6 +78,17 @@ internal static class BoundedStreamReader
     {
         await BufferContentAsync(content, maxBytes, cancellationToken);
         return await content.ReadAsByteArrayAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Buffers a finite response within the limit and reads it as one JSON value. A response over the limit throws an
+    /// <see cref="HttpRequestException"/> without a status code, before the deserializer sees any of the body.
+    /// </summary>
+    public static async Task<T?> ReadJsonAsync<T>(
+        HttpContent content, JsonTypeInfo<T> typeInfo, int maxBytes, CancellationToken cancellationToken)
+    {
+        await BufferContentAsync(content, maxBytes, cancellationToken);
+        return await content.ReadFromJsonAsync(typeInfo, cancellationToken);
     }
 
     /// <summary>Opens a bounded response for a deserializer that consumes streams.</summary>

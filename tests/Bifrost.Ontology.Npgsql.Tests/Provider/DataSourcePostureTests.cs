@@ -65,6 +65,7 @@ public class DataSourcePostureTests
 
         var csb = new NpgsqlConnectionStringBuilder(dataSource.ConnectionString);
         await Assert.That(csb.MaxAutoPrepare).IsGreaterThan(0);
+        await Assert.That(csb.AutoPrepareMinUsages).IsEqualTo(2);
     }
 
     [Test]
@@ -92,6 +93,7 @@ public class DataSourcePostureTests
 
         var csb = new NpgsqlConnectionStringBuilder(dataSource.ConnectionString);
         await Assert.That(csb.MaxAutoPrepare).IsGreaterThan(0);
+        await Assert.That(csb.AutoPrepareMinUsages).IsEqualTo(2);
         await Assert.That(csb.ApplicationName).IsEqualTo("ontology-host");
         await Assert.That(seen).IsNotNull();
     }

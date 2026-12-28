@@ -50,13 +50,8 @@ public sealed record WorkerIsolationConformanceCase
             await this.Body(run);
             run.MarkPassed();
         }
-        catch (OperationCanceledException error)
+        catch (OperationCanceledException error) when (budget.IsTimeout(error))
         {
-            if (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-
             throw budget.Translate(
                 error,
                 () => new WorkerIsolationConformanceException(
@@ -493,7 +488,7 @@ internal sealed class ConformanceRun(string name, WorkerIsolationConformanceTarg
         {
             return await action(limit.Token);
         }
-        catch (OperationCanceledException error)
+        catch (OperationCanceledException error) when (limit.IsTimeout(error))
         {
             throw limit.Translate(
                 error,

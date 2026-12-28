@@ -3083,6 +3083,7 @@ internal sealed partial class LocalPool
         private WorkerSection EnterWorkerSection() =>
             this.TryEnterFastSection(out int slot) ? new(this, slot, default) : new(this, -1, this.pool.EnterPool());
 
+        [MustScopeResource]
         private readonly ref struct WorkerSection(FastPoolEngine owner, int slot, PoolScope poolScope)
         {
             private readonly PoolScope scope = poolScope;

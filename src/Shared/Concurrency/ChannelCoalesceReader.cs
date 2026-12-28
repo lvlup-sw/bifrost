@@ -80,7 +80,7 @@ internal static class ChannelCoalesceReader
         {
             return await reader.WaitToReadAsync(deadline.Token);
         }
-        catch (OperationCanceledException ex)
+        catch (OperationCanceledException ex) when (deadline.IsTimeout(ex))
         {
             if (deadline.IsDeadlineExpired)
             {
@@ -140,7 +140,7 @@ internal static class ChannelCoalesceReader
                 DrainImmediatelyAvailable(reader, destination, maxBatchSize);
             }
         }
-        catch (OperationCanceledException ex)
+        catch (OperationCanceledException ex) when (deadline.IsTimeout(ex))
         {
             if (deadline.IsDeadlineExpired)
             {

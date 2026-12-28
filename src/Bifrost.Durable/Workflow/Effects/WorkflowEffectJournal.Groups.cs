@@ -136,7 +136,7 @@ public sealed partial class WorkflowEffectJournal
             budget.Token.ThrowIfCancellationRequested();
             return await execute(invocation, budget.Token);
         }
-        catch (OperationCanceledException ex)
+        catch (OperationCanceledException ex) when (budget.IsTimeout(ex))
         {
             throw budget.Translate(ex, "Group lease elapsed.");
         }

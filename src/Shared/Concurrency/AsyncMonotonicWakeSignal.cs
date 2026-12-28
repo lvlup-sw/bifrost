@@ -133,7 +133,7 @@ internal sealed class AsyncMonotonicWakeSignal : IDisposable
             long next = await this.WaitForNextAsync(observedSequence, deadline.Token);
             return next >= 0;
         }
-        catch (OperationCanceledException ex)
+        catch (OperationCanceledException ex) when (deadline.IsTimeout(ex))
         {
             if (deadline.IsDeadlineExpired)
             {

@@ -691,7 +691,7 @@ public sealed partial class HandlerAttemptContext
         {
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
         }
-        catch (OperationCanceledException error)
+        catch (OperationCanceledException error) when (deadline.IsTimeout(error))
         {
             throw deadline.Translate(error, "Timed out sending an uncertain effect observation.");
         }

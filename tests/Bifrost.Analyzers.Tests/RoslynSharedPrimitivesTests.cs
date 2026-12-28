@@ -51,6 +51,23 @@ public sealed class RoslynSharedPrimitivesTests
         await Assert.That(unwrappedAll?.Kind).IsEqualTo(OperationKind.ParameterReference);
     }
 
+    /// <summary>The parentheses walk stops at a suppression, a cast and a checked context, and at the first consumer.</summary>
+    /// <param name="text">The expression that holds the identifier <c>s</c>.</param>
+    /// <param name="outermost">The text of the outermost parenthesized form.</param>
+    [Test]
+    [Arguments("s", "s")]
+    [Arguments("((s))", "((s))")]
+    [Arguments("((s))!", "((s))")]
+    [Arguments("(((string)(s)))", "(s)")]
+    [Arguments("(checked((s)))", "(s)")]
+    [Arguments("((s).Length)", "(s)")]
+    public async Task RoslynUnwrap_OutwardParensStripsParenthesesOnly(string text, string outermost)
+    {
+        var identifier = SyntaxFactory.ParseExpression(text).DescendantNodesAndSelf().OfType<IdentifierNameSyntax>().First();
+
+        await Assert.That(RoslynUnwrap.OutwardParens(identifier).ToString()).IsEqualTo(outermost);
+    }
+
     [Test]
     public async Task RoslynSymbols_HandlesMetadataLocationsNullableValueTypesAndAttributesSafely()
     {

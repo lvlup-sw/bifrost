@@ -40,7 +40,7 @@ public sealed class LocalSchedulerHarness
         {
             await this.FireDueJobsAsync(deadline.Token);
         }
-        catch (OperationCanceledException ex)
+        catch (OperationCanceledException ex) when (deadline.IsTimeout(ex))
         {
             throw deadline.Translate(ex, "Local scheduled work did not become idle within the timeout.");
         }

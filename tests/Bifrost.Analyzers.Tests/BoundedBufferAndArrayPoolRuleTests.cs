@@ -38,7 +38,7 @@ public sealed class BoundedBufferAndArrayPoolRuleTests
 
     private const string CosineDropIn = "use VectorMath.CosineSimilarity(left, right) or VectorMath.CosineSimilarityOrZero(left, right) instead";
 
-    private const string HttpDropIn = "use BoundedIngress.ReadAsync<T>, Http2RelayClient, or BoundedStreamReader.ReadToPooledWriterAsync(stream, maxBytes, cancellationToken) instead";
+    private const string HttpDropIn = "use BoundedIngress.ReadAsync<T>, Http2RelayClient, BoundedStreamReader.ReadJsonAsync(content, typeInfo, maxBytes, cancellationToken), or BoundedStreamReader.ReadToPooledWriterAsync(stream, maxBytes, cancellationToken) instead";
 
     private const string RawPool = """
         using System;
@@ -937,9 +937,43 @@ public sealed class BoundedBufferAndArrayPoolRuleTests
         }
         """;
 
+    private const string HttpShortcuts = """
+        using System;
+        using System.IO;
+        using System.Net.Http;
+        using System.Net.Http.Json;
+        using System.Text.Json.Serialization.Metadata;
+        using System.Threading;
+        using System.Threading.Tasks;
+
+        namespace Fixture;
+
+        public sealed class RunnerClient : HttpClient
+        {
+        }
+
+        public static class Shortcuts
+        {
+            public static Task<T?> JsonAsync<T>(HttpContent content, JsonTypeInfo<T> shape, CancellationToken token) => content.ReadFromJsonAsync(shape, token);
+
+            public static Task<T?> StaticJsonAsync<T>(HttpContent content) => HttpContentJsonExtensions.ReadFromJsonAsync<T>(content);
+
+            public static Task<T?> FetchJsonAsync<T>(HttpClient client) => client.GetFromJsonAsync<T>("x");
+
+            public static Task<string> TextAsync(HttpClient client) => client.GetStringAsync("x");
+
+            public static Task<byte[]> BytesAsync(RunnerClient client) => client.GetByteArrayAsync("x");
+
+            public static Task<Stream> StreamAsync(HttpClient client) => client.GetStreamAsync("x");
+
+            public static Func<string, Task<string>> Group(HttpClient client) => client.GetStringAsync;
+        }
+        """;
+
     private const string LegalHttp = """
         using System.IO.Pipelines;
         using System.Net.Http;
+        using System.Threading.Tasks;
         using Microsoft.AspNetCore.Http;
 
         namespace Fixture;
@@ -953,6 +987,10 @@ public sealed class BoundedBufferAndArrayPoolRuleTests
             public static long? Length(HttpResponseMessage response) => response.EnsureSuccessStatusCode().Content.Headers.ContentLength;
 
             public static PipeReader Reader(BodyHolder holder) => holder.BodyReader;
+
+            public static ValueTask<int> Ingress(HttpRequest request) => request.ReadFromJsonAsync<int>();
+
+            public static Task<HttpResponseMessage> Send(HttpClient client) => client.GetAsync("x", HttpCompletionOption.ResponseHeadersRead);
         }
 
         public sealed class BodyHolder
@@ -1606,6 +1644,23 @@ public sealed class BoundedBufferAndArrayPoolRuleTests
             new Expected(Http, "TextAsync(", "'HttpContent.ReadAsStringAsync'", HttpDropIn),
             new Expected(Http, "Sync(HttpContent content)", "'HttpContent.ReadAsStream'", HttpDropIn),
             new Expected(Http, "Group(HttpContent content)", "'HttpContent.ReadAsStringAsync'", HttpDropIn));
+    }
+
+    [Test]
+    public async Task AShortcutThatReadsAWholeResponseWithoutALimitIsRejected()
+    {
+        var result = await AnalyzerHarness.RunAsync(HttpShortcuts, HttpScope(), productReferences: true);
+
+        await AssertReportedAsync(
+            result,
+            HttpShortcuts,
+            new Expected(Http, " JsonAsync<T>(", "'HttpContent.ReadFromJsonAsync' bypasses the HTTP/2 boundary in Shortcuts", HttpDropIn),
+            new Expected(Http, "StaticJsonAsync<T>(", "'HttpContent.ReadFromJsonAsync'", HttpDropIn),
+            new Expected(Http, "FetchJsonAsync<T>(", "'HttpClient.GetFromJsonAsync'", HttpDropIn),
+            new Expected(Http, "TextAsync(HttpClient", "'HttpClient.GetStringAsync'", HttpDropIn),
+            new Expected(Http, "BytesAsync(RunnerClient", "'HttpClient.GetByteArrayAsync'", HttpDropIn),
+            new Expected(Http, "StreamAsync(HttpClient", "'HttpClient.GetStreamAsync'", HttpDropIn),
+            new Expected(Http, "Group(HttpClient", "'HttpClient.GetStringAsync'", HttpDropIn));
     }
 
     [Test]

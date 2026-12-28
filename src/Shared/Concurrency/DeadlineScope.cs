@@ -381,7 +381,8 @@ internal readonly struct DeadlineScope : IDisposable
 
         internal CancellationToken Token { get; }
 
-        internal void Arm(TimeSpan remaining) => this.source.CancelAfter(remaining);
+        /// <summary>Starts the grace period. A period that no timer can hold is shortened to <see cref="MaxTimerDuration"/>.</summary>
+        internal void Arm(TimeSpan remaining) => this.source.CancelAfter(remaining > MaxTimerDuration ? MaxTimerDuration : remaining);
 
         internal void CancelNow() => this.source.Cancel();
 

@@ -28,7 +28,10 @@ namespace Bifrost.Analyzers.Rules;
 /// <c>CancelAfter</c>, and a construction of <c>CancellationTokenSource</c> with any argument (the constructors that
 /// take a delay), is reported outside the <c>owners</c> of the scope file. A constructor initializer
 /// <c>: base(delay)</c> of a derived source counts. The parameterless constructor stays legal: a source that only
-/// <c>Cancel()</c> ends has no timer and no link.
+/// <c>Cancel()</c> ends has no timer and no link. <c>DeadlineScope.Cutoff.Arm</c> is the same timer behind an owner,
+/// and its token cannot tell the expiry from the cancellation of the caller. So a call or a method group of it is
+/// reported outside <see cref="CutoffArmersList"/>, the types whose lifetime the cutoff ends. A cutoff that only links
+/// and cancels stays legal.
 /// </para>
 /// <para>
 /// <b>(b) The deadline lock</b> is in <see cref="CancellationAndDeadlineScopeLock"/>.
@@ -50,9 +53,9 @@ namespace Bifrost.Analyzers.Rules;
 /// </para>
 /// <para>
 /// <b>Configuration.</b> The bans are fixed in code. The scope file gives only owners: <c>owners</c> for clause (a),
-/// and the lists <see cref="SemaphoreOwnersList"/> and <see cref="TaskOwnersList"/> for the two tightened rules. Code
-/// nested inside an owner is the owner. An owner name that does not resolve is a configuration problem, and so is a
-/// <c>symbols</c> or <c>restrictions</c> key, which the rule would not read.
+/// the list <see cref="CutoffArmersList"/> for the timer of a cutoff, and the lists <see cref="SemaphoreOwnersList"/>
+/// and <see cref="TaskOwnersList"/> for the two tightened rules. Code nested inside an owner is the owner. An owner
+/// name that does not resolve is a configuration problem, and so is a <c>symbols</c> or <c>restrictions</c> key, which the rule would not read.
 /// </para>
 /// </remarks>
 internal static class CancellationAndDeadlineScopeRule
@@ -62,6 +65,9 @@ internal static class CancellationAndDeadlineScopeRule
 
     /// <summary>The list of the types that may store an unawaited task in a field or a collection.</summary>
     public const string TaskOwnersList = "taskOwners";
+
+    /// <summary>The list of the types that may start the grace period of a <c>DeadlineScope.Cutoff</c>.</summary>
+    public const string CutoffArmersList = "cutoffArmers";
 
     private const string SourceName = "System.Threading.CancellationTokenSource";
     private const string CanceledName = "System.OperationCanceledException";
@@ -74,7 +80,7 @@ internal static class CancellationAndDeadlineScopeRule
     /// Gets the names of the string lists that the rule reads from the <c>lists</c> object of its scope with
     /// <see cref="RuleScope.List"/>. The scope file may carry no other list name for this rule.
     /// </summary>
-    public static ImmutableArray<string> ListNames { get; } = ImmutableArray.Create(SemaphoreOwnersList, TaskOwnersList);
+    public static ImmutableArray<string> ListNames { get; } = ImmutableArray.Create(SemaphoreOwnersList, TaskOwnersList, CutoffArmersList);
 
     /// <summary>
     /// Gets the names of the values that the rule reads from the <c>settings</c> object of its scope with
@@ -114,6 +120,7 @@ internal static class CancellationAndDeadlineScopeRule
             symbols,
             canceled,
             Owners(start.Compilation, scope, scope.Owners, "cancellation owner", problems),
+            Owners(start.Compilation, scope, scope.List(CutoffArmersList), "cutoff armer", problems),
             scope.EntryPoint,
             reporter,
             deadlines,
@@ -207,6 +214,7 @@ internal static class CancellationAndDeadlineScopeRule
         private readonly INamedTypeSymbol? completion;
         private readonly INamedTypeSymbol? completionOfT;
         private readonly HashSet<string> owners;
+        private readonly HashSet<string> cutoffArmers;
         private readonly string entryPoint;
         private readonly RuleReporter reporter;
         private readonly CancellationAndDeadlineScopeLock deadlines;
@@ -217,6 +225,7 @@ internal static class CancellationAndDeadlineScopeRule
             BfiSymbolCache symbols,
             INamedTypeSymbol? canceled,
             HashSet<string> owners,
+            HashSet<string> cutoffArmers,
             string entryPoint,
             RuleReporter reporter,
             CancellationAndDeadlineScopeLock deadlines,
@@ -229,6 +238,7 @@ internal static class CancellationAndDeadlineScopeRule
             this.completion = symbols.Type(CompletionName);
             this.completionOfT = symbols.Type(CompletionOfTName);
             this.owners = owners;
+            this.cutoffArmers = cutoffArmers;
             this.entryPoint = entryPoint;
             this.reporter = reporter;
             this.deadlines = deadlines;
@@ -243,6 +253,12 @@ internal static class CancellationAndDeadlineScopeRule
             if (this.IsSource(method.ContainingType))
             {
                 this.CheckSourceMember(context, method);
+                return;
+            }
+
+            if (this.deadlines.IsCutoffArm(method))
+            {
+                this.CheckCutoffArm(context);
                 return;
             }
 
@@ -261,6 +277,12 @@ internal static class CancellationAndDeadlineScopeRule
             if (this.IsSource(reference.Method.ContainingType))
             {
                 this.CheckSourceMember(context, reference.Method);
+                return;
+            }
+
+            if (this.deadlines.IsCutoffArm(reference.Method))
+            {
+                this.CheckCutoffArm(context);
                 return;
             }
 
@@ -365,6 +387,23 @@ internal static class CancellationAndDeadlineScopeRule
                 BfiCatalog.CancellationAndDeadlineScope,
                 context.Operation.Syntax.GetLocation(),
                 method.MethodKind == MethodKind.Constructor ? "new CancellationTokenSource(" + ParameterTypes(method) + ")" : "CancellationTokenSource." + method.Name,
+                Place(context.ContainingSymbol),
+                this.entryPoint);
+        }
+
+        private void CheckCutoffArm(OperationAnalysisContext context)
+        {
+            if (TypeNames.EnclosingIn(context.ContainingSymbol, this.owners) is not null
+                || TypeNames.EnclosingIn(context.ContainingSymbol, this.cutoffArmers) is not null)
+            {
+                return;
+            }
+
+            this.reporter.Report(
+                context.ReportDiagnostic,
+                BfiCatalog.CancellationAndDeadlineScope,
+                context.Operation.Syntax.GetLocation(),
+                "DeadlineScope.Cutoff.Arm",
                 Place(context.ContainingSymbol),
                 this.entryPoint);
         }

@@ -80,23 +80,32 @@ If you own the transaction, resolve `DurableWorkflowClient` and use an open conn
 
 <!-- snippet: payments-stage -->
 ```csharp
-internal static async Task<WorkflowRunId> SaveAndStartAsync(
-    DurableWorkflowClient client, NpgsqlConnection connection, Invoice invoice, CancellationToken ct)
+internal static async Task<StagedWorkflowStart<Invoice>.Accepted> StageInvoiceAsync(
+    DurableWorkflowClient client, NpgsqlTransaction transaction, Invoice invoice, CancellationToken ct)
 {
-    await using var transaction = await connection.BeginTransactionAsync(ct);
     var start = await client.StageStartAsync(Payments.Workflows.CollectV1, invoice, invoice.Id, transaction, ct);
     if (start is not StagedWorkflowStart<Invoice>.Accepted accepted)
     {
         throw new InvalidOperationException("Invoice admission failed.");
     }
 
-    await InsertAndCommitAsync(connection, transaction, invoice.Id, accepted.Id.Value, ct);
-    await accepted.AfterCommitAsync();
-    return accepted.Id;
+    await using var insert = new NpgsqlCommand(
+        "INSERT INTO invoices (id, run_id) VALUES ($1, $2)", transaction.Connection, transaction);
+    insert.Parameters.Add(new NpgsqlParameter<string> { TypedValue = invoice.Id });
+    insert.Parameters.Add(new NpgsqlParameter<string> { TypedValue = accepted.Id.Value });
+    await insert.ExecuteNonQueryAsync(ct);
+    return accepted;
 }
 ```
 
-The application helper `InsertAndCommitAsync` runs `INSERT INTO invoices (id, run_id) VALUES ($1, $2)` in the supplied transaction. It binds both IDs as PostgreSQL `text` and then awaits `transaction.CommitAsync(ct)`.
+Call it in your transaction, commit, and then notify:
+
+```csharp
+await using var transaction = await connection.BeginTransactionAsync(ct);
+var accepted = await StageInvoiceAsync(client, transaction, invoice, ct);
+await transaction.CommitAsync(ct);
+await accepted.AfterCommitAsync();
+```
 
 Call `AfterCommitAsync()` only after confirmed commit. If the connection drops during commit, check the invoice row before retrying. Reuse the original input and delivery key to recover an authorized start.
 

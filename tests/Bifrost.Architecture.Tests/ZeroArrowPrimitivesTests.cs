@@ -764,6 +764,21 @@ public sealed class ZeroArrowPrimitivesTests
     }
 
     [Test]
+    public async Task CutoffShortensAGracePeriodThatNoTimerCanHold()
+    {
+        using var cutoff = new DeadlineScope.Cutoff();
+
+        cutoff.Arm(DeadlineScope.MaxTimerDuration + TimeSpan.FromDays(1));
+        cutoff.Arm(TimeSpan.MaxValue);
+
+        await Assert.That(cutoff.Token.IsCancellationRequested).IsFalse();
+        cutoff.Arm(TimeSpan.Zero);
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            _ => Task.FromResult(cutoff.Token.IsCancellationRequested), TimeSpan.FromSeconds(10));
+        await Assert.That(cutoff.Token.IsCancellationRequested).IsTrue();
+    }
+
+    [Test]
     public async Task BoundedWaitTimesOutButKeepsTheOperationTokenAliveUntilLateFailure()
     {
         var clock = new ManualClock();
@@ -1142,6 +1157,23 @@ public sealed class ZeroArrowPrimitivesTests
     }
 
     [Test]
+    [Arguments(16, 1e-30f)]
+    [Arguments(64, 1e-30f)]
+    [Arguments(67, 3e-23f)]
+    [Arguments(64, 1e-42f)]
+    public async Task VectorMath_KeepsTheAngleOfVectorsWhoseSquaresUnderflowAFloat(int length, float scale)
+    {
+        float[] tiny = [.. Enumerable.Range(0, length).Select(index => scale * (1 + (index % 3)))];
+        float[] normal = [.. Enumerable.Range(0, length).Select(index => 1f + (index % 3))];
+        float[] opposite = [.. normal.Select(value => -value)];
+
+        await Assert.That(VectorMath.CosineSimilarity(tiny, tiny)).IsEqualTo(1.0).Within(1e-6);
+        await Assert.That(VectorMath.CosineSimilarityOrZero(tiny, normal)).IsEqualTo(1.0).Within(1e-3);
+        await Assert.That(VectorMath.CosineSimilarityOrZero(opposite, tiny)).IsEqualTo(-1.0).Within(1e-3);
+        await Assert.That(VectorMath.CosineSimilarity(new float[length], tiny)).IsEqualTo(0.0);
+    }
+
+    [Test]
     [Arguments(DateTimeKind.Unspecified, NpgsqlDbType.Timestamp)]
     [Arguments(DateTimeKind.Local, NpgsqlDbType.Timestamp)]
     [Arguments(DateTimeKind.Utc, NpgsqlDbType.TimestampTz)]
@@ -1174,7 +1206,6 @@ public sealed class ZeroArrowPrimitivesTests
         await Assert.That(() => PgIdentifier.Quote("bad\0name")).Throws<ArgumentException>();
 
         var builder = BifrostNpgsqlDataSourceDefaults.CreateBuilder("Host=localhost;Database=bifrost_test");
-        BifrostNpgsqlDataSourceDefaults.ConfigurePooledWorkload(builder);
         await Assert.That(builder.ConnectionStringBuilder.MaxAutoPrepare).IsEqualTo(64);
         await Assert.That(builder.ConnectionStringBuilder.AutoPrepareMinUsages).IsEqualTo(2);
         await Assert.That(builder.ConnectionStringBuilder.NoResetOnClose).IsTrue();
@@ -1196,7 +1227,6 @@ public sealed class ZeroArrowPrimitivesTests
         StrictSequenceAssert.Equal([7, 8, 9], segment.ToArray());
 
         var pinned = BifrostNpgsqlDataSourceDefaults.CreateBuilder("Host=localhost;Max Auto Prepare=0;No Reset On Close=false");
-        BifrostNpgsqlDataSourceDefaults.ConfigurePooledWorkload(pinned);
         await Assert.That(pinned.ConnectionStringBuilder.MaxAutoPrepare).IsEqualTo(0);
         await Assert.That(pinned.ConnectionStringBuilder.NoResetOnClose).IsFalse();
     }

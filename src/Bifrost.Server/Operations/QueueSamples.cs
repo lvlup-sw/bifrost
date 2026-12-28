@@ -53,7 +53,7 @@ public sealed partial class OperationsStore
         {
             return await this.CapacityAsync(tenant, pool, key, deadline.Token);
         }
-        catch (OperationCanceledException error)
+        catch (OperationCanceledException error) when (deadline.IsTimeout(error))
         {
             throw deadline.Translate(error, "Timed out reading the queue capacity sample.");
         }

@@ -12,7 +12,6 @@ namespace Bifrost.Ontology.Internal;
 /// as the <c>_meta.ontologyVersion</c> field on MCP tool responses so consumers
 /// can invalidate cached schema views on mismatch.
 /// </summary>
-[Bifrost.Conventions.ResourcePrimitive]
 internal static class OntologyGraphHasher
 {
     private const int InitialScratchBytes = 2048;
