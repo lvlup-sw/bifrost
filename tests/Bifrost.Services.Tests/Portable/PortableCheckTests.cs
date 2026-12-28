@@ -411,28 +411,26 @@ public sealed class PortableCheckTests
             yield return (schedule.Input!, false);
         }
 
-        foreach (var workflow in graph.Workflows)
+        var nodes = graph.Workflows.SelectMany(static workflow => workflow.Nodes);
+        foreach (var node in nodes)
         {
-            foreach (var node in workflow.Nodes)
+            yield return (node.Function!, node.Kind is NodeKind.Step or NodeKind.Join);
+            foreach (var edge in node.Edges)
             {
-                yield return (node.Function!, node.Kind is NodeKind.Step or NodeKind.Join);
-                foreach (var edge in node.Edges)
-                {
-                    yield return (edge.Function!, edge.Kind is not (EdgeKind.Case or EdgeKind.Iterate));
-                }
-
-                yield return (node.Dispatch?.Request!, false);
-                yield return (node.Dispatch?.Operation!, false);
-                yield return (node.Dispatch?.Deadline!, false);
-                yield return (node.Subworkflow?.Input!, false);
-                yield return (node.Subworkflow?.Completion!, true);
-                yield return (node.Compensation?.Function!, true);
-                yield return (node.Compensation?.Dispatch?.Request!, false);
-                yield return (node.Compensation?.Dispatch?.Operation!, false);
-                yield return (node.Compensation?.Dispatch?.Deadline!, false);
-                yield return (node.Compensation?.Dispatch?.OnSuccess!, true);
-                yield return (node.Emit?.Projection!, false);
+                yield return (edge.Function!, edge.Kind is not (EdgeKind.Case or EdgeKind.Iterate));
             }
+
+            yield return (node.Dispatch?.Request!, false);
+            yield return (node.Dispatch?.Operation!, false);
+            yield return (node.Dispatch?.Deadline!, false);
+            yield return (node.Subworkflow?.Input!, false);
+            yield return (node.Subworkflow?.Completion!, true);
+            yield return (node.Compensation?.Function!, true);
+            yield return (node.Compensation?.Dispatch?.Request!, false);
+            yield return (node.Compensation?.Dispatch?.Operation!, false);
+            yield return (node.Compensation?.Dispatch?.Deadline!, false);
+            yield return (node.Compensation?.Dispatch?.OnSuccess!, true);
+            yield return (node.Emit?.Projection!, false);
         }
     }
 

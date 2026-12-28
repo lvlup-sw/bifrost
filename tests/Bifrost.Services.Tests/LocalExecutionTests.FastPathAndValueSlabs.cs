@@ -179,10 +179,15 @@ public sealed partial class LocalExecutionTests
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
         for (int round = 0; round < rounds; round++)
         {
+            await RunDrainRaceAsync(round);
+        }
+
+        async ValueTask RunDrainRaceAsync(int round)
+        {
             int executed = 0;
             var worker = new WorkerBindings(compiled.Worker, compiled.Digest).Bind(job, "race.compute", async (_, id, _) =>
             {
-                await ApplyFastStripedRacesAgainstTargetZeroWaAsync(id);
+                await YieldEveryEighthAsync(id);
 
                 Interlocked.Increment(ref executed);
                 return id + 1;
@@ -211,7 +216,7 @@ public sealed partial class LocalExecutionTests
                 dispatcher.SetPoolConcurrencyTarget("work", 0);
             }, ct);
 
-            var producers = Enumerable.Range(0, 4).Select(p => Task.Run(() =>
+            void Produce(int p)
             {
                 int start = p * (perRound / 4);
                 for (int i = 0; i < perRound / 4; i++)
@@ -224,7 +229,9 @@ public sealed partial class LocalExecutionTests
                         completions.Add((adm.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion);
                     }
                 }
-            }, ct)).ToArray();
+            }
+
+            var producers = DispatchRace.Start(4, Produce, ct);
 
             await Task.WhenAll(producers).WaitAsync(ct);
             await toggler.WaitAsync(ct);
@@ -247,7 +254,7 @@ public sealed partial class LocalExecutionTests
             await Assert.That(finalHealth.Concurrency.Active).IsEqualTo(0);
         }
 
-        static async ValueTask ApplyFastStripedRacesAgainstTargetZeroWaAsync(int id)
+        static async ValueTask YieldEveryEighthAsync(int id)
         {
             if ((id & 7) == 0)
             {
@@ -659,6 +666,11 @@ public sealed partial class LocalExecutionTests
 
         for (int round = 0; round < 32; round++)
         {
+            await RaceTicketReadersAsync(round);
+        }
+
+        async ValueTask RaceTicketReadersAsync(int round)
+        {
             var sharedTicket = dispatcher.TryDispatchValue(job, new("tenant", Guid.NewGuid(), new($"op-race-{round}"), deadline, round)).Ticket;
             while (!sharedTicket.Completion.IsCompleted)
             {
@@ -670,7 +682,8 @@ public sealed partial class LocalExecutionTests
             int losers = 0;
             int observedValue = -1;
             using var gate = new ManualResetEventSlim();
-            var readers = Enumerable.Range(0, 8).Select(_ => Task.Run(() =>
+
+            void ReadTicket(int _)
             {
                 gate.Wait(ct);
                 try
@@ -689,7 +702,9 @@ public sealed partial class LocalExecutionTests
                 {
                     Interlocked.Increment(ref losers);
                 }
-            }, ct)).ToArray();
+            }
+
+            var readers = DispatchRace.Start(8, ReadTicket, ct);
 
             gate.Set();
             await Task.WhenAll(readers).WaitAsync(ct);
@@ -756,9 +771,15 @@ public sealed partial class LocalExecutionTests
 
         for (int round = 0; round < 64; round++)
         {
+            await RaceAdmissionsAsync(round);
+        }
+
+        async ValueTask RaceAdmissionsAsync(int round)
+        {
             var acceptedTasks = new ConcurrentBag<(int Id, Task<int> Task)>();
             using var start = new ManualResetEventSlim();
-            var contenders = Enumerable.Range(0, 12).Select(t => Task.Run(async () =>
+
+            async Task ContendAsync(int t)
             {
                 start.Wait(ct);
                 for (int step = 0; step < 8; step++)
@@ -768,26 +789,39 @@ public sealed partial class LocalExecutionTests
                     var req = new LocalDispatchRequest<int>(tenant, Guid.NewGuid(), new($"op-{id}"), deadline, id);
                     if ((step & 2) == 0)
                     {
-                        var adm = dispatcher.TryDispatch(job, req);
-                        if (adm.Outcome == LocalAdmissionOutcome.Accepted)
-                        {
-                            acceptedTasks.Add((id, (adm.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion));
-                        }
+                        DispatchTask(id, req);
+                        continue;
                     }
-                    else
-                    {
-                        var valAdm = dispatcher.TryDispatchValue(job, req);
-                        if (valAdm.Accepted)
-                        {
-                            int res = await valAdm.Ticket.Completion;
-                            if (res != id + 5)
-                            {
-                                throw new InvalidOperationException("Unexpected value ticket result.");
-                            }
-                        }
-                    }
+
+                    await DispatchValueAsync(id, req);
                 }
-            }, ct)).ToArray();
+            }
+
+            void DispatchTask(int id, LocalDispatchRequest<int> req)
+            {
+                var adm = dispatcher.TryDispatch(job, req);
+                if (adm.Outcome == LocalAdmissionOutcome.Accepted)
+                {
+                    acceptedTasks.Add((id, (adm.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion));
+                }
+            }
+
+            async ValueTask DispatchValueAsync(int id, LocalDispatchRequest<int> req)
+            {
+                var valAdm = dispatcher.TryDispatchValue(job, req);
+                if (!valAdm.Accepted)
+                {
+                    return;
+                }
+
+                int res = await valAdm.Ticket.Completion;
+                if (res != id + 5)
+                {
+                    throw new InvalidOperationException("Unexpected value ticket result.");
+                }
+            }
+
+            var contenders = DispatchRace.Start(12, ContendAsync, ct);
 
             start.Set();
             await Task.WhenAll(contenders).WaitAsync(ct);
@@ -902,13 +936,18 @@ public sealed partial class LocalExecutionTests
 
         for (int round = 0; round < 48; round++)
         {
+            await RaceSharedCancellationAsync(round);
+        }
+
+        async ValueTask RaceSharedCancellationAsync(int round)
+        {
             dispatcher.SetPoolConcurrencyTarget("work", 0);
             using var sharedCts = new CancellationTokenSource();
             var sharedToken = sharedCts.Token;
             var accepted = new ConcurrentBag<Task<int>>();
             using var start = new ManualResetEventSlim();
 
-            var producers = Enumerable.Range(0, 8).Select(p => Task.Run(() =>
+            void Produce(int p)
             {
                 start.Wait(ct);
                 for (int i = 0; i < 16; i++)
@@ -920,7 +959,9 @@ public sealed partial class LocalExecutionTests
                         accepted.Add((adm.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion);
                     }
                 }
-            }, ct)).ToArray();
+            }
+
+            var producers = DispatchRace.Start(8, Produce, ct);
 
             var canceller = Task.Run(() =>
             {
@@ -1515,7 +1556,7 @@ public sealed partial class LocalExecutionTests
         using var ready = new CountdownEvent(producerThreads);
         using var go = new ManualResetEventSlim();
 
-        var producers = Enumerable.Range(0, producerThreads).Select(tid => Task.Factory.StartNew(() =>
+        void ProduceInTurn(int tid)
         {
             ready.Signal();
             go.Wait(ct);
@@ -1536,31 +1577,37 @@ public sealed partial class LocalExecutionTests
                 }
 
                 spinner.Reset();
-                string tenant = $"dyn-t-{next % 32}";
-                if ((next & 1) == 0)
-                {
-                    var adm = dispatcher.TryDispatchValue(job, new(tenant, Guid.NewGuid(), new($"v-{next}"), deadline, next));
-                    if (adm.Outcome != LocalAdmissionOutcome.Accepted)
-                    {
-                        throw new InvalidOperationException($"Expected Accepted for {next}, got {adm.Outcome}.");
-                    }
-
-                    valueTickets[next] = adm.Ticket;
-                }
-                else
-                {
-                    var adm = dispatcher.TryDispatch(job, new(tenant, Guid.NewGuid(), new($"t-{next}"), deadline, next));
-                    if (adm.Outcome != LocalAdmissionOutcome.Accepted)
-                    {
-                        throw new InvalidOperationException($"Expected Accepted for {next}, got {adm.Outcome}.");
-                    }
-
-                    taskTickets[next] = (adm.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion;
-                }
-
+                DispatchNext(next);
                 Volatile.Write(ref currentTurn, next + 1);
             }
-        }, ct, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
+        }
+
+        void DispatchNext(int next)
+        {
+            string tenant = $"dyn-t-{next % 32}";
+            if ((next & 1) == 0)
+            {
+                var adm = dispatcher.TryDispatchValue(job, new(tenant, Guid.NewGuid(), new($"v-{next}"), deadline, next));
+                if (adm.Outcome != LocalAdmissionOutcome.Accepted)
+                {
+                    throw new InvalidOperationException($"Expected Accepted for {next}, got {adm.Outcome}.");
+                }
+
+                valueTickets[next] = adm.Ticket;
+            }
+            else
+            {
+                var adm = dispatcher.TryDispatch(job, new(tenant, Guid.NewGuid(), new($"t-{next}"), deadline, next));
+                if (adm.Outcome != LocalAdmissionOutcome.Accepted)
+                {
+                    throw new InvalidOperationException($"Expected Accepted for {next}, got {adm.Outcome}.");
+                }
+
+                taskTickets[next] = (adm.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion;
+            }
+        }
+
+        var producers = DispatchRace.StartDedicated(producerThreads, ProduceInTurn, ct);
 
         ready.Wait(ct);
         go.Set();
@@ -1841,53 +1888,63 @@ public sealed partial class LocalExecutionTests
             },
         };
 
-        await using (var depDispatcher = new LocalDispatcher(depCompiled.Dispatcher, depWorker, depCompiled.Digest, depLimits))
+        await VerifyDependencyReuseAsync();
+
+        async ValueTask VerifyDependencyReuseAsync()
         {
+            await using var depDispatcher = new LocalDispatcher(depCompiled.Dispatcher, depWorker, depCompiled.Digest, depLimits);
             const int depThreads = 8;
             const int opsPerThread = 384;
-            var depTasks = Enumerable.Range(0, depThreads).Select(t => Task.Factory.StartNew(async () =>
+
+            async Task DispatchBatchAsync(int t)
             {
                 for (int i = 0; i < opsPerThread; i++)
                 {
-                    int payload = (t * opsPerThread) + i;
-                    int expected = (payload * 13) + 9;
-                    while (true)
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        var adm = depDispatcher.TryDispatchValue(depJob, new($"t-{payload & 3}", Guid.NewGuid(), new($"dep-{t}-{i}"), deadline, payload));
-                        if (adm.Outcome == LocalAdmissionOutcome.Accepted)
-                        {
-                            var vt = adm.Ticket.Completion;
-                            if ((i & 1) == 0)
-                            {
-                                SpinWait spinner = default;
-                                while (!vt.IsCompleted && spinner.Count < 64)
-                                {
-                                    spinner.SpinOnce(sleep1Threshold: -1);
-                                }
-
-                                int actual = vt.IsCompleted ? vt.GetAwaiter().GetResult() : await vt;
-                                if (actual != expected)
-                                {
-                                    throw new InvalidOperationException($"Expected {expected}, got {actual}.");
-                                }
-                            }
-                            else
-                            {
-                                int actual = await vt;
-                                if (actual != expected)
-                                {
-                                    throw new InvalidOperationException($"Expected {expected}, got {actual}.");
-                                }
-                            }
-
-                            break;
-                        }
-
-                        await Task.Yield();
-                    }
+                    await DispatchDependencyAsync(t, i);
                 }
-            }, ct, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap()).ToArray();
+            }
+
+            async ValueTask DispatchDependencyAsync(int t, int i)
+            {
+                int payload = (t * opsPerThread) + i;
+                int expected = (payload * 13) + 9;
+                while (true)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var adm = depDispatcher.TryDispatchValue(depJob, new($"t-{payload & 3}", Guid.NewGuid(), new($"dep-{t}-{i}"), deadline, payload));
+                    if (adm.Outcome != LocalAdmissionOutcome.Accepted)
+                    {
+                        await Task.Yield();
+                        continue;
+                    }
+
+                    int actual = await ReadCompletionAsync(adm.Ticket.Completion, spin: (i & 1) == 0);
+                    if (actual != expected)
+                    {
+                        throw new InvalidOperationException($"Expected {expected}, got {actual}.");
+                    }
+
+                    return;
+                }
+            }
+
+            static async ValueTask<int> ReadCompletionAsync(ValueTask<int> completion, bool spin)
+            {
+                if (!spin)
+                {
+                    return await completion;
+                }
+
+                SpinWait spinner = default;
+                while (!completion.IsCompleted && spinner.Count < 64)
+                {
+                    spinner.SpinOnce(sleep1Threshold: -1);
+                }
+
+                return completion.IsCompleted ? completion.GetAwaiter().GetResult() : await completion;
+            }
+
+            var depTasks = DispatchRace.StartDedicated(depThreads, DispatchBatchAsync, ct);
 
             await Task.WhenAll(depTasks).WaitAsync(ct);
             await depDispatcher.WaitForIdleAsync(ct);
