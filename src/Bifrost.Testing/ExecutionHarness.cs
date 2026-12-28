@@ -6,6 +6,7 @@
 
 using System.Collections.Concurrent;
 
+using Bifrost.Concurrency;
 using Bifrost.Execution;
 
 using Microsoft.Extensions.Time.Testing;
@@ -107,7 +108,8 @@ internal sealed class WorkflowClock(DateTimeOffset start, Action waiting) : Time
             throw new NotSupportedException("The workflow driver tracks one-shot waits only.");
         }
 
-        var timer = new TrackedTimer(this);
+        using var acquisition = ResourceAcquisition.Own(new TrackedTimer(this));
+        var timer = acquisition.Value;
         this.timers[timer] = this.GetUtcNow() + dueTime;
         timer.Inner = this.Time.CreateTimer(arg =>
         {
@@ -115,7 +117,7 @@ internal sealed class WorkflowClock(DateTimeOffset start, Action waiting) : Time
             callback(arg);
         }, state, dueTime, period);
         waiting();
-        return timer;
+        return acquisition.Transfer();
     }
 
     internal void Reset()
@@ -126,7 +128,7 @@ internal sealed class WorkflowClock(DateTimeOffset start, Action waiting) : Time
 
     private sealed class TrackedTimer(WorkflowClock owner) : ITimer
     {
-        internal ITimer Inner { get; set; } = null!;
+        internal ITimer? Inner { get; set; }
 
         public bool Change(TimeSpan dueTime, TimeSpan period) =>
             throw new NotSupportedException("A workflow wait has a fixed deadline.");
@@ -134,7 +136,7 @@ internal sealed class WorkflowClock(DateTimeOffset start, Action waiting) : Time
         public void Dispose()
         {
             owner.timers.TryRemove(this, out _);
-            this.Inner.Dispose();
+            this.Inner?.Dispose();
         }
 
         public ValueTask DisposeAsync()

@@ -205,6 +205,17 @@ public sealed class WorkflowHarnessTests
     }
 
     [Test]
+    public async Task InvalidTimerDoesNotLeaveADeadlineInTheWorkflowClock()
+    {
+        await using var harness = Create().Fake(Send, _ => 12);
+        await Assert.That(() =>
+        {
+            using var timer = harness.Clock.CreateTimer(static _ => { }, null, TimeSpan.FromMilliseconds(-2), Timeout.InfiniteTimeSpan);
+        }).Throws<ArgumentOutOfRangeException>();
+        await Assert.That(harness.NextTimer).IsNull();
+    }
+
+    [Test]
     public async Task DisposalQuiescesAnInterruptedFakeWithoutRecordingFailure()
     {
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -224,8 +235,10 @@ public sealed class WorkflowHarnessTests
         });
         var drive = harness.RunUntilIdleAsync(2);
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        await harness.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        var queued = harness.RunUntilIdleAsync(1);
+        await Task.WhenAll(harness.DisposeAsync().AsTask(), harness.DisposeAsync().AsTask()).WaitAsync(TimeSpan.FromSeconds(10));
         await Assert.That(async () => await drive.WaitAsync(CancellationToken.None)).Throws<ObjectDisposedException>();
+        await Assert.That(async () => await queued.WaitAsync(TimeSpan.FromSeconds(10))).Throws<ObjectDisposedException>();
         await Assert.That(stopped.Task.IsCompletedSuccessfully).IsTrue();
         await Assert.That(harness.Invocations(Send)).IsEmpty();
         await Assert.That(() => harness.RestartAsync()).Throws<ObjectDisposedException>();
