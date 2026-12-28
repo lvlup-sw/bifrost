@@ -229,6 +229,111 @@ public sealed class UniversalLifecycleAndRetryCeremonyRuleTests
     }
 
     [Test]
+    public async Task AFluentBuilderMayBorrowTheOriginalOptionsButCannotHideAnAcquisition()
+    {
+        var result = await AnalyzerHarness.RunAsync(
+            """
+            namespace Wolverine;
+            public sealed class WolverineOptions : System.IDisposable
+            {
+                public void Dispose() { }
+            }
+
+            public static class RuntimeCompilationExtensions
+            {
+                public static WolverineOptions UseRuntimeCompilation(this WolverineOptions options) => options;
+            }
+
+            public static class Registrations
+            {
+                public static WolverineOptions Configure(this WolverineOptions options)
+                {
+                    System.ArgumentNullException.ThrowIfNull(options);
+                    return options;
+                }
+
+                public static WolverineOptions Chain(this WolverineOptions options) => options.Configure();
+
+                public static WolverineOptions ReturnOther(this WolverineOptions options, WolverineOptions other) => other;
+
+                public static WolverineOptions Shadow(this WolverineOptions options, WolverineOptions other) =>
+                    ReturnOriginal(other: options, options: other);
+
+                public static WolverineOptions ReturnOriginal(this WolverineOptions options, WolverineOptions other) => options;
+
+                public static WolverineOptions Replace(this WolverineOptions options)
+                {
+                    options = new WolverineOptions();
+                    return options;
+                }
+
+                public static WolverineOptions Either(this WolverineOptions options, bool replace)
+                {
+                    if (replace) return new WolverineOptions();
+                    return options;
+                }
+
+                public static void Call(WolverineOptions options)
+                {
+                    options.Configure();
+                    options.Chain().UseRuntimeCompilation();
+                    using var owned = new WolverineOptions().Chain();
+                    new WolverineOptions().UseRuntimeCompilation();
+                    options.Replace();
+                    options.Either(true);
+                    options.ReturnOther(options);
+                    options.Shadow(options);
+                }
+            }
+            """,
+            AnalyzerHarness.Scope(BfiCatalog.Bfi011, string.Empty));
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        var reported = result.Diagnostics.Select(diagnostic => diagnostic.Location.SourceTree?.GetText()
+            .ToString(diagnostic.Location.SourceSpan) ?? string.Empty).ToList();
+        await Assert.That(reported).IsEquivalentTo(
+            ["new WolverineOptions()", "new WolverineOptions()", "options.Replace()", "options.Either(true)",
+                "options.ReturnOther(options)", "options.Shadow(options)"]);
+    }
+
+    [Test]
+    public async Task OnlyTheQuartzSchedulerFactoryReturnsAContainerOwnedScheduler()
+    {
+        var result = await AnalyzerHarness.RunAsync(
+            """
+            using System.Threading;
+            using System.Threading.Tasks;
+            namespace Quartz;
+            public interface IScheduler : System.IAsyncDisposable { }
+            public interface ISchedulerFactory
+            {
+                ValueTask<IScheduler> GetScheduler(CancellationToken token);
+                ValueTask<IScheduler?> LookupScheduler(string name, CancellationToken token);
+            }
+            public interface IOtherFactory
+            {
+                ValueTask<IScheduler> GetScheduler(CancellationToken token);
+            }
+
+            public static class Client
+            {
+                public static async Task StartAsync(ISchedulerFactory host, IOtherFactory other, CancellationToken token)
+                {
+                    var shared = await host.GetScheduler(token);
+                    var byName = await host.LookupScheduler("job", token).ConfigureAwait(true);
+                    var leaked = await other.GetScheduler(token);
+                }
+            }
+            """,
+            AnalyzerHarness.Scope(BfiCatalog.Bfi011, string.Empty));
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi011]);
+        var location = result.Diagnostics[0].Location;
+        await Assert.That(location.SourceTree?.GetText().ToString(location.SourceSpan)).IsEqualTo("await other.GetScheduler(token)");
+    }
+
+    [Test]
     public async Task BatchSlotsMustBelongToTheDisposableOwner()
     {
         var result = await CheckAsync(BfiCatalog.Bfi011, """

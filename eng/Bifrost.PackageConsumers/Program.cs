@@ -287,7 +287,7 @@ internal static class Program
         }
         else if (role is "Bifrost.Testing" or "Bifrost.Quartz" or "Bifrost.AspNetCore")
         {
-            ProcessAppend(role, doc, closure);
+            CheckIntegrationPackages(role, doc, closure);
         }
         else if (role == "Bifrost.Durable")
         {
@@ -304,12 +304,12 @@ internal static class Program
                 $"{role} unexpectedly requires a persistence or execution provider.");
             if (role == "Bifrost.Knowledge")
             {
-                HandleRequire(closure);
+                CheckKnowledgeTransport(closure);
             }
         }
         else
         {
-            Require(closure.All(p => !Forbidden.Any(f => p.StartsWith(f, StringComparison.OrdinalIgnoreCase))), $"{role} restores an unrelated role.");
+            Require(closure.All(IsAllowedDependency), $"{role} restores an unrelated role.");
             if (role == "Bifrost.Client")
             {
                 Require(closure.SetEquals(["LevelUp.Bifrost.Client", "LevelUp.Bifrost.Contracts"]), "Client package closure changed.");
@@ -318,7 +318,20 @@ internal static class Program
 
         Console.WriteLine($"{role}: {closure.Count} verified package identities");
 
-        static void ProcessAppend(string role, JsonDocument doc, HashSet<string> closure)
+        static bool IsAllowedDependency(string package)
+        {
+            foreach (var prefix in Forbidden)
+            {
+                if (package.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        static void CheckIntegrationPackages(string role, JsonDocument doc, HashSet<string> closure)
         {
             string[] common = ["LevelUp.Bifrost", "LevelUp.Bifrost.Contracts"];
             var expected = common.Append("LevelUp." + role).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -329,7 +342,7 @@ internal static class Program
             }
             else
             {
-                Require(closure.All(p => !Forbidden.Any(f => p.StartsWith(f, StringComparison.OrdinalIgnoreCase))), $"{role} restores an unrelated provider.");
+                Require(closure.All(IsAllowedDependency), $"{role} restores an unrelated provider.");
             }
 
             Require(expected.SetEquals(closure.Where(p => p.StartsWith("LevelUp.", StringComparison.OrdinalIgnoreCase))), $"{role} restored an unexpected first-party package set.");
@@ -338,7 +351,7 @@ internal static class Program
             Require(aspNet == (role == "Bifrost.AspNetCore"), $"{role} restored the wrong ASP.NET Core framework closure.");
         }
 
-        static void HandleRequire(HashSet<string> closure)
+        static void CheckKnowledgeTransport(HashSet<string> closure)
         {
             Require(!closure.Any(p => p.StartsWith("ModelContextProtocol", StringComparison.OrdinalIgnoreCase)),
                 "Knowledge-only queries unexpectedly require an MCP transport.");
