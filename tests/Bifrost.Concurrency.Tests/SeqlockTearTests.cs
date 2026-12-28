@@ -87,42 +87,49 @@ public class SeqlockTearTests
         })
         { IsBackground = true, Name = "seqlock-storm-writer" };
 
+        void RecordTornRead(TornDetectPriority snapshot)
+        {
+            lock (tornSampleGate)
+            {
+                tornReads++;
+                firstTornSample = snapshot;
+            }
+        }
+
+        void ReadTop()
+        {
+            long localValidated = 0;
+            long localUnknown = 0;
+
+            while (!storm.IsCancellationRequested)
+            {
+                if (!subQueue.TryReadTop(out TornDetectPriority snapshot, out bool empty))
+                {
+                    localUnknown++;
+                    continue;
+                }
+
+                if (empty)
+                {
+                    continue;
+                }
+
+                if (!snapshot.IsConsistent)
+                {
+                    RecordTornRead(snapshot);
+                }
+
+                localValidated++;
+            }
+
+            Interlocked.Add(ref validatedReads, localValidated);
+            Interlocked.Add(ref unknownReads, localUnknown);
+        }
+
         var readers = new Thread[ReaderCount];
         for (int i = 0; i < ReaderCount; i++)
         {
-            readers[i] = new Thread(() =>
-            {
-                long localValidated = 0;
-                long localUnknown = 0;
-
-                while (!storm.IsCancellationRequested)
-                {
-                    if (subQueue.TryReadTop(out TornDetectPriority snapshot, out bool empty))
-                    {
-                        if (!empty)
-                        {
-                            if (!snapshot.IsConsistent)
-                            {
-                                lock (tornSampleGate)
-                                {
-                                    tornReads++;
-                                    firstTornSample = snapshot;
-                                }
-                            }
-
-                            localValidated++;
-                        }
-                    }
-                    else
-                    {
-                        localUnknown++;
-                    }
-                }
-
-                Interlocked.Add(ref validatedReads, localValidated);
-                Interlocked.Add(ref unknownReads, localUnknown);
-            })
-            { IsBackground = true, Name = $"seqlock-storm-reader-{i}" };
+            readers[i] = new Thread(ReadTop) { IsBackground = true, Name = $"seqlock-storm-reader-{i}" };
         }
 
         writer.Start();
@@ -204,49 +211,59 @@ public class SeqlockTearTests
         })
         { IsBackground = true };
 
+        void Check32(ref long local32)
+        {
+            if (!sq32.TryReadTop(out PackedCheck32 v32, out bool e32))
+            {
+                Interlocked.Increment(ref bad32);
+            }
+            else if (!e32)
+            {
+                if (!v32.IsConsistent)
+                {
+                    Interlocked.Increment(ref bad32);
+                }
+
+                local32++;
+            }
+        }
+
+        void Check64(ref long local64)
+        {
+            if (!sq64.TryReadTop(out PackedCheck64 v64, out bool e64))
+            {
+                Interlocked.Increment(ref bad64);
+            }
+            else if (!e64)
+            {
+                if (!v64.IsConsistent)
+                {
+                    Interlocked.Increment(ref bad64);
+                }
+
+                local64++;
+            }
+        }
+
+        void ReadTop()
+        {
+            start.SignalAndWait();
+            long local32 = 0;
+            long local64 = 0;
+            while (!storm.IsCancellationRequested)
+            {
+                Check32(ref local32);
+                Check64(ref local64);
+            }
+
+            Interlocked.Add(ref reads32, local32);
+            Interlocked.Add(ref reads64, local64);
+        }
+
         var readers = new Thread[ReaderCount];
         for (int i = 0; i < ReaderCount; i++)
         {
-            readers[i] = new Thread(() =>
-            {
-                start.SignalAndWait();
-                long local32 = 0;
-                long local64 = 0;
-                while (!storm.IsCancellationRequested)
-                {
-                    if (!sq32.TryReadTop(out PackedCheck32 v32, out bool e32))
-                    {
-                        Interlocked.Increment(ref bad32);
-                    }
-                    else if (!e32)
-                    {
-                        if (!v32.IsConsistent)
-                        {
-                            Interlocked.Increment(ref bad32);
-                        }
-
-                        local32++;
-                    }
-
-                    if (!sq64.TryReadTop(out PackedCheck64 v64, out bool e64))
-                    {
-                        Interlocked.Increment(ref bad64);
-                    }
-                    else if (!e64)
-                    {
-                        if (!v64.IsConsistent)
-                        {
-                            Interlocked.Increment(ref bad64);
-                        }
-
-                        local64++;
-                    }
-                }
-
-                Interlocked.Add(ref reads32, local32);
-                Interlocked.Add(ref reads64, local64);
-            })
-            { IsBackground = true };
+            readers[i] = new Thread(ReadTop) { IsBackground = true };
         }
 
         writer.Start();

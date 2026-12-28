@@ -1,6 +1,5 @@
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
+using Bifrost.Buffers;
 using Bifrost.Services;
 
 namespace Bifrost.Execution.Continuation;
@@ -8,7 +7,7 @@ namespace Bifrost.Execution.Continuation;
 internal static class ChildSelectionRules
 {
     internal static Guid Id(Guid occurrence, string key) =>
-        new(SHA256.HashData(Encoding.UTF8.GetBytes($"first-child.v1:{occurrence:N}:{key}")).AsSpan(0, 16));
+        Utf8Sha256.DeterministicGuid($"first-child.v1:{occurrence:N}:{key}");
 
     internal static ChildSelection<JsonElement> Read(JsonElement value, IEnumerable<string> owned, int limit)
     {

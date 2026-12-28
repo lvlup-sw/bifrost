@@ -18,41 +18,17 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     /// <summary>Copies the queue's elements and their priorities to a new, unordered array.</summary>
     public (TElement Element, TPriority Priority)[] ToArray()
     {
-        long hint = Count;
-        int capacityHint = hint <= 0 ? 0 : hint >= int.MaxValue ? int.MaxValue : (int)hint;
-        var buffer = new List<(TElement Element, TPriority Priority)>(capacityHint);
+        var buffer = new List<(TElement Element, TPriority Priority)>(ClampCapacityHint(Count));
         int limit = _isElastic ? Volatile.Read(ref _materializedStripeCount) : _maxStripeCount;
         bool readVolatile = _isLazy || _isElastic;
 
         if (!UsesIndirectStorage)
         {
-            StripeStorage<TElement, TPriority>[] direct = _directQueues!;
-            StripeStorage<TElement, TPriority>? empty = _emptyDirectStripe;
-            for (int i = 0; i < limit; i++)
-            {
-                StripeStorage<TElement, TPriority> t = readVolatile ? Volatile.Read(ref direct[i]) : direct[i];
-                if (t is not null && t != empty)
-                {
-                    t.SnapshotTo(buffer);
-                }
-            }
+            SnapshotDirectStripes(buffer, limit, readVolatile);
         }
         else
         {
-            StripeStorage<int, TPriority>[] indirect = _indirectQueues!;
-            StripePayloadSlab<TElement>[] slabs = _payloadSlabs!;
-            StripeStorage<int, TPriority>? empty = _emptyIndirectStripe;
-            for (int i = 0; i < limit; i++)
-            {
-                StripeStorage<int, TPriority> t = readVolatile ? Volatile.Read(ref indirect[i]) : indirect[i];
-                if (t is not null && t != empty)
-                {
-                    using (t.EnterLockScope())
-                    {
-                        t.SnapshotIndirectHeldTo(in slabs[i], buffer);
-                    }
-                }
-            }
+            SnapshotIndirectStripes(buffer, limit, readVolatile);
         }
 
         return buffer.ToArray();
@@ -66,41 +42,92 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 
         if (!UsesIndirectStorage)
         {
-            StripeStorage<TElement, TPriority>[] direct = _directQueues!;
-            StripeStorage<TElement, TPriority>? empty = _emptyDirectStripe;
-            for (int i = 0; i < limit; i++)
-            {
-                StripeStorage<TElement, TPriority> t = readVolatile ? Volatile.Read(ref direct[i]) : direct[i];
-                if (t is not null && t != empty)
-                {
-                    t.LockedClear();
-                }
-            }
+            ClearDirectStripes(limit, readVolatile);
         }
         else
         {
-            StripeStorage<int, TPriority>[] indirect = _indirectQueues!;
-            StripePayloadSlab<TElement>[] slabs = _payloadSlabs!;
-            StripeStorage<int, TPriority>? empty = _emptyIndirectStripe;
-            for (int i = 0; i < limit; i++)
-            {
-                StripeStorage<int, TPriority> t = readVolatile ? Volatile.Read(ref indirect[i]) : indirect[i];
-                if (t is not null && t != empty)
-                {
-                    using (t.EnterLockScope())
-                    {
-                        int removed = t.ClearHeld();
-                        if (removed > 0)
-                        {
-                            slabs[i].Clear();
-                        }
-                    }
-                }
-            }
+            ClearIndirectStripes(limit, readVolatile);
         }
 
         ResetLocalityWindow();
         ResetElasticHorizon();
+    }
+
+    private static int ClampCapacityHint(long hint)
+    {
+        if (hint <= 0)
+        {
+            return 0;
+        }
+
+        return hint >= int.MaxValue ? int.MaxValue : (int)hint;
+    }
+
+    private void SnapshotDirectStripes(List<(TElement Element, TPriority Priority)> buffer, int limit, bool readVolatile)
+    {
+        StripeStorage<TElement, TPriority>[] direct = _directQueues!;
+        StripeStorage<TElement, TPriority>? empty = _emptyDirectStripe;
+        for (int i = 0; i < limit; i++)
+        {
+            StripeStorage<TElement, TPriority> t = readVolatile ? Volatile.Read(ref direct[i]) : direct[i];
+            if (t is not null && t != empty)
+            {
+                t.SnapshotTo(buffer);
+            }
+        }
+    }
+
+    private void SnapshotIndirectStripes(List<(TElement Element, TPriority Priority)> buffer, int limit, bool readVolatile)
+    {
+        StripeStorage<int, TPriority>[] indirect = _indirectQueues!;
+        StripePayloadSlab<TElement>[] slabs = _payloadSlabs!;
+        StripeStorage<int, TPriority>? empty = _emptyIndirectStripe;
+        for (int i = 0; i < limit; i++)
+        {
+            StripeStorage<int, TPriority> t = readVolatile ? Volatile.Read(ref indirect[i]) : indirect[i];
+            if (t is null || t == empty)
+            {
+                continue;
+            }
+
+            using var lockScope = t.EnterLockScope();
+            t.SnapshotIndirectHeldTo(in slabs[i], buffer);
+        }
+    }
+
+    private void ClearDirectStripes(int limit, bool readVolatile)
+    {
+        StripeStorage<TElement, TPriority>[] direct = _directQueues!;
+        StripeStorage<TElement, TPriority>? empty = _emptyDirectStripe;
+        for (int i = 0; i < limit; i++)
+        {
+            StripeStorage<TElement, TPriority> t = readVolatile ? Volatile.Read(ref direct[i]) : direct[i];
+            if (t is not null && t != empty)
+            {
+                t.LockedClear();
+            }
+        }
+    }
+
+    private void ClearIndirectStripes(int limit, bool readVolatile)
+    {
+        StripeStorage<int, TPriority>[] indirect = _indirectQueues!;
+        StripePayloadSlab<TElement>[] slabs = _payloadSlabs!;
+        StripeStorage<int, TPriority>? empty = _emptyIndirectStripe;
+        for (int i = 0; i < limit; i++)
+        {
+            StripeStorage<int, TPriority> t = readVolatile ? Volatile.Read(ref indirect[i]) : indirect[i];
+            if (t is null || t == empty)
+            {
+                continue;
+            }
+
+            using var lockScope = t.EnterLockScope();
+            if (t.ClearHeld() > 0)
+            {
+                slabs[i].Clear();
+            }
+        }
     }
 
     /// <summary>Returns a value-type enumerator that iterates an unordered, weakly consistent snapshot of the queue.</summary>

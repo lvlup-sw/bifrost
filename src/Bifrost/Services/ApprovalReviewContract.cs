@@ -73,7 +73,24 @@ public sealed class ApprovalReviewContract
     /// <summary>Returns the requested decision. The coordinator still validates the caller and pending visit.</summary>
     public ApprovalDecision DecisionFor(string optionId) => Resolve(Options, optionId);
 
-    internal static ApprovalDecision Resolve(ImmutableArray<ApprovalReviewOption> options, string optionId) =>
-        options.SingleOrDefault(option => option.OptionId == optionId)?.Decision
-        ?? throw new ArgumentException("Unknown approval option ID.", nameof(optionId));
+    internal static ApprovalDecision Resolve(ImmutableArray<ApprovalReviewOption> options, string optionId)
+    {
+        ApprovalReviewOption? match = null;
+        foreach (var option in options)
+        {
+            if (option.OptionId != optionId)
+            {
+                continue;
+            }
+
+            if (match is not null)
+            {
+                throw new InvalidOperationException("Sequence contains more than one matching element");
+            }
+
+            match = option;
+        }
+
+        return match?.Decision ?? throw new ArgumentException("Unknown approval option ID.", nameof(optionId));
+    }
 }

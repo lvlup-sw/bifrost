@@ -23,11 +23,25 @@ public static class Retry
     internal const string DuplicatePolicy = "Specify either retry or policy.Retry for this dispatch.";
 
     // A job-less budget can be range-checked before it is attached to a workflow dispatch.
-    internal static string? Error(int attempts, TimeSpan delay, JobRecovery? recovery = null) =>
-        attempts is < 1 or > MaximumAttempts ? AttemptRange :
-        delay.Ticks is < 0 or > MaximumDelayTicks ? DelayRange :
-        attempts > 1 && recovery is not null and not JobRecovery.Idempotent ? UnsafeRecovery :
-        null;
+    internal static string? Error(int attempts, TimeSpan delay, JobRecovery? recovery = null)
+    {
+        if (attempts is < 1 or > MaximumAttempts)
+        {
+            return AttemptRange;
+        }
+
+        if (delay.Ticks is < 0 or > MaximumDelayTicks)
+        {
+            return DelayRange;
+        }
+
+        if (attempts > 1 && recovery is not null and not JobRecovery.Idempotent)
+        {
+            return UnsafeRecovery;
+        }
+
+        return null;
+    }
 
 #if !BIFROST_ANALYZER
     /// <summary>Allows at most <paramref name="maxAttempts"/> attempts including the first call.</summary>

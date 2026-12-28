@@ -115,17 +115,10 @@ internal static class IntervalScheduleJitter
             + Encoding.UTF8.GetMaxByteCount(scope.Key.Length)
             + 48;
 
-        if (maxBytes <= 512)
-        {
-            Span<byte> utf8 = stackalloc byte[512];
-            int pos = WriteNativeIdentity(utf8, prefix, scope, generation, utcTicks);
-            SHA256.HashData(utf8.Slice(0, pos), hash);
-            return BinaryPrimitives.ReadUInt64BigEndian(hash);
-        }
-
-        byte[] fallback = Encoding.UTF8.GetBytes(FormattableString.Invariant(
-            $"bifrost-schedule-jitter-v1\0{scope.Service}\0{scope.Tenant}\0{scope.Key}\0{generation}\0{utcTicks}"));
-        SHA256.HashData(fallback, hash);
+        Span<byte> scratch = stackalloc byte[512];
+        using var utf8 = Bifrost.Buffers.ValueByteBuffer.Acquire(scratch, maxBytes);
+        int written = WriteNativeIdentity(utf8.RawSpan, prefix, scope, generation, utcTicks);
+        SHA256.HashData(utf8.RawSpan[..written], hash);
         return BinaryPrimitives.ReadUInt64BigEndian(hash);
     }
 

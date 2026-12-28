@@ -34,28 +34,25 @@ public sealed class BoundedScheduleCacheTests
     [NotInParallel]
     public async Task ScheduleOccurrenceCalculator_ManyDistinctCronExpressions_BoundsCacheAtMaxCapacity()
     {
-        var parsedCount = 0;
-        for (var day = 1; day <= 4 && parsedCount < ScheduleOccurrenceCalculator.MaxCachedExpressions + 250; day++)
+        const int minutesPerDay = 24 * 60;
+        int expressions = Math.Min(4 * minutesPerDay, ScheduleOccurrenceCalculator.MaxCachedExpressions + 250);
+        for (int index = 0; index < expressions; index++)
         {
-            for (var hour = 0; hour < 24 && parsedCount < ScheduleOccurrenceCalculator.MaxCachedExpressions + 250; hour++)
-            {
-                for (var minute = 0; minute < 60 && parsedCount < ScheduleOccurrenceCalculator.MaxCachedExpressions + 250; minute++)
-                {
-                    var cron = $"{minute} {hour} {day} * *";
-                    var definition = new ScheduleDefinition(
-                        "cron-cap",
-                        1,
-                        JobKey,
-                        CadenceDefinition.CronExpression(cron),
-                        "UTC",
-                        MissedOccurrencePolicy.Coalesce,
-                        null,
-                        Binding);
+            int day = 1 + (index / minutesPerDay);
+            int hour = (index / 60) % 24;
+            int minute = index % 60;
+            var cron = $"{minute} {hour} {day} * *";
+            var definition = new ScheduleDefinition(
+                "cron-cap",
+                1,
+                JobKey,
+                CadenceDefinition.CronExpression(cron),
+                "UTC",
+                MissedOccurrencePolicy.Coalesce,
+                null,
+                Binding);
 
-                    await Assert.That(ScheduleOccurrenceCalculator.IsValid(definition)).IsTrue();
-                    parsedCount++;
-                }
-            }
+            await Assert.That(ScheduleOccurrenceCalculator.IsValid(definition)).IsTrue();
         }
 
         await Assert.That(ScheduleOccurrenceCalculator.CachedCronCount)

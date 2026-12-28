@@ -2,6 +2,7 @@ using System.Collections.Frozen;
 using System.Collections.Immutable;
 using System.Text;
 
+using Bifrost.Collections;
 namespace Bifrost.Execution;
 
 /// <summary>Specifies whether unused guaranteed slots can be lent to other eligible work.</summary>
@@ -62,7 +63,7 @@ internal sealed class CapacityPlan
             var keys = group.Where(share => share.Key is not null).ToFrozenDictionary(share => share.Key!, StringComparer.Ordinal);
             long floor = Math.Max(tenant?.Floor ?? 0, keys.Values.Sum(share => (long)share.Floor));
             int ceiling = tenant?.Ceiling ?? hard;
-            if (floor > ceiling || keys.Values.Any(share => share.Ceiling > ceiling) || (required += floor) > capacity)
+            if (floor > ceiling || keys.Values.Any(ceiling, static (ceiling, share) => share.Ceiling > ceiling) || (required += floor) > capacity)
                 throw new ArgumentException("Nested guarantees must fit the tenant and total guarantees must fit the pool.", nameof(policy));
             int ownerKeyedSlot = keys.Count > 0 ? keyedIdx++ : -1;
             var owner = new Owner((int)floor, ceiling, keys, ownerKeyedSlot);
@@ -126,17 +127,7 @@ internal sealed class CapacityPlan
             for (int i = 0; i < entries.Length; i++)
             {
                 ref readonly var entry = ref entries[i];
-                int keys = 0;
-                var keyFloors = entry.Keys;
-                for (int k = 0; k < keyFloors.Length; k++)
-                {
-                    int deficit = keyFloors[k].Floor - count(entry.Tenant, keyFloors[k].Name);
-                    if (deficit > 0)
-                    {
-                        keys += deficit;
-                    }
-                }
-
+                int keys = SumKeyDeficits(entry.Tenant, entry.Keys, count);
                 if (keys != 0)
                 {
                     owedByKeyedOwner ??= new int[plan.keyedOwnerCount];
@@ -176,6 +167,22 @@ internal sealed class CapacityPlan
             bool deficit = keyDeficit || owner.Floor - active > owed;
             if (protect && ((!keyDeficit && remaining <= owed) || (!deficit && free <= reserved))) return -1;
             return deficit ? 1 : 0;
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        private static int SumKeyDeficits(string tenant, (string Name, int Floor)[] keyFloors, Func<string, string?, int> count)
+        {
+            int keys = 0;
+            for (int k = 0; k < keyFloors.Length; k++)
+            {
+                int deficit = keyFloors[k].Floor - count(tenant, keyFloors[k].Name);
+                if (deficit > 0)
+                {
+                    keys += deficit;
+                }
+            }
+
+            return keys;
         }
     }
 }

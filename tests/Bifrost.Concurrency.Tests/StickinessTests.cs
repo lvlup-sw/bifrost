@@ -353,65 +353,76 @@ public class StickinessTests
         int faulted = 0;
         using var watchdog = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
 
+        void RunWorker(int workerId)
+        {
+            try
+            {
+                EnqueueAndDrain(workerId);
+            }
+            catch
+            {
+                Volatile.Write(ref faulted, 1);
+                throw;
+            }
+        }
+
+        void EnqueueAndDrain(int workerId)
+        {
+            var session = q.CreateSession();
+            int start = workerId * itemsPerWorker;
+            for (int i = 0; i < itemsPerWorker; i++)
+            {
+                int id = start + i;
+                if ((workerId & 1) == 0)
+                {
+                    session.Enqueue(id, id ^ 0x3FF);
+                }
+                else
+                {
+                    q.Enqueue(id, id ^ 0x3FF);
+                }
+
+                if ((i & 1) != 1)
+                {
+                    continue;
+                }
+
+                bool got = (workerId & 1) == 0
+                    ? session.TryDequeue(out int popped, out _)
+                    : q.TryDequeue(out popped, out _);
+                if (!got)
+                {
+                    continue;
+                }
+
+                Interlocked.Increment(ref seen[popped]);
+                Interlocked.Decrement(ref remaining);
+            }
+
+            while (Volatile.Read(ref remaining) > 0
+                && Volatile.Read(ref faulted) == 0
+                && !watchdog.IsCancellationRequested)
+            {
+                bool got = (workerId & 1) == 0
+                    ? session.TryDequeue(out int popped, out _)
+                    : q.TryDequeue(out popped, out _);
+                if (got)
+                {
+                    Interlocked.Increment(ref seen[popped]);
+                    Interlocked.Decrement(ref remaining);
+                }
+                else
+                {
+                    Thread.Yield();
+                }
+            }
+        }
+
         Task[] tasks = new Task[workerCount];
         for (int w = 0; w < workerCount; w++)
         {
             int workerId = w;
-            tasks[w] = Task.Run(() =>
-            {
-                try
-                {
-                    var session = q.CreateSession();
-                    int start = workerId * itemsPerWorker;
-                    for (int i = 0; i < itemsPerWorker; i++)
-                    {
-                        int id = start + i;
-                        if ((workerId & 1) == 0)
-                        {
-                            session.Enqueue(id, id ^ 0x3FF);
-                        }
-                        else
-                        {
-                            q.Enqueue(id, id ^ 0x3FF);
-                        }
-
-                        if ((i & 1) == 1)
-                        {
-                            bool got = (workerId & 1) == 0
-                                ? session.TryDequeue(out int popped, out _)
-                                : q.TryDequeue(out popped, out _);
-                            if (got)
-                            {
-                                Interlocked.Increment(ref seen[popped]);
-                                Interlocked.Decrement(ref remaining);
-                            }
-                        }
-                    }
-
-                    while (Volatile.Read(ref remaining) > 0
-                        && Volatile.Read(ref faulted) == 0
-                        && !watchdog.IsCancellationRequested)
-                    {
-                        bool got = (workerId & 1) == 0
-                            ? session.TryDequeue(out int popped, out _)
-                            : q.TryDequeue(out popped, out _);
-                        if (got)
-                        {
-                            Interlocked.Increment(ref seen[popped]);
-                            Interlocked.Decrement(ref remaining);
-                        }
-                        else
-                        {
-                            Thread.Yield();
-                        }
-                    }
-                }
-                catch
-                {
-                    Volatile.Write(ref faulted, 1);
-                    throw;
-                }
-            });
+            tasks[w] = Task.Run(() => RunWorker(workerId));
         }
 
         await Task.WhenAll(tasks).WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(35)));

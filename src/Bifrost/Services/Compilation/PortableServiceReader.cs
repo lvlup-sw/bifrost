@@ -508,14 +508,16 @@ internal static class PortableServiceReader
         string? stateSchemaId = null;
         foreach (var candidate in workflows.EnumerateArray())
         {
-            if (candidate.TryGetProperty("key", out var key)
-                && key.TryGetProperty("name", out var name) && name.GetString() == sourceWorkflow.Name
-                && key.TryGetProperty("version", out var version) && version.TryGetInt32(out var versionValue) && versionValue == sourceWorkflow.Version
-                && candidate.TryGetProperty("stateSchema", out var stateSchema))
+            if (!candidate.TryGetProperty("key", out var key)
+                || !key.TryGetProperty("name", out var name) || name.GetString() != sourceWorkflow.Name
+                || !key.TryGetProperty("version", out var version) || !version.TryGetInt32(out var versionValue) || versionValue != sourceWorkflow.Version
+                || !candidate.TryGetProperty("stateSchema", out var stateSchema))
             {
-                stateSchemaId = stateSchema.GetString();
-                break;
+                continue;
             }
+
+            stateSchemaId = stateSchema.GetString();
+            break;
         }
 
         if (stateSchemaId is null)
@@ -525,12 +527,14 @@ internal static class PortableServiceReader
 
         foreach (var schema in schemas.EnumerateArray())
         {
-            if (schema.TryGetProperty("id", out var id) && id.GetString() == stateSchemaId
-                && schema.TryGetProperty("shape", out var shape))
+            if (!schema.TryGetProperty("id", out var id) || id.GetString() != stateSchemaId
+                || !schema.TryGetProperty("shape", out var shape))
             {
-                shapeJson = shape.GetRawText();
-                return true;
+                continue;
             }
+
+            shapeJson = shape.GetRawText();
+            return true;
         }
 
         return false;
@@ -568,21 +572,38 @@ internal static class PortableServiceReader
 #if !BIFROST_ANALYZER
         if (diagnostic is null && programs is not null)
         {
-            foreach (var workflow in definition.Workflows)
-            {
-                foreach (var migration in workflow.Migrations.IsDefault ? [] : workflow.Migrations)
-                {
-                    if (TryExtractWorkflowStateShape(programs(migration.SourceGraphDigest), migration.SourceWorkflow, out var shapeJson)
-                        && shapeJson is not null)
-                    {
-                        MigrationSourceShapes.AddOrUpdate(migration, shapeJson);
-                    }
-                }
-            }
+            CacheMigrationSourceShapes(definition, programs);
         }
 #endif
         return diagnostic is null ? definition : null;
     }
+
+#if !BIFROST_ANALYZER
+    private static void CacheMigrationSourceShapes(ServiceDefinition definition, Func<string, string?> programs)
+    {
+        foreach (var workflow in definition.Workflows)
+        {
+            if (workflow.Migrations.IsDefaultOrEmpty)
+            {
+                continue;
+            }
+
+            CacheWorkflowMigrationShapes(workflow.Migrations, programs);
+        }
+    }
+
+    private static void CacheWorkflowMigrationShapes(ImmutableArray<WorkflowMigration> migrations, Func<string, string?> programs)
+    {
+        foreach (var migration in migrations)
+        {
+            if (TryExtractWorkflowStateShape(programs(migration.SourceGraphDigest), migration.SourceWorkflow, out var shapeJson)
+                && shapeJson is not null)
+            {
+                MigrationSourceShapes.AddOrUpdate(migration, shapeJson);
+            }
+        }
+    }
+#endif
 
     /// <summary>Checks a schema adapter document against its closed contract.</summary>
     /// <param name="canonical">The RFC 8785 canonical text of the document.</param>
@@ -691,21 +712,31 @@ internal static class PortableServiceReader
                     continue;
                 }
 
-                for (var r = 0; r < routes.GetArrayLength(); r++)
+                if (CheckStepRoutes(routes, w, s) is { } fault)
                 {
-                    var pointer = $"/workflows/{Index(w)}/steps/{Index(s)}/routes/{Index(r)}";
-                    var kind = routes[r].GetProperty("kind").GetString();
-                    var hasExpression = routes[r].TryGetProperty("expression", out _);
-                    if (hasExpression && kind is "Next" or "Otherwise" or "Exit" or "Approved" or "Rejected")
-                    {
-                        return Fault("BF108", pointer + "/expression", "This route kind evaluates no expression.");
-                    }
-
-                    if (!hasExpression && kind is "Case" or "Iterate")
-                    {
-                        return Fault("BF108", pointer, "A case or an iteration route requires its guard expression.");
-                    }
+                    return fault;
                 }
+            }
+        }
+
+        return null;
+    }
+
+    private static CompilerDiagnostic? CheckStepRoutes(JsonElement routes, int workflowIndex, int stepIndex)
+    {
+        for (var r = 0; r < routes.GetArrayLength(); r++)
+        {
+            var pointer = $"/workflows/{Index(workflowIndex)}/steps/{Index(stepIndex)}/routes/{Index(r)}";
+            var kind = routes[r].GetProperty("kind").GetString();
+            var hasExpression = routes[r].TryGetProperty("expression", out _);
+            if (hasExpression && kind is "Next" or "Otherwise" or "Exit" or "Approved" or "Rejected")
+            {
+                return Fault("BF108", pointer + "/expression", "This route kind evaluates no expression.");
+            }
+
+            if (!hasExpression && kind is "Case" or "Iterate")
+            {
+                return Fault("BF108", pointer, "A case or an iteration route requires its guard expression.");
             }
         }
 
@@ -982,7 +1013,18 @@ internal static class PortableServiceReader
     {
         internal override string? Name => name;
 
-        internal ShapeMember[] Members => members;
+        internal ShapeMember? FindMember(string memberName)
+        {
+            foreach (var candidate in members)
+            {
+                if (StringComparer.Ordinal.Equals(candidate.Name, memberName))
+                {
+                    return candidate;
+                }
+            }
+
+            return null;
+        }
 
         internal override CompilerDiagnostic? Check(JsonElement value, string pointer)
         {
@@ -993,7 +1035,7 @@ internal static class PortableServiceReader
 
             foreach (var property in value.EnumerateObject())
             {
-                var member = Array.Find(members, candidate => StringComparer.Ordinal.Equals(candidate.Name, property.Name));
+                var member = this.FindMember(property.Name);
                 if (member is null)
                 {
                     if (closed)
@@ -1067,7 +1109,7 @@ internal static class PortableServiceReader
             var text = tag.GetString();
             foreach (var arm in arms)
             {
-                var constant = (ConstantShape)Array.Find(arm.Members, member => member.Name == discriminator)!.Shape;
+                var constant = (ConstantShape)arm.FindMember(discriminator)!.Shape;
                 if (StringComparer.Ordinal.Equals(constant.Value, text))
                 {
                     return arm.Check(value, pointer);
@@ -1118,15 +1160,17 @@ internal static class PortableServiceReader
                 return Fault("BF103", pointer, $"The array requires at least {Index(minimum)} items.");
             }
 
-            if (unique)
+            if (!unique)
             {
-                var seen = new HashSet<string>(StringComparer.Ordinal);
-                for (var index = 0; index < length; index++)
+                return null;
+            }
+
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            for (var index = 0; index < length; index++)
+            {
+                if (!seen.Add(value[index].GetRawText()))
                 {
-                    if (!seen.Add(value[index].GetRawText()))
-                    {
-                        return Fault("BF101", pointer + "/" + Index(index), "The value occurs more than once in a list of unique values.");
-                    }
+                    return Fault("BF101", pointer + "/" + Index(index), "The value occurs more than once in a list of unique values.");
                 }
             }
 
@@ -1337,13 +1381,17 @@ internal static class PortableServiceReader
 
         private static ImmutableArray<string> Strings(JsonElement items) => [.. items.EnumerateArray().Select(item => item.GetString()!)];
 
-        private static ImmutableArray<T> Items<T>(JsonElement items, string pointer, Func<JsonElement, string, T> read)
+        private static ImmutableArray<T> Items<T>(JsonElement items, string pointer, Func<JsonElement, string, T> read) =>
+            Items(items, pointer, read, static (item, at, callback) => callback(item, at));
+
+        private static ImmutableArray<T> Items<T, TContext>(
+            JsonElement items, string pointer, TContext context, Func<JsonElement, string, TContext, T> read)
         {
             var builder = ImmutableArray.CreateBuilder<T>(items.GetArrayLength());
             var index = 0;
             foreach (var item in items.EnumerateArray())
             {
-                builder.Add(read(item, pointer + "/" + PortableServiceReader.Index(index++)));
+                builder.Add(read(item, pointer + "/" + PortableServiceReader.Index(index++), context));
             }
 
             return builder.MoveToImmutable();
@@ -1427,9 +1475,7 @@ internal static class PortableServiceReader
         {
             var target = Enum<ScheduleTargetKind>(schedule.GetProperty("target"));
             var key = Key(schedule.GetProperty("job"));
-            var output = target == ScheduleTargetKind.Workflow
-                ? (this.workflows.TryGetValue(key, out var workflow) ? workflow.GetProperty("stateSchema").GetString()! : string.Empty)
-                : (this.jobs.TryGetValue(key, out var job) ? job.GetProperty("inputSchema").GetString()! : string.Empty);
+            var output = this.ResolveScheduleOutputSchema(target, key);
             return new ScheduleDefinition(
                 schedule.GetProperty("key").GetString()!,
                 schedule.GetProperty("generation").GetInt64(),
@@ -1442,6 +1488,20 @@ internal static class PortableServiceReader
             {
                 Target = target,
             };
+        }
+
+        private string ResolveScheduleOutputSchema(ScheduleTargetKind target, VersionedKey key)
+        {
+            if (target == ScheduleTargetKind.Workflow)
+            {
+                return this.workflows.TryGetValue(key, out var workflow)
+                    ? workflow.GetProperty("stateSchema").GetString() ?? string.Empty
+                    : string.Empty;
+            }
+
+            return this.jobs.TryGetValue(key, out var job)
+                ? job.GetProperty("inputSchema").GetString() ?? string.Empty
+                : string.Empty;
         }
 
         private static CadenceDefinition Cadence(JsonElement cadence)
@@ -1477,7 +1537,8 @@ internal static class PortableServiceReader
         private WorkflowDefinition Workflow(JsonElement workflow, string pointer)
         {
             var state = workflow.GetProperty("stateSchema").GetString()!;
-            var nodes = Items(workflow.GetProperty("steps"), pointer + "/steps", (step, at) => this.Node(step, at, state));
+            var nodes = Items(workflow.GetProperty("steps"), pointer + "/steps", (reader: this, state),
+                static (step, at, context) => context.reader.Node(step, at, context.state));
             return new WorkflowDefinition(Key(workflow.GetProperty("key")), state, workflow.GetProperty("entry").GetString(), nodes)
             {
                 Migrations = workflow.TryGetProperty("migrations", out var migrations)
@@ -1498,7 +1559,8 @@ internal static class PortableServiceReader
             var result = hasJob ? job.GetProperty("resultSchema").GetString()! : string.Empty;
             var payload = step.TryGetProperty("signal", out var signal) ? signal.GetProperty("payloadSchema").GetString()! : string.Empty;
             var edges = step.TryGetProperty("routes", out var routes)
-                ? Items(routes, pointer + "/routes", (route, at) => Edge(route, at, state, result, payload))
+                ? Items(routes, pointer + "/routes", (state, result, payload),
+                    static (route, at, context) => Edge(route, at, context.state, context.result, context.payload))
                 : [];
             var function = kind switch
             {
@@ -1619,11 +1681,13 @@ internal static class PortableServiceReader
         {
             foreach (var member in new[] { "domainName", "objectTypeName", "actionName" })
             {
-                if (string.IsNullOrWhiteSpace(action.GetProperty(member).GetString()))
+                if (!string.IsNullOrWhiteSpace(action.GetProperty(member).GetString()))
                 {
-                    this.Fault ??= PortableServiceReader.Fault("BF103", pointer + "/" + member, "The name requires a character that is not white space.");
-                    return null;
+                    continue;
                 }
+
+                this.Fault ??= PortableServiceReader.Fault("BF103", pointer + "/" + member, "The name requires a character that is not white space.");
+                return null;
             }
 
             return new WorkflowActionReference(

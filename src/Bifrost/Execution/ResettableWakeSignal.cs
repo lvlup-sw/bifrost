@@ -85,17 +85,8 @@ internal sealed class ResettableWakeSignal : IValueTaskSource
         registrationToDispose.Dispose();
         lock (this.gate)
         {
-            try
-            {
-                this.core.GetResult(token);
-            }
-            finally
-            {
-                if (token == this.core.Version)
-                {
-                    this.armed = false;
-                }
-            }
+            using var disarm = new DisarmScope(this, token);
+            this.core.GetResult(token);
         }
     }
 
@@ -109,15 +100,10 @@ internal sealed class ResettableWakeSignal : IValueTaskSource
         short version;
         lock (this.gate)
         {
-            if (expectedEpoch is { } observed)
-            {
-                if (this.epoch != observed || this.signaled)
-                {
-                    this.signaled = false;
-                    return ValueTask.CompletedTask;
-                }
-            }
-            else if (this.signaled)
+            bool alreadySatisfied = expectedEpoch is { } observed
+                ? this.epoch != observed || this.signaled
+                : this.signaled;
+            if (alreadySatisfied)
             {
                 this.signaled = false;
                 return ValueTask.CompletedTask;
@@ -138,36 +124,34 @@ internal sealed class ResettableWakeSignal : IValueTaskSource
 
         if (cancellationToken.CanBeCanceled)
         {
-            var registration = cancellationToken.UnsafeRegister(
-                static (state, ct) =>
-                {
-                    if (state is ResettableWakeSignal signal)
-                    {
-                        signal.TryCancelArmed(ct);
-                    }
-                },
-                this);
-            bool disposeNow;
-            lock (this.gate)
-            {
-                if (this.waiting && this.core.Version == version)
-                {
-                    this.cancellationRegistration = registration;
-                    disposeNow = false;
-                }
-                else
-                {
-                    disposeNow = true;
-                }
-            }
-
-            if (disposeNow)
-            {
-                DisposeRegistration(registration);
-            }
+            this.RegisterCancellation(cancellationToken, version);
         }
 
         return new ValueTask(this, version);
+    }
+
+    private void RegisterCancellation(CancellationToken cancellationToken, short version)
+    {
+        this.AttachRegistration(cancellationToken.UnsafeRegister(
+            static (state, ct) => ((ResettableWakeSignal)state!).TryCancelArmed(ct), this), version);
+    }
+
+    private void AttachRegistration(CancellationTokenRegistration registration, short version)
+    {
+        bool disposeNow;
+        lock (this.gate)
+        {
+            disposeNow = !this.waiting || this.core.Version != version;
+            if (!disposeNow)
+            {
+                this.cancellationRegistration = registration;
+            }
+        }
+
+        if (disposeNow)
+        {
+            DisposeRegistration(registration);
+        }
     }
 
     private static void DisposeRegistration(CancellationTokenRegistration registration) =>
@@ -184,6 +168,19 @@ internal sealed class ResettableWakeSignal : IValueTaskSource
 
             this.waiting = false;
             this.core.SetException(new OperationCanceledException(cancellationToken));
+        }
+    }
+
+    [Bifrost.Conventions.MustScopeResource]
+    [Bifrost.Conventions.ResourcePrimitive]
+    private readonly struct DisarmScope(ResettableWakeSignal owner, short token) : IDisposable
+    {
+        public void Dispose()
+        {
+            if (token == owner.core.Version)
+            {
+                owner.armed = false;
+            }
         }
     }
 }

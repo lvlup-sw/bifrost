@@ -6,6 +6,7 @@
 
 using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
+using Bifrost.Concurrency;
 using Bifrost.Services.Compilation;
 
 namespace Bifrost.Execution.Portable;
@@ -45,7 +46,8 @@ internal sealed class PortableProgramCache
 
     private const int Evicted = int.MinValue;
 
-    private static readonly Counter<long> EvictionCounter = new Meter("Bifrost.Dispatch.PostgreSql").CreateCounter<long>(EvictionsName, "{program}");
+    private static readonly Counter<long> EvictionCounter = ProcessLifetime.Own(new Meter("Bifrost.Dispatch.PostgreSql"))
+        .Value.CreateCounter<long>(EvictionsName, "{program}");
 
     private readonly ConcurrentDictionary<PortableProgramKey, Entry> entries = new();
     private readonly List<Entry> admitted = [];
@@ -265,17 +267,7 @@ internal sealed class PortableProgramCache
                 return;
             }
 
-            Entry? oldest = null;
-            foreach (var candidate in this.admitted)
-            {
-                bool inScope = tenant is null || string.Equals(candidate.Key.Tenant, tenant, StringComparison.Ordinal);
-                if (inScope && Volatile.Read(ref candidate.Pins) == 0 && (oldest is null || candidate.Stamp < oldest.Stamp
-                    || (candidate.Stamp == oldest.Stamp && candidate.Order < oldest.Order)))
-                {
-                    oldest = candidate;
-                }
-            }
-
+            Entry? oldest = this.FindOldestUnpinnedEntry(tenant);
             if (oldest is null)
             {
                 return;
@@ -300,6 +292,23 @@ internal sealed class PortableProgramCache
                 this.tenantBytes[oldest.Key.Tenant] = remaining;
             }
         }
+    }
+
+    private Entry? FindOldestUnpinnedEntry(string? tenant)
+    {
+        Entry? oldest = null;
+        foreach (var candidate in this.admitted)
+        {
+            bool inScope = tenant is null || string.Equals(candidate.Key.Tenant, tenant, StringComparison.Ordinal);
+            if (inScope
+                && Volatile.Read(ref candidate.Pins) == 0
+                && (oldest is null || candidate.Stamp < oldest.Stamp || (candidate.Stamp == oldest.Stamp && candidate.Order < oldest.Order)))
+            {
+                oldest = candidate;
+            }
+        }
+
+        return oldest;
     }
 
     /// <summary>A hold on a cached program. While it is held, the entry is not evicted.</summary>

@@ -3,6 +3,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
+using Bifrost.Collections;
 using Bifrost.Services.Routes;
 using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
@@ -25,7 +26,7 @@ public static class BifrostRegistration
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(serializers);
         services.TryAddScoped<IJobStartTransport, ScopedJobTransport>();
-        services.TryAddScoped<IJobClient>(provider => new JobClient(provider.GetRequiredService<IJobStartTransport>(), serializers));
+        services.TryAddScoped<IJobClient>(ServiceFactory.Bind(serializers, static (provider, serializers) => new JobClient(provider.GetRequiredService<IJobStartTransport>(), serializers)));
         return services;
     }
 
@@ -177,21 +178,22 @@ public sealed class BifrostServiceBuilder
             this.defaultPrincipal = this.Services.Last(item => !item.IsKeyedService && item.ServiceType == typeof(RemoteJobPrincipal));
         }
 
-        LocalExecutionRegistration.AddLocalExecution(this.Services, this.Service, this.Service.Worker, provider =>
+        LocalExecutionRegistration.AddLocalExecution(this.Services, this.Service, this.Service.Worker, ServiceFactory.Bind((owner: this, capabilities), static (provider, state) =>
         {
-            InProcessJobAccess.Validate(this.Services);
-            var worker = new WorkerBindings(this.Service.Worker, this.Service.Worker.Header.GraphDigest, capabilities);
+            var (owner, capabilities) = state;
+            InProcessJobAccess.Validate(owner.Services);
+            var worker = new WorkerBindings(owner.Service.Worker, owner.Service.Worker.Header.GraphDigest, capabilities);
             var scopes = provider.GetRequiredService<IServiceScopeFactory>();
-            foreach (var binding in this.Freeze().Values)
+            foreach (var binding in owner.Freeze().Values)
             {
                 binding.Bind(worker, scopes);
             }
 
             return worker.Build();
-        }, limitsByPool, capabilities, options.Schedules, [], options.Source ?? HostConfigurationSource.Unspecified, receipts.Lifetime,
+        }), limitsByPool, capabilities, options.Schedules, [], options.Source ?? HostConfigurationSource.Unspecified, receipts.Lifetime,
             this.Serializers);
-        this.Services.AddSingleton(provider => new LocalStartLedger(this.Freeze(), receipts, provider.GetRequiredService<LocalDispatcher>(),
-            provider.GetService<TimeProvider>() ?? TimeProvider.System));
+        this.Services.AddSingleton(ServiceFactory.Bind((owner: this, receipts), static (provider, state) => new LocalStartLedger(state.owner.Freeze(), state.receipts, provider.GetRequiredService<LocalDispatcher>(),
+            provider.GetService<TimeProvider>() ?? TimeProvider.System)));
         this.Services.AddScoped<LocalStandaloneJobs>();
         this.Services.AddScoped<IStandaloneJobStore>(p => p.GetRequiredService<LocalStandaloneJobs>());
         this.Services.AddBifrostJobClient(this.Serializers);
@@ -260,7 +262,7 @@ public sealed class BifrostServiceBuilder
 
         var children = this.Service.Transitions.SelectMany(table => table.Nodes.Values)
             .Where(node => node.Subworkflow is not null).Select(node => node.Subworkflow!.Workflow).ToHashSet();
-        if (this.Service.Transitions.Any(table => children.Contains(table.Key) && table.Nodes.Values.Any(node => node.Compensation is not null)))
+        if (this.Service.Transitions.Any(children, static (children, table) => children.Contains(table.Key) && table.Nodes.Values.Any(node => node.Compensation is not null)))
         {
             throw new InvalidOperationException("A child workflow with compensation requires a durable host.");
         }
@@ -269,8 +271,8 @@ public sealed class BifrostServiceBuilder
         signals.Validate();
         LocalExecutionRegistration.DrainWorkflowsBeforeDispatcher(this.Services);
         this.Services.AddScoped<IWorkflowRunAccess, TAccess>();
-        this.Services.AddSingleton(provider => new LocalWorkflowRegistry(this.Service, this.Serializers, bindings, signals,
-            this.workflowJobs, provider.GetRequiredService<LocalDispatcher>(), provider.GetService<TimeProvider>() ?? TimeProvider.System, capacity));
+        this.Services.AddSingleton(ServiceFactory.Bind((owner: this, bindings, capacity, signals), static (provider, state) => new LocalWorkflowRegistry(state.owner.Service, state.owner.Serializers, state.bindings, state.signals,
+            state.owner.workflowJobs, provider.GetRequiredService<LocalDispatcher>(), provider.GetService<TimeProvider>() ?? TimeProvider.System, state.capacity)));
         this.Services.AddScoped<IWorkflowRunClient, LocalWorkflowClient>();
         return this;
     }
@@ -325,13 +327,13 @@ public sealed class BifrostServiceBuilder
             throw new ArgumentOutOfRangeException(nameof(workClass));
         }
 
-        var declaration = this.Service.Worker.Jobs.SingleOrDefault(item => item.Key.Name == job.Key.Job && item.Key.Version == job.Key.Version);
+        var declaration = this.Service.Worker.Jobs.SingleOrDefault(job, static (job, item) => item.Key.Name == job.Key.Job && item.Key.Version == job.Key.Version);
         if (job.Key.Service != this.Service.Graph.ServiceKey || declaration?.InputSchema != job.InputSchema || declaration.ResultSchema != job.ResultSchema)
         {
             throw new ArgumentException("The handle does not match a job and both schemas in the service declaration.", nameof(job));
         }
 
-        var route = this.Service.Dispatcher.Jobs.Single(item => item.Key == declaration.Key);
+        var route = this.Service.Dispatcher.Jobs.Single(declaration, static (declaration, item) => item.Key == declaration.Key);
         if (retry is { MaximumAttempts: > 1 } && route.Recovery != JobRecovery.Idempotent)
         {
             throw new ArgumentException("Multiple local attempts require an explicitly idempotent job.", nameof(retry));
@@ -386,17 +388,21 @@ public static partial class LocalExecutionRegistration
         for (int index = 0; index < services.Count; index++)
         {
             var descriptor = services[index];
-            if (!descriptor.IsKeyedService && descriptor.ServiceType == typeof(IHostedService) &&
-                descriptor.ImplementationFactory is Func<IServiceProvider, LocalStartup> create)
+            if (!(!descriptor.IsKeyedService && descriptor.ServiceType == typeof(IHostedService) &&
+                descriptor.ImplementationFactory is Func<IServiceProvider, LocalStartup> create))
             {
-                services[index] = ServiceDescriptor.Singleton<IHostedService>(provider =>
-                    new WorkflowStartup(create(provider), provider));
-                return;
+                continue;
             }
+
+            services[index] = CreateWorkflowStartupDescriptor(create);
+            return;
         }
 
         throw new InvalidOperationException("Local workflow shutdown requires the local dispatcher lifecycle.");
     }
+
+    private static ServiceDescriptor CreateWorkflowStartupDescriptor(Func<IServiceProvider, LocalStartup> create) =>
+        ServiceDescriptor.Singleton<IHostedService>(ServiceFactory.Bind(create, static (provider, create) => new WorkflowStartup(create(provider), provider)));
 
     private sealed class WorkflowStartup(LocalStartup dispatcher, IServiceProvider services) : IHostedLifecycleService
     {
@@ -408,20 +414,21 @@ public static partial class LocalExecutionRegistration
 
         public async Task StoppingAsync(CancellationToken cancellationToken)
         {
-            try
-            {
-                var registry = services.GetRequiredService<LocalWorkflowRegistry>();
-                await registry.DisposeAsync().AsTask().WaitAsync(cancellationToken);
-            }
-            finally
-            {
-                await dispatcher.StoppingAsync(cancellationToken);
-            }
+            await using var stopScope = new DispatcherStoppingScope(dispatcher, cancellationToken);
+            var registry = services.GetRequiredService<LocalWorkflowRegistry>();
+            await registry.DisposeAsync().AsTask().WaitAsync(cancellationToken);
         }
 
         public Task StopAsync(CancellationToken cancellationToken) => dispatcher.StopAsync(cancellationToken);
 
         public Task StoppedAsync(CancellationToken cancellationToken) => dispatcher.StoppedAsync(cancellationToken);
+
+        [Bifrost.Conventions.MustScopeResource]
+        [Bifrost.Conventions.ResourcePrimitive]
+        private readonly struct DispatcherStoppingScope(LocalStartup dispatcher, CancellationToken cancellationToken) : IAsyncDisposable
+        {
+            public ValueTask DisposeAsync() => new(dispatcher.StoppingAsync(cancellationToken));
+        }
     }
 }
 

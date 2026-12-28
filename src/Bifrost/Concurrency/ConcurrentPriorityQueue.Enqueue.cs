@@ -219,33 +219,9 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         bool adaptive = _adaptiveStickiness;
         int stickiness = _stickiness;
 
-        if (!initialAttemptMissed)
+        if (!initialAttemptMissed && TryInitialPushAttempt(handle, ref mask, element, priority, lazy, adaptive, stickiness, useLocality))
         {
-            int firstIdx = SelectInitialEnqueueIndex(handle, mask, stickiness, adaptive, useLocality);
-            if (lazy ? TryPushStripe(firstIdx, element, priority) : TryPushEagerStripe(firstIdx, element, priority))
-            {
-                if (adaptive)
-                {
-                    handle.OnAdaptiveEnqueueFirstTrySucceeded();
-                }
-
-                return true;
-            }
-
-            if (adaptive)
-            {
-                handle.OnAdaptiveEnqueueContended(IsAtStripeCeiling(mask));
-            }
-            else if (stickiness > 1)
-            {
-                handle.ResetStickyEnqueue();
-            }
-
-            if (_isElastic)
-            {
-                RecordElasticContention();
-                mask = Volatile.Read(ref _enqueueStripeMask);
-            }
+            return true;
         }
 
         int misses = 1;
@@ -256,34 +232,73 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 : handle.NextStickyIndex(mask, stickiness);
             if (lazy ? TryPushStripe(idx, element, priority) : TryPushEagerStripe(idx, element, priority))
             {
-                if (adaptive && handle.HasActiveAdaptiveEnqueue)
-                {
-                    handle.OnAdaptiveEnqueueRetrySucceeded(idx, mask);
-                }
-
-                return true;
+                return CompleteRetryPushAttempt(handle, idx, mask, adaptive);
             }
 
-            if (adaptive)
-            {
-                handle.OnAdaptiveEnqueueContended(IsAtStripeCeiling(mask));
-            }
-            else if (stickiness > 1)
-            {
-                handle.ResetStickyEnqueue();
-            }
-
-            if (_isElastic)
-            {
-                RecordElasticContention();
-                mask = Volatile.Read(ref _enqueueStripeMask);
-            }
-
+            RecordEnqueueAttemptMiss(handle, ref mask, adaptive, stickiness);
             if ((++misses & 3) == 0)
             {
                 Thread.SpinWait(1);
             }
         }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private bool TryInitialPushAttempt(
+        ThreadHandle handle,
+        ref int mask,
+        TElement element,
+        TPriority priority,
+        bool lazy,
+        bool adaptive,
+        int stickiness,
+        bool useLocality)
+    {
+        int firstIdx = SelectInitialEnqueueIndex(handle, mask, stickiness, adaptive, useLocality);
+        if (lazy ? TryPushStripe(firstIdx, element, priority) : TryPushEagerStripe(firstIdx, element, priority))
+        {
+            if (adaptive)
+            {
+                handle.OnAdaptiveEnqueueFirstTrySucceeded();
+            }
+
+            return true;
+        }
+
+        RecordEnqueueAttemptMiss(handle, ref mask, adaptive, stickiness);
+        return false;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static bool CompleteRetryPushAttempt(ThreadHandle handle, int idx, int mask, bool adaptive)
+    {
+        if (adaptive && handle.HasActiveAdaptiveEnqueue)
+        {
+            handle.OnAdaptiveEnqueueRetrySucceeded(idx, mask);
+        }
+
+        return true;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private void RecordEnqueueAttemptMiss(ThreadHandle handle, ref int mask, bool adaptive, int stickiness)
+    {
+        if (adaptive)
+        {
+            handle.OnAdaptiveEnqueueContended(IsAtStripeCeiling(mask));
+        }
+        else if (stickiness > 1)
+        {
+            handle.ResetStickyEnqueue();
+        }
+
+        if (!_isElastic)
+        {
+            return;
+        }
+
+        RecordElasticContention();
+        mask = Volatile.Read(ref _enqueueStripeMask);
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]

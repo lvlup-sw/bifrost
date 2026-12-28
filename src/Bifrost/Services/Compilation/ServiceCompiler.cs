@@ -4,7 +4,6 @@
 // </copyright>
 // =============================================================================
 
-using System.Buffers;
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Text;
@@ -137,30 +136,33 @@ public static class ServiceCompiler
             return null;
         }
 
-        var buffer = ArrayPool<byte>.Shared.Rent(length);
-        try
-        {
-            StrictUtf8.GetBytes(json, 0, json.Length, buffer, 0);
-            var bytes = buffer.AsSpan(0, length);
-            var (fault, portable) = CanonicalGraphJson.Header.Probe(bytes).Match(
-                legacy: static _ => ((CompilerDiagnostic?)null, false),
-                portable: static _ => ((CompilerDiagnostic?)null, true),
-                unsupportedFormat: static (version, at) => ((CompilerDiagnostic?)new("BF102", "formatVersion", $"Unsupported service graph format version {version.ToString(CultureInfo.InvariantCulture)}.")
-                {
-                    Source = new(null, at.Line, at.Column, "/formatVersion"),
-                }, false),
-                unsupportedFeature: static (feature, index, at) => ((CompilerDiagnostic?)new("BF102", "features", $"Unsupported service graph feature '{GraphValidator.DisplayId(feature)}'.")
-                {
-                    Source = new(null, at.Line, at.Column, $"/features/{index.ToString(CultureInfo.InvariantCulture)}"),
-                }, false),
-                undetermined: static () => ((CompilerDiagnostic?)null, false));
-            diagnostic = fault;
-            return portable ? ReadPortableDocument(bytes, programs, out diagnostic) : null;
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(buffer);
-        }
+#if !BIFROST_ANALYZER
+        using var lease = Bifrost.Buffers.PooledArrayLease<byte>.Rent(length);
+        StrictUtf8.GetBytes(json, 0, json.Length, lease.RawArray, 0);
+        return ProbeHeaderBytes(lease.Span, programs, out diagnostic);
+#else
+        var buffer = new byte[length];
+        StrictUtf8.GetBytes(json, 0, json.Length, buffer, 0);
+        return ProbeHeaderBytes(buffer.AsSpan(), programs, out diagnostic);
+#endif
+    }
+
+    private static ServiceDefinition? ProbeHeaderBytes(ReadOnlySpan<byte> bytes, Func<string, string?>? programs, out CompilerDiagnostic? diagnostic)
+    {
+        var (fault, portable) = CanonicalGraphJson.Header.Probe(bytes).Match(
+            legacy: static _ => ((CompilerDiagnostic?)null, false),
+            portable: static _ => ((CompilerDiagnostic?)null, true),
+            unsupportedFormat: static (version, at) => ((CompilerDiagnostic?)new("BF102", "formatVersion", $"Unsupported service graph format version {version.ToString(CultureInfo.InvariantCulture)}.")
+            {
+                Source = new(null, at.Line, at.Column, "/formatVersion"),
+            }, false),
+            unsupportedFeature: static (feature, index, at) => ((CompilerDiagnostic?)new("BF102", "features", $"Unsupported service graph feature '{GraphValidator.DisplayId(feature)}'.")
+            {
+                Source = new(null, at.Line, at.Column, $"/features/{index.ToString(CultureInfo.InvariantCulture)}"),
+            }, false),
+            undetermined: static () => ((CompilerDiagnostic?)null, false));
+        diagnostic = fault;
+        return portable ? ReadPortableDocument(bytes, programs, out diagnostic) : null;
     }
 
     /// <summary>Canonicalizes a format 4 declaration and reads its canonical text.</summary>
@@ -320,63 +322,92 @@ public static class ServiceCompiler
     {
         foreach (var reference in graph.Imports)
         {
-            var path = $"imports/{reference.Key.Name}:{reference.Key.Version}";
-            if (resolved.TryGetValue(reference.Key, out var known))
-            {
-                if (!StringComparer.Ordinal.Equals(reference.Digest, known.Digest))
-                {
-                    diagnostics.Add(new("BF110", path, "The module was already resolved with a different digest."));
-                }
+            ResolveImportReference(reference, modules, resolved, visiting, diagnostics);
+        }
+    }
 
-                continue;
+    private static void ResolveImportReference(
+        ModuleReference reference,
+        IReadOnlyDictionary<VersionedKey, ServiceDefinition>? modules,
+        Dictionary<VersionedKey, ResolvedModule> resolved,
+        HashSet<VersionedKey> visiting,
+        List<CompilerDiagnostic> diagnostics)
+    {
+        var path = $"imports/{reference.Key.Name}:{reference.Key.Version}";
+        if (resolved.TryGetValue(reference.Key, out var known))
+        {
+            if (!StringComparer.Ordinal.Equals(reference.Digest, known.Digest))
+            {
+                diagnostics.Add(new("BF110", path, "The module was already resolved with a different digest."));
             }
 
-            if (!visiting.Add(reference.Key))
-            {
-                diagnostics.Add(new("BF110", path, "The module import graph contains a cycle."));
-                continue;
-            }
+            return;
+        }
 
-            if (modules is null || !modules.TryGetValue(reference.Key, out var module))
-            {
-                diagnostics.Add(new("BF110", path, "The versioned module is unavailable."));
-            }
-            else if (module.FormatVersion == CanonicalGraphJson.PortableFormatVersion && !IsReadFromItsSource(module))
-            {
-                diagnostics.Add(new("BF110", path, "A format 4 module must be supplied as read from its canonical JSON document."));
-            }
-            else
-            {
-                var portable = module.FormatVersion == CanonicalGraphJson.PortableFormatVersion;
-                var normalized = portable ? module : GraphValidator.Normalize(module);
-                var moduleErrors = new List<CompilerDiagnostic>();
-                GraphValidator.Validate(normalized, moduleErrors);
-                if (portable && PortableCostModel.Check(normalized) is { } limit)
-                {
-                    moduleErrors.Add(limit);
-                }
+        if (!visiting.Add(reference.Key))
+        {
+            diagnostics.Add(new("BF110", path, "The module import graph contains a cycle."));
+            return;
+        }
 
-                if (moduleErrors.Count > 0)
-                {
-                    diagnostics.AddRange(moduleErrors.Select(error => error with { Path = $"{path}/{error.Path}" }));
-                }
-                else
-                {
-                    var digest = portable ? PortableDigest(normalized.PortableSource!) : ComputeDigest(normalized);
-                    if (!StringComparer.Ordinal.Equals(reference.Key.Name, normalized.ServiceKey) ||
-                        !StringComparer.Ordinal.Equals(reference.Digest, digest))
-                    {
-                        diagnostics.Add(new("BF110", path, "The imported module key and digest must match the supplied graph."));
-                    }
-                    else
-                    {
-                        ResolveImports(normalized, modules, resolved, visiting, diagnostics);
-                        resolved.Add(reference.Key, new(reference.Key, digest, normalized));
-                    }
-                }
-            }
+        ResolveUnvisitedImport(reference, path, modules, resolved, visiting, diagnostics);
+        visiting.Remove(reference.Key);
+    }
 
-            visiting.Remove(reference.Key);
+    private static void ResolveUnvisitedImport(
+        ModuleReference reference,
+        string path,
+        IReadOnlyDictionary<VersionedKey, ServiceDefinition>? modules,
+        Dictionary<VersionedKey, ResolvedModule> resolved,
+        HashSet<VersionedKey> visiting,
+        List<CompilerDiagnostic> diagnostics)
+    {
+        if (modules is null || !modules.TryGetValue(reference.Key, out var module))
+        {
+            diagnostics.Add(new("BF110", path, "The versioned module is unavailable."));
+            return;
+        }
+
+        if (module.FormatVersion == CanonicalGraphJson.PortableFormatVersion && !IsReadFromItsSource(module))
+        {
+            diagnostics.Add(new("BF110", path, "A format 4 module must be supplied as read from its canonical JSON document."));
+            return;
+        }
+
+        var portable = module.FormatVersion == CanonicalGraphJson.PortableFormatVersion;
+        var normalized = portable ? module : GraphValidator.Normalize(module);
+        var moduleErrors = new List<CompilerDiagnostic>();
+        GraphValidator.Validate(normalized, moduleErrors);
+        if (portable && PortableCostModel.Check(normalized) is { } limit)
+        {
+            moduleErrors.Add(limit);
+        }
+
+        if (moduleErrors.Count > 0)
+        {
+            AppendPrefixedErrors(diagnostics, moduleErrors, path);
+            return;
+        }
+
+        var source = normalized.PortableSource;
+        var digest = portable && source is not null ? PortableDigest(source) : ComputeDigest(normalized);
+        if (!StringComparer.Ordinal.Equals(reference.Key.Name, normalized.ServiceKey) ||
+            !StringComparer.Ordinal.Equals(reference.Digest, digest))
+        {
+            diagnostics.Add(new("BF110", path, "The imported module key and digest must match the supplied graph."));
+            return;
+        }
+
+        ResolveImports(normalized, modules, resolved, visiting, diagnostics);
+        resolved.Add(reference.Key, new(reference.Key, digest, normalized));
+    }
+
+    private static void AppendPrefixedErrors(List<CompilerDiagnostic> diagnostics, List<CompilerDiagnostic> moduleErrors, string path)
+    {
+        for (var i = 0; i < moduleErrors.Count; i++)
+        {
+            var error = moduleErrors[i];
+            diagnostics.Add(error with { Path = $"{path}/{error.Path}" });
         }
     }
 }

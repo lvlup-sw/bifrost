@@ -98,15 +98,19 @@ internal static partial class GraphValidator
         var jobs = NormalizeSorted(graph.Jobs, CompareJobs, out var jobsChanged);
         for (int i = 0; i < jobs.Length; i++)
         {
-            if (jobs[i] is { OperationDependencies.IsDefaultOrEmpty: false } job)
+            if (jobs[i] is not { OperationDependencies.IsDefaultOrEmpty: false } job)
             {
-                var names = NormalizeSorted(job.OperationDependencies, CompareStrings, out var changed);
-                if (changed)
-                {
-                    jobs = jobs.SetItem(i, job with { OperationDependencies = names });
-                    jobsChanged = true;
-                }
+                continue;
             }
+
+            var names = NormalizeSorted(job.OperationDependencies, CompareStrings, out var changed);
+            if (!changed)
+            {
+                continue;
+            }
+
+            jobs = jobs.SetItem(i, job with { OperationDependencies = names });
+            jobsChanged = true;
         }
 
         var workflows = NormalizeWorkflows(graph.Workflows, effectiveNorm, out var workflowsChanged);
@@ -137,49 +141,7 @@ internal static partial class GraphValidator
 
     internal static void Validate(ServiceDefinition graph, List<CompilerDiagnostic> errors)
     {
-        var emits = false;
-#if NET11_0_OR_GREATER
-    workflowScan:
-        foreach (var flow in graph.Workflows)
-        {
-            if (flow is null)
-            {
-                continue;
-            }
-
-            foreach (var node in Items(flow.Nodes))
-            {
-                if (node?.Emit is not null)
-                {
-                    emits = true;
-                    break workflowScan;
-                }
-            }
-        }
-#else
-        foreach (var flow in graph.Workflows)
-        {
-            if (flow is null)
-            {
-                continue;
-            }
-
-            foreach (var node in Items(flow.Nodes))
-            {
-                if (node?.Emit is not null)
-                {
-                    emits = true;
-                    break;
-                }
-            }
-
-            if (emits)
-            {
-                break;
-            }
-        }
-#endif
-
+        var emits = HasAnyEmission(graph.Workflows);
         var portable = graph.FormatVersion == CanonicalGraphJson.PortableFormatVersion;
         if (!portable && graph.FormatVersion != (emits ? 2 : 1))
         {
@@ -213,37 +175,7 @@ internal static partial class GraphValidator
 
         if (emits)
         {
-            var nonCoordinatorHasTerminalCap = ContainsString(graph.RequiredCapabilities, TerminalEmission.Capability);
-            var coordinatorHasTerminalCap = false;
-            foreach (var role in graph.RoleContracts)
-            {
-                if (role is null)
-                {
-                    continue;
-                }
-
-                if (role.Role == ServiceRole.Coordinator)
-                {
-                    if (ContainsString(Items(role.RequiredCapabilities), TerminalEmission.Capability))
-                    {
-                        coordinatorHasTerminalCap = true;
-                    }
-                }
-                else if (ContainsString(Items(role.RequiredCapabilities), TerminalEmission.Capability))
-                {
-                    nonCoordinatorHasTerminalCap = true;
-                }
-            }
-
-            if (nonCoordinatorHasTerminalCap)
-            {
-                Add(errors, "BF102", "capabilities", "The terminal capability belongs to an emitting coordinator.");
-            }
-
-            if (!coordinatorHasTerminalCap && !portable)
-            {
-                Add(errors, "BF102", "roles/Coordinator", "An emitting graph requires the PostgreSQL terminal emission capability.");
-            }
+            ValidateTerminalEmissionCapabilities(graph, portable, errors);
         }
 
         foreach (var role in graph.RoleContracts)
@@ -287,6 +219,64 @@ internal static partial class GraphValidator
         ValidateBindingIds(graph, errors);
     }
 
+    private static bool HasAnyEmission(ImmutableArray<WorkflowDefinition> workflows)
+    {
+        foreach (var flow in workflows)
+        {
+            if (flow is not null && HasWorkflowEmission(Items(flow.Nodes)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasWorkflowEmission(ImmutableArray<NodeDefinition> nodes)
+    {
+        for (var i = 0; i < nodes.Length; i++)
+        {
+            if (nodes[i]?.Emit is not null)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static void ValidateTerminalEmissionCapabilities(ServiceDefinition graph, bool portable, List<CompilerDiagnostic> errors)
+    {
+        var nonCoordinatorHasTerminalCap = ContainsString(graph.RequiredCapabilities, TerminalEmission.Capability);
+        var coordinatorHasTerminalCap = false;
+        foreach (var role in graph.RoleContracts)
+        {
+            if (role is null || !ContainsString(Items(role.RequiredCapabilities), TerminalEmission.Capability))
+            {
+                continue;
+            }
+
+            if (role.Role == ServiceRole.Coordinator)
+            {
+                coordinatorHasTerminalCap = true;
+            }
+            else
+            {
+                nonCoordinatorHasTerminalCap = true;
+            }
+        }
+
+        if (nonCoordinatorHasTerminalCap)
+        {
+            Add(errors, "BF102", "capabilities", "The terminal capability belongs to an emitting coordinator.");
+        }
+
+        if (!coordinatorHasTerminalCap && !portable)
+        {
+            Add(errors, "BF102", "roles/Coordinator", "An emitting graph requires the PostgreSQL terminal emission capability.");
+        }
+    }
+
     /// <summary>
     /// Checks the members that only format 4 has. This host supports no feature. Each pinned schema has a unique
     /// identifier and the digest of its shape, and each run migration continues at a node of its workflow.
@@ -319,20 +309,37 @@ internal static partial class GraphValidator
 
         foreach (var workflow in Items(graph.Workflows))
         {
-            if (workflow is null)
+            if (workflow is not null)
             {
-                continue;
-            }
-
-            foreach (var migration in Items(workflow.Migrations))
-            {
-                if (migration is null || !Items(workflow.Nodes).Any(node => StringComparer.Ordinal.Equals(node?.Key, migration.Target)))
-                {
-                    Add(errors, "BF104", $"workflows/{workflow.Key?.Name}:{workflow.Key?.Version}/migrations/{DisplayId(migration?.Target)}",
-                        "A run migration must continue at a node of its workflow.");
-                }
+                ValidateWorkflowMigrations(workflow, errors);
             }
         }
+    }
+
+    private static void ValidateWorkflowMigrations(WorkflowDefinition workflow, List<CompilerDiagnostic> errors)
+    {
+        var nodes = Items(workflow.Nodes);
+        foreach (var migration in Items(workflow.Migrations))
+        {
+            if (migration is null || !ContainsNodeWithKey(nodes, migration.Target))
+            {
+                Add(errors, "BF104", $"workflows/{workflow.Key?.Name}:{workflow.Key?.Version}/migrations/{DisplayId(migration?.Target)}",
+                    "A run migration must continue at a node of its workflow.");
+            }
+        }
+    }
+
+    private static bool ContainsNodeWithKey(ImmutableArray<NodeDefinition> nodes, string? target)
+    {
+        for (var i = 0; i < nodes.Length; i++)
+        {
+            if (StringComparer.Ordinal.Equals(nodes[i]?.Key, target))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>Computes the digest of a schema shape: the SHA-256 of its RFC 8785 bytes, or null when the text has no canonical form.</summary>
@@ -371,31 +378,36 @@ internal static partial class GraphValidator
         {
             foreach (var node in Items(workflow?.Nodes ?? default))
             {
-                if (node is null)
-                {
-                    continue;
-                }
-
-                bindings.Add(node.Function);
-                bindings.Add(node.Dispatch?.Request);
-                bindings.Add(node.Dispatch?.Operation);
-                bindings.Add(node.Dispatch?.Deadline);
-                bindings.Add(node.Subworkflow?.Input);
-                bindings.Add(node.Subworkflow?.Completion);
-                bindings.Add(node.Compensation?.Function);
-                bindings.Add(node.Compensation?.Dispatch?.Request);
-                bindings.Add(node.Compensation?.Dispatch?.Operation);
-                bindings.Add(node.Compensation?.Dispatch?.Deadline);
-                bindings.Add(node.Compensation?.Dispatch?.OnSuccess);
-                bindings.Add(node.Emit?.Projection);
-                foreach (var edge in Items(node.Edges))
-                {
-                    bindings.Add(edge?.Function);
-                }
+                CollectNodeBindings(node, bindings);
             }
         }
 
         return bindings.OfType<BindingReference>();
+    }
+
+    private static void CollectNodeBindings(NodeDefinition? node, List<BindingReference?> bindings)
+    {
+        if (node is null)
+        {
+            return;
+        }
+
+        bindings.Add(node.Function);
+        bindings.Add(node.Dispatch?.Request);
+        bindings.Add(node.Dispatch?.Operation);
+        bindings.Add(node.Dispatch?.Deadline);
+        bindings.Add(node.Subworkflow?.Input);
+        bindings.Add(node.Subworkflow?.Completion);
+        bindings.Add(node.Compensation?.Function);
+        bindings.Add(node.Compensation?.Dispatch?.Request);
+        bindings.Add(node.Compensation?.Dispatch?.Operation);
+        bindings.Add(node.Compensation?.Dispatch?.Deadline);
+        bindings.Add(node.Compensation?.Dispatch?.OnSuccess);
+        bindings.Add(node.Emit?.Projection);
+        foreach (var edge in Items(node.Edges))
+        {
+            bindings.Add(edge?.Function);
+        }
     }
 
     /// <summary>Returns a sorted copy; non-null Comparison&lt;T?&gt; is safe for Array.Sort on T[].</summary>
@@ -447,19 +459,7 @@ internal static partial class GraphValidator
             return [];
         }
 
-        var needsChange = !IsSorted(source, CompareSchedules);
-        if (!needsChange)
-        {
-            for (var i = 0; i < source.Length; i++)
-            {
-                if (!ReferenceEquals(NormalizeSchedule(source[i], normalization), source[i]))
-                {
-                    needsChange = true;
-                    break;
-                }
-            }
-        }
-
+        var needsChange = !IsSorted(source, CompareSchedules) || AnyScheduleNeedsNormalization(source, normalization);
         if (!needsChange)
         {
             changed = false;
@@ -475,6 +475,19 @@ internal static partial class GraphValidator
         Array.Sort(copy, CompareSchedules);
         changed = true;
         return WrapImmutable(copy);
+    }
+
+    private static bool AnyScheduleNeedsNormalization(ImmutableArray<ScheduleDefinition> source, int normalization)
+    {
+        for (var i = 0; i < source.Length; i++)
+        {
+            if (!ReferenceEquals(NormalizeSchedule(source[i], normalization), source[i]))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     // Keep malformed null entries for the validator to diagnose after normalization.
@@ -511,25 +524,10 @@ internal static partial class GraphValidator
             return [];
         }
 
-        var sorted = IsSorted(source, CompareRoles);
-        if (sorted)
+        if (IsSorted(source, CompareRoles) && AreRoleCapabilitiesSorted(source))
         {
-            var capsClean = true;
-            for (var i = 0; i < source.Length; i++)
-            {
-                var r = source[i];
-                if (r is not null && (r.RequiredCapabilities.IsDefault || !IsSorted(r.RequiredCapabilities, CompareStrings)))
-                {
-                    capsClean = false;
-                    break;
-                }
-            }
-
-            if (capsClean)
-            {
-                changed = false;
-                return source;
-            }
+            changed = false;
+            return source;
         }
 
         var copy = new RoleContractDefinition[source.Length];
@@ -544,6 +542,20 @@ internal static partial class GraphValidator
         Array.Sort(copy, CompareRoles);
         changed = true;
         return WrapImmutable(copy);
+    }
+
+    private static bool AreRoleCapabilitiesSorted(ImmutableArray<RoleContractDefinition> source)
+    {
+        for (var i = 0; i < source.Length; i++)
+        {
+            var r = source[i];
+            if (r is not null && (r.RequiredCapabilities.IsDefault || !IsSorted(r.RequiredCapabilities, CompareStrings)))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static ImmutableArray<WorkflowDefinition> NormalizeWorkflows(
@@ -571,17 +583,19 @@ internal static partial class GraphValidator
         {
             var current = copy is not null ? copy[i] : source[i];
             var normalized = NormalizeWorkflow(current, normalization, out var flowChanged);
-            if (flowChanged)
+            if (!flowChanged)
             {
-                if (copy is null)
-                {
-                    copy = new WorkflowDefinition[count];
-                    source.CopyTo(copy);
-                }
-
-                copy[i] = normalized;
-                anyFlowChanged = true;
+                continue;
             }
+
+            if (copy is null)
+            {
+                copy = new WorkflowDefinition[count];
+                source.CopyTo(copy);
+            }
+
+            copy[i] = normalized;
+            anyFlowChanged = true;
         }
 
         if (copy is null)
@@ -622,17 +636,19 @@ internal static partial class GraphValidator
         {
             var node = copy is not null ? copy[i] : nodes[i];
             var normalized = NormalizeNode(node, normalization, out var nodeChanged);
-            if (nodeChanged)
+            if (!nodeChanged)
             {
-                if (copy is null)
-                {
-                    copy = new NodeDefinition[nodes.Length];
-                    nodes.CopyTo(copy);
-                }
-
-                copy[i] = normalized;
-                anyNodeChanged = true;
+                continue;
             }
+
+            if (copy is null)
+            {
+                copy = new NodeDefinition[nodes.Length];
+                nodes.CopyTo(copy);
+            }
+
+            copy[i] = normalized;
+            anyNodeChanged = true;
         }
 
         if (copy is null)
@@ -747,15 +763,19 @@ internal static partial class GraphValidator
                 Binding1(selector, "pools", DisplayId(key), "tenant", PlatformSchemas.Tenant, input.Length > 0 ? input[0] : string.Empty, errors);
             }
 
-            if (pool.FairnessKey is { } fairness)
+            if (pool.FairnessKey is not { } fairness)
             {
-                var input = Items(fairness.InputSchemas);
-                Binding1(fairness, "pools", DisplayId(key), "fairnessKey", PlatformSchemas.FairnessKey, input.Length > 0 ? input[0] : string.Empty, errors);
+                continue;
             }
+
+            var fairnessInput = Items(fairness.InputSchemas);
+            Binding1(fairness, "pools", DisplayId(key), "fairnessKey", PlatformSchemas.FairnessKey, fairnessInput.Length > 0 ? fairnessInput[0] : string.Empty, errors);
         }
     }
 
-    // Jobs hold the launch permit while requesting their inline dependencies. A cycle can block every worker.
+    /// <summary>
+    /// Jobs hold the launch permit while requesting their inline dependencies; a cycle can block every worker.
+    /// </summary>
     private static void ValidateOperationOrder(IEnumerable<JobDefinition> jobs, List<CompilerDiagnostic> errors)
     {
         var edges = new Dictionary<string, List<string>>(StringComparer.Ordinal);
@@ -765,35 +785,57 @@ internal static partial class GraphValidator
             if (job.Dependency is not { } held || job.OperationDependencies.IsDefaultOrEmpty) continue;
             if (!edges.TryGetValue(held, out var destinations)) edges.Add(held, destinations = []);
             if (!incoming.ContainsKey(held)) incoming.Add(held, 0);
-            foreach (var name in job.OperationDependencies)
-            {
-                if (name is null || name == held) continue;
-                destinations.Add(name);
-                incoming.TryGetValue(name, out var count);
-                incoming[name] = count + 1;
-            }
+            AddOperationDependencyEdges(held, job.OperationDependencies, destinations, incoming);
         }
 
-        var ready = new Queue<string>(incoming.Where(pair => pair.Value == 0).Select(pair => pair.Key));
+        var ready = new Queue<string>();
+        foreach (var pair in incoming)
+        {
+            if (pair.Value == 0) ready.Enqueue(pair.Key);
+        }
+
         int remaining = incoming.Count;
         while (ready.Count != 0)
         {
             --remaining;
             if (!edges.TryGetValue(ready.Dequeue(), out var destinations)) continue;
-            foreach (var name in destinations)
-            {
-                if (--incoming[name] == 0) ready.Enqueue(name);
-            }
+            EnqueueReleasedDestinations(destinations, incoming, ready);
         }
 
         if (remaining != 0)
             Add(errors, "BF127", "jobs", "Launch and operation dependencies must form an acyclic acquisition order.");
     }
 
+    private static void AddOperationDependencyEdges(
+        string held,
+        ImmutableArray<string> operationDependencies,
+        List<string> destinations,
+        Dictionary<string, int> incoming)
+    {
+        foreach (var name in operationDependencies)
+        {
+            if (name is null || name == held) continue;
+            destinations.Add(name);
+            incoming.TryGetValue(name, out var count);
+            incoming[name] = count + 1;
+        }
+    }
+
+    private static void EnqueueReleasedDestinations(
+        List<string> destinations,
+        Dictionary<string, int> incoming,
+        Queue<string> ready)
+    {
+        foreach (var name in destinations)
+        {
+            if (--incoming[name] == 0) ready.Enqueue(name);
+        }
+    }
+
     private static void ValidateJobs(
         Dictionary<VersionedKey, JobDefinition> jobs, Dictionary<string, PoolDefinition> pools, List<CompilerDiagnostic> errors)
     {
-        if (jobs.Values.Any(job => job.Dependency is not null && !job.OperationDependencies.IsDefaultOrEmpty))
+        if (HasAnyInlineOperationDependencies(jobs.Values))
             ValidateOperationOrder(jobs.Values, errors);
 
         foreach (var entry in jobs)
@@ -831,15 +873,10 @@ internal static partial class GraphValidator
                     "Declare a portable key selector, 1–10000 items, 1 ms to 365 days, a positive payload size and 1–1000 attempts.");
             }
 
-            if (!job.OperationDependencies.IsDefault)
+            if (!job.OperationDependencies.IsDefault && !AreValidOperationDependencies(job.OperationDependencies, job.Dependency))
             {
-                var names = job.OperationDependencies;
-                if (names.IsEmpty || names.Any(name => !IsPortableId(name) || name == job.Dependency)
-                    || names.Distinct(StringComparer.Ordinal).Count() != names.Length)
-                {
-                    Add(errors, "BF127", $"jobs/{key.Name}:{key.Version}/operationDependencies",
-                        "Declare unique portable operation dependencies distinct from the launch dependency.");
-                }
+                Add(errors, "BF127", $"jobs/{key.Name}:{key.Version}/operationDependencies",
+                    "Declare unique portable operation dependencies distinct from the launch dependency.");
             }
 
             if (job.Dependency is not null && !IsPortableId(job.Dependency))
@@ -852,6 +889,38 @@ internal static partial class GraphValidator
                 BindingSlow(job.Handler, $"jobs/{key.Name}:{key.Version}/handler", job.ResultSchema, errors, job.InputSchema);
             }
         }
+    }
+
+    private static bool HasAnyInlineOperationDependencies(Dictionary<VersionedKey, JobDefinition>.ValueCollection jobs)
+    {
+        foreach (var job in jobs)
+        {
+            if (job.Dependency is not null && !job.OperationDependencies.IsDefaultOrEmpty)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool AreValidOperationDependencies(ImmutableArray<string> names, string? launchDependency)
+    {
+        if (names.IsEmpty)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < names.Length; i++)
+        {
+            var name = names[i];
+            if (!IsPortableId(name) || name == launchDependency)
+            {
+                return false;
+            }
+        }
+
+        return !HasDuplicateStrings(names);
     }
 
     private static void ValidateSchedules(
@@ -879,17 +948,7 @@ internal static partial class GraphValidator
 
             if (schedule.Target == ScheduleTargetKind.Workflow)
             {
-                var at = $"schedules/{DisplayId(schedule.Key)}:{schedule.Generation}";
-                if (schedule.Job is null || !workflows.TryGetValue(schedule.Job, out var workflow))
-                {
-                    Add(errors, "BF112", $"{at}/workflow", "The schedule's workflow is not included in this service.");
-                }
-                else if (!IsValidBinding1(schedule.Input, workflow.StateSchema, PlatformSchemas.Occurrence))
-                {
-                    Add(errors, "BF112", $"{at}/input",
-                        "The schedule's input projection must map the occurrence to the workflow's state schema.");
-                }
-
+                ValidateWorkflowScheduleTarget(schedule, workflows, errors);
                 continue;
             }
 
@@ -911,6 +970,23 @@ internal static partial class GraphValidator
             {
                 BindingSlow(schedule.Input, $"schedules/{DisplayId(schedule.Key)}:{schedule.Generation}/input", job.InputSchema, errors, PlatformSchemas.Occurrence);
             }
+        }
+    }
+
+    private static void ValidateWorkflowScheduleTarget(
+        ScheduleDefinition schedule,
+        Dictionary<VersionedKey, WorkflowDefinition> workflows,
+        List<CompilerDiagnostic> errors)
+    {
+        var at = $"schedules/{DisplayId(schedule.Key)}:{schedule.Generation}";
+        if (schedule.Job is null || !workflows.TryGetValue(schedule.Job, out var workflow))
+        {
+            Add(errors, "BF112", $"{at}/workflow", "The schedule's workflow is not included in this service.");
+        }
+        else if (!IsValidBinding1(schedule.Input, workflow.StateSchema, PlatformSchemas.Occurrence))
+        {
+            Add(errors, "BF112", $"{at}/input",
+                "The schedule's input projection must map the occurrence to the workflow's state schema.");
         }
     }
 
@@ -971,23 +1047,28 @@ internal static partial class GraphValidator
         RequireId(binding.OutputSchema, $"{path}/outputSchema", errors);
         ValidateIds(Items(binding.InputSchemas), $"{path}/inputSchemas", errors, requireUnique: false);
         var actualInputs = Items(binding.InputSchemas);
-        var matchesInputs = actualInputs.Length == inputs.Length;
-        if (matchesInputs)
-        {
-            for (var i = 0; i < inputs.Length; i++)
-            {
-                if (!StringComparer.Ordinal.Equals(actualInputs[i], inputs[i]))
-                {
-                    matchesInputs = false;
-                    break;
-                }
-            }
-        }
-
-        if (!StringComparer.Ordinal.Equals(binding.OutputSchema, output) || !matchesInputs)
+        if (!StringComparer.Ordinal.Equals(binding.OutputSchema, output) || !InputsMatch(actualInputs, inputs))
         {
             Add(errors, "BF105", path, "The binding's input and output schemas do not match the transition contract.");
         }
+    }
+
+    private static bool InputsMatch(ImmutableArray<string> actualInputs, string[] expectedInputs)
+    {
+        if (actualInputs.Length != expectedInputs.Length)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < expectedInputs.Length; i++)
+        {
+            if (!StringComparer.Ordinal.Equals(actualInputs[i], expectedInputs[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static void ValidateBindingIds(ServiceDefinition graph, List<CompilerDiagnostic> errors)
@@ -1003,31 +1084,7 @@ internal static partial class GraphValidator
 
             foreach (var node in Items(flow.Nodes))
             {
-                if (node is null)
-                {
-                    continue;
-                }
-
-                CheckSignature(coordinatorSeen, ref coordinatorReported, node.Function, "coordinator", errors);
-                if (node.Dispatch is { } dispatch)
-                {
-                    CheckSignature(coordinatorSeen, ref coordinatorReported, dispatch.Request, "coordinator", errors);
-                    CheckSignature(coordinatorSeen, ref coordinatorReported, dispatch.Operation, "coordinator", errors);
-                    CheckSignature(coordinatorSeen, ref coordinatorReported, dispatch.Deadline, "coordinator", errors);
-                }
-
-                if (node.Subworkflow is { } subworkflow)
-                {
-                    CheckSignature(coordinatorSeen, ref coordinatorReported, subworkflow.Input, "coordinator", errors);
-                    CheckSignature(coordinatorSeen, ref coordinatorReported, subworkflow.Completion, "coordinator", errors);
-                }
-
-                CheckSignature(coordinatorSeen, ref coordinatorReported, node.Compensation?.Function, "coordinator", errors);
-                CheckSignature(coordinatorSeen, ref coordinatorReported, node.Emit?.Projection, "coordinator", errors);
-                foreach (var edge in Items(node.Edges))
-                {
-                    CheckSignature(coordinatorSeen, ref coordinatorReported, edge?.Function, "coordinator", errors);
-                }
+                CheckCoordinatorNodeSignatures(node, coordinatorSeen, ref coordinatorReported, errors);
             }
         }
 
@@ -1052,6 +1109,39 @@ internal static partial class GraphValidator
             }
 
             CheckSignature(dispatcherSeen, ref dispatcherReported, schedule.Input, "dispatcher", errors);
+        }
+    }
+
+    private static void CheckCoordinatorNodeSignatures(
+        NodeDefinition? node,
+        Dictionary<string, BindingReference> coordinatorSeen,
+        ref HashSet<string>? coordinatorReported,
+        List<CompilerDiagnostic> errors)
+    {
+        if (node is null)
+        {
+            return;
+        }
+
+        CheckSignature(coordinatorSeen, ref coordinatorReported, node.Function, "coordinator", errors);
+        if (node.Dispatch is { } dispatch)
+        {
+            CheckSignature(coordinatorSeen, ref coordinatorReported, dispatch.Request, "coordinator", errors);
+            CheckSignature(coordinatorSeen, ref coordinatorReported, dispatch.Operation, "coordinator", errors);
+            CheckSignature(coordinatorSeen, ref coordinatorReported, dispatch.Deadline, "coordinator", errors);
+        }
+
+        if (node.Subworkflow is { } subworkflow)
+        {
+            CheckSignature(coordinatorSeen, ref coordinatorReported, subworkflow.Input, "coordinator", errors);
+            CheckSignature(coordinatorSeen, ref coordinatorReported, subworkflow.Completion, "coordinator", errors);
+        }
+
+        CheckSignature(coordinatorSeen, ref coordinatorReported, node.Compensation?.Function, "coordinator", errors);
+        CheckSignature(coordinatorSeen, ref coordinatorReported, node.Emit?.Projection, "coordinator", errors);
+        foreach (var edge in Items(node.Edges))
+        {
+            CheckSignature(coordinatorSeen, ref coordinatorReported, edge?.Function, "coordinator", errors);
         }
     }
 
@@ -1209,18 +1299,7 @@ internal static partial class GraphValidator
     {
         if (ids.Length <= 8)
         {
-            for (var i = 0; i < ids.Length; i++)
-            {
-                for (var j = i + 1; j < ids.Length; j++)
-                {
-                    if (StringComparer.Ordinal.Equals(ids[i], ids[j]))
-                    {
-                        return true;
-                    }
-                }
-            }
-
-            return false;
+            return HasDuplicateStringsSmall(ids);
         }
 
         var seen = CreateStringHashSet(ids.Length);
@@ -1229,6 +1308,22 @@ internal static partial class GraphValidator
             if (!seen.Add(ids[i]))
             {
                 return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasDuplicateStringsSmall(ImmutableArray<string> ids)
+    {
+        for (var i = 0; i < ids.Length; i++)
+        {
+            for (var j = i + 1; j < ids.Length; j++)
+            {
+                if (StringComparer.Ordinal.Equals(ids[i], ids[j]))
+                {
+                    return true;
+                }
             }
         }
 

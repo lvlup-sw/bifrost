@@ -53,41 +53,10 @@ public sealed class QueueReplayTests
             }
 
             var armed = fault.Position != int.MaxValue;
-            try
+            var failure = Apply(command, index, armed);
+            if (failure is not null)
             {
-                if (command.Kind == "offer")
-                {
-                    var accepted = queue.TryEnqueue(command.Id, (int)command.Value);
-                    if (accepted != (live.Count < history.Configuration["capacity"])) return new("Q2.admission", $"accepted={live.Count < history.Configuration["capacity"]}", $"accepted={accepted}; command={index}");
-                    if (accepted) live.Add(command.Id, (int)command.Value);
-                }
-                else if (command.Kind == "take")
-                {
-                    var minimum = live.Count == 0 ? 0 : live.Values.Min();
-                    if (queue.TryDequeueBestObserved(out var id, out var priority))
-                    {
-                        if (!live.Remove(id, out var expected) || expected != priority) return new("Q1.removal", "live identity and priority", $"{id}:{priority}; command={index}");
-                        if (priority != minimum) return new("Q3.minimum", minimum.ToString(), priority.ToString());
-                        drained.Add($"{id}:{priority - shift}");
-                    }
-                    else if (live.Count > 0)
-                    {
-                        return new("Q1.empty", "nonempty", $"empty; command={index}");
-                    }
-                }
-                else
-                {
-                    queue.Clear();
-                    live.Clear();
-                }
-            }
-            catch (InjectedFault)
-            {
-                if (!armed) throw;
-            }
-            finally
-            {
-                fault.Position = int.MaxValue;
+                return failure;
             }
 
             var snapshot = queue.ToArray();
@@ -98,6 +67,73 @@ public sealed class QueueReplayTests
         }
 
         return new("", "model agrees", string.Join(",", drained.Order()));
+
+        HistoryObservation? Apply(HistoryCommand command, int index, bool armed)
+        {
+            try
+            {
+                if (command.Kind == "offer")
+                {
+                    return Offer(command, index);
+                }
+
+                if (command.Kind == "take")
+                {
+                    return Take(index);
+                }
+
+                queue.Clear();
+                live.Clear();
+            }
+            catch (InjectedFault) when (armed)
+            {
+            }
+            finally
+            {
+                fault.Position = int.MaxValue;
+            }
+
+            return null;
+        }
+
+        HistoryObservation? Offer(HistoryCommand command, int index)
+        {
+            var accepted = queue.TryEnqueue(command.Id, (int)command.Value);
+            bool expected = live.Count < history.Configuration["capacity"];
+            if (accepted != expected)
+            {
+                return new("Q2.admission", $"accepted={expected}", $"accepted={accepted}; command={index}");
+            }
+
+            if (accepted)
+            {
+                live.Add(command.Id, (int)command.Value);
+            }
+
+            return null;
+        }
+
+        HistoryObservation? Take(int index)
+        {
+            var minimum = live.Count == 0 ? 0 : live.Values.Min();
+            if (!queue.TryDequeueBestObserved(out var id, out var priority))
+            {
+                return live.Count > 0 ? new("Q1.empty", "nonempty", $"empty; command={index}") : null;
+            }
+
+            if (!live.Remove(id, out var expected) || expected != priority)
+            {
+                return new("Q1.removal", "live identity and priority", $"{id}:{priority}; command={index}");
+            }
+
+            if (priority != minimum)
+            {
+                return new("Q3.minimum", minimum.ToString(), priority.ToString());
+            }
+
+            drained.Add($"{id}:{priority - shift}");
+            return null;
+        }
     }
 
     private static void Verify(HistoryCase source, HistoryCase? followup = null, string invariant = "Q1", int? fault = null)
@@ -135,11 +171,31 @@ public sealed class QueueReplayTests
         int[][] orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
         foreach (var order in orders)
         {
-            var commands = Enumerable.Range(0, 12).SelectMany(round => order.Select(actor => new HistoryCommand((round + actor) % 3 == 0 ? "take" : "offer", $"actor{actor}:{round}", round % 3))).ToArray();
+            var commands = ActorCommands(order);
             foreach (var buffer in new[] { 0, 1, 16 }) Verify(new(new() { ["capacity"] = 3, ["stripes"] = 2, ["buffer"] = buffer }, commands), invariant: "Q5");
         }
 
         foreach (var buffer in new[] { 0, 1, 16 })
+        {
+            VerifyInjectedFaults(buffer);
+        }
+
+        static HistoryCommand[] ActorCommands(int[] order)
+        {
+            var commands = new List<HistoryCommand>();
+            for (var round = 0; round < 12; round++)
+            {
+                foreach (var actor in order)
+                {
+                    string kind = (round + actor) % 3 == 0 ? "take" : "offer";
+                    commands.Add(new(kind, $"actor{actor}:{round}", round % 3));
+                }
+            }
+
+            return commands.ToArray();
+        }
+
+        static void VerifyInjectedFaults(int buffer)
         {
             for (var position = 1; position <= 32; position++)
             {

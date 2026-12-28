@@ -130,87 +130,90 @@ internal sealed class PortableShape
         }
 
         bool nullable = shape.TryGetProperty("nullable", out var flag) && flag.ValueKind == JsonValueKind.True;
-        switch (type)
+        return type switch
         {
-            case "object":
-                var properties = new Dictionary<string, PortableShape>(StringComparer.Ordinal);
-                if (shape.TryGetProperty("properties", out var members) && members.ValueKind == JsonValueKind.Object)
-                {
-                    foreach (var member in members.EnumerateObject())
-                    {
-                        properties[member.Name] = Read(member.Value);
-                    }
-                }
+            "object" => ReadObjectShape(shape, nullable),
+            "array" => new PortableShape
+            {
+                Type = PortableShapeType.Array,
+                Items = shape.TryGetProperty("items", out var items) ? Read(items) : null,
+                Nullable = nullable,
+                MinimumLength = Number(shape, "minItems"),
+                MaximumLength = Number(shape, "maxItems"),
+            },
+            "string" => ReadStringShape(shape, nullable),
+            "integer" => new PortableShape
+            {
+                Type = PortableShapeType.Integer,
+                Nullable = nullable,
+                Minimum = shape.TryGetProperty("minimum", out var minimum) ? minimum.GetInt64() : null,
+                Maximum = shape.TryGetProperty("maximum", out var maximum) ? maximum.GetInt64() : null,
+            },
+            "number" => new PortableShape { Type = PortableShapeType.Number, Nullable = nullable },
+            "boolean" => nullable ? new PortableShape { Type = PortableShapeType.Boolean, Nullable = true } : Truth,
+            _ => new PortableShape(),
+        };
+    }
 
-                var required = new HashSet<string>(StringComparer.Ordinal);
-                if (shape.TryGetProperty("required", out var names) && names.ValueKind == JsonValueKind.Array)
-                {
-                    foreach (var item in names.EnumerateArray())
-                    {
-                        required.Add(item.GetString()!);
-                    }
-                }
-
-                return new PortableShape
-                {
-                    Type = PortableShapeType.Object,
-                    Properties = properties,
-                    Required = required,
-                    Nullable = nullable,
-                    Closed = shape.TryGetProperty("closed", out var closed) && closed.ValueKind == JsonValueKind.True,
-                };
-            case "array":
-                return new PortableShape
-                {
-                    Type = PortableShapeType.Array,
-                    Items = shape.TryGetProperty("items", out var items) ? Read(items) : null,
-                    Nullable = nullable,
-                    MinimumLength = Number(shape, "minItems"),
-                    MaximumLength = Number(shape, "maxItems"),
-                };
-            case "string":
-                string? format = shape.TryGetProperty("format", out var meaning) ? meaning.GetString() : null;
-                HashSet<string>? values = null;
-                if (shape.TryGetProperty("values", out var list) && list.ValueKind == JsonValueKind.Array)
-                {
-                    values = new HashSet<string>(StringComparer.Ordinal);
-                    foreach (var value in list.EnumerateArray())
-                    {
-                        values.Add(value.GetString()!);
-                    }
-                }
-
-                return new PortableShape
-                {
-                    Type = PortableShapeType.String,
-                    Format = format switch
-                    {
-                        "decimal" => PortableStringFormat.Decimal,
-                        "integer" => PortableStringFormat.Integer,
-                        "duration" => PortableStringFormat.Duration,
-                        "instant" => PortableStringFormat.Instant,
-                        _ => PortableStringFormat.None,
-                    },
-                    Nullable = nullable,
-                    Values = values,
-                    MinimumLength = Number(shape, "minLength"),
-                    MaximumLength = Number(shape, "maxLength"),
-                };
-            case "integer":
-                return new PortableShape
-                {
-                    Type = PortableShapeType.Integer,
-                    Nullable = nullable,
-                    Minimum = shape.TryGetProperty("minimum", out var minimum) ? minimum.GetInt64() : null,
-                    Maximum = shape.TryGetProperty("maximum", out var maximum) ? maximum.GetInt64() : null,
-                };
-            case "number":
-                return new PortableShape { Type = PortableShapeType.Number, Nullable = nullable };
-            case "boolean":
-                return nullable ? new PortableShape { Type = PortableShapeType.Boolean, Nullable = true } : Truth;
-            default:
-                return new PortableShape();
+    private static PortableShape ReadObjectShape(JsonElement shape, bool nullable)
+    {
+        var properties = new Dictionary<string, PortableShape>(StringComparer.Ordinal);
+        if (shape.TryGetProperty("properties", out var members) && members.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var member in members.EnumerateObject())
+            {
+                properties[member.Name] = Read(member.Value);
+            }
         }
+
+        var required = new HashSet<string>(StringComparer.Ordinal);
+        if (shape.TryGetProperty("required", out var names) && names.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in names.EnumerateArray())
+            {
+                required.Add(item.GetString()!);
+            }
+        }
+
+        return new PortableShape
+        {
+            Type = PortableShapeType.Object,
+            Properties = properties,
+            Required = required,
+            Nullable = nullable,
+            Closed = shape.TryGetProperty("closed", out var closed) && closed.ValueKind == JsonValueKind.True,
+        };
+    }
+
+    private static PortableShape ReadStringShape(JsonElement shape, bool nullable)
+    {
+        string? format = shape.TryGetProperty("format", out var meaning) ? meaning.GetString() : null;
+        HashSet<string>? values = null;
+        if (shape.TryGetProperty("values", out var list) && list.ValueKind == JsonValueKind.Array)
+        {
+            values = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var value in list.EnumerateArray())
+            {
+                values.Add(value.GetString()!);
+            }
+        }
+
+        return new PortableShape
+        {
+            Type = PortableShapeType.String,
+            Format = format switch
+            {
+                "decimal" => PortableStringFormat.Decimal,
+                "integer" => PortableStringFormat.Integer,
+                "duration" => PortableStringFormat.Duration,
+                "instant" => PortableStringFormat.Instant,
+                _ => PortableStringFormat.None,
+            },
+            Nullable = nullable,
+            Values = values,
+            MinimumLength = Number(shape, "minLength"),
+            MaximumLength = Number(shape, "maxLength"),
+        };
     }
 
     private static int? Number(JsonElement shape, string name) =>
@@ -466,7 +469,7 @@ internal sealed class PortableProgram
 
             foreach (var assignment in this.Assignments)
             {
-                bytes += 64 + assignment.Paths.Sum(static path => 24L + path.Sum(static segment => 24L + segment.Length));
+                bytes += MeasureAssignment(assignment);
             }
 
             foreach (var member in this.Members)
@@ -476,6 +479,21 @@ internal sealed class PortableProgram
 
             return bytes;
         }
+    }
+
+    private static long MeasureAssignment(PortableAssignments assignment)
+    {
+        long total = 64;
+        foreach (var path in assignment.Paths)
+        {
+            total += 24L;
+            foreach (var segment in path)
+            {
+                total += 24L + segment.Length;
+            }
+        }
+
+        return total;
     }
 
     /// <summary>Gets the most values that the program holds at one time.</summary>
@@ -793,11 +811,13 @@ internal sealed class PortableProgram
             foreach (var operand in operands.EnumerateArray())
             {
                 this.Emit(operand, PortableShape.Truth, level + 1);
-                if (++index < count)
+                if (++index >= count)
                 {
-                    jumps.Add(this.Add(new PortableOp(jump)));
-                    this.depth--;
+                    continue;
                 }
+
+                jumps.Add(this.Add(new PortableOp(jump)));
+                this.depth--;
             }
 
             this.Add(new PortableOp(PortableOpCode.RequireBoolean));
@@ -974,18 +994,7 @@ internal sealed class PortableProgram
 
         private static PortableShape MergeObjectShapes(PortableShape left, PortableShape right)
         {
-            var properties = new Dictionary<string, PortableShape>(StringComparer.Ordinal);
-            if (left.Properties is not null && right.Properties is not null)
-            {
-                foreach (var (name, leftMember) in left.Properties)
-                {
-                    if (right.Properties.TryGetValue(name, out var rightMember) && MergeShapes(leftMember, rightMember) is { } merged)
-                    {
-                        properties[name] = merged;
-                    }
-                }
-            }
-
+            var properties = MergeCommonProperties(left.Properties, right.Properties);
             HashSet<string>? required = null;
             if (left.Required is not null && right.Required is not null)
             {
@@ -1001,6 +1010,27 @@ internal sealed class PortableProgram
                 Nullable = left.Nullable || right.Nullable,
                 Closed = left.Closed && right.Closed,
             };
+        }
+
+        private static Dictionary<string, PortableShape> MergeCommonProperties(
+            Dictionary<string, PortableShape>? leftProperties,
+            Dictionary<string, PortableShape>? rightProperties)
+        {
+            var properties = new Dictionary<string, PortableShape>(StringComparer.Ordinal);
+            if (leftProperties is null || rightProperties is null)
+            {
+                return properties;
+            }
+
+            foreach (var (name, leftMember) in leftProperties)
+            {
+                if (rightProperties.TryGetValue(name, out var rightMember) && MergeShapes(leftMember, rightMember) is { } merged)
+                {
+                    properties[name] = merged;
+                }
+            }
+
+            return properties;
         }
 
         private static PortableShape WithNullable(PortableShape shape) =>
@@ -1057,21 +1087,21 @@ internal sealed class PortableProgram
             bool rightDecimal = right.Type == PortableShapeType.Number || right.Format == PortableStringFormat.Decimal;
             bool leftInteger = left.Type == PortableShapeType.Integer || left.Format == PortableStringFormat.Integer;
             bool rightInteger = right.Type == PortableShapeType.Integer || right.Format == PortableStringFormat.Integer;
-            if ((leftInteger || leftDecimal) && (rightInteger || rightDecimal))
+            if ((!leftInteger && !leftDecimal) || (!rightInteger && !rightDecimal))
             {
-                if (leftDecimal || rightDecimal)
-                {
-                    return left.Format == PortableStringFormat.Decimal || right.Format == PortableStringFormat.Decimal
-                        ? new PortableShape { Type = PortableShapeType.String, Format = PortableStringFormat.Decimal }
-                        : new PortableShape { Type = PortableShapeType.Number };
-                }
-
-                return left.Format == PortableStringFormat.Integer || right.Format == PortableStringFormat.Integer
-                    ? new PortableShape { Type = PortableShapeType.String, Format = PortableStringFormat.Integer }
-                    : new PortableShape { Type = PortableShapeType.Integer };
+                return null;
             }
 
-            return null;
+            if (leftDecimal || rightDecimal)
+            {
+                return left.Format == PortableStringFormat.Decimal || right.Format == PortableStringFormat.Decimal
+                    ? new PortableShape { Type = PortableShapeType.String, Format = PortableStringFormat.Decimal }
+                    : new PortableShape { Type = PortableShapeType.Number };
+            }
+
+            return left.Format == PortableStringFormat.Integer || right.Format == PortableStringFormat.Integer
+                ? new PortableShape { Type = PortableShapeType.String, Format = PortableStringFormat.Integer }
+                : new PortableShape { Type = PortableShapeType.Integer };
         }
 
         private static PortableShape? Walk(PortableShape? shape, JsonElement path)

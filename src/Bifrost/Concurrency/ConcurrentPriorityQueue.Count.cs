@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-using System.Numerics;
+using Bifrost.Collections;
 
 namespace Bifrost.Concurrency;
 
@@ -27,11 +27,9 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             {
                 ulong bits = Volatile.Read(ref occupancy[w << OccupancyStrideShift]);
                 int wordBase = w << 6;
-                while (bits != 0)
+                foreach (int bit in BitMask64.SetBits(bits))
                 {
-                    int idx = wordBase + BitOperations.TrailingZeroCount(bits);
-                    sum += ReadStripeVolatileCountAt(idx);
-                    bits &= bits - 1;
+                    sum += ReadStripeVolatileCountAt(wordBase + bit);
                 }
             }
 
@@ -51,15 +49,12 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             {
                 ulong bits = Volatile.Read(ref occupancy[w << OccupancyStrideShift]);
                 int wordBase = w << 6;
-                while (bits != 0)
+                foreach (int bit in BitMask64.SetBits(bits))
                 {
-                    int idx = wordBase + BitOperations.TrailingZeroCount(bits);
-                    if (ReadStripeVolatileCountAt(idx) != 0)
+                    if (ReadStripeVolatileCountAt(wordBase + bit) != 0)
                     {
                         return false;
                     }
-
-                    bits &= bits - 1;
                 }
             }
 

@@ -9,6 +9,7 @@ using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Bifrost.Collections;
 using Bifrost.Services;
 
 namespace Bifrost.Services.Compilation;
@@ -38,40 +39,38 @@ public sealed class ActivationManifest
         Workers = workerEntries;
         workers = workerEntries.ToImmutableDictionary(entry => entry.Job);
 
-        var buffer = new ArrayBufferWriter<byte>();
-        using (var writer = new Utf8JsonWriter(buffer))
+        using var json = Bifrost.Buffers.PooledJsonWriterScope.Rent();
+        var writer = json.Writer;
+        writer.WriteStartObject();
+        writer.WriteNumber("formatVersion", FormatVersion);
+        writer.WriteString("service", Service);
+        writer.WriteString("graphDigest", GraphDigest);
+        writer.WriteString("coordinatorArtifact", CoordinatorArtifact);
+        WriteComponents(writer, "coordinatorBindings", CoordinatorBindings);
+        WriteComponents(writer, "coordinatorReaders", CoordinatorReaders);
+        writer.WriteStartArray("workers");
+        foreach (var worker in Workers)
         {
             writer.WriteStartObject();
-            writer.WriteNumber("formatVersion", FormatVersion);
-            writer.WriteString("service", Service);
-            writer.WriteString("graphDigest", GraphDigest);
-            writer.WriteString("coordinatorArtifact", CoordinatorArtifact);
-            WriteComponents(writer, "coordinatorBindings", CoordinatorBindings);
-            WriteComponents(writer, "coordinatorReaders", CoordinatorReaders);
-            writer.WriteStartArray("workers");
-            foreach (var worker in Workers)
-            {
-                writer.WriteStartObject();
-                writer.WriteString("job", worker.Job.Name);
-                writer.WriteNumber("version", worker.Job.Version);
-                writer.WriteString("handler", worker.Handler);
-                writer.WriteString("artifactDigest", worker.ArtifactDigest);
-                writer.WriteString("handlerDigest", worker.HandlerDigest);
-                writer.WriteString("inputReaderDigest", worker.InputReaderDigest);
-                writer.WriteString("resultReaderDigest", worker.ResultReaderDigest);
-                writer.WriteEndObject();
-            }
-
-            writer.WriteEndArray();
-            writer.WritePropertyName("settings");
-            WriteSettledValue(writer, settings);
+            writer.WriteString("job", worker.Job.Name);
+            writer.WriteNumber("version", worker.Job.Version);
+            writer.WriteString("handler", worker.Handler);
+            writer.WriteString("artifactDigest", worker.ArtifactDigest);
+            writer.WriteString("handlerDigest", worker.HandlerDigest);
+            writer.WriteString("inputReaderDigest", worker.InputReaderDigest);
+            writer.WriteString("resultReaderDigest", worker.ResultReaderDigest);
             writer.WriteEndObject();
         }
 
-        Identity = Convert.ToHexStringLower(SHA256.HashData(buffer.WrittenSpan));
-        CanonicalJson = Encoding.UTF8.GetString(buffer.WrittenSpan);
-        using var document = JsonDocument.Parse(buffer.WrittenMemory);
-        EffectiveSettings = document.RootElement.GetProperty("settings").Clone();
+        writer.WriteEndArray();
+        writer.WritePropertyName("settings");
+        WriteSettledValue(writer, settings);
+        writer.WriteEndObject();
+        writer.Flush();
+
+        Identity = Bifrost.Buffers.Utf8Sha256.HexLower(json.WrittenSpan);
+        CanonicalJson = Encoding.UTF8.GetString(json.WrittenSpan);
+        EffectiveSettings = ParseSettledSettings(settings);
     }
 
     /// <summary>The compiled service identity.</summary>
@@ -184,8 +183,7 @@ public sealed class ActivationManifest
         }
 
         var jobs = worker.Jobs.ToDictionary(job => job.Key);
-        return coordinator.Jobs.All(job =>
-            jobs.TryGetValue(job.Key, out var contract)
+        return coordinator.Jobs.All(jobs, static (jobs, job) => jobs.TryGetValue(job.Key, out var contract)
             && StringComparer.Ordinal.Equals(contract.InputSchema, job.InputSchema)
             && StringComparer.Ordinal.Equals(contract.ResultSchema, job.ResultSchema));
     }
@@ -227,38 +225,14 @@ public sealed class ActivationManifest
         writer.WriteEndObject();
     }
 
-    private static void WriteSettledValue(Utf8JsonWriter writer, JsonElement value)
+    private static void WriteSettledValue(Utf8JsonWriter writer, JsonElement value) =>
+        Bifrost.Buffers.CanonicalJson.WriteTo(writer, value, rejectDuplicateNames: true);
+
+    private static JsonElement ParseSettledSettings(JsonElement settings)
     {
-        switch (value.ValueKind)
-        {
-            case JsonValueKind.Object:
-                var seen = new HashSet<string>(StringComparer.Ordinal);
-                writer.WriteStartObject();
-                foreach (var property in value.EnumerateObject().OrderBy(property => property.Name, StringComparer.Ordinal))
-                {
-                    if (!seen.Add(property.Name))
-                    {
-                        throw new ArgumentException("Effective activation settings cannot contain duplicate names.");
-                    }
-
-                    writer.WritePropertyName(property.Name);
-                    WriteSettledValue(writer, property.Value);
-                }
-
-                writer.WriteEndObject();
-                break;
-            case JsonValueKind.Array:
-                writer.WriteStartArray();
-                foreach (var item in value.EnumerateArray())
-                {
-                    WriteSettledValue(writer, item);
-                }
-
-                writer.WriteEndArray();
-                break;
-            default:
-                value.WriteTo(writer);
-                break;
-        }
+        using var scope = Bifrost.Buffers.PooledJsonWriterScope.Rent();
+        WriteSettledValue(scope.Writer, settings);
+        scope.Writer.Flush();
+        return Bifrost.Buffers.DetachedJson.ParseElement(scope.WrittenSpan);
     }
 }

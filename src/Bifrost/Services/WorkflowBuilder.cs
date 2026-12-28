@@ -89,7 +89,7 @@ internal sealed class WorkflowBuilder<TState>
     {
         PortablePlatform.ThrowIfNull(arms, nameof(arms));
         return this.Add(new(key, NodeKind.Fork,
-            [.. arms.Select(arm => arm is null
+            [.. arms.Select(static arm => arm is null
                 ? throw new ArgumentException("Each fork arm requires a label and target.", nameof(arms))
                 : Edge(EdgeKind.Next, arm.Label, arm.Target))]));
     }
@@ -112,14 +112,30 @@ internal sealed class WorkflowBuilder<TState>
         PortableIdentity.RequireIdentifier(label);
         var index = this.NodeIndex(node);
         var definition = this.nodes[index];
-        if (definition.Edges.Count(edge => edge.Kind == kind) != 1)
+        int match = -1;
+        for (int edge = 0; edge < definition.Edges.Length; edge++)
+        {
+            if (definition.Edges[edge].Kind != kind)
+            {
+                continue;
+            }
+
+            if (match >= 0)
+            {
+                throw new ArgumentException("The node must have exactly one edge of the selected kind.", nameof(kind));
+            }
+
+            match = edge;
+        }
+
+        if (match < 0)
         {
             throw new ArgumentException("The node must have exactly one edge of the selected kind.", nameof(kind));
         }
 
         this.nodes[index] = definition with
         {
-            Edges = [.. definition.Edges.Select(edge => edge.Kind == kind ? edge with { Label = label } : edge)],
+            Edges = definition.Edges.SetItem(match, definition.Edges[match] with { Label = label }),
         };
         return this;
     }
@@ -166,7 +182,7 @@ internal sealed class WorkflowBuilder<TState>
         this.Add(
             new(key, NodeKind.Sleep, [Edge(EdgeKind.Next, "next", next)], Timeout: duration),
             policy,
-            applied => applied with { Timeout = duration }); // A policy timeout must not shorten the declared sleep.
+            fixedSleep: duration);
 
     /// <summary>Suspends for a state-projected duration before following its optional successor.</summary>
     public WorkflowBuilder<TState> Sleep(
@@ -272,14 +288,21 @@ internal sealed class WorkflowBuilder<TState>
     private int NodeIndex(string key)
     {
         PortableIdentity.RequireIdentifier(key);
-        var index = this.nodes.FindIndex(node => node.Key == key);
-        return index >= 0 ? index : throw new ArgumentException("Declare the node before configuring it.", nameof(key));
+        for (int index = 0; index < this.nodes.Count; index++)
+        {
+            if (this.nodes[index].Key == key)
+            {
+                return index;
+            }
+        }
+
+        throw new ArgumentException("Declare the node before configuring it.", nameof(key));
     }
 
     internal WorkflowBuilder<TState> Add(
         NodeDefinition node,
         Action<NodePolicyBuilder<TState>>? configure = null,
-        Func<NodeDefinition, NodeDefinition>? afterPolicy = null)
+        TimeSpan? fixedSleep = null)
     {
         PortableIdentity.RequireIdentifier(node.Key);
         if (configure is not null)
@@ -287,7 +310,10 @@ internal sealed class WorkflowBuilder<TState>
             var policy = new NodePolicyBuilder<TState>(this.State);
             configure(policy);
             node = policy.Apply(node);
-            node = afterPolicy?.Invoke(node) ?? node;
+            if (fixedSleep is { } duration)
+            {
+                node = node with { Timeout = duration };
+            }
         }
 
         this.nodes.Add(node);
