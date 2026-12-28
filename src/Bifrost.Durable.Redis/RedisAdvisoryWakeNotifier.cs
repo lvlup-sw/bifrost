@@ -78,7 +78,8 @@ public sealed partial class RedisAdvisoryWakeNotifier : IPoolWakeNotifier
         this.logger = logger ?? NullLogger<RedisAdvisoryWakeNotifier>.Instance;
         this.timeProvider = timeProvider ?? TimeProvider.System;
         this.disposeToken = this.disposeCts.Token;
-        this.AttachMultiplexer(multiplexer, owns: false);
+        this.SubscribeToConnectionEvents(multiplexer);
+        this.multiplexer = multiplexer;
     }
 
     /// <summary>Initializes an advisory wake notifier configured via <see cref="BifrostDurableRedisWakeOptions"/>.</summary>
@@ -478,7 +479,13 @@ public sealed partial class RedisAdvisoryWakeNotifier : IPoolWakeNotifier
         await this.UnsubscribeChannelsAsync(Volatile.Read(ref this.multiplexer), channels);
     }
 
-    private bool AttachMultiplexer(IConnectionMultiplexer mux, bool owns)
+    private void SubscribeToConnectionEvents(IConnectionMultiplexer mux)
+    {
+        mux.ConnectionFailed += this.OnConnectionFailed;
+        mux.ConnectionRestored += this.OnConnectionRestored;
+    }
+
+    private bool TryAttachOwnedMultiplexer(ResourceAcquisition.Asynchronous<IConnectionMultiplexer> setup)
     {
         lock (this.lifecycleGate)
         {
@@ -487,10 +494,9 @@ public sealed partial class RedisAdvisoryWakeNotifier : IPoolWakeNotifier
                 return false;
             }
 
-            mux.ConnectionFailed += this.OnConnectionFailed;
-            mux.ConnectionRestored += this.OnConnectionRestored;
-            this.multiplexer = mux;
-            this.ownsMultiplexer = owns;
+            this.SubscribeToConnectionEvents(setup.Value);
+            this.multiplexer = setup.Transfer();
+            this.ownsMultiplexer = true;
             return true;
         }
     }
@@ -592,12 +598,11 @@ public sealed partial class RedisAdvisoryWakeNotifier : IPoolWakeNotifier
     private async Task ConnectOnceAsync()
     {
         await using var setup = ResourceAcquisition.OwnAsync(await this.AwaitConnectionAsync());
-        if (!this.AttachMultiplexer(setup.Value, owns: true))
+        if (!this.TryAttachOwnedMultiplexer(setup))
         {
             return;
         }
 
-        setup.TransferTo(this);
         this.SignalReconnect();
         this.ResubscribeRequestedPools();
     }
