@@ -17,10 +17,12 @@ public sealed partial class PostgresWorkDispatcher
 
     // Register dedicated pools before starting workers. Linearize handler admission against Pause
     // under the same row lock as grants. Never cancel a handler that already crossed the fence.
+    // Release the check connection before returning a grant, even with a single pool slot.
     private async ValueTask<AllocationOutcome> RunOperatorAsync(AllocatedWorkGrant grant,
         Func<AllocatedWorkGrant, CancellationToken, ValueTask<AllocationOutcome>> handler, CancellationToken token)
     {
         var lease = grant.Lease ?? throw new InvalidOperationException("Allocated work grant requires a lease.");
+        bool admitted;
         try
         {
             await using var scope = await WorkflowConnectionScope.OpenAsync(this.dataSource, token);
@@ -35,12 +37,14 @@ public sealed partial class PostgresWorkDispatcher
                 .Text(grant.Tenant)
                 .Uuid(grant.WorkId)
                 .Uuid(lease.LeaseId);
-            if (await check.ExecuteScalarAsync(token) is null)
-            {
-                return await this.ReturnUnusedAsync(grant);
-            }
+            admitted = await check.ExecuteScalarAsync(token) is not null;
         }
         catch (Exception error) when (error is NpgsqlException or TimeoutException or OperationCanceledException)
+        {
+            admitted = false;
+        }
+
+        if (!admitted)
         {
             return await this.ReturnUnusedAsync(grant);
         }

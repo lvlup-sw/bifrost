@@ -185,6 +185,66 @@ public sealed partial class WorkflowCoordinatorTests
     private static readonly AllocationLimits ReplicaLimits = new() { Pool = 8, PerTenant = 8, FirstInFirstOut = true };
     private sealed record Replica(string Pool, string Folder, int Index);
 
+    // The dispatch pump retains one connection for its prepared batch session.
+    // Admission and the release of a paused grant must share the one remaining checkout.
+    [Test]
+    public async Task QueuePauseReleasesPrefetchedLeaseWithOneAvailableConnection(CancellationToken token)
+    {
+        await using var fixture = await Fixture.StartAsync();
+        var queue = Dedicated() with { Standalone = ReplicaLimits };
+        await using var host = await QueueHostAsync(fixture, queue);
+        using var http = QueueHttp(host);
+        var client = new BifrostClient(http);
+        var connection = Environment.GetEnvironmentVariable(ConnectionVariable)
+            ?? throw new InvalidOperationException("The queue pause test needs a PostgreSQL connection.");
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(new NpgsqlConnectionStringBuilder(connection)
+        {
+            Pooling = true,
+            MinPoolSize = 0,
+            MaxPoolSize = 2,
+        });
+        await using (var seed = await WorkflowConnectionScope.OpenAsync(source, token))
+        {
+            await SeedPrefetchedGrantsAsync(seed.Connection, queue, 2, token);
+        }
+
+        long leasedBeforePause = 0;
+        int started = 0;
+        await using var dispatcher = new PostgresWorkDispatcher(source, queue.Pool, ReplicaLimits, async (_, _) =>
+        {
+            if (++started == 1)
+            {
+                leasedBeforePause = await CountJobsAsync(fixture, queue, JobSelection.LiveLease);
+                await ConfirmAsync(client, CommandFor(queue, "Pause"));
+            }
+
+            return new(AllocationOutcomeKind.Succeeded, "{}");
+        }, new() { WorkerCount = 1, PrefetchPerWorker = 1, MaxGrantBatchSize = 2, EnableListenNotifyWake = false });
+
+        long applied = await dispatcher.DrainAsync(token);
+        await Assert.That(leasedBeforePause).IsEqualTo(2L);
+        await Assert.That(started).IsEqualTo(1);
+        await Assert.That(applied).IsEqualTo(1L);
+        await Assert.That(await CountJobsAsync(fixture, queue, JobSelection.Succeeded)).IsEqualTo(1L);
+        await Assert.That(await CountJobsAsync(fixture, queue, JobSelection.LiveLease)).IsZero();
+    }
+
+    private static async Task SeedPrefetchedGrantsAsync(
+        NpgsqlConnection db, OperatorQueuePolicy queue, int count, CancellationToken token)
+    {
+        var allocator = new PostgresAllocator();
+        await using var tx = await db.BeginTransactionAsync(token);
+        await allocator.SetGenerationAsync(tx, queue.Tenant, queue.Pool, 1, token);
+        for (int i = 0; i < count; i++)
+        {
+            var request = new AllocationRequest(queue.Tenant, queue.Pool, 1, Guid.NewGuid(), queue.Pool,
+                Guid.NewGuid().ToString("N"), "{}", DateTimeOffset.UtcNow.AddMinutes(5));
+            await allocator.RecordWorkflowIntentAsync(tx, request, new() { Pool = 32, PerTenant = 32 }, 0, ReplicaLimits, token);
+        }
+
+        await FencedCommit.CommitOnceAsync(tx, token);
+    }
+
     private static async Task RunReplicaAsync(Replica replica, CancellationToken token)
     {
         await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
@@ -235,18 +295,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var dbScope = await WorkflowConnectionScope.OpenAsync(fixture.Database, token);
         var db = dbScope.Connection;
         var allocator = new PostgresAllocator();
-        await using (var tx = await db.BeginTransactionAsync(token))
-        {
-            await allocator.SetGenerationAsync(tx, queue.Tenant, queue.Pool, 1, token);
-            for (int i = 0; i < 4; i++)
-            {
-                var request = new AllocationRequest(queue.Tenant, queue.Pool, 1, Guid.NewGuid(), queue.Pool,
-                    Guid.NewGuid().ToString("N"), "{}", DateTimeOffset.UtcNow.AddMinutes(5));
-                await allocator.RecordWorkflowIntentAsync(tx, request, new() { Pool = 32, PerTenant = 32 }, 0, ReplicaLimits, token);
-            }
-
-            await FencedCommit.CommitOnceAsync(tx, token);
-        }
+        await SeedPrefetchedGrantsAsync(db, queue, 4, token);
 
         var folder = Directory.CreateTempSubdirectory("bifrost-replicas-");
         var workers = new List<Process>();
