@@ -32,6 +32,7 @@ steps:
       - "verification/benchmarks/postgres-dispatch/Shared/**"
       - "verification/benchmarks/postgres-dispatch/testdata/**"
       - "verification/benchmarks/postgres-dispatch/CONTRACT.md"
+      - "benchmarks/engines/postgres-grant-next/HostedGrantExperiment.cs"
       - "samples/Bifrost.ManagedWork/**"
       - "samples/Bifrost.RuntimeParity/**"
       - "eng/**"

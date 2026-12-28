@@ -43,4 +43,4 @@ done
 result=0
 for pid in "${pids[@]}"; do wait "$pid" || result=1; done
 (( result == 0 )) || exit 1
-python3 verification/benchmarks/operations/grade.py "$out"
+python3 benchmarks/engines/operations/grade.py "$out"

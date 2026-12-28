@@ -35,7 +35,7 @@ Before you push, follow the "PR shape" section of the same skill: one feature in
 
 ## Static Conventions & Primitives
 
-All Ring 1–3 projects (`src/`, `tests/`, `samples/`, `eng/`, `scripts/`, `verification/`) compile with `BFI000`–`BFI018` as errors (`eng/Bifrost.Analyzers/scopes.json`), `contracts/sdk` enforces `BFT001`–`BFT004` (`npm --prefix contracts/sdk run conventions:check`), and SQL protocol checks enforce `PG001`–`PG007`. `eng/conventions/exceptions.json` is permanently locked empty (`allowNew: false`); `BFI000` rejects `#pragma warning disable` and `[SuppressMessage]` for `BFI*`, `VSTHRD002`, and `VSTHRD103`; `lvlup-policy` forbids `//` comments inside function bodies.
+All Ring 1–3 projects (`src/`, `tests/`, `samples/`, `eng/`, `scripts/`, `verification/`, `benchmarks/`) compile with `BFI000`–`BFI018` as errors (`eng/Bifrost.Analyzers/scopes.json`), `contracts/sdk` enforces `BFT001`–`BFT004` (`npm --prefix contracts/sdk run conventions:check`), and SQL protocol checks enforce `PG001`–`PG007`. `eng/conventions/exceptions.json` is permanently locked empty (`allowNew: false`); `BFI000` rejects `#pragma warning disable` and `[SuppressMessage]` for `BFI*`, `VSTHRD002`, and `VSTHRD103`; `lvlup-policy` forbids `//` comments inside function bodies.
 
 Reach for these canonical owners first rather than raw APIs:
 
@@ -88,7 +88,9 @@ eng/                              # internal analyzer, release and recovery tool
 scripts/                          # codegen, schema diff, packed-artifact probes; scripts/ci/ holds the CI steps
 tools/conventions/                # TypeScript convention rules
 verification/                     # cross-engine benchmarks, distributed-workflow and consumer evidence, policy
-benchmarks/                       # the benchmark website (Astro)
+benchmarks/
+├── engines/                      # cross-engine PostgreSQL comparisons and their operations scripts
+└── site/                         # the benchmark website (Astro)
 docs/                             # Starlight site (src/content/docs/) and the repository documents indexed below
 .exarchos/invariants.md           # machine-readable invariants catalog, registered in .exarchos.yml
 .agents/skills/                   # agent skills

@@ -65,7 +65,7 @@ def main():
         for pair in range(5):
             for key in ("254", "303"):
                 verify(bench / f"report-{scale}-{pair}-{CASES[key]}" / "bench.trx", [CASES[key]])
-    subprocess.run([sys.executable, ROOT / "verification/benchmarks/operations/grade.py", bench], check=True)
+    subprocess.run([sys.executable, ROOT / "benchmarks/engines/operations/grade.py", bench], check=True)
     print("All 42 criteria passed.")
 
 
