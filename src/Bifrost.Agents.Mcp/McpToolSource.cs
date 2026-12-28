@@ -51,16 +51,9 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
     private readonly TimeSpan _timeout;
     private readonly string _redactedEndpoint;
 
-    // Gates lazy client creation against concurrent GetToolsAsync calls and DisposeAsync.
-    // Intentionally never disposed (hence the CA2213 suppression): we never touch its
-    // AvailableWaitHandle, so the underlying mutex allocates no unmanaged resource that needs
-    // releasing. Crucially, NOT disposing it means a GetToolsAsync call that races past the
-    // entry guard while DisposeAsync runs still acquires the gate cleanly and then observes
-    // the inner ObjectDisposedException guard — rather than an ObjectDisposedException thrown
-    // while acquiring a disposed mutex.
-#pragma warning disable CA2213 // Disposable fields should be disposed
+    // Serialize admission with disposal, then drain accepted requests through the asynchronous gate.
+    private readonly Lock _admission = new();
     private readonly AsyncMutex _lifecycleGate = new();
-#pragma warning restore CA2213
     private McpClient? _client;
     private bool _disposed;
 
@@ -204,7 +197,7 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
     /// <inheritdoc/>
     public async Task<IReadOnlyList<AIFunction>> GetToolsAsync(CancellationToken cancellationToken)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed), this);
 
         using var deadline = DeadlineScope.Start(cancellationToken, _timeout);
         try
@@ -214,40 +207,33 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
                 return [];
             }
 
-            var client = await GetOrCreateClientAsync(deadline.Token);
-            _access?.CheckPeer(client);
-
-            var tools = await client.ListToolsAsync(options: null, cancellationToken: deadline.Token);
-            if (tools.Count == 0)
-            {
-                return [];
-            }
-
-            if (_access is null)
-            {
-                return CopyPassthroughTools(tools);
-            }
-
-            return FilterAndWrapScopedTools(tools, client, _access, _timeout);
+            return await DiscoverToolsAsync(await GetOrCreateClientAsync(deadline.Token), deadline.Token);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
         {
-            throw;
-        }
-        catch (ObjectDisposedException)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            var failure = ex is OperationCanceledException oce && deadline.IsDeadlineExpired
-                ? deadline.Translate(oce, $"MCP tool discovery timed out after {_timeout}.")
-                : ex;
             throw new AgentMcpException(
                 "MCP tool discovery failed.",
                 _redactedEndpoint,
-                failure);
+                deadline.Translate(ex, $"MCP tool discovery timed out after {_timeout}."));
         }
+        catch (Exception ex) when (ex is not (OperationCanceledException or ObjectDisposedException))
+        {
+            throw new AgentMcpException("MCP tool discovery failed.", _redactedEndpoint, ex);
+        }
+    }
+
+    private async Task<IReadOnlyList<AIFunction>> DiscoverToolsAsync(McpClient client, CancellationToken token)
+    {
+        _access?.CheckPeer(client);
+        var tools = await client.ListToolsAsync(options: null, cancellationToken: token);
+        if (tools.Count == 0)
+        {
+            return [];
+        }
+
+        return _access is null
+            ? CopyPassthroughTools(tools)
+            : FilterAndWrapScopedTools(tools, client, _access, _timeout);
     }
 
     private static AIFunction[] CopyPassthroughTools(IList<McpClientTool> tools)
@@ -362,8 +348,15 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
             return existing;
         }
 
-        using var gateLease = await _lifecycleGate.AcquireAsync(cancellationToken);
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ValueTask<AsyncMutex.Lease> pending;
+        lock (_admission)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            pending = _lifecycleGate.AcquireAsync(cancellationToken);
+        }
+
+        using var gateLease = await pending;
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed), this);
         if (_client is null)
         {
             var created = await McpClient.CreateAsync(
@@ -387,15 +380,20 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
     /// <inheritdoc/>
     public async ValueTask DisposeAsync()
     {
-        McpClient? client;
-        using (await _lifecycleGate.AcquireAsync(CancellationToken.None))
+        lock (_admission)
         {
             if (_disposed)
             {
                 return;
             }
 
-            _disposed = true;
+            Volatile.Write(ref _disposed, true);
+        }
+
+        McpClient? client;
+        using (_lifecycleGate)
+        using (await _lifecycleGate.AcquireAsync(CancellationToken.None))
+        {
             client = _client;
             _client = null;
         }

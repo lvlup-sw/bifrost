@@ -57,22 +57,19 @@ internal static class OntologyGraphHasher
         ArgumentNullException.ThrowIfNull(graph);
 
         Span<byte> scratch = stackalloc byte[InitialScratchBytes];
-        var buffer = new ValueByteBuffer(scratch);
-        try
-        {
-            WriteStableHeader(ref buffer, graph);
-            WriteAuthorities(ref buffer, graph);
-            WriteObjectTypes(ref buffer, graph);
-            WriteInterfaces(ref buffer, graph);
-            WriteCrossDomainLinks(ref buffer, graph);
-            WriteWorkflowChains(ref buffer, graph);
+        return ValueByteBuffer.WithBuffer(scratch, graph, WriteVersion);
+    }
 
-            return Utf8Sha256.HexLower(buffer.WrittenSpan);
-        }
-        finally
-        {
-            buffer.Dispose();
-        }
+    private static string WriteVersion(ref ValueByteBuffer buffer, OntologyGraph graph)
+    {
+        WriteStableHeader(ref buffer, graph);
+        WriteAuthorities(ref buffer, graph);
+        WriteObjectTypes(ref buffer, graph);
+        WriteInterfaces(ref buffer, graph);
+        WriteCrossDomainLinks(ref buffer, graph);
+        WriteWorkflowChains(ref buffer, graph);
+
+        return Utf8Sha256.HexLower(buffer.WrittenSpan);
     }
 
     private static void WriteAuthorities(ref ValueByteBuffer buffer, OntologyGraph graph)

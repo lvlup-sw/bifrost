@@ -61,12 +61,63 @@ public sealed class ZeroArrowPrimitivesTests
     private static (int InitialCap, int GrownCap, byte First, byte Eighth) ExerciseValueByteBuffer()
     {
         Span<byte> scratch = stackalloc byte[16];
-        using var buf = new ValueByteBuffer(scratch);
-        var initial = buf.AllocateSpan(8);
-        initial.Fill(0x2A);
-        int initialCap = buf.Capacity;
-        buf.EnsureCapacity(128);
-        return (initialCap, buf.Capacity, buf.WrittenSpan[0], buf.WrittenSpan[7]);
+        return ValueByteBuffer.WithBuffer(scratch, (byte)0x2A, static (ref ValueByteBuffer buf, byte value) =>
+        {
+            buf.AllocateSpan(8).Fill(value);
+            int initialCap = buf.Capacity;
+            buf.EnsureCapacity(128);
+            return (initialCap, buf.Capacity, buf.WrittenSpan[0], buf.WrittenSpan[7]);
+        });
+    }
+
+    [Test]
+    public async Task ValueByteBuffer_ReturnsEveryRentalEvenIfTheWriterFails()
+    {
+        var pool = new CountingBytePool();
+        await Assert.That(() => FillBuffer(pool, fail: true)).Throws<InvalidDataException>();
+        await Assert.That(pool.Rents).IsEqualTo(2);
+        await Assert.That(pool.Outstanding).IsEqualTo(0);
+
+        await Assert.That(FillBuffer(pool, fail: false)).IsEqualTo((byte)0x2A);
+        await Assert.That(pool.Rents).IsEqualTo(4);
+        await Assert.That(pool.Outstanding).IsEqualTo(0);
+    }
+
+    private static byte FillBuffer(ArrayPool<byte> pool, bool fail)
+    {
+        Span<byte> scratch = stackalloc byte[4];
+        return ValueByteBuffer.WithBuffer(scratch, fail, static (ref ValueByteBuffer buffer, bool shouldFail) =>
+        {
+            buffer.AllocateSpan(4).Fill(0x2A);
+            buffer.EnsureCapacity(8);
+            buffer.EnsureCapacity(32);
+            return shouldFail ? throw new InvalidDataException() : buffer.WrittenSpan[3];
+        }, pool);
+    }
+
+    private sealed class CountingBytePool : ArrayPool<byte>
+    {
+        private readonly HashSet<byte[]> active = [];
+
+        internal int Rents { get; private set; }
+
+        internal int Outstanding => this.active.Count;
+
+        public override byte[] Rent(int minimumLength)
+        {
+            this.Rents++;
+            var bytes = new byte[minimumLength];
+            this.active.Add(bytes);
+            return bytes;
+        }
+
+        public override void Return(byte[] array, bool clearArray = false)
+        {
+            if (!this.active.Remove(array))
+            {
+                throw new InvalidOperationException("A rental may be returned only once.");
+            }
+        }
     }
 
     [Test]
